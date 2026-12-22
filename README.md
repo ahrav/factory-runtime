@@ -292,7 +292,10 @@ instruction's name other bytes, a link or a directory); a link where the runtime
 directory; a name too long for the file system; a holders file that names no holder of the
 address. Where the engine ends the tries at the deadline, the deadline's timer ends the stage,
 so no refused write ends a stage early, and a holder's instruction refused to the duty's deadline
-hands the duty to the successor.
+hands the duty to the successor. The record lists such a laying as `failed` in the task that reads
+that deadline, with its last try's error where the engine's end came ahead of that task or in it,
+else with the reason that the deadline came ahead of its end; a laying that ended for good and a resolution
+that found no holder stand there as `failed` with their reasons as well.
 
 The limits of the retries. An activity that the record bounds is tried at a spacing of 1 second
 that doubles up to 30 seconds, so the engine ends its tries where the next would fall behind the
@@ -613,11 +616,14 @@ every time is RFC 3339 in UTC to the millisecond, and every list keeps the order
   address, the laying of an instruction with its file, the answer with the holder's name, the
   install, the application or the verification with the directory of its evidence, and the reply
   with the result's file.
-- `instructions`: each laying that ended with its file laid: to whom, its version, its file and
-  when it was laid. Two entries of one name share its one file, which holds the later version. A
+- `instructions`: each laying that ended, and a resolution that found no holder: to whom, its
+  version, its file, when it ended, `laid` or `failed`, and a failed one's `reason`, the last
+  error cut to 1,024 bytes, a working value; a resolution's entry names no holder and no file.
+  Two entries of one name share its one file, which holds the name's last `laid` version. A
   laying that ends behind the task that stopped naming it, the task of an answer that counted,
-  of the handoff, of a transfer or of the request's deadline, is left to run and stands in no
-  entry; one that ends in that task is listed.
+  of the handoff, of a transfer or of the request's deadline, is left to run and its end stands
+  in no entry; one that ends in that task is listed, and where that task read the deadline that
+  bounds the laying's tries, it lists the laying as `failed`.
 - `answers`: each answer the update read: the name and the version it named where it named
   them, when, and `counted`, or `refused` with the reason.
 - `actions`: each install, application and read of the verifier the workflow starts, each one

@@ -44,6 +44,13 @@
 //! or transfer counts until it returns, and its return takes the first version at that moment.
 //! A resolution that finds no holder fails the assignment at once, and one that returns at or
 //! behind the duty's deadline hands the duty to the successor in the same task.
+//!
+//! The record says why a closed duty failed by its entries, with no field for a cause: each
+//! laying that ended, its file laid or not, and a resolution that found no holder stand in
+//! `instructions`, a failed one with the reason its end brought. A laying that the engine tries
+//! to its bound ends in the task that reads that bound's deadline: the last error of its tries,
+//! where the engine's end of them came ahead of that task or in it, gives the reason, else the
+//! reason is that the deadline came ahead of its end.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -166,12 +173,11 @@ pub enum Event {
     },
     /// A transfer of the duty to `to` that expects the version `expect`.
     Transfer { to: String, expect: u64 },
-    /// The laying of this name's instruction under this version ended: it stands, or it ended
-    /// for good.
+    /// The laying of this name's instruction under this version ended as `ended` says.
     Laid {
         name: String,
         version: u64,
-        ok: bool,
+        ended: Laying,
     },
     /// The install of the entry `number` ended.
     Installed { number: usize, ended: Acted },
@@ -184,9 +190,9 @@ pub enum Event {
     /// The timer of this deadline fired. It wakes the workflow and decides nothing: a deadline
     /// counts by the task's time.
     Due(Deadline),
-    /// The resolution of the request's address ended: the holding it found, or none where it
-    /// failed for good: the file names none, or the reader refused the request.
-    Resolved(Option<Holding>),
+    /// The resolution of the request's address ended: the holding it found, or the reason it
+    /// found none and is tried no more: the file names none, or the reader refused the request.
+    Resolved(Result<Holding, String>),
 }
 
 impl Event {
@@ -218,7 +224,10 @@ impl Event {
     /// order where the engine hands a task's answers over ahead of its transfers.
     fn place(&self) -> u8 {
         match self {
-            Event::Laid { ok: true, .. } => 0,
+            Event::Laid {
+                ended: Laying::Laid,
+                ..
+            } => 0,
             Event::Answer { .. } => 1,
             Event::Transfer { .. } => 2,
             _ => 3,
@@ -366,13 +375,65 @@ struct Version {
     installed_at: Option<Moment>,
 }
 
-/// An instruction that stands: to whom, its version, its file, and when its laying ended.
+/// The ending of a laying or of the resolution as an entry of `instructions`: `to`, `version`,
+/// `file` and `at`, with `laid`, or `failed` and the reason, the error cut to
+/// [`REASON_BYTES`]; a resolution's entry names no holder and no file.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 struct Instruction {
-    to: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    to: Option<String>,
     version: u64,
-    file: PathBuf,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    file: Option<PathBuf>,
     at: Moment,
+    outcome: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+}
+
+/// A working value: the most bytes of the reason of a failed laying or resolution, cut at a
+/// character's boundary.
+pub const REASON_BYTES: usize = 1024;
+
+/// `reason`, cut to [`REASON_BYTES`] at the last character's boundary that stands within them.
+fn cut(reason: &str) -> String {
+    let mut end = reason.len().min(REASON_BYTES);
+    while !reason.is_char_boundary(end) {
+        end -= 1;
+    }
+    reason[..end].to_owned()
+}
+
+/// A laying that a task stopped naming ahead of its end: its name and version, the moment of
+/// that task, the deadline that bounds its tries where that task read it, and the last error of
+/// its tries where the engine ended them at that bound ahead of the task.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Unnamed {
+    name: String,
+    version: u64,
+    at: SystemTime,
+    overtaken: Option<Deadline>,
+    tried: Option<String>,
+}
+
+/// How a laying ended: its file laid; or no file laid, with the last error of its tries, which
+/// ended for good, or which the engine ended at the bound that the record names
+/// ([`Record::bound`]), where that bound's deadline, and not the laying, ends the holder's turn.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Laying {
+    Laid,
+    Failed(String),
+    Outlasted(String),
+}
+
+impl Laying {
+    /// The reason of an end with no file laid.
+    fn reason(&self) -> Option<&str> {
+        match self {
+            Laying::Laid => None,
+            Laying::Failed(reason) | Laying::Outlasted(reason) => Some(reason),
+        }
+    }
 }
 
 /// An answer the record read: its name and the version it named where it names them, when, and
@@ -441,8 +502,14 @@ pub struct Record {
     answered_by: Option<String>,
     /// The laying the record last stopped naming ahead of its end, with the moment of the task
     /// that stopped naming it: its end in that same task, which the workflow reads behind the
-    /// task's messages, still lists its instruction, as a laying that stands is read first.
-    unnamed: Option<(String, u64, SystemTime)>,
+    /// task's messages, still lists its entry, as a laying that stands is read first. Where that
+    /// task read the deadline that bounds the laying's tries and no end came in it, the task lists
+    /// the laying as failed at its own end.
+    unnamed: Option<Unnamed>,
+    /// The engine's end of the tries of the laying the record names, at the bound that the
+    /// record names, with their last error: the task that reads that bound's deadline lists the
+    /// laying with it.
+    tried: Option<(String, u64, String)>,
     /// The moment of the task whose step named the present holder's laying: the acceptance, or
     /// the return of the present version's install.
     named_since: SystemTime,
@@ -450,9 +517,10 @@ pub struct Record {
     opened: Option<Opened>,
     /// Each stage that ended, with the moment it ended, in the order of the stages.
     ends: Vec<(Stage, SystemTime)>,
-    /// Each instruction that stands, in the order of the layings' ends. A laying whose end
-    /// reaches the record behind the answer that counted in an earlier task, or behind the
-    /// handoff, is left to run as an action the record no longer names, and stands in no entry.
+    /// The end of each laying and the failed resolution, in the order of those ends: a laying
+    /// that laid its file or ended with none, and a resolution that found no holder. A laying
+    /// whose end reaches the record behind the task that stopped naming it is left to run as an
+    /// action the record no longer names, and stands in no entry.
     instructions: Vec<Instruction>,
     /// Each answer read, in the order of their reading.
     answers: Vec<Answer>,
@@ -480,6 +548,7 @@ impl Record {
             accepted_at,
             answered_by: None,
             unnamed: None,
+            tried: None,
             named_since: accepted_at,
             ends: Vec::new(),
             instructions: Vec::new(),
@@ -785,9 +854,14 @@ impl Record {
     /// deadline ends the duty, and the duty's, read once by the first task at or behind it
     /// that finds the duty assigned, hands the duty to the successor where that task finds the
     /// assignment open and another holder than the successor. So an application that a transfer
-    /// behind the duty's deadline gives way to meets no handoff. A second reading at the same time
+    /// behind the duty's deadline gives way to meets no handoff. A laying that the record names
+    /// and whose bound `at` reaches stops being named here, and is kept as overtaken by that
+    /// deadline. A second reading at the same time
     /// changes nothing.
     fn reckon(&mut self, at: SystemTime) {
+        let laying = self
+            .laying()
+            .filter(|(.., deadline)| at >= self.due(*deadline));
         if self.running() && at >= self.due(Deadline::Request) {
             self.fail(at);
         }
@@ -800,6 +874,24 @@ impl Record {
                 }
             }
         }
+        if let (Some((name, version, deadline)), Some(unnamed)) = (laying, &mut self.unnamed) {
+            if (&unnamed.name, unnamed.version, unnamed.at) == (&name, version, at) {
+                unnamed.overtaken = Some(deadline);
+            }
+        }
+    }
+
+    /// The laying that the record names, its name and version with the deadline that bounds its
+    /// tries ([`Record::bound`]), where it names one.
+    fn laying(&self) -> Option<(String, u64, Deadline)> {
+        let laying = self.opened == Some(Opened::Assignment { laid: false }) && !self.moving();
+        let deadline = if self.handoff_due() {
+            Deadline::Duty
+        } else {
+            Deadline::Request
+        };
+        let holder = self.holder.clone().filter(|_| laying)?;
+        Some((holder, self.version(), deadline))
     }
 
     /// Takes the next version at `at` for `to` by `cause`, with its install open: an open
@@ -944,21 +1036,33 @@ impl Record {
     /// as the one it stops naming at `at`, unless a step of the same task stopped naming another
     /// first: that one was named at the task's start, so the workflow started it.
     fn unname(&mut self, at: SystemTime) {
-        let earlier = matches!(self.unnamed, Some((.., t)) if t == at);
+        let tried = self.tried.take();
+        let earlier = matches!(&self.unnamed, Some(unnamed) if unnamed.at == at);
         let started = self.named_since < at && !self.moving();
         let laying = self.opened == Some(Opened::Assignment { laid: false });
         if let (true, false, true, Some(holder)) = (laying, earlier, started, &self.holder) {
-            self.unnamed = Some((holder.clone(), self.version(), at));
+            let version = self.version();
+            let own = |(name, v, _): &(String, u64, String)| name == holder && *v == version;
+            self.unnamed = Some(Unnamed {
+                name: holder.clone(),
+                version,
+                at,
+                overtaken: None,
+                tried: tried.filter(own).map(|(.., reason)| reason),
+            });
         }
     }
 
-    /// Lists the instruction of `name` under `version`, whose laying ended at `at`.
-    fn list(&mut self, name: &str, version: u64, at: SystemTime) {
+    /// Lists the laying of `name`'s instruction under `version`, which ended at `at`: its file
+    /// laid, or not, for `reason`.
+    fn list(&mut self, name: &str, version: u64, reason: Option<&str>, at: SystemTime) {
         self.instructions.push(Instruction {
-            file: self.request.instruction(name),
-            to: name.to_owned(),
+            file: Some(self.request.instruction(name)),
+            to: Some(name.to_owned()),
             version,
             at: Moment(at),
+            outcome: if reason.is_none() { "laid" } else { "failed" },
+            reason: reason.map(cut),
         });
     }
 
@@ -1245,7 +1349,13 @@ struct Opening {
 /// one to lay, or one laid while the duty moves, the end of an entry that is not open, a timer,
 /// a second reply's end.
 pub fn transition(mut record: Record, event: &Event, at: SystemTime) -> Record {
-    if !matches!(event, Event::Laid { ok: true, .. }) {
+    if !matches!(
+        event,
+        Event::Laid {
+            ended: Laying::Laid,
+            ..
+        }
+    ) {
         record.reckon(at);
     }
     let opened = record.opened.clone();
@@ -1254,16 +1364,30 @@ pub fn transition(mut record: Record, event: &Event, at: SystemTime) -> Record {
         (_, Event::Transfer { to, expect }) => {
             let _ = record.transfer(to, *expect, at);
         }
-        (Some(Opened::Assignment { laid: false }), Event::Laid { name, version, ok })
-            if record.holder.as_deref() == Some(name)
-                && *version == record.version()
-                && !record.moving() =>
+        (
+            Some(Opened::Assignment { laid: false }),
+            Event::Laid {
+                name,
+                version,
+                ended,
+            },
+        ) if record.holder.as_deref() == Some(name)
+            && *version == record.version()
+            && !record.moving() =>
         {
-            if *ok {
-                record.list(name, *version, at);
-                record.opened = Some(Opened::Assignment { laid: true });
-            } else {
-                record.fail(at);
+            match ended {
+                Laying::Laid => {
+                    record.list(name, *version, None, at);
+                    record.opened = Some(Opened::Assignment { laid: true });
+                }
+                Laying::Failed(reason) => {
+                    record.list(name, *version, Some(reason), at);
+                    record.fail(at);
+                }
+                // The bound's deadline ends the holder's turn, and its task lists the laying.
+                Laying::Outlasted(reason) => {
+                    record.tried = Some((name.clone(), *version, reason.clone()));
+                }
             }
         }
         (
@@ -1271,19 +1395,32 @@ pub fn transition(mut record: Record, event: &Event, at: SystemTime) -> Record {
             Event::Laid {
                 name,
                 version,
-                ok: true,
+                ended,
             },
-        ) if record.unnamed == Some((name.clone(), *version, at)) => {
-            record.list(name, *version, at);
+        ) if record.unnamed.as_ref().is_some_and(|unnamed| {
+            (&unnamed.name, unnamed.version, unnamed.at) == (name, *version, at)
+        }) =>
+        {
+            record.list(name, *version, ended.reason(), at);
         }
         (Some(Opened::Assignment { .. }), Event::Resolved(resolved)) if record.holder.is_none() => {
             match resolved {
-                Some(holding) => {
+                Ok(holding) => {
                     record.hold(holding.clone(), at);
                     // The duty's deadline, which an unassigned duty leaves unread, is read now.
                     record.reckon(at);
                 }
-                None => record.fail(at),
+                Err(reason) => {
+                    record.instructions.push(Instruction {
+                        to: None,
+                        version: FIRST,
+                        file: None,
+                        at: Moment(at),
+                        outcome: "failed",
+                        reason: Some(cut(reason)),
+                    });
+                    record.fail(at);
+                }
             }
         }
         (_, Event::Installed { number, ended }) => record.installed(*number, ended, at),
@@ -1296,7 +1433,7 @@ pub fn transition(mut record: Record, event: &Event, at: SystemTime) -> Record {
     }
     // A laying ends once: its end, whichever, leaves no laying the record stopped naming.
     if let Event::Laid { name, version, .. } = event {
-        let ended = |(n, v, t): &(String, u64, SystemTime)| n == name && v == version && *t == at;
+        let ended = |u: &Unnamed| (&u.name, u.version, u.at) == (name, *version, at);
         if record.unnamed.as_ref().is_some_and(ended) {
             record.unnamed = None;
         }
@@ -1372,7 +1509,9 @@ pub fn open(record: &Record) -> Vec<Open> {
 /// task, with the deadlines that `at` reaches read behind a laying that stands and ahead of the
 /// rest. So an answer or a stage's end in a task at or behind the request's deadline counts for
 /// nothing, an answer in a task at or behind the duty's deadline meets the handoff, and an end
-/// comes behind the answers and transfers. Last, as the driver's step that starts what the record
+/// comes behind the answers and transfers. A laying whose bound `at` reached, with no end of it
+/// among the task's events, is listed as failed: the deadline came ahead of its end, and an end
+/// behind it counts for nothing. Last, as the driver's step that starts what the record
 /// names, it opens the action that is due, so an entry stands only for an action the driver
 /// starts: a transfer or the duty's end in the task of an answer that made an application due
 /// finds no entry of it (panel finding C21).
@@ -1380,6 +1519,16 @@ pub fn task(record: Record, mut events: Vec<Event>, at: SystemTime) -> Record {
     events.sort_by_key(Event::place);
     let mut record = (events.iter()).fold(record, |record, event| transition(record, event, at));
     record.reckon(at);
+    let overtaken = |u: &Unnamed| u.at == at && u.overtaken.is_some();
+    if let Some(unnamed) = record.unnamed.take_if(|u| overtaken(u)) {
+        let deadline = match unnamed.overtaken {
+            Some(Deadline::Duty) => "duty's",
+            _ => "request's",
+        };
+        let reason = format!("the {deadline} deadline came ahead of its end");
+        let reason = unnamed.tried.clone().unwrap_or(reason);
+        record.list(&unnamed.name, unnamed.version, Some(&reason), at);
+    }
     record.advance(at);
     record
 }

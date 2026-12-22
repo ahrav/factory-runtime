@@ -8,7 +8,9 @@
 //! scripted course, with no stack; and the tables of part 11 of `docs/contract/v0.md` hold the
 //! read-outs of those five courses and of the courses that reach what the five do not: an awaited
 //! answer with its laying, an open reply, the cause `deadline`, a refusal at the target, spent
-//! installs, two entries of one name and a laying behind the task that stopped naming it. Every
+//! installs, two entries of one name, a laying behind the task that stopped naming it, a
+//! resolution that found no holder, a laying that the engine ended at its bound and one that
+//! failed for good. Every
 //! field name and every fixed word that a read-out holds stands in its list's table, in the
 //! table's order, each open entry holds the fields its kind's row names, and every field and every
 //! fixed word a table names stands in one read-out at least. Rejects a fixture edited by hand, a
@@ -32,7 +34,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use factory_runtime::update::record::{self, Acted, Deadline, Event, Read, Reading, Record};
+use factory_runtime::update::record::{
+    self, Acted, Deadline, Event, Laying, Read, Reading, Record,
+};
 use factory_runtime::update::{rfc3339, Request, RequestFile};
 use factory_runtime::workflow::capped;
 use serde_json::Value;
@@ -69,7 +73,7 @@ fn laid(name: &str, version: u64) -> Event {
     Event::Laid {
         name: name.to_owned(),
         version,
-        ok: true,
+        ended: Laying::Laid,
     }
 }
 
@@ -259,13 +263,58 @@ fn returned() -> Record {
 }
 
 /// The request's deadline at 120 s ends the assignment ahead of the laying's end, which comes at
-/// 121 s.
+/// 121 s: the task at 120 s, which read the deadline that bounds the laying, lists it as failed.
 fn late() -> Record {
     let course = [
         (Event::Due(Deadline::Request), 120_000),
         (laid("ada", 1), 121_000),
     ];
     run(accept(TEXT), &course)
+}
+
+/// The reason of a laying that the instruction's directory refused, as its last try's error.
+const REFUSED: &str = "/updates/assignments/ada: Permission denied (os error 13)";
+
+/// The end of the owner's laying under version 1 with no file laid, for good, for `reason`.
+fn unlaid(reason: &str) -> Event {
+    Event::Laid {
+        name: "ada".to_owned(),
+        version: 1,
+        ended: Laying::Failed(reason.to_owned()),
+    }
+}
+
+/// The engine's end of the owner's laying under version 1 at the bound of its tries, with
+/// [`REFUSED`] as the last try's error.
+fn outlasted() -> Event {
+    Event::Laid {
+        name: "ada".to_owned(),
+        version: 1,
+        ended: Laying::Outlasted(REFUSED.to_owned()),
+    }
+}
+
+/// The resolution of the unpaired request's address found no holder at 5 s.
+fn unresolved() -> Record {
+    let reason =
+        "the worker's holders file names no holder of scope reports and responsibility board";
+    run(
+        accept(UNPAIRED),
+        &[(Event::Resolved(Err(reason.to_owned())), 5000)],
+    )
+}
+
+/// The engine ended the owner's laying's tries at 15 s, where the next try would have fallen
+/// behind their bound, the duty's deadline; the task at that deadline lists it with the last
+/// try's error.
+fn overtaken() -> Record {
+    let course = [(outlasted(), 15_000), (Event::Due(Deadline::Duty), 20_000)];
+    run(accept(TEXT), &course)
+}
+
+/// The owner's laying failed for good at 1 s, refused by the instruction's directory.
+fn failed() -> Record {
+    run(accept(TEXT), &[(unlaid(REFUSED), 1000)])
 }
 
 /// The read-out of `record` as a JSON value.
@@ -360,10 +409,11 @@ fn part_tables(number: u8) -> (BTreeMap<String, Table>, BTreeMap<String, BTreeSe
 }
 
 /// The fields of fixed words, by list, the object's under the empty name.
-const WORDS: [(&str, &str); 9] = [
+const WORDS: [(&str, &str); 10] = [
     ("", "version"),
     ("", "state"),
     ("versions", "cause"),
+    ("instructions", "outcome"),
     ("answers", "verdict"),
     ("actions", "kind"),
     ("actions", "outcome"),
@@ -476,7 +526,7 @@ fn unlisted(
 }
 
 /// The courses beside the fixtures, each named by what it reaches that the five do not.
-fn courses() -> [(&'static str, Record); 7] {
+fn courses() -> [(&'static str, Record); 10] {
     [
         ("an awaited answer with its laying", accept(TEXT)),
         ("an open reply", replying()),
@@ -485,6 +535,9 @@ fn courses() -> [(&'static str, Record); 7] {
         ("spent installs", spent()),
         ("two entries of one name", returned()),
         ("a laying behind the task that stopped naming it", late()),
+        ("a resolution that found no holder", unresolved()),
+        ("a laying that the engine ended at its bound", overtaken()),
+        ("a laying that failed for good", failed()),
     ]
 }
 
@@ -579,7 +632,8 @@ fn the_courses_hold_the_sentences_of_the_part() {
     );
 
     // Two entries of one name share one file, the later version last; a laying that ends behind
-    // the task that stopped naming it, here the request's deadline, leaves no entry.
+    // the task that stopped naming it, here the request's deadline, leaves no entry of its end,
+    // and that task, which read the deadline bounding the laying, lists it as failed.
     let returned = value(&returned());
     let entries = returned["instructions"].as_array().unwrap();
     let of = |n: usize| {
@@ -599,7 +653,16 @@ fn the_courses_hold_the_sentences_of_the_part() {
         )
     );
     let late = value(&late());
-    assert!(late.get("instructions").is_none() && late["state"] == "closed");
+    let entries = late["instructions"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let reason = "the duty's deadline came ahead of its end";
+    assert!(entries.len() == 1 && entries[0]["reason"] == reason && late["state"] == "closed");
+    assert_eq!(
+        entries[0]["at"], "2027-01-01T00:02:00.000Z",
+        "no entry of the end at 121 s"
+    );
 
     // The duty's timer leaves `open` once an answer counted or a task read the duty's
     // deadline. A read-out names what the last task left: behind the laying at 1 s it names the
@@ -621,6 +684,75 @@ fn the_courses_hold_the_sentences_of_the_part() {
         (2, 1, 1)
     );
     assert_eq!(value(&handed_on())["holder"], "lin");
+}
+
+/// The entries of `instructions` of `record`, each as `(to, file, outcome, reason)`, a field it
+/// leaves out as `null`.
+fn entries(record: &Record) -> Vec<[Value; 4]> {
+    let out = value(record);
+    let entries = out["instructions"].as_array().cloned().unwrap_or_default();
+    let field = |entry: &Value, name: &str| entry.get(name).cloned().unwrap_or(Value::Null);
+    let entry = |e: &Value| ["to", "file", "outcome", "reason"].map(|name| field(e, name));
+    entries.iter().map(entry).collect()
+}
+
+/// A closed duty's record says why it failed, by entries of `instructions`, in two pairs of
+/// courses whose read-outs are equal where the engine's end of a laying at its bound and a
+/// resolution that found no holder leave no entry: a resolution with no holder against an
+/// address unresolved at the request's deadline, and a laying whose tries the engine ended at
+/// their bound, the duty's deadline, ahead of it or in its task, with its last try's error,
+/// against a first task behind that deadline. Ahead of the deadline that end fails nothing. A
+/// reason is cut at its bound. Rejects a failed laying or resolution left out of the record, a
+/// reason left out, an end at the bound that fails the update ahead of the deadline, and an
+/// uncut reason.
+#[test]
+fn a_closed_duty_says_why_it_failed_by_its_entries() {
+    let resolution =
+        "the worker's holders file names no holder of scope reports and responsibility board";
+    let unresolved_at_deadline = run(accept(UNPAIRED), &[(Event::Due(Deadline::Request), 5000)]);
+    let ended = Value::from("failed");
+    assert_eq!(
+        entries(&unresolved()),
+        [[Value::Null, Value::Null, ended.clone(), resolution.into()]]
+    );
+    assert_eq!(entries(&unresolved_at_deadline), Vec::<[Value; 4]>::new());
+    assert_eq!(value(&unresolved())["state"], "closed");
+
+    let file = Value::from("/updates/assignments/ada/form-1.md");
+    let first_behind = run(accept(TEXT), &[(Event::Due(Deadline::Duty), 20_000)]);
+    let came = "the duty's deadline came ahead of its end";
+    let laying = |reason: &str| ["ada".into(), file.clone(), ended.clone(), reason.into()];
+    assert_eq!(entries(&overtaken()), [laying(REFUSED)]);
+    assert_eq!(entries(&first_behind), [laying(came)]);
+    // The engine's end in the deadline's own task reads the same.
+    let at_the_bound = run(accept(TEXT), &[(outlasted(), 20_000)]);
+    assert_eq!(entries(&at_the_bound), [laying(REFUSED)]);
+    // Ahead of the deadline the engine's end at the bound fails nothing: the laying stays named,
+    // with no attempt, and the deadline hands the duty on to the successor.
+    let ahead = value(&run(accept(TEXT), &[(outlasted(), 15_000)]));
+    assert_eq!(ahead["state"], "held");
+    assert!(ahead.get("instructions").is_none() && ahead["open"][2]["kind"] == "lay");
+    assert_eq!(value(&overtaken())["holder"], "lin");
+    // A later end of the overtaken laying counts for nothing.
+    let again = run(first_behind, &[(outlasted(), 21_000)]);
+    assert_eq!(entries(&again), [laying(came)]);
+    // The laying that failed for good fails the update at once, with its entry.
+    assert_eq!(entries(&failed()), [laying(REFUSED)]);
+    assert_eq!(value(&failed())["state"], "closed");
+
+    // The reason's bound, 1,024 bytes, cut at a character's boundary: an `é` that would end at
+    // byte 1,025 is left out whole.
+    let long = "x".repeat(2000);
+    let straddling = format!("{}é tail", "x".repeat(1023));
+    for (reason, kept) in [(long.as_str(), 1024), (straddling.as_str(), 1023)] {
+        let out = entries(&run(accept(TEXT), &[(unlaid(reason), 1000)]));
+        assert_eq!(
+            out[0][3],
+            Value::from("x".repeat(kept)),
+            "a reason of {} bytes",
+            reason.len()
+        );
+    }
 }
 
 /// Group 4: the request of [`TEXT`] with a change of one `x` and 98,191 quote characters, each

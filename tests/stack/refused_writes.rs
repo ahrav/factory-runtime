@@ -221,8 +221,10 @@ async fn a_runs_directory_closed_for_2_seconds_behind_the_answer_starts_the_appl
 /// Group 2, a laying refused to the duty's deadline: the owner's directory of instructions takes
 /// no name for the whole update. The engine ends the laying's tries at the duty's deadline, the
 /// timer of that deadline hands the duty on, the successor's instruction is laid, and the
-/// successor's answer completes the update. Rejects the engine's end of the tries handed on as a
-/// failure, which fails the update at `assignment` ahead of the duty's deadline.
+/// successor's answer completes the update, and the record lists the owner's laying as failed
+/// with its path and its reason (issue 154). Rejects the engine's end of the tries read as a
+/// failure ahead of the duty's deadline, which fails the update at `assignment`, and a record
+/// that leaves the failed laying out.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn an_owners_directory_closed_to_the_duty_deadline_hands_the_duty_to_the_successor() {
@@ -258,6 +260,26 @@ async fn an_owners_directory_closed_to_the_duty_deadline_hands_the_duty_to_the_s
     assert_eq!(result.answered_by.as_deref(), Some("lin"));
     assert_eq!(case.assignments(), [format!("lin/{id}.md")]);
     assert_eq!(case.dashboard(), format!("{DASHBOARD}{}\n", line(id)));
+    // Issue 154: the record lists the owner's laying as failed, with its path and its reason:
+    // the last try's error where the engine's end reached the deadline's task, else that the
+    // deadline came ahead of its end; the successor's laying follows as laid.
+    let closed = read_out(&case, id, |out| out["state"] == "closed", until).await;
+    let entries = closed["instructions"].as_array().expect("instructions");
+    let file = case.path(&format!("assignments/ada/{id}.md"));
+    assert_eq!(entries.len(), 2, "{closed}");
+    assert_eq!(entries[0]["to"], "ada");
+    assert_eq!(entries[0]["file"], file.to_str().expect("a UTF-8 path"));
+    assert_eq!(entries[0]["outcome"], "failed");
+    let reason = entries[0]["reason"].as_str().expect("a reason");
+    let refused = reason.contains(&*owner.to_string_lossy()) && reason.contains("os error 13");
+    assert!(
+        refused || reason == "the duty's deadline came ahead of its end",
+        "the reason {reason:?}"
+    );
+    assert_eq!(
+        (&entries[1]["to"], &entries[1]["outcome"]),
+        (&"lin".into(), &"laid".into())
+    );
 }
 
 /// Group 2 behind a transfer (issue 28): with the owner's instruction laid, a transfer to a third

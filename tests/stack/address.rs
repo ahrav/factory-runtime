@@ -300,6 +300,21 @@ async fn an_address_the_file_lacks_fails_the_assignment_at_once() {
     assert_eq!(answers(&closed), [("noor".into(), "refused".into())]);
     assert_eq!(closed["answers"][0]["reason"], "the duty is unassigned");
     assert!(closed.get("versions").is_none(), "{closed}");
+    // Issue 154: the resolution that found no holder stands in `instructions` with its reason,
+    // under version 1, with no holder and no file.
+    let entry = serde_json::json!({
+        "version": 1,
+        "at": closed["instructions"][0]["at"],
+        "outcome": "failed",
+        "reason": "the worker's holders file names no holder of scope reports and \
+                   responsibility monthly-board",
+    });
+    assert_eq!(
+        closed["instructions"],
+        serde_json::json!([entry]),
+        "{closed}"
+    );
+    assert!(closed["instructions"][0]["at"].is_string());
     let events = case.history(id).await;
     let tried_no_more = |event: &HistoryEvent| {
         matches!(

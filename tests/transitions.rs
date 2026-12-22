@@ -31,7 +31,9 @@
 //! request's deadline, a holder that stays the owner's behind the handoff, a read-out that states
 //! a result ahead of its file or drops what a failed end brought, an instruction, an answer or an
 //! action under a version whose install has not returned, a late end of an action left open that
-//! counts, a retry with no read, and a reply with no install. At every record it reaches each
+//! counts, a retry with no read, a reply with no install, a laying's end, laid or failed with its
+//! reason, left out of `instructions`, and a laying that the deadline bounding its tries overtook
+//! with no end in that task left unlisted (issue 154). At every record it reaches each
 //! walk also holds W1 of the specification of scaling: an open record has the one work state and
 //! the `may_move` that the rules give from the stage, whether the present instruction stands,
 //! whether a task read the duty's deadline and whether an install, an application or a read is
@@ -68,8 +70,8 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use factory_runtime::update::record::{
-    self, Acted, Deadline, Ended, Event, Open, Read, Reading, Record, Stated, Summary, WorkState,
-    ATTEMPTS,
+    self, Acted, Deadline, Ended, Event, Laying, Open, Read, Reading, Record, Stated, Summary,
+    WorkState, ATTEMPTS,
 };
 use factory_runtime::update::{rfc3339, Holding, Request, RequestFile, Stage};
 use serde_json::{json, Map, Value};
@@ -256,19 +258,47 @@ fn transfer(to: &str, expect: u64) -> Event {
     }
 }
 
+/// The reason of a laying of the walk that fails for good.
+const REFUSED: &str = "the instruction's directory refused its name";
+/// The last error of a laying of the walk whose tries the engine ended at their bound.
+const OUTLASTED: &str = "the instruction's directory refused its name to the bound";
+/// The reason of a resolution that found no holder.
+const NO_HOLDER: &str = "the holders file names no holder of the address";
+
+/// The end of the laying of `name`'s instruction under `version`: its file laid where `ok`, else
+/// none for good, with [`REFUSED`].
 fn laid(name: &str, version: u64, ok: bool) -> Event {
+    let ended = match ok {
+        true => Laying::Laid,
+        false => Laying::Failed(REFUSED.to_owned()),
+    };
     Event::Laid {
         name: name.to_owned(),
         version,
-        ok,
+        ended,
     }
+}
+
+/// Each end of the laying of `name`'s instruction under `version`: laid, failed for good, and
+/// ended by the engine at its bound, with [`OUTLASTED`].
+fn layings(name: &str, version: u64) -> [Event; 3] {
+    let outlasted = Event::Laid {
+        name: name.to_owned(),
+        version,
+        ended: Laying::Outlasted(OUTLASTED.to_owned()),
+    };
+    [
+        laid(name, version, true),
+        laid(name, version, false),
+        outlasted,
+    ]
 }
 
 /// The ends an engine can deliver for `action`; an awaited answer has none of its own.
 fn ends_of(action: &Open) -> Vec<Event> {
     match action {
         Open::Timer { deadline, .. } => vec![Event::Due(*deadline)],
-        Open::Lay { name, version } => [true, false].map(|ok| laid(name, *version, ok)).to_vec(),
+        Open::Lay { name, version } => layings(name, *version).to_vec(),
         Open::Install { number, .. } => acts()
             .map(|ended| Event::Installed {
                 number: *number,
@@ -294,7 +324,10 @@ fn ends_of(action: &Open) -> Vec<Event> {
                 owner: STRANGER.to_owned(),
                 successor: SUCCESSOR.to_owned(),
             };
-            vec![Event::Resolved(Some(holding)), Event::Resolved(None)]
+            vec![
+                Event::Resolved(Ok(holding)),
+                Event::Resolved(Err(NO_HOLDER.to_owned())),
+            ]
         }
     }
 }
@@ -449,7 +482,7 @@ fn deliveries_of(
         }
     }
     if let Some((name, version, _)) = unnamed.as_ref().filter(|(.., t)| *t == now) {
-        delivered.extend([true, false].map(|ok| (laid(name, *version, ok), now)));
+        delivered.extend(layings(name, *version).map(|end| (end, now)));
     }
     delivered
 }
@@ -530,14 +563,19 @@ struct Rules {
     ends: Vec<(Stage, SystemTime)>,
     /// How the reply ended: whether the result is written.
     replied: Option<bool>,
-    /// The instructions that stand, to whom and under which version, in the order of their
-    /// layings' ends.
-    stood: Vec<(String, u64)>,
+    /// The end of each laying, to whom and under which version, in the order of the ends, with
+    /// the reason of one that laid no file.
+    stood: Vec<(String, u64, Option<String>)>,
     /// Each install, application and read the rules open, in order; the entry `n` is the
     /// record's action `n + 1`.
     actions: Vec<Entry>,
     /// The laying the rules last stopped naming ahead of its end, with the moment of that task.
     unnamed: Option<(String, u64, SystemTime)>,
+    /// Its reason, where the delivery that stopped naming it read the deadline that bounds its
+    /// tries: the driver's step of that task lists it as failed, with no end of its own.
+    overtaken: Option<String>,
+    /// The engine's end of the named laying's tries at their bound, ahead of that deadline.
+    tried: Option<(String, u64)>,
     /// The moment of the delivery that named the present laying.
     since: SystemTime,
     /// An answer counted in a task whose driver's step has not come: what it makes due has no
@@ -561,6 +599,8 @@ impl Rules {
             stood: Vec::new(),
             actions: Vec::new(),
             unnamed: None,
+            overtaken: None,
+            tried: None,
             since: at(0),
             due: false,
         }
@@ -776,6 +816,12 @@ impl Rules {
 
     /// The driver's step behind a task's messages: it starts what is due, and so opens its entry.
     fn drive(&mut self) {
+        // A laying that the deadline bounding its tries stopped naming in this task, with no
+        // end in it, ends with the deadline.
+        if let (Some(reason), Some((name, version, _))) = (self.overtaken.take(), &self.unnamed) {
+            self.stood.push((name.clone(), *version, Some(reason)));
+            self.unnamed = None;
+        }
         self.due = false;
         self.next();
     }
@@ -877,12 +923,31 @@ impl Rules {
     /// task stopped naming; a laying stops being named, other than by its own end, where the
     /// version moves on, an answer counts or the stage closes.
     fn read(&mut self, event: &Event, t: SystemTime) {
+        self.overtaken = None;
         let named = self.lay();
         let own = |name: &String, version: &u64| named == Some((name.clone(), *version));
-        if let Event::Laid { name, version, ok } = event {
+        // The deadline that bounds the named laying's tries: the duty's while the handoff is due.
+        let handoff = self.phase == Some(Phase::Assignment)
+            && !self.duty_read
+            && self.holds() != Some(SUCCESSOR);
+        let bound = match handoff {
+            true => (at(DUTY_SECONDS), "duty's"),
+            false => (at(DEADLINE_SECONDS), "request's"),
+        };
+        let entries = self.stood.len();
+        let reason = |ended: &Laying| match ended {
+            Laying::Laid => None,
+            Laying::Failed(reason) | Laying::Outlasted(reason) => Some(reason.clone()),
+        };
+        if let Event::Laid {
+            name,
+            version,
+            ended,
+        } = event
+        {
             let unnamed = self.unnamed == Some((name.clone(), *version, t));
-            if *ok && unnamed && !own(name, version) {
-                self.stood.push((name.clone(), *version));
+            if unnamed && !own(name, version) {
+                self.stood.push((name.clone(), *version, reason(ended)));
             }
             if unnamed {
                 self.unnamed = None;
@@ -895,15 +960,43 @@ impl Rules {
             Event::Laid {
                 name,
                 version,
-                ok: ended,
-            } => own(name, version) && ok.is_none_or(|ok| ok == *ended),
+                ended,
+            } => own(name, version) && ok.is_none_or(|ok| ok == (*ended == Laying::Laid)),
             _ => false,
         };
         if self.lay().is_some() && self.lay() != named {
             self.since = t;
         }
-        if named.is_some() && self.lay() != named && !laying(None) && !earlier && started {
+        // The engine's end at the bound of the laying named until now, which no task names now.
+        let tried = match self.lay() != named {
+            true => self
+                .tried
+                .take()
+                .filter(|tried| Some(tried) == named.as_ref()),
+            false => None,
+        };
+        let moved = named.is_some() && self.lay() != named && !earlier && started;
+        if moved && !laying(None) {
             self.unnamed = named.clone().map(|(name, version)| (name, version, t));
+            // The task reads the bound's deadline ahead of its other events.
+            let came = format!("the {} deadline came ahead of its end", bound.1);
+            let reason = tried.map_or(came, |_| OUTLASTED.to_owned());
+            self.overtaken = (t >= bound.0).then_some(reason);
+        }
+        // The laying's own end with no file laid, in the task whose deadline stopped naming it,
+        // lists it with the end's reason.
+        if let (
+            true,
+            Event::Laid {
+                ended,
+                name,
+                version,
+            },
+        ) = (moved, event)
+        {
+            if laying(Some(false)) && self.stood.len() == entries {
+                self.stood.push((name.clone(), *version, reason(ended)));
+            }
         }
         // A laying that fails to its end stops being named by its own end, and the record
         // keeps no laying behind it, unless a step of the same task stopped naming another.
@@ -918,12 +1011,12 @@ impl Rules {
         if let Event::Laid {
             name,
             version,
-            ok: true,
+            ended: Laying::Laid,
         } = event
         {
             if self.lay() == Some((name.clone(), *version)) {
                 self.laid = true;
-                self.stood.push((name.clone(), *version));
+                self.stood.push((name.clone(), *version, None));
             }
         }
         self.reckon(t);
@@ -945,18 +1038,28 @@ impl Rules {
             Event::Transfer { to, expect } if self.takes(to, *expect) => {
                 self.raise(Some(to), "transfer")
             }
-            Event::Laid { name, version, ok }
-                if self.phase == Some(Phase::Assignment)
-                    && self.held()
-                    && self.holds() == Some(name.as_str())
-                    && *version == self.version()
-                    && !self.laid =>
+            Event::Laid {
+                name,
+                version,
+                ended,
+            } if self.phase == Some(Phase::Assignment)
+                && self.held()
+                && self.holds() == Some(name.as_str())
+                && *version == self.version()
+                && !self.laid =>
             {
-                self.laid = *ok;
-                if *ok {
-                    self.stood.push((name.clone(), *version));
-                } else {
-                    self.fail();
+                match ended {
+                    Laying::Laid => {
+                        self.laid = true;
+                        self.stood.push((name.clone(), *version, None));
+                    }
+                    Laying::Failed(reason) => {
+                        self.stood
+                            .push((name.clone(), *version, Some(reason.clone())));
+                        self.fail();
+                    }
+                    // The bound's deadline, and not the laying, ends the holder's turn.
+                    Laying::Outlasted(_) => self.tried = Some((name.clone(), *version)),
                 }
             }
             Event::Installed { number, ended } => {
@@ -1329,11 +1432,18 @@ fn hold(
     {
         return Err("the record's holder or version is not the one the rules give");
     }
-    let stood: Vec<(Value, Value)> = (list("instructions", "to").into_iter())
-        .zip(list("instructions", "version"))
-        .collect();
-    let laid: Vec<(Value, Value)> = (rules.stood.iter())
-        .map(|(to, version)| (to.clone().into(), (*version).into()))
+    let entry = |e: &Value| {
+        let fields = ["to", "version", "outcome", "reason"];
+        fields.map(|field| e.get(field).cloned().unwrap_or(Value::Null))
+    };
+    let entries = out_after["instructions"].as_array();
+    let stood: Vec<[Value; 4]> = entries.into_iter().flatten().map(entry).collect();
+    let laid: Vec<[Value; 4]> = (rules.stood.iter())
+        .map(|(to, version, reason)| {
+            let outcome = if reason.is_some() { "failed" } else { "laid" };
+            let reason = reason.clone().map_or(Value::Null, Value::from);
+            [to.clone().into(), (*version).into(), outcome.into(), reason]
+        })
         .collect();
     if stood != laid {
         return Err("the instructions are not the ones the rules give");
@@ -1443,7 +1553,16 @@ fn hold(
         return Err("an event moved the update backwards");
     }
     let ended = |open: &[Open]| open.iter().any(|action| ends_of(action).contains(event));
-    if ended(&record::open(before)) && ended(&open) {
+    // The engine's end of a laying's tries at their bound leaves it named to that bound's
+    // deadline, whose task lists it (issue 154).
+    let bounded = matches!(
+        event,
+        Event::Laid {
+            ended: Laying::Outlasted(_),
+            ..
+        }
+    );
+    if ended(&record::open(before)) && ended(&open) && !bounded {
         return Err("the end of an action left the action open");
     }
     if after.answered_by() != rules.counted.as_deref() {
@@ -1663,7 +1782,7 @@ fn walk(walk: &Walk, course: &[(Event, SystemTime)]) -> Result<Report, String> {
         });
         let mut awaited: Vec<Event> = record::open(&record).iter().flat_map(ends_of).collect();
         if let Some((name, version, _)) = was.unnamed.as_ref().filter(|(.., t)| *t == now) {
-            awaited.extend([true, false].map(|ok| laid(name, *version, ok)));
+            awaited.extend(layings(name, *version));
         }
         let entries = out["actions"].as_array().map_or(0, Vec::len);
         for event in alphabet(entries) {
@@ -1701,9 +1820,14 @@ fn walk(walk: &Walk, course: &[(Event, SystemTime)]) -> Result<Report, String> {
             if !ahead.iter().any(|(at, ..)| *at == key) {
                 let mut due = was.clone();
                 due.reckon(t);
-                // A timer's end reads the deadlines `t` reaches and decides nothing.
+                // A timer's end reads the deadlines `t` reaches and decides nothing; the task
+                // that takes it lists a laying those deadlines overtook, where its driver's step
+                // comes in it.
                 let timer = Event::Due(Deadline::Request);
-                let reckoned = record::transition(record.clone(), &timer, t);
+                let reckoned = match was.due {
+                    true => record::transition(record.clone(), &timer, t),
+                    false => record::task(record.clone(), vec![timer], t),
+                };
                 let out_due = if reckoned == *record {
                     out.clone()
                 } else {
@@ -2632,7 +2756,7 @@ fn unassigned() -> Record {
 }
 
 fn resolved(owner: &str, successor: &str) -> Event {
-    Event::Resolved(Some(Holding {
+    Event::Resolved(Ok(Holding {
         owner: owner.to_owned(),
         successor: successor.to_owned(),
     }))
@@ -2708,7 +2832,11 @@ fn an_unassigned_duty_waits_for_its_resolution_alone() {
     assert_eq!((late.holder(), late.version()), (Some(SUCCESSOR), 2));
     assert_eq!(read_out(&late)["successor"], SUCCESSOR);
 
-    let missing = record::transition(unassigned(), &Event::Resolved(None), at(1));
+    let missing = record::transition(
+        unassigned(),
+        &Event::Resolved(Err(NO_HOLDER.to_owned())),
+        at(1),
+    );
     assert_eq!(missing.result(), Some(&Err((Stage::Assignment, None))));
     assert_eq!(missing.ends(), [(Stage::Assignment, at(1))]);
     assert_eq!(
