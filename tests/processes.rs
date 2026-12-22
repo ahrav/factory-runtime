@@ -968,6 +968,48 @@ fn the_scripts_refuse_an_instruction_that_names_no_request() {
     assert_eq!(dashboard(&dir), DASHBOARD);
 }
 
+/// Each script takes the first item of each name, on a last line with no line break as well, and
+/// takes no value from its environment. Rejects a script that takes a name's last item, which
+/// would act on the second target; one that passes over a last line with no line break, which
+/// would find no version or no change; and one that takes a value its environment holds for an
+/// item of the instruction, which would act on that value.
+#[test]
+fn the_scripts_read_the_first_item_of_each_name_from_the_instruction_alone() {
+    let (dir, _) = shipped_request();
+    let target = dir.path().join("dashboard");
+    let elsewhere = dir.path().join("elsewhere");
+    let other = Path::new("other");
+    let held = [
+        ("id", other),
+        ("target", elsewhere.as_path()),
+        ("change", other),
+        ("authority", other),
+    ];
+    let first = format!("- request: first-1\n- target: {}", target.display());
+    let second = format!("- request: second-2\n- target: {}", elsewhere.display());
+    let scripts = [
+        (
+            "apply.sh",
+            format!(
+                "{first}\n- change: The first change\n{second}\n- change: Another\n- authority: 0"
+            ),
+        ),
+        (
+            "verify.sh",
+            format!("{first}\n{second}\n- change: The first change"),
+        ),
+    ];
+    for (name, instruction) in &scripts {
+        let command = script_with(&dir.path().join("none"), &held, &example(name));
+        run(&command, instruction, &dir.path().join(name))
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+    }
+    assert_eq!(
+        dashboard(&dir),
+        format!("{DASHBOARD}- The first change (request first-1)\n")
+    );
+}
+
 #[test]
 fn a_target_with_no_dashboard_fails_each_script() {
     let (dir, request) = shipped_request();
