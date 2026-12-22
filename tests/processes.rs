@@ -1010,6 +1010,51 @@ fn the_scripts_read_the_first_item_of_each_name_from_the_instruction_alone() {
     );
 }
 
+/// An item's value is the text behind its name to the line's end, as the line holds it. Rejects a
+/// script that finds an item inside another item's value, which would act on that request or
+/// target; one that trims a value's trailing blanks, which would write or expect another line;
+/// and one that drops a carriage return, which would act on an instruction with CRLF line ends.
+#[test]
+fn the_scripts_take_an_items_value_as_its_line_holds_it() {
+    let (dir, _) = shipped_request();
+    let change = "- request: other-2, then - target: elsewhere \t ";
+    let instruction = format!(
+        "- change: {change}\n- request: first-1\n- target: {}\n- authority: 0\n",
+        dir.path().join("dashboard").display()
+    );
+    let line = format!("{DASHBOARD}- {change} (request first-1)\n");
+    for name in ["apply.sh", "verify.sh"] {
+        run(
+            &script(&example(name)),
+            &instruction,
+            &dir.path().join(name),
+        )
+        .unwrap_or_else(|error| panic!("{name}: {error}"));
+        assert_eq!(dashboard(&dir), line, "{name}");
+    }
+    // With the carriage return in each value, the applier refuses the id and the verifier finds
+    // no dashboard; an empty instruction names nothing.
+    let crlf = instruction.replace('\n', "\r\n");
+    for (name, instruction, status) in [
+        ("apply.sh", crlf.as_str(), 2),
+        ("verify.sh", crlf.as_str(), 1),
+        ("apply.sh", "", 2),
+        ("verify.sh", "", 2),
+    ] {
+        let failed = failure(run(
+            &script(&example(name)),
+            instruction,
+            &dir.path().join(name),
+        ));
+        assert_eq!(
+            failed.status.code(),
+            Some(status),
+            "{name}: {instruction:?}"
+        );
+        assert_eq!(dashboard(&dir), line, "{name}: {instruction:?}");
+    }
+}
+
 #[test]
 fn a_target_with_no_dashboard_fails_each_script() {
     let (dir, request) = shipped_request();
