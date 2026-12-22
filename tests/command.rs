@@ -950,8 +950,8 @@ fn a_worker_whose_umask_takes_an_owner_bit_ends_at_its_start_with_no_connection(
         assert_eq!(output.status.code(), Some(1), "{umask}");
         let line = format!(
             "factory-runtime: the worker's umask {umask} takes the owner's bits {bits} off the \
-             files and directories that it creates, which it reads, writes and searches: start \
-             it under a umask that leaves them, as 0022 or 0077\n"
+             files and directories it creates: start it under one that leaves them, as 0022 or \
+             0077\n"
         );
         assert_eq!(String::from_utf8_lossy(&output.stderr), line, "{umask}");
     }

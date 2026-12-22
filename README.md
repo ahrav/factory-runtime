@@ -248,8 +248,8 @@ one whose command did not start. An application's take of its hold (below), ahea
 making, is ridden out as a making is where a system error meets it that time can cure, a sync that
 fails among them; a further try of it writes the hold's own line again and syncs that, and counts
 no line that stood behind a failed sync as made. Ahead of each further
-making or take, and behind each wait, the worker reads its own allowance and the word of the engine that
-its last heartbeat's answer brought, one heartbeat a second; so a command can start about a
+making or take, and behind each wait, the worker reads its own allowance and the word of the engine
+that its last heartbeat's answer brought, one heartbeat a second; so a command can start about a
 second, and more where that answer is late, behind its update's end, and a result that reads
 `unread` covers it. The last of
 these checks stands ahead of the making of the attempt's files, so a making that takes long can
