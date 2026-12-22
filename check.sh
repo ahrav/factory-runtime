@@ -155,7 +155,7 @@ start_of() {
 running() {
     local start=$2 stat
     [[ -n $1 && $'\n'$(jobs -pr)$'\n' == *$'\n'$1$'\n'* ]] &&
-        record "$1" 20 || return $(($? == 1))
+        record "$1" 19 || return $(($? == 1))
     # shellcheck disable=SC2086 # the fields behind the command's name split into words
     set -- ${stat##*) }
     [ "$2" = "$$" ] && [[ -z $start || ${20} = "$start" ]]

@@ -3153,6 +3153,45 @@ kill -KILL -- "-$other" 2>/dev/null || true
     );
 }
 
+/// A record of the twenty fields that end at its start, of an id that the shell's job table lists.
+/// The table can still list a job that the shell has reaped, whose id another process can hold: the
+/// world's read cuts each record behind its start, and a stop given a start that is not the
+/// record's sends the process nothing, while the record's own start still names a running job. Read
+/// whole, by its own start, the stop ends it. Rejects a `running` that takes a record of twenty
+/// fields for one whose start could not be read, which is any start's, and one that takes it for
+/// no job.
+#[test]
+fn a_listed_job_s_record_of_twenty_fields_is_held_to_its_start_and_another_s_gets_no_signal() {
+    const LISTED: &str = r#"
+sleep 600 >/dev/null 2>&1 &
+child=$!
+start_of "$child" whole
+earlier=$((whole - 1))
+read() {
+    [ "${*: -1}" = stat ] || { builtin read "$@"; return; }
+    builtin read "$@" || true
+    stat="${stat%% "$whole" *} $whole" cut=$(wc -w <<<"${stat##*) }")
+}
+[ "$(jobs -pr)" != "$child" ] || echo "the job table lists the process"
+running "$child" "$earlier" || echo "by another start it is no running job"
+stop "$child" "$child" "$earlier" || true
+echo "a record was cut to ${cut:-no} fields"
+! kill -0 "$child" 2>/dev/null || echo "the process runs on"
+! running "$child" "$whole" || echo "by its own start it is a running job"
+unset -f read
+stop "$child" "$child" "$whole" || true
+kill -0 "$child" 2>/dev/null || echo "read whole, by its own start, the stop ends it"
+kill -KILL %1 2>/dev/null || true
+"#;
+    let (_, output, _) = behind_the_head("listed", LISTED);
+    assert_eq!(
+        output,
+        "the job table lists the process\nby another start it is no running job\n\
+         a record was cut to 20 fields\nthe process runs on\n\
+         by its own start it is a running job\nread whole, by its own start, the stop ends it\n"
+    );
+}
+
 /// The stand-in of `sync` ends at 0 for every operand and takes no option, as a `sync` older than
 /// GNU coreutils 8.24 does with its operand unread: the command ends at status 1 at the
 /// prerequisites, ahead of every build, with no argument and with the word `stack`. Rejects a
