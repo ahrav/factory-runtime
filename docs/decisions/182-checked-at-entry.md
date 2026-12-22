@@ -1,7 +1,7 @@
 ## 2026-12-22: What the runtime's own course hands a duty's record is checked where it enters the record
 
 **Decision:** the record's own functions check what enters it, and no reader ahead of them is
-relied on for these five:
+relied on for these four:
 
 - `Record::accept` refuses an acceptance whose request's deadline, with the longest wait for a
   next attempt behind it, is no moment that the system's time holds, by `deadline_seconds`, and
@@ -13,9 +13,10 @@ relied on for these five:
   names; another field that repeats is passed over, as an unknown field is.
 - A resolved pair that the holders' own check refuses is a resolution that found no holder: the
   update fails at `assignment` at once, and the failed entry gives the check's reason.
-- An answer in another name than the holder's, read while the duty moves, is refused by its name
-  and not by the install, also once the install's attempts are spent. The holder's own answer
-  keeps the install's reason. Which answers count stays as it was.
+
+An answer in another name than the holder's, read while the duty moves, is refused by its name
+and not by the install, also once the install's attempts are spent. The holder's own answer keeps
+the install's reason. Which answers count stays as it was.
 
 The worker reads a holders file no further than one byte above 1,048,576 bytes, a working value,
 and refuses a longer one by `text`, as the other files' readers refuse theirs.
@@ -26,7 +27,7 @@ order"), the contract promises no cutoff at an attempt's bound (part 5), and wha
 client of the server can send is outside the trust boundary (`docs/TRUST.md`, on a server that
 authenticates no client).
 
-**Reason:** each of the five was taken as it came, on the word of a reader ahead of the record or
+**Reason:** each of the four was taken as it came, on the word of a reader ahead of the record or
 of the driver: an unfit acceptance made the record panic as it named its timers, which fails
 every task of the update; an end of the batch's own entry completed an update that nothing had
 read; a repeated name counted by its last value; a resolved name became a directory's name
