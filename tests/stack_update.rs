@@ -18,7 +18,9 @@
 //! seconds that each load case gives its read-out's query to reach the server ahead of its
 //! worker's start, and in `stack/threads.rs` the idle 11 seconds and the waits of 3 seconds and
 //! of 1 second, with two bounds of its own: the 10 seconds past its first case's request
-//! deadline and the 20 seconds in which its second request lays its instruction. The export's
+//! deadline and the 20 seconds in which its second request lays its instruction, and the seconds
+//! for which the cases of refused writes close a directory or let the worker open no file.
+//! The export's
 //! case holds its applier until it has refused an export over the running application, and ends
 //! with one export that waits out the record's call timeout with its worker stopped. In
 //! `stack/rehearsal.rs` the made delay of 2 seconds ahead of its second worker's start, inside its
@@ -38,6 +40,8 @@ mod driver;
 mod effect;
 #[path = "stack/export.rs"]
 mod export;
+#[path = "stack/held_path.rs"]
+mod held_path;
 #[path = "stack/load.rs"]
 mod load;
 #[path = "stack/outage.rs"]
@@ -50,6 +54,8 @@ mod read_under_way;
 mod record;
 #[path = "stack/refusal.rs"]
 mod refusal;
+#[path = "stack/refused_writes.rs"]
+mod refused_writes;
 #[path = "stack/signals.rs"]
 mod signals;
 #[path = "stack/threads.rs"]
@@ -87,6 +93,7 @@ use temporalio_client::{
     WorkflowStartOptions,
 };
 use temporalio_common::protos::temporal::api::enums::v1::EventType;
+use temporalio_common::protos::temporal::api::failure::v1::failure::FailureInfo;
 use temporalio_common::protos::temporal::api::history::v1::history_event::Attributes;
 use temporalio_common::protos::temporal::api::history::v1::HistoryEvent;
 use temporalio_common::protos::temporal::api::workflowservice::v1::DescribeNamespaceRequest;
@@ -606,7 +613,7 @@ async fn the_whole_run_completes_behind_the_owners_one_answer() {
     // named, which is this copy's only where the copy started it; and no run of the engine.
     // Rejects a command that prints the library's text, which names a run id.
     let (elsewhere, again, said) = request_elsewhere(&case, until).await;
-    assert_eq!(again.code(), Some(1), "{said}");
+    assert_eq!(again.code(), Some(3), "{said}");
     let open = format!(
         "factory-runtime: request {id} did not start: the namespace {} holds an open update of \
          this id, and an id serves one update; its result will stand at the result's path that \
@@ -670,7 +677,7 @@ async fn the_whole_run_completes_behind_the_owners_one_answer() {
     // Behind the end a second request from another directory is told that the update ended,
     // and where its result stands; it is told to take no new `id`.
     let (elsewhere, again, said) = request_elsewhere(&case, until).await;
-    assert_eq!(again.code(), Some(1), "{said}");
+    assert_eq!(again.code(), Some(3), "{said}");
     drop(elsewhere);
     let closed = format!(
         "factory-runtime: request {id} did not start: the namespace {} holds an update of this \
@@ -688,7 +695,7 @@ async fn the_whole_run_completes_behind_the_owners_one_answer() {
         .start("rerun", &["request", file.to_str().expect("a UTF-8 path")])
         .wait(until)
         .await;
-    assert_eq!(again.code(), Some(1));
+    assert_eq!(again.code(), Some(3));
     let stands = format!(
         "factory-runtime: {}: a file stands at the result's path: the result of request {id}, \
          which completed\n",
@@ -698,9 +705,10 @@ async fn the_whole_run_completes_behind_the_owners_one_answer() {
     assert_eq!(case.out("rerun"), "");
 }
 
-/// Each command in a namespace that the server does not hold ends at status 1 with the address
-/// and the namespace named and the next step, the worker last of them; behind the worker's end
-/// the server holds no namespace of that name, so no command made one. Rejects a worker that
+/// Each command in a namespace that the server does not hold ends at status 1, `request` at 3,
+/// with the address and the namespace named and the next step, the worker last of them; behind
+/// the worker's end the server holds no namespace of that name, so no command made one. Rejects
+/// a worker that
 /// hands the namespace to the engine's worker unasked: that one was silent for 60 seconds and
 /// outlasted a SIGTERM by 20, and fails this case at its 30 seconds. Rejects a `request` that
 /// prints the server's refusal of its start and an `answer` that reads the refusal as an update
@@ -740,7 +748,8 @@ async fn a_command_in_a_namespace_the_server_does_not_hold_ends_with_the_namespa
         let mut command = Process::start(head, name, dir.path(), &namespace, args);
         let status = command.wait(Instant::now() + Duration::from_secs(30)).await;
         let said = log(dir.path(), name);
-        assert_eq!(status.code(), Some(1), "{name}: {said}");
+        let status_of = if name == "request" { 3 } else { 1 };
+        assert_eq!(status.code(), Some(status_of), "{name}: {said}");
         assert_eq!(said, refused, "{name}");
         assert_eq!(log(dir.path(), &format!("{name}.out")), "", "{name}");
     }
@@ -895,9 +904,14 @@ async fn a_reported_success_over_an_unchanged_target_fails_the_verification() {
     let result = case.result(id);
     assert_eq!(result.outcome, Outcome::Failed(Stage::Verification));
     assert_eq!(result.answered_by.as_deref(), Some("ada"));
-    // The verifier fails each of its three attempts, and the result names the last one's file.
+    // The verifier judges no in each of its three runs, and the result names the third one's
+    // file; no fourth starts.
     let evidence = case.path("runs/unchanged-target/verify/attempt-3/evidence.md");
     assert_eq!(result.evidence.as_deref(), Some(evidence.as_path()));
+    assert!(
+        !case.path("runs/unchanged-target/verify/attempt-4").exists(),
+        "a fourth verifier ran"
+    );
     assert_eq!(case.status(id).await, WorkflowExecutionStatus::Completed);
     // When verification fails, `request` reports on stderr the runs directory of the applier
     // and the verifier, behind the line of its start and with no other line.
@@ -1434,10 +1448,13 @@ async fn a_worker_stopped_over_an_open_application_ends_behind_it_and_the_update
 /// starts the workflow with a carried form whose text names a result with the result writer's
 /// staging prefix, while the `request.json` on disk is valid; an answer in the owner's name ends
 /// at status 0 and waits with it, and the worker starts last. The update fails inside the
-/// request's deadline with the reader's message, which names the field `result`, with no activity
+/// request's deadline with the reader's message, which names the field `result`, as a failure
+/// marked non-retryable, with no activity
 /// scheduled, no file of the runtime laid and the dashboard unchanged. Rejects a workflow that
-/// hands the file on unread, one that reads the file on disk, and one that fails with another
-/// message than the reader's.
+/// hands the file on unread, one that reads the file on disk, one that fails with another
+/// message than the reader's, and one whose failure a caller's retry policy would run again.
+/// A request started under another workflow id than its own fails the same way, by the field
+/// `id` (a finding at high of the address unit's review, issue 49).
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_refused_request_file_fails_the_update_ahead_of_every_activity() {
@@ -1472,16 +1489,23 @@ async fn refused_ahead_of_every_activity(valid: &str, id: &str, text: &str, fiel
         .into_events()
         .await
         .expect("read the workflow's history");
-    let failure = events
+    let (failure, non_retryable) = events
         .iter()
         .find_map(|event| match &event.attributes {
             Some(Attributes::WorkflowExecutionFailedEventAttributes(failed)) => {
-                Some(failed.failure.as_ref()?.message.clone())
+                let failure = failed.failure.as_ref()?;
+                let flag = match &failure.failure_info {
+                    Some(FailureInfo::ApplicationFailureInfo(info)) => Some(info.non_retryable),
+                    _ => None,
+                };
+                Some((failure.message.clone(), flag))
             }
             _ => None,
         })
         .expect("the history holds the failure");
     assert!(failure.contains(&format!("field `{field}`")), "{failure}");
+    // The refusal is the same at every run, so a caller's retry policy runs it no further.
+    assert_eq!(non_retryable, Some(true), "{failure}");
     if let Err(refusal) = Request::parse(file) {
         assert_eq!(failure, refusal.to_string());
     }
@@ -1513,7 +1537,7 @@ async fn refused_ahead_of_every_activity(valid: &str, id: &str, text: &str, fiel
 const TEXT_BOUND: usize = 196_608;
 
 /// A request whose text is one byte above the reader's bound, under an id of its own and beside
-/// a worker of its namespace: `request` ends at status 1 with the reader's refusal alone, which
+/// a worker of its namespace: `request` ends at status 3 with the reader's refusal alone, which
 /// names the field `text`, the text's size and the bound; the server holds no execution of the
 /// id, in its own words for that, which are not its words for a namespace it does not hold;
 /// and no instruction, no run and no result stands, with the target as it stood. Rejects a
@@ -1536,7 +1560,7 @@ async fn a_request_one_byte_above_the_texts_bound_is_refused_ahead_of_any_start(
     let (mut request, started, _) = case.request();
     let status = request.wait(started + deadline).await;
 
-    assert_eq!(status.code(), Some(1), "request ended with {status}");
+    assert_eq!(status.code(), Some(3), "request ended with {status}");
     let log = fs::read_to_string(case.path("request.log")).expect("read the request's log");
     let refusal = format!(
         "factory-runtime: {}: field `text`: expected at most {TEXT_BOUND} bytes, found {}\n",
@@ -1869,16 +1893,19 @@ async fn run_readme_script(
 
 /// The README's example script, run as its text stands but for its line that names the server
 /// and the namespace. Its first run completes the example at status 0. A second run of the same
-/// id ends at status 1, where `request` ends first, a run in another namespace whose worker
+/// id ends at status 1, where `request` ends first, a rerun in the first run's namespace under
+/// another id in the script's one line `id=` completes and leaves the tree's example as shipped,
+/// a run in another namespace whose worker
 /// the case ends behind the assignment ends above status 0, a run in a third that the case
 /// sends a TERM behind the assignment ends at status 1, and a run in a fourth whose
 /// worker ends at its start, ahead of the assignment, ends above status 0. Rejects a script
 /// whose waits ask
 /// for the worker and for `request` by one `kill -0`, which succeeds while one of them lives,
 /// one that waits behind the answer for `request` alone, one whose first wait asks for
-/// `request` alone, each of which fails a run at its [`SCRIPT_END`], and one with no trap of
-/// the signals, which a TERM ends by the signal. The
-/// first run is bounded by the shipped request's deadline.
+/// `request` alone, each of which fails a run at its [`SCRIPT_END`], one with no trap of
+/// the signals, which a TERM ends by the signal, and one whose rerun takes its new id in a
+/// tracked file of the tree or in more than the one line. The
+/// first run and the rerun are bounded by the shipped request's deadline.
 ///
 /// The repository's top is a stand-in: the shipped example, the built binary at `target/debug`,
 /// and a `cargo` on the `PATH` that builds nothing, since the binary under test is built. In
@@ -1928,6 +1955,23 @@ async fn the_readmes_script_completes_and_ends_where_either_of_its_processes_end
 
     let (second, _) = run(&scripts[0], "tmp-2", SCRIPT_END, Once::Nothing).await;
     assert_eq!(second.code(), Some(1), "the second run of the id");
+
+    // The rerun the README names: another id in the script's one line, in the same namespace.
+    let text = fs::read_to_string(&scripts[0]).expect("read the first script");
+    let line = "\nid=dashboard-update-1\n";
+    assert_eq!(text.matches(line).count(), 1, "the script's lines `id=`");
+    let another = text.replace(line, "\nid=dashboard-update-2\n");
+    let rerun = dir.write("readme-script-rerun.sh", &another);
+    let (again, demo) = run(&rerun, "tmp-rerun", deadline, Once::Nothing).await;
+    assert_eq!(again.code(), Some(0), "the rerun under another id");
+    let result = UpdateResult::read(&demo.join("result.json")).expect("the rerun's result");
+    assert_eq!(result.id, "dashboard-update-2");
+    assert_eq!(result.outcome, Outcome::Completed);
+    for name in ["request.json", "apply.sh", "verify.sh"] {
+        let shipped = fs::read(example(name)).expect("the shipped example");
+        let stands = fs::read(root.join("examples/dashboard-update").join(name)).expect("its copy");
+        assert_eq!(stands, shipped, "the rerun changed the tree's {name}");
+    }
 
     let (third, _) = run(&scripts[1], "tmp-3", SCRIPT_END, Once::EndTheWorker).await;
     let above_0 = third.code().is_some_and(|code| code > 0);

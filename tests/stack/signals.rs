@@ -3,8 +3,9 @@
 //! holds no task. They pass a worker that ends at SIGHUP as at a kill, a runner that leaves the
 //! group of a command whose leader a signal ended, a worker that ends at status 0 over an
 //! activity task the engine has handed it, and a worker that keeps an inherited ignore of
-//! SIGCHLD. Each case holds the update at its moment by a made applier, or by a directory at the
-//! instruction's name and a hold of the worker, sends its signal, and reads what stands: the
+//! SIGCHLD. Each case holds the update at its moment by a made applier, or by the owner's
+//! directory of instructions closed to names and a hold of the worker, sends its signal, and
+//! reads what stands: the
 //! worker's end, the processes of the command's group, the result, the target, and the server's
 //! description of the update and of its namespace.
 //!
@@ -163,11 +164,12 @@ async fn completes_polls(case: &Case) -> bool {
 }
 
 /// SIGTERM reaches the worker while an activity task is in its hands and not begun. The laying
-/// of the owner's instruction fails its first attempt on a directory that stands at the
-/// instruction's name, and the engine holds the second for its retry interval, a second; the
-/// case holds the worker by SIGSTOP inside that second, waits until the engine has handed the
-/// second attempt to the held worker's standing poll, takes the directory away, and sends
-/// SIGTERM and then SIGCONT. The attempt reaches the worker ahead of the end of its polls, so
+/// of the owner's instruction fails its first attempt on the owner's directory of instructions,
+/// which takes no name (mode 555), and the engine holds the second for its retry interval, a
+/// second; the case holds the worker by SIGSTOP inside that second, waits until the engine has
+/// handed the second attempt to the held worker's standing poll, opens the directory, and sends
+/// SIGTERM and then SIGCONT. The case is passed over where the mode binds nothing, as for root.
+/// The attempt reaches the worker ahead of the end of its polls, so
 /// the worker runs it, lays the instruction, reports it and ends at status 0, and the owner's
 /// answer completes the update on a second worker. Rejects a stack whose namespaces do not
 /// report `worker_poll_complete_on_shutdown`: there the worker ends its polls at the signal, and
@@ -177,10 +179,19 @@ async fn completes_polls(case: &Case) -> bool {
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_worker_stopped_with_an_activity_task_in_its_hands_runs_and_reports_it() {
+    use std::os::unix::fs::PermissionsExt;
     let id = "activity-in-hand";
     let mut case = Case::new(Some(&request(id, 20, 40)), None).await;
     let instruction = case.path("assignments/ada/activity-in-hand.md");
-    fs::create_dir_all(&instruction).expect("lay a directory at the instruction's name");
+    let owners = case.path("assignments/ada");
+    fs::create_dir_all(&owners).expect("lay the owner's directory of instructions");
+    let mode = |bits| fs::set_permissions(&owners, fs::Permissions::from_mode(bits));
+    mode(0o555).expect("close the owner's directory");
+    let probe = owners.join("probe");
+    if fs::File::create_new(&probe).is_ok() {
+        eprintln!("the directory takes a name under mode 555 here: case passed over");
+        return;
+    }
     let completes_polls = completes_polls(&case).await;
     let (_, deadline) = case.deadlines();
     let (mut request, started, _) = case.request();
@@ -201,7 +212,7 @@ async fn a_worker_stopped_with_an_activity_task_in_its_hands_runs_and_reports_it
         tokio::time::sleep(POLL).await;
     }
     let held = laying(&case, id).await;
-    fs::remove_dir(&instruction).expect("take the directory from the instruction's name");
+    mode(0o755).expect("open the owner's directory");
     worker.terminate();
     worker.signal(Signal::CONT);
     let ended = worker.wait(until).await;
