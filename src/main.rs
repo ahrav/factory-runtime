@@ -1051,7 +1051,8 @@ async fn export(id: &str, to: &Path) -> Result<ExitCode, String> {
 /// workflow holds the engine's start time to the same moment and spends the id where it refuses.
 /// Then it starts the workflow and reads its record until it shows the version that this resume
 /// raised, by its number, installed or refused. It ends at status 0 with the start time the
-/// engine recorded, at 1 with one line where it refuses, and at 3 where `RESUME_TIMEOUT` passes
+/// engine recorded, at 1 with one line where it refuses, or one for each file that shows the set
+/// to be behind, and at 3 where `RESUME_TIMEOUT` passes
 /// or the start's call fails with no outcome: the update can have started all the same.
 async fn resume(dir: &Path) -> Result<ExitCode, String> {
     // Each line of a set that is behind stands behind the program's name, as every refusal does.

@@ -682,7 +682,7 @@ fn a_resume_refuses_by_the_callers_files_ahead_of_any_connection() {
     }
 }
 
-/// Lays `text` at `file` of `place`, last written at 200 s, behind the acceptance.
+/// Lays `text` at `file` of `place`, last written at 150 s, behind the acceptance.
 fn lay_at(place: &TempDir, file: &str, text: &str) {
     let path = place.path().join(file);
     fs::create_dir_all(path.parent().expect("a directory")).expect("lay the directories");
@@ -758,6 +758,32 @@ fn a_set_that_the_dutys_own_trees_show_to_be_behind_is_refused_with_each_file_na
         &resume(dir.path()),
         &transferred.join("\nfactory-runtime: "),
     );
+    // The order: a standing result ahead of the trees, the trees ahead of the host's clock, and
+    // neither tree read for a closed set.
+    let ahead = placed(&place, &awaiting().replace("2026-", "2999-"), &[ADA_MD]);
+    let output = resume(ahead.path());
+    let said = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(
+        said.contains("kai/form-1.md: it states authority"),
+        "{said}"
+    );
+    let copies = [ADA_MD, LIN_MD, INSTALLED_MD];
+    let text = closed_in_the_assignment(None);
+    lay_at(
+        &place,
+        "runs/form-1/install/attempt-3/instruction.md",
+        &install(3),
+    );
+    let output = resume(placed(&place, &text, &copies).path());
+    assert_eq!(output.status.code(), Some(0), "a closed set: {output:?}");
+    fs::remove_dir_all(place.path().join("runs/form-1/install/attempt-3")).expect("remove it");
+    let result = place.write("result.json", "a result that another run wrote\n");
+    let stands = "an entry stands at the result's path, and the checkpoint holds no result";
+    refused(
+        &resume(dir.path()),
+        &format!("{}: {stands}", result.display()),
+    );
+    fs::remove_file(result).expect("remove the result");
     let at = ["--at", "2026-01-01T00:00:10.000Z"];
     let alone = "next: answer ada version 1\nrevision: none read\n\
         open: timer request 2026-01-01T00:02:00.000Z\n\
@@ -801,7 +827,7 @@ fn a_set_that_the_dutys_own_trees_show_to_be_behind_is_refused_with_each_file_na
     refused(&resume(dir.path()), &unread);
 }
 
-/// The update's input by the engine's own converter:the request's object and the object with
+/// The update's input by the engine's own converter: the request's object and the object with
 /// the one field `record` each decode to their start and encode back to the same bytes, and
 /// a sequence, an object with a field of another name beside the record or beside the request's
 /// two, and a field held twice are each refused, the last three by the field's name. Rejects the
