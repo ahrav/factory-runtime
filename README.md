@@ -1193,8 +1193,9 @@ small adapter, pinned to a runtime release, connects a factory to the runtime.
   callbacks, retries, results and evidence. A reader finds the next safe action in the checkpoint
   without Temporal, and a fresh installation resumes from it with no prior engine history.
 - One lead serves quiet work. Independent work is redistributed ahead of the start of further leads,
-  and after sustained spare capacity the pending duties transfer ahead of the retirement of the extra
-  sessions.
+  and behind a span of spare capacity each lead that the runtime asked for and spare names retires
+  once no duty and no unsettled move names it, an empty one ahead of one whose duties still move or
+  end; a lead's own duties transfer, or end where they stand, ahead of that lead's retirement.
 - Mandatory infrastructure carries OSI-approved licenses. Each release documents its pinned versions
   and their licenses.
 
