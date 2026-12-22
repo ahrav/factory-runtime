@@ -22,8 +22,10 @@ const SHELLS: [(&str, &[&str]); 5] = [
     ("dash", &[]),
     ("busybox", &["sh"]),
 ];
-/// A committer and an instant, for a commit whose name and date no line of the case holds.
+/// A committer and an instant, for a commit that no case tells from another by its name and date.
 const ANYONE: (&str, &str) = ("Anyone", "2026-12-05T09:00:00Z");
+/// The author of every commit and its instant: neither is a committer's, and no line prints them.
+const AUTHOR: (&str, &str) = ("Wren Writer", "2026-11-30T12:00:00Z");
 
 /// `program` in `dir` with an environment of the `PATH` and of git's two configuration variables
 /// alone, so that no setting of the caller, of its user or of the system reaches a case.
@@ -72,9 +74,9 @@ impl World {
     fn git(&self, (name, at): (&str, &str), arguments: &[&str]) -> String {
         let output = command("git", self.dir.path())
             .args(arguments)
-            .env("GIT_AUTHOR_NAME", name)
+            .env("GIT_AUTHOR_NAME", AUTHOR.0)
             .env("GIT_AUTHOR_EMAIL", "someone@example.invalid")
-            .env("GIT_AUTHOR_DATE", at)
+            .env("GIT_AUTHOR_DATE", AUTHOR.1)
             .env("GIT_COMMITTER_NAME", name)
             .env("GIT_COMMITTER_EMAIL", "someone@example.invalid")
             .env("GIT_COMMITTER_DATE", at)
@@ -121,20 +123,22 @@ impl World {
     }
 
     /// Writes the record of a release as step 6 of "The cut" has it: made at the commit that stands,
-    /// and landed by the next one, which the tag and the release's row then name, with the file
-    /// `beside` changed in that one as well where it has a name.
+    /// and landed by the next one, the cutter's, which the tag and the release's row then name,
+    /// with the file `beside` changed in that one as well where it has a name.
     fn cut(&mut self, beside: &str) {
         self.record("local checks", &self.git(ANYONE, &["rev-parse", "HEAD"]));
+        self.write("release/evidence/v0.1.0/checks.md", "The cut's record.\n");
         if !beside.is_empty() {
             self.write(beside, "A change.\n");
         }
-        self.pin = self.land(ANYONE);
+        self.pin = self.land(("Cy Cutter", "2026-12-06T10:00:00Z"));
         self.git(ANYONE, &["tag", "-f", "-a", "v0.1.0", "-m", "v0.1.0"]);
         self.table(&[self.release("current", "-")], ANYONE);
     }
 
     /// Runs the check of the tree under test with `arguments` in `dir` of the repository, under
     /// each shell, holds each run to `status`, and returns what each printed on its two streams.
+    /// The caller's zone is nine hours ahead of UTC, and no instant of the check follows it.
     fn runs(&self, dir: &str, arguments: &[&str], status: i32) -> Vec<(String, String)> {
         let dirs = std::env::var_os("PATH").expect("a PATH stands");
         let stands = |name: &str| std::env::split_paths(&dirs).any(|dir| dir.join(name).is_file());
@@ -142,6 +146,7 @@ impl World {
         for (shell, options) in SHELLS.iter().filter(|(shell, _)| stands(shell)) {
             println!("under {shell}: {arguments:?}");
             let output = command(shell, &self.dir.path().join(dir))
+                .env("TZ", "JST-9")
                 .args(*options)
                 .arg(tree().join("release/status.sh"))
                 .args(arguments)
@@ -155,16 +160,34 @@ impl World {
             let text = |bytes| String::from_utf8(bytes).expect("the check prints UTF-8");
             printed.push((text(output.stdout), text(output.stderr)));
         }
+        assert!(!printed.is_empty(), "no shell stands on the PATH");
         printed
     }
 
     /// Holds the check's status and its last line for the pin and `kinds`, nothing on its standard
     /// error and the repository's directory unchanged, where `case` names what the case planted.
+    /// The last line names the word of each line `fault:` once, in the order of their first print,
+    /// and `current` where none is. The check runs in the directory of the release's records.
     fn holds(&self, case: &str, options: &[&str], kinds: &[&str], status: i32, result: &str) {
         println!("{case}");
         let arguments = [options, &["0.1.0", &self.pin], kinds].concat();
-        for (output, errors) in self.runs("", &arguments, status) {
+        for (output, errors) in self.runs("release/evidence/v0.1.0", &arguments, status) {
             assert_eq!(output.lines().last(), Some(result), "{case}: {output}");
+            let mut words: Vec<&str> = Vec::new();
+            for fault in output
+                .lines()
+                .filter_map(|line| line.strip_prefix("fault: "))
+            {
+                let word = fault.split(':').next().unwrap_or(fault);
+                if !words.contains(&word) {
+                    words.push(word);
+                }
+            }
+            if words.is_empty() {
+                words.push("current");
+            }
+            let begins = format!("result: {}. ", words.join(" "));
+            assert!(result.starts_with(&begins), "{case}: {output}");
             assert_eq!(errors, "", "{case}");
         }
         let changed = self.git(ANYONE, &["status", "--porcelain"]);
@@ -182,16 +205,27 @@ impl World {
 }
 
 /// By hand: 23:30:05 on 1 December five hours behind UTC is 04:30:05 on 2 December, 01:15 on
-/// 3 December two hours ahead of it is 23:15 on 2 December, and 22:00 on 31 December three hours
-/// behind it is 01:00 on 1 January. The record landed by the merge, whose committer is not its
-/// commit's. The check reads the view from a directory below the repository's top.
+/// 3 December two hours ahead of it is 23:15 on 2 December, 12:00 on 4 December nine hours ahead
+/// of it is 03:00 on that day, and 22:00 on 31 December three hours behind it is 01:00 on
+/// 1 January. The record of local checks landed by the merge, whose committer is not its
+/// commit's; the record of recovery, made on another platform, landed later with its row, which
+/// changed the table of records and not the first record's landing. The check reads the view
+/// from a directory below the repository's top.
 #[test]
 fn a_current_release_prints_each_line_whole() {
     let world = World::new();
+    let pin = &world.pin;
+    let records = format!(
+        "{RECORDS}\nlocal checks\t0.1.0\t{pin}\tLinux aarch64\tchecks.md\n\
+         recovery\t0.1.0\t{pin}\tLinux x86_64\trecovery.md\n"
+    );
+    world.write("release/evidence/v0.1.0/records.tsv", &records);
+    world.write("release/evidence/v0.1.0/recovery.md", "A record.\n");
+    world.land(("Rae Recorder", "2026-12-04T12:00:00+09:00"));
     let limits = [world.release("current", "issue 7, issue 12")];
     world.table(&limits, ("Tess Table", "2026-12-31T22:00:00-03:00"));
     world.write("docs/later.md", "A later change.\n");
-    let (view, pin) = (world.land(ANYONE), &world.pin);
+    let view = world.land(ANYONE);
     let due = format!(
         "view: {view}, the commit at refs/remotes/origin/main, committed 2026-12-05T09:00:00Z by \
          Anyone\n\
@@ -201,21 +235,63 @@ fn a_current_release_prints_each_line_whole() {
          local checks: release/evidence/v0.1.0/checks.md, on Linux aarch64; its run is no older \
          than its commit, 2026-12-02T04:30:05Z by Ada Author, and no younger than its landing, \
          2026-12-02T23:15:00Z by Lin Lander\n\
+         recovery: release/evidence/v0.1.0/recovery.md, on Linux x86_64; its run is no older \
+         than its commit, 2026-12-02T04:30:05Z by Ada Author, and no younger than its landing, \
+         2026-12-04T03:00:00Z by Rae Recorder\n\
          {}\n",
         world.current()
     );
-    for (output, _) in world.runs("docs", &["0.1.0", pin, "local checks"], 0) {
+    let kinds = ["0.1.0", pin, "local checks", "recovery"];
+    for (output, _) in world.runs("docs", &kinds, 0) {
+        assert_eq!(output, due);
+    }
+    // The reader's platform is held to the record of each kind: one was made on each of the two.
+    let mismatched = "result: mismatched. It grants no use.";
+    for platform in ["Linux aarch64", "Linux x86_64"] {
+        let target = ["--platform", platform];
+        world.holds(platform, &target, &kinds[2..], 1, mismatched);
+    }
+}
+
+/// A release cut by step 6 of "The cut", whose row names no issue: the record's run is no older
+/// than the commit below the pin, which its row names, and no younger than the pin, which landed
+/// it. The view is the commit at another ref, and no `main` as fetched stands in the clone.
+#[test]
+fn a_release_cut_with_its_record_prints_each_line_whole() {
+    let mut world = World::new();
+    world.cut("");
+    let (view, pin) = (world.git(ANYONE, &["rev-parse", "HEAD"]), &world.pin);
+    let (topic, main) = ("refs/remotes/origin/topic", "refs/remotes/origin/main");
+    world.git(ANYONE, &["update-ref", topic, &view]);
+    world.git(ANYONE, &["update-ref", "-d", main]);
+    let due = format!(
+        "view: {view}, the commit at {topic}, committed 2026-12-05T09:00:00Z by Anyone\n\
+         release: the tag v0.1.0 names the pinned commit {pin}\n\
+         status: current; the table last changed 2026-12-05T09:00:00Z by Anyone\n\
+         local checks: release/evidence/v0.1.0/checks.md, on Linux aarch64; its run is no older \
+         than its commit, 2026-12-05T09:00:00Z by Anyone, and no younger than its landing, \
+         2026-12-06T10:00:00Z by Cy Cutter\n\
+         {}\n",
+        world.current()
+    );
+    let call = ["--ref", topic, "0.1.0", pin, "local checks"];
+    for (output, _) in world.runs("", &call, 0) {
         assert_eq!(output, due);
     }
 }
 
-/// By hand: 23:59:59 on 6 December one hour behind UTC is 00:59:59 on 7 December.
+/// By hand: 23:59:59 on 6 December one hour behind UTC is 00:59:59 on 7 December. The view is a
+/// later commit than the table's landing, and the clone's own branch and working tree stand at
+/// the pin, where neither table nor record stands: the check reads the view alone.
 #[test]
 fn a_withdrawal_prints_its_issue_and_its_bound_whole() {
     let world = World::new();
     let by = ("Wim Warden", "2026-12-06T23:59:59-01:00");
     let record = format!("0.1.0\t{}\tlocal checks\twithdrawn\tissue 9", world.pin);
     world.table(&[world.release("withdrawn", "issue 7"), record], by);
+    world.write("docs/later.md", "A later change.\n");
+    world.land(ANYONE);
+    world.git(ANYONE, &["reset", "-q", "--hard", &world.pin]);
     let bound = "no later than the table's last change, 2026-12-07T00:59:59Z by Wim Warden";
     let due = [
         format!("fault: withdrawn: the release v0.1.0, by issue 7; {bound}"),
@@ -251,6 +327,22 @@ fn a_release_with_nothing_against_it_reads_current() {
     world.cut("");
     let current = world.current();
     world.holds("a record made below the pin", &[], &kinds, 0, &current);
+    // Each other kind's record is the file that "The records" of docs/RELEASING.md names for it.
+    let files = [
+        ("recovery", "recovery.md"),
+        ("rollback", "rollback.md"),
+        ("budgets", "budgets.md"),
+        ("rollback rehearsal", "rehearsal.md"),
+    ];
+    for (kind, file) in files {
+        let world = World::new();
+        let row = format!("{kind}\t0.1.0\t{}\tLinux aarch64\t{file}", world.pin);
+        let records = format!("{RECORDS}\n{row}\n");
+        world.write("release/evidence/v0.1.0/records.tsv", &records);
+        world.write(&format!("release/evidence/v0.1.0/{file}"), "A record.\n");
+        world.land(ANYONE);
+        world.holds(kind, &[], &[kind], 0, &world.current());
+    }
 }
 
 #[test]
@@ -260,10 +352,20 @@ fn a_withdrawn_release_or_record_reads_withdrawn() {
     let record = format!("0.1.0\t{}\tlocal checks\twithdrawn\tissue 9", world.pin);
     world.table(&[world.release("current", "-"), record], ANYONE);
     world.holds("the record's row", &[], &["local checks"], 1, withdrawn);
+    let other = "a".repeat(40);
+    let record = format!("0.1.0\t{other}\tlocal checks\twithdrawn\tissue 9");
+    world.table(&[world.release("current", "-"), record], ANYONE);
+    let elsewhere = "result: mismatched withdrawn. It grants no use.";
+    let kinds = ["local checks"];
+    world.holds("the row at another commit", &[], &kinds, 1, elsewhere);
+    // A record that does not stand keeps its withdrawal: two faults, in the order the lines come.
+    let both = "result: withdrawn missing. It grants no use.";
+    let record = format!("0.1.0\t{}\trollback\twithdrawn\tissue 9", world.pin);
+    world.table(&[world.release("current", "-"), record], ANYONE);
+    world.holds("the row of no record", &[], &["rollback"], 1, both);
     world.table(&[world.release("withdrawn", "issue 7")], ANYONE);
     world.holds("the release's row", &[], &[], 1, withdrawn);
     // Three faults of two words, in the order the lines come.
-    let both = "result: withdrawn missing. It grants no use.";
     world.holds("two words", &[], &["rollback", "budgets"], 1, both);
 }
 
@@ -275,19 +377,26 @@ fn a_withdrawal_that_breaks_the_tables_form_reads_missing() {
         "0.1.0\tlocal checks\twithdrawn\tissue 9".to_owned(),
         format!("0.1.0\t{pin}\tLocal checks\twithdrawn\tissue 9"),
         format!("v0.1.0\t{pin}\tlocal checks\twithdrawn\tissue 9"),
+        // A kind's row stands only to withdraw its record.
+        format!("0.1.0\t{pin}\tlocal checks\tcurrent\t-"),
     ];
-    for row in rows {
+    let missing = "result: missing. It grants no use.";
+    for row in &rows {
         world.table(&[world.release("current", "-"), row.clone()], ANYONE);
-        let missing = "result: missing. It grants no use.";
-        world.holds(&row, &[], &["local checks"], 1, missing);
+        world.holds(row, &[], &["local checks"], 1, missing);
     }
+    // A sound withdrawal beside a broken row is read still.
+    let rows = [world.release("withdrawn", "issue 7"), rows[0].clone()];
+    world.table(&rows, ANYONE);
+    let both = "result: missing withdrawn. It grants no use.";
+    world.holds("a withdrawn release beside a broken row", &[], &[], 1, both);
 }
 
 /// Each case plants one fault on a world of its own.
 #[test]
 fn what_does_not_stand_reads_missing() {
     type Plant = fn(&World);
-    let cases: [(&str, &[&str], Plant); 16] = [
+    let cases: [(&str, &[&str], Plant); 18] = [
         ("no table", &[], |world| {
             let table = world.dir.path().join("release/status.tsv");
             fs::remove_file(table).expect("the table is removed");
@@ -297,6 +406,11 @@ fn what_does_not_stand_reads_missing() {
             let row = world.release("current", "-");
             let names = "version\tcommit\tsubject\tstate\tcause";
             world.write("release/status.tsv", &format!("{names}\n{row}\n"));
+            world.land(ANYONE);
+        }),
+        ("a first line of the names and one more", &[], |world| {
+            let row = world.release("current", "-");
+            world.write("release/status.tsv", &format!("{NAMES}\tday\n{row}\n"));
             world.land(ANYONE);
         }),
         ("no row", &[], |world| {
@@ -321,6 +435,13 @@ fn what_does_not_stand_reads_missing() {
             world.table(&[world.release("current", "-"), row], ANYONE);
         }),
         ("a kind with no record", &["rollback"], |_| {}),
+        ("a record of another version", &["local checks"], |world| {
+            let pin = &world.pin;
+            let row = format!("local checks\t0.2.0\t{pin}\tLinux aarch64\tchecks.md");
+            let records = format!("{RECORDS}\n{row}\n");
+            world.write("release/evidence/v0.1.0/records.tsv", &records);
+            world.land(ANYONE);
+        }),
         ("another kind's record", &["recovery"], |world| {
             world.record("recovery", &world.pin);
             world.land(ANYONE);
@@ -370,7 +491,7 @@ fn what_does_not_stand_reads_missing() {
 #[test]
 fn what_differs_from_the_readers_pin_reads_mismatched() {
     type Plant = fn(&mut World, &str);
-    let cases: [(&str, &[&str], &[&str], Plant); 8] = [
+    let cases: [(&str, &[&str], &[&str], Plant); 9] = [
         (
             "a record made below a pin that changes another file",
             &[],
@@ -417,6 +538,12 @@ fn what_differs_from_the_readers_pin_reads_mismatched() {
             &["local checks"],
             |_, _| {},
         ),
+        (
+            "a platform that the record's begins with",
+            &["--platform", "Linux"],
+            &["local checks"],
+            |_, _| {},
+        ),
     ];
     for (case, options, kinds, plant) in cases {
         let mut world = World::new();
@@ -433,9 +560,11 @@ fn what_differs_from_the_readers_pin_reads_mismatched() {
 fn a_call_that_runs_no_check_ends_at_status_2() {
     let world = World::new();
     let pin = world.pin.as_str();
-    let calls: [&[&str]; 6] = [
+    let long = format!("{pin}0");
+    let calls: [&[&str]; 7] = [
         &[],
         &["0.1.0", &pin[..39]],
+        &["0.1.0", &long],
         &["v0.1.0", pin],
         &["--ref", "refs/remotes/origin/none", "0.1.0", pin],
         &["--within", "3", "0.1.0", pin],
