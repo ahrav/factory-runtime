@@ -801,12 +801,13 @@ Stop every worker of the installation that the duty leaves first, and resume one
 The resumed update installs its version at the target ahead of anything else, reads the target,
 and goes on as the checkpoint had it. `resume` ends at status 0 once that install returned, or
 with nothing started where the update is closed; at status 1 with one line where it refuses,
-where the server holds an update of the id, or where the target stores a higher version, since
-the checkpoint is then behind, and with one line for each instruction beside the result that
-states a version above the set's, which a raise behind the export leaves there, and an earlier
-duty of the id or an earlier resume can as well; and at status 3 where 15 seconds bring no
-outcome, which `record` settles once a worker answers. [docs/MIGRATION.md](docs/MIGRATION.md)
-gives what must finish ahead of a migration, what the new version fences and what a result says.
+where the server holds an update of the id, where the target stores a higher version, since
+the checkpoint is then behind, or where no install returned by the request's deadline, and with
+one line for each instruction beside the result that states a version above the set's, which a
+raise behind the export leaves there, and an earlier duty of the id or an earlier resume can as
+well; and at status 3 where 15 seconds bring no outcome, which `record` settles once a worker
+answers. [docs/MIGRATION.md](docs/MIGRATION.md) gives what must finish ahead of a migration, what
+the new version fences and what a result says.
 
 ## What the runtime owns
 

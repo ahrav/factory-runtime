@@ -309,8 +309,9 @@ fn counted() -> String {
 /// The result a resumed duty ends with, by whether an answer counted in the record read in and
 /// by what the resume's read finds (the maintainers' correction of the ticket). With the owner's
 /// counted: the change found completes the update in the owner's name, and never in that of
-/// `kai`, who holds the duty and never answered; found absent, or left unread by a close, it
-/// fails at the application with what the read stated. With none counted: the change found
+/// `kai`, who holds the duty and never answered; found absent, or found by a close, it
+/// fails at the application with what the read stated; and a close whose install did not return,
+/// failed or of unknown end, ends the duty with no result. With none counted: the change found
 /// completes nothing until the owner's answer under version 2 counts, and with no answer the
 /// update fails at the assignment with nothing said of the target; an answer ahead of the read
 /// is refused. Rejects a result that names the holder of the entry of unknown end, a completed
@@ -342,9 +343,11 @@ fn a_result_behind_a_resume_names_the_answer_that_counted_last_or_nobody() {
     let ended = resumed(&set, "125", &late);
     assert_eq!(ended.result().cloned(), failed(Stated::Applied(evidence)));
     holds(&ended, &ended.read_out());
-    let unread = (Some(installed(5, Acted::Failed(None))), "125.750");
-    let ended = resumed(&set, "125", &[late[0].clone(), unread]);
-    assert_eq!(ended.result().cloned(), failed(Stated::Unread));
+    // With no return of the close's install nothing shows that the duty lives here.
+    for end in [failure(5), lost(5)] {
+        let ended = resumed(&set, "125", &[late[0].clone(), (end, "125.750")]);
+        ends_with_no_reply(&ended, 3, NO_RETURN);
+    }
 
     let set = awaiting();
     let ada = |version: u64| {
@@ -457,64 +460,182 @@ fn a_refused_install_of_the_raised_version_closes_with_no_reply_and_next_says_wh
     printed(&next(dir.path(), &[]), line);
 }
 
-/// Before the first install returns after a resume, a refusal ends the duty without a reply,
-/// regardless of the refused install's version. After the first install returns, a refusal opens
-/// a closing install.
+fn failure(number: usize) -> Option<Event> {
+    Some(installed(number, Acted::Failed(None)))
+}
+
+fn refusal(number: usize) -> Option<Event> {
+    Some(installed(number, Acted::Refused(None)))
+}
+
+/// An install whose refusal at the target is lost with its attempt's heartbeat.
+fn lost(number: usize) -> Option<Event> {
+    let reason = "it missed its heartbeat".to_owned();
+    Some(installed(number, Acted::Unknown(reason)))
+}
+
+fn install(number: usize, version: u64, closing: bool) -> Open {
+    Open::Install {
+        number,
+        version,
+        closing,
+    }
+}
+
+/// Holds `record`, which reads in as itself, to the version that stands, its holder and the one
+/// action it keeps open beside its timers.
+#[track_caller]
+fn stands(record: &Record, version: u64, holder: Option<&str>, action: &[Open]) {
+    assert_eq!((record.version(), record.holder()), (version, holder));
+    let timer = |item: &Open| matches!(item, Open::Timer { .. });
+    let named: Vec<Open> = (record::open(record).into_iter())
+        .filter(|item| !timer(item))
+        .collect();
+    assert_eq!(named, action);
+    holds(record, &record.read_out());
+}
+
+/// Holds `record` to the end of a resume with no reply: closed at `version` with no result, no reply and
+/// nothing open, at a safe pause, and `resume` told so by a line that begins with `why`.
+#[track_caller]
+fn ends_with_no_reply(record: &Record, version: u64, why: &str) {
+    assert_eq!((record.stage(), record.version()), (None, version));
+    assert_eq!((record.result(), record.replied()), (None, None));
+    assert_eq!(record::open(record), Vec::new());
+    record::safe_pause(record).expect("nothing is owed on this installation");
+    holds(record, &record.read_out());
+    let line = format!(
+        "{why} version {version}, which the resume raised; the record holds no result, and none \
+         follows from this installation"
+    );
+    assert_eq!(record::raised(&record.read_out(), version), Some(Err(line)));
+}
+
+const REFUSED: &str = "the target refused";
+const NO_RETURN: &str = "no install had returned by the request's deadline under";
+
+/// A transfer in the time of the install that a resume opened first is refused with that install
+/// named, also over the retry behind a lost refusal, so the retry meets the target's refusal and
+/// the duty ends with no reply. Behind the install's return the transfer is taken, and a refusal
+/// closes the duty as it closes any other. Rejects a transfer that takes version 3, which a
+/// target two versions ahead of the set admits as equal, and a fence that outlives the return.
 #[test]
-fn a_refusal_ahead_of_any_return_ends_a_resumed_duty_whichever_version_it_carries() {
-    let refusal = |number| Some(installed(number, Acted::Refused(None)));
-    let failure = |number| Some(installed(number, Acted::Failed(None)));
-    let transfer = Some(Event::Transfer {
+fn a_transfer_waits_for_the_return_of_an_install_behind_the_resume() {
+    let refused = |mut record: Record, number: usize, at: &str| {
+        let before = record.clone();
+        let line = format!(
+            "the duty resumes at version 2 and takes no other until its install returns: action \
+             {number} (install) reads open"
+        );
+        assert_eq!(record.admission("kai", 2), Some(line.clone()));
+        assert_eq!(record.transfer("kai", 2, moment(&t(at))), Err(line));
+        assert_eq!(record, before);
+    };
+    let first = (None, "10.500");
+    let course = [first.clone(), (lost(2), "12"), (refusal(3), "13")];
+    refused(resumed(&awaiting(), "10", &course[..1]), 2, "11");
+    refused(resumed(&awaiting(), "10", &course[..2]), 3, "12.500");
+    ends_with_no_reply(&resumed(&awaiting(), "10", &course), 2, REFUSED);
+
+    let transfer = Event::Transfer {
         to: "kai".to_owned(),
         expect: 2,
-    });
-    let first = (None, "10.500");
-    let moved = [first.clone(), (transfer.clone(), "11"), (refusal(3), "12")];
-    let duty = [(None, "19.500"), (None, "20"), (refusal(3), "21")];
-    let request = [(None, "119.500"), (None, "120"), (refusal(3), "121")];
-    let failed = [
-        first.clone(),
-        (failure(2), "11"),
-        (failure(3), "12"),
-        (failure(4), "13"),
-        (None, "20"),
-        (refusal(5), "21"),
-    ];
-    let courses = [
-        ("a transfer", "10", &moved[..]),
-        ("the duty's deadline", "19", &duty),
-        ("the request's deadline", "119", &request),
-        ("three failed installs", "10", &failed),
-    ];
-    let line =
-        "the target refused version 3, which took the place of the resume's version 2 ahead \
-        of its install's return; the record holds no result, and none follows from this \
-        installation";
-    for (name, start, history) in courses {
-        let ended = resumed(&awaiting(), start, history);
-        assert_eq!((ended.stage(), ended.version()), (None, 3), "{name}");
-        assert_eq!((ended.result(), ended.replied()), (None, None), "{name}");
-        assert_eq!(record::open(&ended), Vec::new(), "{name}");
-        assert_eq!(ended.ended().as_deref(), Some(line), "{name}");
-        record::safe_pause(&ended).expect(name);
-        holds(&ended, &ended.read_out());
-        let seen = record::raised(&ended.read_out(), 2);
-        assert_eq!(seen, Some(Err(line.to_owned())), "{name}");
-    }
-
+    };
     let ordinary = [
         first,
         (Some(installed(2, returned())), "10.750"),
-        (transfer, "11"),
+        (Some(transfer), "11"),
         (refusal(4), "12"),
     ];
+    let moved = resumed(&awaiting(), "10", &ordinary[..3]);
+    stands(&moved, 3, Some("kai"), &[install(4, 3, false)]);
     let closing = resumed(&awaiting(), "10", &ordinary);
-    let close = Open::Install {
-        number: 5,
-        version: 4,
-        closing: true,
-    };
-    assert_eq!(record::open(&closing), [close]);
+    stands(&closing, 4, None, &[install(5, 4, true)]);
+}
+
+/// A task at or behind the duty's deadline, 20 s, hands nothing on while the install that a
+/// resume opened at 19.5 s is open, nor behind an end that is no return: the retry's refusal ends
+/// the duty with no reply, and a return, also a retry's, brings the handoff in its own task.
+/// Rejects a handoff that takes version 3 at the deadline, and one that the wait loses.
+#[test]
+fn the_duty_deadlines_handoff_waits_for_the_return_of_an_install_behind_the_resume() {
+    let course = [
+        (None, "19.500"),
+        (None, "20"),
+        (lost(2), "21"),
+        (refusal(3), "22"),
+    ];
+    for (tasks, number) in [(2, 2), (3, 3)] {
+        let held = resumed(&awaiting(), "19", &course[..tasks]);
+        stands(&held, 2, Some("ada"), &[install(number, 2, false)]);
+    }
+    ends_with_no_reply(&resumed(&awaiting(), "19", &course), 2, REFUSED);
+    for tasks in [2, 3] {
+        let back = (Some(installed(tasks, returned())), "22");
+        let history = [&course[..tasks], &[back]].concat();
+        let handed = resumed(&awaiting(), "19", &history);
+        stands(&handed, 3, Some("lin"), &[install(tasks + 1, 3, false)]);
+    }
+}
+
+/// A task at or behind the request's deadline, 120 s, takes no version while the install that a
+/// resume opened at 119.5 s is open: its refusal ends the duty with no reply, and so does an end
+/// that is no return, with no further attempt; its return brings the close, whose read fixes the
+/// failed result. Rejects a close that takes version 3 at the deadline, a retry behind it, and a
+/// wait that leaves a duty that is not stale with no result.
+#[test]
+fn the_request_deadlines_close_waits_for_the_end_of_the_install_behind_the_resume() {
+    let course = |end| [(None, "119.500"), (None, "120"), (end, "121")];
+    let held = resumed(&awaiting(), "119", &course(None));
+    stands(&held, 2, Some("lin"), &[install(2, 2, false)]);
+    ends_with_no_reply(
+        &resumed(&awaiting(), "119", &course(refusal(2))),
+        2,
+        REFUSED,
+    );
+    for end in [lost(2), failure(2)] {
+        ends_with_no_reply(&resumed(&awaiting(), "119", &course(end)), 2, NO_RETURN);
+    }
+    let closing = resumed(&awaiting(), "119", &course(Some(installed(2, returned()))));
+    stands(&closing, 3, None, &[install(3, 3, true)]);
+    let rest = [
+        (installed(3, returned()), "121.500"),
+        (found(4, "absent"), "122"),
+    ];
+    let done = rest.iter().fold(closing, step);
+    assert_eq!(done.result(), Some(&Err((Stage::Assignment, None))));
+    holds(&done, &done.read_out());
+}
+
+/// Three failed installs behind a resume leave version 2 standing with its timers alone: neither
+/// a transfer nor the duty's deadline takes a further version, and the request's deadline ends
+/// the duty with no reply. No end of the three says that the target would have admitted it, and
+/// version 3 could be admitted as equal. Rejects a further version behind spent attempts, and a
+/// result where nothing showed that the duty lives here.
+#[test]
+fn a_resume_whose_installs_all_failed_takes_no_further_version_and_ends_with_no_reply() {
+    let course = [
+        (None, "10.500"),
+        (failure(2), "11"),
+        (lost(3), "12"),
+        (failure(4), "13"),
+        (None, "20"),
+        (None, "120"),
+    ];
+    let spent = resumed(&awaiting(), "10", &course[..5]);
+    stands(&spent, 2, Some("ada"), &[]);
+    let line = "the duty resumes at version 2 and takes no other until its install returns: \
+        action 4 (install) reads failed";
+    assert_eq!(spent.refusal("kai", 2).as_deref(), Some(line));
+    let ended = resumed(&awaiting(), "10", &course);
+    ends_with_no_reply(&ended, 2, NO_RETURN);
+    let dir = checkpoint(&ended.read_out(), &[ADA_MD]);
+    let line = format!(
+        "next: none /updates/result.json; {NO_RETURN} version 2, which the resume raised; the \
+         record holds no result, and none follows from this installation\nrevision: none read\n"
+    );
+    printed(&next(dir.path(), &[]), &line);
+    ends_with_no_reply(&resumed(&awaiting(), "10", &course), 2, NO_RETURN);
 }
 
 #[test]
@@ -537,9 +658,12 @@ fn a_transfer_that_expects_the_resumes_version_passes_the_validator_in_the_first
     assert!(!start.handoff_due());
     assert_eq!(start.admission("kai", 3), None);
     assert!(start.admission("kai", 4).is_some());
-    assert_eq!(start.transfer("kai", 3, moment(&t("30.500"))), Ok(()));
-    assert_eq!((start.version(), start.holder()), (4, Some("kai")));
-    assert!(start.admission("ada", 5).is_some());
+    let line = "the duty resumes at version 3 and takes no other until its install returns: \
+        action 3 (install) reads open";
+    let refused = start.transfer("kai", 3, moment(&t("30.500")));
+    assert_eq!(refused, Err(line.to_owned()));
+    assert_eq!((start.version(), start.holder()), (3, Some("lin")));
+    assert_eq!(start.admission("ada", 4).as_deref(), Some(line));
 }
 
 #[test]
@@ -613,10 +737,12 @@ fn placed(place: &TempDir, text: &str, copies: &[(&str, &str, &str)]) -> TempDir
 /// The refusals that the caller's own files show, each in the order the usage gives, at status 1
 /// with one line and with no server named, so nothing is started: a set that is not whole, a
 /// record outside a safe pause, a duty that waits for its timers alone, with `next`'s line, a
-/// result that stands and that the set lacks, over an open record and a closed one, and a host
-/// whose clock is behind the set. A closed record ends at status 0 with how it ended, also where
-/// its own result stands. An open set that nothing refuses goes on to the connection. Rejects a
-/// resume over a standing result, one that starts a closed update, and one that asks a server
+/// request whose target leads through a link into the runtime's runs, by the laying's own check,
+/// which a corrected tree passes, a result that stands and that the set lacks, over an open record
+/// and a closed one, and a host whose clock is behind the set. A closed record ends at status 0 with
+/// how it ended, also where its own result stands. An open set that nothing refuses goes on to the
+/// connection. Rejects a resume over a standing result, one that starts a closed update, one that
+/// leaves the request's paths to the laying, with the id spent, and one that asks a server
 /// ahead of the files.
 #[test]
 fn a_resume_refuses_by_the_callers_files_ahead_of_any_connection() {
@@ -654,6 +780,21 @@ fn a_resume_refuses_by_the_callers_files_ahead_of_any_connection() {
         said.starts_with("factory-runtime: TEMPORAL_ADDRESS"),
         "{said}"
     );
+
+    // The request's target leads through a link into the runtime's directory of runs.
+    fs::create_dir_all(place.path().join("runs/board")).expect("make a run's directory");
+    let link = place.path().join("board");
+    std::os::unix::fs::symlink(place.path().join("runs/board"), &link).expect("lay a link");
+    let within = fs::canonicalize(place.path()).expect("the place stands");
+    let led = format!(
+        "record.json: field `target`: expected a path outside {}/runs",
+        within.display()
+    );
+    refused(&resume(dir.path()), &at(&dir, &led));
+    fs::remove_file(link).expect("remove the link");
+    let output = resume(dir.path());
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(said.contains("TEMPORAL_ADDRESS"), "{said}");
     let ahead = set(&awaiting().replace("2026-", "2999-"), &copies);
     let output = resume(ahead.path());
     let said = String::from_utf8_lossy(&output.stderr);

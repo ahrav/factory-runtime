@@ -109,10 +109,11 @@ resume: starts the duty of the checkpoint directory --from names on a server tha
 update of its id, under the next authority version and the original deadlines, and restores no
 file. It ends at 0 once the install of that version returned, or with nothing started where the
 update is closed; at 1 where it refuses, in this order: a set that is not whole, a record
-outside a safe pause, a result that stands and that the set lacks, an instruction beside the
-result that states a version above the set's, one line for each, a clock behind the record's
-last moment, an update of the id on the server, a start the update refused, an install the
-target refused; and at 3 with no outcome in 15 seconds, which record settles.";
+outside a safe pause, a path of the request that its laying would refuse here, a result that
+stands and that the set lacks, an instruction beside the result that states a version above the
+set's, one line for each, a clock behind the record's last moment, an update of the id on the
+server, a start the update refused, an install the target refused, or none that returned by the
+request's deadline; and at 3 with no outcome in 15 seconds, which record settles.";
 
 fn main() -> ExitCode {
     let Some(args) = std::env::args_os()

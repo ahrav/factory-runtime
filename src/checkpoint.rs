@@ -292,15 +292,20 @@ pub fn next(dir: &Path, at: impl FnOnce() -> SystemTime) -> Result<String, Strin
 
 /// The record of the checkpoint at `dir` that a resume starts from or, where it is closed, ends
 /// with (the parent's D7). It checks the set by [`check`], and refuses in this order a record
-/// outside a safe pause, one that waits for its timers alone, as [`next`] does, one with no
-/// result where an entry stands at the result's path, since the set is behind that result, and
-/// an open one that [`behind`] finds a higher version beside, with its lines. It reads the
-/// directory, looks up that one path and reads the duty's own trees.
+/// outside a safe pause, one that waits for its timers alone, as [`next`] does, an open one whose
+/// request's paths [`Request::check_paths`] refuses here, as the laying would with the id spent,
+/// one with no result where an entry stands at the result's path, since the set is behind that
+/// result, and an open one that [`behind`] finds a higher version beside, with its lines. It
+/// reads the directory, looks up the request's paths and reads the duty's own trees.
 pub fn resumable(dir: &Path) -> Result<Record, String> {
     let refused = |problem: String| fault(&dir.join("record.json"), problem);
     let record = check(dir)?;
     record::safe_pause(&record).map_err(refused)?;
     record::stalled(&record).map_err(refused)?;
+    if record.stage().is_some() {
+        let paths = record.request().check_paths();
+        paths.map_err(|e| refused(e.to_string()))?;
+    }
     let result = record.request().result();
     match result.symlink_metadata() {
         Ok(_) if record.replied() != Some(true) => {

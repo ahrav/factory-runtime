@@ -55,8 +55,10 @@ holds each entry to the others, and refuses a text by the field where one does n
   transfer to another name than the holder before, one that a transfer takes (an id of at most
   200 bytes), or by the duty's deadline to the successor,
   once and at or behind that deadline, in the first task at or behind it that found the duty
-  held, so that no entry of a later millisecond than the deadline's stands ahead of it
-  (`a_handoff_stands_behind_no_task_that_read_the_duty_deadline_ahead_of_it`), and no transfer
+  held, so that no entry of a later millisecond than the deadline's stands ahead of it, but for
+  those of the time in which the version a resume raised waited for its install's return
+  (`a_handoff_stands_behind_no_task_that_read_the_duty_deadline_ahead_of_it`,
+  `resume::the_duty_deadlines_handoff_waits_for_the_return_of_an_install_behind_the_resume`), and no transfer
   ahead of it in the line of versions stands at a later millisecond, though it ties the
   handoff's (`a_claimed_handoff_stands_behind_no_transfer_behind_the_duty_deadlines_millisecond`),
   each at no moment ahead of the one before and none behind
@@ -67,7 +69,8 @@ holds each entry to the others, and refuses a text by the field where one does n
   (`each_kind_of_issue_30s_entries_reads_in_as_its_history_writes_it`). The holder is the last
   version's, none under the close's. The first version states no
   `installed_at`; a later one states it where its install returned, at or behind its own step,
-  none behind the request's deadline but the close's, and at or ahead of the next version's
+  none behind the request's deadline but the close's or, with the close at that same moment, that
+  of the version a resume raised, and at or ahead of the next version's
   step (issue 29)
   (`a_text_that_no_record_reads_out_as_is_refused`,
   `a_transferred_duty_reads_in_as_its_history_writes_it_and_each_refusal_holds`,
@@ -138,7 +141,9 @@ holds each entry to the others, and refuses a text by the field where one does n
   target under a running version is followed by the close's entries alone, and the close's
   last end fixes the result; a revision stands on a read beside its evidence alone; and each
   action states an end moment exactly where its outcome is an end, at or behind its start and
-  none behind the request's deadline but with the duty's end or under the close's version. A
+  none behind the request's deadline but with the duty's end, under the close's version or on an
+  install of the version a resume raised, whose end that deadline waits for
+  (`resume::the_request_deadlines_close_waits_for_the_end_of_the_install_behind_the_resume`). A
   stage that runs keeps an entry open: the application an application or a read, the
   verification a read or a later version's install, which may spend its attempts and leave the
   duty moving, and the close its own; a closed duty keeps none, since the duty's end ends each
@@ -162,7 +167,9 @@ holds each entry to the others, and refuses a text by the field where one does n
   as its history writes it (`each_kind_of_issue_29s_entries_reads_in_as_its_history_writes_it`).
 - `open`: an open assignment keeps the duty's timer exactly until a task has read the duty's
   deadline, which leaves the duty with the successor or a later holder: the timer stands beside
-  no version by the deadline and no entry behind the deadline, and it is gone only beside a
+  no version by the deadline and no entry behind the deadline, but for a duty whose version a
+  resume raised and whose install has not returned, which reads no deadline, and it is gone only
+  beside a
   version by the deadline, where the successor held the duty at the deadline, or behind a
   counted answer whose stage a later version gave back to the assignment at or behind that
   deadline, since that version's task reads the deadline over the stage with no handoff
@@ -327,12 +334,14 @@ prints:
   (`an_awaited_answer_prints_answer_then_lay_then_reply_as_the_deadlines_fall_due`).
 
 `none` speaks of the read-out, which is what a checkpoint holds, and never of the disk. A closed
-record with no `result` has two meanings, which its entries tell apart, and the line says which.
+record with no `result` has three meanings, which its entries tell apart, and the line says which.
 Where the target refused an install of a resumed duty before any install behind that resume had
 returned, the duty ended with no reply: the line names the refused version, and says that the
 record holds no result and that none follows from that installation
-(`resume::a_refused_install_of_the_raised_version_closes_with_no_reply_and_next_says_which`,
-`resume::a_refusal_ahead_of_any_return_ends_a_resumed_duty_whichever_version_it_carries`).
+(`resume::a_refused_install_of_the_raised_version_closes_with_no_reply_and_next_says_which`).
+Where no install behind the resume had returned by the request's deadline, and none was refused,
+the duty ended so as well, and the line says that
+(`resume::a_resume_whose_installs_all_failed_takes_no_further_version_and_ends_with_no_reply`).
 Else the reply ended with no result written, and the line says so
 also where a file stands at the result's path, since the writer publishes ahead of the
 acknowledgement that failed; the operator reads the result's path
@@ -374,10 +383,10 @@ base two states pass it:
   behind it, by `next`);
 - the duty is closed, its reply has ended and no entry reads `open`
   (`an_export_at_each_safe_pause_holds_the_list_and_none_is_written_over_an_application`), or the
-  target refused an install behind its resume before any had returned, over whose entry of
+  duty ended with no install behind its resume returned, refused or not, over whose entry of
   unknown end nothing is owed any more
   (`resume::a_refused_install_of_the_raised_version_closes_with_no_reply_and_next_says_which`,
-  `resume::a_refusal_ahead_of_any_return_ends_a_resumed_duty_whichever_version_it_carries`).
+  `resume::a_resume_whose_installs_all_failed_takes_no_further_version_and_ends_with_no_reply`).
 
 An export in the middle of an action is refused: the set would name the action as open with its
 effect unread, and no reader could state a safe next action from it, since the record cannot
@@ -565,7 +574,10 @@ the export and the stop of the workers the duty can move on, and the set does no
 window stays open, and "A set that is behind" below says what a resume finds of it.
 
 A duty whose working directory is lost, its instructions and its evidence, is not resumed by this
-release of the command.
+release of the command. A duty that keeps nothing but its timers open, since the installs of its
+version spent their attempts, has no resume either: `resume` refuses it with `next`'s line, so
+it ends with the installation that holds it
+(`resume::a_resume_refuses_by_the_callers_files_ahead_of_any_connection`).
 
 ### The resume
 
@@ -592,11 +604,15 @@ where that version is the first its name holds, as behind the handoff
 a set that is not whole, a record outside a safe pause or one that waits for its timers alone, a
 result that stands at the result's path and that the set's record lacks, over an open record or a
 closed one, a set that the duty's own trees show to be behind, with one line for each file, and a
-host whose clock is behind the record's last moment. A closed record starts
+host whose clock is behind the record's last moment. Behind the pause and ahead of the result it
+holds an open record's request to the check that a laying makes of its paths, and refuses with
+that check's line a path that leads through a link into the runtime's own trees on this host: the
+id is not spent, and a second resume over a corrected tree starts. A closed record starts
 nothing and ends at status 0 with a line that says how the update ended
 (`resume::a_resume_refuses_by_the_callers_files_ahead_of_any_connection`). Then it ends at status
 1 where the installation still holds an update of the id, where the update refused its own start,
-and where the target refused the install; and at status 3 where 15 seconds pass with no outcome,
+and where the target refused the install, or none had returned by the request's deadline; and at
+status 3 where 15 seconds pass with no outcome,
 or where the start's call ended with none: the update may have started, and `record` settles it
 once a worker answers (`three_duties_move_between_two_installations`,
 `a_resume_with_no_worker_ends_at_3_and_record_settles_a_late_duty`; no case shows a start's call
@@ -685,11 +701,26 @@ Behind the resume's install the target refuses an action under the checkpoint's 
 as it was, and a change made under it ahead of the install is found by the read
 (`three_duties_move_between_two_installations`). A target that stores a higher version refuses the
 install: the set is behind, the resumed duty ends with a closed record and no result, and nothing
-is tried again (`three_duties_move_between_two_installations`). The same end follows where a
-transfer or a deadline takes a further version before any install behind the resume has returned,
-and the target refuses that version's install. Once one install has returned, a refusal closes the
-duty as it closes any other
-(`resume::a_refusal_ahead_of_any_return_ends_a_resumed_duty_whichever_version_it_carries`).
+is tried again (`three_duties_move_between_two_installations`).
+
+Until one install behind the resume has returned, nothing shows that the target admits the
+resumed duty, so the duty takes no further version, writes no result and makes no reply. A
+transfer is refused with the open install named, so a transfer of a duty that was just resumed is
+sent again once that install has returned
+(`resume::a_transfer_waits_for_the_return_of_an_install_behind_the_resume`). The handoff that the
+duty's deadline makes is held to the task that reads that return
+(`resume::the_duty_deadlines_handoff_waits_for_the_return_of_an_install_behind_the_resume`). At
+the request's deadline an install that is open runs to its own end, 60 seconds from its start at
+most: behind its return the close takes its version, reads the target and fixes the failed result;
+behind any other end the duty ends with a closed record and no result
+(`resume::the_request_deadlines_close_waits_for_the_end_of_the_install_behind_the_resume`). Where
+the three installs of the raised version end with no return, as where the target cannot be
+reached, the duty keeps its timers alone and ends so at the request's deadline; a duty resumed
+behind that deadline, whose close has one install, ends so at that install's end
+(`resume::a_resume_whose_installs_all_failed_takes_no_further_version_and_ends_with_no_reply`,
+`resume::a_result_behind_a_resume_names_the_answer_that_counted_last_or_nobody`). A caller then
+finds no result file, and `record` says why. Once one install has returned, a refusal closes the
+duty as it closes any other.
 
 Two ways are not fenced, since a target admits a version equal to the one it stores: a raise that
 the installation that was left makes itself behind the export, by its handoff, a transfer or a
@@ -722,7 +753,8 @@ and the record's `actions` hold what the read found
 (`resume::each_record_a_resume_builds_is_the_one_written_by_hand`). Where one had counted there, a
 duty resumed behind that deadline ends `failed` at `application`, in that name, with the `effect`
 that the close's read gives
-(`resume::a_result_behind_a_resume_names_the_answer_that_counted_last_or_nobody`).
+(`resume::a_result_behind_a_resume_names_the_answer_that_counted_last_or_nobody`). Each of these
+results stands behind an install that returned: with none, the duty ends with no result.
 
 ### What a set is trusted for
 

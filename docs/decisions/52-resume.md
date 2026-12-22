@@ -22,21 +22,36 @@ the record read in holds a counted answer, in that answer's name; else the
 holder's answer opens an application that finds the change standing.
 
 A refused install ends a resumed duty with no reply until one install behind its
-resume has returned. The rule holds for each cause a resume raises its version
-by, the resume's own, the handoff's and the close's, and for a further version
-that a transfer or a deadline takes before that return. The end is one: a closed
-record, no result, no reply and no further version. Until one install has
-returned, nothing shows that the target admitted this duty since the resume, so a
-refusal says that the target holds a version the checkpoint did not know and
-that the duty lives elsewhere. The ordinary close behind a refused handoff would
-install the next version, which the target can admit as equal, and a second
-writer would fix a result. The record tells this end by its entries: behind the
-resume's own entry of unknown end an install ended `refused`, and none
-`completed`. A target that already holds a version equal to the raised one
-admits the install, and the duty goes on to its read. So does one that stores
-exactly the further version that a transfer or a deadline takes while the
-resume's first install is open: an equal version cannot be told from the
-target's side, and that duty can end with a result.
+resume has returned, by each cause a resume raises its version by: the resume's
+own, the handoff's and the close's. The end is one: a closed record, no result,
+no reply and no further version. Until one install has returned, nothing shows
+that the target admitted this duty since the resume, so a refusal says that the
+target holds a version the checkpoint did not know and that the duty lives
+elsewhere. The ordinary close behind a refused handoff would install the next
+version, which the target can admit as equal, and a second writer would fix a
+result.
+
+For the same reason the record takes no further version until that return. A
+transfer is refused with the open install named, the duty's deadline holds its
+handoff, and the request's deadline waits for the open install's end, inside the
+install's own bound, and takes the close's version only behind a return. A
+further version taken earlier would leave the open install to end `unknown`, its
+refusal lost, and a target two versions ahead would admit the further one as
+equal. For a caller this means that a transfer of a duty that a resume just took
+up is refused, and its handoff held, until the resume's install has returned.
+Where the installs end with no return and no refusal, as with a target that
+cannot be reached, the three attempts of the raised version are all it takes: no
+further version is taken, and the duty ends at the request's deadline, or at the
+end of the close's one install in a set resumed behind it, with a closed record,
+no result and no reply. A result that is wrong for the duty that lives costs more
+than a late duty that says nothing.
+
+The record tells the two ends with no reply by its entries: behind the resume's
+own entry of unknown end no install reads `completed`, and one reads `refused` or
+none does. What stays outside is a target that stores exactly the version that
+the resume raised first: it admits that install, an equal version cannot be told
+from the target's side, and the duty goes on to its read and can end with a
+result.
 
 `resume` refuses by the caller's files ahead of any connection. Its status 0
 is an observation of the record and no barrier. Working values: its call
