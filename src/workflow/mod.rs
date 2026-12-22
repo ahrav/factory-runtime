@@ -1,5 +1,6 @@
 //! The dashboard update as one Temporal workflow: the assignment with its handoff, the
-//! application, the verification and the reply.
+//! application, the verification and the reply. The allocation of a namespace, the second
+//! workflow of the worker, stands in its own module.
 //!
 //! The workflow is the driver of the update's record ([`crate::update::record`]): between its
 //! tasks its state is the record, which the transition function alone changes. Each answer and
@@ -37,7 +38,8 @@
 //! further making and behind each wait: no command started, so nothing is repeated, and where the
 //! allowance ends first the attempt fails as one whose command did not start. A name
 //! too long for the file system, a link where the runtime expects its directory and a command
-//! that cannot start end the attempt at once.
+//! that cannot start end the attempt at once, and so do another's hold on the result's path and an
+//! entry at that path behind an application's take of the hold.
 //!
 //! Laying an instruction, resolving an address and replying are the workflow's own writes, which
 //! the engine tries with no count of attempts within the deadline that bounds each
@@ -45,8 +47,10 @@
 //! to the successor, any other laying and the resolution to the request's; the reply, whose equal
 //! retry counts as written, has no bound. A failure that every attempt would meet ends such an
 //! activity at once: a refusal of the request's rules, a holders file that names no holder of the
-//! address, an entry that stands at a publication's name, and a link where the runtime expects
-//! its directory; a system error on the runtime's own files is tried again. Where the engine ends
+//! address, an entry that stands at a publication's name, a link where the runtime expects its
+//! directory, and another's hold on the result's path or an entry at that path behind a laying's
+//! take, so that at one result path at most one update lays, applies and writes; a system error
+//! on the runtime's own files is tried again. Where the engine ends
 //! the tries at their bound, the driver hands the record no end: the timer of that bound ends the
 //! stage or the holder's turn. An action that the record no longer names is left to run, and its
 //! end counts for nothing.
@@ -59,8 +63,10 @@
 //! process alone. The syncs behind a command have no bound of their own.
 
 mod activities;
+mod allocation;
 
 pub use activities::Activities;
+pub use allocation::{read_allocation, send_change, Allocation, Change, Standing, ALLOCATION_ID};
 
 use std::error::Error;
 use std::future::{poll_fn, Future};
@@ -90,7 +96,7 @@ use crate::update::record::{self, Acted, Event, Open, Read, Reading, Record};
 use crate::update::{Request, RequestFile};
 use activities::{Act, Assignment, Reply};
 
-/// The task queue on which the worker polls and the command starts the workflow.
+/// The task queue on which the worker polls and the commands start the update and the allocation.
 pub const TASK_QUEUE: &str = "factory-runtime-dashboard-update";
 
 /// The handle of an update that [`start`] started.
@@ -121,19 +127,33 @@ pub async fn answer(
     if let Some(n) = authority {
         input["authority"] = n.into();
     }
-    let payload = Payload {
-        metadata: [("encoding".to_owned(), b"json/plain".to_vec())].into(),
-        data: input.to_string().into_bytes(),
-        ..Default::default()
-    };
     client
         .get_workflow_handle::<DashboardUpdate>(id)
         .signal(
             DashboardUpdate::answer,
-            RawValue::new(vec![payload]),
+            json(&input),
             WorkflowSignalOptions::default(),
         )
         .await
+}
+
+/// `value` as one JSON payload, the form in which the commands send a signal.
+fn json(value: &serde_json::Value) -> RawValue {
+    let payload = Payload {
+        metadata: [("encoding".to_owned(), b"json/plain".to_vec())].into(),
+        data: value.to_string().into_bytes(),
+        ..Default::default()
+    };
+    RawValue::new(vec![payload])
+}
+
+/// The data of `input` where it is one JSON payload; a handler of a signal reads no other form.
+fn json_data(input: &RawValue) -> Option<Vec<u8>> {
+    let [payload] = input.payloads.as_slice() else {
+        return None;
+    };
+    let encoding = payload.metadata.get("encoding").map(Vec::as_slice);
+    (encoding == Some(b"json/plain".as_slice())).then(|| payload.data.clone())
 }
 
 /// A working value: how long one attempt of an activity may run. `Activities::install`,
@@ -291,14 +311,7 @@ impl DashboardUpdate {
     /// payload the SDK takes as a reference to external storage fails ahead of this handler.
     #[signal]
     pub fn answer(&mut self, ctx: &mut SyncWorkflowContext<Self>, input: RawValue) {
-        let json = |payload: &Payload| {
-            let encoding = payload.metadata.get("encoding").map(Vec::as_slice);
-            (encoding == Some(b"json/plain".as_slice())).then(|| payload.data.clone())
-        };
-        let data = match input.payloads.as_slice() {
-            [payload] => json(payload),
-            _ => None,
-        };
+        let data = json_data(&input);
         if let Some(at) = ctx.workflow_time() {
             // Judges the record itself, moved as `update` moves it; a refusal stays as it stood.
             let judged = |record| {
@@ -414,6 +427,15 @@ fn start_named<'a>(
     (!named.is_empty()).then_some(named)
 }
 
+/// The options of a wait on the workflow's state with a token of its own, which no cancel
+/// request reaches.
+fn detached() -> WaitConditionOptions {
+    let token = WorkflowCancellationToken::new();
+    WaitConditionOptions::builder()
+        .cancellation_token(token)
+        .build()
+}
+
 /// Waits for the next task's ends: every end that is ready, or none where a handler changed what
 /// the record names from `named`, or where the task's time reached a timer's due moment that
 /// `named` holds, so a task that holds only an end the record no longer names still reads its
@@ -430,15 +452,11 @@ async fn next_task(
             _ => None,
         })
         .min();
-    let detached = WorkflowCancellationToken::new();
-    let options = WaitConditionOptions::builder()
-        .cancellation_token(detached)
-        .build();
     let renamed = move |s: &DashboardUpdate| {
         let record = s.record.as_ref().ok();
         record.is_none_or(|record| record::open(record) != named)
     };
-    let mut renamed = pin!(ctx.wait_condition_with_options(renamed, options));
+    let mut renamed = pin!(ctx.wait_condition_with_options(renamed, detached()));
     poll_fn(|cx| {
         let mut ends = Vec::new();
         waiting.retain_mut(|(_, end)| match end.as_mut().poll(cx) {

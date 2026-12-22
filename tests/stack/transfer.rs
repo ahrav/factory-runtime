@@ -117,13 +117,15 @@ pub(super) fn owned(entries: &[(u64, &str, &str)]) -> Vec<(u64, String, String)>
         .collect()
 }
 
-/// Whether the read-out keeps open nothing that can still end, only timers and the awaited
-/// answer, and its duty is not moving, which a failed install leaves it (the second review round,
-/// C18): two read-outs taken while a laying, a stage or the reply runs can straddle its end.
+/// Whether the read-out keeps open nothing that can still end, only the deadlines' timers and the
+/// awaited answer, and its duty is not moving, which a failed install leaves it (the second review
+/// round, C18): two read-outs taken while a laying, a stage, a wait for an attempt or the reply
+/// runs can straddle its end.
 fn at_rest(out: &Value) -> bool {
-    let kinds = ["timer", "answer"].map(Value::from);
+    let rest =
+        |e: &Value| e["kind"] == "answer" || e["kind"] == "timer" && e["deadline"] != "attempt";
     let mut open = out["open"].as_array().into_iter().flatten();
-    out["state"] != "moving" && open.all(|entry| kinds.contains(&entry["kind"]))
+    out["state"] != "moving" && open.all(rest)
 }
 
 /// The made delay of group 2, and of a laying's end in one task with a transfer: the transfers
@@ -343,7 +345,7 @@ fn completed(event: &HistoryEvent) -> bool {
 }
 
 /// The moment the server recorded `event`.
-fn time_of(event: &HistoryEvent) -> SystemTime {
+pub(super) fn time_of(event: &HistoryEvent) -> SystemTime {
     let at = event.event_time.as_ref().expect("an event's time");
     let nanos = u32::try_from(at.nanos).expect("a time's nanoseconds");
     UNIX_EPOCH + Duration::new(u64::try_from(at.seconds).expect("a time"), nanos)
@@ -898,8 +900,6 @@ async fn a_failed_laying_in_one_task_with_the_duty_timer_hands_the_duty_on() {
     let id = "failed-laying";
     let case = Case::without_worker(Some(&request(id, 2, 40)), None).await;
     let (_, deadline) = case.deadlines();
-    fs::create_dir_all(case.path(&format!("assignments/ada/{id}.md")))
-        .expect("lay a directory at the instruction's name");
     let script = |name: &str| format!("sh {}", case.path(name).display());
     let (apply, verify) = (script(case.applier), script("verify.sh"));
     let workflows = Part::start(&case.namespace, None);
@@ -907,6 +907,8 @@ async fn a_failed_laying_in_one_task_with_the_duty_timer_hands_the_duty_on() {
     let until = started + deadline;
 
     case.accepted(id, until).await;
+    fs::create_dir_all(case.path(&format!("assignments/ada/{id}.md")))
+        .expect("lay a directory at the instruction's name");
     case.reached(id, EventType::WorkflowTaskCompleted, 1, until)
         .await;
     drop(workflows);

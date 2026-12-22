@@ -5,7 +5,7 @@ use super::holders::Holding;
 use super::result::{holds_result, STAGING};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Component, Path, PathBuf};
 use std::{fs, io};
 
@@ -13,6 +13,8 @@ use std::{fs, io};
 pub(crate) const ASSIGNMENTS: &str = "assignments";
 /// The directory of the stages' attempts that the runtime lays beside the result.
 pub(crate) const RUNS: &str = "runs";
+/// The directory of the holds that the runtime lays beside the result: one file a result's path.
+pub(crate) const HOLDS: &str = "holds";
 /// The name of the application's directory under `runs/<id>/`. The runner numbers each run's
 /// directory under it, `attempt-<n>`, so a retry and a run that is still alive never share one.
 pub(crate) const APPLY: &str = "apply";
@@ -76,38 +78,10 @@ pub struct Request {
 }
 
 impl Request {
-    /// Reads the request file at `path` whole, as UTF-8 text, and reads that text by
-    /// [`Request::parse`], with `path` made absolute against the working directory. A path that,
-    /// made absolute, is not UTF-8 text, a failed read and bytes that are not UTF-8 text are
-    /// refused with [`FormatError::Io`], which names the path.
-    ///
-    /// It opens `path` as the caller names it, with no check of its type, and reads no further
-    /// than one byte above the text's bound: a longer file is refused as its text is, with its
-    /// whole size where a regular file states one. A FIFO there blocks the read until a writer
-    /// opens it, and a symbolic link is followed. The file is the caller's to name.
+    /// Reads the request file at `path` by [`read_text`], and its text by [`Request::parse`].
     pub fn read(path: &Path) -> Result<Self, FormatError> {
-        let path = std::path::absolute(path).map_err(|source| FormatError::io(path, source))?;
-        let Some(name) = path.to_str() else {
-            let problem = "the path is not UTF-8 text";
-            let source = io::Error::new(io::ErrorKind::InvalidData, problem);
-            return Err(FormatError::io(&path, source));
-        };
-        let fail = |source| FormatError::io(&path, source);
-        let mut file = fs::File::open(&path).map_err(fail)?;
-        let (mut bytes, limit) = (Vec::new(), MAX_TEXT_BYTES as u64 + 1);
-        let mut head = file.by_ref().take(limit);
-        head.read_to_end(&mut bytes).map_err(fail)?;
-        if bytes.len() > MAX_TEXT_BYTES {
-            let size = file.metadata().map_err(fail)?;
-            let whole = (size.is_file() && size.len() >= limit).then(|| size.len().to_string());
-            return Err(too_long(whole.unwrap_or("more".to_owned())));
-        }
-        let invalid = |e| fail(io::Error::new(io::ErrorKind::InvalidData, e));
-        let text = String::from_utf8(bytes).map_err(invalid)?;
-        Request::parse(RequestFile {
-            path: name.to_owned(),
-            text,
-        })
+        let (path, text) = read_text(path)?;
+        Request::parse(RequestFile { path, text })
     }
 
     /// The one reader of a request. It refuses a path of `file` that is not absolute or holds a
@@ -221,6 +195,10 @@ impl Request {
         if !holds_result(&self.result) {
             return Err(refuse("result", result_rule()));
         }
+        if self.result.to_string_lossy().contains(['\n', '\r']) {
+            let problem = "expected a path that, read against the request's directory, is one line";
+            return Err(refuse("result", problem));
+        }
         let named = [
             ("id", self.id.len()),
             ("result", self.result.file_name().map_or(0, |n| n.len())),
@@ -236,10 +214,10 @@ impl Request {
         Ok(())
     }
 
-    /// `ASSIGNMENTS` and `RUNS` are reserved names in `result`'s directory: `result` must have a
-    /// distinct name within its resolved parent directory. The resolved `target` must lie outside
-    /// both trees formed by joining that parent with each reserved name. These rules resolve the
-    /// paths in the file system, so they stand outside the reader, behind it.
+    /// `ASSIGNMENTS`, `RUNS` and `HOLDS` are reserved names in `result`'s directory: `result` must
+    /// have a distinct name within its resolved parent directory. The resolved `target` must lie
+    /// outside the three trees formed by joining that parent with each reserved name. These rules
+    /// resolve the paths in the file system, so they stand outside the reader, behind it.
     ///
     /// Where `result` holds a `..`, its path up to and including the last `..` must be a
     /// directory that stands: the file system reads `sub/..` as nothing while `sub` does not
@@ -276,9 +254,15 @@ impl Request {
             }
         }
         let beside = resolved(self.beside());
+        if beside.file_name() == Some(HOLDS.as_ref()) {
+            return Err(refuse(
+                "result",
+                format!("expected a directory other than {HOLDS}, where the runtime lays holds"),
+            ));
+        }
         let result = beside.join(self.result.file_name().unwrap_or_default());
         let target = resolved(&self.target);
-        for name in [ASSIGNMENTS, RUNS] {
+        for name in [ASSIGNMENTS, RUNS, HOLDS] {
             let tree = beside.join(name);
             if result == tree {
                 return Err(refuse(
@@ -286,7 +270,7 @@ impl Request {
                     format!("expected a name other than {name}, a directory of the runtime"),
                 ));
             }
-            if target.starts_with(&tree) {
+            if Self::tree_of(&target, &beside) == Some(name) {
                 return Err(refuse(
                     "target",
                     format!("expected a path outside {}", tree.display()),
@@ -379,9 +363,26 @@ impl Request {
         a.file_name() == b.file_name() || folds && lower(a).is_some_and(|a| lower(b) == Some(a))
     }
 
-    /// The result's directory, in which the runtime lays its two trees.
+    /// The result's directory, in which the runtime lays its three trees.
     pub(crate) fn beside(&self) -> &Path {
         self.result.parent().unwrap_or(Path::new("/"))
+    }
+
+    /// The tree, `ASSIGNMENTS`, `RUNS` or `HOLDS`, holding the resolved `at` beside the resolved
+    /// `beside`.
+    fn tree_of(at: &Path, beside: &Path) -> Option<&'static str> {
+        let tree = |name: &&str| at.starts_with(beside.join(name));
+        [ASSIGNMENTS, RUNS, HOLDS].into_iter().find(tree)
+    }
+
+    /// Whether `out`, its directory made absolute and resolved, its name as given, is in a tree;
+    /// an error where its directory has no absolute path, or, outside the trees, does not resolve.
+    pub fn in_trees(&self, out: &Path) -> io::Result<bool> {
+        let dir = out.parent().filter(|dir| !dir.as_os_str().is_empty());
+        let dir = std::path::absolute(dir.unwrap_or(Path::new(".")))?;
+        let at = resolved(&dir).join(out.file_name().unwrap_or_default());
+        Self::tree_of(&at, &resolved(self.beside()))
+            .map_or_else(|| dir.canonicalize().map(|_| false), |_| Ok(true))
     }
 
     /// `runs/<id>` beside the result file groups attempts by stage.
@@ -401,10 +402,38 @@ impl Request {
             .join(format!("{}.md", self.id))
     }
 
+    /// `holds/<the result's file name>` beside the result file: the hold of the result's path.
+    pub fn hold(&self) -> PathBuf {
+        let name = self.result.file_name().unwrap_or_default();
+        self.beside().join(HOLDS).join(name)
+    }
+
+    /// The first instruction of this id that stands under `assignments/` beside the result, under
+    /// any name, as a directory listing gives the names; `None` where none stands or the
+    /// directory cannot be listed.
+    pub fn standing_instruction(&self) -> Option<PathBuf> {
+        let names = fs::read_dir(self.beside().join(ASSIGNMENTS)).ok()?;
+        let file = format!("{}.md", self.id);
+        names
+            .filter_map(|name| Some(name.ok()?.path().join(&file)))
+            .find(|path| path.symlink_metadata().is_ok())
+    }
+
     /// The modes of a new file and of a new directory of this request: [`modes`] of its file and
     /// its text.
     pub fn modes(&self) -> (u32, u32) {
         modes(Path::new(&self.file.path), Some(&self.file.text))
+    }
+
+    /// Makes `dir` and each directory missing above it at this request's directory mode, as one
+    /// lookup by [`Request::modes`] ahead of the create call gives it. Where `dir` does not
+    /// stand, [`usable`] refuses a mode short of owner `rwx` ahead of the first directory, so a
+    /// refused making leaves none; where it stands, no mode is judged.
+    pub(crate) fn make(&self, dir: &Path) -> Result<(), FormatError> {
+        let (_, dirs) = self.modes();
+        fs::metadata(dir).map_or_else(|_| usable(dir, dirs, 0o700), |_| Ok(()))?;
+        let made = fs::DirBuilder::new().mode(dirs).recursive(true).create(dir);
+        made.map_err(|e| FormatError::io(dir, e))
     }
 }
 
@@ -445,6 +474,25 @@ pub(crate) fn handed(file: Option<fs::File>, text: Option<&str>) -> (u32, u32) {
     (bits & 0o666 & kept, dirs & kept)
 }
 
+/// Refuses `mode`, of a new entry at `path` that the calling thread creates, where it lacks a bit
+/// of `owner`: `rwx` of a directory the runtime creates in, read of a file it reads back. It
+/// judges the mode handed, and names the mask that [`modes`] took, the umask or the fallback.
+pub(crate) fn usable(path: &Path, mode: u32, owner: u32) -> Result<(), FormatError> {
+    if mode & owner == owner {
+        return Ok(());
+    }
+    let status = fs::read("/proc/thread-self/status").unwrap_or_default();
+    let mask = umask_in(&status).map_or("the fallback mask 0077".into(), |umask| {
+        format!("the creating thread's umask {umask:04o}")
+    });
+    let problem = format!(
+        "refused ahead of its creation: the mode {mode:04o} lacks the owner bits {:04o} under {mask}",
+        owner & !mode
+    );
+    let denied = io::Error::new(io::ErrorKind::PermissionDenied, problem);
+    Err(FormatError::io(path, denied))
+}
+
 /// The umask that the text of a task's `/proc` status states, read as bytes, since the task's
 /// name in it need not be UTF-8; `None` where no `Umask:` line holds an octal number.
 fn umask_in(status: &[u8]) -> Option<u32> {
@@ -483,6 +531,36 @@ fn folds(dir: &Path) -> io::Result<bool> {
 fn too_long(found: impl std::fmt::Display) -> FormatError {
     let problem = format!("expected at most {MAX_TEXT_BYTES} bytes, found {found}");
     refuse("text", problem)
+}
+
+/// The file at `path` as a reader of the runtime takes it: its path made absolute against the
+/// working directory, and its text, read whole as UTF-8 text and no further than one byte above
+/// the text's bound of 196,608 bytes. A longer file is refused by `text`, with its whole size
+/// where a regular file states one; a path that, made absolute, is not UTF-8 text, a failed read
+/// and bytes that are not UTF-8 text are refused with [`FormatError::Io`], which names the path.
+/// It opens `path` as the caller names it, with no check of its type: a FIFO there blocks the read
+/// until a writer opens it, and a symbolic link is followed; the file is the caller's to name. The
+/// request's and the limits' files are read by it.
+pub fn read_text(path: &Path) -> Result<(String, String), FormatError> {
+    let path = std::path::absolute(path).map_err(|source| FormatError::io(path, source))?;
+    let Some(name) = path.to_str() else {
+        let problem = "the path is not UTF-8 text";
+        let source = io::Error::new(io::ErrorKind::InvalidData, problem);
+        return Err(FormatError::io(&path, source));
+    };
+    let fail = |source| FormatError::io(&path, source);
+    let mut file = fs::File::open(&path).map_err(fail)?;
+    let (mut bytes, limit) = (Vec::new(), MAX_TEXT_BYTES as u64 + 1);
+    let mut head = file.by_ref().take(limit);
+    head.read_to_end(&mut bytes).map_err(fail)?;
+    if bytes.len() > MAX_TEXT_BYTES {
+        let size = file.metadata().map_err(fail)?;
+        let whole = (size.is_file() && size.len() >= limit).then(|| size.len().to_string());
+        return Err(too_long(whole.unwrap_or("more".to_owned())));
+    }
+    let invalid = |e| fail(io::Error::new(io::ErrorKind::InvalidData, e));
+    let text = String::from_utf8(bytes).map_err(invalid)?;
+    Ok((name.to_owned(), text))
 }
 
 /// `resolved` canonicalizes the longest prefix for which `canonicalize` succeeds, then appends

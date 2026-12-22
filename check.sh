@@ -61,8 +61,13 @@ resolved=$(cd -P -- "$TMPDIR" 2>/dev/null && pwd -P) || {
 }
 TMPDIR=$resolved
 # running and owns read each job's parent and start in /proc, which must be of this shell's pid
-# namespace from the first job on.
-{ read -r self _ </proc/self/stat; } 2>/dev/null && [ "$self" = "$$" ] || {
+# namespace from the first job on. The row NSpid of the shell's status lists its id in the mount's
+# namespace and in each namespace below it, so a mount of an ancestor's namespace gives two ids
+# where the shell's number is the same in both: one id, the shell's, is a mount of its own
+# namespace. A kernel older than 4.1, one built without pid namespaces, or a sandbox that writes
+# no such row is refused as well.
+{ while read -r key ids && [ "$key" != NSpid: ]; do :; done; } 2>/dev/null </proc/self/status &&
+    [ "$key" = NSpid: ] && [ "$ids" = "$$" ] || {
     echo "check.sh: /proc is not of this shell's pid namespace" >&2
     exit 1
 }
@@ -104,6 +109,15 @@ now() {
     echo "${uptime%.*}"
 }
 
+# now_hundredths counts hundredths of a second from the same clock, which counts from boot; the
+# stop's and the readiness wait's deadlines read it, and its two digits behind the point hold each
+# wait to its whole interval within a hundredth of a second.
+now_hundredths() {
+    local uptime
+    read -r uptime _ </proc/uptime
+    echo $((10#${uptime/./}))
+}
+
 # record sets stat to the process $1's record in /proc, read whole, so that a name with a line
 # break cuts none short. It returns 1 where none could be read, and 2 where the record holds fewer
 # than $2 fields behind the name, which running takes as a start that could not be read.
@@ -118,13 +132,17 @@ record() {
 # start_of sets the variable $2 to the start of the process $1, in clock ticks since boot, where
 # /proc holds it, and empties it elsewhere. It reads in this shell, which holds a group's signal.
 # A process id and its start name one process: the kernel gives an ended process's id again only
-# behind the ids up to pid_max, so the id's new holder starts later.
+# behind the ids up to pid_max, so the id's new holder starts later. Given $3, it takes the start
+# only of a process whose parent is $3, and sets it to -, which no record's start equals, for
+# another.
 start_of() {
-    local stat
+    local stat parent=${3:-}
     printf -v "$2" %s ''
     record "$1" 20 || return 1
     # shellcheck disable=SC2086 # the fields behind the command's name split into words
     set -- "$2" ${stat##*) }
+    # $1 is the variable's name, $3 the record's parent and ${21} its start.
+    [[ -z $parent || $3 = "$parent" ]] || { printf -v "$1" %s -; return 0; }
     printf -v "$1" %s "${21}"
 }
 
@@ -143,10 +161,14 @@ running() {
 
 # owns tells whether the id $1 still names the job that started at $2: where a process holds
 # the id, it is that job; where none does, a group of that id is the job's, since the kernel gives
-# no new process an id that names a group.
+# no new process an id that names a group. A start of - is another's: no process and no group of
+# the id is the job's. Where the record cannot be read, it asks the kernel by a
+# signal 0 and takes the id as the job's where no process that the caller may signal holds it. Its
+# limit: a job whose leader holds its id with a record that cannot be read counts as stopped, with
+# its group and its session, and none of them is signalled.
 owns() {
     local start
-    start_of "$1" start || return 0
+    start_of "$1" start || { [ "$2" != - ] && ! kill -0 -- "$1" 2>/dev/null; return $?; }
     [ "$start" = "$2" ]
 }
 
@@ -166,7 +188,10 @@ stands() {
 # none short, and awk takes the fields behind its last ') '. It passes each record that is gone or
 # holds too few fields and each that has ended: no signal reaches an ended one, and it works in no
 # directory. Two processes read the host's records, where a read of each in this shell took over
-# a second at 3,000 processes. It tells if any. With $2 2 it reads the group $1.
+# a second at 3,000 processes. It tells if any. With $2 2 it reads the group $1. grep's status is
+# passed over: it ends at 2 where a process's record goes between the list and its read, and at 0
+# where a process ends during the scan behind the read of its record. A scan whose awk fails tells
+# that a member stands, with none to signal, so the next probe scans again.
 members_of() {
     local list
     list=$({ LC_ALL=C grep -aH '' /proc/[0-9]*/stat 2>/dev/null || true; } |
@@ -184,7 +209,7 @@ members_of() {
             pid = substr($0, 7, RLENGTH - 12)
             record = line
         }
-        END { if (pid != "") take(record) }') || true
+        END { if (pid != "") take(record) }') || { members=(); return 0; }
     read -ra members <<<"$list"
     [ "${#members[@]}" -gt 0 ]
 }
@@ -212,8 +237,8 @@ stop() {
             ! running "$1" "$3" || kill -"$name" -- "$1" 2>/dev/null || true
         grace=$STOP_WAIT_SECONDS
         [ "$name" = TERM ] || grace=$KILL_WAIT_SECONDS
-        deadline=$(($(now) + grace))
-        while [ "$(now)" -lt "$deadline" ]; do
+        deadline=$(($(now_hundredths) + grace * 100))
+        while [ "$(now_hundredths)" -lt "$deadline" ]; do
             stands "$1" "$2" "$3" || break 2
             sleep 0.5
         done
@@ -222,11 +247,13 @@ stop() {
 }
 
 # A postmaster runs in its data directory, so postmaster_running rejects a stale process id whose
-# new holder works outside $cluster.
+# new holder works outside $cluster. A record that holds bytes and whose first line cannot be read
+# or is no process id counts as a cluster that runs; an empty or absent one as a stopped cluster.
 postmaster_running() {
     local pid
-    pid=$(head -n 1 "$cluster/postmaster.pid" 2>/dev/null) && [ -n "$pid" ] &&
-        [ "$(readlink "/proc/$pid/cwd" 2>/dev/null)" = "$cluster" ]
+    [ -s "$cluster/postmaster.pid" ] || return 1
+    pid=$(head -n 1 "$cluster/postmaster.pid" 2>/dev/null) && [[ $pid =~ ^[1-9][0-9]*$ ]] || return 0
+    [ "$(readlink "/proc/$pid/cwd" 2>/dev/null)" = "$cluster" ]
 }
 
 # unmounted holds where the list of mounts on its input, in the form of the kernel's list of this
@@ -328,12 +355,14 @@ trap on_exit EXIT
 on_signals end_by
 
 # spawn defers handling the first HUP, INT or TERM until it records the job's process id in the
-# variable named by $1, and its start in the one named by $1_start.
+# variable named by $1, and its start in the one named by $1_start. It takes the start of a child
+# of this shell alone: an id that a reaped job left to another process sets the start to -, and
+# owns then takes neither a process that holds the id nor a group of it for the job.
 spawn() {
     on_signals hold
     "${@:2}" &
     printf -v "$1" %s "$!"
-    start_of "$!" "$1_start" || true
+    start_of "$!" "$1_start" "$$" || true
     on_signals end_by
     [ -z "$signal" ] || end_by "$signal"
 }
@@ -420,6 +449,9 @@ for program in initdb pg_ctl postgres git curl tar gzip sha256sum jq sync find c
 done
 [ -n "$(find "/proc/$$/fd" -lname '*' -print -quit 2>/dev/null)" ] ||
     fail "find does not take the test -lname and the actions -print and -quit"
+# The example's verifier runs sync FILE, which an older sync passes with its operand unread.
+! sync /dev/null/absent 2>/dev/null ||
+    fail "sync ends at 0 for a file that does not stand; sync FILE asks for GNU coreutils 8.24 or later"
 for program in initdb pg_ctl postgres; do
     major=$("$program" --version | sed -n 's/^.* (PostgreSQL) \([0-9]*\).*$/\1/p')
     [ "$major" = "$POSTGRES_MAJOR" ] ||
@@ -764,10 +796,12 @@ server_ended() {
     server_pid=
     fail_log $((server_status ? server_status : 1)) "$scratch/server.log" "the server ended"
 }
-deadline=$(($(now) + FRONTEND_WAIT_SECONDS))
-until server_listens "$STACK_FRONTEND_PORT" && frontend_serves; do
+# A probe that succeeds behind the deadline ends as a frontend that did not serve.
+deadline=$(($(now_hundredths) + FRONTEND_WAIT_SECONDS * 100))
+until server_listens "$STACK_FRONTEND_PORT" && frontend_serves &&
+    [ "$(now_hundredths)" -lt "$deadline" ]; do
     running "$server_pid" "$server_pid_start" || server_ended
-    [ "$(now)" -lt "$deadline" ] ||
+    [ "$(now_hundredths)" -lt "$deadline" ] ||
         fail_log 1 "$scratch/server.log" "the frontend did not serve in ${FRONTEND_WAIT_SECONDS}s"
     sleep 0.5
 done

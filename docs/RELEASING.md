@@ -30,11 +30,11 @@ A record is a statement written for publication from a run of one kind of eviden
 file a kind under `release/evidence/v<version>/`, with five headings, each a line `## <heading>`:
 `Release`, the version, as the first word under it that begins with a digit, a leading `v` aside;
 `Run`, the full id of the commit the commands ran at, as the first full commit id under it,
-whether that is the release's commit, and the platform (the kernel's name, the architecture, the
-cores, the first line of `rustc --version` and of `cc --version`, and the database's version);
-`Commands`, each command with its status and its counts, summed over cargo's lines `test result:`
-of each step (of the plain tests passed, failed and ignored; of the stack's cases passed and
-failed), and the cases by name that the kind rests on; `Run it again`, the command from an
+whether that is the release's commit, and the platform (a line `The platform:` whose first two
+words are the row's `platform`, then the cores, the first line of `rustc --version` and of
+`cc --version`, and the database's version); `Commands`, each command with its status and its
+counts in the form below, and the cases by name that the kind rests on; `Run it again`, the
+command from an
 anonymous clone at that commit on the README's prerequisites, and what a reader compares; and
 `What this record does not show`. It holds no output as it was printed, no name of a host, an
 account or a session, no path under a home or a temporary directory, and no measured figure. The
@@ -43,9 +43,23 @@ row's kind is one of the five kinds whose records this repository writes, each w
 its record: local checks, `checks.md`; recovery, `recovery.md`; rollback, `rollback.md`; budgets,
 `budgets.md`; and rollback rehearsal, `rehearsal.md`. The test holds each row's kind with its
 record's name, its version, commit and record, the headings, the version and the commit first in
-the record, the absolute paths whose parts hold `home`, `Users`, `root` or `tmp` in the record and
-in the table, and that each other file of the directory is a record a row names; the author and
-the second party read each record for any other path of the run's host.
+the record, the platform and the table of `Commands` in the forms below, the absolute paths
+whose parts hold `home`, `Users`, `root` or `tmp` in the record and in the table, that each other
+file of the directory is a record a row names, and that the row of each row's kind in
+`docs/ADOPTION.md`, for the version its table of kinds names, names that record's path; the
+author and the second party read each record for any other path of the run's host.
+
+A row's `platform` is the two words that `uname -s` and `uname -m` print on the run's host, one
+space between: `Linux aarch64` for Linux on arm64 and `Linux x86_64` for Linux on amd64, as the
+README, the notes and `docs/VERSIONS.md` name the two platforms. Under `Commands` every record
+gives the commands of its run in one table, whose first line is `| Command | Status | Counts |`
+and second `|---|---|---|`, then a row a command of three cells: the command; its status as a
+bare number; and its counts, summed over cargo's lines `test result:` of each step, on one line
+in one order, groups `<what>: <n> passed, <n> failed`, with `, <n> ignored` where the step counts
+ignored tests, between `; `, or empty for a command that counts none. A status that is not of
+this run, as of a restated record or of a case's subject, stands outside that table, which ends
+at a blank line or the section's end, and no other line of the section begins with `|`. A record
+of a run that failed is a true record, and a reader takes it as the kind's failure.
 
 ## Two numbers
 
@@ -112,7 +126,9 @@ One pull request cuts a release, on `main`:
 4. The notes, `release/notes/v<version>.md`, as the section below has them, and the README's
    section "Releases", which names the release's version, its tag and its notes. The notes' list
    of open issues is read against the tracker as the last act ahead of the tag, and a pull
-   request that closes an issue the notes name changes the notes in the same change.
+   request that closes an issue the notes name changes the notes in the same change, ahead of the
+   tag: a tagged release's notes stay as released, and a later release's notes take a later
+   change.
 5. The author's run at the pull request's head ahead of the records: the commit, the platform,
    the three plain checks and `./check.sh`, each with its status and its counts (tests passed and
    ignored, stack cases run), in the pull request's body.
@@ -213,12 +229,17 @@ tag and no release.
 
        test "$(git remote get-url origin)" = https://github.com/ahrav/factory-runtime &&
            test "$(git rev-parse --verify '<commit>^{commit}')" = <record> &&
+           test "$(git show '<commit>:Cargo.toml' | sed -n 's/^version = "\(.*\)"$/\1/p' | head -n 1)" = <version> &&
            git tag -a v<version> <commit> -m "factory-runtime v<version>" &&
            git push origin refs/tags/v<version>
 
    where `<commit>` is the commit the maintainer types and `<record>` the full commit id that the
    clean checkout's record that passed names, copied from it. The comparison comes first, so a
-   run whose `<commit>` names no commit or another than the record's leaves no local tag;
+   run whose `<commit>` names no commit or another than the record's leaves no local tag; the
+   third `test` holds `<version>` to the package's version at `<commit>`, the first line
+   `version = "<number>"` of its `Cargo.toml` as `package_version` of `tests/release.rs` reads
+   it, so the tag's name and the test that holds the notes to the version read one number, the
+   `[package]` table's while it stands first in the file, as it does in this tree;
    where `git tag -a` refuses, as it does where a tag of that name stands already, nothing is
    pushed. A local tag that was never pushed is removed with `git tag -d v<version>` ahead of a
    retry, and "never moved" binds the pushed tag. The first `test` holds `origin` to the release's
@@ -269,6 +290,22 @@ tag and no release.
 
       CARGO_TARGET_DIR="$(mktemp -d)" cargo test --locked --test release
 
+- With no toolchain, these lines of `jq` and `sha256sum` hold at that commit the release's eight
+  files, each a regular file and no link, the manifest's six members and the two of `build`, the
+  lock file's sum, and `contract_version` against the `version` of each accepted request:
+
+      m=release/contract-release.json && s=$(sha256sum <Cargo.lock) &&
+          for p in README.md docs/contract/v0.md docs/RELEASING.md docs/VERSIONS.md check.sh "$m" LICENSE release/notes/v<version>.md; do
+              test -f "$p" && test ! -h "$p" || echo "$p"; done | awk '{ print } END { exit NR > 0 }' &&
+          jq -s -e --arg s "${s%% *}" 'length == 1 and (.[0] | keys == ["build", "conformance_tests", "contract", "contract_version", "fixtures", "reference_client"] and .build == {path: "Cargo.lock", sha256: $s} and (.contract_version | type) == "string")' "$m" &&
+          for r in "$(jq -r .fixtures "$m")"/request/accepted/*; do
+              test -f "$r" && test ! -h "$r" &&
+                  jq -s -e --slurpfile m "$m" 'length == 1 and (.[0] | type == "object" and has("version") and (.version | tojson) == $m[0].contract_version)' "$r" >/dev/null || echo "$r"; done | awk '{ print } END { exit NR > 0 }'
+
+  They leave to the test the rule of the four paths (relative, of plain parts, inside the tree,
+  each a regular file or a directory that holds one), a hidden entry of `request/accepted`, which
+  the glob does not reach, and the rules of the records; an entry there that is no regular file
+  fails them, where the test passes over it.
 - A reader's build by the line of step 1 of "Behind the landing", on the record's platform and
   with its two compilers, the `rustc` and the `cc` that the record names, has the record's sum.
 - From the cut after v0.1.0, `release/evidence/v<version>/records.tsv` stands at the tag's
