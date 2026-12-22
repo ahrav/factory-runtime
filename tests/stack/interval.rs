@@ -9,9 +9,9 @@
 use super::*;
 use serde_json::Value;
 
-/// How long the fault behind an application lasts, in seconds, as `sleep` reads it: longer than
-/// the base's first interval of 1 second, shorter than its first two of 3.
-const FAULT: &str = "1.5";
+/// How long the fault behind an application lasts: longer than the base's first interval of 1
+/// second, shorter than its first two of 3.
+const FAULT: Duration = Duration::from_millis(1500);
 
 /// A made applier: under the target's lock it compares the version as the example's applier
 /// does, appends the line with no look and writes its evidence; behind an application's
@@ -40,24 +40,15 @@ fi
     )
 }
 
-/// The fault of the worker's own files: `runs/<id>` takes no new entry for [`FAULT`] seconds
-/// from the applier's end, and then takes them again. The process that lifts it holds neither
-/// the applier's lock nor its output.
-fn closed_runs() -> String {
-    format!(
-        "chmod a-w \"runs/$id\"
-    ( sleep {FAULT}; chmod u+w \"runs/$id\" ) </dev/null >/dev/null 2>&1 9>&- &"
-    )
-}
+/// The fault of the worker's own files: from the applier's end `runs/<id>` takes no new entry,
+/// and the file `closed` tells the case so, which lifts the fault [`FAULT`] on. The case lifts
+/// it, and no process of the applier's: a runner may end a command's group with its leader.
+const CLOSED_RUNS: &str = "chmod a-w \"runs/$id\"
+    : >closed";
 
-/// The fault of the target as its verifier meets it: the file `away` stands for `seconds` from
-/// the applier's end.
-fn away(seconds: &str) -> String {
-    format!(
-        ": >away
-    ( sleep {seconds}; rm -f away ) </dev/null >/dev/null 2>&1 9>&- &"
-    )
-}
+/// The fault of the target as its verifier meets it: the file `away` stands from the applier's
+/// end until the case removes it.
+const AWAY: &str = ": >away";
 
 /// A verifier in front of the example's: while `away` stands it writes `evidence` and ends at
 /// status 1; else it is the example's verifier.
@@ -95,10 +86,11 @@ async fn entries_of(case: &Case, id: &str, kind: &str, until: Instant) -> Vec<[S
         .collect()
 }
 
-/// Runs one update on the made applier with `fault` behind the owner's one answer, and a
-/// `verifier` in front of the example's where given, and holds that it completed on the one
-/// application: the line once, a `completed` result, status 0.
-async fn completes_behind(name: &str, fault: &str, verifier: Option<&str>) {
+/// Runs one update on the made applier with `fault` behind the owner's one answer, lifted
+/// `lift` behind the applier's end, and a `verifier` in front of the example's where given, and
+/// holds that it completed on the one application: the line once, a `completed` result, status
+/// 0.
+async fn completes_behind(name: &str, fault: &str, lift: Duration, verifier: Option<&str>) {
     let id = format!("spaced-{name}-{}", std::process::id());
     let id = id.as_str();
     let case = Case::new(Some(&request(id, 20, 30)), Some(&applier(fault))).await;
@@ -112,6 +104,17 @@ async fn completes_behind(name: &str, fault: &str, verifier: Option<&str>) {
     case.wait_for(&format!("assignments/ada/{id}.md"), until)
         .await;
     assert!(case.answer(id, "ada", until).await.success());
+    // The fault stands from the applier's end, which its mark tells, and the case lifts it.
+    let mark = if verifier.is_some() { "away" } else { "closed" };
+    case.wait_for(mark, until).await;
+    tokio::time::sleep(lift).await;
+    if verifier.is_some() {
+        fs::remove_file(case.path(mark)).expect("lift the fault");
+    } else {
+        let runs = case.path(&format!("runs/{id}"));
+        let lifted = Command::new("chmod").arg("u+w").arg(runs).status();
+        assert!(lifted.expect("run chmod").success(), "lift the fault");
+    }
     let status = request.wait(until).await;
     let result = result_of(&case);
     let marker = format!("(request {id})");
@@ -143,7 +146,7 @@ async fn completes_behind(name: &str, fault: &str, verifier: Option<&str>) {
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_runs_tree_closed_for_a_moment_behind_the_application_is_ridden_out() {
-    completes_behind("closed", &closed_runs(), None).await;
+    completes_behind("closed", CLOSED_RUNS, FAULT, None).await;
 }
 
 /// The verifier reports the target away, with evidence and no finding, for a second and a half
@@ -153,7 +156,7 @@ async fn a_runs_tree_closed_for_a_moment_behind_the_application_is_ridden_out() 
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_target_away_for_a_moment_behind_the_application_is_ridden_out() {
     let evidence = "# Verification\\n\\nFailed: the target is away.\\n";
-    completes_behind("away", &away(FAULT), Some(&wrapped(evidence))).await;
+    completes_behind("away", AWAY, FAULT, Some(&wrapped(evidence))).await;
 }
 
 /// Behind an application that completed, the verifier reads `- found: absent` once and the
@@ -165,7 +168,8 @@ async fn a_target_away_for_a_moment_behind_the_application_is_ridden_out() {
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_verifier_that_reads_absent_once_and_present_a_second_later_completes() {
     let evidence = "# Verification\\n\\n- found: absent\\n";
-    completes_behind("stale", &away("0.9"), Some(&wrapped(evidence))).await;
+    let lift = Duration::from_millis(900);
+    completes_behind("stale", AWAY, lift, Some(&wrapped(evidence))).await;
 }
 
 /// The duty's deadline of 4 seconds hands the duty to the successor, whose version is installed
