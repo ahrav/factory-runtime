@@ -108,7 +108,9 @@ pub type Started = WorkflowHandle<Client, <DashboardUpdate as HasWorkflowDefinit
 
 /// Starts the update of `request` on [`TASK_QUEUE`], under the request's id, refusing an id that
 /// ran before. It is the one start of an update: the binary's `request` and the workload of
-/// `./bench.sh` both call it, so the workload measures the start the runtime makes.
+/// `./bench.sh` both call it, so the workload measures the start the runtime makes. A start by
+/// another client of the server whose input is no request's file leaves an update whose first
+/// task fails and is tried again until a party ends it there; the server authenticates no client.
 pub async fn start(client: &Client, request: Request) -> Result<Started, WorkflowStartError> {
     let options = WorkflowStartOptions::new(TASK_QUEUE, request.id())
         .id_reuse_policy(WorkflowIdReusePolicy::RejectDuplicate)
