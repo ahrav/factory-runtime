@@ -10,8 +10,23 @@ use super::*;
 use factory_runtime::update::rfc3339;
 use serde_json::{json, Value};
 
+/// The part of a made applier that names its worker: `own_worker` sets `worker` to the id in
+/// `worker.pid` where that is the id of the process that started this applier and still runs, so
+/// that no other process that came to hold a worker's id is signalled. Where it is another, it
+/// says so in `unsent`, on which [`Case::signalled`] fails, and ends the applier. The worker starts
+/// an applier with no process between, and `/proc` names the parent that runs now, where a shell
+/// keeps `$PPID` behind its parent's end.
+pub(super) const OWN_WORKER: &str = r#"own_worker() {
+    worker=$(cat worker.pid) parent=$(sed -n 's/^PPid:[[:space:]]*//p' "/proc/$$/status")
+    [ "$worker" = "$parent" ] || {
+        echo "no signal: worker.pid names $worker, and the applier's parent is $parent" >unsent
+        exit 1
+    }
+}
+"#;
+
 /// A made applier: it appends the line with no look, writes its evidence, and then sends its
-/// worker the signal `signal` once, by the process id the case recorded.
+/// worker the signal `signal` once, by [`OWN_WORKER`].
 fn signalling(signal: &str) -> String {
     format!(
         "#!/bin/sh
@@ -21,7 +36,7 @@ target=$(field target \"$1\")
 printf -- '- %s (request %s)\\n' \"$(field change \"$1\")\" \"$(field request \"$1\")\" \\
     >>\"$target/dashboard.md\"
 printf '# Application\\n\\nAppended the line.\\n' >\"$2\"
-[ -e signalled ] || {{ : >signalled; kill -{signal} \"$(cat worker.pid)\"; }}
+{OWN_WORKER}[ -e signalled ] || {{ own_worker; : >signalled; kill -{signal} \"$worker\"; }}
 "
     )
 }
@@ -65,6 +80,17 @@ impl Case {
     pub(super) fn record_worker(&self) {
         let worker = self.worker.as_ref().expect("a worker runs");
         self.dir.write("worker.pid", &worker.child.id().to_string());
+    }
+
+    /// Waits for `mark`, which a made applier makes ahead of its worker's signal, and fails the
+    /// case at `until`, or by the applier's line where it sent none.
+    pub(super) async fn signalled(&self, mark: &str, until: Instant) {
+        while !self.path(mark).is_file() {
+            let unsent = fs::read_to_string(self.path("unsent")).unwrap_or_default();
+            assert_eq!(unsent, "", "the applier signalled no worker");
+            assert!(Instant::now() < until, "{mark} is not there in time");
+            tokio::time::sleep(POLL).await;
+        }
     }
 }
 
@@ -165,14 +191,10 @@ async fn a_delayed_reply_is_read_before_a_retry_and_completes_once() {
     case.wait_for(&format!("assignments/ada/{id}.md"), until)
         .await;
     assert!(case.answer(id, "ada", until).await.success());
-    case.wait_for("signalled", until).await;
+    case.signalled("signalled", until).await;
     tokio::time::sleep(RESUME_AFTER).await;
-    let pid = fs::read_to_string(case.path("worker.pid")).expect("the worker's id");
-    let resumed = Command::new("kill").args(["-CONT", &pid]).status();
-    assert!(
-        resumed.expect("run kill").success(),
-        "the worker was not resumed"
-    );
+    let worker = case.worker.as_ref().expect("a worker runs");
+    worker.signal(Signal::CONT);
 
     let closed = completed_once(&case, id, &mut request, until).await;
     assert_eq!(closed["actions"][0]["reason"], "it missed its heartbeat");
@@ -196,6 +218,7 @@ async fn a_crash_behind_the_effect_is_read_before_a_retry_and_completes_once() {
     case.wait_for(&format!("assignments/ada/{id}.md"), until)
         .await;
     assert!(case.answer(id, "ada", until).await.success());
+    case.signalled("signalled", until).await;
     let worker = case.worker.as_mut().expect("a worker runs");
     let killed = worker.wait(until).await;
     assert!(!killed.success(), "the worker ended with {killed}");
