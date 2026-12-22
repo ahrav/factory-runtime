@@ -522,7 +522,7 @@ shown escaped, as the refusals show it, and so does its line where that one cann
 ends at status 1 with one line on the error stream where `<dir>` stands (in `tests/command.rs`,
 `an_export_to_a_directory_that_stands_is_refused_ahead_of_any_connection`), and with one line
 where the record is outside a safe pause, where the server knows no update of that id, and
-where no worker answers the query within the call timeout, as `record` does
+where no worker answers the query within the call timeout
 (`an_export_at_each_safe_pause_holds_the_list_and_none_is_written_over_an_application`, which
 reads the export's two streams from their own logs). The line of a record outside a safe pause shows each control character
 of the open item's path escaped, as `next` shows it

@@ -95,7 +95,7 @@ use temporalio_sdk::{
 };
 
 use crate::update::record::{self, Acted, Event, Open, Read, Reading, Record};
-use crate::update::{Request, RequestFile};
+use crate::update::{Request, RequestFile, Stage};
 use activities::{Act, Assignment, Reply};
 
 /// The task queue on which the worker polls and the commands start the update and the allocation.
@@ -219,21 +219,34 @@ pub struct DashboardUpdate {
     accepted: Option<Record>,
 }
 
-/// The input of `transfer`: the name to hand the duty to and the version the caller expects. A
-/// field it does not know is passed over.
+/// The input of `transfer`: the name to hand the duty to, the version the caller expects, and
+/// the token of the call that sent it, which the outcome carries back, so a caller tells its own
+/// outcome from one that an earlier call under the same update id was given. A field it does not
+/// know is passed over.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Transfer {
     pub to: String,
     pub expect: u64,
+    pub token: String,
 }
 
-/// How the handler of `transfer` ended: the record took the version and its holder, or it
-/// refused the transfer, with the reason.
+/// How the handler of `transfer` ended, with the token of the call it judged: the record took the
+/// version and its holder, with the stage open behind it, or it refused the transfer, with the
+/// reason and the version it was judged at.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Transferred {
-    Accepted { version: u64, holder: String },
-    Refused { reason: String },
+    Accepted {
+        version: u64,
+        holder: String,
+        token: String,
+        stage: Option<Stage>,
+    },
+    Refused {
+        reason: String,
+        token: String,
+        version: u64,
+    },
 }
 
 /// The end of something the driver started, as the record's event; the reply's failure ends the
@@ -358,16 +371,28 @@ impl DashboardUpdate {
         ctx: &mut SyncWorkflowContext<Self>,
         input: Transfer,
     ) -> Transferred {
+        let token = input.token;
         let (Ok(record), Some(at)) = (&mut self.record, ctx.workflow_time()) else {
             let reason = "the engine gave the task no time".to_owned();
-            return Transferred::Refused { reason };
+            let version = self.record.as_ref().map_or(0, Record::version);
+            return Transferred::Refused {
+                reason,
+                token,
+                version,
+            };
         };
         match record.transfer(&input.to, input.expect, at) {
             Ok(()) => Transferred::Accepted {
                 version: record.version(),
                 holder: input.to,
+                token,
+                stage: record.stage(),
             },
-            Err(reason) => Transferred::Refused { reason },
+            Err(reason) => Transferred::Refused {
+                reason,
+                token,
+                version: record.version(),
+            },
         }
     }
 
@@ -382,6 +407,16 @@ impl DashboardUpdate {
     ) -> Result<String, Box<dyn Error + Send + Sync>> {
         match &self.record {
             Ok(record) => Ok(capped(record.read_out())?),
+            Err(refused) => Err(refused.clone().into()),
+        }
+    }
+
+    /// The query returns the record's authority version or propagates the refusal stored in
+    /// `self.record`.
+    #[query]
+    pub fn version(&self, _ctx: &WorkflowContextView) -> Result<u64, Box<dyn Error + Send + Sync>> {
+        match &self.record {
+            Ok(record) => Ok(record.version()),
             Err(refused) => Err(refused.clone().into()),
         }
     }

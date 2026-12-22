@@ -349,8 +349,9 @@ number:
    request's line stands once in the target, and the history holds one application with no end.
 4. The update's sticky task queue is reset, and `second`'s `transfer` to the successor,
    expecting version 1, is sent with no worker running.
-5. Behind a made delay of 2 seconds `second`'s worker starts; the transfer ends at status 0 with
-   version 2, held by the successor.
+5. Behind a made delay of 2 seconds `second`'s worker starts; the transfer ends at status 0, and
+   its line names version 2 and the successor in the words of the build that sent it: the head's
+   `version 2, moving to lin`, or, from the earlier build, that or `version 2, held by lin`.
 6. `request` ends at status 0, with no failed or timed-out workflow task in the history, and the
    transfer's acceptance stands in the first workflow task that the second worker completed. The
    made delay of step 5 orders the two process starts alone: a failure at step 6 with the message

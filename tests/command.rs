@@ -77,8 +77,12 @@ under runs/<id>/, and any instruction that a failed assignment laid under assign
 answer: prints that the server took the answer; the result's answered_by names whose answer
 counted.
 transfer: ends at 0 where the record took the next version and its holder, at 1 where the
-update refused it, and at 3 with no connection or no outcome in 15 seconds.
-record: writes the update's record as a worker returns it, and waits up to 15 seconds for one.
+update or the server refused it or no open update of the id stands, and at 3 where no outcome
+came in 15 seconds, which the same command again returns.
+record: writes the update's record as a worker returns it, to standard output where --out is -,
+and waits up to 15 seconds for one and then up to 15 for the engine's word of the update; it
+ends at 1 where the engine ended the update with no reply, and at 3 where no record or no such
+word came.
 export: writes the checkpoint directory --to names, which must not stand, at a safe pause of
 the update, and refuses outside one, as while the update waits for its next run behind one that
 failed.
