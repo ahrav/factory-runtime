@@ -551,6 +551,22 @@ owner read, no execute bit and less the umask's bits, while that file holds the 
 text; where no regular file stands at that path, or `record` cannot read it or reads other bytes
 there, it takes 600 less them.
 
+## The next safe action of a checkpoint
+
+    factory-runtime next --from checkpoint
+
+`next` reads a checkpoint directory with no server standing and needs neither
+`TEMPORAL_ADDRESS` nor `TEMPORAL_NAMESPACE`. It checks that the directory is whole, reads the
+record in, and prints the next safe action at `--at`, the present moment by default: the
+answer awaited, the install of the successor's version where the duty's deadline is due, the
+reply where
+the request's deadline is due, or `none` for a closed duty, with the target's revision or that
+none was read, and each item the record keeps open. It refuses a set with a file missing or
+changed with that file named, and a record outside a safe pause with the open item named, a
+closing duty and an action of unknown end that no read behind it settled among them. It
+starts nothing and changes no file. [docs/MIGRATION.md](docs/MIGRATION.md) gives the layout,
+what a checkpoint carries, and each line.
+
 ## What the runtime owns
 
 - Durable execution.
@@ -747,6 +763,7 @@ The prerequisites of `./check.sh`:
   - `tar`;
   - `gzip`;
   - `sha256sum`;
+  - `jq`;
   - `sync` (GNU coreutils 8.24 or later, the first release whose `sync FILE` syncs the named file
     and reports its failure; the example's verifier runs it; an older `sync` ignores its operand:
     a run of a distribution's build of 8.22 on Linux arm64 printed `ignoring all arguments`,

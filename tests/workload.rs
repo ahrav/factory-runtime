@@ -1117,6 +1117,24 @@ fn the_kill_audit_reads_every_update_and_a_retried_activitys_earlier_attempt() {
     assert_eq!(drive::open_at_kill(&histories[..1], t(3)), Ok(()));
 }
 
+/// A recovery is refused where an answer owed to an update open at the kill came due behind
+/// the kill, by a millisecond as well, and stands where each came due at the kill or ahead of
+/// it. Rejects an audit that reads the first answer alone, or refuses one due at the kill.
+#[test]
+fn a_recovery_with_an_answer_due_behind_its_kill_is_refused() {
+    let kill = SystemTime::UNIX_EPOCH + Duration::from_secs(100);
+    let ms = Duration::from_millis(1);
+    let due = [
+        ("u-1".to_owned(), kill - ms),
+        ("u-1".to_owned(), kill),
+        ("u-2".to_owned(), kill + ms),
+    ];
+    let fault = drive::due_behind_kill(&due, kill).expect_err("an answer due behind the kill");
+    assert_eq!(fault.0, "update u-2: an answer came due behind the kill");
+    assert_eq!(drive::due_behind_kill(&due[..2], kill), Ok(()));
+    assert_eq!(drive::due_behind_kill(&[], kill), Ok(()));
+}
+
 /// A process's record is read behind the last closing parenthesis of its name, whose bytes need
 /// be no UTF-8, and a table of the processes holds such a process: from a made process directory,
 /// the process 42, named `a) b` and a byte that starts a character it does not end, has the
@@ -1686,7 +1704,7 @@ fn a_comparison_compares_no_arms_whose_workloads_differ() {
     assert!(rules::comparable(&one, &same));
     assert!(!rules::comparable(
         &one,
-        &line("dashboard-update-2", "load", 1.0)
+        &line("dashboard-update-1", "load", 1.0)
     ));
     assert!(!rules::comparable(
         &one,
@@ -1876,6 +1894,56 @@ fn a_comparison_runs_its_arms_by_turns_and_reports_no_arms_whose_workloads_diffe
         why.starts_with("the arms' workloads differ (base runs "),
         "{why}"
     );
+}
+
+/// A comparison reads the two recovery times `inconclusive`, with the cause, where the arms'
+/// medians of the updates open at the kill differ, and judges them as any figure where they are
+/// equal. Against a base of 8 open in each run and last results of 0.188 to 0.192 s, a head of
+/// 10 to 12 open reads both times `inconclusive`, its cause named, at equal times and at last
+/// results of 0.255 to 0.259 s; a head of 8, 8, 8, 9 and 9 open, median 8, reads those last
+/// results `slower` and equal times `inconclusive` with no cause. Rejects a comparison that
+/// judges the times whatever the counts, and one that holds them to any run's count.
+#[test]
+fn a_comparison_holds_the_recovery_times_to_the_count_open_at_kill() {
+    let lines = |open: [u32; 5], last: f64| {
+        let line = |(n, open): (u32, u32)| {
+            Some(json!({
+                "workload": rules::WORKLOAD, "scenario": "recovery", "parameters": {"rate": 8.0},
+                "counts": {"started": 80, "open_at_kill": open},
+                "figures": {"recovery_first_task_s": 0.006,
+                    "recovery_last_result_s": last + f64::from(n) / 1000.0},
+            }))
+        };
+        (0..).zip(open).map(line).collect::<Vec<Option<Value>>>()
+    };
+    let compared = |open: [u32; 5], last: f64| {
+        let dir = TempDir::new();
+        let head = arm(&dir, "head", &lines(open, last));
+        let base = arm(&dir, "base", &lines([8; 5], 0.188));
+        let base = base.to_str().expect("a path").to_owned();
+        let args = [
+            "--scenario",
+            "recovery",
+            "--base",
+            "0abc",
+            "--base-run",
+            &base,
+        ];
+        reported(&head, &args).expect("a comparison")
+    };
+    let reading = |report: &str, name: &str| row(report, name)[11..].join(" ");
+    let differ = "inconclusive, the arms' medians of open_at_kill differ";
+    for last in [0.188, 0.255] {
+        let report = compared([10, 11, 12, 10, 11], last);
+        assert_eq!(reading(&report, "recovery_first_task_s"), differ);
+        assert_eq!(reading(&report, "recovery_last_result_s"), differ);
+        assert_eq!(reading(&report, "open_at_kill"), "not judged");
+    }
+    let report = compared([8, 8, 8, 9, 9], 0.255);
+    assert_eq!(reading(&report, "recovery_last_result_s"), "slower");
+    assert_eq!(reading(&report, "recovery_first_task_s"), "inconclusive");
+    let report = compared([8, 8, 8, 9, 9], 0.188);
+    assert_eq!(reading(&report, "recovery_last_result_s"), "inconclusive");
 }
 
 /// A copy of `bench.sh` in a directory of its own, beside a stand-in of `check.sh` that records
@@ -2416,4 +2484,104 @@ fn the_drop_reads_a_list_of_mounts_as_naming_one_at_the_directory_or_below_it() 
         let read = drive::names_a_mount(Path::new(&dir), &list);
         assert_eq!(read, named, "{dir} in\n{list}");
     }
+}
+
+/// One recovery on the stack by the definitions' values, on the example at `example`: the run's
+/// line, and the moment of each update's answer on the server's clock, the signal its history
+/// records, in the order of the arrivals.
+async fn recovery_on_the_stack(tag: &str, example: &Path) -> (Value, Vec<SystemTime>) {
+    use factory_runtime::workflow::DashboardUpdate;
+    use temporalio_client::WorkflowFetchHistoryOptions;
+    use temporalio_common::protos::temporal::api::enums::v1::EventType;
+    let mut target = Target::from_env().unwrap_or_else(|e| panic!("{e}"));
+    let nanos = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .expect("a clock behind 1970")
+        .as_nanos();
+    let (base, pid) = (&target.namespace, std::process::id());
+    target.namespace = format!("{base}-recovery-{tag}-{pid}-{nanos}");
+    let words = ["--scenario", "recovery"].map(String::from);
+    let options = program::parse(&words).expect("the recovery's options");
+    let (arrivals, _, parameters) = program::plan(&options).unwrap_or_else(|f| panic!("{f}"));
+    let arrivals = arrivals.expect("the recovery's arrivals");
+    let line = drive::recovery(&target.namespace, example, &arrivals, parameters)
+        .await
+        .unwrap_or_else(|fault| panic!("{fault}"));
+    let line: Value = serde_json::from_str(&line).expect("the line is JSON");
+    let client = target.connect().await.expect("a client");
+    let mut answers = Vec::new();
+    for k in 1..=arrivals.count {
+        let handle = client.get_workflow_handle::<DashboardUpdate>(format!("u-{k}"));
+        let options = WorkflowFetchHistoryOptions::default();
+        let events = handle.fetch_history(options).into_events().await;
+        let signaled = (events.expect("the update's history").iter())
+            .filter(|event| event.event_type() == EventType::WorkflowExecutionSignaled)
+            .filter_map(|event| SystemTime::try_from(event.event_time?).ok())
+            .next_back();
+        answers.push(signaled.expect("an answer in the update's history"));
+    }
+    (line, answers)
+}
+
+/// The recovery's last result counts the recovery of the updates open at the kill, and not the
+/// scripted owner's delay: an answer to an update open at the kill goes at the kill, and an
+/// applier that takes 0.4 s more for each application moves the last result by its part of it.
+/// The updates open at the kill are the ones answered last, as many as the line counts. Rejects
+/// a kill that falls inside the owner's delay of the youngest open updates, whose answers then
+/// go up to that delay behind the kill and stand in the time: the kill moves later with a slower
+/// update by as much as the last result does, so the figure does not move.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn the_recoverys_last_result_reads_the_recovery_and_not_the_owners_delay() {
+    const SLOWED: f64 = 0.4;
+    let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/dashboard-update");
+    let dir = TempDir::new();
+    let slowed = dir.path().join("slowed");
+    drive::copy_example(&shipped, &slowed).expect("the copy");
+    let applier = fs::read_to_string(slowed.join("apply.sh")).expect("the applier");
+    let install = "\nif [ -z \"$change\" ]; then\n";
+    assert_eq!(applier.matches(install).count(), 1, "the install's branch");
+    let sleeps = format!("\n[ -z \"$change\" ] || sleep {SLOWED}{install}");
+    let applier = applier.replacen(install, &sleeps, 1);
+    fs::write(slowed.join("apply.sh"), applier).expect("the slowed applier");
+    let mut read = Vec::new();
+    for (tag, example) in [("shipped", &shipped), ("slowed", &slowed)] {
+        let (line, mut answers) = recovery_on_the_stack(tag, example).await;
+        let open = line["counts"]["open_at_kill"].as_u64().expect("the count") as usize;
+        let figure = |name: &str| line["figures"][name].as_f64().expect("the figure");
+        let (first, last) = (
+            figure("recovery_first_task_s"),
+            figure("recovery_last_result_s"),
+        );
+        answers.sort();
+        let behind = &answers[answers.len() - open..];
+        let spread = behind[open - 1]
+            .duration_since(behind[0])
+            .expect("sorted")
+            .as_secs_f64();
+        eprintln!(
+            "{tag}: {open} open at the kill, first task {first:.3} s, last result {last:.3} s, \
+             the answers to the open updates over {spread:.3} s"
+        );
+        read.push((last, spread));
+    }
+    let [(shipped_last, shipped_spread), (slowed_last, slowed_spread)] = read[..] else {
+        panic!("two recoveries");
+    };
+    let moved = slowed_last - shipped_last;
+    let mut faults = Vec::new();
+    for (tag, spread) in [("shipped", shipped_spread), ("slowed", slowed_spread)] {
+        if spread > 0.1 {
+            faults.push(format!(
+                "{tag}: the answers to the updates open at the kill went over {spread:.3} s \
+                 behind it, where they are due at the kill"
+            ));
+        }
+    }
+    if moved < SLOWED / 2.0 {
+        faults.push(format!(
+            "an applier {SLOWED} s slower moved the last result by {moved:.3} s"
+        ));
+    }
+    assert!(faults.is_empty(), "{}", faults.join("; "));
 }
