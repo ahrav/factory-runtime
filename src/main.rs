@@ -47,8 +47,8 @@ use temporalio_sdk::runtime::worker_tuner::{FixedSizeSlotSupplier, TunerHolder};
 use temporalio_sdk::{Runtime, Worker, WorkerOptions};
 use tokio::signal::unix::{signal, Signal, SignalKind};
 
-/// A working value: how many runs the worker serves at once. Each is a worker of the SDK on the
-/// one task queue that takes one workflow task or read at a time, so no task waits in its hands
+/// A working value: how many runs the worker serves at once on the duties' task queue. Each is a worker
+/// of the SDK that takes one workflow task or read at a time, so no task waits in its hands
 /// behind further reads of another update; the case of `tests/stack/read_under_way.rs` with more
 /// reads than rooms counts on more reads than this.
 const ROOMS: usize = 4;
@@ -356,14 +356,14 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
                 .build(),
         )
         .build();
-    // The allocation's worker names the same build, keeps no run between tasks and takes one task at
-    // a time either; it is one room, since a namespace holds one such run.
+    // The allocation's worker names the same build and keeps no run between tasks either. It serves
+    // one run, with the SDK's own slots: with a room's one slot a change's task would wait on the
+    // server behind the run's reads, each of which shows that change at the time of the task before.
     let allocation = WorkerOptions::new(ALLOCATION_QUEUE)
         .register_workflow::<Allocation>()
         .map_err(|e| format!("the allocation did not register: {e}"))?
         .deployment_options(options.deployment_options.clone())
         .max_cached_workflows(options.max_cached_workflows)
-        .tuner(options.tuner.clone())
         .build();
     let mut workers = Vec::new();
     for room in 0..ROOMS {

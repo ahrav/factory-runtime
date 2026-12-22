@@ -97,8 +97,8 @@ room a replay of the whole history, as a task does, so each `record` of a long u
 one of its tasks costs, and a server with its default matcher serves waiting reads ahead of
 queued tasks: more loops of `record` on long updates than the worker has rooms can hold its tasks
 back past a duty's deadline, so a monitor reads one record at a time. One host's runs of these
-costs, on a worker of one room, stand on issue 122. Beside these 4 the worker has one further room
-for the allocation alone, on a task queue of its own ("The allocation").
+costs, on a worker of one room, stand on issue 122. Beside these 4 rooms the worker serves the
+allocation's one run on a task queue of its own, with the SDK's own slots ("The allocation").
 The worker installs its
 handlers of SIGTERM, SIGINT and SIGHUP behind its connection, one by one, as part 6 of
 `docs/contract/v0.md` states: once its own handler stands, each of these signals asks it to drain,
@@ -161,8 +161,9 @@ server ends the worker's polls, and the worker runs and reports a task that reac
 one of them. A task handed out in the moment in which the server ends the polls can still be
 lost, since the SDK takes the first poll of a room that the server ended as the end of that room's
 polls; the worker lets each other room go on to its own end and waits for them all. With the
-key the worker ends once the server has ended the polls of every room, which each room asks for
-in one call that the SDK does not repeat: where the server does not take a room's call, that
+key the worker ends once the server has ended the polls of every room and those for the allocation,
+which each asks for in one call that the SDK does not repeat: where the server does not take a
+room's call, that
 room's polls stand until they end by themselves, and the SDK takes the first of them that ends
 with no task, by its expiry as by a cancellation, as the end of that room's stream of activity
 tasks. A task that reached the worker ahead of that end is run, also one that the engine handed

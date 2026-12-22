@@ -8,9 +8,14 @@ every course with no outcome. The rest of that entry stands. It repairs
 issue 192.
 
 The allocation runs on `ALLOCATION_QUEUE`, a task queue of its own. The
-process `worker` runs one worker of the engine on the duties' queue and one
-on the allocation's, on one connection; one TERM, INT or HUP stops both, and
-the process ends once both have. A failure of the allocation's worker alone
+process `worker` runs the duties' queue in its rooms, 4 workers of the engine,
+and one more worker of the engine on the allocation's queue, on the first
+room's connection; one TERM, INT or HUP stops them all, and the process ends
+once each has. The allocation's worker keeps the library's own slots where a
+room takes one task at a time: it serves one run, so no other run's task waits
+in its hands, and with one slot a change's task waited on the server behind the
+run's reads, more of which then showed the change at the earlier task's moment.
+A failure of the allocation's worker alone
 stops no duty: the process serves its duties on, says so on its standard
 error once that worker's run has returned, and a worker started anew serves
 the allocation again. Where the duties' run fails, as at a query of a workflow
@@ -42,8 +47,8 @@ An allocation that a build of `main` started on the duties' queue ahead of
 this entry stays on that queue, since the engine moves no standing run. The
 duties' worker of this build holds the allocation's workflow as well, so the
 run is served where it stands: both commands work on it as on any other. It
-is the one case in which a task of the allocation takes a turn of the duties'
-worker, and it stays a hazard for a worker of a build that holds no
+is the one case in which a task or a read of the allocation takes one of the
+duties' rooms, and it stays a hazard for a worker of a build that holds no
 allocation, as before: a read that reaches such a worker stops it for good.
 Without that registration a read stopped a worker of this build in the same
 way. The steward moves the allocation to its own queue by ending that run:
