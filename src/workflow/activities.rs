@@ -455,10 +455,12 @@ fn staged(
                 if let Err(error) = sync_evidence(&failure.evidence) {
                     let refused =
                         matches!(stage, APPLY | INSTALL) && failure.status.code() == Some(REFUSED);
+                    let unstopped = stage == APPLY && failure.unkilled.is_some();
+                    let unknown = unstopped.then(|| Acted::Unknown(UNSTOPPED.into()));
                     // The message keeps the run's own failure behind the sync's.
                     let message = format!("{error}; the run: {message}");
                     let failed = ApplicationFailure::builder(message)
-                        .maybe_details(refused.then_some(Acted::Refused(None)))
+                        .maybe_details(refused.then_some(Acted::Refused(None)).or(unknown))
                         .non_retryable(refused);
                     return Err(ActivityError::application(failed.build()));
                 }

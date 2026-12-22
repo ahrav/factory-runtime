@@ -388,7 +388,8 @@ fn a_look_that_finds_no_child_signals_no_group() {
 /// signal's error, also where its command ended at 0 with evidence, which it then does not name.
 /// An application ends there `unknown` (the issue's second addition: its group can still write),
 /// unless it ended at 3 with evidence, a refusal at the target, which stays `refused`, not run
-/// again, with the signal's error in its message; status 3 with no evidence is no refusal. A read
+/// again, with the signal's error in its message, and with no evidence where its evidence, a link,
+/// fails its sync; status 3 with no evidence is no refusal. A read
 /// fails, and names the evidence of a command that ended above 0 and none of one that ended at 0.
 /// Rejects a refused signal read as a sent one, a refusal that loses its outcome or the signal's
 /// error, and a read at 0 that names its evidence.
@@ -417,9 +418,12 @@ fn a_refused_signal_at_the_leaders_end_fails_the_run() {
         vec!["sh".to_owned(), "-c".to_owned(), script, "stage".to_owned()]
     };
     let silent = ["sh", "-c", "exit 3"].map(str::to_owned).to_vec();
+    let linked = "echo done > \"$2.text\"; ln -s \"$2.text\" \"$2\"; exit 3";
+    let linked = ["sh", "-c", linked, "stage"].map(str::to_owned).to_vec();
     let cases = [
         ("passed", evidence(0, "present")),
         ("refused", evidence(3, "absent")),
+        ("linked", linked),
     ];
     for (name, command) in cases.into_iter().chain([("silent", silent)]) {
         let (dir, request) = request_in_a_directory(&format!("applied-{name}"));
@@ -449,6 +453,9 @@ fn a_refused_signal_at_the_leaders_end_fails_the_run() {
             assert_eq!(ended, Acted::Refused(Some(written)), "{name}");
             assert!(non_retryable, "{name}: the refusal is run again");
             assert!(message.contains("os error 1"), "{name}: {message}");
+        } else if name == "linked" {
+            assert_eq!(ended, Acted::Refused(None), "{name}");
+            assert!(non_retryable, "{name}: the refusal is run again");
         } else {
             assert!(matches!(ended, Acted::Unknown(_)), "{name}: {ended:?}");
         }
@@ -537,10 +544,11 @@ fn a_timer_that_does_not_start_leaves_its_error_first() {
     }
 }
 
-/// The issue's second addition, on two courses: an application whose run met an I/O error behind
-/// its command's start (the look at the leader refused here with EPERM), and one whose leader
+/// The issue's second addition, on three courses: an application whose run met an I/O error
+/// behind its command's start (the look at the leader refused here with EPERM), one whose leader
 /// ended above 0 behind which the signal to its group was refused (`kill` refused with EPERM),
-/// each ends `unknown`, since its group can have gone on writing; the record's rule then opens no
+/// and the same with its evidence a link, whose sync then fails (the round's finding C1), each
+/// ends `unknown`, since its group can have gone on writing; the record's rule then opens no
 /// further application behind a read that states the change absent, and the duty closes, while a
 /// later version's install fences it and lets one start under that version. The expected ends are
 /// the record's rule as the module of [`crate::update::record`] states it. Rejects such an
@@ -554,6 +562,11 @@ fn an_application_with_an_error_behind_its_start_ends_unknown_and_holds_back_ano
             "leader-end",
             (calls::KILL, EPERM),
             "echo done > \"$2\"; exit 1",
+        ),
+        (
+            "synced",
+            (calls::KILL, EPERM),
+            "echo done > \"$2.text\"; ln -s \"$2.text\" \"$2\"; exit 1",
         ),
     ];
     for (course, refused, script) in courses {
