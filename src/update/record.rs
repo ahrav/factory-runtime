@@ -624,10 +624,15 @@ impl Record {
     }
 
     /// Whether a read is due: the latest application ended `failed` or `unknown`, and no read
-    /// behind it stated the change.
+    /// behind it stated the change under the present version or under a later one than the
+    /// application's, so a transfer or the handoff over its wait has the target read again.
     fn read_due(&self) -> bool {
-        let uncertain = |a: &Action| matches!(a.outcome, "failed" | "unknown");
-        self.latest_apply().is_some_and(uncertain) && self.statement().is_none()
+        let uncertain = |a: &&Action| matches!(a.outcome, "failed" | "unknown");
+        let Some(apply) = self.latest_apply().filter(uncertain) else {
+            return false;
+        };
+        let fresh = |a: &&Action| a.version == self.version() || a.version > apply.version;
+        self.statement().filter(fresh).is_none()
     }
 
     /// How many entries of `kind` the present version opened, a read counted behind the latest

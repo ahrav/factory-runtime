@@ -643,12 +643,16 @@ impl Rules {
     }
 
     /// Whether a read is owed (E1): the latest application ended `failed` or `unknown`, and no
-    /// read behind it stated the change.
+    /// read behind it stated the change behind the install of the version that stands or of a
+    /// later version than the application's (the contract's part 5, the install).
     fn owed(&self) -> bool {
-        let uncertain = self
-            .applied()
-            .is_some_and(|at| matches!(self.actions[at].outcome, "failed" | "unknown"));
-        uncertain && self.statement().is_none()
+        let uncertain = |at: &usize| matches!(self.actions[*at].outcome, "failed" | "unknown");
+        let Some(applied) = self.applied().filter(uncertain) else {
+            return false;
+        };
+        let behind =
+            |e: &&Entry| e.version == self.version() || e.version > self.actions[applied].version;
+        self.statement().filter(behind).is_none()
     }
 
     /// The attempts of `kind` under the present version, a read's behind the latest application.
@@ -2663,6 +2667,36 @@ fn attempt(due: SystemTime) -> Open {
         deadline: Deadline::Attempt,
         due,
     }
+}
+
+/// Group 1, issue 135's sentence 3 (the review's C1): behind a failed application and a read of
+/// absent, a transfer inside the application's wait takes version 2. Behind its install the
+/// target is read under version 2 ahead of any application, and a read of present there
+/// completes the update with no second application. Rejects a read under version 1 that stands
+/// for the read behind the new version's install.
+#[test]
+fn a_transfer_inside_the_application_wait_reads_behind_the_install() {
+    let failed = Event::Applied {
+        number: 1,
+        ended: Acted::Failed(None),
+    };
+    let absent = course(&[(failed, 1), (verified(2, reads()[2].clone()), 1)]);
+    assert_eq!(record::open(&absent)[1..], [attempt(at(2))]);
+    let moved = record::task(absent, vec![transfer(SUCCESSOR, 1)], at(1));
+    let returned = installed(3, Acted::Completed(application()));
+    let held = record::task(moved, vec![returned], at(2));
+    let read = Open::Verify {
+        number: 4,
+        version: 2,
+        closing: false,
+    };
+    assert!(
+        record::open(&held).contains(&read),
+        "{:?}",
+        record::open(&held)
+    );
+    let done = record::task(held, vec![verified(4, reads()[0].clone())], at(3));
+    assert_eq!(done.result(), Some(&Ok(evidence("present"))));
 }
 
 /// Group 1, issue 135's sentence 4: behind a transfer to a third name the install of version 2
