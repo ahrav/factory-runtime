@@ -13,26 +13,30 @@ pub(crate) fn stated_authority(text: &str) -> Option<u64> {
 }
 
 /// The instruction of `name`, the duty's holder under the authority version `version`: the
-/// request, the change, the version in the list item `- authority: <n>`, and the command that
-/// answers in that name under that version.
+/// request, the change, the version in the list item `- authority: <n>`, the request's result's
+/// path in the item `- result: <path>`, so that two requests of one id and change at two result
+/// paths render two texts, and the command that answers in that name under that version.
 pub fn assignment_instruction(request: &Request, name: &str, version: u64) -> String {
     format!(
         "# Assignment\n\nYou own the dashboard update of request {id}. Answer once you take the \
          duty; the update goes on behind your answer.\n\n- request: {id}\n- change: {change}\n\
-         - authority: {version}\n\nThe answer:\n\n    factory-runtime answer --request {id} --as \
-         {name} --authority {version}\n",
+         - authority: {version}\n- result: {result}\n\nThe answer:\n\n    factory-runtime answer \
+         --request {id} --as {name} --authority {version}\n",
         id = request.id(),
         change = request.change(),
+        result = request.result().display(),
     )
 }
 
 /// The applier's instruction under the authority version `version`: a heading, a paragraph of
-/// two sentences, and the list `- request: <id>`, `- target: <absolute target directory>`,
+/// three sentences, and the list `- request: <id>`, `- target: <absolute target directory>`,
 /// `- change: <change>`, `- authority: <n>`, in that order, each value written verbatim from the
 /// request. A command reads each value as the text after its prefix.
 pub fn applier_instruction(request: &Request, version: u64) -> String {
-    let opening = "# Apply the change\n\nApply the change to the dashboard target once. Write as \
-         evidence what you changed, or that the target held the change already.";
+    let opening = "# Apply the change\n\nApply the change to the dashboard target once. Your own \
+         look for the change's line, where you make one, is a look at the side of the target you \
+         write to. Write as evidence what you changed, or that the target held the change \
+         already.";
     format!("{}- authority: {version}\n", render(request, opening))
 }
 
@@ -58,8 +62,12 @@ pub fn verifier_instruction(request: &Request) -> String {
          check fails. State in the evidence the target's revision as a list item that begins \
          `- revision: `, only where your read gave one, and whether the target holds the change \
          as a list item: `- found: present` where the check passes, or `- found: absent` only \
-         where a complete read of the target finds no line that ends with `(request <id>)`, the \
-         request's id in it; for every other reading state no finding, and end above status 0. \
+         on a read that would show a change which an applier of this request handed to the \
+         target, where a complete read of the target finds no line that ends with \
+         `(request <id>)`, the request's id in it; over a side of the target that can lag behind \
+         an applier's write, a read that does not show the line states no finding and ends \
+         above status 0, and passes once it shows the line; for every other reading state no \
+         finding, and end above status 0. \
          Behind an application that ended `failed` or `unknown`, and in the update's close, a \
          read states the change present only where it passes with `present`, and \
          absent only where it fails with `absent`; any other such read is inconclusive, and a \

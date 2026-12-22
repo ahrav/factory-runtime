@@ -1,11 +1,12 @@
 //! The files and the processes of one dashboard update: the versioned request and result files,
-//! the holders file, the three instructions rendered from a request, the local process runner,
-//! and the record of an update with its two functions.
+//! the holders file, the three instructions rendered from a request, the hold of a result's path,
+//! the local process runner, and the record of an update with its two functions.
 //! The directories this module works in are trusted as `docs/TRUST.md` states, and a failure
 //! that needs another party inside them is outside this increment.
 
 mod durable;
 mod format;
+pub mod hold;
 mod holders;
 mod instruction;
 pub mod record;
@@ -24,7 +25,8 @@ pub use instruction::{
     applier_instruction, assignment_instruction, install_instruction, verifier_instruction,
 };
 pub use request::{modes, Request, RequestFile};
-pub(crate) use request::{APPLY, INSTALL, MAX_DEADLINE_SECONDS, VERIFY};
-pub(crate) use result::{publish_once, replace};
+pub(crate) use request::{usable, APPLY, INSTALL, MAX_DEADLINE_SECONDS, VERIFY};
+pub use result::staging_name;
+pub(crate) use result::{publish_once, replace, sync_directory};
 pub use result::{Effect, Outcome, Stage, UpdateResult};
 pub use runner::{run, Failure, RunError};
