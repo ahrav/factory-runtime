@@ -112,7 +112,7 @@ From the present build to the next one:
 
 1. The factory starts no further update on the present build: it holds back each `request` it
    would send, and each other client that starts updates on the workflow's queue in the
-   namespace holds back its own, until step 4 has passed.
+   namespace holds back its own, until step 5 has passed.
 2. Each open update ends under the present build, by its answers or by its request's deadline.
    For each request the factory sent, wait for `request` to end with its result, which it reads
    once the update's workflow has closed. A record whose `state` reads `closed` shows no such
@@ -144,7 +144,11 @@ From the present build to the next one:
    holds: once each update that the next build started has ended, the next build's workers stop,
    a worker of the present build starts and carries the update to its end, and this step is
    taken anew.
-4. The workers of the next build start, as the README starts one:
+4. The server holds the dynamic configuration key `frontend.enableCancelWorkerPollsOnShutdown`
+   ahead of the next build's first worker, which reads it at its start and whose stop relies on
+   it (README, "The worker and its stop"). A server that was started with no dynamic
+   configuration file, as the stack of v0.1.0 starts it, is started again with one.
+5. The workers of the next build start, as the README starts one:
 
        factory-runtime worker --apply "sh apply.sh" --verify "sh verify.sh"
 
@@ -154,7 +158,7 @@ From the present build to the next one:
    promises nothing from one release to the next (README, "Releases"), so a client of one build
    can refuse a result that a worker of the other writes.
 
-5. Behind it read the first update that the next build carries: its result and its record,
+6. Behind it read the first update that the next build carries: its result and its record,
    whose `versions` and `actions` say who held the duty and what ran at the target.
 
 The rollback is the same order with the two builds' parts exchanged: no update that the next
