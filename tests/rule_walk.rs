@@ -40,11 +40,18 @@
 //! span, and nothing else. The last evaluation is quiet, every move has settled, and no two
 //! transfers of the stretch name one duty.
 //!
+//! Group 3 (issue #138), the order of retirement: the same stretch from every start of one key with
+//! the factory's lead and two asked ones that serve, each of the three holding 0 to `held_at_most`
+//! duties, for a `held_at_most` of 1, 2 and 3. The test fails where a value counts no start whose
+//! stretch retires for spare an asked lead ahead of the last asked one.
+//!
 //! Rejects an ask while a holder has room, an ask past the budget, a move of a duty that may not
 //! move or is moving, a target taken past its limit or leaving, a lead that leaves on the rule's
-//! own move, a retirement at the first spare task, one ahead of the gate, a ruling that takes an
-//! order from its inputs' listing, and a record that keeps a moment of spare past a task without
-//! spare or starts one there.
+//! own move, a retirement at the first spare task, one ahead of the gate, the last asked lead named
+//! for spare while an empty one asked earlier could go, a ruling that takes an
+//! order from its inputs' listing, a moment of spare kept for the leads that remain behind a
+//! retirement where spare does not hold for them, and a record that keeps a moment of spare past a
+//! task without spare or starts one there.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -390,6 +397,9 @@ fn who(name: &str) -> Who {
 #[derive(Clone, Debug)]
 struct Expected {
     spare: bool,
+    /// Spare read as well over the leads that remain behind the retirements, each placed duty at its
+    /// target.
+    stands: bool,
     lasted: bool,
     leaving: BTreeSet<u32>,
     marks: BTreeSet<u32>,
@@ -474,6 +484,7 @@ fn checker(w: &World, key: u8) -> Expected {
         let stands = !asked.is_empty() || w.duties.iter().any(|d| d.key == key);
         return Expected {
             spare: false,
+            stands: false,
             lasted: false,
             leaving: asked.iter().copied().collect(),
             marks: (memory.marked.iter().copied())
@@ -509,25 +520,46 @@ fn checker(w: &World, key: u8) -> Expected {
     }
     marks.retain(|&n| above(n));
 
-    let last = leads.iter().rposition(|l| number(l).is_some());
-    let spare = last.is_some_and(|i| {
+    // D5's spare over `leads`, each duty of `placed` counted at its target.
+    let spare_of = |leads: &[Who], placed: &[(u8, Who)]| {
+        let at = |d: &Duty| {
+            let sent = placed.iter().find(|p| p.0 == d.id);
+            sent.map_or(t.counts_at(d), |p| p.1)
+        };
+        let count = |l: Who| t.tally(|d| at(d) == l);
+        // Point 37: room at a lead the factory named counts only where a duty stays there that no
+        // such move takes off, or a move that counts toward it names it as its target.
+        let stays = |l: Who| t.duties().any(|d| d.told.holder == l && at(d) == l);
+        let comes = |l: Who| t.duties().any(|d| d.told.holder != l && at(d) == l);
+        let stands = |l: Who| number(&l).is_some() || stays(l) || comes(l);
+        let Some(i) = leads.iter().rposition(|l| number(l).is_some()) else {
+            return false;
+        };
         let ahead = &leads[..i];
         let crowded = ahead
             .iter()
-            .any(|&l| t.count(l) > h && t.count(l) != t.staying(l));
+            .any(|&l| count(l) > h && count(l) != t.staying(l));
         let open: u64 = (ahead.iter())
             .filter(|&&l| w.serves(l) && !number(&l).is_some_and(|n| marks.contains(&n)))
-            .map(|&l| h.saturating_sub(t.count(l)))
+            .filter(|&&l| stands(l))
+            .map(|&l| h.saturating_sub(count(l)))
             .sum();
-        !crowded && t.count(leads[i]) <= open
-    });
+        !crowded && count(leads[i]) <= open
+    };
+    let spare = spare_of(&leads, &[]);
     let lasted = spare
         && memory
             .since
             .map_or(span == 0, |since| w.now - since >= span);
     let mut leaving = marks.clone();
+    // Behind a span of spare one more lead leaves: of the asked leads with no mark, the last asked
+    // one that the gate lets go on these inputs; where it lets none go, the last asked lead of all,
+    // or none where that lead is marked.
     if lasted {
-        leaving.extend(last.and_then(|i| number(&leads[i])));
+        let unmarked = |n: &u32| !marks.contains(n);
+        let goes = |n: &u32| unmarked(n) && gate(w, Who::Asked(*n));
+        let first = asked.iter().copied().filter(goes).max();
+        leaving.extend(first.or(asked.iter().copied().max().filter(unmarked)));
     }
     let away = |l: Who| number(&l).is_some_and(|n| leaving.contains(&n));
 
@@ -561,20 +593,21 @@ fn checker(w: &World, key: u8) -> Expected {
         .map(|&l| h.saturating_sub(t.count(l)) - t.room(l))
         .sum();
     let short = (unplaced.len() as u64).saturating_sub(unanswered * h + freed);
+    let retire: Vec<u32> = (leaving.iter().rev().copied())
+        .filter(|&n| gate(w, Who::Asked(n)))
+        .collect();
+    let stays = |l: &Who| !number(l).is_some_and(|n| retire.contains(&n));
+    let remain: Vec<Who> = leads.iter().copied().filter(stays).collect();
     Expected {
         spare,
+        stands: spare && spare_of(&remain, &placed),
         lasted,
         bound: Some(bound),
         waiting: Some(unplaced.len() as u64),
         ask: short
             .div_ceil(h)
             .min(bound.saturating_sub(leads.len() as u64)),
-        retire: leaving
-            .iter()
-            .rev()
-            .copied()
-            .filter(|&n| gate(w, Who::Asked(n)))
-            .collect(),
+        retire,
         quiet: leads.iter().all(|&l| t.count(l) <= h) && leads.len() as u64 <= bound && !lasted,
         leaving,
         marks,
@@ -591,6 +624,8 @@ struct Floors {
     by_spare: u64,
     /// Retirements by spare of a lead that a transfer emptied, with `spare_seconds` above 0.
     by_spare_behind_transfer: u64,
+    /// Retirements by spare of an asked lead ahead of the key's last asked one.
+    by_spare_ahead: u64,
     by_lowered_bound: u64,
     by_removed_entry: u64,
     refused: u64,
@@ -616,13 +651,14 @@ fn check(w: &World, key: u8, inputs: &Inputs, ruling: &Ruling, e: &Expected) {
         .collect();
     let retire: Vec<u64> = e.retire.iter().map(|&n| u64::from(n)).collect();
     let ruled = (
-        ruling.spare,
+        (ruling.spare, ruling.spare_stands),
         &ruling.leaving,
         ruling.waiting,
         ruling.ask,
         &ruling.retirements,
     );
-    let expected = (e.spare, &numbers(&e.leaving), e.waiting, e.ask, &retire);
+    let spare = (e.spare, e.stands);
+    let expected = (spare, &numbers(&e.leaving), e.waiting, e.ask, &retire);
     assert_eq!(
         ruled,
         expected,
@@ -702,6 +738,11 @@ fn check(w: &World, key: u8, inputs: &Inputs, ruling: &Ruling, e: &Expected) {
             context()
         );
     }
+    // P8 of a key with limits: a retirement that no mark brings stands where spare holds and has
+    // lasted, and names the last asked of the leads with no mark that the gate lets go. The last
+    // asked lead that leaves where the gate lets none go retires once it is one of those.
+    let goes = |l: &&Who| matches!(l, Who::Asked(n) if !e.marks.contains(n)) && gate(w, **l);
+    let named = leads.iter().filter(goes).max();
     for &n in &ruling.retirements {
         let n = u32::try_from(n).expect("a walk's lead number");
         assert!(
@@ -710,7 +751,8 @@ fn check(w: &World, key: u8, inputs: &Inputs, ruling: &Ruling, e: &Expected) {
             context()
         );
         let for_spare = !e.marks.contains(&n);
-        assert!(!for_spare || (e.spare && e.lasted), "P8: {}", context());
+        let ruled = e.spare && e.lasted && named == Some(&Who::Asked(n));
+        assert!(!for_spare || ruled, "P8: {}", context());
     }
 }
 
@@ -994,17 +1036,20 @@ impl World {
         for &n in &ruling.retirements {
             let place = self.asked.iter().position(|a| u64::from(a.number) == n);
             let lead = self.asked.remove(place.expect("a retired lead"));
+            let later = |a: &Asked| a.key == key && a.number > lead.number;
             match self.limits[k] {
                 None => floors.by_removed_entry += 1,
                 Some(_) if e.marks.contains(&lead.number) => floors.by_lowered_bound += 1,
                 Some((_, _, span)) => {
                     floors.by_spare += 1;
                     floors.by_spare_behind_transfer += u64::from(lead.emptied && span > 0);
+                    floors.by_spare_ahead += u64::from(self.asked.iter().any(later));
                 }
             }
         }
-        // The record keeps D5's moment from the ruling: none behind a task without spare, this
-        // task's behind an ask or a retirement where spare holds, and else the one that stood.
+        // The record keeps D5's moment from the ruling: none behind a task without spare or where
+        // spare does not hold for the leads that remain, this task's behind an ask or a retirement
+        // where it does, and else the one that stood.
         let starts = ruling.ask > 0 || retires;
         let now = self.now;
         let marked = ruling
@@ -1013,18 +1058,19 @@ impl World {
             .map(|&n| u32::try_from(n).expect("a number"))
             .collect();
         let record = &mut self.record[k];
-        record.since = match (ruling.spare, starts) {
+        record.since = match (ruling.spare_stands, starts) {
             (false, _) => None,
             (true, true) => Some(now),
             (true, false) => record.since.or(Some(now)),
         };
         (record.bound, record.marked) = (ruling.bound, marked);
         // The checker keeps its own from its own reading, in D5's words: the moment of the first
-        // task of the unbroken run of spare, which its own ask or retirement starts again.
+        // task of the unbroken run of spare, which its own ask or retirement starts again, and which
+        // ends where spare does not hold for the leads that remain behind its retirements.
         let checker = &mut self.checker[k];
         let again = e.ask > 0 || !e.retire.is_empty();
         let stood = checker.since.filter(|_| !again);
-        checker.since = e.spare.then(|| stood.unwrap_or(now));
+        checker.since = e.stands.then(|| stood.unwrap_or(now));
         (checker.bound, checker.marked) = (e.bound, e.marks.clone());
         self.asked_since[k] |= ruling.ask > 0;
         self.retired_since[k] |= retires;
@@ -1207,40 +1253,121 @@ fn settle(w: &World, floors: &mut Floors, read: &mut Readings) -> (World, Vec<St
     (w.canonical(), moved.collect(), rulings.iter().all(quiet))
 }
 
+/// Each world's evaluation of a stretch, once: many stretches meet in one world.
+type Steps = HashMap<World, (World, Vec<String>, bool)>;
+
+/// Walks the stretch of ten evaluations from `start`: the last one is quiet, every move has
+/// settled, and no two transfers name one duty.
+fn stretch(start: &World, steps: &mut Steps, floors: &mut Floors, read: &mut Readings) {
+    let mut w = start.clone();
+    let mut moved: Vec<String> = Vec::new();
+    let mut quiet = false;
+    for _ in 0..10 {
+        let step = match steps.get(&w) {
+            Some(step) => step.clone(),
+            None => {
+                let step = settle(&w, floors, read);
+                steps.insert(w, step.clone());
+                step
+            }
+        };
+        for request in &step.1 {
+            assert!(
+                !moved.contains(request),
+                "a stretch moves {request} twice from {start:#?}"
+            );
+            moved.push(request.clone());
+        }
+        (w, quiet) = (step.0, step.2);
+    }
+    assert!(
+        quiet,
+        "the stretch's last evaluation is not quiet from {start:#?}"
+    );
+    assert!(
+        w.sent.is_empty(),
+        "a move outlives the stretch from {start:#?}"
+    );
+}
+
 #[test]
 fn from_every_world_a_stretch_of_its_own_ends_quiet_with_every_move_settled() {
-    let (mut floors, mut read) = (Floors::default(), Readings::new());
-    // Each world's evaluation of a stretch, once: many stretches meet in one world.
-    let mut steps: HashMap<World, (World, Vec<String>, bool)> = HashMap::new();
+    let (mut floors, mut read, mut steps) = (Floors::default(), Readings::new(), Steps::new());
     for start in &walk().worlds {
-        let mut w = start.clone();
-        let mut moved: Vec<String> = Vec::new();
-        let mut quiet = false;
-        for _ in 0..10 {
-            let step = match steps.get(&w) {
-                Some(step) => step.clone(),
-                None => {
-                    let step = settle(&w, &mut floors, &mut read);
-                    steps.insert(w, step.clone());
-                    step
-                }
+        stretch(start, &mut steps, &mut floors, &mut read);
+    }
+}
+
+/// Every start of the first key with the factory's lead and two asked ones that serve, under
+/// `leads_at_most` 3 and a span of 2 seconds, where each of the three holds 0 to `held_at_most`
+/// duties and each duty may move or not.
+fn seeds(held_at_most: u64) -> Vec<World> {
+    let loads: Vec<Vec<bool>> = (0..=held_at_most)
+        .flat_map(|held| (0..1u8 << held).map(move |free| (held, free)))
+        .map(|(held, free)| (0..held).map(|place| free >> place & 1 == 1).collect())
+        .collect();
+    let seed = |held: [&Vec<bool>; 3]| {
+        let mut w = World::start();
+        w.limits[0] = Some((3, held_at_most, 2));
+        w.asked = Vec::from([1, 2].map(|number| Asked {
+            key: 0,
+            number,
+            joined: true,
+            emptied: false,
+        }));
+        let leads = [Who::Factory(0), Who::Asked(1), Who::Asked(2)];
+        let duties = leads
+            .into_iter()
+            .zip(held)
+            .flat_map(|(l, free)| free.iter().map(move |f| (l, f)));
+        for (id, (holder, free)) in (1..).zip(duties) {
+            let own = Hold {
+                holder,
+                version: 1,
+                stopped: !free,
+                closed: false,
             };
-            for request in &step.1 {
-                assert!(
-                    !moved.contains(request),
-                    "a stretch moves {request} twice from {start:#?}"
-                );
-                moved.push(request.clone());
-            }
-            (w, quiet) = (step.0, step.2);
+            w.duties.push(Duty {
+                id,
+                key: 0,
+                accepted: u64::from(id),
+                told: own.clone(),
+                own,
+                unread: false,
+            });
         }
-        assert!(
-            quiet,
-            "the stretch's last evaluation is not quiet from {start:#?}"
+        w
+    };
+    let mut seeds = Vec::new();
+    for ada in &loads {
+        for first in &loads {
+            seeds.extend(loads.iter().map(|second| seed([ada, first, second])));
+        }
+    }
+    seeds
+}
+
+#[test]
+fn from_every_seed_spare_retires_the_last_asked_lead_the_gate_lets_go() {
+    for held_at_most in 1..=3 {
+        let started = Instant::now();
+        let (mut floors, mut read) = (Floors::default(), Readings::new());
+        let seeds = seeds(held_at_most);
+        // The seeds whose stretch retires for spare an asked lead ahead of the last asked one.
+        let mut ahead = 0;
+        for seed in &seeds {
+            let stood = floors.by_spare_ahead;
+            stretch(seed, &mut Steps::new(), &mut floors, &mut read);
+            ahead += u64::from(floors.by_spare_ahead > stood);
+        }
+        eprintln!(
+            "held_at_most {held_at_most}: {} seeds, {ahead} retire a lead ahead, {:?}; {floors:?}",
+            seeds.len(),
+            started.elapsed()
         );
         assert!(
-            w.sent.is_empty(),
-            "a move outlives the stretch from {start:#?}"
+            ahead > 0,
+            "no seed at held_at_most {held_at_most} retires a lead ahead of the last asked one"
         );
     }
 }

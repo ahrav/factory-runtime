@@ -97,7 +97,8 @@ room a replay of the whole history, as a task does, so each `record` of a long u
 one of its tasks costs, and a server with its default matcher serves waiting reads ahead of
 queued tasks: more loops of `record` on long updates than the worker has rooms can hold its tasks
 back past a duty's deadline, so a monitor reads one record at a time. One host's runs of these
-costs, on a worker of one room, stand on issue 122.
+costs, on a worker of one room, stand on issue 122. Beside these 4 rooms the worker serves the
+allocation's one run on a task queue of its own, with the SDK's own slots ("The allocation").
 The worker installs its
 handlers of SIGTERM, SIGINT and SIGHUP behind its connection, one by one, as part 6 of
 `docs/contract/v0.md` states: once its own handler stands, each of these signals asks it to drain,
@@ -167,8 +168,9 @@ server ends the worker's polls, and the worker runs and reports a task that reac
 one of them. A task handed out in the moment in which the server ends the polls can still be
 lost, since the SDK takes the first poll of a room that the server ended as the end of that room's
 polls; the worker lets each other room go on to its own end and waits for them all. With the
-key the worker ends once the server has ended the polls of every room, which each room asks for
-in one call that the SDK does not repeat: where the server does not take a room's call, that
+key the worker ends once the server has ended the polls of every room and those for the allocation,
+which each asks for in one call that the SDK does not repeat: where the server does not take a
+room's call, that
 room's polls stand until they end by themselves, and the SDK takes the first of them that ends
 with no task, by its expiry as by a cancellation, as the end of that room's stream of activity
 tasks. A task that reached the worker ahead of that end is run, also one that the engine handed
@@ -255,8 +257,10 @@ The example's verifier reads the dashboard once and ends its evidence with the l
 dashboard behind `> `. Over a dashboard that it may not read it writes its evidence, which states
 no finding, and ends at status 1. The worker's instruction to the
 verifier asks any `--verify` command for the same two items: `- found: absent` only where a
-complete read of the target finds no line that ends with `(request <id>)`, on a side of the
-target that would show a change which an applier of this request handed to it; over a side that
+complete read of the target finds the change of the request nowhere, on a side of the target that
+would show a change which an applier of this request handed to it: in a target that marks a
+change's line as the example's does, no line that ends with `(request <id>)`; where the target's
+applier marks nothing that the read can find, no finding and a status above 0; over a side that
 can lag behind an applier's write, no finding and a status above 0 while the read does not show
 the line; for every other
 reading no finding at all and a status above 0, and a revision only where the read gave one;
@@ -432,7 +436,9 @@ later `request` of the file. It also refuses an id whose instruction stands unde
 beside the result, under any name, as one whose runs stand, since an earlier update's instruction
 of that id would else have an owner answer for another change, and, as for `assignments` and
 `runs`, a result named `holds` or a target under `holds/`, and a result in a directory named
-`holds`, whose path is the hold of a result in the directory above. Of two requests that pass these
+`holds`, whose path is the hold of a result in the directory above, each name in any ASCII letter
+case; the contract's part 2 says which spellings that check does not tell.
+Of two requests that pass these
 looks at one moment the link decides: the other's activities end at once, its update fails, and
 its `request` says that the update ended with no result and who holds the path, read from the
 hold's file where it still stands.
@@ -444,7 +450,8 @@ sync of the result's directory, where its own take linked the hold in that attem
 entry is its request's own result, each removes the hold where the line is its own. An equal
 hold beside another entry, as one that an attempt linked ahead of a failed sync, stays for the
 update's reply, which frees it. An update that
-was ended from outside, or that failed ahead of its reply, leaves the hold it took; that file is
+was ended from outside, that failed ahead of its reply or whose reply was refused leaves the hold
+it took; that file is
 the operator's to remove once no update writes at the path, and `request` names it. One result
 directory is served by one namespace: a hold of another namespace is read by what this one knows
 of its id. Read from the design and not run, one window stays open: a request file started in a
@@ -493,8 +500,14 @@ disk the duty is outside a safe pause. An update that v0.1.0 resolved from a hol
 name of over 200 bytes replays on this build, as one run between the two showed; this build's
 worker refuses such a holders file at its start. An update that v0.1.0 moved by a transfer, at its
 assignment as over an open application or an open verification, does not replay on this build:
-[docs/UPGRADING.md](docs/UPGRADING.md) gives its signs and the way back. The record's timers are
-relative: the server counts
+[docs/UPGRADING.md](docs/UPGRADING.md) gives its signs and the way back. Read in the code
+and not run: an update whose `result` or `target` an earlier build took under one of the
+runtime's own names beside the result (`assignments`, `runs`, `holds`) in another ASCII letter
+case, or whose `result` stands in a directory so named as `holds`, does replay, and each activity
+that this build runs for it, save the resolution of an address, is refused, its reply among them:
+it ends with no result, and what an application changed and any hold it took stay. Let such an
+update end on the earlier build first.
+The record's timers are relative: the server counts
 each from the completion of the
 task that starts it, as it counts an activity's timeout, so a timer carries the same lag as an
 attempt's bound above, and a task that completes late can put the duty's wake behind the
@@ -900,9 +913,9 @@ lies in those directories, as where its directory has no absolute path, or lies 
 does not resolve whole, through a link that points to nothing or a directory that does not stand,
 it ends at status 1 ahead of any staging with `<out>: not compared with the directories the runtime
 writes beside the result of request <id>: <error>; no record was written` and creates nothing.
-Those directories are told as
-`request` tells them: `--out`'s directory resolved, so that neither a link in it nor a `..`
-passes, its last name as given, and the names alone where the directories do not stand yet.
+Those directories are told by `--out`'s directory resolved, so that neither a link in it nor a `..`
+passes, its last name as given, and the names alone where the directories do not stand yet; unlike
+`request`'s check, each name as it is spelled.
 They are told by their resolved paths and not by the directories' identities, so a second
 spelling of the same directory that resolves to another path, as on a directory that folds case
 or through a second mount of it, is not told, and the paths are read as the record carries the
@@ -1093,9 +1106,19 @@ what a checkpoint carries, each line, and what a safe pause is.
     factory-runtime allocation --out allocation.json
 
 A namespace holds one allocation: the limits a factory requested, under a version, beside the
-namespace's open duties. It is the state of one workflow of the engine, on the duties' worker and
-task queue, and the first change starts it: neither the worker nor `request` starts one. The
-limits' file is the one part 10 of [docs/contract/v0.md](docs/contract/v0.md) states.
+namespace's open duties. It is the state of one workflow of the engine, on a task queue of its
+own, and the first change starts it: neither the worker nor `request` starts one. A `worker` of
+this build or a later one serves it beside the duties, as one process with one stop; a worker of a
+build that holds no allocation, as the release v0.1.0's, takes no task of it and serves its duties
+on, so with such workers alone `allocate` ends at 3 and `allocation` at 1. Where a worker's part
+for the allocation alone fails, the worker says so on its standard error and serves its duties on.
+Where its part for the duties fails, it stops the other and ends at status 1 with one line.
+An allocation that an unreleased build started on the duties' queue is served there by a worker of
+this build, and a read of it that reaches a worker of a build that holds none stops that worker for
+good. It moves to its own queue once each caller of an earlier build's `allocate` has stopped, with
+its retries, the run is then deleted, which loses its record, and the next first change of this build
+or a later one follows; an earlier build's starts it on the duties' queue, also behind a rollback.
+The limits' file is the one part 10 of [docs/contract/v0.md](docs/contract/v0.md) states.
 
 `allocate` reads the file by the limits' reader ahead of any call, as a request is read, and a
 file the reader refuses ends it at status 1 with the reader's words and no connection. It then
@@ -1108,14 +1131,22 @@ duty. `allocate` ends:
 - at 0, printing `allocation: version <v>`, where the allocation stands at n+1 with limits equal
   to the file's, whichever caller set them, so the same command again returns the version it
   set;
-- at 3, with `no outcome in 15s; the same command again or allocation settles it`, where it still
-  stands at n or no value came: no worker, no connection, the 15 seconds spent, or a read the
-  engine refused as busy, as one read beside another that waits for the same task is, or as not
-  ready, as while the allocation's task keeps failing, or rejected for a paused allocation;
+- at 3, no outcome, with a line that names the cause:
+  - `no outcome in 15s; allocation says whether a worker answers, and the same command again
+    settles it once one does`, where the 15 seconds were spent, as with no worker;
+  - `the change has no outcome: <cause>; the same command again or allocation settles it`, where
+    it ended ahead of them: no connection came, with the connection's own cause, the address and
+    that the commands need a server at the address `TEMPORAL_ADDRESS` names; the call that sent
+    the change failed, or ahead of it the question for the namespace, and then nothing was sent; or
+    the engine gave no read-out that shows its end, as for a read it
+    refused as busy beside another that waits for the same task, or as not ready, as while the
+    allocation's task keeps failing, or for a paused allocation;
 - at 1, with `expected version <n>, the allocation stands at version <v>`, otherwise, also at
   n+1 with other limits, and with `the allocation of this namespace has ended` where it has
-  ended. No allocation reads as version 0. An unset or empty `TEMPORAL_ADDRESS` or
-  `TEMPORAL_NAMESPACE`, or an address that is no `host:port`, ends it at 1 as well.
+  ended. No allocation reads as version 0. Where the server holds no namespace of the name that
+  `TEMPORAL_NAMESPACE` holds, it ends at 1 as well, with a line that says so and names the
+  variable, and nothing was sent; so it does with an unset or empty `TEMPORAL_ADDRESS` or
+  `TEMPORAL_NAMESPACE`, or an address that is no `host:port`.
 
 The first change comes ahead of the requests it is to count. A repeat of `allocate`, or
 `allocation`, settles a change only while no further change was accepted behind it: the
@@ -1127,8 +1158,9 @@ at a higher version.
 a duty's record, and ends at status 0 once the file stands; a new file is its owner's alone, 600
 less the umask's bits. `--out` names a file of the caller's own: the command reads no hold and no
 request, so a caller names no path that a request's result or the runtime's directories use.
-Where no allocation stands, where it has ended, where the engine gives no read-out and where no
-worker answers within 15 seconds, it ends at status 1 with one line of its
+Where no allocation stands, where it has ended, where the engine gives no read-out, where no
+worker answers within 15 seconds, where no connection comes and where the server holds no
+namespace of that name or the question for it fails, it ends at status 1 with one line of its
 own and writes nothing, so it ends above 0 ahead of the first change. The read-out is one JSON
 object of `version` 0; a field that holds nothing is left out, and a moment is RFC 3339 in UTC to
 the millisecond, the time of the task that took it:
@@ -1158,9 +1190,8 @@ is counted until its summary next changes.
 
 Neither command prints the allocation's id in the engine, the namespace or a task queue's name,
 and the read-out holds none of them. The namespace is the one `TEMPORAL_NAMESPACE` names, and it
-stands ahead of the first change: no command creates one, and in a namespace the server does not
-hold no allocation stands. The directories a limits' file names are trusted as
-[docs/TRUST.md](docs/TRUST.md) states for those a request names, and no command admits a request
+stands ahead of the first change: no command creates one. The directories a limits' file names are
+trusted as [docs/TRUST.md](docs/TRUST.md) states for those a request names, and no command admits a request
 or a change from another party. Who may call `allocate` is the factory's.
 
 ## What the runtime owns
@@ -1191,8 +1222,9 @@ small adapter, pinned to a runtime release, connects a factory to the runtime.
   callbacks, retries, results and evidence. A reader finds the next safe action in the checkpoint
   without Temporal, and a fresh installation resumes from it with no prior engine history.
 - One lead serves quiet work. Independent work is redistributed ahead of the start of further leads,
-  and after sustained spare capacity the pending duties transfer ahead of the retirement of the extra
-  sessions.
+  and behind a span of spare capacity each lead that the runtime asked for and spare names retires
+  once no duty and no unsettled move names it, an empty one ahead of one whose duties still move or
+  end; a lead's own duties transfer, or end where they stand, ahead of that lead's retirement.
 - Mandatory infrastructure carries OSI-approved licenses. Each release documents its pinned versions
   and their licenses.
 
@@ -1322,6 +1354,8 @@ The cases of the uncertain effect:
 - a worker killed behind the effect and ahead of its acknowledgement;
 - the request's deadline over an applier that writes behind it;
 - an application that runs past the heartbeat timeout;
+- a failed application over a target that marks no line, whose reads state no finding or find the
+  change once;
 - a transfer taken while the verifier runs.
 
 The cases of the address:
