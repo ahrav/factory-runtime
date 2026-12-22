@@ -1202,8 +1202,9 @@ fn the_stand_in_of_pg_ctl_stops_a_postmaster_that_no_process_reaps() {
 
 /// A passing run ends at status 0 on the line `check.sh: passed`, with the ignored tests run on
 /// the stack, and prints the lines of its steps and no other: the pins, the prerequisites, the
-/// tracer, the ports, the three checks, the stack, the schema, the server, the ignored tests and
-/// the outage's case, as the steps of `check.sh` name them, and nothing on the standard output.
+/// tracer, the ports, the three checks, the stack, the two-build runs passed over, the schema, the
+/// server, the ignored tests and the outage's case, as the steps of `check.sh` name them, and
+/// nothing on the standard output.
 /// Rejects a command whose probe or whose stop prints a line of its own on a run that passes.
 #[test]
 fn a_passing_run_ends_at_0_with_the_ignored_tests_run_and_leaves_nothing() {
@@ -1228,6 +1229,7 @@ fn a_passing_run_ends_at_0_with_the_ignored_tests_run_and_leaves_nothing() {
          check.sh: the ports from {}\n\
          check.sh: the three checks\n\
          {stack}{scratch}\n\
+         check.sh: the two-build runs did not run: the tree is the top level of no repository\n\
          check.sh: the schema\n\
          check.sh: the server\n\
          check.sh: the ignored tests on 127.0.0.1:{}, namespace factory-runtime-check\n\
