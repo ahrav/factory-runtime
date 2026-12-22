@@ -51,6 +51,12 @@ mod threads;
 #[path = "stack/transfer.rs"]
 mod transfer;
 
+#[path = "stack/list.rs"]
+mod list;
+
+#[path = "stack/replay.rs"]
+mod replay;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -91,9 +97,10 @@ struct Process {
 }
 
 impl Process {
-    /// Starts the command with its standard error appended to `<name>.log` and its standard
-    /// output to `<name>.out.log` in `dir`, so a case reads each stream on its own.
-    fn start(name: &str, dir: &Path, namespace: &str, args: &[&str]) -> Process {
+    /// Starts `program`, a build of the runtime, as the process `name`, with its standard error
+    /// appended to `<name>.log` and its standard output to `<name>.out.log` in `dir`, so a case
+    /// reads each stream on its own.
+    fn start(program: &Path, name: &str, dir: &Path, namespace: &str, args: &[&str]) -> Process {
         let open = |file: String| {
             fs::OpenOptions::new()
                 .create(true)
@@ -102,7 +109,7 @@ impl Process {
                 .expect("open a log")
         };
         let streams = [format!("{name}.out.log"), format!("{name}.log")].map(open);
-        Process::spawn(name, dir, namespace, args, streams)
+        Process::spawn(program, name, dir, namespace, args, streams)
     }
 
     /// Starts the command with both of its streams on the full device, where no line of it can
@@ -114,12 +121,14 @@ impl Process {
                 .open("/dev/full")
                 .expect("the full device")
         };
-        Process::spawn(name, dir, namespace, args, [full(), full()])
+        let head = Path::new(env!("CARGO_BIN_EXE_factory-runtime"));
+        Process::spawn(head, name, dir, namespace, args, [full(), full()])
     }
 
     /// Starts the command in `dir` and the case's namespace, with its standard output and its
     /// standard error on `streams`, in that order.
     fn spawn(
+        program: &Path,
         name: &str,
         dir: &Path,
         namespace: &str,
@@ -129,7 +138,7 @@ impl Process {
         // Each process starts at umask 022, whatever the caller's.
         let child = Command::new("sh")
             .args(["-c", "umask 022; exec \"$0\" \"$@\""])
-            .arg(env!("CARGO_BIN_EXE_factory-runtime"))
+            .arg(program)
             .current_dir(dir)
             .env("TEMPORAL_NAMESPACE", namespace)
             .args(args)
@@ -245,7 +254,8 @@ impl Case {
     }
 
     fn start(&self, name: &str, args: &[&str]) -> Process {
-        Process::start(name, self.dir.path(), &self.namespace, args)
+        let head = Path::new(env!("CARGO_BIN_EXE_factory-runtime"));
+        Process::start(head, name, self.dir.path(), &self.namespace, args)
     }
 
     /// The standard error of the case's process `name` so far.
@@ -522,7 +532,8 @@ async fn request_elsewhere(case: &Case, until: Instant) -> (TempDir, ExitStatus,
     let text = fs::read_to_string(case.path("request.json")).expect("read the request");
     let file = elsewhere.write("request.json", &text);
     let args = ["request", file.to_str().expect("a UTF-8 path")];
-    let status = Process::start("request", elsewhere.path(), &case.namespace, &args)
+    let head = Path::new(env!("CARGO_BIN_EXE_factory-runtime"));
+    let status = Process::start(head, "request", elsewhere.path(), &case.namespace, &args)
         .wait(until)
         .await;
     assert_eq!(log(elsewhere.path(), "request.out"), "");
@@ -719,8 +730,9 @@ async fn a_command_in_a_namespace_the_server_does_not_hold_ends_with_the_namespa
         ),
         ("worker", &["worker", "--apply", "true", "--verify", "true"]),
     ];
+    let head = Path::new(env!("CARGO_BIN_EXE_factory-runtime"));
     for (name, args) in commands {
-        let mut command = Process::start(name, dir.path(), &namespace, args);
+        let mut command = Process::start(head, name, dir.path(), &namespace, args);
         let status = command.wait(Instant::now() + Duration::from_secs(30)).await;
         let said = log(dir.path(), name);
         assert_eq!(status.code(), Some(1), "{name}: {said}");
@@ -1329,6 +1341,7 @@ async fn a_worker_whose_error_stream_is_a_full_pipe_stops_at_sigterm() {
     let apply = format!("sh {}", case.applier);
     let args = ["worker", "--apply", &apply, "--verify", "sh verify.sh"];
     let mut worker = Process::spawn(
+        Path::new(env!("CARGO_BIN_EXE_factory-runtime")),
         "worker",
         case.dir.path(),
         &case.namespace,
