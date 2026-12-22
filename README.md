@@ -523,8 +523,9 @@ inside its bound. A write that hangs has these limits at the hold, read and not 
 one whose worker is stopped, or cut from the engine, past the heartbeat timeout: an attempt
 that hangs while it removes its hold, or while an application puts its hold's line written again in
 its place, keeps the lock of `holds` under which it looked at that hold, so it acts on no later
-request's that a worker of this build took, and
-while it hangs each other removal and each other writing of a line again in that directory fails
+request's hold where every worker that uses the directory runs a build with this lock, and can
+remove one, or write its own line over it, where a worker of an earlier build shares the directory,
+and while it hangs each other removal and each other writing of a line again in that directory fails
 and none waits: a writing again and a reply's removal are tried again by their own attempts, and
 the removal of a laying or an application is tried again for a second and falls then to its
 update's reply where no further try of its own makes it; an attempt of a reply that hangs between
