@@ -282,8 +282,12 @@ fn step(record: Record, (event, at): &(Event, &str)) -> Record {
 
 fn laid(name: &str, version: u64) -> Event {
     let name = name.to_owned();
-    let ok = true;
-    Event::Laid { name, version, ok }
+    let ended = Laying::Laid;
+    Event::Laid {
+        name,
+        version,
+        ended,
+    }
 }
 
 /// A set with a counted answer: the owner's counted at 2 s, a transfer to `kai` came over its

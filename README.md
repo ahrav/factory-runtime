@@ -191,8 +191,13 @@ an INT or a TERM into an exit, since a shell such as dash ends on such a signal 
 trap, and `request`, started in the background, takes no INT. Where the assignment is still open
 when the duty's deadline takes effect in a worker's task, the deadline hands the duty to the
 successor `lin` under the next authority version, with an instruction of its own. Both deadlines
-count from the moment the server accepts the request. One process applies the change, another
-reads the target and verifies it, and
+count from the moment the server accepts the request, by the engine's time, which the host that
+serves the engine keeps: that host's clock is slewed and never stepped while an update is open,
+since a step of it moves both deadlines and the heartbeat's timeout of an action on the target.
+A step moves neither an attempt's latest start, counted on the worker's monotonic clock from the
+time the engine allowed the attempt, nor the worker's stop of a command at its 60 seconds, a
+timer of the worker; [docs/TRUST.md](docs/TRUST.md) states it. One process applies the change,
+another reads the target and verifies it, and
 `request` ends at status 0 once `result.json` reads `completed` with the verifier's evidence, and
 at status 1 where it reads `failed` with the failed stage; a failed result says what
 the target holds in its `effect` alone, which a failed application or verification states,
@@ -435,7 +440,10 @@ instruction's name other bytes, a link or a directory); a link where the runtime
 directory; a name too long for the file system; a holders file that names no holder of the
 address. Where the engine ends the tries at the deadline, the deadline's timer ends the stage,
 so no refused write ends a stage early, and a holder's instruction refused to the duty's deadline
-hands the duty to the successor.
+hands the duty to the successor. The record lists such a laying as `failed` in the task that reads
+that deadline, with its last try's error where the engine's end came ahead of that task or in it,
+else with the reason that the deadline came ahead of its end; a laying that ended for good and a resolution
+that found no holder stand there as `failed` with their reasons as well.
 
 The limits of the retries. An activity that the record bounds is tried at a spacing of 1 second
 that doubles up to 30 seconds, so the engine ends its tries where the next would fall behind the
@@ -803,8 +811,11 @@ three tries, and `record` ends at status 1 with nothing written; an entry
 that is no regular file is refused. `--out -` writes the record to standard output and no file,
 with the same lines and statuses. Where the namespace holds no update of that id it ends at status
 1 at once; where no worker answers the query within its call timeout of 15 seconds it ends at
-status 3 behind the engine's question below, and says that a running worker returns the record, of an ended update as well; in
-both cases it writes nothing. Behind the query, whatever it gave, it asks the engine once, within
+status 3 behind the engine's question below, and says that a running worker returns the record, of an ended update as well;
+where the update refused its request's file, as an update started under another id than the
+request's does, it ends at status 1 behind that question with the line `no record of request
+<id>: <the refusal>; the same command again is refused alike`; in each case it writes nothing.
+Behind the query, whatever it gave, it asks the engine once, within
 a bound of 15 seconds of its own, how the update stands, so that a word of an open update holds
 for the record that came, and the command waits up to 30 seconds in all: where the engine ended it with no reply, terminated, cancelled, timed out
 or with its reply's attempts failed, `record` writes the record as the last task left it, says
@@ -865,9 +876,13 @@ case, the result's name lowercased alike; or a name at which a result that stand
 link followed, as one file of one link, which tells a published result and no pending one. Not
 refused: a name that the file system's folding joins to a pending result's and lowercasing does
 not, such as another normal form of a letter, and the entry the worker writes where its process
-reads that path to another directory, as through a per-process link. A field that holds nothing
-is left out,
-every time is RFC 3339 in UTC to the millisecond, and every list keeps the order of its events:
+reads that path to another directory, as through a per-process link. Part 11 of
+[the contract's document](docs/contract/v0.md) states the read-out in a table for the object and
+one for each list, with each field's type, when it is written and its fixed words, and five
+fixtures under `docs/contract/v0/record` hold one read-out of each state. In short, a field that
+holds nothing is left out,
+every time is RFC 3339 in UTC to the millisecond, and every list keeps the order of its events,
+but `open` the order of its table in part 11:
 
 - `request`: the accepted request as the runtime carries it, its file's path and text.
 - `accepted_at`: the workflow's start time as the engine recorded it, for a resumed duty that of
@@ -888,12 +903,23 @@ every time is RFC 3339 in UTC to the millisecond, and every list keeps the order
 - `target_revision`: the target's revision as the latest read of the verifier that stated one read it.
 - `open`: what the update waits for: its timers with their due moments, `request`, `duty`, and
   `attempt` while the next attempt on the target waits behind a failed one, the resolution of the
-  address, the laying of an instruction with its file, the answer with the holder's name, the
-  install, the application or the verification with the directory of its evidence, and the reply
-  with the result's file.
-- `instructions`: each instruction that stands: to whom, its version, its file and when it was
-  laid. A laying that ends behind an answer that counted in an earlier task, or behind the
-  handoff or a transfer of an earlier task, is left to run and stands in no entry; one that ends in that task is listed.
+  address, the laying of an instruction with its file, and its `reason` once the engine ended
+  its tries ahead of their bound, the answer with the holder's name, the install, the
+  application or the verification with the directory of its evidence, and the reply with the
+  result's file.
+- `instructions`: each laying that ended, and a resolution that found no holder: to whom, its
+  version, its file, when it ended, `laid` or `failed`, and a failed one's `reason`, the last
+  error cut to 1,024 bytes, a working value; a resolution's entry names no holder and no file.
+  Two entries of one name share its one file, which holds at least the name's last `laid`
+  version. A `failed` entry says that the record saw no file laid by the task that listed it;
+  such a laying, left to run, can still write its file. A laying that ends behind the task
+  that stopped naming it, the task of an answer that counted, of the handoff, of a transfer,
+  of the request's deadline or of a read that ended the duty while the assignment was open
+  again, as behind a transfer over an open application, is left to run and its end stands
+  in no entry; one that ends in that task is listed, and where that task read the deadline
+  that bounds the laying's tries, it lists the laying as `failed`, as it does a laying whose
+  tries the engine ended ahead of that task, with the last try's error. The record tells
+  a task by its time, so it reads two tasks at one moment as one (part 11 of the contract).
 - `answers`: each answer the update read: the name and the version it named where it named
   them, when, and `counted`, or `refused` with the reason.
 - `actions`: each install, application and read of the verifier the workflow starts, each one
@@ -1107,8 +1133,8 @@ states no value.
 - A limits' file's `spare_seconds`: part 10.
 - The call timeout of `transfer` and the count of transfers of one duty: part 6, "`transfer`",
   and "The authority version and the transfer" above.
-- The call timeout of `record` and the bytes of its read-out: part 6, "`record`", and "The
-  record" above.
+- The call timeout of `record`: part 6, "`record`", and "The record" above.
+- The bytes of the record's read-out: part 11, part 6, "`record`", and "The record" above.
 - The platforms: "Checks" below and [docs/VERSIONS.md](docs/VERSIONS.md).
 - The ports of the local stack and the characters of its scratch directory's path: "Checks"
   below.
@@ -1324,10 +1350,11 @@ remove. The request and
 result files carry `version` 0, which [docs/contract/v0.md](docs/contract/v0.md) states and which
 promises nothing from one release to the next, so a party pins a release. Of the binary's
 commands that contract holds five, `worker`, `request`, `answer`, `transfer` and `record`;
-`export`, `next`, the checkpoint's layout, the record's read-out and the worker's holders file
-stand in this release, `resume` stands at this head and in no release,
+`export`, `next`, the checkpoint's layout and the worker's holders file stand in this release,
+`resume` stands at this head and in no release,
 and a caller relies on none of their forms,
-statuses or fields until a release of the duty contract states them (part 7 of the contract).
+statuses or fields until a release of the duty contract states them (part 7 of the contract);
+the read-out that `record` writes is stated in part 11.
 The pinned stack and its licenses stand in [docs/VERSIONS.md](docs/VERSIONS.md); the code is
 under the MIT License, in [LICENSE](LICENSE). "What stands today" says what the tree holds.
 
