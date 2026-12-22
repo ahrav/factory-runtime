@@ -1185,6 +1185,10 @@ fn read_in_holds(record: &Record, out: &Value) -> Result<(), String> {
             result or reply";
         return Err(broken.to_owned());
     }
+    let (told, written) = (read.summary(1), record.summary(1));
+    if told != written {
+        return Err(format!("P1: summary read in {told:?}, written {written:?}"));
+    }
     let kinds = out["open"].as_array().cloned().unwrap_or_default();
     let waits = kinds
         .iter()
