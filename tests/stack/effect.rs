@@ -11,8 +11,8 @@ use factory_runtime::update::rfc3339;
 use serde_json::{json, Value};
 
 /// The part of a made applier that names its worker: `own_worker` sets `worker` to the id in
-/// `worker.pid` where that is the id of the process that started this applier and still runs, so
-/// that no other process that came to hold a worker's id is signalled. Where it is another, it
+/// `worker.pid` where that is the id of the process that started this applier and still runs at the
+/// read; no shell closes the moment from that read to the signal. Where it is another, it
 /// says so in `unsent`, on which [`Case::signalled`] fails, and ends the applier. The worker starts
 /// an applier with no process between, and `/proc` names the parent that runs now, where a shell
 /// keeps `$PPID` behind its parent's end.

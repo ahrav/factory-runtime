@@ -37,9 +37,9 @@ change=$(field change "$1")
 [ -n "$change" ] || exit 0
 printf -- '- %s (request %s)\n' "$change" "$(field request "$1")" >>"$(field target "$1")/dashboard.md"
 [ ! -e "$here/appended" ] || exit 0
+cp -- "$1" "$here/late.md"
 own_worker
 : >"$here/appended"
-cp -- "$1" "$here/late.md"
 kill -KILL "$worker"
 "#;
 
