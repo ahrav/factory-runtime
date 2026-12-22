@@ -398,7 +398,7 @@ fn a_withdrawal_that_breaks_the_tables_form_reads_missing() {
 #[test]
 fn what_does_not_stand_reads_missing() {
     type Plant = fn(&World);
-    let cases: [(&str, &[&str], Plant); 18] = [
+    let cases: [(&str, &[&str], Plant); 19] = [
         ("no table", &[], |world| {
             let table = world.dir.path().join("release/status.tsv");
             fs::remove_file(table).expect("the table is removed");
@@ -428,6 +428,9 @@ fn what_does_not_stand_reads_missing() {
         }),
         ("an empty cell", &[], |world| {
             world.table(&[world.release("current", "")], ANYONE);
+        }),
+        ("a last cell of a carriage return alone", &[], |world| {
+            world.table(&[world.release("current", "\r")], ANYONE);
         }),
         ("a state that is neither word", &[], |world| {
             world.table(&[world.release("yanked", "issue 7")], ANYONE);

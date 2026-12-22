@@ -102,6 +102,7 @@ row() { # <a> <b> <the two cells>
 # row() checks the shape of matching rows, so formed() validates all data rows before lookup.
 formed() {
     KINDS=$KINDS awk -F "$TAB" '
+        { sub(/\r$/, "") }
         NR > 1 {
             whole = NF == 5 && ($3 == "release" || index(ENVIRON["KINDS"], "\n" $3 "="))
             for (i = 1; i <= NF; i++) if ($i == "") whole = 0
