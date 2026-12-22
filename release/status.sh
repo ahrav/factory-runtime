@@ -67,6 +67,9 @@ false) ;;
 true) why "this clone is shallow, and the check reads a full one: git fetch --unshallow" ;;
 *) why "git does not say whether this clone is shallow, and git from 2.15 on does" ;;
 esac
+# A graft of the clone gives a commit other parents, and a landing would be read along them.
+grafts=$(git rev-parse --git-path info/grafts 2>/dev/null) && [ ! -s "$grafts" ] ||
+    why "$grafts holds a line, and the check reads no grafted history"
 
 STATUS=release/status.tsv
 NAMES='version	commit	subject	state	issues'

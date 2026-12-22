@@ -156,10 +156,13 @@ and is compared byte for byte with the `platform` of the row of each kind asked 
 it is compared with no record, and a line `platform:` says so. The check reads the repository that
 git names for the reader's directory, as the reader's git is configured, and takes no replacement
 object. A full ref name, one that begins with `refs/`, is read exactly, and a short one by git's
-rules. In a shallow clone, whose history ends at the commits that were fetched, no check runs,
-since the commit at that end would read as each file's landing: the check ends at status 2, and
+rules. No check runs in a clone that git calls shallow, also where the fetched history is the whole
+history: a shallow clone's history ends at the commits that were fetched, and the commit at that
+end would read as each file's landing. The check ends at status 2, and
 `git fetch --unshallow` makes the clone full. Git older than 2.15 does not say whether a clone is
-shallow, and the check ends at status 2 there as well.
+shallow, and the check ends at status 2 there as well. So it does where the clone's grafts file, the
+one that `git rev-parse --git-path info/grafts` names, holds a line: a graft gives a commit other
+parents, and a landing would be read along them.
 The check prints, each instant as the committer's date
 in UTC with the committer:
 
