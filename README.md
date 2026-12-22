@@ -371,7 +371,8 @@ later `request` of the file. It also refuses an id whose instruction stands unde
 beside the result, under any name, as one whose runs stand, since an earlier update's instruction
 of that id would else have an owner answer for another change, and, as for `assignments` and
 `runs`, a result named `holds` or a target under `holds/`, and a result in a directory named
-`holds`, whose path is the hold of a result in the directory above. Of two requests that pass these
+`holds`, whose path is the hold of a result in the directory above, each name in any letter case.
+Of two requests that pass these
 looks at one moment the link decides: the other's activities end at once, its update fails, and
 its `request` says that the update ended with no result and who holds the path, read from the
 hold's file where it still stands.
