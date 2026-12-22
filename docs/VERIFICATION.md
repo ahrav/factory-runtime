@@ -297,7 +297,10 @@ landed with the case passing, and no cancel request (issue 185); each is a row o
 
 ### What the case does not establish
 
-- One schedule, crossed at one place, the wait for the answer.
+- One schedule, crossed at one place, the wait for the answer. It holds no failed attempt, no
+  transfer, no cancel request and no timer other than the two deadlines', so a change of what a
+  task gives behind any of these passes the case. The wait between two attempts (issue 135) landed
+  so, and its history crosses in neither direction (issue 196).
 - A first answer that changes no state: the answer that counts is the carrying build's.
 - A command's attributes beyond its kind and its name, and a change that the schedule does not
   reach.
