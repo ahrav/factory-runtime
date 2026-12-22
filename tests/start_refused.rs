@@ -17,6 +17,9 @@ use std::fs;
 use std::os::fd::AsRawFd;
 use std::time::Duration;
 
+/// The modes of the attempt's files and directories, as `tests/processes.rs` hands them.
+const MODES: (u32, u32) = (0o600, 0o700);
+
 #[test]
 fn a_start_refused_for_want_of_a_resource_leaves_no_log() {
     let dir = std::env::temp_dir().join(format!("factory-runtime-nproc-{}", std::process::id()));
@@ -41,10 +44,22 @@ fn a_start_refused_for_want_of_a_resource_leaves_no_log() {
             maximum: held.maximum,
         };
         setrlimit(resource, lowered).expect("lower the soft limit");
-        let refused = update::run(&command, "# Nothing\n", &stage, Duration::from_secs(60));
+        let refused = update::run(
+            &command,
+            "# Nothing\n",
+            &stage,
+            Duration::from_secs(60),
+            MODES,
+        );
         setrlimit(resource, held).expect("give the soft limit back");
         let laid = stage.join("attempt-1").exists();
-        let later = update::run(&command, "# Nothing\n", &stage, Duration::from_secs(60));
+        let later = update::run(
+            &command,
+            "# Nothing\n",
+            &stage,
+            Duration::from_secs(60),
+            MODES,
+        );
         let ran = later.as_ref().ok().map(fs::read_to_string);
         ends.push((name, stage, refused, laid, later, ran));
     }

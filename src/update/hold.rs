@@ -9,8 +9,9 @@ use super::durable::{deepest_standing, sync, Durable};
 use super::format::{check_id, FormatError};
 use super::request::{Request, MAX_NAME_BYTES};
 use super::result::{publish_once, sync_directory};
-use std::fs::{self, File};
+use std::fs::{self, DirBuilder, File};
 use std::io::{ErrorKind, Read};
+use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
 
 /// What stands at a hold's path.
@@ -59,6 +60,8 @@ impl Hold {
 /// other reads what stands. `Ok(true)` where this call's link made the hold, and `Ok(false)`
 /// where the hold already held a line equal to the request's line;
 /// [`FormatError::Stands`] where another entry stands there, which stays.
+/// The directories it makes take the request's directory mode and the hold its file mode, as
+/// [`Request::modes`] gives them at each call.
 pub(crate) fn take(request: &Request) -> Result<bool, FormatError> {
     let path = request.hold();
     let line = format!("{}\n", request.id());
@@ -66,13 +69,16 @@ pub(crate) fn take(request: &Request) -> Result<bool, FormatError> {
         let holds = path.parent().unwrap_or(Path::new("/"));
         let beside = request.beside();
         let stood = deepest_standing(beside);
-        fs::create_dir_all(holds).map_err(|error| FormatError::io(holds, error))?;
+        let (_, dirs) = request.modes();
+        let made = DirBuilder::new().mode(dirs).recursive(true).create(holds);
+        made.map_err(|error| FormatError::io(holds, error))?;
         sync(Durable::Directories {
             from: beside,
             upto: &stood,
         })?;
     }
-    publish_once(&path, &line, &|bytes| bytes == line.as_bytes())
+    let (file, _) = request.modes();
+    publish_once(&path, &line, file, &|bytes| bytes == line.as_bytes())
 }
 
 /// Removes the hold of `request`'s result path where its line is the request's own, then syncs

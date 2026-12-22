@@ -245,10 +245,11 @@ async fn no_crash_state_of_a_recorded_update_breaks_a_rule() {
     let _client = support::client(&namespace).await;
     let mut recorder = recorded_worker(&root, &out, &namespace);
 
+    let head = Path::new(env!("CARGO_BIN_EXE_factory-runtime"));
     let started = Instant::now();
     let file = root.join("request.json");
     let file = file.to_str().expect("a UTF-8 path");
-    let mut request = Process::start("request", &out, &namespace, &["request", file]);
+    let mut request = Process::start(head, "request", &out, &namespace, &["request", file]);
     let instruction = root.join(format!("assignments/ada/{id}.md"));
     while !instruction.is_file() {
         let ended = recorder.child.try_wait().expect("look at the recorder");
@@ -261,7 +262,7 @@ async fn no_crash_state_of_a_recorded_update_breaks_a_rule() {
     }
     let worker = worker(&recorder);
     let args = ["answer", "--request", id, "--as", "ada"];
-    let mut answer = Process::start("answer", &out, &namespace, &args);
+    let mut answer = Process::start(head, "answer", &out, &namespace, &args);
     let answered = answer.wait(started + WAIT).await;
     assert!(answered.success(), "answer ended with {answered}");
     let status = request.wait(started + WAIT).await;

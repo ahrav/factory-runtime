@@ -3,11 +3,12 @@
 //! runs, make their attempt's files again where a refusal that time can cure met them ahead of
 //! the start, and sync the data of the evidence file they name ahead of their end.
 
-use std::fs;
+use std::fs::{self, DirBuilder};
 use std::io::{BufRead, BufReader, Read};
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use temporalio_macros::activities;
@@ -26,6 +27,73 @@ use crate::update::{
 
 /// The applier's status for a refusal at the target (the parent's D4).
 const REFUSED: i32 = 3;
+
+/// The `#[activities]` macro hands each plain `fn` activity of this file to
+/// `tokio::task::spawn_blocking` by a path that names no crate, which resolves to this module
+/// (issue 130); an `#[activities]` block in another module would need it in scope as well. The
+/// runtime's pool for blocking work queues the work ahead of its thread's start, so a start that
+/// the host refuses while no thread of the pool is alive fails the activity and leaves the work
+/// to run once the pool next gets a thread. Here each activity's work runs on a thread of its
+/// own, in the runtime's context of its hand-over as the pool's were: a start that fails leaves
+/// nothing behind, and the activity fails with the start's error, which an install, an
+/// application and a read end `failed` by, an attempt that the update counts as any other.
+/// The worker's activity slots bound these threads, 100 by the SDK's default: an attempt that
+/// the engine ended keeps its slot until its work returns. Where the macro names the crate, the
+/// lint of dead code fails the checks on this unused function.
+mod tokio {
+    pub mod task {
+        use futures::channel::oneshot;
+        use std::any::Any;
+        use std::cell::Cell;
+        use std::future::Future;
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+        use std::{io, time::Instant};
+
+        thread_local! {
+            static HANDED: Cell<Option<Instant>> = const { Cell::new(None) };
+        }
+
+        /// The moment the work that this thread runs was handed to it, on an activity's thread.
+        pub fn handed() -> Option<Instant> {
+            HANDED.get()
+        }
+
+        pub fn spawn_blocking<R: Send + 'static>(
+            work: impl FnOnce() -> R + Send + 'static,
+        ) -> impl Future<Output = Result<R, io::Error>> {
+            let (sent, received) = oneshot::channel();
+            let (handed, runtime) = (Instant::now(), ::tokio::runtime::Handle::try_current());
+            let started = std::thread::Builder::new()
+                .name("activity".to_owned())
+                .spawn(move || {
+                    let _context = runtime.as_ref().map(::tokio::runtime::Handle::enter);
+                    HANDED.set(Some(handed));
+                    let done = catch_unwind(AssertUnwindSafe(work));
+                    sent.send(done).map_err(drop)
+                })
+                .map(drop)
+                .map_err(|e| {
+                    let refused = format!("the worker could start no thread for the activity: {e}");
+                    io::Error::new(e.kind(), refused)
+                });
+            async move {
+                started?;
+                match received.await {
+                    Ok(Ok(done)) => Ok(done),
+                    Ok(Err(panic)) => Err(io::Error::other(panicked(&*panic))),
+                    Err(_) => Err(io::Error::other("the activity's thread gave no result")),
+                }
+            }
+        }
+
+        fn panicked(panic: &(dyn Any + Send)) -> String {
+            let text = panic.downcast_ref::<&str>().copied();
+            let text = text.or(panic.downcast_ref::<String>().map(String::as_str));
+            let text = text.unwrap_or("no message");
+            format!("the activity's work panicked: {text}")
+        }
+    }
+}
 
 /// The activities, with the two commands the worker runs them on and the holders file it read
 /// at its start, the default where it was given none.
@@ -116,18 +184,15 @@ impl Activities {
         let request = admit(input.file)?;
         let instruction = install_instruction(&request, input.version);
         let gone = || ctx.is_cancelled();
-        let bound = ctx
-            .info()
-            .deadline
-            .map(|until| Bound { until, gone: &gone });
+        let bound = deadline(&ctx).map(|until| Bound { until, gone: &gone });
         heartbeating(&ctx, || {
             run_applier(
                 &self.apply,
                 &request,
                 INSTALL,
+                bound,
                 &instruction,
                 ACTIVITY_TIMEOUT,
-                bound,
             )
         })
     }
@@ -143,19 +208,16 @@ impl Activities {
         let request = admit(input.file)?;
         let instruction = applier_instruction(&request, input.version);
         let gone = || ctx.is_cancelled();
-        let bound = ctx
-            .info()
-            .deadline
-            .map(|until| Bound { until, gone: &gone });
+        let bound = deadline(&ctx).map(|until| Bound { until, gone: &gone });
         heartbeating(&ctx, || {
             take_path(&request)?;
             run_applier(
                 &self.apply,
                 &request,
                 APPLY,
+                bound,
                 &instruction,
                 ACTIVITY_TIMEOUT,
-                bound,
             )
         })
     }
@@ -171,18 +233,16 @@ impl Activities {
         let request = admit(file)?;
         let instruction = verifier_instruction(&request);
         let gone = || ctx.is_cancelled();
-        let bound = ctx
-            .info()
-            .deadline
-            .map(|until| Bound { until, gone: &gone });
+        let bound = deadline(&ctx).map(|until| Bound { until, gone: &gone });
         heartbeating(&ctx, || {
+            let (command, stage) = (&self.verify, VERIFY);
             run_stage(
-                &self.verify,
+                command,
                 &request,
-                VERIFY,
+                stage,
+                bound,
                 &instruction,
                 ACTIVITY_TIMEOUT,
-                bound,
                 reading,
             )
         })
@@ -287,7 +347,7 @@ fn held_by(request: &Request) -> ActivityError {
 /// every [`HEARTBEAT_INTERVAL`], from the start until `work` returns, so the engine sees the
 /// attempt alive while its process runs and ends it where the worker stops or dies.
 fn heartbeating<T>(ctx: &ActivityContext, work: impl FnOnce() -> T) -> T {
-    let runtime = tokio::runtime::Handle::current();
+    let runtime = ::tokio::runtime::Handle::current();
     let (done, stop) = mpsc::channel::<()>();
     let ctx = ctx.clone();
     std::thread::scope(|scope| {
@@ -328,36 +388,44 @@ fn curable(error: &std::io::Error) -> bool {
 /// it; where the result's directory did not stand at the start, it syncs on up to the deepest
 /// directory that did. The publication then syncs the instruction's content and its directory.
 /// `Ok` means that the instruction was visible and that each of those syncs returned 0 in this
-/// call. The instruction states `version`, the authority version that `name` holds.
+/// call. The instruction states `version`, the authority version that `name` holds. The
+/// directories it creates take the request's directory mode as one lookup ahead of their create
+/// call reads it, and the instruction its file mode as a lookup behind the syncs and the wait
+/// for the laying's turn, ahead of the publication, reads it.
 fn lay_instruction(request: &Request, name: &str, version: u64) -> Result<(), FormatError> {
     let stood = deepest_standing(request.beside());
     let path = request.instruction(name);
     let owner = path.parent().unwrap_or(Path::new("/"));
-    fs::create_dir_all(owner).map_err(|e| FormatError::io(owner, e))?;
+    let (_, dirs) = request.modes();
+    let made = DirBuilder::new().mode(dirs).recursive(true).create(owner);
+    made.map_err(|e| FormatError::io(owner, e))?;
     let assignments = owner.parent().unwrap_or(owner);
     sync(Durable::Directories {
         from: assignments,
         upto: &stood,
     })?;
     let own = |version| assignment_instruction(request, name, version);
-    lay(&path, &own, version)
+    lay(&path, &own, version, &|| request.modes().0)
 }
 
 /// Writes `result` for `request`. Where the result's directory did not stand at the start, it
 /// syncs each level above it up to the deepest directory that did, then publishes; the
 /// publication syncs the result's content and its directory. `Ok` means that the result was
-/// visible and that each of those syncs returned 0 in this call.
+/// visible and that each of those syncs returned 0 in this call. The modes are looked up as
+/// [`lay_instruction`] looks them up.
 fn write_result(request: &Request, result: &UpdateResult) -> Result<(), FormatError> {
     let beside = request.beside();
     let stood = deepest_standing(beside);
-    fs::create_dir_all(beside).map_err(|e| FormatError::io(beside, e))?;
+    let (_, dirs) = request.modes();
+    let made = DirBuilder::new().mode(dirs).recursive(true).create(beside);
+    made.map_err(|e| FormatError::io(beside, e))?;
     if let Some(above) = beside.parent().filter(|_| stood != beside) {
         sync(Durable::Directories {
             from: above,
             upto: &stood,
         })?;
     }
-    result.write(request.result())
+    result.write_as(request.result(), request.modes().0)
 }
 
 /// Syncs `evidence`, a regular file, then each directory from its own up to `stood`: a stage's end
@@ -391,8 +459,14 @@ fn sync_evidence(evidence: &Path, stood: &Path) -> Result<(), FormatError> {
 /// the worker's working directory, and the stage's directory holds the attempt's files. The
 /// limit `limit`, which the activities give as `ACTIVITY_TIMEOUT`, less the time that [`ridden`]
 /// rode out ahead of the start, bounds the command alone: the runner stops it there. The syncs
-/// behind the command have no bound of their own. `bound` is
-/// the attempt's, which the activities take from the engine's context of the attempt.
+/// behind the command have no bound of their own.
+///
+/// The stage comes with `bound`, the moment by which its attempt's command must start, from
+/// [`deadline`], and whether the engine let the attempt go: a call that begins at or behind that
+/// moment fails its attempt with nothing made and no command started, since the engine has ended
+/// that attempt and the update may have gone on behind it (issue 130). The check is made at the
+/// call's start, and [`ridden`] makes it again ahead of each further making and behind each of
+/// its waits.
 ///
 /// The engine keeps a failure's message in the update's history, which every client of the
 /// namespace can read. So the message of a run that failed holds the run's end, as
@@ -402,12 +476,24 @@ fn run_stage<T: Serialize + Send + Sync + 'static>(
     command: &[String],
     request: &Request,
     stage: &str,
+    bound: Option<Bound<'_>>,
     instruction: &str,
     limit: Duration,
-    bound: Option<Bound<'_>>,
     read: impl Fn(PathBuf) -> T,
 ) -> Result<T, ActivityError> {
-    match staged(command, request, stage, instruction, limit, bound)? {
+    stage_end(
+        staged(command, request, stage, bound, instruction, limit)?,
+        read,
+    )
+}
+
+/// How a stage's run, `staged`, ends its activity: what `read` makes of the evidence of a run
+/// that passed, or a failure that carries it where a failed run wrote some.
+fn stage_end<T: Serialize + Send + Sync + 'static>(
+    staged: Result<PathBuf, RunError>,
+    read: impl Fn(PathBuf) -> T,
+) -> Result<T, ActivityError> {
+    match staged {
         Ok(evidence) => Ok(read(evidence)),
         Err(RunError::Failed(failure)) => {
             let details = failure
@@ -420,32 +506,44 @@ fn run_stage<T: Serialize + Send + Sync + 'static>(
                     .build(),
             ))
         }
-        Err(stopped @ RunError::Stopped { .. }) => Err(stopped_at_bound(stopped)),
+        Err(ended @ (RunError::Stopped { .. } | RunError::Lost(_))) => Err(of_unknown_end(ended)),
         Err(error) => Err(error.into()),
     }
 }
 
-/// The failure of a run that the runner stopped at its limit: its details are [`Acted::Unknown`],
-/// so an install, an application and a read stopped there end `unknown`.
-fn stopped_at_bound(stopped: RunError) -> ActivityError {
-    let ended = Acted::Unknown("it was stopped at its bound".to_owned());
-    let failure = ApplicationFailure::builder(stopped.to_string()).details(ended);
+/// The failure of a run whose end the runner did not see: its details are [`Acted::Unknown`],
+/// with the reason, so an install, an application and a read that ended so end `unknown`. The
+/// runner stopped it at its limit, or lost its command behind the start, where the limit's timer
+/// did not start or the wait for its process failed, and that command can still write.
+fn of_unknown_end(ended: RunError) -> ActivityError {
+    let reason = match ended {
+        RunError::Lost(_) => "the runner lost its command behind the start",
+        _ => "it was stopped at its bound",
+    };
+    let failure =
+        ApplicationFailure::builder(ended.to_string()).details(Acted::Unknown(reason.to_owned()));
     ActivityError::application(failure.build())
 }
 
 /// `run_applier` runs the applier's `command` for the stage as [`run_stage`] does, with the same
 /// syncs of its evidence, and returns its evidence where it passed. A failure's details are the
 /// run's [`Acted`]: a refusal at the target, status 3 with evidence, another failure with the
-/// evidence it wrote, or a run the runner stopped at its limit, of unknown end.
+/// evidence it wrote, or a run of unknown end: one the runner stopped at its limit or lost behind
+/// its start.
 fn run_applier(
     command: &[String],
     request: &Request,
     stage: &str,
+    bound: Option<Bound<'_>>,
     instruction: &str,
     limit: Duration,
-    bound: Option<Bound<'_>>,
 ) -> Result<PathBuf, ActivityError> {
-    let (message, ended) = match staged(command, request, stage, instruction, limit, bound)? {
+    applier_end(staged(command, request, stage, bound, instruction, limit)?)
+}
+
+/// How the applier's run, `staged`, ends its activity, as [`run_applier`] states.
+fn applier_end(staged: Result<PathBuf, RunError>) -> Result<PathBuf, ActivityError> {
+    let (message, ended) = match staged {
         Ok(evidence) => return Ok(evidence),
         Err(RunError::Failed(failure)) => {
             let evidence = failure.evidence_written.then(|| failure.evidence.clone());
@@ -458,7 +556,9 @@ fn run_applier(
             let message = format!("{failure}; its output stands in {}", failure.log.display());
             (message, ended)
         }
-        Err(stopped @ RunError::Stopped { .. }) => return Err(stopped_at_bound(stopped)),
+        Err(ended @ (RunError::Stopped { .. } | RunError::Lost(_))) => {
+            return Err(of_unknown_end(ended))
+        }
         Err(error) => return Err(error.into()),
     };
     let refused = matches!(ended, Acted::Refused(_));
@@ -470,22 +570,41 @@ fn run_applier(
     ))
 }
 
+/// The moment by which the attempt's command must start, on the worker's monotonic clock: the
+/// allowance that the engine gave the attempt, its deadline less its start as the engine stamped
+/// both, counted from the work's hand-over to its thread. It reads no wall clock, so a worker
+/// whose clock differs from the engine's ends no attempt early or late by that difference; the
+/// time the task took to reach the worker is not counted. `None` where the engine gave no
+/// deadline.
+fn deadline(ctx: &ActivityContext) -> Option<Instant> {
+    let info = ctx.info();
+    let allowance = info.deadline?.duration_since(info.started_time?);
+    tokio::task::handed()?.checked_add(allowance.unwrap_or_default())
+}
+
 /// Runs `command` for the stage and syncs the evidence it wrote, as [`run_stage`] states: the
 /// evidence of a run that passed, or the failed run, whose evidence, where it wrote some, synced,
-/// or the run the runner stopped at its limit, `limit`; its run comes by [`ridden`] within
+/// or the run the runner stopped at its limit, `limit`, or lost; its run comes by [`ridden`] within
 /// `bound`.
 /// A refusal of the applier whose syncs fail stays a refusal, not run again, with no evidence.
 fn staged(
     command: &[String],
     request: &Request,
     stage: &str,
+    bound: Option<Bound<'_>>,
     instruction: &str,
     limit: Duration,
-    bound: Option<Bound<'_>>,
 ) -> Result<Result<PathBuf, RunError>, ActivityError> {
+    if bound.is_some_and(|bound| bound.until <= Instant::now()) {
+        let late = format!("the attempt's deadline passed ahead of the {stage} command's start");
+        return Err(ActivityError::application(ApplicationFailure::new(late)));
+    }
     let dir = stage_directory(request, stage)?;
     let stood = deepest_standing(request.beside());
-    match ridden(bound, limit, |left| run(command, instruction, &dir, left)) {
+    let modes = request.modes();
+    match ridden(bound, limit, |left| {
+        run(command, instruction, &dir, left, modes)
+    }) {
         Ok(evidence) => {
             sync_evidence(&evidence, &stood)?;
             Ok(Ok(evidence))
@@ -506,7 +625,7 @@ fn staged(
             }
             Ok(Err(RunError::Failed(failure)))
         }
-        Err(stopped @ RunError::Stopped { .. }) => Ok(Err(stopped)),
+        Err(ended @ (RunError::Stopped { .. } | RunError::Lost(_))) => Ok(Err(ended)),
         Err(error) => Err(error.into()),
     }
 }
@@ -515,20 +634,23 @@ fn staged(
 /// files, where no command started.
 const MAKING_AGAIN: Duration = Duration::from_secs(1);
 
-/// What holds an action's attempt for its riding-out: `until`, the attempt's bound, and `gone`,
-/// whether the engine let the attempt go, as the answer to its heartbeat tells where its bound
-/// passed or the update ended.
+/// What holds an action's attempt: `until`, the moment by which its command must start on the
+/// worker's monotonic clock, the allowance that [`deadline`] gives, and `gone`, whether the engine
+/// let the attempt go, as the answer to its heartbeat tells where its bound passed or the update
+/// ended. The riding-out reads no other clock, so a command starts inside the allowance that the
+/// stage's entry checks.
 #[derive(Clone, Copy)]
 struct Bound<'a> {
-    until: SystemTime,
+    until: Instant,
     gone: &'a dyn Fn() -> bool,
 }
 
 /// The run of an action on the target that `run` makes, within `bound`, its attempt's.
 /// Where no command started for a system error that time can cure, on the attempt's directory or
 /// its files, or for want of a resource, the run is made again `MAKING_AGAIN` later, while the
-/// making behind that one would still stand ahead of the bound's `until` and the engine holds the
-/// attempt, so the last refusal reaches the engine a second ahead of the bound: no command
+/// making behind that one would still stand ahead of the allowance's `until` and the engine holds
+/// the attempt, asked ahead of each further making and behind each sleep, so the last refusal
+/// reaches the engine a second ahead of the allowance's end: no command
 /// started, so nothing is repeated, the attempt's heartbeat goes on meanwhile, and no command
 /// starts behind an attempt that the engine let go. Any other end, and the last such refusal, are
 /// the stage's: an error that no further try changes, as a name too long for the file system or
@@ -548,13 +670,13 @@ fn ridden(
             Err(RunError::Unavailable(_)) => true,
             _ => false,
         };
-        let next = SystemTime::now() + MAKING_AGAIN;
+        let next = Instant::now() + MAKING_AGAIN;
         let held = |bound: Bound| next + MAKING_AGAIN < bound.until && !(bound.gone)();
         if !unstarted || !bound.is_some_and(held) {
             return ended;
         }
         std::thread::sleep(MAKING_AGAIN);
-        let woke = SystemTime::now();
+        let woke = Instant::now();
         if bound.is_some_and(|bound| woke + MAKING_AGAIN >= bound.until || (bound.gone)()) {
             return ended;
         }
@@ -667,11 +789,19 @@ fn holds_directory(request: &Request) -> Result<(), ActivityError> {
 /// refused; a failed read of a file that stands there is reported by the read's error, and the
 /// file and its directory are synced before `Ok(())`. The layings of one name take turns under a
 /// lock of its directory, so a late laying of a lower version that read a lower one cannot
-/// rename its file over a later version's. The directory of `path` must stand.
-fn lay(path: &Path, own: &dyn Fn(u64) -> String, version: u64) -> Result<(), FormatError> {
+/// rename its file over a later version's. The directory of `path` must stand. The file this
+/// call creates, at `path` or in the place of a lower version's, is created at the mode that
+/// `mode` gives once the laying holds its turn.
+fn lay(
+    path: &Path,
+    own: &dyn Fn(u64) -> String,
+    version: u64,
+    mode: &dyn Fn() -> u32,
+) -> Result<(), FormatError> {
     let parent = path.parent().unwrap_or(Path::new("/"));
     let turn = fs::File::open(parent).and_then(|dir| dir.lock().map(|()| dir));
     let _turn = turn.map_err(|e| FormatError::io(parent, e))?;
+    let mode = mode();
     let text = own(version);
     // The earlier instruction of this request for this holder: its exact bytes at the version it
     // states, a lower one. Another request's file of the same id, or any other file, is not.
@@ -679,8 +809,10 @@ fn lay(path: &Path, own: &dyn Fn(u64) -> String, version: u64) -> Result<(), For
         let stated = stated_authority(&String::from_utf8_lossy(bytes));
         stated.is_some_and(|n| n < version && bytes == own(n).as_bytes())
     };
-    match publish_once(path, &text, &|bytes| bytes == text.as_bytes()) {
-        Err(FormatError::Stands { .. }) if earlier_stands(path, &earlier)? => replace(path, &text),
+    match publish_once(path, &text, mode, &|bytes| bytes == text.as_bytes()) {
+        Err(FormatError::Stands { .. }) if earlier_stands(path, &earlier)? => {
+            replace(path, &text, mode)
+        }
         laid => laid.map(drop),
     }
 }
@@ -703,6 +835,11 @@ mod tests {
     use super::*;
     use crate::update::{recorder, Stage};
     use std::convert::identity;
+
+    /// [`super::lay`] at the mode of a file for no request.
+    fn lay(path: &Path, own: &dyn Fn(u64) -> String, version: u64) -> Result<(), FormatError> {
+        super::lay(path, own, version, &|| 0o600)
+    }
 
     #[test]
     fn an_assignments_directory_that_is_a_link_fails_the_instruction() {
@@ -856,14 +993,14 @@ mod tests {
                 APPLY => {
                     let instruction = applier_instruction(&request, 1);
                     let applied =
-                        run_applier(&command, &request, APPLY, &instruction, limit, until);
+                        run_applier(&command, &request, APPLY, until, &instruction, limit);
                     applied.map(|_| ())
                 }
                 _ => {
                     let instruction = verifier_instruction(&request);
                     let read = reading;
                     let verified =
-                        run_stage(&command, &request, VERIFY, &instruction, limit, until, read);
+                        run_stage(&command, &request, VERIFY, until, &instruction, limit, read);
                     verified.map(|_| ())
                 }
             };
@@ -904,7 +1041,7 @@ mod tests {
         });
         let until = held(10_000);
         let command = noted(&dir, 0);
-        let applied = run_applier(&command, &request, APPLY, "", ACTIVITY_TIMEOUT, until);
+        let applied = run_applier(&command, &request, APPLY, until, "", ACTIVITY_TIMEOUT);
         opening.join().unwrap();
         let made = fs::read_dir(request.runs().join(APPLY)).map_or(0, |d| d.count());
         let started = starts(&dir);
@@ -946,7 +1083,7 @@ mod tests {
                 return Err(wanting());
             }
             given = left;
-            run(&command, "", &stage, left)
+            run(&command, "", &stage, left, request.modes())
         });
         let started = starts(&dir);
         let mut tries = 0;
@@ -955,24 +1092,25 @@ mod tests {
             tries += 1;
             Err(wanting())
         });
-        let ahead = bound.unwrap().until.duration_since(SystemTime::now());
+        let ahead = bound.unwrap().until.checked_duration_since(Instant::now());
         fs::remove_dir_all(&dir).unwrap();
         assert_eq!((ran.is_ok(), refusals, started), (true, 0, 1));
         assert!(matches!(spent, Err(RunError::Unavailable(_))), "{spent:?}");
         assert_eq!(tries, 2, "the tries ahead of the bound");
-        assert!(
-            ahead.as_ref().is_ok_and(|a| *a >= MAKING_AGAIN),
-            "{ahead:?}"
-        );
+        assert!(ahead.is_some_and(|a| a >= MAKING_AGAIN), "{ahead:?}");
         assert!(given <= ACTIVITY_TIMEOUT - 2 * MAKING_AGAIN, "{given:?}");
     }
 
-    /// The bound of an attempt `millis` milliseconds on, which the engine holds throughout.
+    /// The allowance of an attempt `millis` milliseconds on, which the engine holds throughout.
     fn held(millis: u64) -> Option<Bound<'static>> {
+        held_at(Instant::now() + Duration::from_millis(millis))
+    }
+
+    /// The allowance of an attempt that ends at `until`, which the engine holds throughout.
+    fn held_at(until: Instant) -> Option<Bound<'static>> {
         fn held_on() -> bool {
             false
         }
-        let until = SystemTime::now() + Duration::from_millis(millis);
         Some(Bound {
             until,
             gone: &held_on,
@@ -991,7 +1129,7 @@ mod tests {
     fn a_making_is_made_no_more_once_the_engine_lets_its_attempt_go() {
         let gone = std::cell::Cell::new(false);
         let let_go = || gone.get();
-        let until = SystemTime::now() + Duration::from_secs(10);
+        let until = Instant::now() + Duration::from_secs(10);
         let bound = Some(Bound {
             until,
             gone: &let_go,
@@ -1011,7 +1149,7 @@ mod tests {
             }
             false
         };
-        let until = SystemTime::now() + Duration::from_millis(2500);
+        let until = Instant::now() + Duration::from_millis(2500);
         let bound = Some(Bound { until, gone: &word });
         let mut tries = 0;
         let ended = ridden(bound, ACTIVITY_TIMEOUT, |_| {
@@ -1020,6 +1158,57 @@ mod tests {
         });
         assert!(matches!(ended, Err(RunError::Unavailable(_))), "{ended:?}");
         assert_eq!(tries, 1, "the makings behind the bound in the sleep");
+    }
+
+    /// A making refused until the attempt's allowance passes inside a sleep starts no command
+    /// behind it: `runs` takes no name for 2.2 seconds, the allowance ends 2.5 seconds on by the
+    /// worker's monotonic clock, and the worker, held 2 seconds where it first asks the engine,
+    /// sleeps past the allowance ahead of its next making. The attempt ends with the refusal, and
+    /// no applier starts. Rejects a riding that reads another clock than the allowance that the
+    /// stage's entry checks, as the engine's deadline of the attempt on the wall clock, 10 seconds
+    /// on, which makes the files again behind the allowance and starts the command there (the
+    /// window's ruling C).
+    #[test]
+    fn a_making_refused_until_the_allowance_passes_in_a_sleep_starts_no_command() {
+        use std::os::unix::fs::PermissionsExt;
+        let named = format!("factory-runtime-allowance-{}", std::process::id());
+        let dir = std::env::temp_dir().join(named);
+        fs::create_dir(&dir).unwrap();
+        let request = request_in(&dir, "result.json");
+        let runs = dir.join("runs");
+        fs::create_dir(&runs).unwrap();
+        fs::set_permissions(&runs, fs::Permissions::from_mode(0o555)).unwrap();
+        if fs::create_dir(runs.join("probe")).is_ok() {
+            fs::remove_dir_all(&dir).unwrap();
+            eprintln!("mode 555 binds nothing here: case passed over");
+            return;
+        }
+        let opened = runs.clone();
+        let opening = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(2200));
+            fs::set_permissions(&opened, fs::Permissions::from_mode(0o755)).unwrap();
+        });
+        let asked = std::cell::Cell::new(false);
+        let word = || {
+            if !asked.replace(true) {
+                std::thread::sleep(2 * MAKING_AGAIN);
+            }
+            false
+        };
+        let until = Instant::now() + Duration::from_millis(2500);
+        let bound = Some(Bound { until, gone: &word });
+        let command = noted(&dir, 0);
+        let applied = run_applier(&command, &request, APPLY, bound, "", ACTIVITY_TIMEOUT);
+        opening.join().unwrap();
+        let made = fs::read_dir(request.runs().join(APPLY)).map_or(0, |d| d.count());
+        let started = starts(&dir);
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(applied.is_err(), "{applied:?}");
+        assert_eq!(
+            (started, made),
+            (0, 0),
+            "the starts and the attempts' directories"
+        );
     }
 
     #[test]
@@ -1081,9 +1270,9 @@ mod tests {
                 &command,
                 &request,
                 APPLY,
+                None,
                 "# Stage\n",
                 limit,
-                None,
                 identity,
             ) {
                 Err(ActivityError::Application(failure)) => failure.source_error().to_string(),
@@ -1103,6 +1292,240 @@ mod tests {
         let run = format!("; the run: {end}{second}");
         assert!(messages[1].ends_with(&run), "{}", messages[1]);
         assert_eq!(printed, ["a-line\n", "a-line\n"]);
+    }
+
+    /// A stage whose deadline has passed where its work begins, as one at the case's start has,
+    /// starts no command and makes no directory of its runs, and its failure says so; one whose
+    /// deadline lies ahead runs its command once (issue 130). The deadlines are made on the
+    /// monotonic clock that the check reads. Rejects a check left out or made behind the
+    /// command's start, and one that compares the wrong way.
+    #[test]
+    fn a_stage_that_begins_behind_its_attempts_deadline_starts_no_command() {
+        let base = std::path::absolute(std::env::temp_dir()).unwrap();
+        let dir = base.join(format!("factory-runtime-deadline-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let request = request_in(&dir, "result.json");
+        let ran = dir.join("ran").to_str().unwrap().to_owned();
+        // The marker is the script's `$0`; the runner adds the instruction and the evidence.
+        let script = "echo started >>\"$0\"; echo evidence >\"$2\"";
+        let command = ["sh", "-c", script, &ran].map(String::from);
+        let now = Instant::now();
+        let limit = ACTIVITY_TIMEOUT;
+        let stage = |by| run_stage(&command, &request, APPLY, held_at(by), "", limit, identity);
+        let late = match stage(now) {
+            Err(ActivityError::Application(failure)) => failure.source_error().to_string(),
+            other => panic!("expected an application failure, found {other:?}"),
+        };
+        let runs = dir.join("runs").exists();
+        let ahead = stage(now + std::time::Duration::from_secs(60));
+        let started = fs::read_to_string(&ran).unwrap_or_default();
+        fs::remove_dir_all(&dir).unwrap();
+        let expected = "the attempt's deadline passed ahead of the apply command's start";
+        assert_eq!((late.as_str(), runs), (expected, false));
+        assert!(ahead.is_ok(), "{ahead:?}");
+        assert_eq!(started, "started\n");
+    }
+
+    /// An activity's work runs on a thread of its own, which knows the moment of its hand-over
+    /// and runs in the runtime's context it was handed over in, and gives back its value; a panic
+    /// of the work reaches the awaiting side as a failure that names the panic's message. The
+    /// waits for the value and the panic are bounded from outside, so a result that never comes
+    /// fails the case. Rejects a hand-over to the runtime's pool, a work's panic that leaves the
+    /// future pending, one reported with no message, and a thread with no runtime's context.
+    #[test]
+    fn an_activitys_work_runs_on_a_thread_of_its_own_and_its_panic_fails_the_activity() {
+        fn within<R: Send + 'static>(
+            work: impl FnOnce() -> R + Send + 'static,
+        ) -> std::io::Result<R> {
+            let (sent, received) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let done = futures::executor::block_on(super::tokio::task::spawn_blocking(work));
+                sent.send(done)
+            });
+            let done = received.recv_timeout(std::time::Duration::from_secs(10));
+            done.expect("the work's end in time")
+        }
+        let thread = || {
+            let name = std::thread::current().name().map(str::to_owned);
+            (name, super::tokio::task::handed().is_some())
+        };
+        assert_eq!(within(thread).unwrap(), (Some("activity".into()), true));
+        let runtime = ::tokio::runtime::Runtime::new().unwrap();
+        let entered = || ::tokio::runtime::Handle::try_current().is_ok();
+        let entered = runtime.block_on(async { super::tokio::task::spawn_blocking(entered).await });
+        assert!(entered.unwrap(), "no runtime's context");
+        let panicked = within(|| -> u8 { panic!("a made panic") }).unwrap_err();
+        let expected = "the activity's work panicked: a made panic";
+        assert_eq!(panicked.to_string(), expected);
+    }
+
+    /// Each entry that a laying, a stage and a reply create for a request takes the request
+    /// file's access bits, each row by hand: a file at 640 gives files of 640 and directories of
+    /// 750, one at 266, which its owner does not read, so that its open is refused and its bytes
+    /// are not compared, gives 600 and 700 (a row passed over for a user whom no mode keeps from
+    /// the file, whose open is not refused), one at 751 gives files of 640, with no execute bit,
+    /// and directories of 751, one at 400 gives 400 under 700, and one that is gone at the
+    /// creation, or whose path names a directory by then, gives 600 and 700; each less the bits
+    /// the umask masks, which a directory made at 777 shows, and the modes handed to the create
+    /// calls hold no masked bit either. The evidence is the command's. The instruction is laid at
+    /// version 1 and read, then laid at version 2, so the file the walk reads is the one created
+    /// in the first's place. Rejects a writer left at the umask's mode, 644 and 755 at umask 022,
+    /// the replacement of a lower version's instruction among them, a directory with no owner
+    /// write for a request at 400, a mode that leaves the umask to the kernel, and the bits of an
+    /// entry that is no regular file (issue #83); and a file of text with an execute bit, 751
+    /// where 640, and execute bits dropped ahead of the directory's mode, 750 where 751 (issue
+    /// #124, decision 4).
+    #[test]
+    fn each_entry_made_for_a_request_takes_the_request_files_access_bits() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::path::absolute(std::env::temp_dir()).unwrap();
+        let dir = base.join(format!("factory-runtime-modes-{}", std::process::id()));
+        let command = ["sh", "-c", "echo evidence >\"$1\""].map(String::from);
+        // A request file's mode, 0 for a file that is gone and 40755 for a directory in its
+        // place, then its files' and directories'.
+        let rows = [
+            (0o640, 0o640, 0o750),
+            (0o266, 0o600, 0o700),
+            (0o751, 0o640, 0o751),
+            (0o400, 0o400, 0o700),
+            (0, 0o600, 0o700),
+            (0o40755, 0o600, 0o700),
+        ];
+        for (bits, files, dirs) in rows {
+            fs::create_dir(&dir).unwrap();
+            let kept = fs::metadata(&dir).unwrap().permissions().mode();
+            let request = request_in(&dir, "x/y/result.json");
+            let file = dir.join("request.json");
+            match bits {
+                0 => fs::remove_file(&file).unwrap(),
+                0o40755 => fs::remove_file(&file)
+                    .and_then(|()| fs::create_dir(&file))
+                    .unwrap(),
+                bits => fs::set_permissions(&file, fs::Permissions::from_mode(bits)).unwrap(),
+            }
+            if bits == 0o266 {
+                // A user whom no mode keeps from a file, root among them, opens it.
+                let Err(denied) = fs::File::open(&file) else {
+                    eprintln!(
+                        "a file at 266 opens for this user, so no open is refused: row passed over"
+                    );
+                    fs::remove_dir_all(&dir).unwrap();
+                    continue;
+                };
+                assert_eq!(
+                    denied.kind(),
+                    std::io::ErrorKind::PermissionDenied,
+                    "266: the open"
+                );
+            }
+            let handed = request.modes();
+            // The reply comes first here, so that each of the three creates its own directories.
+            let result = UpdateResult::of("update-7", Some("ada".into()), Ok("/e.md".into()));
+            write_result(&request, &result).unwrap();
+            lay_instruction(&request, "ada", 1).unwrap();
+            let first = fs::metadata(request.instruction("ada")).unwrap();
+            let first = first.permissions().mode() & 0o7777;
+            lay_instruction(&request, "ada", 2).unwrap();
+            let second = fs::read_to_string(request.instruction("ada")).unwrap();
+            let (text, limit) = ("# Stage\n", ACTIVITY_TIMEOUT);
+            run_stage(&command, &request, APPLY, None, text, limit, identity).unwrap();
+            let (mut made, mut left) = ([Vec::new(), Vec::new()], vec![dir.join("x")]);
+            while let Some(path) = left.pop() {
+                let entry = fs::metadata(&path).unwrap();
+                if entry.is_dir() {
+                    left.extend(fs::read_dir(&path).unwrap().map(|e| e.unwrap().path()));
+                }
+                if !path.ends_with("evidence.md") {
+                    // A directory can take a set-group-ID bit from the one above it.
+                    let read = if entry.is_dir() { 0o777 } else { 0o7777 };
+                    made[usize::from(entry.is_dir())].push(entry.permissions().mode() & read);
+                }
+            }
+            fs::remove_dir_all(&dir).unwrap();
+            assert_eq!(
+                handed,
+                (files & kept, dirs & kept),
+                "{bits:o}: the modes handed"
+            );
+            assert_eq!(made[0], [files & kept; 4], "{bits:o}: the files");
+            assert_eq!(
+                first,
+                files & kept,
+                "{bits:o}: the instruction at version 1"
+            );
+            assert!(second.contains("- authority: 2\n"), "{bits:o}: {second}");
+            assert_eq!(made[1], [dirs & kept; 8], "{bits:o}: the directories");
+            let (file, made, umask) = (made[0][0], made[1][0], !kept & 0o777);
+            println!("a request at {bits:o}, umask {umask:03o}: {file:o} and {made:o}");
+        }
+    }
+
+    /// A request file that its owner narrows while a reply or a laying syncs its directories
+    /// narrows the file that the write then creates: by hand, a request at 600 at the start and at
+    /// 400 from the write's first sync on leaves a result and an instruction of 400, at any umask
+    /// that masks no owner bit. Rejects a file mode looked up ahead of the syncs, 600 there (the
+    /// panel's finding C8).
+    #[test]
+    fn a_request_narrowed_while_a_write_syncs_narrows_the_file_the_write_creates() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::path::absolute(std::env::temp_dir()).unwrap();
+        let dir = base.join(format!("factory-runtime-narrowed-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let kept = fs::metadata(&dir).unwrap().permissions().mode();
+        let request = request_in(&dir, "x/result.json");
+        let result = UpdateResult::of("update-7", Some("ada".into()), Ok("/e.md".into()));
+        let writes: [&dyn Fn() -> Result<(), FormatError>; 2] =
+            [&|| write_result(&request, &result), &|| {
+                lay_instruction(&request, "ada", 1)
+            }];
+        let made = [request.result().to_path_buf(), request.instruction("ada")];
+        let modes = [0, 1].map(|n| {
+            let file = dir.join("request.json");
+            let at = move |bits| {
+                fs::set_permissions(&file, fs::Permissions::from_mode(bits)).unwrap();
+            };
+            at(0o600);
+            crate::update::recorder::at_next_call(move || at(0o400));
+            writes[n]().unwrap();
+            fs::metadata(&made[n]).unwrap().permissions().mode() & 0o777
+        });
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(modes, [0o400 & kept; 2]);
+    }
+
+    /// A request file that its owner narrows while a laying waits for its turn narrows the
+    /// instruction that the laying then creates: by hand, a request at 600 at the laying's start
+    /// and at 400 from its wait on, under the lock of the instruction's directory that this test
+    /// holds, leaves an instruction of 400, at any umask that masks no owner bit. Rejects a file
+    /// mode looked up ahead of the wait for the turn, 600 there, where the laying reaches its
+    /// wait within the 200 ms that the test gives it.
+    #[test]
+    fn a_request_narrowed_while_a_laying_waits_its_turn_narrows_the_instruction() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::path::absolute(std::env::temp_dir()).unwrap();
+        let dir = base.join(format!("factory-runtime-waited-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let kept = fs::metadata(&dir).unwrap().permissions().mode();
+        let request = request_in(&dir, "x/result.json");
+        let file = dir.join("request.json");
+        let at = |bits| fs::set_permissions(&file, fs::Permissions::from_mode(bits)).unwrap();
+        at(0o600);
+        let path = request.instruction("ada");
+        let holder = path.parent().unwrap();
+        fs::create_dir_all(holder).unwrap();
+        let turn = fs::File::open(holder).unwrap();
+        turn.lock().unwrap();
+        let laid = std::thread::scope(|scope| {
+            let laying = scope.spawn(|| lay_instruction(&request, "ada", 1));
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            at(0o400);
+            turn.unlock().unwrap();
+            laying.join().unwrap()
+        });
+        let mode = fs::metadata(&path).map(|made| made.permissions().mode() & 0o777);
+        fs::remove_dir_all(&dir).unwrap();
+        laid.unwrap();
+        assert_eq!(mode.unwrap(), 0o400 & kept);
     }
 
     /// The instruction's path read as `<dir>/sub/../assignments` names nothing while `sub` does
@@ -1574,9 +1997,9 @@ mod tests {
             command,
             request,
             APPLY,
+            None,
             &instruction,
             ACTIVITY_TIMEOUT,
-            None,
         )
     }
 

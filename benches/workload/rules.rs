@@ -1,0 +1,261 @@
+//! The rules of the workload: its values, the send schedule, how an update ended, nearest rank,
+//! the spread over runs, the figures a comparison judges and the comparison of two arms. No
+//! function here reads a file or a clock, and `tests/workload.rs` holds each rule to values
+//! worked by hand.
+
+use std::time::{Duration, SystemTime};
+
+use factory_runtime::update::Outcome;
+use serde_json::Value;
+
+/// The workload's identifier, carried by every run's line. Change it where the workload that
+/// `docs/PERFORMANCE.md` defines changes; it covers no script of the example.
+pub const WORKLOAD: &str = "dashboard-update-2";
+
+/// The reference workload (working values): the arrival rate a second and the arrival window.
+pub const LOAD_RATE: f64 = 1.0;
+pub const LOAD_SECONDS: u64 = 60;
+/// The scripted owner's answer behind its instruction's appearance, in the load scenario and in
+/// the warm updates of the load and the idle scenarios.
+pub const LOAD_ANSWER_MS: u64 = 100;
+/// The runs of a report, and the fewest runs an arm that a comparison judges.
+pub const RUNS: usize = 5;
+/// A send later than this behind its schedule makes the run invalid.
+pub const LATE_MS: u64 = 100;
+/// How long a run waits for results behind the last request deadline it started.
+pub const GRACE_SECONDS: u64 = 60;
+/// The idle scenario's window, counted from its instruction's appearance.
+pub const IDLE_SECONDS: u64 = 60;
+/// The recovery scenario: arrivals a second, their window and the owner's answer.
+pub const RECOVERY_RATE: f64 = 8.0;
+pub const RECOVERY_SECONDS: u64 = 10;
+pub const RECOVERY_ANSWER_MS: u64 = 1_000;
+/// The threshold of a comparison, as a share of the base arm's median.
+pub const THRESHOLD: f64 = 0.1;
+/// How far the wall clock may run apart from the monotonic clock between two readings of the
+/// two, one behind the other, before a run is invalid.
+pub const CLOCK_MS: u64 = 5;
+
+/// The groups whose CPU time and memory a run reads, in the order of every reading.
+pub const GROUPS: [&str; 3] = ["worker", "server", "database"];
+
+/// The number of arrivals of a window: one each 1/rate seconds from its start, the moments that
+/// stand inside it. The margin keeps a product such as 0.1 · 30 at 3 moments, not 4.
+pub fn arrivals(rate: f64, seconds: u64) -> u64 {
+    (rate * seconds as f64 - 1e-9).ceil().max(0.0) as u64
+}
+
+/// The interval between two arrivals at `rate` a second.
+pub fn interval(rate: f64) -> Duration {
+    Duration::from_secs_f64(1.0 / rate)
+}
+
+/// The moment of the `k`-th send, the first being 0, counted from the run's start.
+pub fn send_at(k: u64, interval: Duration) -> Duration {
+    interval * u32::try_from(k).unwrap_or(u32::MAX)
+}
+
+/// Whether a send made `sent` behind the run's start, scheduled `scheduled` behind it, is later
+/// than the bound.
+pub fn late(scheduled: Duration, sent: Duration, bound: Duration) -> bool {
+    sent.saturating_sub(scheduled) > bound
+}
+
+/// The first late send of a run, by its place in the schedule, with how far it stands behind its
+/// moment: `sent` holds each send's moment behind the run's start, the k-th at its place.
+pub fn first_late(
+    sent: &[Duration],
+    interval: Duration,
+    bound: Duration,
+) -> Option<(usize, Duration)> {
+    let found = (0u64..)
+        .zip(sent)
+        .position(|(k, at)| late(send_at(k, interval), *at, bound))?;
+    Some((found, sent[found] - send_at(found as u64, interval)))
+}
+
+/// How far the wall clock ran apart from the monotonic clock between two readings of both: its
+/// advance from `wall_from` to `wall_to` against the monotonic clock's `monotonic`, either way, a
+/// wall clock that went back counted with the whole of its way back.
+pub fn drift(monotonic: Duration, wall_from: SystemTime, wall_to: SystemTime) -> Duration {
+    match wall_to.duration_since(wall_from) {
+        Ok(wall) => wall.abs_diff(monotonic),
+        Err(back) => back.duration() + monotonic,
+    }
+}
+
+/// How an update ended, as a report counts it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ended {
+    Completed,
+    Failed,
+    TimedOut,
+}
+
+/// A `failed` result written at or behind its request's deadline, counted from the request's
+/// acceptance, is `timed out`; every other `failed` one is `failed`.
+pub fn ended(
+    outcome: Outcome,
+    written: SystemTime,
+    accepted: SystemTime,
+    deadline: Duration,
+) -> Ended {
+    match outcome {
+        Outcome::Completed => Ended::Completed,
+        Outcome::Failed(_) if written >= accepted + deadline => Ended::TimedOut,
+        Outcome::Failed(_) => Ended::Failed,
+    }
+}
+
+/// Whether a result that appeared at `appeared` came within the grace behind its request's
+/// deadline `deadline`, counted from the request's acceptance `accepted`: at the grace's end
+/// itself it did.
+pub fn in_grace(appeared: SystemTime, accepted: SystemTime, deadline: Duration) -> bool {
+    appeared <= accepted + deadline + Duration::from_secs(GRACE_SECONDS)
+}
+
+/// The value of nearest rank `percent` of `values`: the ⌈percent·n/100⌉-th smallest, and the
+/// smallest at percent 0.
+pub fn nearest_rank(values: &[f64], percent: usize) -> Option<f64> {
+    let mut sorted = values.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    let rank = (percent * sorted.len()).div_ceil(100).max(1);
+    sorted.get(rank - 1).copied()
+}
+
+/// The least, the median by nearest rank and the greatest of a figure over runs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spread {
+    pub least: f64,
+    pub median: f64,
+    pub greatest: f64,
+}
+
+pub fn spread(values: &[f64]) -> Option<Spread> {
+    Some(Spread {
+        least: nearest_rank(values, 0)?,
+        median: nearest_rank(values, 50)?,
+        greatest: nearest_rank(values, 100)?,
+    })
+}
+
+/// Which side of a figure is the worse.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Worse {
+    Greater,
+    Smaller,
+}
+
+/// Every count and figure a run's line can hold, in the report's order, each with the side a
+/// comparison judges the worse; the counts and the groups' CPU time over the arrivals are
+/// printed and judged by none.
+pub fn names() -> Vec<(String, Option<Worse>)> {
+    let counts = [
+        "started",
+        "completed",
+        "failed",
+        "timed_out",
+        "open_at_kill",
+    ];
+    let mut names: Vec<(String, Option<Worse>)> =
+        counts.iter().map(|name| (name.to_string(), None)).collect();
+    let greater = [
+        "queue_delay_median_ms",
+        "queue_delay_p95_ms",
+        "latency_median_ms",
+        "latency_p95_ms",
+    ];
+    names.extend(greater.map(|name| (name.to_string(), Some(Worse::Greater))));
+    names.push(("verified_per_second".into(), Some(Worse::Smaller)));
+    for name in ["recovery_first_task_s", "recovery_last_result_s"] {
+        names.push((name.into(), Some(Worse::Greater)));
+    }
+    for group in GROUPS {
+        names.push((format!("{group}_cpu_ms"), None));
+        for reading in ["cpu_per_completion_ms", "idle_cpu_s", "peak_mib"] {
+            names.push((format!("{group}_{reading}"), Some(Worse::Greater)));
+        }
+    }
+    names
+}
+
+/// The side a comparison judges the worse of the figure `name`; none for a count, for the CPU
+/// time over the arrivals and for a name the table does not hold.
+pub fn worse(name: &str) -> Option<Worse> {
+    names()
+        .into_iter()
+        .find(|(known, _)| known == name)
+        .and_then(|(_, side)| side)
+}
+
+/// Whether two runs' lines may be compared: their workload's identifier, their scenario and its
+/// parameters are equal.
+pub fn comparable(one: &Value, other: &Value) -> bool {
+    ["workload", "scenario", "parameters"]
+        .iter()
+        .all(|key| one[key] == other[key])
+}
+
+/// The reading of one judged figure of a comparison.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reading {
+    Slower,
+    Faster,
+    Inconclusive,
+}
+
+impl Reading {
+    pub fn name(self) -> &'static str {
+        match self {
+            Reading::Slower => "slower",
+            Reading::Faster => "faster",
+            Reading::Inconclusive => "inconclusive",
+        }
+    }
+}
+
+/// Reads `slower` or `faster` where each arm has at least [`RUNS`] runs, the arms' ranges do not
+/// overlap and their medians differ by more than [`THRESHOLD`] of the base arm's median, by the
+/// side the head's median stands on; else `inconclusive`.
+pub fn judge(head: &[f64], base: &[f64], worse: Worse) -> Reading {
+    if head.len() < RUNS || base.len() < RUNS {
+        return Reading::Inconclusive;
+    }
+    let (Some(h), Some(b)) = (spread(head), spread(base)) else {
+        return Reading::Inconclusive;
+    };
+    let overlap = h.least <= b.greatest && b.least <= h.greatest;
+    // A difference within the rounding of the figures' own arithmetic of the threshold stands
+    // at it: medians a tenth apart, as 0.33 against 0.3 or 1.1 against 1, differ in floating
+    // point by a hair more than a tenth of the base's median, which the definitions read as no
+    // more than it. A billionth of the greater median holds that rounding with room.
+    let margin = 1e-9 * h.median.abs().max(b.median.abs());
+    let within = (h.median - b.median).abs() <= THRESHOLD * b.median.abs() + margin;
+    if overlap || within {
+        return Reading::Inconclusive;
+    }
+    match (worse, h.median > b.median) {
+        (Worse::Greater, true) | (Worse::Smaller, false) => Reading::Slower,
+        _ => Reading::Faster,
+    }
+}
+
+/// [`judge`] over every run of both arms where each holds a value of the figure; else
+/// `inconclusive`, since the runs that hold none would leave a set they chose to be judged.
+pub fn judge_runs(head: &[Option<f64>], base: &[Option<f64>], worse: Worse) -> Reading {
+    let all = |runs: &[Option<f64>]| runs.iter().copied().collect::<Option<Vec<f64>>>();
+    match (all(head), all(base)) {
+        (Some(head), Some(base)) => judge(&head, &base, worse),
+        _ => Reading::Inconclusive,
+    }
+}
+
+/// The figures that read `inconclusive` where [`open_differs`]: a latest result among more
+/// updates open at the kill comes later by a recovery no slower.
+pub const HELD_TO_OPEN: [&str; 2] = ["recovery_first_task_s", "recovery_last_result_s"];
+
+/// Whether the arms' medians by nearest rank of the count `open_at_kill`, `head` and `base` each
+/// its arm's runs that hold it, differ.
+pub fn open_differs(head: &[f64], base: &[f64]) -> bool {
+    nearest_rank(head, 50) != nearest_rank(base, 50)
+}

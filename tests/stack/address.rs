@@ -45,7 +45,8 @@ const WORKER: [&str; 7] = [
 /// version 2 with its instruction, and that name's answer completes the update. The request's
 /// id is equal in the request, the record, both instructions and the result, and no file under
 /// the case's directory, the read-outs among them, holds the case's namespace, the task queue's
-/// name or the run id. Behind the update the case writes another holder for the address into the
+/// name or the run id, save the namespace in a command's own log, which names the namespace its
+/// caller set. Behind the update the case writes another holder for the address into the
 /// worker's file, and a second request with no pair is still resolved to the holder the worker
 /// read at its start. The resolution is tried with no count of attempts, in attempts of 5
 /// seconds 1 second apart, a spacing that does not grow, to the request's due moment that the
@@ -171,7 +172,16 @@ async fn a_request_with_no_pair_completes_under_the_holder_its_file_names() {
             }
             let bytes = fs::read(&path).expect("read a file");
             let text = String::from_utf8_lossy(&bytes);
+            // A command's own lines name the namespace that its caller set, as the usage says, and
+            // stand as logs at the top of the case's directory; a log under it, as a run's
+            // output.log, is a file the update lays. The task queue's name and the run id stand in
+            // no file.
+            let logged = path.parent() == Some(case.dir.path())
+                && path.extension().is_some_and(|ext| ext == "log");
             for name in engine {
+                if logged && name == case.namespace {
+                    continue;
+                }
                 assert!(!text.contains(name), "{} holds {name}", path.display());
             }
             scanned += 1;
@@ -237,9 +247,11 @@ async fn a_pair_the_request_names_stands_over_the_file() {
 /// Group 5, an address that the file lacks: the request names its address alone, which no entry
 /// of the worker's holders file names. An answer sent ahead of the worker's start is recorded
 /// `refused`, no instruction is laid, and the update fails at its assignment well inside both
-/// deadlines, behind a resolution that the engine records as one it tries no more. Rejects a
-/// duty that waits to its deadline for a holder nobody names, a holder taken from a default,
-/// and a resolution tried again for a holder that no attempt can find.
+/// deadlines, behind a resolution that the engine records as one it tries no more. The standard
+/// error of `request` names the directory of the instructions, with no owner's name it cannot
+/// know, and the failure's cause. Rejects a duty that waits to its deadline for a holder nobody
+/// names, a holder taken from a default, a resolution tried again for a holder that no attempt
+/// can find, and a line of `request` that names an owner the request leaves to its address.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn an_address_the_file_lacks_fails_the_assignment_at_once() {
@@ -271,6 +283,19 @@ async fn an_address_the_file_lacks_fails_the_assignment_at_once() {
         "an instruction was laid"
     );
     assert_eq!(case.dashboard(), DASHBOARD);
+    let assignments = case.path("assignments");
+    let said = format!(
+        "factory-runtime: request {id} started; it waits for its reply from a worker of the \
+         namespace {}, and where the owner's instruction is laid, it stands under {}, in the \
+         directory of the owner that a worker resolves for the request's address\n\
+         factory-runtime: no answer of a holder that a worker resolved for the request's address \
+         counted inside the request's deadlines, no holder was resolved for it, or an \
+         instruction was not laid; an instruction that was laid stands under {}\n",
+        case.namespace,
+        assignments.display(),
+        assignments.display()
+    );
+    assert_eq!(case.log("request"), said);
     let closed = read_out(&case, id, |out| out["state"] == "closed", until).await;
     assert_eq!(answers(&closed), [("noor".into(), "refused".into())]);
     assert_eq!(closed["answers"][0]["reason"], "the duty is unassigned");
@@ -383,7 +408,7 @@ async fn lost_resolutions(id: &str, (duty, deadline): (u64, u64), lost: usize) {
 
     let file = format!("assignments/noor/{id}.md");
     while !case.path(&file).is_file() {
-        let said = fs::read_to_string(case.path("request.log")).unwrap_or_default();
+        let said = fs::read_to_string(case.path("request.out.log")).unwrap_or_default();
         let said = said.split(';').next().unwrap();
         assert!(!said.contains(": failed at"), "{said}");
         assert!(Instant::now() < duty_due, "{file} is not there in time");

@@ -1,6 +1,7 @@
 //! How the end of an action on the target reaches the record (the parent specification's D5):
 //! `completed` and `refused` come from the runner's report alone, and an attempt that passed
-//! its bound or was stopped at it, missed a heartbeat or never started ends `unknown`. Each case
+//! its bound or was stopped at it, was lost by the runner, missed a heartbeat or never started
+//! ends `unknown`. Each case
 //! takes the failure of an attempt through the SDK's own failure conversion, as the engine hands
 //! it to the workflow, and reads it by the workflow's two readings, `acted` for an install or an
 //! application and `read` for a read of the verifier. The expected ends are D5's, written here by
@@ -138,16 +139,9 @@ fn a_run_the_runner_stops_at_its_bound_ends_unknown() {
     let (dir, request) = request_in_a_directory("stopped");
     let command = ["sh", "-c", "sleep 5"].map(str::to_owned);
     let bound = Duration::from_secs(1);
-    let applied = run_applier(&command, &request, APPLY, "# Apply\n", bound, None);
-    let verified = run_stage(
-        &command,
-        &request,
-        VERIFY,
-        "# Verify\n",
-        bound,
-        None,
-        reading,
-    );
+    let (apply, verify) = ("# Apply\n", "# Verify\n");
+    let applied = run_applier(&command, &request, APPLY, None, apply, bound);
+    let verified = run_stage(&command, &request, VERIFY, None, verify, bound, reading);
     fs::remove_dir_all(&dir).unwrap();
     let stopped = "it was stopped at its bound";
     let applied = applied.expect_err("the applier ran past its bound");
@@ -159,5 +153,28 @@ fn a_run_the_runner_stops_at_its_bound_ends_unknown() {
     assert_eq!(
         read(Err(reported_by(verified))),
         Read::Unknown(stopped.to_owned())
+    );
+}
+
+/// A run that the runner lost behind its start, where the limit's timer did not start or the
+/// wait for its process failed, ends `unknown`, an install's and an application's by the
+/// applier's end and a read's by the stage's end alike, for the reason that names the loss: its
+/// command can still write, so behind such an application no further one may start. Rejects a
+/// lost run handed on with no details, which the record reads `failed`, behind which a read
+/// that finds the change absent starts a further application while the lost command writes (the
+/// window's ruling H).
+#[test]
+fn a_run_the_runner_lost_ends_unknown() {
+    let lost = || RunError::Lost(std::io::Error::from_raw_os_error(10));
+    let reason = "the runner lost its command behind the start";
+    let applied = applier_end(Err(lost())).expect_err("a lost application");
+    assert_eq!(
+        acted(Err(reported_by(applied))),
+        Acted::Unknown(reason.to_owned())
+    );
+    let read_by = stage_end(Err(lost()), reading).expect_err("a lost read");
+    assert_eq!(
+        read(Err(reported_by(read_by))),
+        Read::Unknown(reason.to_owned())
     );
 }

@@ -124,15 +124,8 @@ fn stage(request: &Request, stage: &str, command: &[String], fail: Option<usize>
         read_behind.set(Some(recorder::noted()));
         evidence
     };
-    let ended = run_stage(
-        command,
-        request,
-        stage,
-        "# Stage\n",
-        ACTIVITY_TIMEOUT,
-        None,
-        read,
-    );
+    let limit = ACTIVITY_TIMEOUT;
+    let ended = run_stage(command, request, stage, None, "# Stage\n", limit, read);
     let calls = recorder::take();
     let ended = ended.map_err(|error| match error {
         ActivityError::Application(failure) => {
@@ -372,7 +365,7 @@ fn a_refusal_whose_evidence_fails_its_sync_is_still_a_refusal() {
         let (fixture, case) = (Fixture::new("refusal"), format!("{name}, {status}, {k}"));
         let (command, request) = (writes_evidence(status), fixture.request("result.json"));
         recorder::start(Some(k), None);
-        let ended = run_applier(&command, &request, name, "", ACTIVITY_TIMEOUT, None);
+        let ended = run_applier(&command, &request, name, None, "", ACTIVITY_TIMEOUT);
         recorder::take();
         let Err(ActivityError::Application(failed)) = ended else {
             panic!("{case}")
@@ -394,7 +387,7 @@ fn status_3_is_a_refusal_only_with_evidence() {
         let silent = vec!["sh".into(), "-c".into(), "exit 3".into()];
         let command = if written { writes_evidence(3) } else { silent };
         let Err(ActivityError::Application(failed)) =
-            run_applier(&command, &request, name, "", ACTIVITY_TIMEOUT, None)
+            run_applier(&command, &request, name, None, "", ACTIVITY_TIMEOUT)
         else {
             panic!("{case}")
         };

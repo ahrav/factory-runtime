@@ -1,20 +1,28 @@
 #!/usr/bin/env bash
 # The one command: runs the README's three checks, holds the tree's pins to docs/VERSIONS.md,
-# starts the pinned Temporal server on a PostgreSQL cluster of its own as processes of the caller,
-# runs every test marked #[ignore] on them and then, alone, the case that stops and starts the
-# cluster, and stops and removes what it started, also behind a failed step or an interrupt. Its
-# status is that of its first failed step.
+# builds an earlier commit beside the head, by default its merge base with refs/remotes/origin/main
+# or else its first parent, starts the pinned Temporal server on a
+# PostgreSQL cluster of its own as processes of the caller, runs every test marked #[ignore] on
+# them and then, alone, the case that stops and starts the
+# cluster, and stops and removes what it started, also behind a failed step or an interrupt. Given
+# arguments whose first word is not `stack`, it builds no earlier commit and runs them as one
+# command on the stack in place of
+# those tests and that case. Its status is that of its first failed step.
 #
-# With the first word `stack` it runs none of the three checks and no test: it holds the pins,
-# checks the prerequisites and the ports, starts the same stack, registers the namespace `default`,
-# prints the line for another shell, and serves until a HUP, an INT or a TERM, behind which it
-# stops and removes what it started. It reads no other argument.
+# With the first word `stack` it runs none of the three checks, no earlier build and no test: it
+# holds the pins, checks the prerequisites and the ports, starts the same stack, registers the
+# namespace `default`, prints the line for another shell, and serves until a HUP, an INT or a
+# TERM, behind which it stops and removes what it started. It reads no other argument.
 set -euo pipefail
 # Job control would make setsid fork and exit 0, so run would wait on that launcher, not the step.
 set +o monitor
 serve=
 [ "${1:-}" != stack ] || serve=1
-unset "${!STACK_@}" "${!PG@}" "${!SQL_@}" "${!TEMPORAL_@}"
+unset "${!STACK_@}" "${!PG@}" "${!SQL_@}" "${!TEMPORAL_@}" FACTORY_RUNTIME_REPLAY_PROGRAM
+# Clearing inherited git paths lets git find the repository from the tree itself, and a shallow
+# file or a graft file of the caller's changes no history git reads.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_COMMON_DIR GIT_SHALLOW_FILE \
+    GIT_GRAFT_FILE
 
 # The pins. docs/VERSIONS.md names each one; the toolchain's pin is in rust-toolchain.toml and the
 # SDK's in Cargo.lock.
@@ -221,6 +229,25 @@ postmaster_running() {
         [ "$(readlink "/proc/$pid/cwd" 2>/dev/null)" = "$cluster" ]
 }
 
+# unmounted holds where the list of mounts on its input, in the form of the kernel's list of this
+# process's mounts, names no mount point at the directory $1 or below it. The list writes a blank,
+# a tab, a line's end and a backslash as a backslash and three octal digits. The directory is
+# compared as the kernel spells it: one leading slash.
+unmounted() {
+    local root
+    root=$(cd -P -- "$1" && pwd) || return 1
+    while [ "${root#//}" != "$root" ]; do root=${root#/}; done
+    root=$root LC_ALL=C awk 'BEGIN {
+        r = ENVIRON["root"]
+        for (i = 1; i <= length(r); i++) {
+            c = substr(r, i, 1)
+            e = index(" \t\n\\", c)
+            w = w (e ? "\\" substr("040011012134", 3 * e - 2, 3) : c)
+        }
+    }
+    $5 == w || index($5, w "/") == 1 { found = 1 } END { exit found }'
+}
+
 cleanup() {
     [ -z "$job" ] || stop "$job" "-$job" "$job_start" || standing="the job $job"
     [ -z "$server_pid" ] || stop "$server_pid" "$server_pid" "$server_pid_start" ||
@@ -248,7 +275,12 @@ cleanup() {
     fi
     rm -f -- "$partial" || removed=$partial
     rm -rf -- "$tests" || removed="${removed:+$removed and }$tests"
-    rm -rf -- "$scratch" || removed="${removed:+$removed and }$scratch"
+    if [ -n "$scratch" ] && ! unmounted "$scratch" </proc/self/mountinfo; then
+        echo "check.sh: $scratch was not removed, since a file system is mounted at it or below it" >&2
+        [ "$status" -ne 0 ] || status=1
+    else
+        rm -rf --one-file-system -- "$scratch" || removed="${removed:+$removed and }$scratch"
+    fi
     if [ -n "$removed" ]; then
         echo "check.sh: $removed was not removed" >&2
         [ "$status" -ne 0 ] || status=1
@@ -380,7 +412,7 @@ done
 
 # 2. The prerequisites, those of the README's list that step 1 did not check. They come ahead of
 # the three checks, so a host that lacks one learns it ahead of every build. find, head and
-# readlink serve the readiness probe of step 8 and the cleanup, and the probe asks find for a link
+# readlink serve the readiness probe of step 9 and the cleanup, and the probe asks find for a link
 # by its target, printed once.
 step "the prerequisites"
 for program in initdb pg_ctl postgres git curl tar gzip sha256sum sync find cmp head readlink env; do
@@ -446,8 +478,8 @@ free_ports() {
 free_ports
 
 # 4. The three checks, which the word `stack` skips. The plain run of cargo test here and the runs
-# of steps 10 and 11 take a TMPDIR of their own, which the cleanup removes, so a test that an
-# interrupt ends leaves no entry in the caller's.
+# of steps 11 and 12, which runs where no argument is given, take a TMPDIR of their own, which the
+# cleanup removes, so a test that an interrupt ends leaves no entry in the caller's.
 if [ -z "$serve" ]; then
     step "the three checks"
     tests=$(made -d "$TMPDIR/factory-runtime-tests.XXXXXX")
@@ -511,10 +543,154 @@ else
     mv -T -- "$partial" "$archive"
     partial=
 fi
-run tar -xzf "$copy" -C "$scratch" temporal-server temporal-sql-tool
+run tar --no-same-owner -xzf "$copy" -C "$scratch" temporal-server temporal-sql-tool
 rm -f -- "$copy"
 
-# 6. A cluster in the scratch directory, with a user and a password made for the run.
+# 6. The earlier build, for the two-build runs (docs/VERIFICATION.md, "Replay across two
+# builds"): the commit that FACTORY_RUNTIME_REPLAY_BASE names, else the merge base of HEAD and
+# refs/remotes/origin/main where it is another commit than HEAD, else the first parent of HEAD,
+# built by the pinned toolchain for the compiler's host in one directory of the cache, with a copy
+# of its program in the scratch directory for the ignored tests. Where the variable is unset and
+# no such commit stands
+# in a repository whose top level is the tree, one line says that the two-build runs did not run.
+# The word `stack` and a command given run no ignored test, so with an argument the command
+# passes over the stage and says nothing of it.
+# Replacement refs are off, so that each git call reads the commit the stage names.
+export GIT_NO_REPLACE_OBJECTS=1
+earlier=
+if [ $# -gt 0 ]; then
+    :
+elif [ -n "${FACTORY_RUNTIME_REPLAY_BASE:-}" ]; then
+    command -v git >/dev/null || fail "FACTORY_RUNTIME_REPLAY_BASE is set, and git is not on the PATH"
+    top=$(git rev-parse --show-toplevel 2>/dev/null) && [ "$top" -ef "$repo" ] ||
+        fail "FACTORY_RUNTIME_REPLAY_BASE is set, and the tree is the top level of no repository"
+    # The caller's words resolve to one id first, since git reads the rest of a word behind a colon
+    # as a path; that id is then held to a commit.
+    earlier=$(git rev-parse --verify -q "$FACTORY_RUNTIME_REPLAY_BASE") &&
+        earlier=$(git rev-parse --verify -q "$earlier^{commit}" 2>/dev/null) &&
+        [[ $earlier =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] ||
+        fail "FACTORY_RUNTIME_REPLAY_BASE names no commit: $FACTORY_RUNTIME_REPLAY_BASE"
+elif ! command -v git >/dev/null; then
+    step "the two-build runs did not run: git is not on the PATH"
+elif ! top=$(git rev-parse --show-toplevel 2>/dev/null) || [ ! "$top" -ef "$repo" ]; then
+    [ ! -e "$repo/.git" ] || fail "the tree holds .git, and git reads it as the top level of no" \
+        "repository (git: $(git rev-parse --show-toplevel 2>&1 | head -n 1))"
+    step "the two-build runs did not run: the tree is the top level of no repository"
+else
+    # The base is the ref refs/remotes/origin/main itself. git merge-base ends at 1 with no line
+    # alone where the two commits have no common commit; on any other failure the command ends
+    # with git's own line.
+    ! git rev-parse --verify -q 'HEAD^{commit}' >/dev/null ||
+        ! base=$(git show-ref --verify --hash refs/remotes/origin/main 2>/dev/null) ||
+        earlier=$(git merge-base HEAD "$base" 2>"$scratch/merge-base") ||
+        { [ $? -eq 1 ] && [ ! -s "$scratch/merge-base" ]; } ||
+        fail "git merge-base failed: $(head -n 1 "$scratch/merge-base")"
+    [ -n "$earlier" ] && [ "$earlier" != "$(git rev-parse --verify -q 'HEAD^{commit}')" ] ||
+        earlier=$(git rev-parse --verify -q 'HEAD^1^{commit}') ||
+        step "the two-build runs did not run: HEAD has no first parent in this clone"
+fi
+if [ -n "$earlier" ]; then
+    command -v flock >/dev/null || fail "the program flock is not on the PATH"
+    tied=(setpriv --pdeathsig KILL)
+    "${tied[@]}" true 2>/dev/null ||
+        fail "the program setpriv is not on the PATH, or refuses --pdeathsig"
+    replay=$CACHE/replay
+    step "the earlier build of $earlier, beside HEAD"
+    # A tree that tracks a symbolic link can lead the build out of the commit, so none is built.
+    link=$(git ls-tree -r "$earlier" | awk '$1 == "120000" && !n++ { sub(/^[^\t]*\t/, ""); print }') ||
+        fail "git lists no tree of $earlier"
+    [ -z "$link" ] || fail "the earlier commit $earlier tracks the symbolic link $link"
+    ! git diff --quiet "$earlier" HEAD -- src Cargo.toml Cargo.lock ||
+        step "the two builds' src, Cargo.toml and Cargo.lock are equal: the case shows the harness alone"
+    # The record of a build: the commit, the machine and the compiler's version line, one line. The
+    # stage reads one byte past it and its line's end, and compares the whole.
+    record="$earlier ${platform##* } $("$RUSTC" --version)"
+    # The stage names its build's target to cargo itself, the compiler's host, so cargo lays the
+    # program under that triple's directory whatever target the caller's variable or
+    # configuration file names. The triple is one word, a directory's name below.
+    host=$("$RUSTC" -vV 2>/dev/null | sed -n 's/^host: //p') &&
+        [[ $host =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] ||
+        fail "the compiler names no host in the output of $RUSTC -vV"
+    mkdir -p -- "$CACHE"
+    # Each entry of the stage is its own plain directory or file and no link; on any other the
+    # command ends with a line that names it, ahead of an open that could wait.
+    own() {
+        [ ! -L "$1" ] && { [ ! -e "$1" ] || [ "$2" "$1" ]; } ||
+            fail "$1 is a symbolic link or no plain ${3:-file}; it is left as it stands"
+    }
+    own "$replay.lock" -f
+    # The lock serializes access to $replay from the mark check through the lay, build, and copy.
+    exec {lock}>>"$replay.lock"
+    flock -n "$lock" || {
+        step "the earlier build waits for the lock of $replay"
+        run flock "$lock"
+    }
+    # A matching $replay/mark identifies an existing directory that the earlier build may reuse.
+    mark="factory-runtime check.sh: the earlier build's directory"
+    if [ ! -e "$replay" ] && [ ! -L "$replay" ]; then
+        made=$(mktemp -d "$replay.XXXXXX") && printf '%s\n' "$mark" >"$made/mark"
+        mv -T -- "$made" "$replay"
+    fi
+    own "$replay" -d directory
+    own "$replay/mark" -f
+    own "$replay/id" -f
+    own "$replay/target" -d directory
+    own "$replay/target/debug" -d directory
+    own "$replay/target/$host" -d directory
+    own "$replay/target/$host/debug" -d directory
+    [ "$(cat -- "$replay/mark" 2>/dev/null)" = "$mark" ] ||
+        fail "$replay stands without the mark of the earlier build's directory; it is left as it" \
+            "stands"
+    program=$replay/target/$host/debug/factory-runtime
+    # The stage's own copy of the program, which a later run keeps; cargo's output is a cache alone.
+    kept=$replay/factory-runtime
+    recorded=$(head -c "$((${#record} + 2))" -- "$replay/id" 2>/dev/null; echo .)
+    built_at=$(now)
+    if [ "$recorded" = "$record"$'\n.' ] && [ -f "$kept" ] && [ ! -L "$kept" ] &&
+        [ -x "$kept" ]; then
+        step "the earlier build of $earlier is kept"
+    else
+        # The list of mounts is read for the whole of $replay ahead of any removal, so a file
+        # system mounted at it or below it, at its target directory as well, loses no entry.
+        unmounted "$replay" </proc/self/mountinfo ||
+            fail "$replay: nothing was removed, since a file system is mounted at it or below it"
+        # $replay/id records the build once its copy stands.
+        rm -f -- "$replay/id"
+        rm -f -- "$kept" "$program"
+        # {lock}>&- closes the lock's descriptor for each child, so the command's shell alone holds
+        # the lock and no process the build leaves behind holds it on. Under tied the kernel kills each
+        # child when that shell ends, by any signal; a compiler that cargo started is not tied, and
+        # what it writes there behind the stage's copy reaches no test, which gets a copy of that copy.
+        CARGO_BUILD_BUILD_DIR=$replay/target run "${tied[@]}" cargo clean --locked --manifest-path \
+            "$repo/Cargo.toml" --target-dir "$replay/target" --target "$host" \
+            --package factory-runtime {lock}>&-
+        # The tree and its archive stand in the scratch directory, which the teardown removes, so
+        # an archive or an extraction that a killed shell leaves behind writes nothing a later run
+        # reads. tar -m gives the laid files the extraction time, because archived commit times can
+        # predate the target's artifacts.
+        tree=$scratch/earlier-tree
+        mkdir -- "$tree"
+        run "${tied[@]}" git archive --format=tar --output="$tree.tar" "$earlier" {lock}>&-
+        run "${tied[@]}" tar -xmf "$tree.tar" -C "$tree" {lock}>&-
+        rm -f -- "$tree.tar"
+        CARGO_BUILD_BUILD_DIR=$replay/target run "${tied[@]}" cargo build --locked --manifest-path \
+            "$tree/Cargo.toml" --target-dir "$replay/target" --target "$host" \
+            --bin factory-runtime {lock}>&- &&
+            [ -f "$program" ] ||
+            fail "the earlier build of $earlier failed: its program factory-runtime was not built"
+        # The shell copies the program under a temporary name, renames it, and then writes the id.
+        partial=$(made "$kept.XXXXXX")
+        cp --preserve=mode -- "$program" "$partial"
+        mv -T -- "$partial" "$kept"
+        partial=
+        printf '%s\n' "$record" >"$replay/id"
+        step "the earlier build of $earlier took $(($(now) - built_at))s"
+    fi
+    cp -- "$kept" "$scratch/earlier-factory-runtime"
+    exec {lock}>&-
+fi
+
+# 7. A cluster in the scratch directory, with a user and a password made for the run.
 # Shell tracing would print the password in the lines below.
 set +o xtrace
 STACK_POSTGRES_USER=check
@@ -531,7 +707,7 @@ cluster=$(cd "$scratch/cluster" && pwd -P)
 run pg_ctl -D "$cluster" -l "$scratch/cluster.log" -w -t 60 start >/dev/null ||
     fail_log $? "$scratch/cluster.log" "the cluster did not start"
 
-# 7. The schema of each store, by the archive's own tool. The databases' names are those that
+# 8. The schema of each store, by the archive's own tool. The databases' names are those that
 # stack/temporal.yaml names.
 step "the schema"
 schema() {
@@ -547,10 +723,12 @@ schema() {
 schema temporal postgresql/v12/temporal
 schema temporal_visibility postgresql/v12/visibility
 
-# 8. The server, on stack/temporal.yaml, which takes every port, the user and the password from
+# 9. The server, on stack/temporal.yaml, which takes every port, the user and the password from
 # the environment, so the password stands in no file. LOCALHOST_IP holds the listeners that
 # bindOnLocalHost places to the loopback address, whatever the caller's environment sets.
 step "the server"
+# The server reads its dynamic configuration, a file of the tree, at the path this variable holds.
+STACK_DYNAMIC_CONFIG=$repo/stack/dynamic.yaml
 names=$(grep -o 'env "[A-Za-z0-9_]*"' stack/temporal.yaml) || fail "stack/temporal.yaml reads no variable"
 while read -r _ name; do
     name=${name//\"/}
@@ -592,7 +770,7 @@ until server_listens "$STACK_FRONTEND_PORT" && frontend_serves; do
     sleep 0.5
 done
 
-# 9. With the word `stack`: the namespace of the README's example, registered by one call on the
+# 10. With the word `stack`: the namespace of the README's example, registered by one call on the
 # frontend's HTTP port, since no command of the runtime registers one; then the line for another
 # shell, the one line on the standard output, and the wait for the server. The branch ends the
 # command: a HUP, INT or TERM ends the wait, and the cleanup stops and removes the stack; a server
@@ -613,24 +791,43 @@ if [ -n "$serve" ]; then
     server_ended
 fi
 
-# 10. Every test marked #[ignore], on the stack.
-step "the ignored tests on 127.0.0.1:$STACK_FRONTEND_PORT, namespace $NAMESPACE"
-TEMPORAL_ADDRESS=127.0.0.1:$STACK_FRONTEND_PORT TEMPORAL_NAMESPACE=$NAMESPACE TMPDIR=$tests \
-    run cargo test --workspace --all-features --locked -- --ignored --show-output ||
-    fail_log $? "$scratch/server.log" "the ignored tests failed"
+# 11. Every test marked #[ignore], on the stack, with the earlier build's program where one was
+# built. Given arguments, the script runs them as one
+# command in their place, with the server's process id and the cluster's directory, and with the
+# scratch directory as the command's TMPDIR, so the teardown removes its files also behind an
+# interrupt. Step 12 reads the count of arguments given, which the set below changes.
+given=$#
+if [ $# -eq 0 ]; then
+    set -- cargo test --workspace --all-features --locked -- --ignored --show-output
+    what="the ignored tests" during="the tests"
+    export TMPDIR=$tests
+    [ -z "$earlier" ] || export FACTORY_RUNTIME_REPLAY_PROGRAM=$scratch/earlier-factory-runtime
+else
+    # setsid would read a first word that starts with - as an option of its own.
+    case $1 in -*) fail "the command $1 starts with -, which no command's name does" ;; esac
+    what="the command $1${2:+ $2}" during="the command $1${2:+ $2}"
+    export TMPDIR=$scratch
+fi
+step "$what on 127.0.0.1:$STACK_FRONTEND_PORT, namespace $NAMESPACE"
+TEMPORAL_ADDRESS=127.0.0.1:$STACK_FRONTEND_PORT TEMPORAL_NAMESPACE=$NAMESPACE \
+    FACTORY_RUNTIME_SERVER_PID=$server_pid FACTORY_RUNTIME_CLUSTER=$cluster \
+    run "$@" || fail_log $? "$scratch/server.log" "$what failed"
 running "$server_pid" "$server_pid_start" ||
-    fail_log 1 "$scratch/server.log" "the server ended during the tests"
+    fail_log 1 "$scratch/server.log" "the server ended during $during"
 
-# 11. The outage's case, alone on the same stack, since a stopped database fails whichever case
-# runs beside it. The case stops and starts the cluster as step 6 and the cleanup do, by the
+# 12. The outage's case, alone on the same stack, since a stopped database fails whichever case
+# runs beside it. The case stops and starts the cluster as step 7 and the cleanup do, by the
 # cluster's directory and the log of its start, and passes over itself where they are not set.
-step "the outage's case alone on the stack"
-TEMPORAL_ADDRESS=127.0.0.1:$STACK_FRONTEND_PORT TEMPORAL_NAMESPACE=$NAMESPACE TMPDIR=$tests \
-    STACK_CLUSTER=$cluster STACK_CLUSTER_LOG=$scratch/cluster.log \
-    run cargo test --workspace --all-features --locked --test stack_update -- --ignored --exact \
-    --show-output \
-    outage::an_outage_of_the_database_over_an_ending_applier_is_read_and_completes_once ||
-    fail_log $? "$scratch/server.log" "the outage's case failed"
-running "$server_pid" "$server_pid_start" ||
-    fail_log 1 "$scratch/server.log" "the server ended during the outage"
+# Given arguments, the command of step 11 runs in this step's place as well.
+if [ "$given" -eq 0 ]; then
+    step "the outage's case alone on the stack"
+    TEMPORAL_ADDRESS=127.0.0.1:$STACK_FRONTEND_PORT TEMPORAL_NAMESPACE=$NAMESPACE TMPDIR=$tests \
+        STACK_CLUSTER=$cluster STACK_CLUSTER_LOG=$scratch/cluster.log \
+        run cargo test --workspace --all-features --locked --test stack_update -- --ignored \
+        --exact --show-output \
+        outage::an_outage_of_the_database_over_an_ending_applier_is_read_and_completes_once ||
+        fail_log $? "$scratch/server.log" "the outage's case failed"
+    running "$server_pid" "$server_pid_start" ||
+        fail_log 1 "$scratch/server.log" "the server ended during the outage"
+fi
 step "passed"

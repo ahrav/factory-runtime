@@ -4,12 +4,14 @@
 
 use std::ffi::OsStr;
 use std::fmt;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
@@ -37,7 +39,9 @@ pub enum RunError {
     /// The runner returns `Io` if `dir` is empty, or any of these steps fails: making `dir`
     /// absolute, creating `dir`, reading it, creating the attempt directory, writing the
     /// instruction, or creating the output file. Each comes ahead of the start, so no command
-    /// started, and the runner removed the attempt's directory where it had made one.
+    /// started, and the runner removed the files it had made and the attempt's directory where it
+    /// had made one and nothing else stands in it: an entry that stood at the instruction's or the
+    /// output's name ahead of the runner's creation of it stays, and the directory with it.
     Io(io::Error),
     /// The command did not start for want of a resource of the system (`EAGAIN`, `ENOMEM`,
     /// `EMFILE`, `ENFILE`, or `EPERM` from the C library's start of a process at its start). The
@@ -50,7 +54,9 @@ pub enum RunError {
     /// with the program and the reason.
     Unstartable(io::Error),
     /// The command started and the runner lost it: the limit's timer did not start, at which the
-    /// runner killed the command's process group, or the wait for the process failed.
+    /// runner killed the command's process group, or the wait for the process failed. Its end
+    /// is not known and the command can still write, so an install, an application and a read
+    /// whose run the runner lost end `unknown`, as one it stopped at its limit does.
     Lost(io::Error),
     /// The process ended without a passed run.
     Failed(Failure),
@@ -140,10 +146,11 @@ impl std::error::Error for RunError {}
 /// `output.log` in the attempt directory; it keeps the whole output, and the attempt
 /// directories stay after the run, but for one whose making or start failed as
 /// [`RunError::Io`] and [`RunError::Unavailable`] say: bounding and removing them are the
-/// caller's. The runner
-/// creates `output.log` last ahead of the start: where the start fails for want of a resource
-/// it removes the log, and for any other cause it writes there the program's name and why, so
-/// a log that stands names an attempt whose command started or cannot start. The runner
+/// caller's. The runner creates `output.log` last ahead of the start: where the start fails for
+/// want of a resource it removes the log, and where a command of at least one word does not
+/// start for any other cause, it writes there, as it can, one line of the program and the cause,
+/// with no argument, and returns [`RunError::Unstartable`], so a log that stands names an attempt
+/// whose command started or cannot start. The runner
 /// syncs none of the attempt's files or directories; making the evidence durable is the
 /// caller's as well, ahead of the return of the activity that reports it. The run
 /// passes where the process ends at status 0 and the evidence file holds text. The runner reads
@@ -152,6 +159,12 @@ impl std::error::Error for RunError {}
 /// `run` returns the evidence path. `run` resolves a relative `dir` against the working
 /// directory. Both paths appended to `command`, the path `run` returns, and
 /// [`Failure::evidence`] are absolute.
+///
+/// Each directory the runner creates takes the mode `dirs`, and `instruction.md` and
+/// `output.log` the mode `files`, in the create call and as the caller hands them: the kernel
+/// masks them by the umask, but not under a default ACL of the parent, so a caller hands modes
+/// with no bit it masks, as [`modes`](super::modes) gives a request's. The runner creates in
+/// its directories and reads its files back, so `dirs` keeps owner `rwx` and `files` owner read.
 ///
 /// The command starts with the caller's environment but for `TEMPORAL_ADDRESS` and
 /// `TEMPORAL_NAMESPACE`, the caller's connection to the engine, which no command receives.
@@ -164,11 +177,22 @@ impl std::error::Error for RunError {}
 /// left the group runs on. A command that ends in the moment of `limit` can read as stopped.
 /// A signal that the caller's own process group receives does not reach the command.
 ///
-/// The runner waits for the command process alone. Where the command exits inside `limit`, the
-/// runner signals nothing: descendants that inherit its output handles can write to
-/// `output.log` after `run` returns, and stopping them is the caller's. A descendant that is
-/// still running when the command exits can also change `evidence.md` or `output.log` between
-/// that exit and the runner's read of them.
+/// The runner waits for the command process alone, and a command's work ends with it. Where the
+/// command ends inside `limit`, by an exit at any status or by a signal, the runner sends
+/// SIGKILL to its group ahead of reading its status, so each descendant that stayed in the
+/// group is killed there as at `limit` and takes no further step of its own behind that
+/// signal: a process that must outlive its command leaves the group. The runner waits for no
+/// descendant's end, at the leader's end as at `limit`: a system call that a killed process was
+/// inside at the signal can still finish, so a write it had begun can reach `evidence.md`,
+/// `output.log` or the command's target behind the runner's read of them and behind the run's
+/// return. A descendant that left the group runs on: where it inherited the command's output
+/// handles it can write to `output.log` after `run` returns, and it can change `evidence.md`
+/// or `output.log` between the command's end and the runner's read of them.
+///
+/// The caller leaves the command waitable by this call alone: no other waiter of the process
+/// reaps the command, and SIGCHLD is not ignored in the process, where the kernel reaps it. Where
+/// that does not hold, the runner's look at the command's end finds no child, the run sends no
+/// signal behind that look and returns [`RunError::Lost`], and the command's group runs on.
 ///
 /// The runner and the command name every file of the attempt by its path, so the run holds
 /// while `dir` and the attempt directory stay where they are from the start of the run to its
@@ -183,6 +207,7 @@ pub fn run<S: AsRef<OsStr>>(
     instruction: &str,
     dir: &Path,
     limit: Duration,
+    (files, dirs): (u32, u32),
 ) -> Result<PathBuf, RunError> {
     let (program, words) = command.split_first().ok_or_else(|| {
         RunError::Unstartable(io::Error::new(
@@ -191,25 +216,35 @@ pub fn run<S: AsRef<OsStr>>(
         ))
     })?;
     let dir = std::path::absolute(dir).map_err(RunError::Io)?;
-    fs::create_dir_all(&dir).map_err(RunError::Io)?;
-    let attempt = create_attempt(&dir).map_err(RunError::Io)?;
+    let made = DirBuilder::new().mode(dirs).recursive(true).create(&dir);
+    made.map_err(RunError::Io)?;
+    let attempt = create_attempt(&dir, dirs).map_err(RunError::Io)?;
     let instruction_path = attempt.join(INSTRUCTION);
     let evidence = attempt.join(EVIDENCE);
     let output_path = attempt.join(OUTPUT);
     // A making refused here leaves no attempt's directory, as a start refused for want of a
-    // resource does below: no command started in it, and a caller may make the run again.
-    let unmade = |error| {
-        unmake(&attempt);
+    // resource does below: no command started in it, and a caller may make the run again. The
+    // runner removes the names it made alone, so an entry that stood at a name ahead of its
+    // creation stays, and the directory with it.
+    let unmade = |made: &[&str], error| {
+        unmake(&attempt, made);
         RunError::Io(error)
     };
-    File::create_new(&instruction_path)
-        .and_then(|mut file| file.write_all(instruction.as_bytes()))
-        .map_err(unmade)?;
+    let mut new = File::options();
+    new.write(true).create_new(true).mode(files);
+    let mut written = new
+        .open(&instruction_path)
+        .map_err(|error| unmade(&[], error))?;
+    written
+        .write_all(instruction.as_bytes())
+        .map_err(|error| unmade(&[INSTRUCTION], error))?;
+    drop(written);
     let output = OpenOptions::new()
         .append(true)
         .create_new(true)
+        .mode(files)
         .open(&output_path)
-        .map_err(unmade)?;
+        .map_err(|error| unmade(&[INSTRUCTION], error))?;
     let spawned = output.try_clone().and_then(|stdout| {
         Command::new(program)
             .args(words)
@@ -227,7 +262,8 @@ pub fn run<S: AsRef<OsStr>>(
         Ok(child) => child,
         Err(error) => match unstarted(output, &output_path, program.as_ref(), error) {
             RunError::Unavailable(error) => {
-                unmake(&attempt);
+                // `unstarted` removed the output log.
+                unmake(&attempt, &[INSTRUCTION]);
                 return Err(RunError::Unavailable(error));
             }
             error => return Err(error),
@@ -277,19 +313,24 @@ fn unstarted(output: File, path: &Path, program: &OsStr, error: io::Error) -> Ru
     RunError::Unstartable(error)
 }
 
-/// Waits for `child`, the leader of a process group of its own, to end, and reads its status.
-/// Where it runs to `limit`, the process group is killed first, and the second value is true.
+/// Waits for `child`, the leader of a process group of its own, to end, kills what is left of
+/// its group and reads its status. Where it runs to `limit`, the process group is killed
+/// there, and the second value is true.
 ///
-/// The main thread waits for the end with the child left unread, so the child's id names the
-/// child, and no later process, for as long as the timer can signal the group: the status is
-/// read behind the timer's end. The wait wakes at the child's end, and at no interval.
+/// The main thread waits for the end with the child left unread, so where `run`'s caller leaves
+/// the child to this wait alone, the child's id names the child's group, and no later one, for
+/// as long as the timer or the main thread can signal the group: the status is read behind the
+/// timer's end and the signal at the child's end. Behind a look that found no child, neither
+/// signals. The wait wakes at the child's end, and at no interval.
 fn wait_within(child: &mut Child, limit: Duration) -> io::Result<(ExitStatus, bool)> {
     let group = Pid::from_child(child);
     let (ended, timer_wait) = mpsc::channel::<()>();
+    let unwaitable = &Mutex::new(false);
     let waited = thread::scope(|scope| {
         let timer = thread::Builder::new().spawn_scoped(scope, move || {
             let outlived = timer_wait.recv_timeout(limit) == Err(RecvTimeoutError::Timeout);
-            if outlived {
+            let unwaitable = unwaitable.lock().unwrap_or_else(PoisonError::into_inner);
+            if outlived && !*unwaitable {
                 // The group is gone where its last process ended in this moment.
                 let _ = kill_process_group(group, Signal::KILL);
             }
@@ -304,7 +345,15 @@ fn wait_within(child: &mut Child, limit: Duration) -> io::Result<(ExitStatus, bo
             }
         };
         let exited = exited_unread(group);
+        *unwaitable.lock().unwrap_or_else(PoisonError::into_inner) = exited.is_err();
+        // The timer is told first, so the signal below takes none of the command's limit.
         drop(ended);
+        if exited.is_ok() {
+            // A command's work ends with its leader, at any status: what is left of its group
+            // is killed here as at the limit, and where nothing is left the signal reaches no
+            // process.
+            let _ = kill_process_group(group, Signal::KILL);
+        }
         let stopped = timer.join().expect("the timer does not panic");
         exited.map(|()| stopped)
     });
@@ -326,23 +375,24 @@ fn exited_unread(pid: Pid) -> io::Result<()> {
     }
 }
 
-/// Removes the files of `attempt`, whose command did not start, and the directory, by their names
-/// and with no handle, so that a want of handles leaves no more than it found where it can.
-fn unmake(attempt: &Path) {
-    for name in [INSTRUCTION, OUTPUT] {
+/// Removes `made`, the files of `attempt` that this run created and whose command did not start,
+/// and the directory where nothing else stands in it, by their names and with no handle, so that
+/// a want of handles leaves no more than it found where it can.
+fn unmake(attempt: &Path, made: &[&str]) {
+    for name in made {
         let _ = fs::remove_file(attempt.join(name));
     }
     let _ = fs::remove_dir(attempt);
 }
 
-fn create_attempt(dir: &Path) -> io::Result<PathBuf> {
+fn create_attempt(dir: &Path, mode: u32) -> io::Result<PathBuf> {
     let mut n = highest_attempt(dir)?;
     loop {
         n = n.checked_add(1).ok_or_else(|| {
             io::Error::other("no attempt number stands past the highest in the directory")
         })?;
         let attempt = dir.join(format!("{ATTEMPT}{n}"));
-        match fs::create_dir(&attempt) {
+        match DirBuilder::new().mode(mode).create(&attempt) {
             Ok(()) => return Ok(attempt),
             Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error),

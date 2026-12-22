@@ -56,6 +56,12 @@ pub(super) fn said(case: &Case, log: &str) -> String {
     fs::read_to_string(case.path(log)).unwrap_or_else(|e| panic!("read {log}: {e}"))
 }
 
+/// What the process `name` of the case said: its standard output and then its standard error,
+/// from the two logs that `Process::start` writes.
+fn told_by(case: &Case, name: &str) -> String {
+    said(case, &format!("{name}.out.log")) + &said(case, &format!("{name}.log"))
+}
+
 /// A made applier: it notes its start in `applications.log`, which the case lays ahead, and
 /// then applies as the shipped applier does.
 pub(super) const COUNTING_APPLIER: &str = "#!/bin/sh
@@ -73,15 +79,20 @@ const REPLY_MARGIN: Duration = Duration::from_secs(12);
 /// ahead, so that a closed directory refuses none of the case's own writes.
 async fn counting(id: &str, duty: u64, deadline: u64) -> Case {
     let case = Case::new(Some(&request(id, duty, deadline)), Some(COUNTING_APPLIER)).await;
-    for log in [
-        "applications.log",
-        "answer-ada.log",
-        "answer-lin.log",
-        "request.log",
-    ] {
-        case.dir.write(log, "");
+    case.dir.write("applications.log", "");
+    for process in ["answer-ada", "answer-lin", "request"] {
+        lay_logs(&case, process);
     }
     case
+}
+
+/// Lays the two logs of the process `name`, its standard error's and its standard output's, as
+/// `Process::start` opens them, so that a process the case starts while its directory takes no
+/// name finds them standing.
+fn lay_logs(case: &Case, name: &str) {
+    for log in [format!("{name}.log"), format!("{name}.out.log")] {
+        case.dir.write(&log, "");
+    }
 }
 
 /// When a case closes its directory: ahead of the request, to open it again that many seconds
@@ -141,7 +152,7 @@ async fn completes_behind(id: &str, dir: &str, closed: Closed) {
     assert!(answered.success(), "answer ended with {answered}");
     let status = request.wait(until).await;
 
-    let told = said(&case, "request.log");
+    let told = told_by(&case, "request");
     assert!(
         status.success(),
         "request ended with {status} and said {told:?}"
@@ -237,7 +248,7 @@ async fn an_owners_directory_closed_to_the_duty_deadline_hands_the_duty_to_the_s
     assert!(case.answer(id, "lin", until).await.success());
     let status = request.wait(until).await;
 
-    let told = said(&case, "request.log");
+    let told = told_by(&case, "request");
     assert!(
         status.success(),
         "request ended with {status} and said {told:?}"
@@ -322,7 +333,7 @@ async fn a_new_holders_directory_closed_for_6_seconds_behind_a_transfer_holds_th
         "{started:?}"
     );
 
-    let told = said(&case, "request.log");
+    let told = told_by(&case, "request");
     assert!(
         status.success(),
         "request ended with {status} and said {told:?}"
@@ -431,7 +442,7 @@ async fn a_result_whose_directory_cannot_be_read_stands_open_until_it_can() {
     let id = "unread-beside";
     let case = counting(id, 20, 60).await;
     fs::create_dir(case.path("runs")).expect("make the runs directory");
-    case.dir.write("request-later.log", "");
+    lay_logs(&case, "request-later");
     let (_, deadline) = case.deadlines();
     let (mut request, started, _) = case.request();
     let until = started + deadline;
@@ -464,7 +475,7 @@ async fn a_result_whose_directory_cannot_be_read_stands_open_until_it_can() {
     drop(mode);
     let status = request.wait(until).await;
 
-    let told = said(&case, "request-later.log");
+    let told = told_by(&case, "request-later");
     assert_eq!(later.code(), Some(3), "the later request said {told:?}");
     let stands = format!("open, and its result stands at {}", path.display());
     assert!(told.contains(&stands), "{told}");
@@ -503,7 +514,7 @@ async fn another_requests_result_at_the_path_ends_the_reply_at_once() {
     assert!(case.answer(id, "ada", until).await.success());
     let status = request.wait(until).await;
 
-    let told = said(&case, "request.log");
+    let told = told_by(&case, "request");
     assert_eq!(status.code(), Some(3), "request said {told:?}");
     let named = format!(
         "{} is the result of request another-update",
@@ -559,7 +570,7 @@ async fn other_bytes_at_an_instructions_name_fail_the_assignment_at_once() {
     case.start_worker();
     let status = request.wait(until).await;
 
-    let told = said(&case, "request.log");
+    let told = told_by(&case, "request");
     assert_eq!(status.code(), Some(1), "request said {told:?}");
     assert!(told.contains("failed at assignment"), "{told}");
     assert_eq!(case.result(id).outcome, Outcome::Failed(Stage::Assignment));
@@ -582,7 +593,7 @@ async fn other_bytes_at_an_instructions_name_fail_the_assignment_at_once() {
 /// handoff's version, left to run behind the update's close, makes its files inside its attempt
 /// once the directory opens), nothing stands at the result's path and no
 /// runs of the id stand, and a third `request` of the file starts nothing by the engine's word
-/// alone and says how the update of its id ended. No line of any of them holds the engine's
+/// alone and says that the update of its id has ended. No line of any of them holds the engine's
 /// words. By the engine's spacing the case takes near 19 seconds. Rejects a `request` that waits
 /// for its reply with no end, and one that starts the update of an id again once its first
 /// update has closed, which runs the change a second time.
@@ -591,7 +602,7 @@ async fn other_bytes_at_an_instructions_name_fail_the_assignment_at_once() {
 async fn request_ends_at_status_3_over_an_update_that_is_open_and_names_its_result() {
     let id = "open-at-the-end";
     let case = counting(id, 1, 3).await;
-    case.dir.write("request-again.log", "");
+    lay_logs(&case, "request-again");
     let (_, deadline) = case.deadlines();
     let closed = Mode::set(case.dir.path().to_path_buf(), 0o555);
     if takes_a_name(case.dir.path()) {
@@ -620,7 +631,7 @@ async fn request_ends_at_status_3_over_an_update_that_is_open_and_names_its_resu
         .wait(until)
         .await;
 
-    let told = said(&case, "request.log");
+    let told = told_by(&case, "request");
     assert_eq!(status.code(), Some(3), "request said {told:?}");
     assert!(
         ended >= deadline + REPLY_MARGIN,
@@ -635,14 +646,15 @@ async fn request_ends_at_status_3_over_an_update_that_is_open_and_names_its_resu
     let result = case.result(id);
     assert_eq!(result.outcome, Outcome::Failed(Stage::Assignment));
     assert_eq!(closed, WorkflowExecutionStatus::Completed);
-    let told_again = said(&case, "request-again.log");
+    let told_again = told_by(&case, "request-again");
     assert_eq!(
         again.code(),
         Some(3),
         "the second request said {told_again:?}"
     );
     let ended = format!(
-        "so this request starts nothing; the update of this id failed at assignment; result {}",
+        "{}: a file stands at the result's path: the result of request {id}, which failed at \
+         assignment",
         path.display()
     );
     assert!(told_again.contains(&ended), "{told_again}");
@@ -655,16 +667,16 @@ async fn request_ends_at_status_3_over_an_update_that_is_open_and_names_its_resu
         .start("request-third", &["request", file])
         .wait(until)
         .await;
-    let told_third = said(&case, "request-third.log");
+    let told_third = told_by(&case, "request-third");
     assert_eq!(
         third.code(),
         Some(3),
         "the third request said {told_third:?}"
     );
     let held = format!(
-        "request {id}: the namespace holds an update of this id, so this request starts nothing; \
-         the update of this id ended with no result: nothing stands at {}",
-        path.display()
+        "request {id} did not start: the namespace {} holds an update of this id that has ended, \
+         and an id serves one update",
+        case.namespace
     );
     assert!(told_third.contains(&held), "{told_third}");
     assert!(!path.exists(), "a second update of the id wrote a result");
@@ -679,4 +691,54 @@ async fn request_ends_at_status_3_over_an_update_that_is_open_and_names_its_resu
         !case.path("assignments").exists(),
         "an instruction was laid"
     );
+}
+
+/// A result of the request's own id, padded with spaces past the 64 KiB that `request` reads of
+/// an entry at the result's path (`RESULT_BYTES` in `src/main.rs`, whose plain case is
+/// `request_tells_how_the_update_of_its_id_ended_where_its_result_stands` in
+/// `tests/command.rs`): behind an update that completed, a later `request` of the file gets the
+/// plain refusal of the files, and its look at the update that the server holds reads the entry
+/// through the same bound, so it adds that the update ended with no result of its own and why.
+/// Rejects a look that reads the entry whole, which reads the padded file as the update's own
+/// result and adds nothing to the refusal.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_later_request_reads_a_result_past_its_bound_as_no_result() {
+    let id = "past-the-bound";
+    let case = counting(id, 20, 60).await;
+    lay_logs(&case, "request-later");
+    let (_, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+    let until = started + deadline;
+    case.wait_for(&format!("assignments/ada/{id}.md"), until)
+        .await;
+    assert!(case.answer(id, "ada", until).await.success());
+    let status = request.wait(until).await;
+    assert!(status.success(), "request ended with {status}");
+    let path = case.path("result.json");
+    let written = fs::read_to_string(&path).expect("read the result");
+    // Trailing spaces keep the JSON valid and bring the file to one byte past 64 KiB.
+    let past = format!("{written}{}", " ".repeat(64 * 1024 + 1 - written.len()));
+    fs::write(&path, &past).expect("pad the result");
+    let file = case.path("request.json");
+    let file = file.to_str().expect("a UTF-8 path");
+    let later = case
+        .start("request-later", &["request", file])
+        .wait(until)
+        .await;
+
+    let told = told_by(&case, "request-later");
+    assert_eq!(later.code(), Some(3), "the later request said {told:?}");
+    let refused = format!(
+        "{}: a file stands at the result's path, and the runtime replaces no result",
+        path.display()
+    );
+    assert!(told.contains(&refused), "{told}");
+    let added = format!(
+        "; the update of this id ended with no result of its own: the entry at {} reads as no \
+         result: it holds more than 65536 bytes",
+        path.display()
+    );
+    assert!(told.contains(&added), "{told}");
+    assert_eq!(fs::read_to_string(&path).expect("read the entry"), past);
 }
