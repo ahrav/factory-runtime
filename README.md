@@ -84,7 +84,7 @@ container runtime's default of 10 seconds ahead of its kill is too short. The tr
 file. A worker that ends by another cause than SIGTERM, SIGINT or SIGHUP starts nothing again by
 itself: until a worker of the namespace runs, the update stays open. A worker that waits outlives
 a restart of the server and polls again by itself, but an application that ends while the server
-is away is lost to it; a `request` whose wait meets the server's absence ends at status 3, the
+is away can be lost to it; a `request` whose wait meets the server's absence can end at status 3, the
 outcome not known, with the line that names `record`.
 
 The stop relies on the server's dynamic configuration key
@@ -659,25 +659,31 @@ what a checkpoint carries, each line, and what a safe pause is.
 ## Operating a worker
 
 1. **What to read for a failed update.** The result names the failed stage and, behind an
-   application, its effect. For each attempt that failed, the worker that ran it wrote one line on
-   its standard error, `factory-runtime: request <id>: <what> failed at attempt <n>: <why>`:
+   application, its effect. For an attempt that failed, the worker that ran it wrote one line on
+   its standard error, `factory-runtime: request <id>: <what> failed at attempt <n>: <why>`, with no
+   number where the attempt left no directory:
    `lay`, `resolve` and `reply` are the runtime's own writes, numbered by the engine's attempt, and
    `tried no more` marks one that no try cures; `install`, `apply` and `verify` are the scripts',
    numbered by the attempt's directory `runs/<id>/<what>/attempt-<n>` beside the result, whose
    `output.log` holds what the script printed behind one line with the worker's process id and
-   working directory. `record` shows each action's outcome and each refused answer's reason.
-2. **A worker's restart.** Stop it by SIGTERM, SIGINT or SIGHUP and wait longer than 60 seconds
-   ahead of any kill: it takes no new task, reports the scripts it runs and ends at status 0. An
+   working directory. `record` shows each action's outcome and each refused answer's reason. Part 6
+   of the contract names the attempts that write no line and the lines that are lost: read `record`
+   and the update's history at the engine there.
+2. **A worker's restart.** Stop it by SIGTERM, SIGINT or SIGHUP, sent to its process alone: it takes
+   no new task, reports the scripts it runs and ends at status 0. Wait for that end ahead of any
+   kill: a script has up to 60 seconds, and the worker's syncs and report behind it have no bound. An
    open update waits for the next worker of the namespace, which replays its history: its
    instructions and the answers the server took stand, and a deadline that passed meanwhile takes
    effect in that worker's first task on it. A worker that is killed loses the outcome of the
-   scripts it ran: the open application ends `unknown`, and the target is read ahead of anything
-   else.
+   scripts it ran, which run on with no bound: the open application ends `unknown`, and no
+   application starts behind it ahead of a read of the target.
 3. **The server's restart.** A worker that waits polls again by itself and needs no restart. An
-   application that ends while the server is away is lost to it, as at a kill, and a `request`
-   that waits ends at status 3 with the outcome not known.
+   application that ends while the server is away is lost to it, as at a kill, where its report comes
+   behind the engine's end of the attempt, and a `request` that waits can end at status 3 with the
+   outcome not known.
 4. **Several workers of one namespace.** Any of them takes any task of any update, so each is
-   started with the same two commands and the same holders file, and reaches the requests'
+   started with the same two commands, in a directory where they name the same scripts, and with the
+   same holders file, and reaches the requests'
    directories at the same paths. An update's lines spread over the workers that ran its attempts,
    and the first line of an attempt's `output.log` names the worker's process. The worker's line at
    its start shows both commands whole, so a credential belongs in the worker's environment or in a
@@ -686,20 +692,23 @@ what a checkpoint carries, each line, and what a safe pause is.
    at the engine name the build: the version, and behind a `+` the commit where the build was
    given one. The runtime promises to replay an update's history only on the build that wrote it,
    and the build id keeps no update to one build: the engine hands a task to whichever worker
-   polls. So let the open updates end, then stop every worker of the namespace, and start the
-   other build's.
-6. **Ending an update.** An update ends by its reply or by its deadlines; no command withdraws it.
+   polls. So start no request, wait until the engine shows no open update (item 7), stop every worker
+   of the namespace, and then start the other build's. `record` and `export` of an ended update
+   replay its history as well: take the ones you need ahead of that stop.
+6. **Ending an update.** An update ends by its reply, and no command withdraws it. A deadline settles
+   the result, and the update stays open while its reply cannot be written.
    A termination that a client of the server sends ends it at once with no reply. So does a cancel
    request while a laying, a resolution, an application, a verification or the reply is open;
    while an answer or an install is awaited, the update ends once an answer counts and else at the
    request's deadline, since no action runs behind that request. Neither
    stops a script that runs, so the target can still change behind it, and `request` ends at
-   status 3.
+   status 3 unless a result of its own id stands at its path.
 7. **The engine's own view.** An update is the workflow of type `DashboardUpdate` whose id is the
    request's, on the task queue `factory-runtime-dashboard-update`; a worker's identity there is
    `<process id>@<host name>`, and its build id is the one above. The engine ends an update with
    no reply in four ways: terminated, cancelled, timed out, and failed, where its reply's attempts
-   failed. These names stand outside the contract (its part 7).
+   failed or the workflow refused the request's file. These names stand outside the contract (its
+   part 7).
 
 ## What the runtime owns
 
