@@ -1,10 +1,11 @@
 //! The allocation of one namespace as one Temporal workflow (D2 of the specification of scaling).
 //! Its state is the allocation's record ([`crate::allocation::record`]): the record starts empty,
 //! and each workflow task that brings a change or a duty's tell applies them by `task`, at the
-//! task's time, in the order of the task's signals; nothing else changes the record. It runs on
-//! the duties' task queue and worker, under one id a namespace, [`ALLOCATION_ID`]. The first
-//! change starts it, sent as a signal with start, and nothing else does: neither the worker, nor a
-//! request, nor a tell starts it.
+//! task's time, in the order of the task's signals; nothing else changes the record. It runs on a
+//! task queue of its own, [`ALLOCATION_QUEUE`], which the worker polls beside the duties' queue,
+//! so a worker of a build that holds no allocation takes no task of it; and under one id a
+//! namespace, [`ALLOCATION_ID`]. The first change starts it, sent as a signal with start, and
+//! nothing else does: neither the worker, nor a request, nor a tell starts it.
 //!
 //! A change is a signal and a tell is a signal; the workflow takes no update. A payload of either
 //! that does not read changes nothing, so no signal fails a task, but for one that the SDK takes
@@ -33,7 +34,7 @@ use temporalio_sdk::{
     ContinueAsNewOptions, SyncWorkflowContext, WorkflowContext, WorkflowContextView, WorkflowResult,
 };
 
-use super::{capped, detached, json, json_data, TASK_QUEUE};
+use super::{capped, detached, json, json_data};
 use crate::allocation::record::{task, Event, Record};
 
 /// The allocation's id in the engine. A request's id is refused by its `.`, so no update of a
@@ -51,6 +52,10 @@ const TURN: &str = "allocation-turn";
 /// ends a run whose turn carries more than 2 MiB (2,097,152 bytes), so a run whose record is
 /// larger than this goes on in its own history.
 const CARRY_CAP: usize = 2_000_000;
+/// The task queue of the allocation alone: a worker that meets a read of a workflow it does not
+/// hold serves nothing more, so no task of the allocation stands on the duties' queue, which a
+/// worker of every build polls.
+pub const ALLOCATION_QUEUE: &str = "factory-runtime-allocation";
 
 /// The allocation of one namespace.
 #[workflow]
@@ -156,17 +161,15 @@ fn carried(record: &Record) -> Option<RawValue> {
     (bytes <= CARRY_CAP).then_some(input)
 }
 
-/// How the engine answered the signal that carries a change.
+/// Why a change's signal was not taken, or has no outcome.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Sent {
-    /// It took the signal, or refused it as reaching no run that may take it: the read behind it
-    /// says how the allocation stands, whether none stands or it has ended.
-    Answered,
-    /// It refused the signal at its limit of signals of one run, so the change is not taken. A
-    /// turn of the history starts that count again.
+pub enum Unsent {
+    /// The engine refused the signal at its limit of signals of one run, so the change is not
+    /// taken. A turn of the history starts that count again.
     Full,
-    /// No outcome came.
-    Unknown,
+    /// The call that sent it failed with no outcome: the description of the server's code alone,
+    /// since the server's message can name the run.
+    Failed(&'static str),
 }
 
 /// The pinned server's words for a signal above its limit of signals of one run, which it gives
@@ -174,23 +177,26 @@ pub enum Sent {
 const SIGNALS_FULL: &str = "exceeded workflow execution limit for signal events";
 
 /// What a status that the server answered a change's signal with says.
-fn refused(status: &Status) -> Sent {
+fn refused(status: &Status) -> Result<(), Unsent> {
     match status.code() {
         // The SDK hands the server's refusal of a start over a closed run on as a status.
-        Code::AlreadyExists => Sent::Answered,
-        Code::InvalidArgument if status.message() == SIGNALS_FULL => Sent::Full,
-        _ => Sent::Unknown,
+        Code::AlreadyExists => Ok(()),
+        Code::InvalidArgument if status.message() == SIGNALS_FULL => Err(Unsent::Full),
+        code => Err(Unsent::Failed(code.description())),
     }
 }
 
-/// Sends `change` to the allocation of the client's namespace, and returns how the engine
-/// answered. A change that expects version 0 goes as a signal with start, which starts the
-/// allocation where none runs, under the policy that refuses an id whose run has closed; any
-/// other goes as a signal alone.
-pub async fn send_change(client: &Client, change: &Change) -> Sent {
+/// Sends `change` to the allocation of the client's namespace, and returns why where the engine
+/// did not take it or no outcome came. A change that expects version 0 goes as a signal with
+/// start, which starts the allocation where none runs, under the policy that refuses an id whose
+/// run has closed; any other goes as a signal alone. A refusal of either, as reaching no run that
+/// may take it, is an outcome: the read behind it says whether no allocation stands or it has
+/// ended.
+pub async fn send_change(client: &Client, change: &Change) -> Result<(), Unsent> {
     let input = json(&serde_json::to_value(change).expect("a change encodes"));
+    let failed = Err(Unsent::Failed(Code::Unknown.description()));
     if change.expect == 0 {
-        let options = WorkflowStartOptions::new(TASK_QUEUE, ALLOCATION_ID)
+        let options = WorkflowStartOptions::new(ALLOCATION_QUEUE, ALLOCATION_ID)
             .id_reuse_policy(WorkflowIdReusePolicy::RejectDuplicate)
             .build();
         let sent = client.signal_with_start_workflow(
@@ -201,17 +207,17 @@ pub async fn send_change(client: &Client, change: &Change) -> Sent {
             options,
         );
         match sent.await {
-            Ok(_) => Sent::Answered,
+            Ok(_) => Ok(()),
             Err(WorkflowStartError::Rpc(status)) => refused(&status),
-            Err(_) => Sent::Unknown,
+            Err(_) => failed,
         }
     } else {
         let handle = client.get_workflow_handle::<Allocation>(ALLOCATION_ID);
         let sent = handle.signal(Allocation::change, input, WorkflowSignalOptions::default());
         match sent.await {
-            Ok(()) | Err(WorkflowInteractionError::NotFound(_)) => Sent::Answered,
+            Ok(()) | Err(WorkflowInteractionError::NotFound(_)) => Ok(()),
             Err(WorkflowInteractionError::Rpc(status)) => refused(&status),
-            Err(_) => Sent::Unknown,
+            Err(_) => failed,
         }
     }
 }
@@ -287,21 +293,20 @@ mod tests {
     /// pinned server gave a run's 10,001st signal: that one is the engine's limit; a start
     /// refused over a closed run is an answer, which the read behind it settles; and another
     /// invalid argument, as of a payload above the server's limit, a busy server and no server
-    /// are no outcome. Rejects the limit read as no outcome, which says that a repeat settles it.
+    /// are failed calls, by their code. Rejects the limit read as a failed call, whose line says
+    /// that a repeat settles it.
     #[test]
-    fn a_signal_refused_at_the_engine_s_limit_is_told_from_no_outcome() {
+    fn a_signal_refused_at_the_engine_s_limit_is_told_from_a_failed_call() {
         let full = Status::invalid_argument("exceeded workflow execution limit for signal events");
-        assert_eq!(refused(&full), Sent::Full);
-        assert_eq!(
-            refused(&Status::already_exists("a closed run")),
-            Sent::Answered
-        );
+        assert_eq!(refused(&full), Err(Unsent::Full));
+        assert_eq!(refused(&Status::already_exists("a closed run")), Ok(()));
         for status in [
             Status::invalid_argument("Blob data size exceeds limit."),
             Status::resource_exhausted("busy"),
             Status::unavailable("no server"),
         ] {
-            assert_eq!(refused(&status), Sent::Unknown, "{status}");
+            let failed = Err(Unsent::Failed(status.code().description()));
+            assert_eq!(refused(&status), failed, "{status}");
         }
     }
 
