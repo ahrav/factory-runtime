@@ -64,7 +64,7 @@ fn failed_task(events: &[HistoryEvent]) -> Option<String> {
 
 /// Reads the update's history once, and fails the run at its first failed or timed-out workflow
 /// task, with the history's rows.
-async fn checked(case: &Case, id: &str) -> Vec<HistoryEvent> {
+pub(super) async fn checked(case: &Case, id: &str) -> Vec<HistoryEvent> {
     let events = history(case, id).await;
     if let Some(failed) = failed_task(&events) {
         panic!("{id}: {failed}; the rows:\n{:#?}", list::rows(&events));
@@ -119,7 +119,7 @@ fn taken(events: &[HistoryEvent]) -> bool {
 /// The process id of the worker that completed each workflow task of `events`, in their order. A
 /// worker names itself to the engine as its process id, `@` and its host. A completed task with no
 /// attributes fails the reading.
-fn completed_by(events: &[HistoryEvent]) -> Vec<&str> {
+pub(super) fn completed_by(events: &[HistoryEvent]) -> Vec<&str> {
     let tasks = events.iter().filter_map(|event| match &event.attributes {
         Some(Attributes::WorkflowTaskCompletedEventAttributes(completed)) => {
             completed.identity.split('@').next()
@@ -168,7 +168,7 @@ pub(super) async fn reset(case: &Case, id: &str) {
 
 /// Runs `program`'s `answer` once in the name `name`, and fails the run where it does not end at
 /// status 0 by `until`.
-async fn answer(case: &Case, program: &Path, id: &str, name: &str, until: Instant) {
+pub(super) async fn answer(case: &Case, program: &Path, id: &str, name: &str, until: Instant) {
     let args = ["answer", "--request", id, "--as", name];
     let log = format!("answer-{name}");
     let mut answer = Process::start(program, &log, case.dir.path(), &case.namespace, &args);

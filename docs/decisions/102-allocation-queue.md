@@ -7,9 +7,12 @@ and task queue", and the one that ends `allocate` at 3 with one line for
 every course with no outcome. The rest of that entry stands.
 
 The allocation runs on `ALLOCATION_QUEUE`, a task queue of its own. The
-process `worker` runs one worker of the engine on the duties' queue and one
-on the allocation's, on one connection; one TERM, INT or HUP stops both, and
-the process ends once both have. A worker of a build that holds no allocation
+process `worker` runs the duties' queue in its rooms, 4 workers of the engine,
+and one more worker of the engine on the allocation's queue, on the first
+room's connection; one TERM, INT or HUP stops them all, and the process ends
+once each has. The allocation's worker keeps the library's own slots where a
+room takes one task at a time: it serves one run, so no other run's task waits
+in its hands. A worker of a build that holds no allocation
 polls the duties' queue alone, so it takes no task of the allocation; with
 such workers alone `allocate` ends at 3, `allocation` at 1 with the line that
 no worker gave the allocation, and the duties go on. No file the runtime lays

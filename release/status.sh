@@ -1,0 +1,238 @@
+#!/bin/sh
+# A reader's check of a pinned release, as docs/RELEASING.md has it under "The status". In a clone
+# of the release's repository it reads the tag and, at `main` as the clone fetched it, the status
+# table, the table of records and the records, and prints what the project states of the release
+# today: current, or one or more of missing, withdrawn and mismatched. It reads no working tree and
+# no clock, changes nothing and grants no use: an adopting factory's own check decides each use.
+#
+#   sh release/status.sh [--ref <ref>] [--platform '<kernel> <arch>'] <version> <commit> [<kind>]...
+#
+# <version> and <commit> are the reader's pin, and each <kind> is a kind of evidence that the
+# reader's use rests on, as docs/ADOPTION.md names it. --platform is the reader's target, byte for
+# byte as `uname -s` and `uname -m` print it, `Linux aarch64` or `Linux x86_64`; it is held to the
+# record of each kind asked for. --ref names another ref than refs/remotes/origin/main.
+# Status 0: current. Status 1: at least one line `fault:`. Status 2: no check ran.
+set -u
+LC_ALL=C
+export LC_ALL
+# Set in the reader's environment, these have git match the check's paths by another rule.
+unset GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS
+# A replacement object of the clone would stand for the object whose id the check reads.
+export GIT_NO_REPLACE_OBJECTS=1
+usage() {
+    echo "usage: sh release/status.sh [--ref <ref>] [--platform '<kernel> <arch>'] <version> <commit> [<kind>]..." >&2
+    exit 2
+}
+ref=refs/remotes/origin/main platform=''
+while [ $# -gt 0 ]; do
+    case $1 in
+    --ref | --platform)
+        # An empty value, as of a variable that is not set, would pass for an option not given.
+        [ -n "${2:-}" ] || usage
+        case $1 in --ref) ref=$2 ;; *) platform=$2 ;; esac
+        shift 2
+        ;;
+    -*) usage ;;
+    *) break ;;
+    esac
+done
+[ $# -ge 2 ] || usage
+version=$1 commit=$2
+shift 2
+case $version in '' | *[!0-9.]*) usage ;; esac
+is_id() { case $1 in *[!0-9a-f]*) false ;; *) [ ${#1} -eq 40 ] ;; esac; }
+is_id "$commit" || usage
+# Where no ref has a full name, git takes the name for the end of another ref's.
+standing() { git show-ref --verify --quiet "$1" 2>/dev/null; }
+case $ref in refs/*) standing "$ref" ;; esac &&
+    view=$(git rev-parse --verify --quiet "$ref^{commit}" 2>/dev/null) || {
+    printf '%s\n' "status.sh: no commit stands at $ref in this directory's repository" >&2
+    exit 2
+}
+
+STATUS=release/status.tsv
+NAMES='version	commit	subject	state	issues'
+RECORD_NAMES='kind	version	commit	platform	record'
+TAB='	'
+NEWLINE='
+'
+# A row can establish evidence for its kind only if it names that kind's record.
+KINDS='
+local checks=checks.md
+recovery=recovery.md
+rollback=rollback.md
+budgets=budgets.md
+rollback rehearsal=rehearsal.md
+'
+faults=''
+fault() { # <word> <what was read>
+    printf '%s\n' "fault: $1: $2"
+    case " $faults " in *" $1 "*) ;; *) faults="$faults $1" ;; esac
+}
+# The committer's date, in UTC, and the committer of a commit; and of the landing of a file, the
+# commit on the view's first-parent line that last changed it.
+committed() {
+    TZ=UTC git rev-list -1 --date=format-local:%Y-%m-%dT%H:%M:%SZ --format='%cd by %cn' "$@" \
+        2>/dev/null | sed 1d
+}
+landing() { committed --first-parent "$view" -- ":/$1"; }
+# Git stores a link's target as a blob, so only the entry's mode shows a regular file.
+is_file() { case $(git ls-tree --full-tree "$view" -- "$1" 2>/dev/null) in 100*) ;; *) false ;; esac; }
+# Whether a record made at <commit> was made at the pin: at the pin itself or, as the cut has the
+# records of a release after v0.1.0, at an ancestor of it whose tree differs from the pin's by
+# files of the release's own records alone.
+at_pin() { # <commit>
+    [ "$1" = "$commit" ] || {
+        git merge-base --is-ancestor "$1" "$commit" 2>/dev/null &&
+            git diff-tree --quiet -r "$1" "$commit" -- ":(top)" \
+                ":(top,exclude)release/evidence/v$version/" 2>/dev/null
+    }
+}
+# Prints the one row of the table on the input whose cells <a> and <b> are <the two cells>, a tab
+# between. It ends at 1 where no row is, at 2 where several are, and at 3 where the row has not
+# five cells that each hold something, which a read by the shell would shift. A line's end may be
+# CR and LF, as the release's test reads the table of records.
+row() { # <a> <b> <the two cells>
+    CELLS=$3 awk -F "$TAB" -v a="$1" -v b="$2" '
+        { sub(/\r$/, "") }
+        NR > 1 && $a "\t" $b == ENVIRON["CELLS"] {
+            rows++
+            line = $0
+            whole = NF == 5
+            for (i = 1; i <= NF; i++) if ($i == "") whole = 0
+        }
+        END {
+            if (rows != 1) exit rows ? 2 : 1
+            if (!whole) exit 3
+            print line
+        }'
+}
+# row() checks the shape of matching rows, so formed() validates all data rows before lookup. Each
+# row that it prints states `current` of a release or `withdrawn`, and stated() rests on that.
+formed() {
+    KINDS=$KINDS awk -F "$TAB" '
+        { sub(/\r$/, "") }
+        NR > 1 {
+            whole = NF == 5 && $1 !~ /[^0-9.]/ && $2 !~ /[^0-9a-f]/ && length($2) == 40
+            if ($3 == "release") whole = whole && ($4 == "current" || $4 == "withdrawn")
+            else whole = whole && $4 == "withdrawn" && index(ENVIRON["KINDS"], "\n" $3 "=")
+            for (i = 1; i <= NF; i++) if ($i == "") whole = 0
+            if (!whole) { bad = 1; next }
+            # No two releases are cut at one commit.
+            if ($3 == "release") { released[$1 FS $2]; if (cut[$2]++) bad = 1 } else of_kind[$1 FS $2]
+        }
+        { print }
+        END {
+            for (row in of_kind) if (!(row in released)) bad = 1
+            exit bad
+        }'
+}
+
+printf '%s\n' "view: $view, the commit at $ref, committed $(committed "$view")"
+
+# Is this the release I pinned.
+if standing "refs/tags/v$version" &&
+    tagged=$(git rev-parse --verify --quiet "refs/tags/v$version^{tag}^{commit}" 2>/dev/null); then
+    if [ "$tagged" = "$commit" ]; then
+        echo "release: the tag v$version names the pinned commit $commit"
+    else
+        fault mismatched "the tag v$version names $tagged, and the pin is $commit"
+    fi
+else
+    fault missing "no annotated tag v$version stands in this clone"
+fi
+
+# Has the project withdrawn it, or a record. The release has to have its row; a kind has one only
+# where its record is withdrawn.
+stated() { # <subject> <the subject in words>
+    found=$(printf '%s\n' "$table" | row 1 3 "$version$TAB$1")
+    case $? in
+    0) ;;
+    1)
+        [ "$1" != release ] || fault missing "$STATUS has no row of $2"
+        return
+        ;;
+    2)
+        fault mismatched "$STATUS has more than one row of $2"
+        return
+        ;;
+    *)
+        fault missing "the row of $2 breaks the form of $STATUS"
+        return
+        ;;
+    esac
+    IFS=$TAB read -r skip stated_commit skip state issues <<ROW
+$found
+ROW
+    [ "$stated_commit" = "$commit" ] ||
+        fault mismatched "$STATUS names $stated_commit for $2, and the pin is $commit"
+    case $1:$state in
+    release:current)
+        limits=''
+        [ "$issues" = - ] || limits=" its limits stand in $issues;"
+        printf '%s\n' "status: current;$limits the table last changed $(landing "$STATUS")"
+        ;;
+    *) fault withdrawn "$2, by $issues; no later than the table's last change, $(landing "$STATUS")" ;;
+    esac
+}
+if ! table=$(is_file "$STATUS" && git cat-file blob "$view:$STATUS" 2>/dev/null); then
+    fault missing "$STATUS does not stand at the view as a file"
+elif [ "${table%%"$NEWLINE"*}" != "$NAMES" ]; then
+    fault missing "the first line of $STATUS is not its columns' names"
+    table=''
+else
+    table=$(printf '%s\n' "$table" | formed) || fault missing "a row of $STATUS breaks the table's form"
+    stated release "the release v$version"
+fi
+
+# For each kind the reader's use rests on: does its record stand at the view, made at the pinned
+# commit and on the reader's platform, and between which two commits was it run: no earlier than
+# the commit it names and no later than its landing.
+file=release/evidence/v$version/records.tsv
+records=$(is_file "$file" && git cat-file blob "$view:$file" 2>/dev/null)
+case ${records%%"$NEWLINE"*} in "$RECORD_NAMES" | "$RECORD_NAMES$(printf '\r')") ;; *) records='' ;; esac
+for kind in "$@"; do
+    [ -z "$table" ] || stated "$kind" "the record of $kind of v$version"
+    if ! found=$(printf '%s\n' "$records" | row 1 2 "$kind$TAB$version"); then
+        fault missing "no record of $kind of v$version is named at the view by one row of five cells under the columns' names"
+        continue
+    fi
+    IFS=$TAB read -r skip skip made_at made_on file <<ROW
+$found
+ROW
+    case $KINDS in
+    *"$NEWLINE$kind=$file$NEWLINE"*) ;;
+    *)
+        fault missing "the row of $kind of v$version names $file, which is not that kind's record"
+        continue
+        ;;
+    esac
+    file=release/evidence/v$version/$file
+    is_file "$file" || {
+        fault missing "the record of $kind, $file, does not stand at the view as a file"
+        continue
+    }
+    # The cell reaches git as an argument, and one of another form can read there as an option.
+    if ! is_id "$made_at"; then
+        fault missing "the row of $kind of v$version names $made_at, which is no full commit id"
+        continue
+    fi
+    # Git takes a tag's id for the commit that the tag names, and the cell then names no commit.
+    if [ "$(git rev-parse --verify --quiet "$made_at^{commit}" 2>/dev/null)" != "$made_at" ]; then
+        fault missing "the record of $kind names $made_at, which is no commit of this clone"
+        continue
+    fi
+    ran=$(committed "$made_at")
+    printf '%s\n' "$kind: $file, on $made_on; its run is no older than its commit, $ran, and no younger than its landing, $(landing "$file")"
+    at_pin "$made_at" ||
+        fault mismatched "the record of $kind was made at $made_at, and the pin is $commit"
+    [ -z "$platform" ] || [ "$made_on" = "$platform" ] ||
+        fault mismatched "the record of $kind was made on $made_on, and the target is $platform"
+done
+
+if [ -z "$faults" ]; then
+    echo "result: current. The project has not withdrawn v$version at $commit, as this view shows it. It grants no use."
+    exit 0
+fi
+echo "result:$faults. It grants no use."
+exit 1
