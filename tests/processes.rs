@@ -2027,7 +2027,9 @@ fn an_applier_behind_the_kill_of_the_locks_holder_makes_its_change() {
         .arg("-KILL")
         .args(ids.split_whitespace())
         .status();
-    assert!(killed.expect("run kill").success());
+    // The runner kills the group at the leader's end, so the second id can be gone ahead of kill's
+    // signal to it, which ends kill above 0; the holder's own end below says that it was killed.
+    killed.expect("run kill");
     let killed = failure(held.join().expect("the killed run returns"));
     assert_eq!(killed.status.code(), None, "the holder ended by its signal");
 
