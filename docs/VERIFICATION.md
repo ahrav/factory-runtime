@@ -339,7 +339,8 @@ constant. With that program it runs one update forward, the earlier build first,
 the head first, side by side, each with its own id, namespace and directory; with none it runs
 one update on the head alone. One function runs each update over two programs, `first` and
 `second`, with the example's request under its own id and deadlines of 20 seconds for the duty
-and 30 for the request, which bound each wait. Each step's message names its number:
+and 30 for the request; the request's deadline bounds each wait. Each step's message names its
+number:
 
 1. `first`'s worker starts on the case's applier, and `first`'s `request` starts the update,
    with the owner `ada` and the successor `lin`.
@@ -369,9 +370,9 @@ and 30 for the request, which bound each wait. Each step's message names its num
 11. The first workflow task behind the stop went to the workflow's own queue, and each workflow
     task was completed by the worker of its side of the stop, read from the process id by which
     the history names the worker that completed it.
-12. Beside those runs one duty closes at a failed application under the earlier build, with
-    none under the head; that build's worker and `record`, and then the head's, read it out to
-    equal bytes.
+12. Beside those runs one duty closes at a failed application under the earlier build, or under
+    the head where no earlier build is given; that build's worker and `record`, and then the
+    head's, read it out to equal bytes.
 
 The case's applier hands the instruction, its change taken out, to the example's applier, which
 compares the stated version with the stored one and stores an admitted one, and ends at that
