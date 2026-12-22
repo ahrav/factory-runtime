@@ -326,7 +326,8 @@ pub fn parse_rfc3339(text: &str) -> Option<SystemTime> {
     (rfc3339(at) == text).then_some(at)
 }
 
-pub(crate) fn check_id(field: &str, value: &str) -> Result<(), FormatError> {
+/// The rule of an `id`: ASCII letters, digits, `-` and `_`, one at least; refused by `field`.
+pub fn check_id(field: &str, value: &str) -> Result<(), FormatError> {
     if !value.is_empty()
         && value
             .chars()
