@@ -18,6 +18,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, SystemTime};
 
+use serde::{Deserialize, Serialize};
+
 use super::Limit;
 use crate::update::record::{unnameable, Summary};
 
@@ -61,7 +63,7 @@ impl Lead {
 
 /// A move: the duty by its request's id, its source and its target, and the version its transfer
 /// expects, the one the duty's summary held when the rule sent it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Move {
     pub request: String,
     pub from: String,
@@ -72,7 +74,7 @@ pub struct Move {
 /// What the record keeps of the rule's last evaluation of a key: the moment of the first task of
 /// the unbroken run of spare that stands, where one stands; the `leads_at_most` the rule last
 /// used; and the asked leads, by number, it marked as leaving by a lowered bound.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Kept {
     pub spare_since: Option<SystemTime>,
     pub bound: Option<u64>,
