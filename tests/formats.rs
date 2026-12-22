@@ -10,6 +10,7 @@ use factory_runtime::update::{
 };
 use std::fs;
 use std::io::ErrorKind;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 const REQUEST: &str = r#"{
@@ -102,8 +103,18 @@ fn a_request_in_a_directory_whose_path_breaks_a_line_is_refused() {
             r#""board""#,
             &format!("{:?}", elsewhere.to_str().unwrap()),
         );
-        fs::write(inner.join("absolute.json"), absolute).expect("write the request");
-        let request = Request::read(&inner.join("absolute.json")).expect(name);
+        fs::write(inner.join("absolute.json"), &absolute).expect("write the request");
+        let error = Request::read(&inner.join("absolute.json")).expect_err(name);
+        assert_refused(error, "result", name);
+        // With an absolute result as well, the directory stays out of the instructions.
+        let out = dir.path().join("result.json");
+        let both = edited(
+            &absolute,
+            r#""out/result.json""#,
+            &format!("{:?}", out.to_str().unwrap()),
+        );
+        fs::write(inner.join("both.json"), both).expect("write the request");
+        let request = Request::read(&inner.join("both.json")).expect(name);
         assert_eq!(request.target(), elsewhere);
     }
 }
@@ -846,7 +857,8 @@ fn text_behind_the_object_is_refused_as_json() {
 /// through `Request::read`, by the field's name: the owner and the successor as ids, the id, the
 /// owner, the successor and the result's file name at most 200 bytes, the bound of a transfer's
 /// name (panel finding C22), and `deadline_seconds` at most 100 years. The value at each bound
-/// reads. Rejects a door removed with a refusal lost.
+/// reads. Rejects a door removed with a refusal lost, and an owner or a successor of any length,
+/// which names a directory the file system refuses (issue 36's row C37).
 #[test]
 fn the_second_doors_refusals_stand_in_the_reader() {
     let dir = TempDir::new();
@@ -891,7 +903,7 @@ fn the_second_doors_refusals_stand_in_the_reader() {
     read(&edited(REQUEST, r#""deadline_seconds": 30"#, largest)).expect("100 years");
 }
 
-/// `Request::check_paths` holds a read request's paths to the runtime's two directories beside
+/// `Request::check_paths` holds a read request's paths to the runtime's three directories beside
 /// the result, a rule outside the reader.
 #[test]
 fn a_request_that_meets_the_runtimes_directories_is_refused_by_check_paths() {
@@ -901,8 +913,15 @@ fn a_request_that_meets_the_runtimes_directories_is_refused_by_check_paths() {
     let cases = [
         (r#""out/result.json""#, r#""out/runs""#, "result"),
         (r#""out/result.json""#, r#""out/assignments""#, "result"),
+        (r#""out/result.json""#, r#""out/holds""#, "result"),
+        (
+            r#""out/result.json""#,
+            r#""out/holds/result.json""#,
+            "result",
+        ),
         (r#""board""#, r#""out/assignments/mira""#, "target"),
         (r#""board""#, r#""out/runs/update-7/apply""#, "target"),
+        (r#""board""#, r#""out/holds/board""#, "target"),
     ];
     for (from, to, field) in cases {
         let error = read(&edited(REQUEST, from, to))
@@ -950,9 +969,15 @@ fn the_runtimes_directories_are_compared_as_the_paths_resolve() {
 
 /// The file system reads `sub/..` as nothing while `sub` does not stand, and the runtime's later
 /// writes make `sub`: so a `result` spelled through `sub/..` would name one file at the check and
-/// another at the writes. It is refused by its field. A `..` that follows directories that stand
+/// another at the writes. It is refused by its field, with the system's reason (round 1's C19).
+/// A `..` that follows directories that stand
 /// passes. Only the last `..` decides: with `out` standing and `sub` missing, a path whose first
-/// `..` follows `out` or the request's directory, and whose last follows `sub`, is refused.
+/// `..` follows `out` or the request's directory, and whose last follows `sub`, is refused. A
+/// stat that fails for another cause than a missing directory decides nothing: with `out` closed
+/// to a search, the check of `out/sub/..` ends with a system error that names that path, which
+/// an activity tries again, and with no refusal. Rejects a failed stat read as a refusal, which
+/// ends an update for good over a directory that is closed for a while. That part is passed
+/// over where the mode binds nothing, as for root.
 #[test]
 fn a_result_through_a_directory_that_does_not_stand_is_refused() {
     let dir = TempDir::new();
@@ -964,12 +989,17 @@ fn a_result_through_a_directory_that_does_not_stand_is_refused() {
             &format!("\"{result}\""),
         ))
     };
+    let long = format!("{}/../result.json", "a".repeat(256));
+    let longest = format!("{}/../result.json", "a".repeat(4096));
     for result in [
         "sub/../result.json",
         "sub/../out/result.json",
         "out/sub/../../result.json",
+        &long,
+        &longest,
     ] {
         let refused = spelled(result).check_paths().expect_err(result);
+        assert!(refused.to_string().contains("(os error "), "{refused}");
         assert_refused(refused, "result", result);
     }
     fs::create_dir(dir.path().join("out")).expect("lay out");
@@ -991,6 +1021,23 @@ fn a_result_through_a_directory_that_does_not_stand_is_refused() {
         let refused = request.check_paths().expect_err(result);
         assert_refused(refused, "result", result);
     }
+    let closed = dir.path().join("out");
+    let through = closed.join("sub/..");
+    let request = spelled("out/sub/../result.json");
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).expect("close out");
+    let unseen = fs::metadata(&through).is_err_and(|e| e.kind() == ErrorKind::PermissionDenied);
+    let checked = request.check_paths();
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).expect("open out");
+    if !unseen {
+        eprintln!("out takes a search under mode 000 here: that part passed over");
+        return;
+    }
+    let error = checked.expect_err("a stat that fails");
+    assert!(
+        matches!(&error, FormatError::Io { path, source }
+            if *path == through && source.kind() == ErrorKind::PermissionDenied),
+        "{error:?}"
+    );
 }
 
 /// `Request::is_result` tells the result's entry, `out/result.json` beside the request, in each
@@ -2484,8 +2531,9 @@ fn a_holders_file_with_two_addresses_reads_to_each_holding() {
 
 /// Group 2: a holders file is read by the request's rules, each refusal by the field's name, an
 /// entry's field by its place: another version, an unknown field, an address that stands
-/// twice, a name that is no id and a successor equal to its owner among them. Rejects a file
-/// read by looser rules than a request.
+/// twice, a name that is no id, an owner or a successor of over 200 bytes and a successor
+/// equal to its owner among them; a name of 200 bytes reads. Rejects a file read by looser
+/// rules than a request, and a holder's name of any length (issue 49's review, at high).
 #[test]
 fn a_holders_file_outside_the_rules_is_refused_by_the_field_name() {
     let cases = [
@@ -2595,12 +2643,26 @@ fn a_holders_file_outside_the_rules_is_refused_by_the_field_name() {
             edited(HOLDERS, r#""successor": "sol""#, r#""successor": "noor""#),
             "holders[0].successor",
         ),
+        (
+            "an owner of 201 bytes",
+            edited(HOLDERS, r#""noor""#, &format!("\"{}\"", "u".repeat(201))),
+            "holders[0].owner",
+        ),
+        (
+            "a successor of 201 bytes",
+            edited(HOLDERS, r#""sol""#, &format!("\"{}\"", "u".repeat(201))),
+            "holders[0].successor",
+        ),
     ];
     let dir = TempDir::new();
     for (case, text, field) in cases {
         let error = Holders::read(&dir.write("holders.json", &text)).expect_err(case);
         assert_refused(error, field, case);
     }
+    // The bound: a name of 200 bytes reads, as the request's reader has it.
+    let names = edited(HOLDERS, r#""noor""#, &format!("\"{}\"", "u".repeat(200)));
+    let names = edited(&names, r#""sol""#, &format!("\"{}\"", "v".repeat(200)));
+    Holders::read(&dir.write("holders.json", &names)).expect("names of 200 bytes");
 }
 
 /// A key of a limits' file with its limits.

@@ -887,21 +887,17 @@ impl Case {
     }
 }
 
-/// The duty's timer fires and the laying of the owner's instruction fails to its attempts' end,
+/// The duty's timer fires and the laying of the owner's instruction fails for good,
 /// a directory standing at its name, while no worker takes workflow tasks, and the next one takes
-/// both in one task. The task reads the duty's deadline ahead of its ends: the duty goes to the
+/// both in one task, and the duty is handed on: the duty goes to the
 /// successor under version 2, the failed laying is the end of an action the record no longer
-/// names and counts for nothing, and the successor's answer completes the update. Rejects an
-/// end read ahead of a handoff that is due, which fails the update at its assignment with no
-/// instruction laid for the successor.
+/// names and counts for nothing, and the successor's answer completes the update. The order of a failed laying against a deadline that a task reaches with no timer fired, which this case does not tell apart, is held by the plain walk of `tests/transitions.rs`.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_failed_laying_in_one_task_with_the_duty_timer_hands_the_duty_on() {
     let id = "failed-laying";
     let case = Case::without_worker(Some(&request(id, 2, 40)), None).await;
     let (_, deadline) = case.deadlines();
-    fs::create_dir_all(case.path(&format!("assignments/ada/{id}.md")))
-        .expect("lay a directory at the instruction's name");
     let script = |name: &str| format!("sh {}", case.path(name).display());
     let (apply, verify) = (script(case.applier), script("verify.sh"));
     let workflows = Part::start(&case.namespace, None);
@@ -909,6 +905,8 @@ async fn a_failed_laying_in_one_task_with_the_duty_timer_hands_the_duty_on() {
     let until = started + deadline;
 
     case.accepted(id, until).await;
+    fs::create_dir_all(case.path(&format!("assignments/ada/{id}.md")))
+        .expect("lay a directory at the instruction's name");
     case.reached(id, EventType::WorkflowTaskCompleted, 1, until)
         .await;
     drop(workflows);

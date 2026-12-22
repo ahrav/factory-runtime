@@ -102,6 +102,7 @@ pub(crate) mod recorder {
         calls: Vec<Call>,
         fail: Option<usize>,
         watched: Option<PathBuf>,
+        hook: Option<(usize, Box<dyn FnOnce()>)>,
     }
 
     thread_local! {
@@ -121,8 +122,19 @@ pub(crate) mod recorder {
             calls: Vec::new(),
             fail,
             watched: watched.map(Path::to_path_buf),
+            hook: None,
         };
         RECORDER.with(|cell| *cell.borrow_mut() = Some(recorder));
+    }
+
+    /// Runs `hook` at the call of index `at` of this thread's recorder, ahead of that call's
+    /// end, so that a case places steps of its own between two steps of the code it calls.
+    pub(crate) fn on(at: usize, hook: impl FnOnce() + 'static) {
+        RECORDER.with(|cell| {
+            if let Some(recorder) = cell.borrow_mut().as_mut() {
+                recorder.hook = Some((at, Box::new(hook)));
+            }
+        });
     }
 
     /// Ends this thread's recorder and returns its calls in their order.
@@ -138,13 +150,14 @@ pub(crate) mod recorder {
         RECORDER.with(|cell| cell.borrow().as_ref().map_or(0, |r| r.calls.len()))
     }
 
-    /// Notes a call of the helper at `path`, `held` where the caller handed its handle, and
-    /// returns the error it is to fail with.
+    /// Notes a call of the helper at `path`, `held` where the caller handed its handle, runs the
+    /// hook set for the next call and then the one set for its index, and returns the error it is
+    /// to fail with.
     pub(super) fn note(path: &Path, held: bool) -> Option<io::Error> {
         if let Some(hook) = HOOK.with(|cell| cell.borrow_mut().take()) {
             hook();
         }
-        RECORDER.with(|cell| {
+        let (failed, hook) = RECORDER.with(|cell| {
             let mut cell = cell.borrow_mut();
             let recorder = cell.as_mut()?;
             let stands = recorder
@@ -157,8 +170,13 @@ pub(crate) mod recorder {
                 held,
                 stands,
             });
-            (recorder.fail == Some(index)).then(|| rustix::io::Errno::IO.into())
-        })
+            let hook = recorder.hook.take_if(|(at, _)| *at == index);
+            Some((recorder.fail == Some(index), hook))
+        })?;
+        if let Some((_, hook)) = hook {
+            hook();
+        }
+        failed.then(|| rustix::io::Errno::IO.into())
     }
 }
 

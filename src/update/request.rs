@@ -13,6 +13,8 @@ use std::{fs, io};
 pub(crate) const ASSIGNMENTS: &str = "assignments";
 /// The directory of the stages' attempts that the runtime lays beside the result.
 pub(crate) const RUNS: &str = "runs";
+/// The directory of the holds that the runtime lays beside the result: one file a result's path.
+pub(crate) const HOLDS: &str = "holds";
 /// The name of the application's directory under `runs/<id>/`. The runner numbers each run's
 /// directory under it, `attempt-<n>`, so a retry and a run that is still alive never share one.
 pub(crate) const APPLY: &str = "apply";
@@ -129,10 +131,10 @@ impl Request {
     /// without the other is refused by the missing one's name. The values are then held to the
     /// rules in this order: `id`, `scope` and `responsibility` are ids; the target, so read, is
     /// one line of text, since it stands in the instructions as one line; `change` is one line
-    /// of text; `owner` and `successor`, where given, are ids, since each names a directory, and
+    /// of text; `owner` and `successor`, where given, are each an id and then of at most 200 bytes, since each names a directory, and
     /// they differ; `duty_deadline_seconds` is below `deadline_seconds`, which is
     /// at most 100 years; the `result` path ends with a file name outside the writer's staging
-    /// names, not with `/` or `/.`; the id, the owner, the successor and the result's file name
+    /// names, not with `/` or `/.`; the id and the result's file name
     /// hold at most 200 bytes, the bound a transfer's name holds to.
     ///
     /// It reads the path and the text alone: no file, no clock and no working directory, so it
@@ -228,11 +230,12 @@ impl Request {
         if !holds_result(&self.result) {
             return Err(refuse("result", result_rule()));
         }
-        let pair = self.pair.as_ref();
+        if self.result.to_string_lossy().contains(['\n', '\r']) {
+            let problem = "expected a path that, read against the request's directory, is one line";
+            return Err(refuse("result", problem));
+        }
         let named = [
             ("id", self.id.len()),
-            ("owner", pair.map_or(0, |p| p.owner.len())),
-            ("successor", pair.map_or(0, |p| p.successor.len())),
             ("result", self.result.file_name().map_or(0, |n| n.len())),
         ];
         for (field, length) in named {
@@ -246,10 +249,10 @@ impl Request {
         Ok(())
     }
 
-    /// `ASSIGNMENTS` and `RUNS` are reserved names in `result`'s directory: `result` must have a
-    /// distinct name within its resolved parent directory. The resolved `target` must lie outside
-    /// both trees formed by joining that parent with each reserved name. These rules resolve the
-    /// paths in the file system, so they stand outside the reader, behind it.
+    /// `ASSIGNMENTS`, `RUNS` and `HOLDS` are reserved names in `result`'s directory: `result` must
+    /// have a distinct name within its resolved parent directory. The resolved `target` must lie
+    /// outside the three trees formed by joining that parent with each reserved name. These rules
+    /// resolve the paths in the file system, so they stand outside the reader, behind it.
     ///
     /// Where `result` holds a `..`, its path up to and including the last `..` must be a
     /// directory that stands: the file system reads `sub/..` as nothing while `sub` does not
@@ -259,20 +262,42 @@ impl Request {
         let parts: Vec<Component> = self.result.components().collect();
         if let Some(last) = parts.iter().rposition(|part| *part == Component::ParentDir) {
             let through: PathBuf = parts[..=last].iter().collect();
-            if !through.is_dir() {
+            // A stat that fails for another cause than a missing directory is a system error.
+            let standing = match fs::metadata(&through) {
+                Ok(entry) if entry.is_dir() => Ok(()),
+                Ok(_) => Err(io::Error::from(io::ErrorKind::NotADirectory)),
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::NotFound
+                            | io::ErrorKind::NotADirectory
+                            | io::ErrorKind::InvalidFilename
+                    ) =>
+                {
+                    Err(e)
+                }
+                Err(e) => return Err(FormatError::io(&through, e)),
+            };
+            if let Err(why) = standing {
                 return Err(refuse(
                     "result",
                     format!(
-                        "expected {} to be a directory that stands",
+                        "expected {} to be a directory that stands: {why}",
                         through.display()
                     ),
                 ));
             }
         }
         let beside = resolved(self.beside());
+        if beside.file_name() == Some(HOLDS.as_ref()) {
+            return Err(refuse(
+                "result",
+                format!("expected a directory other than {HOLDS}, where the runtime lays holds"),
+            ));
+        }
         let result = beside.join(self.result.file_name().unwrap_or_default());
         let target = resolved(&self.target);
-        for name in [ASSIGNMENTS, RUNS] {
+        for name in [ASSIGNMENTS, RUNS, HOLDS] {
             let tree = beside.join(name);
             if result == tree {
                 return Err(refuse(
@@ -373,7 +398,7 @@ impl Request {
         a.file_name() == b.file_name() || folds && lower(a).is_some_and(|a| lower(b) == Some(a))
     }
 
-    /// The result's directory, in which the runtime lays its two trees.
+    /// The result's directory, in which the runtime lays its three trees.
     pub(crate) fn beside(&self) -> &Path {
         self.result.parent().unwrap_or(Path::new("/"))
     }
@@ -393,6 +418,23 @@ impl Request {
         self.assignments()
             .join(name)
             .join(format!("{}.md", self.id))
+    }
+
+    /// `holds/<the result's file name>` beside the result file: the hold of the result's path.
+    pub fn hold(&self) -> PathBuf {
+        let name = self.result.file_name().unwrap_or_default();
+        self.beside().join(HOLDS).join(name)
+    }
+
+    /// The first instruction of this id that stands under `assignments/` beside the result, under
+    /// any name, as a directory listing gives the names; `None` where none stands or the
+    /// directory cannot be listed.
+    pub fn standing_instruction(&self) -> Option<PathBuf> {
+        let names = fs::read_dir(self.beside().join(ASSIGNMENTS)).ok()?;
+        let file = format!("{}.md", self.id);
+        names
+            .filter_map(|name| Some(name.ok()?.path().join(&file)))
+            .find(|path| path.symlink_metadata().is_ok())
     }
 
     /// The modes of a new file and of a new directory of this request: [`modes`] of its file and
