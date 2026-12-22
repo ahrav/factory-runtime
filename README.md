@@ -70,10 +70,11 @@ each workflow task replays the update's history whole, at the tasks' own times, 
 timer's end or an activity's end is judged in the task that reads it also where a read of the
 record reached a worker ahead of that task. The price is time on a long history, and the worker
 holds one update's run at a time, so its updates' tasks and reads take turns. It installs its
-handlers of SIGTERM, SIGINT and SIGHUP behind its connection, as part 6 of `docs/contract/v0.md`
-states: from then on each of these signals asks it to drain, also where it was started with that
-signal ignored, as `nohup` starts it with SIGHUP. Before then each signal follows the disposition
-the worker inherited: the default ends the worker at once, and an inherited ignore, as `nohup`'s
+handlers of SIGTERM, SIGINT and SIGHUP behind its connection, one by one, as part 6 of
+`docs/contract/v0.md` states: once its own handler stands, each of these signals asks it to drain,
+also where it was started with that signal ignored, as `nohup` starts it with SIGHUP. Before then
+each signal follows the disposition the worker inherited: the default ends the worker at once, and
+an inherited ignore, as `nohup`'s
 of SIGHUP, drops the signal, and the worker goes on to connect and to poll. A draining worker
 polls for no new task, though a poll that stands at the signal can still hand it a task that the
 engine handed out behind the signal, which it runs; it waits for the scripts it runs, reports them
@@ -81,8 +82,9 @@ and ends at status 0 once that ends, which a worker in a namespace that the serv
 never reaches. It takes SIGCHLD from an inherited ignore, so that each script's process is left to
 its wait: a worker that is to outlive its terminal is started in a session of its own, as `setsid`
 starts it, where no hangup of the terminal reaches it. The stop goes to the worker's process
-alone, and whoever sends it waits longer than a script's 60 seconds before it kills, with time
-behind the script for the worker's syncs and its report, which have no bound of their own. That
+alone, and whoever sends it waits longer than 60 seconds, the most that a script's limit (below)
+can be, before it kills, with time behind the script for the worker's syncs and its report, which
+have no bound of their own. That
 grace does not lengthen the engine's attempt: its 60 seconds run from the attempt's start, ahead
 of the script's, and hold the dispatch, the syncs and the report as well, so the engine can refuse
 the report of a script that ended in time, and a drained worker can end at status 0 behind an
@@ -234,38 +236,44 @@ as a directory under `runs` that takes no name, or a start that the system refus
 resource, is made again 1 second later, a working value, while the attempt's allowance stands,
 the time the engine allowed it on the worker's monotonic clock from the hand-over of its work to
 a thread, which the stage's entry checks, and the engine holds the attempt, each asked ahead of
-each further making and behind each wait: no command started, so nothing is repeated, no command
-starts behind an update that ended or behind the allowance, and where the allowance ends first
+each further making and behind each wait: no command started, so nothing is repeated. The last of
+these checks stands ahead of the making of the attempt's files, so a making that takes long can
+start its command behind the allowance or an update's end. Where the allowance ends first
 the attempt fails as one whose command did not start. Ended at once, with the runner's report: a
 name too long for
 the file system, a link where the runtime expects its directory, and a program that does not
 stand or may not be run, with its reason in the attempt's `output.log`. An attempt that ends with
-no report of its run, past its bound or stopped at it, lost by the runner behind its start, behind
-a missed heartbeat, never started, or left open at a transfer or the update's end, ends
+no report of its run, past its bound, stopped at its script's limit (below), lost by the runner
+behind its start, behind a missed heartbeat, never started, or left open at a transfer or the
+update's end, ends
 `unknown`, and its later report counts for
 nothing. A start of an attempt that the host refuses, for want of a thread, is a failed attempt
 and runs nothing later, and an attempt whose work begins once the time the engine allowed it
 has passed, counted on the worker's monotonic clock from the work's arrival, starts no command.
 What an applier or a verifier prints stays in `output.log` in its attempt's directory,
 `runs/<id>/apply/attempt-<n>` or `runs/<id>/verify/attempt-<n>` beside the result. Where a
-command ends above status 0 or writes no evidence, its stage's failure in the engine's history
+command does not end at status 0 or writes no evidence, its stage's failure in the engine's history
 holds the command's end and that file's path, and no line of the output.
-When a run reaches its 60 seconds, the worker sends SIGKILL to the process group of the applier or
-the verifier. A process ends once the kernel delivers that signal, and a leader inside a kernel
+When a script has run to its limit, the worker sends SIGKILL to the process group of the applier or
+the verifier. The limit is what is left of the attempt's 60 seconds when the making that starts the
+script begins, the time that earlier makings of the same attempt rode out taken off, and the worker
+counts it on a timer of its own from behind the script's start. A process ends once the kernel
+delivers that signal, and a leader inside a kernel
 wait that takes no kill, an unanswered NFS or FUSE request, a stalled sync or a frozen file
 system, does not end at it: neither the leader's end, the release of the activity's slot nor a
-stopping worker has that deadline. An applier stopped there can leave the target changed in part,
+stopping worker has a deadline. An applier that the signal ends can leave the target changed in
+part,
 and a process that left the script's group runs on. A script's work ends with its leader, the
 process the worker started: at the leader's end, by an exit at any status or by a signal, the
-worker sends SIGKILL to the rest of the group as it does at the 60 seconds, and a process of the
+worker sends SIGKILL to the rest of the group as it does at the limit, and a process of the
 group takes no step of its own once the signal reaches it, though one that runs on another
 processor can still execute until it takes it, a store into a shared mapping among its steps. The
 worker waits for the leader alone: a system call that a killed process was inside can still finish
 behind the report of the script's end. A process that must outlive its script leaves the group.
 Where the host refuses the worker's signal to the group, as a sandbox or a service's policy can,
-the attempt does not pass: at the 60 seconds the worker's wait need not end, and where the
+the attempt does not pass: at the limit the worker's wait need not end, and where the
 script then ends, the attempt ends `unknown` as one the runner lost, not as one stopped, while a
-signal at the 60 seconds that the host took leaves the attempt stopped, whatever the signal at
+signal at the limit that the host took leaves the attempt stopped, whatever the signal at
 the leader's end
 then gives, where the worker's look at the leader's end and its wait for the leader's status both
 succeed, an error of either coming first; at the leader's end it fails also where the script
@@ -278,13 +286,15 @@ no word on its delivery to each; so a refusal by a part of the group is not repo
 process that the host keeps from the signal runs on. Where the worker's look at the leader's end
 fails by another error
 than finding no child, the worker sends the signal ahead of its wait for the leader; where it
-finds no child, it sends none, since the leader's id can then name a later group. An install, an
+finds no child, it sends none for that look, since the leader's id can then name a later group; a
+signal that the limit's timer sent earlier stands. An install, an
 application and a read whose run the runner lost behind its script's start, by either such look,
-a limit's timer that does not start, a refused signal at the 60 seconds or a wait that fails, each
-end `unknown`, as one stopped at its 60 seconds does. An application whose signal at the leader's
-end was refused ends `unknown` as well, also where its evidence fails its sync, but for a status 3
-with evidence; an install, but for the same refusal, and a read so ended are `failed`, with the
-evidence that a script ended above status 0 wrote. Behind an
+a limit's timer that does not start, a refused signal at the limit or a wait that fails, each
+end `unknown`, as one stopped at its limit does. An application whose signal at the leader's
+end was refused ends `unknown` as well, also where its evidence fails its sync, but for one that
+ended at status 3 with evidence, which stays `refused`; an install, but for the same refusal, and a
+read so ended are `failed`, and name the evidence of a script that did not end at status 0 where
+that evidence reads as text and its syncs pass. Behind an
 application that failed or ended `unknown`, the next action on the target is the verifier's
 read: a read that finds the change present completes the update with no second application, one
 that finds it absent alone lets a further application start, and one that finds neither is
@@ -301,10 +311,10 @@ failed at `application` or `verification` states `effect`: `applied` or `absent`
 evidence of the read that found it so, or `unread` with no evidence where the close's install or
 read did not end inside its bound or no read found either; a result that reads `unread` says
 nothing of the target. A change found behind the deadline leaves the result `failed`, with
-`applied`. A run that outlives its attempt runs on until it ends or the signal at its 60 seconds
+`applied`. A run that outlives its attempt runs on until it ends or the signal at its limit
 ends it, and the target refuses it once a later version is installed. Where the request's deadline
 takes effect over an open install, application or verification, the attempt's script runs on until
-it ends or the signal at its 60 seconds ends it: where no application started, the reply names
+it ends or the signal at its limit ends it: where no application started, the reply names
 `assignment` at once, and behind
 an application the update closes, as above, ahead of its reply. A rerun of the example in the same
 namespace takes a new id in `request.json`, in the instruction's path that the script waits for

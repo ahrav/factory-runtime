@@ -372,8 +372,9 @@ fn sync_evidence(evidence: &Path, stood: &Path) -> Result<(), FormatError> {
 /// that wrote no evidence, ran to its limit or failed to run syncs nothing. The command runs in
 /// the worker's working directory, and the stage's directory holds the attempt's files. The
 /// limit `limit`, which the activities give as `ACTIVITY_TIMEOUT`, less the time that [`ridden`]
-/// rode out ahead of the start, bounds the command alone: the runner sends SIGKILL to its group
-/// there. The syncs behind the command have no bound of their own.
+/// rode out ahead of the start, holds for the command alone: the runner counts it from behind the
+/// command's start and, where it ends, sends SIGKILL to the command's group. The syncs behind the
+/// command have no bound of their own.
 ///
 /// The stage comes with `bound`, the moment by which its attempt's command must start, from
 /// [`deadline`], and whether the engine let the attempt go: a call that begins at or behind that
@@ -425,11 +426,11 @@ fn stage_end<T: Serialize + Send + Sync + 'static>(
     }
 }
 
-/// The failure of a run whose end the runner did not see: its details are [`Acted::Unknown`],
-/// with the reason, so an install, an application and a read that ended so end `unknown`. The
-/// runner stopped it at its limit, or lost its command behind the start, where its look at the
-/// command's end failed, the limit's timer did not start, its signal at the limit was refused or
-/// the wait for its process failed, and that command can still write.
+/// The failure of a run of unknown end: its details are [`Acted::Unknown`], with the reason, so an
+/// install, an application and a read that ended so end `unknown`. The runner stopped it at its
+/// limit, or lost it, where its look at the command's end failed, the limit's timer did not start,
+/// its signal at the limit was refused and the command then ended, or its final wait for the
+/// process failed: what the command's group did and can still do to the target is not known.
 fn of_unknown_end(ended: RunError) -> ActivityError {
     let reason = match ended {
         RunError::Lost(_) => "the runner lost its command behind the start",
@@ -444,7 +445,8 @@ fn of_unknown_end(ended: RunError) -> ActivityError {
 /// syncs of its evidence, and returns its evidence where it passed. A failure's details are the
 /// run's [`Acted`]: a refusal at the target, status 3 with evidence, another failure with the
 /// evidence it wrote, or a run of unknown end: one the runner stopped at its limit or lost behind
-/// its start, or an application whose signal at its command's end was refused.
+/// its start, or, but for that refusal, an application whose signal at its command's end was
+/// refused.
 fn run_applier(
     command: &[String],
     request: &Request,
@@ -560,8 +562,9 @@ const MAKING_AGAIN: Duration = Duration::from_secs(1);
 /// What holds an action's attempt: `until`, the moment by which its command must start on the
 /// worker's monotonic clock, the allowance that [`deadline`] gives, and `gone`, whether the engine
 /// let the attempt go, as the answer to its heartbeat tells where its bound passed or the update
-/// ended. The riding-out reads no other clock, so a command starts inside the allowance that the
-/// stage's entry checks.
+/// ended. The riding-out reads no other clock than the stage's entry. The last check stands ahead
+/// of the making of the attempt's files, so a making that takes long can start its command behind
+/// `until`.
 #[derive(Clone, Copy)]
 struct Bound<'a> {
     until: Instant,
@@ -574,12 +577,13 @@ struct Bound<'a> {
 /// making behind that one would still stand ahead of the allowance's `until` and the engine holds
 /// the attempt, asked ahead of each further making and behind each sleep, so the last refusal
 /// reaches the engine a second ahead of the allowance's end: no command
-/// started, so nothing is repeated, the attempt's heartbeat goes on meanwhile, and no command
-/// starts behind an attempt that the engine let go. Any other end, and the last such refusal, are
-/// the stage's: an error that no further try changes, as a name too long for the file system or
+/// started, so nothing is repeated, the attempt's heartbeat goes on meanwhile, and no making
+/// begins behind a check that finds the attempt let go. Any other end, and the last such refusal,
+/// are the stage's: an error that no further try changes, as a name too long for the file system or
 /// a command that cannot start, ends the attempt at once with the runner's report. `run` takes
-/// the command's limit, `limit` less the time ridden out, so a command that starts behind a
-/// riding-out is stopped where the attempt's own 60 seconds end.
+/// the command's limit, `limit` less the time ridden out: what is left of the attempt's 60 seconds
+/// when this making starts. The runner counts it on its own timer from behind the command's start
+/// and, where it ends, sends SIGKILL to the command's group.
 fn ridden(
     bound: Option<Bound<'_>>,
     limit: Duration,

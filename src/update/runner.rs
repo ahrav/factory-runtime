@@ -65,8 +65,9 @@ pub enum RunError {
     Lost(io::Error),
     /// The process ended without a passed run.
     Failed(Failure),
-    /// The process ran to the run's `limit`, and the runner killed its process group. The
-    /// attempt's files stay as the stopped processes left them, and the runner judges none.
+    /// The process ran to the run's `limit`, and the host took the runner's SIGKILL to its process
+    /// group. The attempt's files stay as the stopped processes left them, and the runner judges
+    /// none.
     Stopped { limit: Duration },
 }
 
@@ -207,7 +208,8 @@ impl std::error::Error for RunError {}
 /// The caller leaves the command waitable by this call alone: no other waiter of the process
 /// reaps the command, and SIGCHLD is not ignored in the process, where the kernel reaps it. Where
 /// that does not hold, the runner's look at the command's end finds no child, the run sends no
-/// signal behind that look and returns [`RunError::Lost`], and the command's group runs on.
+/// signal for that look and returns [`RunError::Lost`], and the command's group runs on, but for a
+/// signal that the timer of `limit` sent earlier.
 ///
 /// The runner and the command name every file of the attempt by its path, so the run holds
 /// while `dir` and the attempt directory stay where they are from the start of the run to its
@@ -332,15 +334,17 @@ fn unstarted(output: File, path: &Path, program: &OsStr, error: io::Error) -> Ru
     RunError::Unstartable(error)
 }
 
-/// Waits for `child`, the leader of a process group of its own, to end, kills what is left of
-/// its group and reads its status. Where it runs to `limit`, the process group is killed
-/// there, and the second value is `Ok(true)`; it is the error of a refused signal at the end.
+/// Waits for `child`, the leader of a process group of its own, to end, sends SIGKILL to what is
+/// left of its group and reads its status. Where it runs to `limit`, the timer sends SIGKILL to the
+/// group, and the second value is `Ok(true)` where the host took it; it is the error of a refused
+/// signal at the end.
 ///
 /// The main thread waits for the end with the child left unread, so where `run`'s caller leaves
 /// the child to this wait alone, the child's id names the child's group, and no later one, for
 /// as long as the timer or the main thread can signal the group: the status is read behind the
 /// timer's end and the signal at the child's end. Behind a look that found no child, neither
-/// signals. The wait wakes at the child's end, and at no interval.
+/// signals; a signal that the timer sent earlier stands. The wait wakes at the child's end, and at
+/// no interval.
 fn wait_within(
     child: &mut Child,
     limit: Duration,

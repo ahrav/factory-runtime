@@ -1,7 +1,7 @@
 //! How the end of an action on the target reaches the record (the parent specification's D5):
 //! `completed` and `refused` come from the runner's report alone, and an attempt that passed
-//! its bound or was stopped at it, was lost by the runner, missed a heartbeat or never started
-//! ends `unknown`. Each case
+//! its bound, was stopped at its command's limit, was lost by the runner, missed a heartbeat or
+//! never started ends `unknown`. Each case
 //! takes the failure of an attempt through the SDK's own failure conversion, as the engine hands
 //! it to the workflow, and reads it by the workflow's two readings, `acted` for an install or an
 //! application and `read` for a read of the verifier. The expected ends are D5's, written here by
@@ -165,12 +165,13 @@ fn a_run_the_runner_stops_at_its_bound_ends_unknown() {
 }
 
 /// A run that the runner lost behind its start, where its look at the command's end failed, the
-/// limit's timer did not start, its signal at the limit was refused or the wait for its process
-/// failed, ends `unknown`, an install's and an application's by the applier's end and a read's
-/// by the stage's end alike, for the reason that names the loss: its
-/// command can still write, so behind such an application no further one may start. Rejects a
+/// limit's timer did not start, its signal at the limit was refused and the command then ended, or
+/// the wait for its process failed, ends `unknown`, an install's and an application's by the
+/// applier's end and a read's by the stage's end alike, for the reason that names the loss: what
+/// its command's group did and can still do to the target is not known, so behind such an
+/// application no further one may start. Rejects a
 /// lost run handed on with no details, which the record reads `failed`, behind which a read
-/// that finds the change absent starts a further application while the lost command writes (the
+/// that finds the change absent starts a further application while the lost group writes (the
 /// window's ruling H).
 #[test]
 fn a_run_the_runner_lost_ends_unknown() {
@@ -605,7 +606,8 @@ fn a_run_lost_behind_its_start_is_made_once() {
 /// unless it ended at 3 with evidence, a refusal at the target, which stays `refused`, not run
 /// again, with the signal's error in its message, and with no evidence where its evidence, a link,
 /// fails its sync; status 3 with no evidence is no refusal. A read
-/// fails, and names the evidence of a command that ended above 0 and none of one that ended at 0.
+/// fails, and names the evidence of a command that did not end at 0, where that evidence reads as
+/// text and its syncs pass, and none of one that ended at 0.
 /// Rejects a refused signal read as a sent one, a refusal that loses its outcome or the signal's
 /// error, a read at 0 that names its evidence, and a failure at 0 whose message says that the
 /// command wrote no evidence, which the runner did not read.
@@ -782,9 +784,10 @@ fn a_stop_that_the_host_took_stays_the_stop_behind_a_refused_signal_at_the_end()
 }
 
 /// Decision 1 of issue #126, where the limit's timer does not start (a thread's start refused
-/// here with EAGAIN): the runner kills the group ahead of its wait for the leader and returns
-/// the start's error, also where the wait fails (`wait4` refused with EINVAL) and where the
-/// signal is refused as well (`kill` refused with EPERM). Rejects a runner whose wait's error
+/// here with EAGAIN): the runner sends SIGKILL to the group ahead of its wait for the leader, drops
+/// that signal's result and returns the start's error, also where the wait fails (`wait4` refused
+/// with EINVAL) and where the signal is refused as well (`kill` refused with EPERM). Rejects a
+/// runner whose wait's error
 /// replaces the start's.
 #[test]
 fn a_timer_that_does_not_start_leaves_its_error_first() {
