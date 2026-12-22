@@ -16,10 +16,12 @@
 //! A query, `record`, reads the record out whole and changes nothing.
 //!
 //! Both deadlines run from the acceptance that the record keeps: the workflow's start as the
-//! engine recorded it or, for a resumed duty, its first workflow's. So they include the
-//! wait for a worker to take the first task. A deadline counts by the task's time: a timer wakes
-//! the workflow where its duration ends as the server counts it, from the completion of the task that starts it, behind its due moment, and decides nothing by itself. A timer takes no cancellation,
-//! so a cancel request leaves both deadlines standing.
+//! engine recorded it or, for a duty that a resume took up, its first workflow's. So they include
+//! the wait for a worker to take the first task. A deadline counts by the task's time: a timer
+//! wakes the workflow where its duration ends as the server counts it, from the completion of the
+//! task that starts it, behind its due moment, and decides nothing by itself. A timer takes no
+//! cancellation, so a cancel request leaves both deadlines standing. A deadline that passes ahead
+//! of the return of a resume's install is read behind that install's end.
 //!
 //! A transfer is one update with no wait inside it. Its validator refuses at the door what the
 //! record refuses as the earlier messages of its task left it, which leaves no event; its handler

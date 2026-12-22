@@ -575,7 +575,10 @@ window stays open. A set is behind once the duty was raised after its export; th
 again while the installation that wrote the set still answers, and at no later time.
 
 A duty whose working directory is lost, its instructions and its evidence, is not resumed by this
-release of the command.
+release of the command. A duty that keeps nothing but its timers open, since the installs of its
+version spent their attempts, has no resume either: `resume` refuses it with `next`'s line, so
+it ends with the installation that holds it
+(`resume::a_resume_refuses_by_the_callers_files_ahead_of_any_connection`).
 
 ### The resume
 
