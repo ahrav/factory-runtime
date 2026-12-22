@@ -6,5 +6,6 @@
 pub mod allocation;
 pub mod checkpoint;
 pub mod connection;
+pub mod lines;
 pub mod update;
 pub mod workflow;
