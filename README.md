@@ -839,6 +839,10 @@ the millisecond, the time of the task that took it:
   `queued`, `idle` and `blocked`. No duty tells the allocation of itself yet, so the read-out
   holds no `actual` and no duty is counted; a later version adds the tells.
 
+The record can carry leads and moves as well, which a read-out names in `actual`, as each key's
+leads by state and `waiting`, and in the fields `leads`, `instructions`, `answers` and `open`.
+The allocation takes a change and nothing else yet, so the read-out holds none of them.
+
 The allocation never ends by itself, and its history grows by one signal a change, a repeat and
 a refused change among them: behind 10,000 signals the pinned server refuses each further one,
 and `allocate` ends at 3 each time, which no repeat settles; and a history past the server's size
