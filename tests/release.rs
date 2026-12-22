@@ -276,22 +276,32 @@ fn evidence_fault(tree: &Path) -> Option<String> {
 }
 
 /// The entries of `release/evidence`, each by its name and whether it is a directory, in order;
-/// none where it does not stand or has a fault. A link is not followed.
-fn evidence(tree: &Path) -> Vec<(String, bool)> {
-    if evidence_fault(tree).is_some() {
-        return Vec::new();
+/// none where it does not stand or has a fault, and the fault of [`listing`]. A link is not
+/// followed.
+fn evidence(tree: &Path) -> Result<Vec<(String, bool)>, String> {
+    let absent = tree
+        .join(EVIDENCE)
+        .symlink_metadata()
+        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
+    if absent || evidence_fault(tree).is_some() {
+        return Ok(Vec::new());
     }
-    let mut entries: Vec<(String, bool)> = fs::read_dir(tree.join(EVIDENCE))
-        .into_iter()
-        .flatten()
-        .filter_map(Result::ok)
-        .map(|entry| {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            (name, entry.file_type().is_ok_and(|kind| kind.is_dir()))
-        })
-        .collect();
+    listing(tree, EVIDENCE)
+}
+
+/// The entries of the directory `at`, each by its name and whether it is a directory, in order;
+/// the fault, which names `at`, where the listing or an entry does not read. A link is not
+/// followed.
+fn listing(tree: &Path, at: &str) -> Result<Vec<(String, bool)>, String> {
+    let fault = |error: std::io::Error| format!("{at} does not list: {error}");
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(tree.join(at)).map_err(fault)? {
+        let entry = entry.map_err(fault)?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        entries.push((name, entry.file_type().map_err(fault)?.is_dir()));
+    }
     entries.sort();
-    entries
+    Ok(entries)
 }
 
 /// The rows of the table of the directory `at`, each as its cells, behind its first line; the
@@ -528,7 +538,11 @@ fn each_table_of_records_names_records_that_stand_with_its_version_and_commit() 
 /// The faults of the records under `release/evidence` of `tree`, as the first case reads them.
 fn evidence_faults(tree: &Path) -> Vec<String> {
     let mut faults: Vec<String> = evidence_fault(tree).into_iter().collect();
-    for (dir, is_dir) in evidence(tree) {
+    let dirs = evidence(tree).unwrap_or_else(|fault| {
+        faults.push(fault);
+        Vec::new()
+    });
+    for (dir, is_dir) in dirs {
         let at = format!("{EVIDENCE}/{dir}");
         if !is_dir {
             faults.push(format!("{at} is no directory of records"));
@@ -589,11 +603,14 @@ fn evidence_faults(tree: &Path) -> Vec<String> {
             let found = record_faults(tree, &at, record, version, commit);
             faults.extend(found.into_iter().map(|fault| format!("{row}: {fault}")));
         }
-        for entry in fs::read_dir(tree.join(&at)).into_iter().flatten().flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if !named.contains(&name.as_str()) {
-                faults.push(format!("{at}/{name}: no row of {TABLE} names it"));
-            }
+        match listing(tree, &at) {
+            Ok(entries) => faults.extend(
+                entries
+                    .into_iter()
+                    .filter(|(name, _)| !named.contains(&name.as_str()))
+                    .map(|(name, _)| format!("{at}/{name}: no row of {TABLE} names it")),
+            ),
+            Err(fault) => faults.push(fault),
         }
     }
     faults
@@ -607,6 +624,7 @@ fn each_record_the_document_of_uses_names_is_one_a_table_names() {
     let tree = tree();
     let text = fs::read_to_string(tree.join(ADOPTION)).expect("docs/ADOPTION.md reads");
     let rows: Vec<(String, String)> = evidence(&tree)
+        .unwrap_or_else(|fault| panic!("{fault}"))
         .into_iter()
         .filter(|(_, is_dir)| *is_dir)
         .flat_map(|(dir, _)| {
