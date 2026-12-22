@@ -86,12 +86,15 @@ transfer at one more place. Read the run by the step that ended it:
 - Status 0 shows the crossings that passed and no other: other schedules, other waits and the
   updates of an installation are not shown.
 
-Its pass alone lifts the rule above for no pair. The record of the kind rollback for a release
-states the status of that run and the step it ended at; [docs/ADOPTION.md](ADOPTION.md) names the
-record. For the move from v0.1.0 to a later build the rule holds at either status: the two
-builds differ in what an update reads ahead of a retry, which v0.1.0 does not hold
-([docs/ADOPTION.md](ADOPTION.md), "Steps a factory can remove"). With v0.1.0 as its base the
-stage ends above 0 at the rehearsal's step 12, since the head reads out no duty that v0.1.0
+Its pass alone lifts the rule above for no pair. The record of the kind rollback for v0.1.0,
+[rollback.md](../release/evidence/v0.1.0/rollback.md), states two runs of `./check.sh` at a
+commit of `main` behind the tag, whose tree holds the replay's case and not the rehearsal: with
+v0.1.0 as the base the run ended at status 0, so no step ended it, and the replay's one crossing
+passed each way; [docs/ADOPTION.md](ADOPTION.md) names each kind's record. For the move from
+v0.1.0 to a later build the rule holds at either status: the two builds differ in what an update
+reads ahead of a retry, which v0.1.0 does not hold ([docs/ADOPTION.md](ADOPTION.md), "Steps a
+factory can remove"). At a tree that holds the rehearsal the stage with v0.1.0 as its base ends
+above 0 at the rehearsal's step 12, since the head reads out no duty that v0.1.0
 closed at a failed application, and at its run back, at its step 6, a crossing: the worker of v0.1.0
 that takes the update behind the transfer reads the target ahead of no further application and
 waits for the successor's answer, so `request` ends at no status 0 inside the request's deadline,
