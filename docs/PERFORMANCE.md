@@ -71,7 +71,8 @@ or sets another.
   acceptance.
 - The files' tick: 10 ms, the most a file's change time stands ahead of the wall clock at the
   change, on a kernel of 100 ticks a second, the slowest that Linux offers on arm64 and amd64.
-- The kill's bound: 1 ms between the readings of the clocks on either side of the recovery's kill.
+- The kill's bound: 1 ms, on the monotonic clock, between the readings of the clocks on either
+  side of the recovery's kill.
 - The meter's bound: 50 ms, the most that the first reading of a window's CPU time takes, and the
   most that the last returns behind the window's end.
 - The idle window, `--seconds` of `idle`: 60 seconds from the instruction's appearance.

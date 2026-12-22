@@ -1135,7 +1135,7 @@ pub fn due_behind_kill(due: &[(String, SystemTime)], kill: SystemTime) -> Result
     }
 }
 
-/// Whether a worker's end, by its status, is the kill's: the signal KILL ended it.
+/// Whether the signal KILL ended a worker, by its status, which does not name the signal's sender.
 pub fn ended_by_kill(status: ExitStatus) -> bool {
     use std::os::unix::process::ExitStatusExt;
     status.signal() == Some(rustix::process::Signal::KILL.as_raw())

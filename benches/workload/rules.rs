@@ -37,10 +37,10 @@ pub const THRESHOLD: f64 = 0.1;
 /// two, one behind the other, before a run is invalid.
 pub const CLOCK_MS: u64 = 5;
 
-/// How far apart the two readings of the clocks on either side of the recovery's kill may stand,
-/// as `drive::clocks` holds its own pair. A worker completes no workflow task that soon behind the
-/// kill, and an activity is scheduled only where one completes, so the audit over the two readings
-/// counts no activity that the next worker's work schedules.
+/// How far apart on the monotonic clock the two readings of the clocks on either side of the
+/// recovery's kill may stand, as `drive::clocks` holds its own pair. A worker completes no workflow
+/// task that soon behind the kill, and an activity is scheduled only where one completes, so the
+/// audit over the two readings counts no activity that the next worker's work schedules.
 pub const KILL_MS: u64 = 1;
 
 /// The most time that the first reading of the CPU time of a meter's window takes, and the most
