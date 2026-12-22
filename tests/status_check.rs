@@ -715,6 +715,29 @@ fn a_word_that_is_no_kind_of_the_records_runs_no_check() {
     }
 }
 
+/// "At status 2 no check ran, and one line on the standard error says why" ("The status" of
+/// `docs/RELEASING.md`). A release is written `v0.1.0` in its tag, its notes and its records'
+/// directory, and a commit is often written short or by its tag: a call that gives one of these
+/// for the pin runs no check, and the line that says why names what was given. A line that
+/// repeats the call's form names none of the three.
+#[test]
+fn a_pin_of_another_form_is_named_in_the_line_that_says_why() {
+    let world = World::new();
+    let pin = world.pin.as_str();
+    let calls = [
+        (["v0.1.0", pin], "v0.1.0"),
+        (["0.1.0", &pin[..12]], &pin[..12]),
+        (["0.1.0", "v0.1.0"], "v0.1.0"),
+    ];
+    for (call, given) in calls {
+        for (output, errors) in world.runs("", &call, 2) {
+            assert_eq!(output, "", "{call:?}");
+            assert_eq!(errors.lines().count(), 1, "{call:?}: {errors}");
+            assert!(errors.contains(given), "{call:?}: {errors}");
+        }
+    }
+}
+
 /// A call that names no pin or no view, or an option the check lacks or gives no value, prints one
 /// line on its standard error and nothing else.
 #[test]
