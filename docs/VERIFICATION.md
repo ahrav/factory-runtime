@@ -347,6 +347,17 @@ other build's worker fails all the same. As issue 196 reports, starting a worker
 own build ended an update behind a failed install at once; it reports no such run behind a failed
 read.
 
+The same landing changed one more thing that a history of the other build meets, with every command
+of every task equal: the reason that the record keeps for an answer refused while the present
+version's installs have spent their attempts. The build ahead of the wait keeps `the duty moves to
+version <v>, whose install has not returned`, and the build with it `the install of version <v>
+failed; a transfer, the handoff or the request's deadline moves the duty on`. Installs that ended
+`unknown` take no wait, so behind them the two builds give the same commands, and the engine's
+library replays the history either way with no failed task. An update that one build carried past
+a spent install and a refused answer therefore reads, under the other build, with the other reason
+in its read-out and in an exported checkpoint. The second case does not show this difference: its
+schedule reaches no spent install and no refused answer.
+
 ### What the case does not establish
 
 - Two schedules, each crossed at one place, the wait for the answer.
