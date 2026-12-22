@@ -46,9 +46,10 @@ and a turn can come between the two.
 **A break of replay across builds:** the rollback over a run that a turn carried. A build without
 the turn that serves the allocation's queue fails that run's tasks at the creation of the workflow,
 and an earlier one takes none of them; either way its duties go on, and `allocate` and
-`allocation` give no value until a build with the turn serves the run again, with nothing lost. The same build
-refuses a request that carries the field, and fails the tasks of an open duty of such a request
-until a build that knows the field serves it. A request without the field replays both ways.
+`allocation` give no value until a build with the turn serves the run again, with nothing lost.
+Such a build also refuses a request that carries the field, and fails the tasks of an open duty of
+such a request until a build that knows the field serves it. A request without the field replays
+both ways.
 
 **Reason:** D1 and D2 of the specification of scaling (issue #73) and points 24 and 25 of its
 comments. The gate is the field alone: the field stands in the workflow's input and replays the
