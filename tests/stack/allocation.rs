@@ -1,7 +1,8 @@
 //! The allocation's two commands on the stack: two competing changes on a worker started last,
-//! an allocation that no worker answers, and one that ended. Each case has a directory and a
+//! an allocation that no worker answers, one that ended, and one beside a worker of an earlier
+//! build. Each case has a directory and a
 //! namespace of its own; the first two are a `Case` with no request, since the allocation needs no
-//! duty and a change moves none, and the third starts one duty, which starts no allocation. Every
+//! duty and a change moves none, and the others start duties, which start no allocation. Every
 //! expectation comes from the commands' statuses and printed lines, the read-out's file and its
 //! mode, texts written here by hand and the allocation's history as the client reads it.
 
@@ -92,6 +93,34 @@ fn read_out(
 async fn within<T>(until: Instant, call: impl std::future::Future<Output = T>) -> T {
     let ended = tokio::time::timeout_at(until.into(), call).await;
     ended.unwrap_or_else(|_| panic!("a call of the client did not end in time"))
+}
+
+/// The address of a relay to the stack's server that takes one connection and hands on what the
+/// client sends, and of the server's frames those of the connection and of its first call alone, so
+/// the client connects and no later call of it is answered.
+fn first_answer_alone() -> std::net::SocketAddr {
+    use std::io::{copy, Read, Write};
+    let server = factory_runtime::connection::Target::from_env().expect("the server's variables");
+    let relay = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
+    let address = relay.local_addr().expect("the relay's address");
+    std::thread::spawn(move || {
+        let (mut client, _) = relay.accept().expect("the client's connection");
+        let mut server = std::net::TcpStream::connect(server.address).expect("the server");
+        let ends = (client.try_clone(), server.try_clone());
+        let (mut from, mut to) = (ends.0.expect("the client"), ends.1.expect("the server"));
+        std::thread::spawn(move || copy(&mut from, &mut to));
+        // A frame of HTTP/2: 3 bytes of its length, its type and flags, 4 of its stream, its body.
+        let mut head = [0; 9];
+        while server.read_exact(&mut head).is_ok() {
+            let mut frame = head.to_vec();
+            let body = u32::from_be_bytes([0, head[0], head[1], head[2]]);
+            let _ = (&mut server).take(body.into()).read_to_end(&mut frame);
+            if head[5..] <= [0, 0, 0, 1][..] && client.write_all(&frame).is_err() {
+                return;
+            }
+        }
+    });
+    address
 }
 
 /// The path that a change's signal carries, where `event` is one.
@@ -328,11 +357,14 @@ async fn of_two_changes_that_expect_version_0_one_stands_and_the_other_is_refuse
 /// `allocation` ends at 1 behind its 15 seconds with the line of no worker and writes nothing;
 /// beside it, `allocate` at a listener that takes the connection and answers nothing ends at 3
 /// with the line of no outcome inside 20 seconds, its 15 and 5 for the process's own start and
-/// end. A second change, which expects version 1, then waits beside the first, both ahead of the
+/// end, and so does `allocation`, at 1 with the line of no worker, behind a relay that hands on the
+/// server's answer to the connection's first call and none to the question for the namespace.
+/// A second change, which expects version 1, then waits beside the first, both ahead of the
 /// first task, as the history shows; the worker, started last, judges both in that one task, and
 /// the read-out equals the text written by hand of the second one's limits at version 2, both
 /// versions taken at that task's time. Rejects an `allocation` whose read has no bound, one that
-/// writes where no read-out came, a connection that stands outside `allocate`'s 15 seconds, which
+/// writes where no read-out came, a question for the namespace outside `allocation`'s 15 seconds,
+/// which then ends at 45, a connection that stands outside `allocate`'s 15 seconds, which
 /// the client's own deadline of 30 seconds then bounds, a task that applies the first of its
 /// changes alone, and one that applies them in another order than the history's, under which the
 /// second finds version 0.
@@ -356,26 +388,38 @@ async fn an_allocation_that_no_worker_answers_writes_no_read_out() {
     assert_eq!(sent, Ok(()));
     let silent = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
     let address = silent.local_addr().expect("the listener's address");
-    let unheard = Command::new(env!("CARGO_BIN_EXE_factory-runtime"))
-        .args(["allocate", "--file", "first.json", "--expect", "0"])
-        .current_dir(case.dir.path())
-        .env("TEMPORAL_ADDRESS", address.to_string())
-        .env("TEMPORAL_NAMESPACE", &case.namespace)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("start allocate at the listener");
+    let at = |address: std::net::SocketAddr, args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_factory-runtime"))
+            .args(args)
+            .current_dir(case.dir.path())
+            .env("TEMPORAL_ADDRESS", address.to_string())
+            .env("TEMPORAL_NAMESPACE", &case.namespace)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("start the command at the address")
+    };
+    let change = ["allocate", "--file", "first.json", "--expect", "0"];
+    let unheard = at(address, &change);
+    let unconfirmed = at(first_answer_alone(), &["allocation", "--out", "out.json"]);
     let started = Instant::now();
     let read = case.allocation("allocation", until).await;
     assert_eq!(read, (1, NO_WORKER.into()));
     assert!(!case.path("out.json").exists());
-    let unheard = unheard.wait_with_output().expect("wait for allocate");
+    for (process, code, line) in [(unheard, 3, NO_OUTCOME), (unconfirmed, 1, NO_WORKER)] {
+        let ended = process.wait_with_output().expect("wait for the command");
+        let printed = [&ended.stdout, &ended.stderr].map(|text| String::from_utf8_lossy(text));
+        assert_eq!(
+            (ended.status.code(), printed),
+            (Some(code), ["".into(), line.into()])
+        );
+    }
     let took = started.elapsed();
-    let printed = [&unheard.stdout, &unheard.stderr].map(|text| String::from_utf8_lossy(text));
-    assert_eq!(unheard.status.code(), Some(3));
-    assert_eq!(printed, ["", NO_OUTCOME]);
-    assert!(took < Duration::from_secs(20), "{took:?}");
+    assert!(
+        took < Duration::from_secs(20) && !case.path("out.json").exists(),
+        "{took:?}"
+    );
 
     let sent = within(until, send_change(&case.client, &changes[1])).await;
     assert_eq!(sent, Ok(()));
@@ -506,7 +550,8 @@ const EARLIER: &str = "FACTORY_RUNTIME_REPLAY_PROGRAM";
 /// a first change and stops at its TERM. A worker of the earlier build that `./check.sh` hands,
 /// one that takes no task of the allocation, then polls the namespace alone and lays the owner's
 /// instruction of one request, the case's control. The head's `allocation` then ends at 1 with
-/// the line of no worker, and a change that expects version 1 at 3 with the line of no outcome;
+/// the line of no worker, and a change that expects version 1, sent a second behind that read,
+/// which leaves that read with no change ahead of it, at 3 with the line of no outcome;
 /// behind them the earlier worker lays the owner's instruction of a second request inside 20
 /// seconds, and ends inside 20 seconds of its TERM. With no earlier build handed, and with one
 /// that gives the read-out, the case says so in one line and holds nothing more. Rejects an
@@ -521,7 +566,7 @@ async fn a_read_of_the_allocation_leaves_an_earlier_build_s_worker_at_work() {
     };
     let id = "earlier-worker-read";
     let mut case = Case::without_worker(Some(&request(id, 300, 600)), None).await;
-    let until = Instant::now() + Duration::from_secs(90);
+    let until = Instant::now() + BOUND;
     case.dir
         .write("limits.json", &limits("earlier", (2, 2, 60)));
     case.start_worker();
@@ -546,13 +591,16 @@ async fn a_read_of_the_allocation_leaves_an_earlier_build_s_worker_at_work() {
     case.wait_for(&format!("assignments/ada/{id}.md"), until)
         .await;
 
-    let read = case.allocation("allocation-earlier", until).await;
+    let mut read = case.start("read", &["allocation", "--out", "out.json"]);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let mut second = case.allocate("second", "limits.json", 1);
+    let read = case.printed("read", read.wait(until).await);
     if read.0 == 0 {
         println!("the earlier build gives the allocation's read-out: the case holds nothing more");
         return;
     }
     assert_eq!(read, (1, NO_WORKER.into()));
-    let second = case.allocated("second", "limits.json", 1, until).await;
+    let second = case.printed("second", second.wait(until).await);
     assert_eq!(second, (3, NO_OUTCOME.into()));
 
     let behind = format!("{id}-behind");

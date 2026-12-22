@@ -4,6 +4,7 @@
 
 use std::ffi::OsStr;
 use std::fs::{self, File};
+use std::future::Future;
 use std::io::{self, ErrorKind, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
@@ -333,23 +334,32 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
     let (served, serving) = std::sync::mpsc::channel::<()>();
     std::thread::spawn(move || (say(io::stderr(), &line), drop(served)));
     let _ = serving.recv_timeout(Duration::from_secs(1));
-    // One signal stops both workers. The duties' end stops the allocation's worker, and a failure of
-    // the allocation's worker stops no duty: it is said at once, apart, as the stop is.
     let stop = stop.shared();
     let end = allocation.shutdown_handle();
-    let duties = duties.run_until(stop.clone()).inspect(|_| end());
-    let allocation = allocation.run_until(stop).inspect_err(|e| {
+    let (duties, allocation) = (duties.run_until(stop.clone()), allocation.run_until(stop));
+    let ran = both(duties, allocation, end).await;
+    ran.map_err(|e| format!("the worker stopped: {e}"))?;
+    // The end waits a second at most for the stop's line, and leaves a line it cannot write.
+    let _ = written.recv_timeout(Duration::from_secs(1));
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Runs the duties' worker and the allocation's to the end of both, and returns the duties' end,
+/// behind which `end` stops the allocation's. A failure of the allocation's stops no duty: it is
+/// said once its run has returned, on a thread of its own, as the stop is.
+async fn both<E: std::fmt::Display>(
+    duties: impl Future<Output = Result<(), E>>,
+    allocation: impl Future<Output = Result<(), E>>,
+    end: impl Fn(),
+) -> Result<(), E> {
+    let allocation = allocation.inspect_err(|e| {
         let line = format!(
             "factory-runtime: the worker serves the allocation no longer, and its duties on: {e}; \
              a worker started anew serves both"
         );
         std::thread::spawn(move || say(io::stderr(), &line));
     });
-    let (ran, _) = tokio::join!(duties, allocation);
-    ran.map_err(|e| format!("the worker stopped: {e}"))?;
-    // The end waits a second at most for the stop's line, and leaves a line it cannot write.
-    let _ = written.recv_timeout(Duration::from_secs(1));
-    Ok(ExitCode::SUCCESS)
+    tokio::join!(duties.inspect(|_| end()), allocation).0
 }
 
 /// Takes the signal `kind` from the disposition the worker was started with: the default, which
@@ -2105,5 +2115,30 @@ mod tests {
             let row = format!("{read:?} expecting {expect}");
             assert_eq!(judged(read, &limits, expect), ended, "{row}");
         }
+    }
+
+    /// The duties are served to their own end behind a failure of the allocation's worker, and
+    /// their end stops an allocation's worker that still serves and is the one returned. Rejects a
+    /// failure of the allocation that ends or stops the duties, or is returned as the worker's own,
+    /// and an allocation's worker that outlives the duties'.
+    #[tokio::test]
+    async fn the_duties_outlive_a_failure_of_the_allocation_and_end_it() {
+        let ended = tokio::sync::Semaphore::new(0);
+        let end = || ended.add_permits(1);
+        let served = async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert_eq!(ended.available_permits(), 0, "the duties were stopped");
+            Ok(())
+        };
+        assert_eq!(
+            both(served, async { Err("the allocation") }, end).await,
+            Ok(())
+        );
+        assert_eq!(ended.available_permits(), 1);
+        ended.forget_permits(1);
+        let serving = async { ended.acquire().await.map(|_| ()).map_err(|_| "closed") };
+        let ran = both(async { Err("the duties") }, serving, end);
+        let ran = tokio::time::timeout(Duration::from_secs(5), ran).await;
+        assert_eq!(ran, Ok(Err("the duties")));
     }
 }

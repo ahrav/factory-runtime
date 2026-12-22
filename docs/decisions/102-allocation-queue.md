@@ -11,10 +11,13 @@ The allocation runs on `ALLOCATION_QUEUE`, a task queue of its own. The
 process `worker` runs one worker of the engine on the duties' queue and one
 on the allocation's, on one connection; one TERM, INT or HUP stops both, and
 the process ends once both have. A failure of the allocation's worker alone
-stops no duty: the process says so on its standard error and serves its
-duties on, and a worker started anew serves the allocation again; the end of
-the duties' worker by itself stops the allocation's. A worker of a build that
-holds no allocation polls the duties' queue alone, so it takes no task of the
+stops no duty: the process serves its duties on, says so on its standard
+error once the engine's library has ended that worker, and a worker started
+anew serves the allocation again; the end of the duties' worker by itself
+stops the allocation's. A worker whose first question to the server failed
+can hang in the library's end: nothing is said of it then, and the process
+does not end at its TERM, as on the base. A worker of a build that holds no
+allocation polls the duties' queue alone, so it takes no task of the
 allocation; with such workers alone `allocate` ends at 3, `allocation` at 1
 with the line that no worker gave the allocation, and the duties go on. No
 file the runtime lays and no line it prints holds the queue's name.
