@@ -161,7 +161,8 @@ runtime's directory `runs`, which the activities refuse, of an answer that waits
 of the record read out at three moments, and of a read of it under way behind a killed worker,
 across an answer and across the duty's timer, of directories that the file system closes for some
 seconds or to a deadline, of entries that stand at a publication's name, and of a `request` that
-ends over an open update, and beside the cases of the authority version: two
+ends over an open update, and of a checkpoint exported at each safe pause and
+refused over the running application, and beside the cases of the authority version: two
 competing transfers, one answer delivered twice, a worker killed and started again behind the
 duty's deadline, one workflow task that holds a transfer with an answer and timers in four ways, a
 transfer in one task with an application's end, a transfer behind the handoff, a transfer that no
@@ -557,8 +558,10 @@ reading a record changes nothing in the record and grants no use of the runtime.
 file beside `--out`. Where no file stands at `--out` it links the new file there, and looks up
 again where an entry came to stand there meanwhile, 3 lookups at most. Where a file stands there
 it renames the new file over it and keeps that file's access bits and, where the caller may give
-it, its group; a group it cannot give has no more access than others, and neither set-ID bits,
-nor the sticky bit, nor an ACL are carried. It ends at status 0
+it, its group; a group it cannot give has no more access than others, as has its group where that
+file carries an extended ACL, whose mask its group bits are; neither set-ID bits, nor the sticky
+bit, nor an ACL are carried, and where the directory holds a default ACL, the new file holds none
+of its entries. It ends at status 0
 once the file stands. A link at `--out` to a file is replaced by a file with its target's bits; a
 link that points to nothing is not replaced, since the writer's link meets its name on each of
 three tries, and `record` ends at status 1 with nothing written; an entry
@@ -634,6 +637,36 @@ owner read, no execute bit and less the umask's bits, while that file holds the 
 text; where no regular file stands at that path, or `record` cannot read it or reads other bytes
 there, it takes 600 less them.
 
+## The export of a checkpoint
+
+    factory-runtime export --request dashboard-update-1 --to checkpoint
+
+`export` writes the update's checkpoint at the directory `--to` names, which must not stand,
+while the update is at a safe pause: its instruction stands and its answer is awaited, or it is
+closed with its reply ended and no action open. It takes the record by the query that `record`
+uses, twice, and writes `record.json`, a copy of each instruction and evidence file the record
+names and the manifest in a new directory beside `--to`, which one rename puts in place. It
+ends at status 0 with one line that names `--to`. Outside a safe pause, where `--to` stands,
+where a file the record names does not read, or where the record changed between its two reads,
+it ends at status 1 with one line and leaves nothing new at `--to`. It changes nothing in the
+update and neither waits for a pause nor holds the update at one.
+
+## The next safe action of a checkpoint
+
+    factory-runtime next --from checkpoint
+
+`next` reads a checkpoint directory with no server standing and needs neither
+`TEMPORAL_ADDRESS` nor `TEMPORAL_NAMESPACE`. It checks that the directory is whole, reads the
+record in, and prints the next safe action at `--at`, the present moment by default: the
+answer awaited, the install of the successor's version where the duty's deadline is due, the
+reply where
+the request's deadline is due, or `none` for a closed duty, with the target's revision or that
+none was read, and each item the record keeps open. It refuses a set with a file missing or
+changed with that file named, and a record outside a safe pause with the open item named, a
+closing duty and an action of unknown end that no read behind it settled among them. It
+starts nothing and changes no file. [docs/MIGRATION.md](docs/MIGRATION.md) gives the layout,
+what a checkpoint carries, each line, and what a safe pause is.
+
 ## What the runtime owns
 
 - Durable execution.
@@ -676,8 +709,9 @@ One command runs the checks and the tests on a local stack, from the top directo
 It runs the three plain checks, holds the tree's pins to [docs/VERSIONS.md](docs/VERSIONS.md),
 builds the head's base commit beside the head, starts the pinned Temporal server on a
 PostgreSQL cluster of its own, runs every test marked `#[ignore]` on them, among them the case
-that carries an update across the two builds both ways
-([docs/VERIFICATION.md](docs/VERIFICATION.md)), and then, in a step of its own, the one case
+that carries an update across the two builds both ways and the two schedules of the two
+transitions ([docs/VERIFICATION.md](docs/VERIFICATION.md), "Replay across two builds" and "The
+two transitions"), and then, in a step of its own, the one case
 that stops and starts that cluster, and stops and removes what it started. Every
 listener binds the loopback address. What the runtime trusts on its host stands in
 [docs/TRUST.md](docs/TRUST.md). It ends at status 0 where every step passed, and above status 0
@@ -693,6 +727,10 @@ HUP, an INT or a TERM. The three plain checks run alone with no stack:
     cargo fmt --all --check
     cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
     cargo test --workspace --all-features --locked
+
+Among the plain tests, the walk of the update's two functions holds the model of the two
+transitions at every delivery, with its counts ("The two transitions" in
+[docs/VERIFICATION.md](docs/VERIFICATION.md)).
 
 The project holds no Python: `cargo test` fails on a Python file and on a line that calls the
 interpreter (`tests/no_python.rs`). In a checkout it reads the files that git lists, and it runs
@@ -728,7 +766,7 @@ The prerequisites of `./check.sh`:
   `postgresql17-server` and `postgresql17-contrib`).
 - `git`, for the test that the tree holds no Python, the test of the commit hook and the
   two-build runs.
-- `bash`, `curl`, `tar`, `gzip`, `sha256sum`, `sync` (GNU coreutils 8.24 or later, the first
+- `bash`, `curl`, `tar`, `gzip`, `sha256sum`, `jq`, `sync` (GNU coreutils 8.24 or later, the first
   release whose `sync FILE` syncs the named file and reports its failure; the example's verifier
   runs it; an older `sync` ignores its operand: a run of a distribution's build of 8.22 on Linux
   arm64 printed `ignoring all arguments`, called `sync(2)`, a sync of every file system, and no

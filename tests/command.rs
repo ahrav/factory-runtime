@@ -30,6 +30,8 @@ const USAGE: &str = "usage:
   factory-runtime answer --request <id> --as <name> [--authority <n>]
   factory-runtime transfer --request <id> --to <name> --expect <n>
   factory-runtime record --request <id> --out <file>
+  factory-runtime export --request <id> --to <dir>
+  factory-runtime next --from <dir> [--at <time>]
   factory-runtime --help
 The server is the one TEMPORAL_ADDRESS names, in the namespace TEMPORAL_NAMESPACE names; the
 server holds the namespace already, since no command creates one. The two options of worker
@@ -64,6 +66,10 @@ counted.
 transfer: ends at 0 where the record took the next version and its holder, at 1 where the
 update refused it, and at 3 with no connection or no outcome in 15 seconds.
 record: writes the update's record as a worker returns it, and waits up to 15 seconds for one.
+export: writes the checkpoint directory --to names, which must not stand, at a safe pause of
+the update, and refuses outside one.
+next: reads the checkpoint directory --from names with no server and prints the next safe
+action at --at, a time of the form YYYY-MM-DDTHH:MM:SS.mmmZ, the present moment by default.
 ";
 
 fn request(from: &str, to: &str) -> (TempDir, String) {
@@ -369,15 +375,17 @@ fn a_misuse_is_named_on_the_last_line_behind_the_usage() {
         "sh",
         "verify.sh",
     ];
-    let cases: [(Vec<&OsStr>, &str); 12] = [
+    let cases: [(Vec<&OsStr>, &str); 13] = [
         (vec![], "no command was given"),
         (
             vec![OsStr::new("deliver")],
-            "`deliver` is none of the commands worker, request, answer, transfer and record",
+            "`deliver` is none of the commands worker, request, answer, transfer, record, export \
+             and next",
         ),
         (
             vec![OsStr::new("de\nliver")],
-            r"`de\nliver` is none of the commands worker, request, answer, transfer and record",
+            "`de\\nliver` is none of the commands worker, request, answer, transfer, record, \
+             export and next",
         ),
         (vec![not_utf8], "an argument is not UTF-8 text"),
         (unquoted.map(OsStr::new).to_vec(), worker),
@@ -410,6 +418,12 @@ fn a_misuse_is_named_on_the_last_line_behind_the_usage() {
             "record takes --request <id> --out <file>",
         ),
         (
+            ["next", "--at", "2026-01-01T00:00:00.000Z"]
+                .map(OsStr::new)
+                .to_vec(),
+            "next takes --from <dir> [--at <time>]",
+        ),
+        (
             ["--help", "extra"].map(OsStr::new).to_vec(),
             "the call for help takes no argument",
         ),
@@ -431,7 +445,9 @@ fn a_misuse_is_named_on_the_last_line_behind_the_usage() {
 /// none of the commands.
 #[test]
 fn each_listed_command_is_one_the_binary_takes() {
-    for word in ["worker", "request", "answer", "transfer", "record"] {
+    for word in [
+        "worker", "request", "answer", "transfer", "record", "export", "next",
+    ] {
         let output = run(&[word, "--mistyped", "x"]);
         assert_eq!(output.status.code(), Some(2), "{word}");
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -561,6 +577,58 @@ fn request_refuses_a_file_far_above_the_texts_bound_with_no_read_of_it_whole() {
             format!("{file}: field `text`: expected at most 196608 bytes, found {found}\n");
         assert_eq!(stderr, format!("factory-runtime: {refusal}"));
     }
+}
+
+/// An unknown word prints the usage at status 2, and the usage names every command the binary
+/// takes, once each, in this order: the commands of issue 22, the transfer of issue 28, the export
+/// of issue 51 and the reader of issue 40, and then the call for help. Rejects a usage that leaves
+/// out a command a merge brought.
+#[test]
+fn an_unknown_subcommand_prints_the_usage_and_ends_at_status_2() {
+    let output = run(&["deliver"]);
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.starts_with("usage:"), "{stderr}");
+    let commands: Vec<&str> = stderr
+        .lines()
+        .filter_map(|line| line.strip_prefix("  factory-runtime "))
+        .filter_map(|line| line.split(' ').next())
+        .collect();
+    let all = [
+        "worker", "request", "answer", "transfer", "record", "export", "next", "--help",
+    ];
+    assert_eq!(commands, all, "{stderr}");
+    // An export with no `--to` is no command, and the usage names the export.
+    let output = run(&["export", "--request", "dashboard-update-1"]);
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("\n  factory-runtime export --request <id> --to <dir>\n"),
+        "{stderr}"
+    );
+}
+
+/// An export to a directory that stands ends at status 1 with one line on the error stream, with
+/// no server named, and leaves the directory as it was. Rejects an export that connects ahead of
+/// its first step, which names the missing server instead.
+#[test]
+fn an_export_to_a_directory_that_stands_is_refused_ahead_of_any_connection() {
+    let dir = TempDir::new();
+    dir.write("kept.md", "An earlier set.\n");
+    let to = dir.path().to_str().expect("a UTF-8 path");
+    let output = run(&["export", "--request", "dashboard-update-1", "--to", to]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let line = format!(
+        "factory-runtime: {to}: an entry stands there, and the export writes none over it\n"
+    );
+    assert_eq!(stderr, line);
+    let names: Vec<_> = fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(names, ["kept.md"]);
 }
 
 /// A service at the address that answers in another protocol than the server's gets the same
