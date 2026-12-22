@@ -636,7 +636,8 @@ first task before it reads the record of an open update. Status 0
 says nothing of the target. The duty's
 deadline hands the duty to the successor by the same step, once, at the first workflow task at or
 behind that deadline, where the assignment is open, no answer has counted under the present
-version and the successor does not hold it already;
+version and the successor does not hold it already; on a duty that a resume took up it waits for
+the task that reads the return of an install behind that resume;
 both deadlines stay as the acceptance set them through every transfer. A transfer that expects
 the version the handoff would take, in a task ahead of the duty's deadline, passes the door and is
 refused by value, and that refusal stays its update id's outcome. Once that version stands, by the
@@ -658,7 +659,9 @@ that repeats it in `--authority <n>`. An answer counts while the assignment is o
 target holds the present version, in the holder's name, under the present version, once a
 version; an answer with no `--authority`
 counts only while the present version is the first its name holds, so a holder that returns
-under a later version answers with it. Any other answer, a message that is no answer of this
+under a later version answers with it. On a duty that a resume took up no answer counts until the
+read behind that resume's install has stated the change present or absent. Any other answer, a
+message that is no answer of this
 form among them, changes nothing but its own entry in the record, which states the reason; the
 one input that still fails a workflow task is a payload the SDK takes as a reference to
 external storage, which it refuses ahead of every handler. A
@@ -694,7 +697,10 @@ over a verification the target is read again once the install returned, with no 
 application. An install whose attempts are spent leaves the duty `moving`, with nothing started
 under its version, until the request's deadline fails the update, unless a transfer or the
 handoff takes a further version first. A refusal at the target ends its entry `refused` and is
-never retried; one under the present version fails its stage.
+never retried; one under the present version fails its stage. On a duty that a resume took up,
+until an install behind that resume has returned, neither a transfer nor the handoff takes a
+further version, and a refused install, or the request's deadline once no install is open, fixes
+no failed stage: the duty ends with a closed record, no result and no reply.
 
 The example's applier keeps, beside `dashboard.md`, one file `<id>.authority` for each request
 id, which holds the highest version it admitted for that request, and takes an exclusive `flock`
@@ -911,8 +917,10 @@ there, it takes 600 less them.
 `export` writes the update's checkpoint at the directory `--to` names, which must not stand, in
 a directory that stands already,
 while the update is at a safe pause: its instruction stands and its answer is awaited, it moves
-to a version whose install spent its attempts, or it is closed with its reply ended and no action
-open. An update that waits for its next attempt behind
+to a version whose installs are spent while no entry of unknown end owes anything, or it is closed
+with its reply ended and no action open. An older application of unknown end that no install fenced
+still owes, and so does the one that a resume entered, where that resume's own installs are spent.
+An update that waits for its next attempt behind
 a failed install, application or read is at none, and the refusal names that wait and its due
 moment, 1 or 2 seconds behind that failure. It takes the record by the query that `record`
 uses, twice, and writes `record.json`, a copy of each instruction and evidence file the record
@@ -934,7 +942,8 @@ answer awaited, the install of the successor's version where the duty's deadline
 reply where
 the request's deadline is due, or `none` and how a closed duty ended, with the target's revision
 or that none was read, and each item the record keeps open. For a duty that moves to a version
-whose install spent its attempts it names the holder, the version and the failed installs, and
+whose installs are spent, where no entry of unknown end owes anything, it names the holder, the
+version and the failed installs, and
 what moves the duty on: a transfer to another name, or the deadline that moves it with its due
 moment. It refuses a set with a file missing or
 changed with that file named, and a record outside a safe pause with the open item named, a
@@ -950,13 +959,19 @@ what a checkpoint carries, each line, and what a safe pause is.
 `resume` starts the duty of a checkpoint directory on a server that knows no update of its id,
 under the next authority version and the original deadlines, and restores no file: the target, the
 version stored beside it, the result's path and the files the record names stand where they stood.
-Stop every worker of the installation that the duty leaves first, and resume one checkpoint once.
+A duty paused in its verification, whose latest `apply` in `record.json` reads `completed` while
+the duty is open, is exported and read by `next` and is not resumed: leave it to the installation
+that holds it. For any other, stop every worker of the installation that the duty leaves first, and
+resume one checkpoint once.
 The resumed update installs its version at the target ahead of anything else, reads the target,
-and goes on as the checkpoint had it. `resume` ends at status 0 once that install returned, or
+and goes on as the checkpoint had it. `resume` ends at status 0 once that install returned, also
+behind the request's deadline, or
 with nothing started where the update is closed; at status 1 with one line where it refuses,
 where the server holds an update of the id, where the target stores a higher version, since
-the checkpoint is then behind, or where no install returned by the request's deadline; and at
-status 3 where 15 seconds bring no outcome, which `record`
+the checkpoint is then behind, or where it saw the record closed with no result, as the request's
+deadline closes it once no install is open and none has returned; and at
+status 3 where 15 seconds for the start and the query, counted behind the connection, bring no
+outcome, which `record`
 settles once a worker answers. [docs/MIGRATION.md](docs/MIGRATION.md) gives what must finish ahead
 of a migration, what the new version fences and what a result says.
 
