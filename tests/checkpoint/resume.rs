@@ -1039,8 +1039,10 @@ fn laying(stated: &str) -> Record {
 /// of the target, whether the read found the change or not; the reply opens, and its end writes
 /// the result. Where an answer had counted, the update fails at the application with what the
 /// read stated. The same end ahead of the install's return leaves the record equal, since the
-/// duty moves and names no laying. Rejects a laying's end that is taken while the duty moves, a
-/// failed laying behind a resume that leaves no entry, and an effect beside a failed assignment.
+/// duty moves and names no laying, and so does a failed or a laid end between that return and the
+/// settling read's end. Rejects a laying's end that is taken while the duty moves or while that
+/// read is owed, a failed laying behind a resume that leaves no entry, and an effect beside a
+/// failed assignment.
 #[test]
 fn a_laying_that_fails_for_good_behind_a_resume_lists_its_entry_and_fails_the_update() {
     let denied = |name| ending(name, 2, Laying::Failed(DENIED.to_owned()));
@@ -1065,6 +1067,13 @@ fn a_laying_that_fails_for_good_behind_a_resume_lists_its_entry_and_fails_the_up
     let moving = resumed(&awaiting(), "10", &[(None, "10.500")]);
     let early = step(moving.clone(), &(denied("ada"), "10.600"));
     assert_eq!(early, moving);
+
+    let back = (Some(installed(2, returned())), "10.750");
+    let settling = resumed(&awaiting(), "10", &[(None, "10.500"), back]);
+    for end in [denied("ada"), laid("ada", 2)] {
+        let early = step(settling.clone(), &(end.clone(), "10.900"));
+        assert_eq!(early, settling, "{end:?}");
+    }
 
     let history = [
         (None, "10.500"),
