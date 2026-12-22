@@ -399,6 +399,7 @@ fn a_withdrawal_that_breaks_the_tables_form_reads_missing() {
         format!("0.2.0\t{other}\trelease\twithdraw\tissue 7"),
         format!("0.2.0\t{other}\trelease\twithdrawn\tissue 7\tmore"),
         format!("0.2.0\t{other}\trelease\twithdrawn\t"),
+        format!("0.1.1\t{pin}\trelease\twithdrawn\tissue 7"),
     ];
     let missing = "result: missing. It grants no use.";
     for row in &rows {
@@ -576,9 +577,9 @@ fn what_differs_from_the_readers_pin_reads_mismatched() {
             let row = format!("0.1.0\t{view}\trelease\tcurrent\t-");
             world.table(&[row], ANYONE);
         }),
-        ("two rows of the release", &[], &[], |world, _| {
+        ("two rows of the release", &[], &[], |world, view| {
             let row = world.release("current", "-");
-            world.table(&[row.clone(), row], ANYONE);
+            world.table(&[row.replace(&world.pin, view), row], ANYONE);
         }),
         (
             "a record made at another commit",

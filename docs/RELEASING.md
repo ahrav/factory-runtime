@@ -86,7 +86,7 @@ none does, as at a tag's tree. A reader's check reads `missing` where any row ha
 cells, a version of digits and dots, a full commit id, a subject of this list with a state that it
 takes, and for a kind a row of its release at its commit: a withdrawal misspelled there would name
 no record. That a withdrawn row stays is the maintainers' rule for their own acts, which no test
-holds.
+holds. No two releases have one commit, so two rows of `release` that name one break the form too.
 
 `current` says that the project has not withdrawn the release. It names no day until which that
 stands, and how old a release's evidence may be is the reader's to judge.

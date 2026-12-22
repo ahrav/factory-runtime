@@ -1322,8 +1322,8 @@ fn status_faults(tree: &Path) -> Vec<String> {
 
 /// The faults of the status table's text, where `noted` are the versions whose notes stand: a
 /// first line that is not the columns' names, and of each row its cells, its version, commit,
-/// subject, state and issues, an earlier row of its subject for its version, and a kind's row that
-/// withdraws nothing or stands beside no row of its release at its commit.
+/// subject, state and issues, an earlier row of its subject for its version or at its commit, and a
+/// kind's row that withdraws nothing or stands beside no row of its release at its commit.
 fn status_row_faults(text: &str, noted: &[&str]) -> Vec<String> {
     let mut lines = text.split_terminator('\n');
     if lines.next() != Some(STATUS_COLUMNS) {
@@ -1361,8 +1361,11 @@ fn status_row_faults(text: &str, noted: &[&str]) -> Vec<String> {
         if !of_release && !KINDS.iter().any(|(kind, _)| *kind == subject) {
             fault(format!("{subject:?} is neither \"release\" nor a kind"));
         }
+        let at_commit = |row: &Vec<&str>| row[1..].starts_with(&[commit, subject]);
         if states(&rows[..index], version, subject) {
             fault(format!("an earlier row states {subject:?} of {version:?}"));
+        } else if rows[..index].iter().any(at_commit) {
+            fault(format!("an earlier row states {subject:?} at {commit:?}"));
         }
         let release = [version, commit, "release"];
         if !of_release && !rows.iter().any(|row| row.starts_with(&release)) {
@@ -1442,8 +1445,9 @@ fn a_status_table_reads_each_fault_of_a_row() {
     let withdrawn = release("withdrawn", "issue 133");
     let record = ["0.1.0", &c, "recovery", "withdrawn", "issue 133"];
     // Another release's rows, of a record as well: a row is told by its version and its subject.
-    let later = ["0.4.0", &c, "release", "current", "-"];
-    let other = ["0.4.0", &c, "recovery", "withdrawn", "issue 133"];
+    let d = "d".repeat(40);
+    let later = ["0.4.0", &d, "release", "current", "-"];
+    let other = ["0.4.0", &d, "recovery", "withdrawn", "issue 133"];
     let inside: [&[&[&str]]; 5] = [
         &[&current],
         &[&limited],
@@ -1508,6 +1512,9 @@ fn a_status_table_reads_each_fault_of_a_row() {
     for (cells, due) in second {
         assert_eq!(faults(&[&current, cells]), [row(2, due)], "{cells:?}");
     }
+    let same = ["0.4.0", &c, "release", "withdrawn", "issue 1"];
+    let due = format!("an earlier row states \"release\" at {c:?}");
+    assert_eq!(faults(&[&current, &same]), [row(2, &due)]);
     let first = format!("{STATUS}: its first line is not {STATUS_COLUMNS:?}");
     assert_eq!(text("version\tcommit\n"), [first]);
 

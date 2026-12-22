@@ -118,7 +118,8 @@ formed() {
             else whole = whole && $4 == "withdrawn" && index(ENVIRON["KINDS"], "\n" $3 "=")
             for (i = 1; i <= NF; i++) if ($i == "") whole = 0
             if (!whole) { bad = 1; next }
-            if ($3 == "release") released[$1 FS $2]; else of_kind[$1 FS $2]
+            # No two releases are cut at one commit.
+            if ($3 == "release") { released[$1 FS $2]; if (cut[$2]++) bad = 1 } else of_kind[$1 FS $2]
         }
         { print }
         END {
