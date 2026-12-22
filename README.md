@@ -323,14 +323,22 @@ request, option or variable changes it, and it says nothing of the update it sta
 A duty has an authority version, 1 at the acceptance, with one holder. `transfer` hands the duty
 to `--to` where it stands at the version `--expect` names: the record raises the version by one
 and names the holder in one step, so of two transfers that expect the same version exactly one is
-taken. It ends at status 0 once the record took the version and its holder, and the same command
-again returns that outcome; at status 1 with the reason in one line where the update refused it:
-another version stands, the duty is closed, the duty is unassigned, `--to` holds the duty already or is no name of a
-request's form; and at status 3 where no outcome came: no connection to the server was made, its
-call timeout of 15 seconds, a working value, passed, or the call ended with another error. A sent
-update is then taken when a worker returns, unless the server lost it, and the same command
-again or `record` settles it; behind 2,000 transfers of one duty the server refuses each further
-one, and the command still ends at status 3 (issue 127). A read of the record of an open update
+taken. It ends at status 0 once the record took the version and its holder, with a line that
+says that the record reads `moving` until that version's install has returned and that the new
+holder's instruction then stands at `assignments/<holder>/<id>.md` beside the result, where the
+assignment is open, and the same command again returns that outcome; at status 1 with the reason
+in one line where the update refused it: another version stands, the duty is closed, the duty is unassigned, `--to` holds the duty already or is no name of a
+request's form; at status 1 as well where no open update of the id stands, saying whether it
+ended by its reply, the engine ended it, or the namespace holds none of the id; and at status 3
+where no outcome came: no connection to the server was made, the server's rate limit held the
+call back, its call timeout of 15 seconds, a working value, passed, or the call ended with
+another error. A sent update is then taken when a worker returns, unless the server lost it,
+and the same command again returns its outcome; `record` shows the version only where it was
+taken. **The bound of updates.** The pinned server takes at most 2,000 transfers of one duty, the
+default of its setting `history.maxTotalUpdates` for the engine's updates of one execution;
+behind them it refuses each further transfer, and `transfer` ends at status 1 with the server's
+message and no word of a repeat, while the duty goes on: its holder's answer and its deadlines
+still move it (issue 127). A read of the record of an open update
 that is under way while no
 worker serves the update is answered in a pass of its own, at an earlier task's time, and can
 show an answer or a deadline that arrived meanwhile as no task judges it, such as the owner's
@@ -487,12 +495,20 @@ nor the sticky bit, nor an ACL are carried. It ends at status 0
 once the file stands. A link at `--out` to a file is replaced by a file with its target's bits; a
 link that points to nothing is not replaced, since the writer's link meets its name on each of
 three tries, and `record` ends at status 1 with nothing written; an entry
-that is no regular file is refused. Where the server knows no update of that id it ends above
-status 0 at once; where no worker answers the query within its call timeout of 15 seconds it ends
-above status 0 then; in both cases it writes nothing. The read-out of a closed update replays the
+that is no regular file is refused. `--out -` writes the record to standard output and no file,
+with the same lines and statuses. Where the namespace holds no update of that id it ends at status
+1 at once; where no worker answers the query within its call timeout of 15 seconds it ends at
+status 3 then, and says that a running worker returns the record, of an ended update as well; in
+both cases it writes nothing. Beside the query it asks the engine once, within the same bound,
+how the update stands: where the engine ended it with no reply, terminated, cancelled, timed out
+or with its reply's attempts failed, `record` writes the record as the last task left it, says
+how and when the engine ended it and that nothing the record names open is waited for, and ends
+at status 1, and where no record came its line at status 3 says that the engine ended it; where
+the engine gives no word, it ends at status 3. The read-out of a closed update replays the
 update's whole history, so its time grows with the answers the update kept. A record whose answer,
-the record as one JSON string, holds more than 1,048,576 bytes cannot be read out: where the refusal
-reaches `record`, it ends at status 1 with that size and the cap and writes nothing. A read that
+the record as one JSON string, holds more than 1,048,576 bytes cannot be read out: where the
+refusal reaches `record`, or a worker of an earlier build returns such an answer, it ends at
+status 1 with that size and the cap and writes nothing. A read that
 meets an open task travels, answer or refusal, in that task's message, and the update goes on where
 its own commands and the transfers that task takes leave that room in the pinned stack's 4 MiB a
 message, with one query buffered for an update; `docs/DECISIONS.md` gives the measured sizes. If
@@ -710,9 +726,9 @@ evidence each use rests on, which record stands for each kind, and which steps a
 remove. The request and
 result files carry `version` 0, which [docs/contract/v0.md](docs/contract/v0.md) states and which
 promises nothing from one release to the next, so a party pins a release. Of the binary's
-commands that contract holds three, `worker`, `request` and `answer`; `transfer`, `record` and
-the worker's holders file stand in this release, and a caller relies on none of their forms,
-statuses or fields until a release of the duty contract states them (part 7 of the contract).
+commands that contract holds five, `worker`, `request`, `answer`, `transfer` and `record`; the
+record's read-out and the worker's holders file stand in this release, and a caller relies on
+none of their fields until a release of the duty contract states them (part 7 of the contract).
 The pinned stack and its licenses stand in [docs/VERSIONS.md](docs/VERSIONS.md); the code is
 under the MIT License, in [LICENSE](LICENSE). "What stands today" says what the tree holds.
 

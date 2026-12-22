@@ -13,7 +13,8 @@ use factory_runtime::checkpoint;
 use factory_runtime::connection::Error::Connect;
 use factory_runtime::connection::Target;
 use factory_runtime::update::{
-    modes, parse_rfc3339, FormatError, Holders, Outcome, Request, Stage, UpdateResult, MOMENT_FORM,
+    modes, parse_rfc3339, rfc3339, FormatError, Holders, Outcome, Request, Stage, UpdateResult,
+    MOMENT_FORM,
 };
 use factory_runtime::workflow::{
     self, Activities, DashboardUpdate, Transfer, Transferred, ACTIVITY_TIMEOUT, HEARTBEAT_INTERVAL,
@@ -75,8 +76,11 @@ instruction that a failed assignment laid under assignments/.
 answer: prints that the server took the answer; the result's answered_by names whose answer
 counted.
 transfer: ends at 0 where the record took the next version and its holder, at 1 where the
-update refused it, and at 3 with no connection or no outcome in 15 seconds.
-record: writes the update's record as a worker returns it, and waits up to 15 seconds for one.
+update or the server refused it or no open update of the id stands, and at 3 where no outcome
+came in 15 seconds, which the same command again returns.
+record: writes the update's record as a worker returns it, to standard output where --out is -,
+and waits up to 15 seconds for one and for the engine's word of the update; it ends at 1 where
+the engine ended the update with no reply, and at 3 where no record or no such word came.
 next: reads the checkpoint directory --from names with no server and prints the next safe
 action at --at, a time of the form YYYY-MM-DDTHH:MM:SS.mmmZ, the present moment by default.";
 
@@ -547,11 +551,16 @@ async fn answer(id: &str, name: &str, authority: Option<u64>) -> Result<ExitCode
 
 /// Hands the duty of the request `id` to `to` where it stands at the version `expect`, by one
 /// update whose id is made of the two, so the same command again returns the first outcome. It
-/// ends at 0 where the record took the next version and its holder; at 1 with the one-line
-/// reason where the update refused it, or where the server holds no open update of that id or
-/// refuses the call's arguments;
-/// and at 3 where no outcome came: no connection, none in `TRANSFER_TIMEOUT`, or another error.
-/// Status 0 says nothing of the target.
+/// ends at 0 where the record took the next version and its holder, with a line on standard
+/// output that names the record's state and where the holder's instruction then stands. It ends
+/// at 1 with the one-line reason where the update refused it; where the namespace holds no open
+/// update of the id, saying by one question to the engine whether the update ended by its reply,
+/// the engine ended it, or the namespace holds none of the id; where the server holds no
+/// namespace of that name; and where the server refuses the call's arguments, or refuses it as a
+/// failed precondition, as it refuses each update of one duty behind its bound of updates. It
+/// ends at 3 where no outcome came: the address does not answer, the server's rate limit held the
+/// call back, none came in `TRANSFER_TIMEOUT`, or another error. Status 0 says nothing of the
+/// target.
 async fn transfer(id: &str, to: &str, expect: u64) -> Result<ExitCode, String> {
     let target = Target::from_env().map_err(|e| e.to_string())?;
     let input = Transfer {
@@ -564,32 +573,56 @@ async fn transfer(id: &str, to: &str, expect: u64) -> Result<ExitCode, String> {
     let unknown = |why: String| {
         say(
             io::stderr(),
-            &format!(
-                "factory-runtime: request {id}: {why}; the same command again or record settles it"
-            ),
+            &format!("factory-runtime: request {id}: {why}"),
         );
         Ok(ExitCode::from(3))
     };
     let client = match target.connect().await {
-        Err(e @ Connect(..)) => return unknown(format!("the transfer has no outcome: {e}")),
+        Err(e @ Connect(..)) => {
+            return unknown(format!(
+                "the transfer has no outcome: {e}; the same command again sends it once a server \
+                 answers there"
+            ))
+        }
         connected => connected.map_err(|e| e.to_string())?,
     };
+    match ask_namespace(&target, &client).await {
+        Err(status) if status.code() != Code::NotFound => {
+            return unknown(unanswered(&target.address, &status))
+        }
+        asked => held(&target, asked)?,
+    }
     let handle = client.get_workflow_handle::<DashboardUpdate>(id);
     let sent = handle.execute_update(DashboardUpdate::transfer, input, options);
     let reason = match tokio::time::timeout(TRANSFER_TIMEOUT, sent).await {
         Ok(Ok(Transferred::Accepted { version, holder })) => {
-            say(
-                io::stdout(),
-                &format!("request {id}: version {version}, held by {holder}"),
-            );
+            say(io::stdout(), &taken(id, version, &holder));
             return Ok(ExitCode::SUCCESS);
         }
         Ok(Ok(Transferred::Refused { reason })) => reason,
+        Ok(Err(WorkflowUpdateError::NotFound(_))) => {
+            let standing = ask_standing(&client, id, TRANSFER_TIMEOUT).await;
+            unmoved(&target.namespace, &standing)
+        }
         Ok(Err(e)) => match refusal(e) {
             Ok(reason) => reason,
-            Err(e) => return unknown(format!("the transfer has no outcome: {e}")),
+            Err(WorkflowUpdateError::Rpc(status)) => {
+                return unknown(unanswered(&target.address, &status))
+            }
+            Err(e) => {
+                let e = e.to_string();
+                return unknown(format!(
+                    "the transfer has no outcome: {}; {AGAIN}",
+                    e.escape_debug()
+                ));
+            }
         },
-        Err(_) => return unknown(format!("no outcome in {TRANSFER_TIMEOUT:?}")),
+        Err(_) => {
+            return unknown(format!(
+                "the transfer is neither taken nor refused yet: no outcome came in \
+                 {TRANSFER_TIMEOUT:?}; {AGAIN}"
+            ))
+        }
     };
     say(
         io::stderr(),
@@ -598,53 +631,322 @@ async fn transfer(id: &str, to: &str, expect: u64) -> Result<ExitCode, String> {
     Ok(ExitCode::FAILURE)
 }
 
-/// The server's refusal of a transfer, its control characters escaped; another error stays.
+/// The next step of a call that the update or the server refused as it stands.
+const REFUSED_ALIKE: &str = "the same command again is refused alike";
+
+/// The next step of a transfer that has no outcome.
+const AGAIN: &str =
+    "the same command again returns its outcome, and record shows the version only where it was \
+     taken";
+
+/// The taken line of a transfer that took `version` for `holder`: the record's state until the
+/// install of that version has returned, and where the holder's instruction then stands.
+fn taken(id: &str, version: u64, holder: &str) -> String {
+    format!(
+        "request {id}: version {version}, moving to {holder}; the record reads moving until the \
+         install has returned, and then {holder}'s instruction stands at \
+         assignments/{holder}/{id}.md beside the result, where the assignment is open"
+    )
+}
+
+/// Why a transfer that met no open update of its id moved nothing, by how the engine holds
+/// the update: ended by its reply, ended by the engine, none of the id in `namespace`, or no word
+/// of which.
+fn unmoved(namespace: &str, standing: &Standing) -> String {
+    match standing {
+        Standing::Replied => "the update has ended by its reply, and an ended update takes no \
+                              transfer: its result stands at the result's path its request named"
+            .to_owned(),
+        Standing::Ended { how, at } => format!(
+            "{}, and an ended update takes no transfer",
+            engine_ended(how, *at)
+        ),
+        Standing::Absent => format!(
+            "the namespace {namespace} holds no update of this id, and the transfer moved nothing"
+        ),
+        Standing::Open | Standing::NoWord(_) => format!(
+            "the namespace {namespace} holds no open update of this id that took the transfer: it \
+             has not started there, or it has ended"
+        ),
+    }
+}
+
+/// The refusal of a transfer that the update or the server gave: the update's reason, or the
+/// server's message escaped where it refuses the call's arguments or refuses the call as a failed
+/// precondition, which it gives behind its bound of updates of one duty. Another error stays.
 fn refusal(e: WorkflowUpdateError) -> Result<String, WorkflowUpdateError> {
-    let message = match &e {
-        WorkflowUpdateError::Failed(failure) => &failure.message,
-        WorkflowUpdateError::NotFound(s) => s.message(),
-        WorkflowUpdateError::Rpc(s) if s.code() == Code::InvalidArgument => s.message(),
-        _ => return Err(e),
+    match &e {
+        WorkflowUpdateError::Failed(failure) => Ok(failure.message.escape_debug().to_string()),
+        WorkflowUpdateError::Rpc(s) if s.code() == Code::InvalidArgument => Ok(format!(
+            "the server refused the call's arguments ({}); {REFUSED_ALIKE}",
+            told(s)
+        )),
+        WorkflowUpdateError::Rpc(s) if s.code() == Code::FailedPrecondition => Ok(format!(
+            "the server refused the transfer ahead of the record ({}), as it refuses each update \
+             of one duty behind its bound of updates, 2000 by its default; the duty stands as the \
+             record shows it, and its holder's answer and its deadlines still move it",
+            told(s)
+        )),
+        _ => Err(e),
+    }
+}
+
+/// Why a call that the server answered with `status` has no outcome: its rate limit held the
+/// call back, the address does not answer, or another answer.
+fn unanswered(address: &str, status: &tonic::Status) -> String {
+    let said = told(status);
+    match status.code() {
+        Code::ResourceExhausted => format!(
+            "the transfer has no outcome: the server at {address} held the call back at its rate \
+             limit ({said}); the same command again, a moment later, returns its outcome"
+        ),
+        Code::Unavailable => format!(
+            "the transfer has no outcome: the server at {address} does not answer ({said}); the \
+             same command again returns its outcome once it answers"
+        ),
+        _ => format!(
+            "the transfer has no outcome: the server at {address} answered: {said}; {AGAIN}"
+        ),
+    }
+}
+
+/// The message of a server's `status`, every control character escaped, or the code's
+/// description where the message is empty: a server's message is outside input, and no control
+/// character of it reaches the terminal.
+fn told(status: &tonic::Status) -> String {
+    match status.message() {
+        "" => status.code().description().to_owned(),
+        message => message.escape_debug().to_string(),
+    }
+}
+
+/// How one question to the engine found an update.
+#[derive(Debug, PartialEq)]
+enum Standing {
+    /// The update is open.
+    Open,
+    /// The update ended by its own reply.
+    Replied,
+    /// The engine ended the update with no reply: how, in the runtime's word, and when.
+    Ended {
+        how: &'static str,
+        at: Option<SystemTime>,
+    },
+    /// The namespace holds no update of the id.
+    Absent,
+    /// No word of the update in the question's bound, with why.
+    NoWord(String),
+}
+
+/// Asks the engine once, inside `bound`, how the update `id` stands. It names the update by its
+/// id alone.
+async fn ask_standing(client: &Client, id: &str, bound: Duration) -> Standing {
+    let handle = client.get_workflow_handle::<DashboardUpdate>(id);
+    let described = handle.describe(WorkflowDescribeOptions::default());
+    match tokio::time::timeout(bound, described).await {
+        Err(_) => Standing::NoWord(format!("no answer in {bound:?}")),
+        Ok(Err(WorkflowInteractionError::NotFound(_))) => Standing::Absent,
+        Ok(Err(e)) => Standing::NoWord(e.to_string().escape_debug().to_string()),
+        Ok(Ok(described)) => standing_of(described.raw()),
+    }
+}
+
+/// How the update that the server's `reply` describes stands. An update that failed at a stage
+/// ends by its reply, and the engine holds it as completed; one the engine holds as failed spent
+/// its reply's attempts, and a result can stand behind an attempt that failed behind its
+/// publication. A reply that tells neither open nor ended is no word.
+fn standing_of(reply: &DescribeWorkflowExecutionResponse) -> Standing {
+    use WorkflowExecutionStatus as Status;
+    let (Some(open), Some(info)) = (open(reply), reply.workflow_execution_info.as_ref()) else {
+        return Standing::NoWord("the engine's answer tells neither open nor ended".to_owned());
     };
-    Ok(message.escape_debug().to_string())
+    if open {
+        return Standing::Open;
+    }
+    let how = match Status::from(info.status()) {
+        Status::Terminated => "terminated",
+        Status::Canceled => "cancelled",
+        Status::TimedOut => "timed out",
+        Status::Failed => "its reply's attempts failed",
+        _ => return Standing::Replied,
+    };
+    let at = info.close_time.as_ref().and_then(|at| {
+        let since = Duration::new(u64::try_from(at.seconds).ok()?, at.nanos.try_into().ok()?);
+        SystemTime::UNIX_EPOCH.checked_add(since)
+    });
+    Standing::Ended { how, at }
+}
+
+/// The runtime's sentence of an update that the engine ended with no reply: how, and when, the
+/// engine's close time, where its answer gave one.
+fn engine_ended(how: &str, at: Option<SystemTime>) -> String {
+    let at = at.map_or_else(String::new, |at| format!(" at {}", rfc3339(at)));
+    format!("the engine ended this update with no reply ({how}{at})")
+}
+
+/// Why no record came of `record`'s query: the update refused the read, the namespace holds no
+/// update of the id, or nothing came, with why.
+#[derive(Debug)]
+enum Unread {
+    Refused(String),
+    Absent,
+    Nothing(String),
+}
+
+/// What the query's `answer` brought, `None` where none came in `RECORD_TIMEOUT`. A failed query
+/// reaches the client as an invalid argument with the handler's message, which the server's own
+/// refusal of a query's arguments shares; either is the update's refusal, escaped.
+fn came(answer: Option<Result<String, WorkflowQueryError>>) -> Result<String, Unread> {
+    match answer {
+        None => Err(Unread::Nothing(format!(
+            "no worker gave the record in {RECORD_TIMEOUT:?}"
+        ))),
+        Some(Ok(text)) => Ok(text),
+        Some(Err(WorkflowQueryError::NotFound(_))) => Err(Unread::Absent),
+        Some(Err(WorkflowQueryError::Rpc(failed))) if failed.code() == Code::InvalidArgument => {
+            Err(Unread::Refused(told(&failed)))
+        }
+        Some(Err(e)) => Err(Unread::Nothing(format!(
+            "no record came: {}",
+            e.to_string().escape_debug()
+        ))),
+    }
 }
 
 /// Writes the record of the request `id`, as a query of its workflow returns it, whole at `out`:
 /// to a new file beside `out`, which is linked at `out` where nothing stood there, and renamed
-/// over the file that stood there otherwise.
-/// Where the server knows no such id, where no worker answers within `RECORD_TIMEOUT`, or where
-/// the update refused its request or its record's answer is above the workflow's `READ_OUT_CAP`,
-/// it ends above status 0 and writes nothing. The server's message of an invalid argument, the
-/// handler's refusal where the query failed, is printed as it stands.
-/// Where the record carries no request that reads, or `Request::is_result` tells `out` as that
-/// request's result, which the reply lays once, it ends at status 1 ahead of any staging.
+/// over the file that stood there otherwise; where `out` is `-`, to standard output, with no file.
+/// Beside the query it asks the engine once how the update stands, whatever the query gives, each
+/// within `RECORD_TIMEOUT`; both questions name the update by its id alone.
+///
+/// Behind the written record it ends at 0 where the update is open or ended by its reply; at 1,
+/// by [`ended_by_engine`], where the engine ended it with no reply, since the record names as open
+/// what nothing waits for any longer; and at 3 where the engine gave no word of the update.
+/// Where no record came it writes nothing: at 1 where the update refused the read, as its
+/// reader's refusal of the request's file or its record's answer above the workflow's
+/// `READ_OUT_CAP`, and where the namespace holds no update of the id; and at 3 where no worker
+/// gave it in `RECORD_TIMEOUT`, or the call ended with another error, saying that a running worker
+/// returns the record and whether the engine ended the update. A read-out above the cap that a
+/// worker of an earlier build returned is refused by its size as well. Where the record carries
+/// no request that reads, or `Request::is_result` tells `out` as that request's result, which the
+/// reply lays once, it ends at status 1 ahead of any staging.
 async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
-    let name = out.file_name().ok_or("the --out path names no file")?;
-    let (_, client) = connect().await?;
+    let name = if out.as_os_str() == "-" {
+        None
+    } else {
+        Some(out.file_name().ok_or("the --out path names no file")?)
+    };
+    let (target, client) = connect().await?;
     let handle = client.get_workflow_handle::<DashboardUpdate>(id);
     let query = handle.query(DashboardUpdate::record, (), WorkflowQueryOptions::default());
-    let text = tokio::time::timeout(RECORD_TIMEOUT, query)
-        .await
-        .map_err(|_| format!("no worker gave the record of request {id} in {RECORD_TIMEOUT:?}"))?
-        .map_err(|e| match &e {
-            // A failed query reaches the client as an invalid argument with the handler's
-            // message; the server's own refusal of a query's arguments is printed bare as well.
-            WorkflowQueryError::Rpc(failed) if failed.code() == Code::InvalidArgument => {
-                format!("no record of request {id}: {}", failed.message())
+    let (answer, standing) = tokio::join!(
+        tokio::time::timeout(RECORD_TIMEOUT, query),
+        ask_standing(&client, id, RECORD_TIMEOUT)
+    );
+    let text = match came(answer.ok()) {
+        Ok(text) => text,
+        Err(unread) => return Ok(finish(no_record(id, &target.namespace, unread, &standing))),
+    };
+    let (text, request) = checked(id, text)?;
+    let place = match name {
+        None => {
+            let mut stdout = io::stdout().lock();
+            (stdout
+                .write_all(text.as_bytes())
+                .and_then(|()| stdout.flush()))
+            .map_err(|e| format!("request {id}: the standard output took no record whole: {e}"))?;
+            "on standard output".to_owned()
+        }
+        Some(name) => {
+            let named = request.is_result(out);
+            if named.map_err(|e| format!("{}: not compared with the result: {e}", out.display()))? {
+                return Err(format!(
+                    "{}: --out names the result of request {id}; no record was written; \
+                     choose a separate output file",
+                    out.display()
+                ));
             }
-            _ => format!("no record of request {id}: {e}"),
-        })?;
+            replace(out, name, request.result(), &text)?;
+            format!("at {}", out.display())
+        }
+    };
+    Ok(finish(ended_by_engine(id, &place, &standing)))
+}
+
+/// The read-out `text` that a worker returned, held to the workflow's `READ_OUT_CAP` by its size,
+/// as a worker of an earlier build does not hold it, with the request it carries.
+fn checked(id: &str, text: String) -> Result<(String, Request), String> {
+    let text = workflow::capped(text)
+        .map_err(|refused| format!("no record of request {id}: {refused}; {REFUSED_ALIKE}"))?;
     let request = factory_runtime::update::record::request_of(&text)
         .map_err(|e| format!("the record of request {id} carries no request that reads: {e}"))?;
-    let named = request.is_result(out);
-    if named.map_err(|e| format!("{}: not compared with the result: {e}", out.display()))? {
-        return Err(format!(
-            "{}: --out names the result of request {id}; no record was written; \
-             choose a separate output file",
-            out.display()
-        ));
+    Ok((text, request))
+}
+
+/// Says `line`, where there is one, behind `factory-runtime: ` on standard error, and ends at
+/// `status`.
+fn finish((status, line): (u8, Option<String>)) -> ExitCode {
+    if let Some(line) = line {
+        say(io::stderr(), &format!("factory-runtime: {line}"));
     }
-    replace(out, name, request.result(), &text).map(|()| ExitCode::SUCCESS)
+    ExitCode::from(status)
+}
+
+/// The status of `record` behind a record it wrote at `place`, and its line: 0 where the update
+/// is open or ended by its reply, 1 where the engine ended it, and 3 where the engine gave no
+/// word of it.
+fn ended_by_engine(id: &str, place: &str, standing: &Standing) -> (u8, Option<String>) {
+    let no_word = |why: &str| {
+        let line = format!(
+            "request {id}: the record stands {place}, and the engine gave no word of whether the \
+             update is open or ended ({why}); the same command again asks both"
+        );
+        (3, Some(line))
+    };
+    match standing {
+        Standing::Open | Standing::Replied => (0, None),
+        Standing::Ended { how, at } => {
+            let line = format!(
+                "request {id}: {}; the record {place} is as its last task left it, and nothing it \
+                 names open is waited for",
+                engine_ended(how, *at)
+            );
+            (1, Some(line))
+        }
+        Standing::Absent => no_word("the engine's question found no update of this id"),
+        Standing::NoWord(why) => no_word(why),
+    }
+}
+
+/// The status of `record` where no record came, and its line: 1 where the update refused the
+/// read or the namespace holds no update of the id, and 3 where no record came otherwise, with
+/// the engine's end where it ended the update.
+fn no_record(
+    id: &str,
+    namespace: &str,
+    unread: Unread,
+    standing: &Standing,
+) -> (u8, Option<String>) {
+    let absent =
+        format!("no record of request {id}: the namespace {namespace} holds no update of this id");
+    match (unread, standing) {
+        (Unread::Refused(why), _) => {
+            let line = format!("no record of request {id}: {why}; {REFUSED_ALIKE}");
+            (1, Some(line))
+        }
+        (Unread::Absent, _) | (_, Standing::Absent) => (1, Some(absent)),
+        (Unread::Nothing(why), standing) => {
+            let ended = match standing {
+                Standing::Ended { how, at } => format!("; {}", engine_ended(how, *at)),
+                _ => String::new(),
+            };
+            let line = format!(
+                "request {id}: {why}; a running worker of the namespace {namespace} returns the \
+                 record, of an ended update as well{ended}"
+            );
+            (3, Some(line))
+        }
+    }
 }
 
 /// How many lookups [`replace`] makes of `out`, where an entry comes to stand behind each.
@@ -787,15 +1089,21 @@ async fn connect() -> Result<(Target, Client), String> {
 /// second behind it, so a command started in that second is refused once; and a later failure
 /// of the engine library's own validation of the namespace is not covered.
 async fn hold_namespace(target: &Target, client: &Client) -> Result<(), String> {
+    held(target, ask_namespace(target, client).await)
+}
+
+/// The server's answer to the question for the namespace that `target` names, which `transfer`
+/// reads as well, since it tells a missing namespace from a call with no outcome.
+async fn ask_namespace(target: &Target, client: &Client) -> Result<(), tonic::Status> {
     let asked = DescribeNamespaceRequest {
         namespace: target.namespace.clone(),
         ..Default::default()
     };
-    let answered = client
+    client
         .clone()
         .describe_namespace(tonic::Request::new(asked))
-        .await;
-    held(target, answered.map(|_| ()))
+        .await
+        .map(|_| ())
 }
 
 /// What the server's answer to that question makes of the command: it goes on where the server
@@ -812,11 +1120,7 @@ fn held(target: &Target, answered: Result<(), tonic::Status>) -> Result<(), Stri
             target.address, target.namespace
         ));
     }
-    // A server's message is outside input: no control character of it reaches the terminal.
-    let answer = match status.message() {
-        "" => status.code().description().to_owned(),
-        message => message.escape_debug().to_string(),
-    };
+    let answer = told(&status);
     Err(format!(
         "the server at {} did not confirm the namespace {}: {answer}",
         target.address, target.namespace
@@ -844,6 +1148,7 @@ fn words(flag: &str, command: &str) -> Result<Vec<String>, String> {
 mod tests {
     use super::*;
     use std::cell::Cell;
+    use std::time::UNIX_EPOCH;
 
     thread_local!(static RIVAL: Cell<Option<u32>> = const { Cell::new(None) });
     thread_local!(static WATCHED: Cell<Option<std::path::PathBuf>> = const { Cell::new(None) });
@@ -857,20 +1162,217 @@ mod tests {
         assert!(USAGE.contains(&format!("a run that reaches its {secs} seconds")));
     }
 
-    /// A transfer that the server refuses names the server's message with its line break and
-    /// escape escaped, on one line; another error is no outcome. Rejects the message printed as
-    /// it came (the merge's read, finding 4).
+    /// A transfer that the update or the server refuses names the reason with its line break and
+    /// escape escaped, on one line: the update's reason, the server's refusal of the arguments
+    /// and its failed precondition, which it gives at its bound of updates, each with the
+    /// runtime's words behind the server's message and no word of a repeat on the bound. A rate
+    /// limit and an address that does not answer are no outcome, each with its own words. Rejects
+    /// a message printed as it came (the merge's read, finding 4), a refusal at the bound read as
+    /// no outcome (issue 127, point 1), and a rate limit told as a lost server.
     #[test]
     fn a_refused_transfer_names_the_servers_message_with_no_control_character() {
+        let forged = r"busy\nfactory-runtime: \u{1b}[2J";
         let status = |code| tonic::Status::new(code, "busy\nfactory-runtime: \x1b[2J");
+        let failure = temporalio_common::protos::temporal::api::failure::v1::Failure {
+            message: "busy\nfactory-runtime: \x1b[2J".to_owned(),
+            ..Default::default()
+        };
+        let told = refusal(WorkflowUpdateError::Failed(Box::new(failure))).ok();
+        assert_eq!(told.as_deref(), Some(forged));
+        let told = refusal(WorkflowUpdateError::Rpc(status(Code::InvalidArgument))).ok();
+        let arguments = format!(
+            "the server refused the call's arguments ({forged}); the same command again is \
+             refused alike"
+        );
+        assert_eq!(told, Some(arguments));
+        let told = refusal(WorkflowUpdateError::Rpc(status(Code::FailedPrecondition))).ok();
+        let bound = format!(
+            "the server refused the transfer ahead of the record ({forged}), as it refuses each \
+             update of one duty behind its bound of updates, 2000 by its default; the duty \
+             stands as the record shows it, and its holder's answer and its deadlines still move \
+             it"
+        );
+        assert_eq!(told, Some(bound));
         for error in [
+            WorkflowUpdateError::Rpc(status(Code::Unavailable)),
+            WorkflowUpdateError::Rpc(status(Code::ResourceExhausted)),
             WorkflowUpdateError::NotFound(status(Code::NotFound)),
-            WorkflowUpdateError::Rpc(status(Code::InvalidArgument)),
         ] {
-            let told = refusal(error).ok();
-            assert_eq!(told.as_deref(), Some(r"busy\nfactory-runtime: \u{1b}[2J"));
+            assert!(refusal(error).is_err());
         }
-        assert!(refusal(WorkflowUpdateError::Rpc(status(Code::Unavailable))).is_err());
+        let address = "127.0.0.1:7233";
+        let limited = "the transfer has no outcome: the server at 127.0.0.1:7233 held the call \
+                       back at its rate limit (namespace rate limit exceeded); the same command \
+                       again, a moment later, returns its outcome";
+        let rate = tonic::Status::new(Code::ResourceExhausted, "namespace rate limit exceeded");
+        assert_eq!(unanswered(address, &rate), limited);
+        let silent = "the transfer has no outcome: the server at 127.0.0.1:7233 does not answer \
+                      (The service is currently unavailable); the same command again returns its \
+                      outcome once it answers";
+        let gone = tonic::Status::new(Code::Unavailable, "");
+        assert_eq!(unanswered(address, &gone), silent);
+    }
+
+    /// A describe reply of an update with the server's number `status` and the close time
+    /// 2026-12-21T10:00:00.123Z, 1797847200 seconds and 123 milliseconds since the epoch, worked
+    /// by hand.
+    fn closed(status: i32) -> DescribeWorkflowExecutionResponse {
+        let mut reply = described(Some(status));
+        let info = reply.workflow_execution_info.as_mut().unwrap();
+        let mut at = info.close_time.take().unwrap_or_default();
+        (at.seconds, at.nanos) = (1_797_847_200, 123_000_000);
+        info.close_time = Some(at);
+        reply
+    }
+
+    /// The engine's word of an update by the server's own numbers: 1 running and 8 paused are
+    /// open, 2 completed ended by its reply, and 3 failed, 4 canceled, 5 terminated and 7 timed
+    /// out ended by the engine, each with its close time; a reply that tells neither is no word.
+    /// Rejects an ended update read as open, which `record` would end at 0 (the ticket's plausible
+    /// failure), and an update that failed at a stage, which the engine holds as completed, read
+    /// as ended by the engine.
+    #[test]
+    fn the_engines_word_of_an_update_tells_open_ended_by_its_reply_and_ended_by_the_engine() {
+        let at = Some(UNIX_EPOCH + Duration::new(1_797_847_200, 123_000_000));
+        let ended = |how| Standing::Ended { how, at };
+        let told = [
+            (1, Standing::Open),
+            (8, Standing::Open),
+            (2, Standing::Replied),
+            (3, ended("its reply's attempts failed")),
+            (4, ended("cancelled")),
+            (5, ended("terminated")),
+            (7, ended("timed out")),
+        ];
+        for (status, standing) in told {
+            assert_eq!(standing_of(&closed(status)), standing, "status {status}");
+        }
+        let neither = Standing::NoWord("the engine's answer tells neither open nor ended".into());
+        assert_eq!(standing_of(&described(None)), neither);
+        assert_eq!(standing_of(&described(Some(0))), neither);
+        let line = "the engine ended this update with no reply (terminated at \
+                    2026-12-21T10:00:00.123Z)";
+        assert_eq!(engine_ended("terminated", at), line);
+        let line = "the engine ended this update with no reply (cancelled)";
+        assert_eq!(engine_ended("cancelled", None), line);
+    }
+
+    /// `record`'s ends behind a record it wrote, each line written here by hand from the ticket's
+    /// table: 0 with no line where the update is open or ended by its reply; 1 where the engine
+    /// ended it, with how, when and that nothing the record names open is waited for; 3 where the
+    /// engine gave no word. Rejects an update the engine ended read as `held` at status 0 (the
+    /// ticket's plausible failure) and a missing word told as a settled end.
+    #[test]
+    fn a_written_record_ends_by_the_engines_word_of_its_update() {
+        let at = Some(UNIX_EPOCH + Duration::new(1_797_847_200, 123_000_000));
+        let place = "at /requests/record.json";
+        assert_eq!(ended_by_engine("u-1", place, &Standing::Open), (0, None));
+        assert_eq!(ended_by_engine("u-1", place, &Standing::Replied), (0, None));
+        let terminated = Standing::Ended {
+            how: "terminated",
+            at,
+        };
+        let line = "request u-1: the engine ended this update with no reply (terminated at \
+                    2026-12-21T10:00:00.123Z); the record at /requests/record.json is as its \
+                    last task left it, and nothing it names open is waited for";
+        assert_eq!(
+            ended_by_engine("u-1", place, &terminated),
+            (1, Some(line.to_owned()))
+        );
+        let line = "request u-1: the record stands on standard output, and the engine gave no \
+                    word of whether the update is open or ended (no answer in 15s); the same \
+                    command again asks both";
+        let silent = Standing::NoWord("no answer in 15s".to_owned());
+        let told = ended_by_engine("u-1", "on standard output", &silent);
+        assert_eq!(told, (3, Some(line.to_owned())));
+    }
+
+    /// `record`'s ends where no record came: 1 for the update's refusal, escaped, and for an id
+    /// the namespace does not hold; 3 where none came in the bound, with the engine's end where
+    /// it ended the update. Rejects a read of an update the engine ended with no worker told as a
+    /// settled refusal, and a line at status 1 that ends in the engine's words.
+    #[test]
+    fn a_read_with_no_record_ends_at_1_for_a_refusal_and_at_3_where_none_came() {
+        let at = Some(UNIX_EPOCH + Duration::new(1_797_847_200, 123_000_000));
+        let ended = Standing::Ended {
+            how: "timed out",
+            at,
+        };
+        let none = came(None).unwrap_err();
+        let line = "request u-1: no worker gave the record in 15s; a running worker of the \
+                    namespace ns returns the record, of an ended update as well; the engine \
+                    ended this update with no reply (timed out at 2026-12-21T10:00:00.123Z)";
+        assert_eq!(
+            no_record("u-1", "ns", none, &ended),
+            (3, Some(line.to_owned()))
+        );
+        let none = came(None).unwrap_err();
+        let line = "request u-1: no worker gave the record in 15s; a running worker of the \
+                    namespace ns returns the record, of an ended update as well";
+        let told = no_record("u-1", "ns", none, &Standing::Replied);
+        assert_eq!(told, (3, Some(line.to_owned())));
+        let missing = tonic::Status::new(Code::NotFound, "workflow not found for ID: u-1");
+        let absent = came(Some(Err(WorkflowQueryError::NotFound(missing)))).unwrap_err();
+        let line = "no record of request u-1: the namespace ns holds no update of this id";
+        let told = no_record("u-1", "ns", absent, &Standing::Absent);
+        assert_eq!(told, (1, Some(line.to_owned())));
+        let failed = tonic::Status::new(Code::InvalidArgument, "field `id`:\n\x1b[2J");
+        let refused = came(Some(Err(WorkflowQueryError::Rpc(failed)))).unwrap_err();
+        let line = r"no record of request u-1: field `id`:\n\u{1b}[2J; the same command again is refused alike";
+        let told = no_record("u-1", "ns", refused, &Standing::Open);
+        assert_eq!(told, (1, Some(line.to_owned())));
+        let busy = tonic::Status::new(Code::Unavailable, "busy");
+        let other = came(Some(Err(WorkflowQueryError::Rpc(busy)))).unwrap_err();
+        assert_eq!(no_record("u-1", "ns", other, &Standing::Open).0, 3);
+    }
+
+    /// A read-out above the cap that a worker of an earlier build returned is refused by its
+    /// size, with the cap in its line: a string of 1,048,575 letters is 1,048,577 bytes as a JSON
+    /// string with its two quotes, two above the cap. Rejects a read-out of any size written as
+    /// it came (item 19's rows C4 and C5).
+    #[test]
+    fn a_read_out_above_the_cap_is_refused_by_its_size() {
+        let text = "a".repeat(1_048_575);
+        let line = "no record of request u-1: the record's encoded answer holds 1048577 bytes, \
+                    above the cap of 1048576 bytes; the same command again is refused alike";
+        assert_eq!(checked("u-1", text).err().as_deref(), Some(line));
+    }
+
+    /// `transfer`'s taken line and its three sentences where no open update of the id stands,
+    /// each written here by hand from the ticket: the record's word for the state and the path of
+    /// the holder's instruction beside the result; ended by its reply, ended by the engine, or
+    /// none of the id in the namespace. Rejects a line in the engine's words for an update.
+    #[test]
+    fn a_transfer_tells_its_taken_version_and_why_it_moved_nothing() {
+        let line = "request u-1: version 2, moving to kai; the record reads moving until the \
+                    install has returned, and then kai's instruction stands at \
+                    assignments/kai/u-1.md beside the result, where the assignment is open";
+        assert_eq!(taken("u-1", 2, "kai"), line);
+        let at = Some(UNIX_EPOCH + Duration::new(1_797_847_200, 123_000_000));
+        let told = [
+            (
+                Standing::Replied,
+                "the update has ended by its reply, and an ended update takes no transfer: its \
+                 result stands at the result's path its request named",
+            ),
+            (
+                Standing::Ended {
+                    how: "cancelled",
+                    at,
+                },
+                "the engine ended this update with no reply (cancelled at \
+                 2026-12-21T10:00:00.123Z), and an ended update takes no transfer",
+            ),
+            (
+                Standing::Absent,
+                "the namespace ns holds no update of this id, and the transfer moved nothing",
+            ),
+        ];
+        for (standing, line) in told {
+            let said = unmoved("ns", &standing);
+            assert_eq!(said, line);
+            assert!(!said.to_lowercase().contains("workflow"), "{said}");
+        }
     }
 
     /// A describe reply with the server's own number `status` for its update, or with no

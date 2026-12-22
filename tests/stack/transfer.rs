@@ -159,7 +159,7 @@ async fn of_two_transfers_that_expect_one_version_exactly_one_is_taken() {
     };
     assert!(case
         .said(winner)
-        .contains(&format!("version 2, held by {winner}")));
+        .contains(&format!("version 2, moving to {winner}")));
     let refused = "expected version 1, the duty stands at version 2";
     assert!(case.said(loser).contains(refused), "{}", case.said(loser));
 
@@ -454,7 +454,7 @@ async fn one_task_hands_the_duty_on(id: &str, way: Way) {
     } else {
         let status = case.transfer(id, "kai", 2).wait(far).await;
         assert!(status.success(), "{}", case.said("kai"));
-        assert!(case.said("kai").contains("version 3, held by kai"));
+        assert!(case.said("kai").contains("version 3, moving to kai"));
     }
 }
 
@@ -524,7 +524,7 @@ async fn one_task_with_a_transfer_that_expects_the_handoffs_version() {
     let Some(out) = one_task(&mut case, id, Way::Behind, far).await else {
         return;
     };
-    assert!(case.said("kai").contains("version 3, held by kai"));
+    assert!(case.said("kai").contains("version 3, moving to kai"));
     let moved = [
         (1, "ada", "accepted"),
         (2, "lin", "deadline"),
@@ -560,7 +560,7 @@ async fn a_first_task_behind_the_handoff_installs_the_records_version_alone() {
         "transfer ended with {status}: {}",
         case.said("kai")
     );
-    assert!(case.said("kai").contains("version 3, held by kai"));
+    assert!(case.said("kai").contains("version 3, moving to kai"));
     case.instruction(id, "kai", until).await;
     case.answer_as(id, "kai", 3, until).await;
     let status = request.wait(until).await;
@@ -628,7 +628,7 @@ async fn a_transfer_behind_the_handoff_keeps_the_requests_deadline() {
         "transfer ended with {status}: {}",
         case.said("kai")
     );
-    assert!(case.said("kai").contains("version 3, held by kai"));
+    assert!(case.said("kai").contains("version 3, moving to kai"));
     let instruction = case.instruction(id, "kai", started + deadline).await;
     assert!(instruction.contains("- authority: 3\n"), "{instruction}");
     let status = request.wait(started + deadline + duty).await;
@@ -677,6 +677,10 @@ async fn a_transfer_with_no_outcome_ends_at_3_and_the_same_command_settles_it() 
 
     let status = case.transfer(id, "kai", 1).wait(until).await;
     assert_eq!(status.code(), Some(3), "{}", case.said("kai"));
+    let unsettled = "factory-runtime: request transfer-no-worker: the transfer is neither taken \
+                     nor refused yet: no outcome came in 15s; the same command again returns its \
+                     outcome, and record shows the version only where it was taken\n";
+    assert_eq!(case.log("transfer-kai"), unsettled);
     case.start_worker();
     let again = case.transfer(id, "kai", 1).wait(until).await;
     assert!(again.success(), "{}", case.said("kai"));
@@ -987,7 +991,7 @@ async fn a_transfer_in_one_task_with_the_applications_end_applies_once() {
         "transfer ended with {status}: {}",
         case.said("kai")
     );
-    assert!(case.said("kai").contains("version 2, held by kai"));
+    assert!(case.said("kai").contains("version 2, moving to kai"));
     let status = request.wait(until).await;
 
     assert!(status.success(), "request ended with {status}");

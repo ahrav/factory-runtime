@@ -78,9 +78,11 @@ async fn refused_read(
     let ended = (result.outcome, result.answered_by.as_deref());
     assert_eq!(ended, (Outcome::Completed, Some("ada")));
     let said = fs::read_to_string(case.path("record.log")).expect("read the reader's log");
+    // The worker's refusal reaches the command as the server's message, which the command
+    // escapes as `str::escape_debug` does, its apostrophe among it.
     let refusal = format!(
-        "factory-runtime: no record of request {id}: the record's encoded answer holds {bytes} \
-         bytes, above the cap of 1048576 bytes\n"
+        "factory-runtime: no record of request {id}: the record\\'s encoded answer holds {bytes} \
+         bytes, above the cap of 1048576 bytes; the same command again is refused alike\n"
     );
     assert_eq!(said, refusal);
     let written = fs::read_to_string(case.path("record.json")).ok();

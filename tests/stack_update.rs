@@ -11,7 +11,8 @@
 //! from the request's start by the request's own deadlines; the cases set no time bound of their
 //! own, save the 30 seconds of a command in a namespace that the server does not hold, of a
 //! worker stopped with no update and of the README script's runs behind its first, which no
-//! request bounds, the 10 seconds in which the script's processes end behind it, and those that
+//! request bounds, the 5 seconds of a read of an id that the namespace never held, the 10
+//! seconds in which the script's processes end behind it, and those that
 //! the cases of the stop (`stack/signals.rs`) name, and the made delays are case 5's, ahead of
 //! its worker's start, the second that the applier of case 9 and of the hangup case takes, in
 //! which the signal reaches its worker, those that the cases of the stop name, and the two
@@ -32,6 +33,8 @@ mod address;
 mod driver;
 #[path = "stack/effect.rs"]
 mod effect;
+#[path = "stack/ends.rs"]
+mod ends;
 #[path = "stack/load.rs"]
 mod load;
 #[path = "stack/outage.rs"]
