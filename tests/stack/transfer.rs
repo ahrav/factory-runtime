@@ -956,11 +956,14 @@ exec sh \"$(dirname \"$0\")/apply.sh\" \"$@\"
 /// application, no worker takes workflow tasks while it runs, and a transfer to `kai` that
 /// expects version 1 reaches the update ahead of its end. The next workflow worker takes both in
 /// one task: the transfer ends at 0 with version 2 and reads ahead of the end (the parent's D4
-/// and D5), so the application's entry stays `unknown` and its end counts for nothing; behind
-/// the install's return the target is read ahead of any application under version 2 (E1), the
-/// read finds the change, and the update completes in the owner's name with the change once and
-/// no second application. Rejects a late completion that is counted, and a second application
-/// behind one of unknown end with no read.
+/// and D5), so the application's entry stays `unknown` and its end counts for nothing; the
+/// transfer took the update back to the assignment, so its line says that an instruction is laid
+/// for `kai`; behind the install's return the target is read ahead of any application under
+/// version 2 (E1), the read finds the change, and the update completes in the owner's name with
+/// the change once and no second application. Rejects a late completion that is counted, a
+/// second application behind one of unknown end with no read, and a taken outcome that carries
+/// the stage that was open ahead of the transfer, under which the line says that `kai` is asked
+/// nothing.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_transfer_in_one_task_with_the_applications_end_applies_once() {
@@ -989,7 +992,12 @@ async fn a_transfer_in_one_task_with_the_applications_end_applies_once() {
         "transfer ended with {status}: {}",
         case.said("kai")
     );
-    assert!(case.said("kai").contains("version 2, moving to kai"));
+    let laid = format!(
+        "request {id}: version 2, moving to kai; the record reads moving until the install has \
+         returned, and then an instruction is laid for kai at assignments/kai/{id}.md beside the \
+         result\n"
+    );
+    assert_eq!(case.out("transfer-kai"), laid);
     let status = request.wait(until).await;
 
     assert!(status.success(), "request ended with {status}");

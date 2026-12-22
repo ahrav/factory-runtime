@@ -975,8 +975,15 @@ async fn transfer(id: &str, to: &str, expect: u64) -> Result<ExitCode, String> {
         Ok(outcome) => outcome,
         Err(unsettled) => return Ok(tell(unsettle(&client, &target, id, unsettled).await)),
     };
-    match judge(&call, &second, true) {
-        Judged::Told(line) | Judged::Below { marked: line, .. } => Ok(tell(line)),
+    Ok(tell(settled(&call, &second)))
+}
+
+/// The end of a call by the `outcome` that stands under its further id, which the call sent or
+/// asked for: that outcome's own line by [`judge`], where a refusal says that the further id is
+/// spent, and nothing is sent behind it.
+fn settled(call: &Call<'_>, outcome: &Transferred) -> Told {
+    match judge(call, outcome, true) {
+        Judged::Told(line) | Judged::Below { marked: line, .. } => line,
     }
 }
 
@@ -2490,9 +2497,11 @@ mod tests {
     /// A refusal by value as `transfer` reads it: its own names the version it was judged at; an
     /// earlier call's reads in the past tense behind `replayed`, and where it was judged below the
     /// expected version the call may send it again; a refusal of the further id says that it is
-    /// spent and what remains. Rejects a replayed refusal judged at the expected version or above
-    /// sent again, and a second sending behind a refusal of the call's own (the ticket's A1: the
-    /// further id is sent only behind a replayed refusal).
+    /// spent and what remains, as the call's end by that id's outcome reads it. Rejects a replayed
+    /// refusal judged at the expected version or above sent again, a second sending behind a
+    /// refusal of the call's own (the ticket's A1: the further id is sent only behind a replayed
+    /// refusal), and the further id's outcome read as a first one, whose refusal names no spent
+    /// id.
     #[test]
     fn a_refusal_names_the_version_it_was_judged_at_and_a_low_replay_may_be_sent_again() {
         let refused = |reason: &str, token: &str, version| Transferred::Refused {
@@ -2527,12 +2536,12 @@ mod tests {
                      3: expected version 2, the duty stands at version 3; what remains is the \
                      record, and a move at the version that stands";
         let again = refused("expected version 2, the duty stands at version 3", "t-1", 3);
-        assert_eq!(judge(&call(2), &again, true), Judged::Told(marked(spent)));
+        assert_eq!(settled(&call(2), &again), marked(spent));
         let spent = "request u-1: replayed: an earlier call spent the further id of this \
                      transfer, refused at version 1, where the record said: expected version 2, \
                      the duty stands at version 1; what remains is the record, and a move at the \
                      version that stands";
-        assert_eq!(judge(&call(2), &earlier, true), Judged::Told(marked(spent)));
+        assert_eq!(settled(&call(2), &earlier), marked(spent));
     }
 
     /// The further id is one for an expected version and a name, and no first id takes its
@@ -2564,6 +2573,11 @@ mod tests {
         let text = serde_json::to_string(&input).unwrap();
         assert_eq!(text, r#"{"to":"kai","expect":1,"token":"t-1"}"#);
         assert!(serde_json::from_str::<Transfer>(r#"{"to":"kai","expect":1}"#).is_err());
+        // The token is the call's own: two calls of one process carry two. Rejects a token of
+        // the process id alone, under which a call reads an earlier call's outcome as its own.
+        let first = token();
+        std::thread::sleep(Duration::from_millis(1));
+        assert_ne!(first, token());
         let taken =
             r#"{"accepted":{"version":2,"holder":"kai","token":"t-1","stage":"verification"}}"#;
         let read: Transferred = serde_json::from_str(taken).unwrap();
