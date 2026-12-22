@@ -860,6 +860,8 @@ and writes nothing. A read that
 meets an open task travels, answer or refusal, in that task's message, and the update goes on where
 its own commands and the transfers that task takes leave space for it in the pinned stack's 4 MiB a
 message, with one query buffered for an update; `docs/DECISIONS.md` gives the measured sizes.
+An `--out` that ends with `/` or `/.` names a directory and no file: `record` ends at status 1 with
+that path in its line ahead of any connection, and writes nothing.
 Ahead of any staging `record` checks `--out` in this order: against the result, against the three
 directories the runtime writes beside it, and for a reserved staging name. An `--out` gets the
 line of the first check that refuses it, and each line below follows the program's name on
@@ -947,10 +949,12 @@ but `open` the order of its table in part 11:
   a task by its time, so it reads two tasks at one moment as one (part 11 of the contract).
 - `answers`: each answer the update read: the name and the version it named where it named
   them, when, and `counted`, or `refused` with the reason.
-- `actions`: each install, application and read of the verifier the workflow starts, each one
-  attempt: its number, `install`, `apply` or `verify`, its holder and version, its start and
-  end, `open`, `completed`, `failed`, `refused`, or `unknown` with the `reason` no report of its
-  run came, its evidence, `found` with what a read found of the change and, on an application,
+- `actions`: each install, application and read of the verifier that the record opened, each one
+  attempt that the worker starts, but for an install whose version a further one of the same task
+  overtook: its number, `install`, `apply` or `verify`, its holder and version, its start and
+  end, `open`, `completed`, `failed`, `refused`, or `unknown` with the `reason` its end is not
+  known, as where no report of its run came, its evidence, `found` with what a read found of the
+  change and, on an application,
   what a read behind it found, and, on a read, the revision.
 - `result`: the result as the reply wrote it.
 

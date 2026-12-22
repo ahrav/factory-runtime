@@ -2780,7 +2780,8 @@ fn a_transfer_in_one_task_with_the_applications_end_leaves_that_end_unknown() {
 /// entry stands for an attempt the driver starts (D5), and the driver starts what a task's
 /// handlers made due only behind them, so no application started: no `apply` entry, no read
 /// behind the install, and the result fails at `assignment` with no `answered_by` and no
-/// `effect` (D6). The driver's stand-in reports each read it would start as finding the change
+/// `effect` (D6), while the record keeps the answer as `counted`. The driver's stand-in reports
+/// each read it would start as finding the change
 /// absent. Rejects an entry of an application the driver never started that the transfer ends
 /// `unknown` (panel finding C21).
 #[test]
@@ -2817,10 +2818,53 @@ fn an_answer_and_a_transfer_in_one_task_start_no_application() {
     let actions = out["actions"].as_array().expect("the actions");
     let kinds: Vec<Value> = actions.iter().map(|a| a["kind"].clone()).collect();
     assert_eq!(kinds, ["install"], "{out}");
+    assert_eq!(out["answers"][0]["verdict"], "counted", "{out}");
     let result = &out["result"];
     assert_eq!(result["failed_stage"], "assignment", "{out}");
     assert!(result.get("answered_by").is_none(), "{out}");
     assert!(result.get("effect").is_none(), "{out}");
+}
+
+/// Group 2: one task that takes two versions, the duty's handoff to the successor and a transfer
+/// to a third name that expects it: the driver starts what the record names behind the task, so
+/// `open` names the install of version 3 alone, and the entry of version 2's install, which no
+/// worker started, reads `unknown`. By hand: installs 1 `unknown` and 2 `open`. Rejects a record
+/// that names both installs, or the overtaken one, open (issue 90, pull request 54's later round,
+/// C15).
+#[test]
+fn an_install_overtaken_in_its_own_task_reads_unknown_and_is_named_no_longer() {
+    let events = vec![Event::Due(Deadline::Duty), transfer("kai", 2)];
+    let moved = record::task(accepted(), events, at(DUTY_SECONDS));
+    let installs: Vec<Open> = record::open(&moved)
+        .into_iter()
+        .filter(|action| matches!(action, Open::Install { .. }))
+        .collect();
+    let third = Open::Install {
+        number: 2,
+        version: 3,
+        closing: false,
+    };
+    assert_eq!(installs, [third]);
+    let out = read_out(&moved);
+    let entry = |n: usize| {
+        let entry = &out["actions"][n];
+        (entry["version"].as_u64(), entry["outcome"].as_str())
+    };
+    assert_eq!(out["actions"].as_array().map(Vec::len), Some(2), "{out}");
+    assert_eq!(entry(0), (Some(2), Some("unknown")), "{out}");
+    assert_eq!(entry(1), (Some(3), Some("open")), "{out}");
+}
+
+/// A timer's event that comes ahead of its due moment changes nothing: the record behind the
+/// duty's or the request's, a nanosecond ahead of the duty's deadline, equals the accepted one.
+/// Rejects a record that takes a timer's event for its due moment, which hands the duty on or
+/// fails the update early (issue 41, round 1's C28).
+#[test]
+fn a_timers_event_ahead_of_its_due_moment_changes_nothing() {
+    for deadline in [Deadline::Duty, Deadline::Request] {
+        let early = record::transition(accepted(), &Event::Due(deadline), ahead(DUTY_SECONDS));
+        assert_eq!(early, accepted(), "{deadline:?}");
+    }
 }
 
 /// Group 2: two tasks at one moment: in the first the owner's answer counts and the driver

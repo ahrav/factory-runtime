@@ -96,8 +96,8 @@ impl Request {
     /// NUL, as a value of `path`; a text that is not one JSON object, as such, with no field
     /// named; and, each by the field's name, another version, a repeated field, a missing field,
     /// a value of another type, an empty string, a string with a NUL in it and an unknown field.
-    /// Ahead of the text's reading it refuses a text of more than 196,608 bytes, by `text`, and a
-    /// path of more than 4,096 bytes, by `path`.
+    /// Ahead of the text's reading it refuses a path of more than 4,096 bytes, by `path`, and then
+    /// a text of more than 196,608 bytes, by `text`.
     ///
     /// The text's relative paths are read against the directory of the file's path and come out
     /// absolute. `owner` and `successor` are a pair that the request may leave out whole: one
@@ -576,11 +576,13 @@ fn too_long(found: impl std::fmt::Display) -> FormatError {
 }
 
 /// The file at `path` as a reader of the runtime takes it: its path made absolute against the
-/// working directory, and its text, read whole as UTF-8 text and no further than one byte above
-/// the text's bound of 196,608 bytes. A longer file is refused by `text`, with its whole size
+/// working directory, and its text. The file's bytes are read no further than one byte above the
+/// text's bound of 196,608 bytes, judged by their count, and decoded as UTF-8 text only then. A
+/// longer file is refused by `text`, with its whole size
 /// where a regular file states one; a path that, made absolute, is not UTF-8 text, a failed read
 /// and bytes that are not UTF-8 text are refused with [`FormatError::Io`], which names the path.
-/// It opens `path` as the caller names it, with no check of its type: a FIFO there blocks the read
+/// It opens the path so made absolute, which drops a `.` and a doubled separator and nothing
+/// else, with no check of its type: a FIFO there blocks the read
 /// until a writer opens it, and a symbolic link is followed; the file is the caller's to name. The
 /// request's and the limits' files are read by it.
 pub fn read_text(path: &Path) -> Result<(String, String), FormatError> {

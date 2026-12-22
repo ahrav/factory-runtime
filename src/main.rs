@@ -123,7 +123,7 @@ holder or the hold's file to remove, and one whose id's instruction stands besid
 starts nothing. Beside the result, the files of a failed application or verification stand
 under runs/<id>/, and any instruction that a failed assignment laid under assignments/.
 answer: prints that the server took the answer; the result's answered_by names whose answer
-counted.
+counted last.
 transfer: ends at 0 where the record took the next version and its holder, at 1 where the
 update or the server refused it or no open update of the id stands, and at 3 where no outcome
 came in 15 seconds, which the same command again returns.
@@ -940,7 +940,8 @@ fn reasons(request: &Request, stage: Stage) -> String {
 
 /// Sends one answer in the name `name`, naming the authority version `authority` where given, to
 /// the update of the request `id`. The server's taking it completes nothing: the record judges
-/// it, the result's `answered_by` names whose answer counted, and the line this prints on its
+/// it, the result's `answered_by` names whose answer counted last where an application started,
+/// and the line this prints on its
 /// standard output says so.
 async fn answer(id: &str, name: &str, authority: Option<u64>) -> Result<ExitCode, String> {
     check_id("id", id).map_err(|e| format!("--request: {e}"))?;
@@ -962,7 +963,9 @@ async fn answer(id: &str, name: &str, authority: Option<u64>) -> Result<ExitCode
         &format!(
             "request {id}: the server took the answer of {name}; it counts where {name} is the \
              duty's present holder at {at} and its assignment is open when a worker's task \
-             reads it, and the result's answered_by names whose answer counted"
+             reads it, and then starts an application unless a transfer that the same task reads \
+             behind it takes the duty first; the result's answered_by names whose answer counted \
+             last"
         ),
     );
     Ok(ExitCode::SUCCESS)
@@ -1542,14 +1545,24 @@ fn came(answer: Option<Result<String, WorkflowQueryError>>) -> Result<String, Un
 /// returns the record and whether the engine ended the update. A read-out above the cap that a
 /// worker of an earlier build returned is refused by its size as well. Where the record carries
 /// no request that reads, or `Request::is_result` tells `out` as that request's result, which the
-/// reply lays once, it ends at status 1 ahead of any staging.
+/// reply lays once, it ends at status 1 ahead of any staging, and ahead of any connection where
+/// `out` ends with `/` or `/.` or otherwise names no file.
 /// So it does where `Request::in_trees` places `out` in the runtime's trees, or cannot tell.
 async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
     check_id("id", id).map_err(|e| format!("--request: {e}"))?;
     let name = if out.as_os_str() == "-" {
         None
     } else {
-        Some(out.file_name().ok_or("the --out path names no file")?)
+        let name = out
+            .file_name()
+            .filter(|_| factory_runtime::update::names_a_file(out));
+        Some(name.ok_or_else(|| {
+            format!(
+                "{}: --out names no file, as a path that ends with `/` or `/.` names a directory; no \
+                 record was written; choose a file's path",
+                out.display()
+            )
+        })?)
     };
     let (target, client) = connect().await?;
     let (answer, standing) = in_turn(record_query(&client, id), || {
@@ -1909,7 +1922,7 @@ fn publish(out: &Path, name: &OsStr, result: &Path, text: &str) -> Result<bool, 
         .expect("some staging name is free")
         .map_err(|(staged, e)| format!("{}: {e}", staged.display()))?;
     #[cfg(test)]
-    tests::rival(out);
+    tests::staged(out);
     let renamed = kept.is_some();
     let written = kept
         .map_or(Ok(()), |kept| carry(&file, &kept, out).map(drop))
@@ -2247,8 +2260,10 @@ mod tests {
         assert_eq!([free, own], [nothing.clone(), nothing]);
     }
 
-    thread_local!(static RIVAL: Cell<Option<u32>> = const { Cell::new(None) });
-    thread_local!(static WATCHED: Cell<Option<std::path::PathBuf>> = const { Cell::new(None) });
+    /// A step of a test's own, which takes the output's path.
+    type Step = Box<dyn FnOnce(&Path)>;
+
+    thread_local!(static STAGED: Cell<Option<Step>> = const { Cell::new(None) });
 
     /// The usage names the limit of a run that the worker holds it to. Rejects a usage left at
     /// its old figure where the limit changes.
@@ -2878,16 +2893,18 @@ mod tests {
         assert_eq!(held(&target, Err(forged)), Err(told.to_owned()));
     }
 
-    /// Lays another call's record at `out`, at the mode a test set for it, once.
-    /// Holds, once, that no entry stands at the path a test watches.
-    pub(super) fn rival(out: &Path) {
-        if let Some(watched) = WATCHED.take() {
-            assert!(!watched.exists(), "{} stands", watched.display());
+    /// Runs the step a test set, once, behind the staging file's creation and ahead of its bits,
+    /// its text and its publication at `out`.
+    pub(super) fn staged(out: &Path) {
+        if let Some(step) = STAGED.take() {
+            step(out);
         }
-        if let Some(mode) = RIVAL.take() {
-            fs::write(out, "another record\n").unwrap();
-            fs::set_permissions(out, fs::Permissions::from_mode(mode)).unwrap();
-        }
+    }
+
+    /// Lays another call's record at `out`, at `mode`.
+    fn rival(out: &Path, mode: u32) {
+        fs::write(out, "another record\n").unwrap();
+        fs::set_permissions(out, fs::Permissions::from_mode(mode)).unwrap();
     }
 
     /// Where another call's record comes to stand at `out` between this call's lookup, which saw
@@ -2916,7 +2933,7 @@ mod tests {
             serde_json::json!({ "request": { "path": request, "text": said } })
         );
         let found = [Some(0o400), Some(0o666), None].map(|mode| {
-            RIVAL.set(mode);
+            STAGED.set(mode.map(|mode| Box::new(move |out: &Path| rival(out, mode)) as Step));
             replace(&out, OsStr::new("record.json"), Path::new(""), &text).unwrap();
             let (meta, written) = (fs::metadata(&out).unwrap(), fs::read_to_string(&out));
             let count = fs::read_dir(&dir).unwrap().count();
@@ -3038,13 +3055,17 @@ mod tests {
         let result = dir.join(format!("record.json.{}-0.tmp", std::process::id()));
         let out = dir.join("record.json");
         for _ in 0..2 {
-            WATCHED.set(Some(result.clone()));
+            let result_file = result.clone();
+            STAGED.set(Some(Box::new(move |_| {
+                assert!(!result_file.exists(), "{} stands", result_file.display());
+            })));
             replace(&out, OsStr::new("record.json"), &result, "{}\n").unwrap();
         }
         fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// Files that stand at the first two staging names, the process's own, stay as they were, and
+    /// Files that stand at the first staging name and beside it, the process's own, stay as they
+    /// were, and
     /// the record replaces the file at `out`. Rejects a staging write that truncates or renames
     /// a file it did not create (panel finding C1).
     #[test]
@@ -3075,9 +3096,11 @@ mod tests {
         assert_eq!(count, 3, "the staging file of this call is gone");
     }
 
-    /// The record that replaces an owner-only file at `out` stays owner-only. Rejects a new file
+    /// The record that replaces an owner-only file at `out` stays owner-only, and so is its staging
+    /// file from its creation on, 600 by hand while it has no other bits yet. Rejects a new file
     /// left at the caller's umask, which no usual umask makes read-only for its owner alone
-    /// (panel finding C3).
+    /// (panel finding C3), and a staging file created at the umask's mode and narrowed behind it
+    /// (issue 65, round 2's C8).
     #[test]
     fn replace_keeps_the_permission_bits_of_the_file_it_replaces() {
         let dir = std::env::temp_dir().join(format!("factory-runtime-mode-{}", std::process::id()));
@@ -3085,12 +3108,43 @@ mod tests {
         let out = dir.join("record.json");
         fs::write(&out, "an earlier record\n").unwrap();
         fs::set_permissions(&out, fs::Permissions::from_mode(0o400)).unwrap();
+        let staging = dir.join(format!("record.json.{}-0.tmp", std::process::id()));
+        STAGED.set(Some(Box::new(move |_| {
+            let mode = fs::metadata(&staging).unwrap().mode() & 0o7777;
+            assert_eq!(mode, 0o600, "the staging file's mode at its creation");
+        })));
         replace(&out, OsStr::new("record.json"), Path::new(""), "{}\n").unwrap();
         let mode = fs::metadata(&out).unwrap().permissions().mode() & 0o7777;
         let written = fs::read_to_string(&out).unwrap();
         fs::remove_dir_all(&dir).unwrap();
         assert_eq!(written, "{}\n");
         assert_eq!(mode, 0o400);
+    }
+
+    /// A rename that the file system refuses fails with the output's path, removes this call's
+    /// staging file and leaves the entry that stands: here a directory that takes the place of the
+    /// file at `out` behind the lookup, as no rename puts a file over one. Rejects a failed
+    /// rename reported as success, and one that leaves its staging file (issue 65, round 1's C5
+    /// and round 2's C7).
+    #[test]
+    fn replace_behind_a_refused_rename_leaves_no_staging_file_and_says_so() {
+        let root = std::env::temp_dir();
+        let dir = root.join(format!("factory-runtime-refused-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let out = dir.join("record.json");
+        fs::write(&out, "an earlier record\n").unwrap();
+        STAGED.set(Some(Box::new(|out: &Path| {
+            fs::remove_file(out).unwrap();
+            fs::create_dir(out).unwrap();
+            fs::write(out.join("kept"), "").unwrap();
+        })));
+        let refused = replace(&out, OsStr::new("record.json"), Path::new(""), "{}\n");
+        let count = fs::read_dir(&dir).unwrap().count();
+        let kept = out.join("kept").exists();
+        fs::remove_dir_all(&dir).unwrap();
+        let refused = refused.unwrap_err();
+        assert!(refused.starts_with(out.to_str().unwrap()), "{refused}");
+        assert_eq!((count, kept), (1, true));
     }
 
     /// A link at `out` to an owner-only record is replaced by a file of its target's bits, and

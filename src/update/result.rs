@@ -146,7 +146,7 @@ pub(crate) fn holds_result(path: &Path) -> bool {
 
 /// Whether `path`, as spelled, ends with a file name: not with `/` or `/.`, which name a
 /// directory.
-pub(crate) fn names_a_file(path: &Path) -> bool {
+pub fn names_a_file(path: &Path) -> bool {
     path.file_name().is_some_and(|name| {
         let name = name.as_encoded_bytes();
         path.as_os_str().as_encoded_bytes().ends_with(name)

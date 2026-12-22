@@ -29,7 +29,9 @@
 //! attempt, and the record counts them (D5): [`ATTEMPTS`] of each kind under a version, a read
 //! counted behind the latest application. An entry ends once: `completed`, `refused` or
 //! `failed` by the runner's report, or `unknown` where no report came, its bound passed, its
-//! heartbeat missed, or the duty moved or ended while it was open; a later end counts for
+//! heartbeat missed, or the duty moved or ended while it was open, and where its report tells no
+//! end of its command's group: a run stopped at its limit or lost, and an application whose
+//! signal to that group was refused at its end; a later end counts for
 //! nothing. Behind an application that ended `failed` or `unknown`, the next action on the
 //! target, once no install is due, is a read: one that states the change present completes the
 //! update, one that states it absent alone lets a further application start, and an
@@ -535,8 +537,9 @@ struct Answer {
 }
 
 /// An install, an application or a read the record opened, which the driver starts as one
-/// engine attempt. Its `outcome` reads `open`, `completed`, `failed`, `refused`, or `unknown`,
-/// with the `reason` no report came; `found` states what a read stated of the change and, on an
+/// engine attempt, but for an install whose version a further one of its own task overtook. Its
+/// `outcome` reads `open`, `completed`, `failed`, `refused`, or `unknown`,
+/// with the `reason` its end is not known; `found` states what a read stated of the change and, on an
 /// application, what the read behind it found.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -2621,7 +2624,9 @@ pub fn safe_pause(record: &Record) -> Result<(), String> {
 /// ahead of that deadline, with their last error; an end behind it counts for nothing. Last, as the
 /// driver's step that starts what the record
 /// names, it opens the action that is due, so an entry stands only for an action the driver
-/// starts: a transfer or the duty's end in the task of an answer that made an application due
+/// starts, but for an install whose version a further one of this task overtook, which ends
+/// `unknown` and is never started: a transfer or the duty's end in the task of an answer that made
+/// an application due
 /// finds no entry of it (panel finding C21).
 pub fn task(record: Record, mut events: Vec<Event>, at: SystemTime) -> Record {
     events.sort_by_key(Event::place);

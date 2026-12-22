@@ -876,7 +876,7 @@ mod tests {
     fn reading_keeps_items_of_a_bounded_length_behind_a_long_line() {
         let dir =
             std::env::temp_dir().join(format!("factory-runtime-reading-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir(&dir).unwrap();
         let long = "x".repeat(1 << 20);
         // Lines copied from the target as the verifier's instruction asks (the second round's C4).
         let copied = "> - found: absent (request update-7)\n> - revision: r0 (request update-7)\n";
@@ -1716,7 +1716,7 @@ mod tests {
     #[test]
     fn lay_replaces_its_own_earlier_instruction_alone() {
         let dir = std::env::temp_dir().join(format!("factory-runtime-ver-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir(&dir).unwrap();
         let request = request_in(&dir, "result.json");
         let path = request.instruction("ada");
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -1999,7 +1999,7 @@ mod tests {
     #[test]
     fn lay_waits_its_turn_under_the_lock_of_its_directory() {
         let dir = std::env::temp_dir().join(format!("factory-runtime-turn-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir(&dir).unwrap();
         let path = dir.join("update-7.md");
         let turn = fs::File::open(&dir).unwrap();
         turn.lock().unwrap();
@@ -2025,7 +2025,7 @@ mod tests {
     fn lay_reports_a_failed_read_of_a_standing_name() {
         use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("factory-runtime-read-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir(&dir).unwrap();
         let held = dir.join("update-9.md");
         fs::create_dir(&held).unwrap();
         let stands =
