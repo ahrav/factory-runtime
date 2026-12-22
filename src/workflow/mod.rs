@@ -653,7 +653,8 @@ fn reported<T: DeserializeOwned + 'static>(error: &ActivityExecutionError) -> Op
 /// that timeout. The server counts that timeout from its own record of the activity's
 /// scheduling, the worker's completion of the workflow task that schedules it, which a late task
 /// puts behind the record's `bound` by up to that task's timeout; the record's timer ends the
-/// stage at its own moment.
+/// stage, at the bound or behind it by the lag of the task that started the timer, since the
+/// server counts a timer, too, from the completion of that task.
 fn options(
     attempt: Duration,
     growth: f64,

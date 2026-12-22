@@ -39,7 +39,9 @@ pub enum RunError {
     /// The runner returns `Io` if `dir` is empty, or any of these steps fails: making `dir`
     /// absolute, creating `dir`, reading it, creating the attempt directory, writing the
     /// instruction, or creating the output file. Each comes ahead of the start, so no command
-    /// started, and the runner removed the attempt's directory where it had made one.
+    /// started, and the runner removed the files it had made and the attempt's directory where it
+    /// had made one and nothing else stands in it: an entry that stood at the instruction's or the
+    /// output's name ahead of the runner's creation of it stays, and the directory with it.
     Io(io::Error),
     /// The command did not start for want of a resource of the system (`EAGAIN`, `ENOMEM`,
     /// `EMFILE`, `ENFILE`, or `EPERM` from the C library's start of a process at its start). The
@@ -221,22 +223,28 @@ pub fn run<S: AsRef<OsStr>>(
     let evidence = attempt.join(EVIDENCE);
     let output_path = attempt.join(OUTPUT);
     // A making refused here leaves no attempt's directory, as a start refused for want of a
-    // resource does below: no command started in it, and a caller may make the run again.
-    let unmade = |error| {
-        unmake(&attempt);
+    // resource does below: no command started in it, and a caller may make the run again. The
+    // runner removes the names it made alone, so an entry that stood at a name ahead of its
+    // creation stays, and the directory with it.
+    let unmade = |made: &[&str], error| {
+        unmake(&attempt, made);
         RunError::Io(error)
     };
     let mut new = File::options();
     new.write(true).create_new(true).mode(files);
-    new.open(&instruction_path)
-        .and_then(|mut file| file.write_all(instruction.as_bytes()))
-        .map_err(unmade)?;
+    let mut written = new
+        .open(&instruction_path)
+        .map_err(|error| unmade(&[], error))?;
+    written
+        .write_all(instruction.as_bytes())
+        .map_err(|error| unmade(&[INSTRUCTION], error))?;
+    drop(written);
     let output = OpenOptions::new()
         .append(true)
         .create_new(true)
         .mode(files)
         .open(&output_path)
-        .map_err(unmade)?;
+        .map_err(|error| unmade(&[INSTRUCTION], error))?;
     let spawned = output.try_clone().and_then(|stdout| {
         Command::new(program)
             .args(words)
@@ -254,7 +262,8 @@ pub fn run<S: AsRef<OsStr>>(
         Ok(child) => child,
         Err(error) => match unstarted(output, &output_path, program.as_ref(), error) {
             RunError::Unavailable(error) => {
-                unmake(&attempt);
+                // `unstarted` removed the output log.
+                unmake(&attempt, &[INSTRUCTION]);
                 return Err(RunError::Unavailable(error));
             }
             error => return Err(error),
@@ -366,10 +375,11 @@ fn exited_unread(pid: Pid) -> io::Result<()> {
     }
 }
 
-/// Removes the files of `attempt`, whose command did not start, and the directory, by their names
-/// and with no handle, so that a want of handles leaves no more than it found where it can.
-fn unmake(attempt: &Path) {
-    for name in [INSTRUCTION, OUTPUT] {
+/// Removes `made`, the files of `attempt` that this run created and whose command did not start,
+/// and the directory where nothing else stands in it, by their names and with no handle, so that
+/// a want of handles leaves no more than it found where it can.
+fn unmake(attempt: &Path, made: &[&str]) {
+    for name in made {
         let _ = fs::remove_file(attempt.join(name));
     }
     let _ = fs::remove_dir(attempt);

@@ -10,7 +10,7 @@ use serde_json::Value;
 
 /// The workload's identifier, carried by every run's line. Change it where the workload that
 /// `docs/PERFORMANCE.md` defines changes; it covers no script of the example.
-pub const WORKLOAD: &str = "dashboard-update-1";
+pub const WORKLOAD: &str = "dashboard-update-2";
 
 /// The reference workload (working values): the arrival rate a second and the arrival window.
 pub const LOAD_RATE: f64 = 1.0;
@@ -248,4 +248,14 @@ pub fn judge_runs(head: &[Option<f64>], base: &[Option<f64>], worse: Worse) -> R
         (Some(head), Some(base)) => judge(&head, &base, worse),
         _ => Reading::Inconclusive,
     }
+}
+
+/// The figures that read `inconclusive` where [`open_differs`]: a latest result among more
+/// updates open at the kill comes later by a recovery no slower.
+pub const HELD_TO_OPEN: [&str; 2] = ["recovery_first_task_s", "recovery_last_result_s"];
+
+/// Whether the arms' medians by nearest rank of the count `open_at_kill`, `head` and `base` each
+/// its arm's runs that hold it, differ.
+pub fn open_differs(head: &[f64], base: &[f64]) -> bool {
+    nearest_rank(head, 50) != nearest_rank(base, 50)
 }
