@@ -1,7 +1,12 @@
 ## 2026-12-22: A read-out above its cap leaves out the oldest entries of its lists and counts them
 
 **Decision:** this entry changes "A read-out's answer is capped at 1,048,576
-encoded bytes", whose cap stays. Where the whole read-out's answer would pass
+encoded bytes", whose cap stays, and one sentence of "What `record` and
+`transfer` say of an update that the engine ended or the server does not hold":
+"A read-out above the cap of 1,048,576 encoded bytes is refused by its size
+whichever worker returned it" holds for an answer of an earlier build and for a
+record that no trimming brings under the cap. Where the whole read-out's answer
+would pass
 the cap, the query gives a read-out whose lists `versions`, `instructions`,
 `answers` and `actions` leave out their oldest entries, and the member
 `left_out`, behind `authority_version`, names for each such list how many. The
@@ -12,7 +17,8 @@ what it was. The handler's refusal stays for a record whose other members
 alone pass the cap. The record's read-in, and so `export` and `next`, refuses
 a text with `left_out` by that member: a checkpoint needs the whole record. The
 trimming is a function of the record and the cap, made anew at each read; it
-stores nothing, and the workflow's commands and messages stay as they are.
+stores nothing, and the workflow's commands and messages stay as they are. The
+allocation's read-out keeps its cap and its refusal.
 
 **Reason:** issue 186, unit (b), and issue 127. A small request's duty moved
 2,000 times, as often as the pinned server takes a transfer of one update,
