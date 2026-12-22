@@ -982,7 +982,10 @@ for the allocation alone fails, the worker says so on its standard error and ser
 where its part for the duties fails, it stops the other and ends at status 1 with one line.
 An allocation that an unreleased build started on the duties' queue is served there by a worker of
 this build, and a read of it that reaches a worker of a build that holds none stops that worker for
-good, until the run is deleted and the next first change starts the allocation on its own queue.
+good. The way to its own queue is, in this order: each caller of an earlier build's `allocate` has
+stopped, its retries among them; the run is deleted, which loses its record; and the next first
+change of this build or a later one starts the allocation. An earlier build's first change starts
+the run on the duties' queue in any namespace where none stands, also behind a rollback.
 The limits' file is the one part 10 of [docs/contract/v0.md](docs/contract/v0.md) states.
 
 `allocate` reads the file by the limits' reader ahead of any call, as a request is read, and a

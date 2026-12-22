@@ -43,13 +43,20 @@ worker, and it stays a hazard for a worker of a build that holds no
 allocation, as before: a read that reaches such a worker stops it for good.
 Without that registration a read stopped a worker of this build in the same
 way. The steward moves the allocation to its own queue by ending that run:
-the steward stops the callers of both commands, discards each `allocate` that
+the steward first stops each caller of the two commands, an earlier build's
+among them, and lets its calls and retries end, discards each `allocate` that
 ended at 3 and waits to be sent again, since its version can match one of the
-new allocation, and deletes the run by the engine's own act
+new allocation, and then deletes the run by the engine's own act
 `DeleteWorkflowExecution` on the id `factory-runtime.allocation`, as
-`temporal workflow delete` calls it. Behind the deletion `allocation` says
-that no allocation stands, and the next `allocate --expect 0` starts the
-allocation anew at version 1, on its own queue. A termination alone does not
+`temporal workflow delete` calls it, which loses its record. `allocation` then says
+that none stands, and `allocate --expect 0` of this build or a later one starts the
+allocation anew at version 1, on its own queue. An earlier build's first change
+starts it on the duties' queue wherever no run stands: ahead of that last step,
+in a namespace where no allocation ever stood, where its callers stop first
+as well, and behind a rollback, so a
+later move forward needs the deletion again. Once a run stands on the
+allocation's own queue, an earlier client's change reaches it by its id and
+moves no queue. A termination alone does not
 do: the engine keeps the closed run, and each change is refused as to an
 ended allocation. No release holds the two commands, so no released build
 started such a run.
