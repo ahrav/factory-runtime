@@ -13,7 +13,7 @@ use super::record::{laid, read_out};
 use super::refusal::actions;
 use super::transfer::{owned, versions, AHEAD};
 use super::*;
-use factory_runtime::update::record::{transition, Event, Record};
+use factory_runtime::update::record::{transition, Event, Laying, Record};
 use factory_runtime::update::{applier_instruction, install_instruction, rfc3339};
 use factory_runtime::workflow;
 use serde_json::Value;
@@ -320,7 +320,7 @@ async fn a_start_ahead_of_the_sets_last_moment_fails_the_update() {
     let laid = Event::Laid {
         name: "ada".to_owned(),
         version: 1,
-        ok: true,
+        ended: Laying::Laid,
     };
     let record = Record::accept(case.read_request(), accepted);
     let record = transition(record, &laid, accepted);

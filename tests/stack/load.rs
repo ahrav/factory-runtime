@@ -110,7 +110,7 @@ async fn a_read_out_on_the_task_of_the_owners_answer_leaves_the_update_to_comple
     let laid = Event::Laid {
         name: "ada".to_owned(),
         version: 1,
-        ok: true,
+        ended: record::Laying::Laid,
     };
     let events = [vec![laid], kept, vec![owners_answer()]].concat();
     refused_read(case, request, events, Some("an earlier record\n"), until).await;

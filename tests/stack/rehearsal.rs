@@ -5,7 +5,9 @@
 //! acknowledgement was lost is read and not applied again. With the earlier build's program that
 //! `./check.sh` hands the tests the case runs forward, the earlier build first, and back, the head
 //! first, side by side; with none it runs once on the head. Beside them step 12 reads out
-//! under each build a duty that the earlier one closed. Each run has its own id, namespace and
+//! under each build a duty that the earlier one closed, and a case of its own does so for two
+//! duties that closed at the assignment behind an end that a build ahead of issue 154 lists in no
+//! entry. Each run has its own id, namespace and
 //! directory, and each wait ends at the latest at the request's deadline from its start.
 
 use super::record::read_out;
@@ -305,9 +307,72 @@ async fn run(id: &str, first: &Path, second: &Path) {
     );
 }
 
+/// Where `head` does not hold `earlier`, as the path of member names and places from the top, or
+/// none where it holds it: every member of an object of `earlier` stands in `head`'s with an equal
+/// value at every depth, an object of `head` may hold further members, and two lists are of equal
+/// length and compared entry by entry.
+fn unheld(earlier: &Value, head: &Value) -> Option<String> {
+    match (earlier, head) {
+        (Value::Object(earlier), Value::Object(head)) => {
+            earlier.iter().find_map(|(name, value)| {
+                let at = match head.get(name) {
+                    Some(held) => unheld(value, held)?,
+                    None => String::new(),
+                };
+                Some(format!(".{name}{at}"))
+            })
+        }
+        (Value::Array(earlier), Value::Array(head)) if earlier.len() == head.len() => {
+            let mut pairs = earlier.iter().zip(head).enumerate();
+            pairs.find_map(|(n, (earlier, head))| Some(format!("[{n}]{}", unheld(earlier, head)?)))
+        }
+        _ => (earlier != head).then(String::new),
+    }
+}
+
+/// Step 12's comparison on four made pairs: equal; an object of the head, inside a list, with a
+/// member more, held one way and not the other, where the member is one that the head dropped; one
+/// value changed; and a list of the head one entry longer. Rejects a comparison of the text, one
+/// of the top members alone, one that passes a dropped member, and one that compares two lists as
+/// far as the shorter goes.
+#[test]
+fn a_read_out_holds_an_earlier_one_with_further_members_and_no_other_difference() {
+    let pair = |laid: Value| serde_json::json!({ "state": "closed", "instructions": laid });
+    let earlier = pair(serde_json::json!([{ "to": "ada", "version": 1 }]));
+    let more = pair(serde_json::json!([{ "to": "ada", "version": 1, "outcome": "laid" }]));
+    let changed = pair(serde_json::json!([{ "to": "ada", "version": 2 }]));
+    let longer = pair(serde_json::json!([{ "to": "ada", "version": 1 }, { "version": 1 }]));
+    let at = |place: &str| Some(place.to_owned());
+    assert_eq!(unheld(&earlier, &earlier.clone()), None);
+    assert_eq!(unheld(&earlier, &more), None);
+    assert_eq!(unheld(&more, &earlier), at(".instructions[0].outcome"));
+    assert_eq!(unheld(&earlier, &changed), at(".instructions[0].version"));
+    assert_eq!(unheld(&earlier, &longer), at(".instructions"));
+}
+
+/// The read-out of the duty `id` that `program`'s `record` writes at `out` in the case's
+/// directory, by the worker that runs.
+async fn recorded(case: &Case, program: &Path, id: &str, out: &str, until: Instant) -> String {
+    let args = ["record", "--request", id, "--out", out];
+    let mut record = Process::start(program, out, case.dir.path(), &case.namespace, &args);
+    let status = record.wait(until).await;
+    assert!(
+        status.success(),
+        "{id}, read out as in step 12: {out}: {status}"
+    );
+    fs::read_to_string(case.path(out)).expect("the read-out")
+}
+
+fn parsed(text: &str) -> Value {
+    serde_json::from_str(text).expect("the read-out is JSON")
+}
+
 /// Step 12: one duty that `earlier` closes at a failed application, read out by `earlier`'s worker
-/// and `record` and then, with that worker gone, by `head`'s, to equal bytes. Rejects a build that
-/// does not replay such a duty, and one that reads it out in another form.
+/// and `record` and then, with that worker gone, by `head`'s. The head's read-out holds every
+/// member of the earlier build's with an equal value ([`unheld`]), so a build whose record gained a
+/// member passes; where the two are one build, the read-outs are equal bytes. Rejects a build that
+/// does not replay such a duty, one that drops or renames a member, one that changes a value, and
+/// one whose list holds an entry more or fewer.
 async fn closed(id: &str, earlier: &Path, head: &Path) {
     let case = Case::without_worker(Some(&request(id, 20, 30)), Some("exit 1\n")).await;
     let start = |program: &Path, name: &str, args: &[&str]| {
@@ -320,19 +385,83 @@ async fn closed(id: &str, earlier: &Path, head: &Path) {
     case.wait_for(&laid, until).await;
     answer(&case, earlier, id, "ada", until).await;
     request.wait(until).await;
-    let read = async |program: &Path, out: &str| {
-        let args = ["record", "--request", id, "--out", out];
-        let status = start(program, out, &args).wait(until).await;
-        assert!(status.success(), "{id}, step 12: {out}: {status}");
-        fs::read_to_string(case.path(out)).expect("the read-out")
-    };
-    let first = read(earlier, "earlier.json").await;
+    let first = recorded(&case, earlier, id, "earlier.json", until).await;
     let failed = first.contains("\"failed_stage\": \"application\"");
     assert!(failed, "{id}, step 12: {first}");
     drop(worker);
     let _worker = start(head, "worker-2", &WORKER);
-    let second = read(head, "head.json").await;
-    assert_eq!(second, first, "{id}, step 12: the read-outs");
+    let second = recorded(&case, head, id, "head.json", until).await;
+    if earlier == head {
+        assert_eq!(second, first, "{id}, step 12: the read-outs of one build");
+    }
+    let at = unheld(&parsed(&first), &parsed(&second));
+    assert!(
+        at.is_none(),
+        "{id}, step 12: the head's read-out does not hold the earlier build's at {}:\n{first}\n{second}",
+        at.unwrap_or_default()
+    );
+}
+
+/// Two duties that the earlier build, or the head where none is given, closed at the assignment,
+/// each read out by that build and then, with its worker gone, by the head: one whose owner's
+/// laying met other bytes at its instruction's name, and one whose address the worker resolved to no
+/// holder. The head lists that end in `instructions` as `failed` with a reason (issue 154), where a
+/// build ahead of it lists none, so the two lists can differ in length and step 12's comparison
+/// would fail; every other member of the earlier read-out stands in the head's by that comparison.
+/// Rejects a head that does not replay such a duty, one that lists the end in no entry or under
+/// another holder, version or file, and one that changes a member beside the list.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_duty_closed_behind_a_failed_laying_or_resolution_reads_out_with_that_end_under_the_head()
+{
+    let head = Path::new(env!("CARGO_BIN_EXE_factory-runtime"));
+    let earlier = std::env::var_os(EARLIER).map(PathBuf::from);
+    let earlier = earlier.as_deref().unwrap_or(head);
+    for (id, held) in [("closed-unlaid", true), ("closed-unresolved", false)] {
+        let mut text = request(id, 20, 30);
+        if !held {
+            text = text.replace("\"owner\": \"ada\", \"successor\": \"lin\", ", "");
+        }
+        let case = Case::without_worker(Some(&text), Some("exit 1\n")).await;
+        let start = |program: &Path, name: &str, args: &[&str]| {
+            Process::start(program, name, case.dir.path(), &case.namespace, args)
+        };
+        let until = Instant::now() + case.deadlines().1;
+        let mut request = start(earlier, "request", &["request", "request.json"]);
+        case.accepted(id, until).await;
+        let instruction = case.path(&format!("assignments/ada/{id}.md"));
+        if held {
+            fs::create_dir_all(case.path("assignments/ada")).expect("make the owner's directory");
+            fs::write(&instruction, "# Another instruction\n").expect("lay other bytes");
+        }
+        let worker = start(earlier, "worker-1", &WORKER);
+        request.wait(until).await;
+        let mut first = parsed(&recorded(&case, earlier, id, "earlier.json", until).await);
+        assert_eq!(
+            first["result"]["failed_stage"], "assignment",
+            "{id}: {first}"
+        );
+        drop(worker);
+        let _worker = start(head, "worker-2", &WORKER);
+        let mut second = parsed(&recorded(&case, head, id, "head.json", until).await);
+
+        let listed = second["instructions"].take();
+        let (at, reason) = (&listed[0]["at"], &listed[0]["reason"]);
+        let mut entry = serde_json::json!({
+            "version": 1, "at": at, "outcome": "failed", "reason": reason,
+        });
+        if held {
+            entry["to"] = "ada".into();
+            entry["file"] = instruction.to_str().expect("a UTF-8 path").into();
+        }
+        assert_eq!(listed, serde_json::json!([entry]), "{id}: {second}");
+        let said = |value: &Value| value.as_str().is_some_and(|said| !said.is_empty());
+        assert!(said(at) && said(reason), "{id}: {listed}");
+        if let Some(first) = first.as_object_mut() {
+            first.remove("instructions");
+        }
+        assert_eq!(unheld(&first, &second), None, "{id}:\n{first}\n{second}");
+    }
 }
 
 /// P4 to P7 of the parent specification, each way across the two builds: the line once and one

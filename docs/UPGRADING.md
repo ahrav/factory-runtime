@@ -62,9 +62,9 @@ a name that held it under the other build fails at `assignment`.
 A worker reads a duty out in the form of its own build, so while workers of v0.1.0 and of a later
 build serve one namespace, `record --out` gives one of two texts for one completed duty, by which
 worker answers, and `export` refuses that duty as a record that changed between its two reads
-where each build answers one of them; a duty held ahead of its answer reads the same under both
-builds where none of its actions ended `unknown`, since a later build writes the `reason` of such
-an end and v0.1.0 does not.
+where each build answers one of them; a duty held ahead of its answer reads in two texts as
+well, since a later build writes the `outcome` of each entry of `instructions` and the `reason`
+of an action that ended `unknown`, and v0.1.0 writes neither.
 
 A worker reads a closed duty out by a replay of its history, so the rule leaves the closed duties
 of v0.1.0 readable only in part: a later build's worker reads out and exports those that
@@ -76,6 +76,18 @@ refuses a result's path of more than one line. For these `record` and `export` e
 at status 1 with the engine's line on a history that does not replay. A worker of v0.1.0 reads
 those out, so the factory takes its read-outs under the build that ran the duties, ahead of the
 move.
+
+Of a closed duty that an earlier build ran, a worker of this build reads out more than that build
+did: each entry of `instructions` states its `outcome`, and a duty that closed behind a failed
+laying, or behind a resolution that found no holder, holds one entry more in that list, `failed`
+with the reason that the duty's history gives, where a build ahead of this rule lists none (part
+11 of [the contract's document](contract/v0.md)). So the two builds' lists differ in length there,
+and a reader that compares them entry by entry finds them unequal. A case of the stack reads two
+such duties out under both builds, an instruction's name that held other bytes and an address with
+no holder
+(`a_duty_closed_behind_a_failed_laying_or_resolution_reads_out_with_that_end_under_the_head`). A
+duty whose laying failed to the duty's deadline and that the successor then held gains the
+owner's entry the same way as the code reads, and no case runs that across two builds.
 
 ## What the replay's stage shows for a pair
 
@@ -176,6 +188,16 @@ From the present build to the next one:
    its `request` ends at status 3 and says that the update ended with no result of its own. So
    the factory reads a failed result of the build it leaves by the `request` of that build that
    started the update, or as a file.
+
+   A reader of a read-out or of a checkpoint moves with the workers as well. Between a build
+   whose entries of `instructions` state an `outcome` and one whose entries state none, `record`
+   of either writes the read-out that a worker of the other returns, byte for byte; `export` and
+   `next` refuse the other's at status 1, with nothing written and a line that names the field
+   `instructions` and in it, on the build that writes no `outcome`, ``unknown field `outcome` ``,
+   and on the build that writes one, ``missing field `outcome` ``. `resume` refuses a set whose
+   entries state no `outcome` with that second line, ahead of any connection and with nothing
+   started. v0.1.0 has none of the three commands. So a duty is exported, and its checkpoint read
+   and resumed, by the build whose worker reads it out.
 
 6. Behind it read the first update that the next build carries: its result and its record,
    whose `versions` and `actions` say who held the duty and what ran at the target.

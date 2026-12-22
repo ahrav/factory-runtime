@@ -1,6 +1,7 @@
 //! The address of a request and the adapters' boundary on the stack (the parent specification's
 //! D8): a request with no pair, resolved from the worker's holders file; a pair that the file
-//! contradicts; an address that the file lacks. Each expectation comes from D8 and from what a
+//! contradicts; an address that the file lacks; an address still unresolved at the request's
+//! deadline. Each expectation comes from D8 and from what a
 //! case reads in the record, the instruction files, the result, the target and the workflow's
 //! history, and the names a scan looks for come from the case's own run as the client reports
 //! it.
@@ -300,6 +301,21 @@ async fn an_address_the_file_lacks_fails_the_assignment_at_once() {
     assert_eq!(answers(&closed), [("noor".into(), "refused".into())]);
     assert_eq!(closed["answers"][0]["reason"], "the duty is unassigned");
     assert!(closed.get("versions").is_none(), "{closed}");
+    // Issue 154: the resolution that found no holder stands in `instructions` with its reason,
+    // under version 1, with no holder and no file.
+    let entry = serde_json::json!({
+        "version": 1,
+        "at": closed["instructions"][0]["at"],
+        "outcome": "failed",
+        "reason": "the worker's holders file names no holder of scope reports and \
+                   responsibility monthly-board",
+    });
+    assert_eq!(
+        closed["instructions"],
+        serde_json::json!([entry]),
+        "{closed}"
+    );
+    assert!(closed["instructions"][0]["at"].is_string());
     let events = case.history(id).await;
     let tried_no_more = |event: &HistoryEvent| {
         matches!(
@@ -367,11 +383,6 @@ async fn four_resolutions_lost_in_turn_leave_the_update_to_the_next_worker_insid
 /// Takes `lost` attempts of `resolve` in turn and leaves each, as a lost worker, then starts the
 /// worker with the file; the file's holder's instruction is laid and the holder's answer counts.
 async fn lost_resolutions(id: &str, (duty, deadline): (u64, u64), lost: usize) {
-    use temporalio_client::{grpc::WorkflowService, tonic};
-    use temporalio_common::protos::temporal::api::enums::v1::TaskQueueKind;
-    use temporalio_common::protos::temporal::api::taskqueue::v1::TaskQueue;
-    use temporalio_common::protos::temporal::api::workflowservice::v1::PollActivityTaskQueueRequest;
-
     let text = request(id, duty, deadline).replace(PAIR, "");
     let mut case = Case::without_worker(Some(&text), None).await;
     case.dir.write("holders.json", HOLDERS);
@@ -382,27 +393,8 @@ async fn lost_resolutions(id: &str, (duty, deadline): (u64, u64), lost: usize) {
     let from = started + accepted.duration_since(at).unwrap_or_default();
     let (duty_due, until) = (from + duty, from + deadline);
 
-    let poll = PollActivityTaskQueueRequest {
-        namespace: case.namespace.clone(),
-        task_queue: Some(TaskQueue {
-            name: TASK_QUEUE.to_owned(),
-            kind: TaskQueueKind::Normal as i32,
-            ..Default::default()
-        }),
-        identity: "a worker lost while it resolves".to_owned(),
-        ..Default::default()
-    };
-    let mut client = case.client.clone();
-    let resolve = ActivityDefinition::name(&Activities::resolve);
     for _ in 0..lost {
-        let polled = client.poll_activity_task_queue(tonic::Request::new(poll.clone()));
-        let taken = tokio::time::timeout_at(duty_due.into(), polled)
-            .await
-            .expect("the server hands out an attempt in time")
-            .expect("the server hands out the attempt")
-            .into_inner();
-        let kind = taken.activity_type.map(|kind| kind.name);
-        assert_eq!(kind.as_deref(), Some(resolve), "the attempt taken");
+        lose_a_resolution(&case, duty_due).await;
     }
     case.worker = Some(case.start("worker", &WORKER));
 
@@ -422,4 +414,66 @@ async fn lost_resolutions(id: &str, (duty, deadline): (u64, u64), lost: usize) {
     assert!(status.success(), "request ended with {status}");
     assert_eq!(case.result(id).answered_by.as_deref(), Some("noor"));
     assert_eq!(case.assignments(), [format!("noor/{id}.md")]);
+}
+
+/// Takes one attempt of `resolve` by `until` and leaves it, as a lost worker does.
+async fn lose_a_resolution(case: &Case, until: Instant) {
+    use temporalio_client::{grpc::WorkflowService, tonic};
+    use temporalio_common::protos::temporal::api::enums::v1::TaskQueueKind;
+    use temporalio_common::protos::temporal::api::taskqueue::v1::TaskQueue;
+    use temporalio_common::protos::temporal::api::workflowservice::v1::PollActivityTaskQueueRequest;
+
+    let poll = PollActivityTaskQueueRequest {
+        namespace: case.namespace.clone(),
+        task_queue: Some(TaskQueue {
+            name: TASK_QUEUE.to_owned(),
+            kind: TaskQueueKind::Normal as i32,
+            ..Default::default()
+        }),
+        identity: "a worker lost while it resolves".to_owned(),
+        ..Default::default()
+    };
+    let mut client = case.client.clone();
+    let polled = client.poll_activity_task_queue(tonic::Request::new(poll));
+    let taken = tokio::time::timeout_at(until.into(), polled)
+        .await
+        .expect("the server hands out an attempt in time")
+        .expect("the server hands out the attempt")
+        .into_inner();
+    let kind = taken.activity_type.map(|kind| kind.name);
+    let resolve = ActivityDefinition::name(&Activities::resolve);
+    assert_eq!(kind.as_deref(), Some(resolve), "the attempt taken");
+}
+
+/// Issue 154, an address still unresolved at the request's deadline: a worker of workflow tasks
+/// alone runs, and the one attempt of the resolution is taken at the acceptance and left, as a
+/// lost worker. Its 5 seconds end inside the request's sixth second, and the engine ends the
+/// resolution's tries there, since the next attempt, 1 second on, would start behind their bound,
+/// the request's deadline of 6 seconds. The driver holds that end back, so the task that reads
+/// the request's deadline closes the duty, and its record holds no entry of `instructions`.
+/// Rejects a driver that hands the engine's end of the resolution's tries to the record, which
+/// lists it as a resolution that found no holder, ahead of the deadline.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn an_address_unresolved_at_the_request_deadline_leaves_no_entry() {
+    let id = "address-unresolved";
+    let text = request(id, 5, 6).replace(PAIR, "");
+    let case = Case::without_worker(Some(&text), None).await;
+    let _workflows = Part::start(&case.namespace, None);
+    let (_request, started, _) = case.request();
+    let deadline = case.deadlines().1;
+    case.accepted(id, started + deadline).await;
+    lose_a_resolution(&case, started + deadline).await;
+    let until = started + deadline * 3;
+    let closed = read_out(&case, id, |out| out["state"] == "closed", until).await;
+    assert!(closed.get("instructions").is_none(), "{closed}");
+    let history = case.history(id).await;
+    let ended = |event: &HistoryEvent| {
+        matches!(
+            &event.attributes,
+            Some(Attributes::ActivityTaskTimedOutEventAttributes(timed_out))
+                if timed_out.retry_state() == RetryState::Timeout
+        )
+    };
+    assert!(history.iter().any(ended), "the engine ended no tries");
 }

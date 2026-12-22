@@ -78,6 +78,19 @@ behind the request's deadline: where that deadline falls inside the wait, no ins
 is open for it to wait for, and the duty ends there with no result and no reply, with
 the attempts that were left not made.
 
+This change was joined as well with the entries that say why a closed duty failed (the
+entry "A closed duty's record says why it failed", issue 154), by three rules. A resumed
+duty names no laying while the read that settles the resume's entry is owed, so a deadline
+that comes over that read lists none: an entry for it would state the end of a laying that
+no task named and no worker started. A laying whose tries the engine ended at their bound
+keeps its record away from a safe pause: `export`, `next` and `resume` refuse it with that
+laying named until the deadline that bounds it has come. A resume from there would leave an
+attempt to run on the installation that is left, and the wait is bounded by the request's
+own deadlines. And a set of a build whose entries of `instructions` state no `outcome` is
+refused by `resume` as by `next`, ahead of any connection, since the read-in takes one form
+of an entry; the price is that such a duty, once its installation is lost, is not resumed.
+No released build wrote a checkpoint.
+
 The record tells the two ends with no reply by its entries: behind the resume's
 own entry of unknown end no install reads `completed`, and one reads `refused` or
 none does. What stays outside is a target that stores exactly the version that
