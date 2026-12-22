@@ -247,6 +247,15 @@ async fn an_owners_directory_closed_to_the_duty_deadline_hands_the_duty_to_the_s
         started.elapsed() >= duty,
         "the successor's instruction stood ahead of the duty's deadline"
     );
+    // The successor's laying stands in the record ahead of its answer, so the two entries below
+    // do not turn on which task takes the laying's end (review C33).
+    let laid = |out: &serde_json::Value| {
+        let entries = out["instructions"].as_array().into_iter().flatten();
+        entries
+            .into_iter()
+            .any(|e| e["to"] == "lin" && e["outcome"] == "laid")
+    };
+    read_out(&case, id, laid, until).await;
     assert!(case.answer(id, "lin", until).await.success());
     let status = request.wait(until).await;
 
