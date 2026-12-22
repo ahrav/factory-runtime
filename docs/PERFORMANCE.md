@@ -1,8 +1,9 @@
 # Performance
 
 These are the definitions of the one end-to-end benchmark, `./bench.sh`. They stand ahead of
-every comparison. A measured figure stands in a pull request's body or in a release's notes,
-and in no file of the tree.
+every comparison. A measured figure stands in a pull request's body and in a release's text on
+the review host, and in no file of the tree: a release's notes and its records under
+`release/evidence/` hold none.
 
 ## The command
 

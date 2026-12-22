@@ -164,8 +164,14 @@ fn json_data(input: &RawValue) -> Option<Vec<u8>> {
 /// take of its hold not taken off, counted from behind the command's start; the command line names
 /// it to its caller.
 pub const ACTIVITY_TIMEOUT: Duration = Duration::from_secs(60);
-/// A working value: how long an install, an application or a read may go with no heartbeat.
+/// A working value: how long an install or a read may go with no heartbeat that the engine
+/// records.
 const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(3);
+/// A working value: how long an application may go with no heartbeat that the engine records.
+/// The engine counts a pause of its own, of its database or of the worker's link to it, as that
+/// silence, so a shorter pause leaves a working application open, and the engine ends the
+/// application of a worker that died this long behind the last heartbeat it recorded.
+const APPLY_HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(30);
 /// A working value: how often an activity heartbeats while its process runs, and the longest
 /// the worker holds a heartbeat back; the worker takes it as its heartbeats' throttle.
 pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(1);
@@ -540,7 +546,8 @@ fn begin<'a>(
             closing,
         } => {
             let input = Act { file, version };
-            let installed = ctx.execute_activity(Activities::install, input, acts(closing));
+            let installed =
+                ctx.execute_activity(Activities::install, input, acts(closing, HEARTBEAT_TIMEOUT));
             Box::pin(async move {
                 let ended = acted(installed.await);
                 Ok(Event::Installed { number, ended })
@@ -548,7 +555,11 @@ fn begin<'a>(
         }
         Open::Apply { number, version } => {
             let input = Act { file, version };
-            let applied = ctx.execute_activity(Activities::apply, input, acts(false));
+            let applied = ctx.execute_activity(
+                Activities::apply,
+                input,
+                acts(false, APPLY_HEARTBEAT_TIMEOUT),
+            );
             Box::pin(async move {
                 let ended = acted(applied.await);
                 Ok(Event::Applied { number, ended })
@@ -557,7 +568,8 @@ fn begin<'a>(
         Open::Verify {
             number, closing, ..
         } => {
-            let verified = ctx.execute_activity(Activities::verify, file, acts(closing));
+            let verified =
+                ctx.execute_activity(Activities::verify, file, acts(closing, HEARTBEAT_TIMEOUT));
             Box::pin(async move {
                 let ended = read(verified.await);
                 Ok(Event::Verified { number, ended })
@@ -700,16 +712,17 @@ fn options(
         .build()
 }
 
-/// The options of an action on the target: one engine attempt under the heartbeat timeout,
-/// inside the close's bound from its schedule in a close, else inside the start-to-close bound.
-fn acts(closing: bool) -> ActivityOptions {
+/// The options of an action on the target: one engine attempt under the heartbeat timeout
+/// `heartbeat`, inside the close's bound from its schedule in a close, else inside the
+/// start-to-close bound.
+fn acts(closing: bool, heartbeat: Duration) -> ActivityOptions {
     let bound = if closing {
         ActivityCloseTimeouts::ScheduleToClose(CLOSE_STEP)
     } else {
         ActivityCloseTimeouts::StartToClose(ACTIVITY_TIMEOUT)
     };
     ActivityOptions::with_close_timeouts(bound)
-        .heartbeat_timeout(HEARTBEAT_TIMEOUT)
+        .heartbeat_timeout(heartbeat)
         .retry_policy(RetryPolicy::builder().maximum_attempts(1).build())
         .build()
 }
