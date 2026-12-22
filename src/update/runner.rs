@@ -7,7 +7,7 @@ use std::fmt;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt};
-use std::os::unix::process::CommandExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -340,8 +340,11 @@ pub(crate) fn run_numbered<S: AsRef<OsStr>>(
     let (status, stopped) = wait_within(&mut child, limit, &output).map_err(RunError::Lost)?;
     match stopped {
         Ok(Some(Stop::Limit)) => return Err(RunError::Stopped { limit }),
-        Ok(Some(Stop::Log)) => return Err(RunError::Overran { bound: LOG_BYTES }),
-        Ok(None) | Err(_) => {}
+        // A log-limit check can observe the limit after the leader has exited.
+        Ok(Some(Stop::Log)) if status.signal() == Some(Signal::KILL.as_raw()) => {
+            return Err(RunError::Overran { bound: LOG_BYTES })
+        }
+        Ok(_) | Err(_) => {}
     }
     let evidence_written = (stopped.is_ok() || !status.success()) && holds_text(&evidence);
     if status.success() && evidence_written {

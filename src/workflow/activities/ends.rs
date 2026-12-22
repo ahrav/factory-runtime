@@ -383,17 +383,18 @@ extern "C" {
     fn close(fd: i32) -> i32;
 }
 
-/// Runs `work` in a thread of its own under a filter of the kernel's that hands each `kill` to a
-/// supervisor thread outside the filter, which lets the first `taken` of them go on and refuses
-/// each later one with EPERM: a host that takes one signal to a group and refuses the next, as a
-/// policy on the signal's target can. The filter holds for that thread and each thread and
-/// process it starts.
+/// `work` runs in a dedicated thread under a seccomp filter that hands each `call` to a
+/// supervisor thread outside the filter. The supervisor waits `delay`, then lets the call go on
+/// for the first `taken` calls and refuses each later one with EPERM. The filter also holds for
+/// each thread and process that `work` starts.
 ///
 /// The case ends inside `bound`, and no wait of it is longer. A reply that the kernel does not
 /// take ends the supervisor, whose close of its descriptor lets every held call go on, and fails
 /// the case with the reply's error; a panic of `work` ends the supervisor ahead of its hand-on;
 /// a `work` that has not returned by `bound` fails the case and is left to its thread.
 fn refusing_after<T: Send + 'static>(
+    call: u32,
+    delay: Duration,
     taken: usize,
     bound: Duration,
     work: impl FnOnce() -> T + Send + 'static,
@@ -411,7 +412,7 @@ fn refusing_after<T: Send + 'static>(
         op(equal, 1, 0, calls::ARCH),
         op(ret, 0, 0, allow),
         op(load, 0, 0, 0),
-        op(equal, 0, 1, calls::KILL),
+        op(equal, 0, 1, call),
         op(ret, 0, 0, NOTIFY),
         op(ret, 0, 0, allow),
     ];
@@ -440,6 +441,7 @@ fn refusing_after<T: Send + 'static>(
             if unsafe { ioctl(fd, RECEIVE, &mut held as *mut Held) } != 0 {
                 continue;
             }
+            std::thread::sleep(delay);
             let refused = answered >= taken;
             let answer = Answer {
                 id: held.id,
@@ -495,7 +497,7 @@ fn refusing_after<T: Send + 'static>(
     match end {
         Ok(End::Worked(Ok(worked))) => worked,
         Ok(End::Worked(Err(panic))) => std::panic::resume_unwind(panic),
-        Ok(End::Unanswered(error)) => panic!("the kernel took no reply to a held kill: {error}"),
+        Ok(End::Unanswered(error)) => panic!("the kernel took no reply to a held call: {error}"),
         Err(_) => panic!("the work did not end inside the case's bound of {bound:?}"),
     }
 }
@@ -827,7 +829,8 @@ fn a_stop_that_the_host_took_stays_the_stop_behind_a_refused_signal_at_the_end()
     let (dir, _) = request_in_a_directory("stop-then-refused");
     let script = "printf -- '- found: absent\\n' > \"$2\"; sleep 30";
     let running = dir.clone();
-    let ran = refusing_after(1, Duration::from_secs(10), move || {
+    let (now, bound) = (Duration::ZERO, Duration::from_secs(10));
+    let ran = refusing_after(calls::KILL, now, 1, bound, move || {
         run_in(&running, "stop-refused", script, Duration::from_secs(1))
     });
     fs::remove_dir_all(&dir).unwrap();
@@ -835,6 +838,25 @@ fn a_stop_that_the_host_took_stays_the_stop_behind_a_refused_signal_at_the_end()
         matches!(ran, Err(RunError::Stopped { .. })),
         "the run returned {ran:?}, not the stop at its limit"
     );
+}
+
+/// The leader's exit status takes precedence when the runner observes a log larger than
+/// 16,777,216 bytes after the leader exits.
+#[test]
+fn a_command_that_ended_ahead_of_the_look_at_its_log_keeps_its_end() {
+    let (dir, _) = request_in_a_directory("ended-ahead");
+    let script = "(sleep 0.2; head -c 16777217 /dev/zero) & echo done > \"$2\"";
+    let running = dir.clone();
+    let (waitid_delay, bound) = (Duration::from_secs(1), Duration::from_secs(10));
+    let ran = refusing_after(calls::WAITID, waitid_delay, usize::MAX, bound, move || {
+        run_in(&running, "ended-ahead", script, ACTIVITY_TIMEOUT)
+    });
+    let printed = fs::metadata(dir.join("attempt-1/output.log")).map(|log| log.len());
+    fs::remove_dir_all(&dir).unwrap();
+    let printed = printed.expect("the log stands");
+    assert!(printed > 16_777_216, "the log held {printed} bytes");
+    let evidence = ran.expect("the command ended at 0 with evidence");
+    assert!(evidence.ends_with("attempt-1/evidence.md"), "{evidence:?}");
 }
 
 /// Decision 1 of issue #126, where the limit's timer does not start (a thread's start refused
