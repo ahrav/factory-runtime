@@ -1123,8 +1123,8 @@ fn the_status_table_states_releases_whose_notes_stand() {
 }
 
 /// Rows inside the rules pass, and one planted row, listing or link against each rule reads its
-/// fault, on a scratch tree that holds the notes of 0.1.0 alone and a link in the place of the
-/// notes of 0.3.0.
+/// fault, on a scratch tree that holds the notes of 0.1.0 and of 0.4.0 alone, a directory in the
+/// place of the notes of 0.2.0 and a link in the place of the notes of 0.3.0.
 #[test]
 fn a_status_table_reads_each_fault_of_a_row() {
     use std::os::unix::fs::symlink;
@@ -1134,6 +1134,8 @@ fn a_status_table_reads_each_fault_of_a_row() {
     fs::create_dir_all(&notes).expect("the scratch directory is made");
     assert_eq!(status_faults(tree), Vec::<String>::new(), "no table");
     fs::write(notes.join("v0.1.0.md"), "").expect("the notes are written");
+    fs::write(notes.join("v0.4.0.md"), "").expect("the notes are written");
+    fs::create_dir(notes.join("v0.2.0.md")).expect("the directory is made");
     symlink("v0.1.0.md", notes.join("v0.3.0.md")).expect("the link is made");
     let text = |text: &str| {
         fs::write(tree.join(STATUS), text).expect("the table is written");
@@ -1150,11 +1152,15 @@ fn a_status_table_reads_each_fault_of_a_row() {
     let limited = release("current", "issue 12, issue 133");
     let withdrawn = release("withdrawn", "issue 133");
     let record = ["0.1.0", &c, "recovery", "withdrawn", "issue 133"];
-    let inside: [&[&[&str]]; 4] = [
+    // Another release's rows, of a record as well: a row is told by its version and its subject.
+    let later = ["0.4.0", &c, "release", "current", "-"];
+    let other = ["0.4.0", &c, "recovery", "withdrawn", "issue 133"];
+    let inside: [&[&[&str]]; 5] = [
         &[&current],
         &[&limited],
         &[&withdrawn],
         &[&current, &record],
+        &[&current, &later, &record, &other],
     ];
     for rows in inside {
         assert_eq!(faults(rows), Vec::<String>::new(), "{rows:?}");
@@ -1168,8 +1174,10 @@ fn a_status_table_reads_each_fault_of_a_row() {
         let due = format!("a withdrawn row's issues are one `issue <number>`, not {issues:?}");
         assert_eq!(faults(&[&release("withdrawn", issues)]), [row(1, &due)]);
     }
-    let cases: [(&[&str], &str); 6] = [
+    let more = ["0.1.0", &c, "release", "current", "-", "more"];
+    let cases: [(&[&str], &str); 8] = [
         (&current[..4], "expected 5 cells between tabs, found 4"),
+        (&more, "expected 5 cells between tabs, found 6"),
         (
             &["0.2.0", &c, "release", "current", "-"],
             "no notes stand for the version \"0.2.0\"",
@@ -1183,6 +1191,10 @@ fn a_status_table_reads_each_fault_of_a_row() {
             &format!("{up:?} is not 40 lower-case hex digits"),
         ),
         (
+            &["0.1.0", &c[..39], "release", "current", "-"],
+            &format!("{:?} is not 40 lower-case hex digits", &c[..39]),
+        ),
+        (
             &release("yanked", "-"),
             "\"yanked\" is neither \"current\" nor \"withdrawn\"",
         ),
@@ -1193,9 +1205,10 @@ fn a_status_table_reads_each_fault_of_a_row() {
     }
     let kept = ["0.1.0", &c, "recovery", "current", "-"];
     let observed = ["0.1.0", &c, "observation", "withdrawn", "issue 1"];
-    let second: [(&[&str], &str); 3] = [
+    let second: [(&[&str], &str); 4] = [
         (&withdrawn, "an earlier row states \"release\" of \"0.1.0\""),
         (&kept, "a kind's row stands only to withdraw its record"),
+        (&other, "no row states the release \"0.4.0\""),
         (
             &observed,
             "\"observation\" is neither \"release\" nor a kind",
