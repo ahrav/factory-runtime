@@ -13,7 +13,8 @@
 //! worker stopped with no update and of the README script's runs behind its first, which no
 //! request bounds, the 10 seconds in which the script's processes end behind it, those that the
 //! cases of the stop (`stack/signals.rs`) name, and the 30 seconds of each case of the allocation
-//! (`stack/allocation.rs`), which runs no request; and the made delays are case 5's, ahead of
+//! (`stack/allocation.rs`, `stack/stopped_holder.rs`, `stack/turn.rs`), which waits on no
+//! request's deadline; and the made delays are case 5's, ahead of
 //! its worker's start, the second that the applier of case 9 and of the hangup case takes, in
 //! which the signal reaches its worker, those that the cases of the stop name, and the two
 //! seconds that each load case gives its read-out's query to reach the server ahead of its

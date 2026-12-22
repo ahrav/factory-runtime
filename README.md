@@ -834,7 +834,9 @@ duty. `allocate` ends:
 - at 1, with `expected version <n>, the allocation stands at version <v>`, otherwise, also at
   n+1 with other limits, and with `the allocation of this namespace has ended` where it has
   ended. No allocation reads as version 0. An unset or empty `TEMPORAL_ADDRESS` or
-  `TEMPORAL_NAMESPACE`, or an address that is no `host:port`, ends it at 1 as well.
+  `TEMPORAL_NAMESPACE`, or an address that is no `host:port`, ends it at 1 as well. So does the
+  engine's limit of signals, below, with a line that says that the change was not taken and that
+  a worker's next task makes room for it.
 
 The first change comes ahead of the requests it is to count. A repeat of `allocate`, or
 `allocation`, settles a change only while no further change was accepted behind it: the
@@ -855,19 +857,59 @@ the millisecond, the time of the task that took it:
 - `allocation_version`: the standing version, 0 ahead of the first change.
 - `versions`: each version's number with the moment the allocation took it.
 - `requested`: the standing limits, the resolved `instructions` and each key's entry.
-- `actual`: for each key with an open duty, each holder's open duties counted as `active`,
-  `queued`, `idle` and `blocked`. No duty tells the allocation of itself yet, so the read-out
-  holds no `actual` and no duty is counted; a later version adds the tells.
+- `actual`: for each key, a scope with a responsibility, that has an open duty that told the
+  allocation, each holder's open duties counted as `active`, `queued`, `idle` and `blocked`:
+  an action on the target is open; the runtime's own step toward the holder is owed; the
+  holder's answer is awaited; or timers alone are open. A key's leads stand beside them by
+  state, and `waiting` where the key has limits.
+- `leads`, `instructions`, `answers` and `open`: the leads on record, a holder that a duty names
+  among them, and what the allocation's rule names under the standing limits, its asks and moves
+  among it. The read-out states those and nothing carries them out yet: no lead is asked, no duty
+  is moved and no lead retires.
 
-The record can carry leads and moves as well, which a read-out names in `actual`, as each key's
-leads by state and `waiting`, and in the fields `leads`, `instructions`, `answers` and `open`.
-The allocation takes a change and nothing else yet, so the read-out holds none of them.
+A request with `"tell": "allocation"` says that its duty tells the allocation of its namespace.
+The duty then sends its summary, who holds it, under which version and in which of the four
+states, in each task that changes it, the last in the task that fixes the result; the field takes
+no other value, and a duty whose request lacks it tells nothing and is not counted. The duty waits
+on nothing for it: its deadlines, its transitions and its result are those of the same request
+without the field, also where no allocation stands, where the allocation has ended and where the
+engine refuses the tell, and the only trace is the signal in the duty's own history. A tell starts
+no allocation, grants nothing and authorizes nothing, so the first change comes ahead of the
+requests it is to count: a duty that told no allocation is counted from its next change of its
+summary on.
 
-The allocation never ends by itself, and its history grows by one signal a change, a repeat and
-a refused change among them: behind 10,000 signals the pinned server refuses each further one,
-and `allocate` ends at 3 each time, which no repeat settles; and a history past the server's size
-limit, near 260 changes of the largest files, the server ends, as its source reads and no check
-runs. One ended from outside, as by a termination, refuses each
+The read-out needs one polling worker and no holder: `allocation` reads the counts out while a
+holder is stopped and answers nothing, and that holder's duties read `idle` in it until their own
+deadlines hand them on. A read-out shows what the tells that reached the allocation said; it waits
+for none on its way. A summary leaves the record with its duty's last tell, and at the request's
+deadline at the latest, at the first task of the allocation behind it.
+
+The allocation never ends by itself. Where its history reaches 4,096 events or 4 MiB, the pinned
+server's figures for the suggestion of a new history, the turn of the allocation's history starts
+one at its next task that brings a change or a tell, under the same id and with the record whole,
+and a read-out behind the turn equals the one ahead of it. So the server's limit of 10,000 signals
+of one history is met only where 10,000 signals arrive with no task of the allocation completed
+between them, as while no worker polls: each further change is then refused, `allocate` ends at 1,
+and a further tell fails in its duty's history, until a worker completes the allocation's next
+task, which reads every signal that waits and turns. A record of more than 2,000,000 bytes in the
+form a turn carries, near 5,000 open duties, does not turn, since the server ends a history whose
+turn carries more than 2 MiB; its history goes on toward the server's limits.
+
+The read-out grows by one entry of `versions` with each accepted change, and one of more than
+1,048,576 bytes as a JSON string is refused, as a duty's record is, so `allocation` then ends at 1
+and `allocate` at 3. By the read-out's form an entry takes 82 bytes and one for each digit of its
+number behind the first: with the two keys of
+[two-keys.json](docs/contract/v0/limits/accepted/two-keys.json) and no duty the read-out passes
+that cap at the 12,316th accepted change, and with a limits' file of 196,608 bytes, the largest
+that `allocate` takes, between the 7,848th, where the file holds as many keys as fit, and the
+10,034th, where it holds one.
+
+A worker of a build that has no turn cannot serve an allocation whose history turned: its tasks
+fail, `allocate` and `allocation` give no value, the record waits whole, and a worker of a build
+with the turn takes it up again. Such a build refuses a request that holds `tell`, and an open
+duty of one waits the same way for a build that knows the field.
+
+An allocation ended from outside, as by a termination, refuses each
 change and its read-out with the line of an ended allocation while the engine keeps the closed
 run, as long as the namespace's retention. Behind that, a first change starts a new allocation
 with an empty record, which the engine's source shows and no check runs, with three limits: the
@@ -939,6 +981,9 @@ states no value.
 - The call timeout of `transfer` and the count of transfers of one duty: "The authority version
   and the transfer" above, which part 7 puts outside the contract.
 - The call timeout of `record` and the bytes of its read-out: "The record" above, which part 7
+  puts outside the contract.
+- The events and the signals of the allocation's history, the bytes of its record at a turn and
+  of its read-out, and the call timeout of its two commands: "The allocation" above, which part 7
   puts outside the contract.
 - The platforms: "Checks" below and [docs/VERSIONS.md](docs/VERSIONS.md).
 - The ports of the local stack and the characters of its scratch directory's path: "Checks"
