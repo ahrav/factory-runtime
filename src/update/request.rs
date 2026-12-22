@@ -488,8 +488,7 @@ pub(crate) fn handed(file: Option<fs::File>, text: Option<&str>) -> (u32, u32) {
         (bytes == text.as_bytes()).then_some(entry.mode())
     });
     let bits = lent.map_or(0o600, |mode| mode & 0o777 | 0o400);
-    let status = fs::read("/proc/thread-self/status").unwrap_or_default();
-    let kept = !umask_in(&status).unwrap_or(0o077);
+    let kept = !umask().unwrap_or(0o077);
     let dirs = 0o700 | bits & 0o077 | (bits & 0o044) >> 2;
     (bits & 0o666 & kept, dirs & kept)
 }
@@ -501,8 +500,7 @@ pub(crate) fn usable(path: &Path, mode: u32, owner: u32) -> Result<(), FormatErr
     if mode & owner == owner {
         return Ok(());
     }
-    let status = fs::read("/proc/thread-self/status").unwrap_or_default();
-    let mask = umask_in(&status).map_or("the fallback mask 0077".into(), |umask| {
+    let mask = umask().map_or("the fallback mask 0077".into(), |umask| {
         format!("the creating thread's umask {umask:04o}")
     });
     let problem = format!(
@@ -511,6 +509,11 @@ pub(crate) fn usable(path: &Path, mode: u32, owner: u32) -> Result<(), FormatErr
     );
     let denied = io::Error::new(io::ErrorKind::PermissionDenied, problem);
     Err(FormatError::io(path, denied))
+}
+
+/// The calling thread's umask, read and not set; `None` where its `/proc` status gives none.
+pub fn umask() -> Option<u32> {
+    umask_in(&fs::read("/proc/thread-self/status").unwrap_or_default())
 }
 
 /// The umask that the text of a task's `/proc` status states, read as bytes, since the task's

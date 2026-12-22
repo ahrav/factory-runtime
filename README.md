@@ -74,7 +74,10 @@ them:
 ### The worker and its stop
 
 The worker runs the workflow and its activities until it is stopped; it creates no namespace, and
-it starts the scripts in its own working directory. It splits each command into words at blank
+it starts the scripts in its own working directory. It reads its umask at its start, ahead of its
+connection, and leaves it as it is: where that takes off the owner's read, write or search bit,
+which the worker needs on the files and directories it creates, it ends at status 1 with one line
+that names the umask and the bits. It splits each command into words at blank
 space, so a script is named by a path free of blanks. It keeps no run of a workflow between tasks:
 each workflow task replays the update's history whole, at the tasks' own times, so an answer, a
 timer's end or an activity's end is judged in the task that reads it also where a read of the
@@ -511,7 +514,8 @@ no end of it while it is tried. An equal file that stands still
 counts as written, but a reply takes its hold first: where `holds`, or the hold in it, would be
 made at such a mode, the reply is refused at its take, writes nothing and is tried again with no
 bound, so the first attempt of a worker whose umask leaves the owner's bits writes the result, or
-settles the equal one.
+settles the equal one. A worker of this release ends at its start under such a umask ("The worker
+and its stop"), so its own umask leaves it no such mode.
 
 ### What a killed process and a loss of power leave
 

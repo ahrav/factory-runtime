@@ -16,11 +16,11 @@ use factory_runtime::checkpoint::{self, carry};
 use factory_runtime::connection::Error::Connect;
 use factory_runtime::connection::Target;
 use factory_runtime::update::hold::Hold;
-use factory_runtime::update::shown;
 use factory_runtime::update::{
     check_id, modes, parse_rfc3339, read_text, FormatError, Holders, Outcome, Request, Stage,
     UpdateResult, MOMENT_FORM, RESULT_BYTES,
 };
+use factory_runtime::update::{shown, umask};
 use factory_runtime::workflow::{
     self, Activities, Allocation, Change, DashboardUpdate, Transfer, Transferred, ACTIVITY_TIMEOUT,
     HEARTBEAT_INTERVAL, TASK_QUEUE,
@@ -252,7 +252,8 @@ fn usage_fault(args: &[&str]) -> String {
 /// ends, and a command whose wait stays open keeps the drain open; an attempt
 /// has its allowance, and the syncs behind a command have no bound of their own. It reads the
 /// holders file at `holders` once,
-/// ahead of its connection, and ends above status 0 where the file cannot be read by its rules.
+/// ahead of its connection, and ends above status 0 where the file cannot be read by its rules,
+/// and where its umask takes off an owner bit of what it creates.
 /// It says on its standard error that it serves, ahead of its first poll, and that it stops, at
 /// the signal.
 async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<ExitCode, String> {
@@ -262,6 +263,14 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
         Some(file) => Holders::read(file).map_err(|e| located(file, e))?,
         None => Holders::default(),
     };
+    if let Some(umask) = umask().filter(|umask| umask & 0o700 != 0) {
+        return Err(format!(
+            "the worker's umask {umask:04o} takes the owner's bits {:04o} off the files and \
+             directories that it creates, which it reads, writes and searches: start it under a \
+             umask that leaves them, as 0022 or 0077",
+            umask & 0o700
+        ));
+    }
     let (target, client) = connect().await?;
     let mut terminate = stop_signal(SignalKind::terminate())?;
     let mut interrupt = stop_signal(SignalKind::interrupt())?;
