@@ -7,11 +7,15 @@ rows stand on issues 144, 147 and 107. Four choices in them are this change's:
 
 - A further try of an application's take puts the hold's own line anew in the
   place of the one that stands, by a staged file synced and renamed over it. It
-  does not free the path first, so no other request can take it between.
+  does not free the path first. It looks and renames under a lock of `holds`,
+  and a release looks and removes under the same lock, so neither acts on a
+  later request's hold. This changes the entry of issue 77, whose release took
+  no lock and could remove a later holder's hold where it hung.
 - An entry of `assignments` that is no directory does not refuse a `request`:
   no instruction can stand under it.
-- A worker whose host does not report its umask starts, since the modes then
-  mask by 077, which takes off no owner bit.
+- A worker whose host does not report its umask starts, since it cannot tell
+  what that takes off. The kernel still applies it, so such a worker under a
+  umask that masks an owner bit can make entries that it cannot use.
 - The command behind an application's take has what the take left of the
   attempt's 60 seconds, where the entry of issue 126 did not take that off.
 

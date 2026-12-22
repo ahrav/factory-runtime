@@ -247,7 +247,8 @@ command started, so nothing is repeated, and where the allowance ends first the 
 one whose command did not start. An application's take of its hold (below), ahead of its first
 making, is ridden out as a making is where a system error meets it that time can cure, a sync that
 fails among them; a further try of it writes the hold's own line again and syncs that, and counts
-no line that stood behind a failed sync as made. Ahead of each further
+no line that stood behind a failed sync as made. A fault beside an entry that stands at the
+result's path is not ridden out. Ahead of each further
 making or take, and behind each wait, the worker reads its own allowance and the word of the engine
 that its last heartbeat's answer brought, one heartbeat a second; so a command can start about a
 second, and more where that answer is late, behind its update's end, and a result that reads
@@ -449,13 +450,11 @@ the read states, and a command that cannot start is counted as an attempt. An in
 that the record no longer names is left to run: while the update waits for its reply,
 such an attempt can still make its files and start its command once a refused directory opens,
 inside its bound. A write that hangs has these limits at the hold, read and not run: an attempt
-of a reply that hangs past its attempt's timeout, between its read of the hold and its removal,
-can remove the hold of a later request once its own result was moved away, and so can an
-attempt of a laying or an application that hangs between those two steps, behind its update's
-reply; an attempt of a reply that hangs between
-its take and its result's link can link its result at the path of a later holder; an attempt of an
-application that hangs, in a further try of its take, between its read of its own line and the
-rename of that line written again, can put it over a later holder's; an attempt of
+that hangs while it removes its hold, or while an application writes its hold's line again, keeps
+the lock of `holds` under which it looked at that hold, so it acts on no later request's, and
+each other removal in that directory waits for it, a reply's among them; an attempt of a reply
+that hangs between
+its take and its result's link can link its result at the path of a later holder; an attempt of
 a laying or an application that hangs ahead of its take until behind its update's reply can,
 once the path is free again, take the hold, lay its instruction or start its applier behind an
 update that ended, and leave that hold. A reply whose completion did not reach the engine, as

@@ -600,8 +600,8 @@ fn staged(
     instruction: &str,
     limit: Duration,
 ) -> Result<Result<PathBuf, RunError>, ActivityError> {
-    if bound.is_some_and(|bound| bound.until <= Instant::now()) {
-        let late = format!("the attempt's deadline passed ahead of the {stage} command's start");
+    if bound.is_some_and(|bound| bound.until <= Instant::now() || (bound.gone)()) {
+        let late = format!("the attempt ended ahead of the {stage} command's start");
         return Err(ActivityError::application(ApplicationFailure::new(late)));
     }
     let dir = stage_directory(request, stage)?;
@@ -692,14 +692,32 @@ fn ridden<T, E: Curable>(
 
 /// An application's take of its hold, by [`take_path`], within `bound`, ridden out by [`ridden`]:
 /// what it leaves of the attempt's 60 seconds to the command. A further try writes the request's
-/// own line again by [`hold::renew`], so none counts the hold as made by a later sync alone.
+/// own line again by [`hold::renew`], so none counts the hold as made by a later sync alone, and
+/// syncs each directory up to the deepest that stood ahead of the first. A failure beside an entry
+/// at the result's path is no fault to ride out: that entry ends the application.
 fn taken(request: &Request, bound: Option<Bound<'_>>) -> Result<Duration, ActivityError> {
     let (begun, mut again) = (Instant::now(), false);
+    let (from, upto) = (request.beside(), &deepest_standing(request.beside()));
+    let retake = || {
+        holds_directory(request)?;
+        hold::renew(request).map_err(classified)?;
+        take_path(request)?;
+        sync(Durable::Directories { from, upto }).map_err(classified)
+    };
     ridden(bound, ACTIVITY_TIMEOUT, |_| {
-        if std::mem::replace(&mut again, true) {
-            hold::renew(request).map_err(classified)?;
-        }
-        take_path(request)
+        let further = std::mem::replace(&mut again, true);
+        let took = if further {
+            retake()
+        } else {
+            take_path(request)
+        };
+        took.map_err(|error| match error {
+            ActivityError::Application(e) if request.result().symlink_metadata().is_ok() => {
+                let ended = ApplicationFailure::non_retryable(e.source_error().to_string());
+                ActivityError::application(ended)
+            }
+            error => error,
+        })
     })?;
     Ok(ACTIVITY_TIMEOUT.saturating_sub(begun.elapsed()))
 }
@@ -1403,7 +1421,7 @@ mod tests {
         let ahead = stage(now + std::time::Duration::from_secs(60));
         let started = fs::read_to_string(&ran).unwrap_or_default();
         fs::remove_dir_all(&dir).unwrap();
-        let expected = "the attempt's deadline passed ahead of the apply command's start";
+        let expected = "the attempt ended ahead of the apply command's start";
         assert_eq!((late.as_str(), runs), (expected, false));
         assert!(ahead.is_ok(), "{ahead:?}");
         assert_eq!(started, "started\n");

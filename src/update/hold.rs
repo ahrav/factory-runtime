@@ -91,14 +91,28 @@ pub(crate) fn take(request: &Request) -> Result<bool, FormatError> {
     publish_once(&path, &line, file, &|bytes| bytes == line.as_bytes())
 }
 
+/// The turn at `path`, `request`'s hold, where its line is the request's own: the lock of `holds`,
+/// under which a renewal and a release each look and act, so that neither acts on the hold of a
+/// later request, which links its own only once the path is free. A look that fails is an error.
+fn own_turn(request: &Request, path: &Path) -> Result<Option<File>, FormatError> {
+    let io = |error| FormatError::io(path, error);
+    let own = || Hold::look(path).map(|held| held == Hold::Of(request.id().to_owned()));
+    if !own().map_err(io)? {
+        return Ok(None);
+    }
+    let holds = File::open(path.parent().unwrap_or(Path::new("/"))).map_err(io)?;
+    holds.lock().map_err(io)?;
+    Ok(own().map_err(io)?.then_some(holds))
+}
+
 /// Writes the line of `request`'s hold again where its own stands, in a staged file renamed over
 /// it, and syncs both: a sync behind one that failed says nothing of what that one lost.
 pub(crate) fn renew(request: &Request) -> Result<(), FormatError> {
-    let (path, id) = (request.hold(), request.id());
-    if Hold::read(&path) != Hold::Of(id.to_owned()) {
+    let path = request.hold();
+    let Some(_turn) = own_turn(request, &path)? else {
         return Ok(());
-    }
-    replace(&path, &format!("{id}\n"), request.modes().0)
+    };
+    replace(&path, &format!("{}\n", request.id()), request.modes().0)
 }
 
 /// Removes the hold of `request`'s result path where its line is the request's own, then syncs
@@ -106,10 +120,9 @@ pub(crate) fn renew(request: &Request) -> Result<(), FormatError> {
 /// A look at the hold that the system fails is its error, so no reply ends over its own hold.
 pub(crate) fn release(request: &Request) -> Result<(), FormatError> {
     let path = request.hold();
-    let held = Hold::look(&path).map_err(|error| FormatError::io(&path, error))?;
-    if held != Hold::Of(request.id().to_owned()) {
+    let Some(_turn) = own_turn(request, &path)? else {
         return Ok(());
-    }
+    };
     match fs::remove_file(&path) {
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
         removed => removed.map_err(|error| FormatError::io(&path, error)),
@@ -301,7 +314,7 @@ mod tests {
         recorder::take();
         moving.recv().unwrap().join().unwrap().unwrap();
         let stands = Hold::read(&south.hold());
-        fs::set_permissions(south.hold(), fs::Permissions::from_mode(0)).unwrap();
+        fs::set_permissions(south.hold(), fs::Permissions::from_mode(0o000)).unwrap();
         let (bound, unread) = (fs::read(south.hold()).is_err(), renew(&south));
         fs::remove_dir_all(&dir).unwrap();
         assert_eq!(stands, Hold::Of("update-south".to_owned()));
