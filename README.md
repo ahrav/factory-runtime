@@ -672,6 +672,8 @@ reaches `record`, it ends at status 1 with that size and the cap and writes noth
 adds an entry to three of the record's lists, so the read-out of a duty moved many hundreds of
 times passes that cap, and `record` then ends at status 1 while the update itself goes on and
 completes, a limit of this build that a later change lifts; one host's runs stand on issue 127.
+A checkpoint near that cap passes it by what its resume writes: the install returns, `resume` ends
+at status 3, `record` is refused, and the duty goes on.
 A read that
 meets an open task travels, answer or refusal, in that task's message, and the update goes on where
 its own commands and the transfers that task takes leave that room in the pinned stack's 4 MiB a
