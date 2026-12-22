@@ -256,6 +256,27 @@ async fn completed_in(
     read_out(case, id, |out| out["state"] == "closed", until).await
 }
 
+/// Holds that `ran`, the attempts of one kind that the closed record holds from its action
+/// `first` on, took one of two courses, and prints which: the first attempt ended `unknown` by
+/// its missed heartbeat and the next one completed as `completed` says; or the first attempt
+/// outlasted the pause and completed so, with no second one. The second course comes where a
+/// heartbeat that the pause held back is recorded ahead of the overdue timeout; it shows that the
+/// pause did no harm and not that a next attempt rides it out.
+fn one_of_two_courses(closed: &Value, first: usize, ran: &[[String; 3]], completed: [String; 3]) {
+    let unknown = entry(&completed[0], "unknown", "");
+    if *ran == [unknown, completed.clone()] {
+        let reason = &closed["actions"][first]["reason"];
+        assert_eq!(reason, "it missed its heartbeat", "{closed}");
+        eprintln!(
+            "the first {} ended by the pause, the next completed",
+            completed[0]
+        );
+    } else {
+        assert_eq!(*ran, [completed], "{closed}");
+        eprintln!("the first {} outlasted the pause", ran[0][0]);
+    }
+}
+
 /// A pause of the database over a working application: the made applier works [`WORKS`] and the
 /// case pauses the database over it. `request` ends at status 0 and the result reads `completed`
 /// in the owner's name; the applier started once and the line stands once. Rejects an
@@ -299,9 +320,10 @@ async fn a_stall_of_the_database_over_a_working_applier_completes_once() {
 
 /// A pause of the database over a working install: no answer comes, the duty's deadline hands
 /// the duty to `lin` under version 2, and the made applier's install of it works [`WORKS`] while
-/// the case pauses the database over it. The install's first attempt ends by its missed
-/// heartbeat at the pause's end, its next attempt installs the version,
-/// `lin`'s instruction is laid, and `lin`'s answer completes the update with the line once.
+/// the case pauses the database over it. Either the install's first attempt ends `unknown` by its
+/// missed heartbeat at the pause's end and its next attempt installs the version, or the first
+/// attempt outlasts the pause and installs it, with no second one; `lin`'s instruction is laid,
+/// and `lin`'s answer completes the update with the line once.
 /// Rejects an install whose attempt the pause ended as its last, which lays no instruction.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
@@ -321,20 +343,18 @@ async fn a_stall_of_the_database_over_a_working_install_completes_once() {
     case.instruction(id, "lin", until).await;
     case.answer_as(id, "lin", 2, until).await;
     let closed = completed_in(&case, id, "lin", &mut request, until).await;
-    let installs = [
-        entry("install", "unknown", ""),
-        entry("install", "completed", ""),
-    ];
-    assert_eq!(entries(&closed)[..2], installs, "{closed}");
-    let reason = &closed["actions"][0]["reason"];
-    assert_eq!(reason, "it missed its heartbeat", "{closed}");
+    let steps = entries(&closed);
+    let installs = steps.iter().filter(|step| step[0] == "install").count();
+    let completed = entry("install", "completed", "");
+    one_of_two_courses(&closed, 0, &steps[..installs], completed);
 }
 
 /// A pause of the database over a working read: behind the owner's completed application the
 /// made verifier works [`WORKS`] ahead of the shipped one's run while the case pauses the
-/// database over it. The read's first attempt ends by its missed heartbeat at the pause's end,
-/// its next attempt passes and the update completes in the owner's name
-/// with the line once. Rejects a read whose attempt the pause ended as its last.
+/// database over it. Either the read's first attempt ends `unknown` by its missed heartbeat at the
+/// pause's end and its next attempt passes, or the first attempt outlasts the pause and passes,
+/// with no second one; the update completes in the owner's name with the line once. Rejects a read
+/// whose attempt the pause ended as its last.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_stall_of_the_database_over_a_working_read_completes_once() {
@@ -359,11 +379,6 @@ async fn a_stall_of_the_database_over_a_working_read_completes_once() {
     assert!(case.answer(id, "ada", until).await.success());
     pause_over(&case, &cluster, (id, "verify", "reads.log"), until).await;
     let closed = completed_in(&case, id, "ada", &mut request, until).await;
-    let reads = [
-        entry("verify", "unknown", ""),
-        entry("verify", "completed", "present"),
-    ];
-    assert_eq!(entries(&closed)[1..], reads, "{closed}");
-    let reason = &closed["actions"][1]["reason"];
-    assert_eq!(reason, "it missed its heartbeat", "{closed}");
+    let completed = entry("verify", "completed", "present");
+    one_of_two_courses(&closed, 1, &entries(&closed)[1..], completed);
 }
