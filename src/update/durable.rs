@@ -201,14 +201,22 @@ mod tests {
         }
     }
 
-    /// A file of its own under the system's temporary directory, written with `text`.
-    fn scratch(name: &str, text: &str) -> PathBuf {
-        let path = std::env::temp_dir().join(format!(
-            "factory-runtime-durable-{}-{name}",
-            std::process::id()
-        ));
-        std::fs::write(&path, text).unwrap();
-        path
+    /// A directory of its own under the system's temporary directory, made by a call that fails
+    /// where the name stands, so that no case writes through a name another party laid (the
+    /// panel's C33).
+    fn own_dir(name: &str) -> PathBuf {
+        for n in 0u64.. {
+            let dir = std::env::temp_dir().join(format!(
+                "factory-runtime-durable-{}-{name}-{n}",
+                std::process::id()
+            ));
+            match std::fs::create_dir(&dir) {
+                Ok(()) => return dir,
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+                Err(error) => panic!("create {}: {error}", dir.display()),
+            }
+        }
+        unreachable!("a free name")
     }
 
     /// The helper syncs through the handle its caller holds: a handle of `/dev/null`, which the
@@ -217,7 +225,9 @@ mod tests {
     /// path again in place of the handle it was given (issue #70, C7 and Y3).
     #[test]
     fn a_sync_goes_through_the_handle_the_caller_holds() {
-        let (null, file) = (Path::new("/dev/null"), scratch("handle", "text\n"));
+        let dir = own_dir("handle");
+        let (null, file) = (Path::new("/dev/null"), dir.join("file"));
+        std::fs::write(&file, "text\n").unwrap();
         let held = File::open(null).unwrap();
         let refused = sync(Durable::File {
             path: &file,
@@ -227,7 +237,7 @@ mod tests {
             path: null,
             handle: Some(&File::open(&file).unwrap()),
         });
-        std::fs::remove_file(&file).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
         assert!(
             matches!(&refused, Err(FormatError::Io { path, .. }) if *path == file),
             "{refused:?}"
@@ -240,14 +250,13 @@ mod tests {
     /// sync (issue #70, Y2).
     #[test]
     fn a_sync_of_a_path_that_does_not_stand_names_the_open() {
-        let missing = std::env::temp_dir().join(format!(
-            "factory-runtime-durable-{}-missing/file",
-            std::process::id()
-        ));
+        let dir = own_dir("missing");
+        let missing = dir.join("missing/file");
         let failed = sync(Durable::File {
             path: &missing,
             handle: None,
         });
+        std::fs::remove_dir(&dir).unwrap();
         let Err(FormatError::Io { path, source }) = &failed else {
             panic!("{failed:?}");
         };
