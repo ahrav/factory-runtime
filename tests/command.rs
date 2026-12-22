@@ -483,7 +483,10 @@ fn help_prints_the_usage_to_the_standard_output_at_status_0() {
 /// `--version` prints one line on the standard output alone, at status 0, with no server named:
 /// the package's version, and behind a `+` the commit that this build's environment named in
 /// `FACTORY_RUNTIME_COMMIT`, which Cargo gives this test's build and the binary's alike; the
-/// version alone where it named none or an empty one. Rejects a build that names a commit it was
+/// version alone where it named none or an empty one. So each run holds one form: a run with the
+/// variable unset the version alone, and one with it exported, as the release's line runs
+/// `./check.sh`, the commit's; `src/main.rs` holds both forms of the text in every run. Rejects a
+/// build that names a commit it was
 /// not given, or leaves out the one it was.
 #[test]
 fn the_version_names_the_commit_that_the_builds_environment_named() {

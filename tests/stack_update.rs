@@ -273,6 +273,19 @@ impl Case {
         log(self.dir.path(), &format!("{name}.out"))
     }
 
+    /// Waits until the case's worker has written `lines` lines, which a thread of its own writes
+    /// behind the reports they tell of, and returns its log; past `until` it returns the log as
+    /// it stands, for the case's assertion to show.
+    async fn worker_log(&self, lines: usize, until: Instant) -> String {
+        loop {
+            let log = self.log("worker");
+            if log.matches('\n').count() >= lines || Instant::now() >= until {
+                return log;
+            }
+            tokio::time::sleep(POLL).await;
+        }
+    }
+
     fn path(&self, name: &str) -> PathBuf {
         self.dir.path().join(name)
     }
@@ -1114,7 +1127,7 @@ async fn a_failed_appliers_output_stands_in_its_log_and_not_in_the_history() {
             format!("factory-runtime: request {id}: {kind} failed at attempt {n}: {why}\n")
         });
     let said = serves(&case) + &lines.collect::<String>();
-    assert_eq!(case.log("worker"), said);
+    assert_eq!(case.worker_log(1 + failures.len(), until).await, said);
     let history = format!("{events:?}");
     assert!(
         !history.contains("a-marker"),
