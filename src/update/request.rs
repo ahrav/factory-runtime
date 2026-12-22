@@ -5,7 +5,7 @@ use super::holders::Holding;
 use super::result::{holds_result, STAGING};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Component, Path, PathBuf};
 use std::{fs, io};
 
@@ -270,7 +270,7 @@ impl Request {
                     format!("expected a name other than {name}, a directory of the runtime"),
                 ));
             }
-            if target.starts_with(&tree) {
+            if Self::tree_of(&target, &beside) == Some(name) {
                 return Err(refuse(
                     "target",
                     format!("expected a path outside {}", tree.display()),
@@ -368,6 +368,23 @@ impl Request {
         self.result.parent().unwrap_or(Path::new("/"))
     }
 
+    /// The tree, `ASSIGNMENTS`, `RUNS` or `HOLDS`, holding the resolved `at` beside the resolved
+    /// `beside`.
+    fn tree_of(at: &Path, beside: &Path) -> Option<&'static str> {
+        let tree = |name: &&str| at.starts_with(beside.join(name));
+        [ASSIGNMENTS, RUNS, HOLDS].into_iter().find(tree)
+    }
+
+    /// Whether `out`, its directory made absolute and resolved, its name as given, is in a tree;
+    /// an error where its directory has no absolute path, or, outside the trees, does not resolve.
+    pub fn in_trees(&self, out: &Path) -> io::Result<bool> {
+        let dir = out.parent().filter(|dir| !dir.as_os_str().is_empty());
+        let dir = std::path::absolute(dir.unwrap_or(Path::new(".")))?;
+        let at = resolved(&dir).join(out.file_name().unwrap_or_default());
+        Self::tree_of(&at, &resolved(self.beside()))
+            .map_or_else(|| dir.canonicalize().map(|_| false), |_| Ok(true))
+    }
+
     /// `runs/<id>` beside the result file groups attempts by stage.
     pub fn runs(&self) -> PathBuf {
         self.beside().join(RUNS).join(&self.id)
@@ -407,6 +424,17 @@ impl Request {
     pub fn modes(&self) -> (u32, u32) {
         modes(Path::new(&self.file.path), Some(&self.file.text))
     }
+
+    /// Makes `dir` and each directory missing above it at this request's directory mode, as one
+    /// lookup by [`Request::modes`] ahead of the create call gives it. Where `dir` does not
+    /// stand, [`usable`] refuses a mode short of owner `rwx` ahead of the first directory, so a
+    /// refused making leaves none; where it stands, no mode is judged.
+    pub(crate) fn make(&self, dir: &Path) -> Result<(), FormatError> {
+        let (_, dirs) = self.modes();
+        fs::metadata(dir).map_or_else(|_| usable(dir, dirs, 0o700), |_| Ok(()))?;
+        let made = fs::DirBuilder::new().mode(dirs).recursive(true).create(dir);
+        made.map_err(|e| FormatError::io(dir, e))
+    }
 }
 
 /// The modes, a file's and then a directory's, at which the runtime creates an entry for the
@@ -444,6 +472,25 @@ pub(crate) fn handed(file: Option<fs::File>, text: Option<&str>) -> (u32, u32) {
     let kept = !umask_in(&status).unwrap_or(0o077);
     let dirs = 0o700 | bits & 0o077 | (bits & 0o044) >> 2;
     (bits & 0o666 & kept, dirs & kept)
+}
+
+/// Refuses `mode`, of a new entry at `path` that the calling thread creates, where it lacks a bit
+/// of `owner`: `rwx` of a directory the runtime creates in, read of a file it reads back. It
+/// judges the mode handed, and names the mask that [`modes`] took, the umask or the fallback.
+pub(crate) fn usable(path: &Path, mode: u32, owner: u32) -> Result<(), FormatError> {
+    if mode & owner == owner {
+        return Ok(());
+    }
+    let status = fs::read("/proc/thread-self/status").unwrap_or_default();
+    let mask = umask_in(&status).map_or("the fallback mask 0077".into(), |umask| {
+        format!("the creating thread's umask {umask:04o}")
+    });
+    let problem = format!(
+        "refused ahead of its creation: the mode {mode:04o} lacks the owner bits {:04o} under {mask}",
+        owner & !mode
+    );
+    let denied = io::Error::new(io::ErrorKind::PermissionDenied, problem);
+    Err(FormatError::io(path, denied))
 }
 
 /// The umask that the text of a task's `/proc` status states, read as bytes, since the task's

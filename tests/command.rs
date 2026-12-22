@@ -54,7 +54,8 @@ that fails for a while, as where the file system refuses its write, is tried aga
 deadline that bounds it, the reply's with no bound. On SIGTERM, SIGINT or SIGHUP the worker
 takes no new task, waits for the commands it runs and ends at status 0. The worker reads the
 holders file once, at its start, and resolves from it the address of a request that names no
-owner and successor.
+owner and successor. A mode handed to a create call short of an owner bit the worker needs, by
+the umask its thread reports, fails the operation ahead of the entry.
 request: waits for the update's end up to the request's deadline and 12 seconds more and prints
 its outcome with the result's path: it ends at 0 where the result reads completed, at 1 where it
 reads failed, and at 3, no outcome of this run, where it started nothing, its start got no
