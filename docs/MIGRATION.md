@@ -278,7 +278,10 @@ above status 0 where one does not
     jq -r '"\(.record.sha256)  record.json", (.files[] | "\(.sha256)  files/\(.copy)")' manifest.json | sha256sum -c
 
 It checks the digests alone; `next` checks the set whole
-(`a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named`).
+(`a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named`). It reads one name a
+line: where a copy's name holds a line feed, it reads the name up to that line feed, so it does
+not check that copy and can end at status 0 all the same. `next` takes such a name and checks the
+copy; the runtime's own files have none (no case shows it).
 
 ### The next safe action
 
@@ -332,10 +335,13 @@ falls due during the check counts (`the_present_moment_is_read_behind_the_check_
 A moment ahead of the last one the record shows it reached is refused in one line that names
 both and whose the moment is, `--at`'s or this host's clock's, since `next` answers from the
 record as it stands and not as it stood earlier
-(`an_awaited_answer_prints_answer_then_lay_then_reply_as_the_deadlines_fall_due`). On a reading
-host whose clock is behind the writing host's, `next` with no `--at` refuses so, and its line
+(`an_awaited_answer_prints_answer_then_lay_then_reply_as_the_deadlines_fall_due`). So `next` with
+no `--at` refuses where this host's clock reads a moment ahead of that last one, and its line
 names `--at` and the clock as the two ways on
-(`the_present_moment_is_read_behind_the_check_of_the_set`). That moment
+(`the_present_moment_is_read_behind_the_check_of_the_set`). It compares the clock with nothing
+else: a clock that is behind the writing host's and reads that last moment or a later one passes,
+and `next` then leaves out a deadline that is due by the writing host's clock and not by this one
+(no case shows it). That moment
 is the latest of `accepted_at`, each version's, instruction's and answer's `at`, and each
 action's `started_at` and `ended_at`, and the duty's deadline where a held assignment's `open`
 holds no duty's timer: a task read that deadline, which raises no version where the successor
