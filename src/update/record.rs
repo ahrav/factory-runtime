@@ -791,8 +791,9 @@ impl Record {
     /// application; an end that a version, the request's deadline, a close or a failed laying
     /// made is left out. What one task alone
     /// reads is not stated either: the laying that the record stopped naming in its last task
-    /// comes back as none, the moment that named the present laying as the last version's step
-    /// or its install's return, and, behind the assignment, the reading of the duty's deadline as
+    /// comes back as none, the moment that named the present laying as that of the last version
+    /// whose step, the first's, or whose install, a later one's, returned, and, behind the
+    /// assignment, the reading of the duty's deadline as
     /// whether a version by the deadline stands. And every moment comes back to the millisecond.
     pub fn read_in(text: &str) -> Result<Record, FormatError> {
         let mut fields = Fields::parse(text.as_bytes())?;

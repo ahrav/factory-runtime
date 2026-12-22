@@ -1328,7 +1328,9 @@ fn close_fences_then_reads(out: &Value, ended: Option<&Ended>) -> Result<(), &'s
     }
 }
 
-/// The read-in and the safe pause at `record`, whose read-out is `out`.
+/// The read-in and the safe pause at `record`, whose read-out is `out`. The record read in is
+/// compared by its read-out, what it keeps open, its derived fields and its summary; the limits
+/// in [`Record::read_in`]'s doc name what crosses no read-in.
 fn read_in_holds(record: &Record, out: &Value) -> Result<(), String> {
     let text = record.read_out();
     let read = Record::read_in(&text).map_err(|e| format!("P1: a read-out was refused: {e}"))?;
