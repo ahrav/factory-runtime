@@ -501,9 +501,10 @@ three tries, and `record` ends at status 1 with nothing written; an entry
 that is no regular file is refused. `--out -` writes the record to standard output and no file,
 with the same lines and statuses. Where the namespace holds no update of that id it ends at status
 1 at once; where no worker answers the query within its call timeout of 15 seconds it ends at
-status 3 then, and says that a running worker returns the record, of an ended update as well; in
-both cases it writes nothing. Beside the query it asks the engine once, within the same bound,
-how the update stands: where the engine ended it with no reply, terminated, cancelled, timed out
+status 3 behind the engine's question below, and says that a running worker returns the record, of an ended update as well; in
+both cases it writes nothing. Behind the query, whatever it gave, it asks the engine once, within
+a bound of 15 seconds of its own, how the update stands, so that a word of an open update holds
+for the record that came, and the command waits up to 30 seconds in all: where the engine ended it with no reply, terminated, cancelled, timed out
 or with its reply's attempts failed, `record` writes the record as the last task left it, says
 how and when the engine ended it and that nothing the record names open is waited for, and ends
 at status 1, and where no record came its line at status 3 says that the engine ended it; where

@@ -3,6 +3,7 @@
 //! every line is written here by hand from the ticket's table and its sentences; the engine's
 //! close time is the one the case's own client reads from the engine.
 
+use super::load::QUERY_WAIT;
 use super::record::read_out;
 use super::*;
 use factory_runtime::update::rfc3339;
@@ -118,6 +119,47 @@ async fn an_update_that_the_engine_ended_reads_out_at_1_with_a_worker_and_at_3_w
         case.namespace
     );
     assert_eq!(said, line);
+}
+
+/// `record` checks the workflow execution status after the query returns. If the engine
+/// terminates the workflow while the query waits for a worker, `record` exits with status 1 and
+/// reports the termination.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn an_update_that_the_engine_ends_while_record_waits_reads_out_at_1() {
+    let id = "ended-while-read";
+    let mut case = Case::new(Some(&request(id, 30, 60)), None).await;
+    let (_, deadline) = case.deadlines();
+    let (_request, started, _) = case.request();
+    let until = started + deadline;
+    case.wait_for(&format!("assignments/ada/{id}.md"), until)
+        .await;
+    case.worker = None;
+    let args = ["record", "--request", id, "--out", "record.json"];
+    let mut reader = case.start("record", &args);
+    tokio::time::sleep(QUERY_WAIT).await;
+    let handle = case.client.get_workflow_handle::<DashboardUpdate>(id);
+    handle
+        .terminate(WorkflowTerminateOptions::default())
+        .await
+        .expect("terminate the update");
+    assert_eq!(
+        case.closed(id, until).await,
+        WorkflowExecutionStatus::Terminated
+    );
+    case.start_worker();
+    let status = reader.wait(until).await;
+    let said = case.log("record");
+    assert_eq!(status.code(), Some(1), "{said}");
+    let line = format!(
+        "factory-runtime: request {id}: {}; the record at record.json is as its last task left \
+         it, and nothing it names open is waited for\n",
+        terminated(&case, id).await
+    );
+    assert_eq!(said, line);
+    let file = fs::read(case.path("record.json")).expect("the record stands");
+    let out: Value = serde_json::from_slice(&file).expect("the record is one JSON object");
+    assert_eq!(out["state"], "held", "{out}");
 }
 
 /// An id that the namespace never held: `record` ends at 1 inside 5 seconds with nothing

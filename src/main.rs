@@ -79,8 +79,9 @@ transfer: ends at 0 where the record took the next version and its holder, at 1 
 update or the server refused it or no open update of the id stands, and at 3 where no outcome
 came in 15 seconds, which the same command again returns.
 record: writes the update's record as a worker returns it, to standard output where --out is -,
-and waits up to 15 seconds for one and for the engine's word of the update; it ends at 1 where
-the engine ended the update with no reply, and at 3 where no record or no such word came.
+and waits up to 15 seconds for one and then up to 15 for the engine's word of the update; it
+ends at 1 where the engine ended the update with no reply, and at 3 where no record or no such
+word came.
 next: reads the checkpoint directory --from names with no server and prints the next safe
 action at --at, a time of the form YYYY-MM-DDTHH:MM:SS.mmmZ, the present moment by default.";
 
@@ -826,8 +827,9 @@ fn came(answer: Option<Result<String, WorkflowQueryError>>) -> Result<String, Un
 /// Writes the record of the request `id`, as a query of its workflow returns it, whole at `out`:
 /// to a new file beside `out`, which is linked at `out` where nothing stood there, and renamed
 /// over the file that stood there otherwise; where `out` is `-`, to standard output, with no file.
-/// Beside the query it asks the engine once how the update stands, whatever the query gives, each
-/// within `RECORD_TIMEOUT`; both questions name the update by its id alone.
+/// After the record query finishes, `record` asks the engine for the update's status once, even if
+/// the query fails or times out. Each call has its own `RECORD_TIMEOUT` and identifies the update
+/// by `id` alone.
 ///
 /// Behind the written record it ends at 0 where the update is open or ended by its reply; at 1,
 /// by [`ended_by_engine`], where the engine ended it with no reply, since the record names as open
@@ -849,10 +851,8 @@ async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
     let (target, client) = connect().await?;
     let handle = client.get_workflow_handle::<DashboardUpdate>(id);
     let query = handle.query(DashboardUpdate::record, (), WorkflowQueryOptions::default());
-    let (answer, standing) = tokio::join!(
-        tokio::time::timeout(RECORD_TIMEOUT, query),
-        ask_standing(&client, id, RECORD_TIMEOUT)
-    );
+    let answer = tokio::time::timeout(RECORD_TIMEOUT, query).await;
+    let standing = ask_standing(&client, id, RECORD_TIMEOUT).await;
     let text = match came(answer.ok()) {
         Ok(text) => text,
         Err(unread) => return Ok(finish(no_record(id, &target.namespace, unread, &standing))),
