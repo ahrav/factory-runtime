@@ -83,8 +83,10 @@ exec 9>>"$target/dashboard.lock"
 flock 9
 
 # Each run makes its stage files and renames or removes them under the lock, so one that stands
-# here is a stopped run's. A pattern that matches nothing names no file, which rm -f passes over.
-rm -f -- "$target"/.authority-stage.* "$target"/.dashboard-stage.* || :
+# here is a stopped run's. find matches the two prefixes byte for byte, whatever the options of the
+# shell that runs this script do to a pattern, and names a listing that fails in the log.
+(cd -- "$target" && LC_ALL=C find . -maxdepth 1 \
+    \( -name '.authority-stage.*' -o -name '.dashboard-stage.*' \) -exec rm -f -- {} +) || :
 
 # The stored version is read by its own path where that names an entry, a link that leads nowhere
 # among them. Where it names none, the target's listing, one escaped name a line whatever
