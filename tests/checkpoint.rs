@@ -998,7 +998,6 @@ fn a_closed_duty_whose_reply_ended_prints_none_with_the_result_and_the_revision(
     printed(&next(dir.path(), &[]), &moved(spent));
 }
 
-/// Group 3: a duty that the request's deadline closed over its open application. Where the close's
 /// Group 3: a duty closed over its open application. Where the close's install did not return, the
 /// line says that the effect is unread and that the target is read first, whether the reply wrote
 /// the result or ended without one; where the close's read found the change absent, it does not.
@@ -1070,7 +1069,8 @@ fn a_record_outside_a_safe_pause_is_refused_with_the_open_item_named() {
         (
             closing_over_the_application(),
             vec![ADA_MD],
-            "the duty closes at the application: its close's read fixes the result",
+            "the duty closes at the application: its close's read fixes the result, or its close's \
+             install ends without returning, which fixes `unread` with no read",
         ),
     ];
     for (record, copies, item) in cases {
@@ -1952,7 +1952,8 @@ async fn an_export_across_a_change_outside_a_safe_pause_or_of_a_missing_file_lea
         (
             closing_over_the_application(),
             vec![ADA_MD],
-            "no safe pause: the duty closes at the application: its close's read fixes the result",
+            "no safe pause: the duty closes at the application: its close's read fixes the result, or \
+             its close's install ends without returning, which fixes `unread` with no read",
         ),
     ];
     for (record, files, line) in outside {
@@ -3504,7 +3505,9 @@ async fn a_duty_whose_installs_are_spent_is_exported_and_next_says_what_moves_it
 /// Group 3, spent installs by the driver's steps, 2 s apart, each duty refused with what action 1
 /// owes: `kai`'s installs of unknown end a read; `ada`'s application that the transfer left
 /// `unknown` a fence where `kai`'s failed, and a read where one returned and a transfer to `lin`
-/// cut that read off. Rejects a line with no debt, and one that tells it by the action's kind.
+/// cut that read off; and `kai`'s install of unknown end a read where `lin`'s returned and `lin`'s
+/// instruction stands. Rejects a line with no debt, one that tells it by the action's kind, and a
+/// predicate that takes a later version's install for the read that an install owes.
 #[test]
 fn a_spent_install_is_no_safe_pause_over_an_unknown_end_and_the_line_says_what_it_owes() {
     let to = |to, expect| Event::Transfer { to, expect };
@@ -3521,17 +3524,24 @@ fn a_spent_install_is_no_safe_pause_over_an_unknown_end_and_the_line_says_what_i
     let read = "reads unknown: no read behind it stated the change present or absent";
     let fence = "reads unknown: no later version's install fences it";
     for (history, kind, owes, copies) in [
-        (unknown, "install", read, 1),
-        (unfenced, "apply", fence, 1),
-        (unread, "apply", read, 2),
+        (unknown, "install", read, &[ADA_MD][..]),
+        (unfenced, "apply", fence, &[ADA_MD]),
+        (unread, "apply", read, &[ADA_MD, INSTALLED_MD]),
+        (passed_on, "install", read, &[ADA_MD, LIN_MD, INSTALLED_MD]),
     ] {
         let start = Record::read_in(&awaiting()).expect("the awaited answer reads in");
         let steps = history.into_iter().zip((2..).step_by(2));
+    let laid = Event::Laid {
+        name: "lin".to_owned(),
+        version: 3,
+        ok: true,
+    };
+    let passed_on = vec![kai(), lost(1), lin(), back(3), laid];
         let built = steps.fold(start, |record, (event, second)| {
             let at = moment(&format!("2026-01-01T00:00:{second:02}.000Z"));
             record::task(record, vec![event], at)
         });
-        let dir = checkpoint(&built.read_out(), &[ADA_MD, INSTALLED_MD][..copies]);
+        let dir = checkpoint(&built.read_out(), copies);
         let set = dir.path().display();
         let line = format!("{set}/record.json: action 1 ({kind}) {owes}");
         let at = ["--at", "2026-01-01T00:00:19.000Z"];

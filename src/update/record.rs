@@ -2291,7 +2291,8 @@ pub fn safe_pause(record: &Record) -> Result<(), String> {
     if let Some(Opened::Closing(stage)) = &record.opened {
         let stage = stage.name();
         return Err(format!(
-            "the duty closes at the {stage}: its close's read fixes the result"
+            "the duty closes at the {stage}: its close's read fixes the result, or its close's \
+             install ends without returning, which fixes `unread` with no read"
         ));
     }
     let open = open(record);

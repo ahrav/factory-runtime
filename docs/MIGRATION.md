@@ -289,7 +289,7 @@ whole; where one stands with the stated digest, it can end at status 0 with the 
     factory-runtime next --from <dir> [--at <time>]
 
 `next` checks the set, reads the record in, and refuses a record outside a safe pause with the
-open item named: a duty that is `closing`, whose close's read is to fix the result, a record
+open item named: a duty that is `closing`, whose close is to fix the result, a record
 that keeps open anything but its deadlines' timers and the awaited answer, the resolution of
 an unassigned
 duty's address, an install and a read among them, and the timer of a next attempt behind a
@@ -419,7 +419,10 @@ an application, by `next`;
 laying, an application, a verification and a reply, by the export's function). The export and
 `next` judge a record by this one predicate, `record::safe_pause`, and never by `state` alone: a
 duty that the request's deadline ends over its application reads `closing` until its close's read
-fixes the result, and both refuse it with the close named
+fixes the result, or its close's install ends without returning, which fixes `unread` with no read;
+the duty is then `closed`, and at a safe pause once its reply has ended
+(`none_over_an_unread_effect_says_that_the_target_is_read_first`). Both refuse a closing duty with
+the close named
 (`an_export_across_a_change_outside_a_safe_pause_or_of_a_missing_file_leaves_nothing`;
 `a_record_outside_a_safe_pause_is_refused_with_the_open_item_named`, by `next`). A record that
 waits for its next attempt behind a failed one (issue 135) keeps that attempt's timer open and
