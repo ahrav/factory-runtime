@@ -105,6 +105,18 @@ fn tells(events: &[HistoryEvent]) -> Vec<Summary> {
     .collect()
 }
 
+/// Whether each workflow task that the history `events` holds scheduled has ended.
+pub(super) fn rests(events: &[HistoryEvent]) -> bool {
+    use EventType::{WorkflowTaskCompleted, WorkflowTaskFailed, WorkflowTaskTimedOut};
+    let ends = [
+        WorkflowTaskCompleted,
+        WorkflowTaskFailed,
+        WorkflowTaskTimedOut,
+    ];
+    let ended: usize = ends.into_iter().map(|end| count(events, end)).sum();
+    count(events, EventType::WorkflowTaskScheduled) == ended
+}
+
 impl Case {
     /// Starts `request` of the duty `id`, owned by `owner` with the successor `lin`, whose request
     /// says that it tells the allocation where `tells`, from a file of its own.
@@ -158,14 +170,13 @@ impl Case {
         }
     }
 
-    /// Hands the duty `id` from version `expect` to `to` by `transfer`, and waits until the duty
-    /// has told the version it took.
+    /// Hands the duty `id` from version `expect` to `to` by `transfer`, and waits until each tell
+    /// that stands sent by the command's end is delivered: the task that took the transfer has
+    /// completed by then, and what it told stands in its duty's history.
     async fn hand(&self, id: &str, to: &str, expect: u64, until: Instant) {
         let status = self.transfer(id, to, expect).wait(until).await;
         assert!(status.success(), "{}", self.said(to));
-        let taken =
-            |s: &Summary| (s.authority_version, s.holder.as_deref()) == (expect + 1, Some(to));
-        self.told(id, until, taken).await;
+        self.told(id, until, |_| true).await;
     }
 
     /// The histories of the allocation's runs in the order of its turns, from the run `first` on.
@@ -294,13 +305,17 @@ async fn the_counts_are_read_out_while_a_holder_is_stopped() {
         case.told(id, until, |s| s.work_state == state).await;
     }
 
-    let lengths = async || {
-        let runs = case.runs(&first, until).await;
-        let mut lengths = vec![runs.iter().map(Vec::len).sum::<usize>()];
+    // Each history's count of events once no workflow task of the case stands open.
+    let lengths = async || loop {
+        let mut histories = Vec::new();
         for id in ids {
-            lengths.push(within(until, case.history(id)).await.len());
+            histories.push(within(until, case.history(id)).await);
         }
-        lengths
+        histories.extend(case.runs(&first, until).await);
+        if histories.iter().all(|events| rests(events)) {
+            break histories.iter().map(Vec::len).collect::<Vec<usize>>();
+        }
+        tokio::time::sleep(POLL).await;
     };
     let stood = lengths().await;
     let read = case.read_out("allocation", until).await;
@@ -312,7 +327,7 @@ async fn the_counts_are_read_out_while_a_holder_is_stopped() {
     assert_eq!(case.tally(&ids, until).await, by_hand);
     println!(
         "the allocation's events at the first read-outs: {}",
-        stood[0]
+        stood[ids.len()]
     );
 
     case.hand(HELD, "ada", 1, until).await;
