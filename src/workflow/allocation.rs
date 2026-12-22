@@ -1,0 +1,221 @@
+//! The allocation of one namespace as one Temporal workflow (D2 of the specification of scaling).
+//! Its state is the allocation's record ([`crate::allocation::record`]): the record starts empty,
+//! and each workflow task that brings a change applies its changes by `task`, at the task's time,
+//! in the order of the task's signals; nothing else changes the record. It runs on the duties'
+//! task queue and worker, under one id a namespace, [`ALLOCATION_ID`]. The first change starts it,
+//! sent as a signal with start, and nothing else does: neither the worker nor a request starts it.
+//!
+//! A change is a signal; the workflow takes no update. A change's payload that does not read
+//! changes nothing, so no signal fails a task, but for one that the SDK takes as a reference to
+//! external storage, which fails ahead of the handler. The driver starts no activity and no timer
+//! and never continues as new. A query, `allocation`, reads the record out and changes nothing.
+
+use std::error::Error;
+
+use serde::{Deserialize, Serialize};
+use temporalio_client::errors::{WorkflowInteractionError, WorkflowQueryError, WorkflowStartError};
+use temporalio_client::tonic::Code;
+use temporalio_client::{
+    Client, QueryRejectCondition, WorkflowExecutionStatus, WorkflowIdReusePolicy,
+    WorkflowQueryOptions, WorkflowSignalOptions, WorkflowStartOptions,
+};
+use temporalio_common::data_converters::RawValue;
+use temporalio_macros::{workflow, workflow_methods};
+use temporalio_sdk::{SyncWorkflowContext, WorkflowContext, WorkflowContextView, WorkflowResult};
+
+use super::{capped, detached, json, json_data, TASK_QUEUE};
+use crate::allocation::record::{task, Event, Record};
+
+/// The allocation's id in the engine. A request's id is refused by its `.`, so no update of a
+/// request takes it.
+pub const ALLOCATION_ID: &str = "factory-runtime.allocation";
+
+/// The allocation of one namespace.
+#[workflow]
+#[derive(Default)]
+pub struct Allocation {
+    /// The allocation's record.
+    record: Record,
+    /// The changes that the signals of the task in progress brought, in their order.
+    events: Vec<Event>,
+}
+
+/// A change as it travels: the limits' file's absolute path and its text, and the version it
+/// expects.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Change {
+    pub path: String,
+    pub text: String,
+    pub expect: u64,
+}
+
+#[workflow_methods]
+impl Allocation {
+    /// Applies each task's changes, once its signals are in, by `task` at the task's time. The
+    /// wait takes a token of its own, so a cancel request ends no allocation. A task with no time
+    /// panics, which fails the task and leaves the run open; core stamps each task's time from its
+    /// history.
+    #[run]
+    pub async fn run(ctx: &mut WorkflowContext<Self>) -> WorkflowResult<()> {
+        let ctx = &*ctx;
+        loop {
+            let changed = |s: &Self| !s.events.is_empty();
+            let _ = ctx.wait_condition_with_options(changed, detached()).await;
+            let at = ctx
+                .workflow_time()
+                .expect("the engine stamps each task's time");
+            ctx.state_mut(|s| {
+                let events = std::mem::take(&mut s.events);
+                s.record = task(std::mem::take(&mut s.record), events, at);
+            });
+        }
+    }
+
+    /// Takes a change in any form of payload: one JSON payload of an object with the string
+    /// fields `path` and `text` and the whole number `expect`, and no other field, is a change,
+    /// and any other input changes nothing. A payload the SDK takes as a reference to external
+    /// storage fails ahead of this handler.
+    #[signal]
+    pub fn change(&mut self, _ctx: &mut SyncWorkflowContext<Self>, input: RawValue) {
+        let change = json_data(&input).and_then(|data| serde_json::from_slice(&data).ok());
+        if let Some(Change { path, text, expect }) = change {
+            self.events.push(Event::Change { path, text, expect });
+        }
+    }
+
+    /// The record read out; it reads the record alone and changes nothing. Where [`capped`]
+    /// refuses the read-out, it ends with that refusal.
+    #[query]
+    pub fn allocation(
+        &self,
+        _ctx: &WorkflowContextView,
+    ) -> Result<String, Box<dyn Error + Send + Sync>> {
+        Ok(capped(self.record.read_out())?)
+    }
+}
+
+/// Sends `change` to the allocation of the client's namespace, and returns none where no outcome
+/// came. A change that expects version 0 goes as a signal with start, which starts the allocation
+/// where none runs, under the policy that refuses an id whose run has closed; any other goes as a
+/// signal alone. A refusal of either, as reaching no run that may take it, is an outcome: the
+/// read behind it says whether no allocation stands or it has ended.
+pub async fn send_change(client: &Client, change: &Change) -> Option<()> {
+    let input = json(&serde_json::to_value(change).expect("a change encodes"));
+    if change.expect == 0 {
+        let options = WorkflowStartOptions::new(TASK_QUEUE, ALLOCATION_ID)
+            .id_reuse_policy(WorkflowIdReusePolicy::RejectDuplicate)
+            .build();
+        let sent = client.signal_with_start_workflow(
+            Allocation::run,
+            (),
+            Allocation::change,
+            input,
+            options,
+        );
+        match sent.await {
+            Ok(_) => Some(()),
+            // The SDK hands the server's refusal of a start over a closed run on as a status.
+            Err(WorkflowStartError::Rpc(s)) if s.code() == Code::AlreadyExists => Some(()),
+            Err(_) => None,
+        }
+    } else {
+        let handle = client.get_workflow_handle::<Allocation>(ALLOCATION_ID);
+        let sent = handle.signal(Allocation::change, input, WorkflowSignalOptions::default());
+        match sent.await {
+            Ok(()) | Err(WorkflowInteractionError::NotFound(_)) => Some(()),
+            Err(_) => None,
+        }
+    }
+}
+
+/// What a read of the allocation found.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Standing {
+    /// The record's read-out, as a worker gave it.
+    Read(String),
+    /// The engine holds no allocation of the namespace.
+    Absent,
+    /// The allocation of the namespace has ended: its run closed.
+    Ended,
+    /// No read-out came, also where the run is paused.
+    Unknown,
+}
+
+/// Reads the allocation of the client's namespace out by one query of the run that the id alone
+/// names, which the engine refuses where that run is not open.
+pub async fn read_allocation(client: &Client) -> Standing {
+    let handle = client.get_workflow_handle::<Allocation>(ALLOCATION_ID);
+    let options = WorkflowQueryOptions::builder()
+        .reject_condition(QueryRejectCondition::NotOpen)
+        .build();
+    standing(handle.query(Allocation::allocation, (), options).await)
+}
+
+/// What the query's end says: a refusal for a closed run is an ended allocation, and one for a
+/// paused run, or a refusal that names no status, is no read-out, as every other error is but
+/// the engine's word that it holds no such run.
+fn standing(queried: Result<String, WorkflowQueryError>) -> Standing {
+    use WorkflowExecutionStatus::{
+        Canceled, Completed, ContinuedAsNew, Failed, Terminated, TimedOut,
+    };
+    match queried {
+        Ok(text) => Standing::Read(text),
+        Err(WorkflowQueryError::NotFound(_)) => Standing::Absent,
+        Err(WorkflowQueryError::Rejected {
+            status: Some(Completed | Failed | Canceled | Terminated | ContinuedAsNew | TimedOut),
+        }) => Standing::Ended,
+        Err(_) => Standing::Unknown,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each end of the query by hand: a read-out is read; the engine's word that it holds no run
+    /// is no allocation; a refusal for each closed status is an ended one; a refusal for a paused
+    /// run, one with no status, a busy or not-ready status and a failed query are no read-out.
+    /// Rejects a paused run read as ended, where its change still stands and applies behind the
+    /// pause, and a refused or failed read taken for no allocation, which a change that expects
+    /// 1 or more would end at 1 as version 0.
+    #[test]
+    fn the_query_s_end_says_whether_an_allocation_stands() {
+        use temporalio_client::tonic::Status;
+        use WorkflowExecutionStatus::*;
+        let rejected = |status| Err(WorkflowQueryError::Rejected { status });
+        let closed = [
+            Completed,
+            Failed,
+            Canceled,
+            Terminated,
+            ContinuedAsNew,
+            TimedOut,
+        ];
+        for status in closed {
+            assert_eq!(
+                standing(rejected(Some(status))),
+                Standing::Ended,
+                "{status:?}"
+            );
+        }
+        let unknown = [
+            rejected(Some(Paused)),
+            rejected(None),
+            Err(WorkflowQueryError::Rpc(Status::resource_exhausted("busy"))),
+            Err(WorkflowQueryError::Rpc(Status::failed_precondition(
+                "not ready",
+            ))),
+            Err(WorkflowQueryError::Rpc(Status::invalid_argument(
+                "query failed",
+            ))),
+        ];
+        for queried in unknown {
+            let row = format!("{queried:?}");
+            assert_eq!(standing(queried), Standing::Unknown, "{row}");
+        }
+        let absent = Err(WorkflowQueryError::NotFound(Status::not_found("no run")));
+        assert_eq!(standing(absent), Standing::Absent);
+        assert_eq!(standing(Ok("{}".into())), Standing::Read("{}".into()));
+    }
+}
