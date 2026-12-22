@@ -106,6 +106,34 @@ fn tells(events: &[HistoryEvent]) -> Vec<Summary> {
     .collect()
 }
 
+/// The activities that the task of each tell of the history `events` scheduled, by name, in the
+/// tells' order: a command's event names the task that gave it.
+fn beside(events: &[HistoryEvent]) -> Vec<Vec<&str>> {
+    fn scheduled(event: &HistoryEvent) -> Option<(i64, &str)> {
+        let Some(Attributes::ActivityTaskScheduledEventAttributes(scheduled)) = &event.attributes
+        else {
+            return None;
+        };
+        let kind = scheduled
+            .activity_type
+            .as_ref()
+            .expect("an activity's name");
+        Some((scheduled.workflow_task_completed_event_id, &kind.name))
+    }
+    let tasks = events.iter().filter_map(|event| match &event.attributes {
+        Some(Attributes::SignalExternalWorkflowExecutionInitiatedEventAttributes(sent)) => {
+            Some(sent.workflow_task_completed_event_id)
+        }
+        _ => None,
+    });
+    let started = |task| {
+        let of_task = events.iter().filter_map(scheduled);
+        let of_task = of_task.filter(|&(by, _)| by == task);
+        of_task.map(|(_, name)| name).collect()
+    };
+    tasks.map(started).collect()
+}
+
 /// Whether each workflow task that the history `events` holds scheduled has ended.
 pub(super) fn rests(events: &[HistoryEvent]) -> bool {
     use EventType::{WorkflowTaskCompleted, WorkflowTaskFailed, WorkflowTaskTimedOut};
@@ -243,11 +271,12 @@ fn course(own: &Value) -> Value {
 
 /// The stopped holder. No allocation stands: a duty that tells and one whose request lacks the
 /// field complete by one answer each, and their own records give one course; the first sent its
-/// four summaries, by hand `queued`, `idle`, `active` and closed, to no target and with no failed
-/// task but one that the engine runs again, where a tell's outcome arrives inside the task that
-/// ends the duty; and the second sent nothing. The first change then starts the allocation, and
-/// three duties follow that tell: two of `ada`, in whose name nothing is ever sent, and one of `kai`,
-/// whose answer opens an application that the made applier holds.
+/// four summaries, by hand `queued`, `idle`, `active` and closed, each in the task that started
+/// what the record named behind that change, the closed one beside the reply, to no target and
+/// with no failed task but one that the engine runs again, where a tell's outcome arrives inside
+/// the task that ends the duty; and the second sent nothing. The first change then starts the
+/// allocation, and three duties follow that tell: two of `ada`, in whose name nothing is ever
+/// sent, and one of `kai`, whose answer opens an application that the made applier holds.
 ///
 /// Two read-outs then end at 0 with equal texts, and no history gained an event by them; they
 /// count `ada` two idle and `kai` one active, as the tally of the duties' own records does. A
@@ -258,12 +287,14 @@ fn course(own: &Value) -> Value {
 /// request reached is then handed to `kai`: its tell reaches the next run, and the counts of the
 /// holders follow.
 ///
-/// Rejects a duty that waits on its tell or fails by it, a tell sent by a duty whose request
-/// lacks the field, a tell sent from the run loop for its own step alone, which leaves the
-/// transfer that the handler took untold and counts the duty at `kai`, a tell lost to a cancel
-/// request, a read-out that needs the stopped holder or writes an event, a history that never
-/// turns, and a turn that drops a duty, a lead or the limits. The case prints the engine's count
-/// of the allocation's events at each of its read-outs.
+/// Rejects a duty that waits on its tell, which starts the application and the reply a task
+/// behind the tell, or fails by it, a closed summary told behind the reply, in the task that
+/// ends the duty, where the engine drops the signal, a tell sent by a duty whose request lacks
+/// the field, a tell sent from the run loop for its own step alone, which leaves the transfer
+/// that the handler took untold and counts the duty at `kai`, a tell lost to a cancel request, a
+/// read-out that needs the stopped holder or writes an event, a history that never turns, and a
+/// turn that drops a duty, a lead or the limits. The case prints the engine's count of the
+/// allocation's events at each of its read-outs.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn the_counts_are_read_out_while_a_holder_is_stopped() {
@@ -294,6 +325,15 @@ async fn the_counts_are_read_out_while_a_holder_is_stopped() {
     let active = Some(WorkState::Active);
     let by_hand = [(1, 1, queued), (2, 1, idle), (3, 1, active), (4, 1, None)];
     assert_eq!(told, by_hand);
+    // Each tell stands in the task that started what the record named behind the change, by hand:
+    // the laying, nothing while the answer is awaited, the application, and the reply.
+    let [laying, application, reply] = [
+        ActivityDefinition::name(&Activities::assign),
+        ActivityDefinition::name(&Activities::apply),
+        ActivityDefinition::name(&Activities::reply),
+    ];
+    let by_hand = [vec![laying], vec![], vec![application], vec![reply]];
+    assert_eq!(beside(&events), by_hand);
     let delivered = EventType::ExternalWorkflowExecutionSignaled;
     assert_eq!(count(&events, delivered), 0);
     let mut failed = events.iter().filter_map(|event| match &event.attributes {
