@@ -424,9 +424,15 @@ that ACL are taken off ahead of its bits, which would be their mask
 ACL); the file `record --out` writes in place of another takes its bits by the same function (no
 case shows it there). On a file
 system that keeps no access bits, the mount's mask decides a copy's bits
-where it takes the change, and the export reads no bits back; where it refuses the change, the
-export ends with its error (no case shows either). `record.json`
-and the manifest take the caller's umask, as a new file of `record --out` does, and where the
+where it takes the change; the export reads the copy's bits back from its handle ahead of its
+first byte and, where the copy holds a bit outside the ones it asked for, ends ahead of the
+rename with a line that names the copy and says the file system gave it wider access bits than
+the export asked for, and removes its staging directory, while a copy made narrower stands (in
+`src/checkpoint.rs`, `an_export_refuses_a_copy_read_wider_than_asked_ahead_of_its_first_byte`,
+with the reading handed in, since no host of the checks has such a mount, and
+`a_copy_whose_bits_read_wider_than_asked_is_refused_and_a_narrower_one_stands`); where it
+refuses the change, the export ends with its error (no case shows it). `record.json`
+and the manifest are created at 0666 less the caller's umask, and where the
 directory above holds a default ACL, that ACL decides in the umask's place
 (`a_copy_under_a_default_acl_holds_no_entry_of_it` shows `record.json` holding such an ACL's
 entries; no case shows the umask).
@@ -448,8 +454,8 @@ ends at status 1 with one line on the error stream where `<dir>` stands (in `tes
 `an_export_to_a_directory_that_stands_is_refused_ahead_of_any_connection`), and with one line
 where the record is outside a safe pause, where the server knows no update of that id, and
 where no worker answers the query within the call timeout, as `record` does
-(`an_export_at_each_safe_pause_holds_the_list_and_none_is_written_over_an_application`, whose
-log holds both streams). The line of a record outside a safe pause shows each control character
+(`an_export_at_each_safe_pause_holds_the_list_and_none_is_written_over_an_application`, which
+reads the export's two streams from their own logs). The line of a record outside a safe pause shows each control character
 of the open item's path escaped, as `next` shows it
 (`an_export_s_refusal_outside_a_safe_pause_is_one_line`, by the export's function). The
 export's function refuses, with the line the command prints, a staging name that stands

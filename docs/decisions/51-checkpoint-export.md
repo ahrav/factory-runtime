@@ -17,8 +17,10 @@ the build holds, with its `fs` feature), that puts it at `<dir>`, with
 `<dir>`'s directory, opened ahead
 of the rename, synced behind it. A refusal or a failed step ahead of the
 rename removes the staging directory it made; behind the rename, a failed
-sync leaves the set whole at `<dir>` and removes nothing; a stopped export
-leaves its staging directory, and a later export takes another name.
+sync leaves the set whole at `<dir>` and removes nothing; an export stopped
+behind its staging directory's creation and ahead of its rename leaves that
+directory and no `<dir>`, one stopped behind the rename a whole set, and a
+later export takes another name.
 
 **Reason:** a second form of `record --out` would change a contract that
 issue 22 published for every state, and a directory is no file. A refusal
