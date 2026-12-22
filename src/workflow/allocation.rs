@@ -190,9 +190,10 @@ pub enum Standing {
     Read(String),
     /// The engine holds no allocation of the namespace.
     Absent,
-    /// The allocation of the namespace has ended: its run closed.
+    /// The allocation of the namespace has ended: its run closed, and no turn continued it.
     Ended,
-    /// No read-out came, also where the run is paused.
+    /// No read-out came, also where the run is paused and where a turn closed the run between the
+    /// engine's lookup of the id and its read.
     Unknown,
 }
 
@@ -207,17 +208,17 @@ pub async fn read_allocation(client: &Client) -> Standing {
 }
 
 /// What the query's end says: a refusal for a closed run is an ended allocation, and one for a
-/// paused run, or a refusal that names no status, is no read-out, as every other error is but
-/// the engine's word that it holds no such run.
+/// run that continued as new, for a paused run, or that names no status, is no read-out, as every
+/// other error is but the engine's word that it holds no such run. The pinned server resolves the
+/// id to its current run ahead of its look at that run's status, so a turn between the two has it
+/// refuse the query for the run that turned, while the allocation stands in the next one.
 fn standing(queried: Result<String, WorkflowQueryError>) -> Standing {
-    use WorkflowExecutionStatus::{
-        Canceled, Completed, ContinuedAsNew, Failed, Terminated, TimedOut,
-    };
+    use WorkflowExecutionStatus::{Canceled, Completed, Failed, Terminated, TimedOut};
     match queried {
         Ok(text) => Standing::Read(text),
         Err(WorkflowQueryError::NotFound(_)) => Standing::Absent,
         Err(WorkflowQueryError::Rejected {
-            status: Some(Completed | Failed | Canceled | Terminated | ContinuedAsNew | TimedOut),
+            status: Some(Completed | Failed | Canceled | Terminated | TimedOut),
         }) => Standing::Ended,
         Err(_) => Standing::Unknown,
     }
@@ -250,9 +251,11 @@ mod tests {
     }
 
     /// Each end of the query by hand: a read-out is read; the engine's word that it holds no run
-    /// is no allocation; a refusal for each closed status is an ended one; a refusal for a paused
-    /// run, one with no status, a busy or not-ready status and a failed query are no read-out.
-    /// Rejects a paused run read as ended, where its change still stands and applies behind the
+    /// is no allocation; a refusal for each status that ends an allocation is an ended one; a
+    /// refusal for a run that continued as new, for a paused run, one with no status, a busy or
+    /// not-ready status and a failed query are no read-out.
+    /// Rejects a run that turned read as an ended allocation, where the allocation stands in the
+    /// next run, a paused run read as ended, where its change still stands and applies behind the
     /// pause, and a refused or failed read taken for no allocation, which a change that expects
     /// 1 or more would end at 1 as version 0.
     #[test]
@@ -260,14 +263,7 @@ mod tests {
         use temporalio_client::tonic::Status;
         use WorkflowExecutionStatus::*;
         let rejected = |status| Err(WorkflowQueryError::Rejected { status });
-        let closed = [
-            Completed,
-            Failed,
-            Canceled,
-            Terminated,
-            ContinuedAsNew,
-            TimedOut,
-        ];
+        let closed = [Completed, Failed, Canceled, Terminated, TimedOut];
         for status in closed {
             assert_eq!(
                 standing(rejected(Some(status))),
@@ -276,6 +272,7 @@ mod tests {
             );
         }
         let unknown = [
+            rejected(Some(ContinuedAsNew)),
             rejected(Some(Paused)),
             rejected(None),
             Err(WorkflowQueryError::Rpc(Status::resource_exhausted("busy"))),
