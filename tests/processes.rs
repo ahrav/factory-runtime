@@ -1504,9 +1504,11 @@ fn a_failure_carries_20_long_lines_whole() {
 
 /// The first line of an attempt's `output.log` is the runner's, with this process's id, which
 /// starts the command, and its working directory, by hand; the command's output follows it whole.
-/// A failure's last output is the command's alone: nothing for a silent command, and both lines of
-/// one that talks. Rejects a runner that leaves its line out, one whose failure carries it, and
-/// one that cuts the command's first line with it.
+/// A failure's last output is the command's alone: nothing for a silent command, both lines of
+/// one that talks, and what is left behind a shell that truncates the log as it opens
+/// `/dev/stderr`, which takes the runner's line with the rest. Rejects a runner that leaves its
+/// line out, one whose failure carries it, and one that cuts the command's output by that
+/// line's length.
 #[test]
 fn an_attempts_log_begins_with_the_runners_line_and_a_failure_carries_the_commands_alone() {
     let dir = TempDir::new();
@@ -1518,6 +1520,9 @@ fn an_attempts_log_begins_with_the_runners_line_and_a_failure_carries_the_comman
     let said = |failure: Failure| (fs::read_to_string(&failure.log).unwrap(), failure.output);
     let silent = said(failure(run(&words("exit 3"), "# Fail\n", dir.path())));
     assert_eq!(silent, (first.clone(), String::new()));
+    let truncating = words("echo one; echo two >/dev/stderr; exit 3");
+    let left = said(failure(run(&truncating, "# Fail\n", dir.path())));
+    assert_eq!(left, ("two\n".to_owned(), "two".to_owned()));
     let talking = words("echo one; echo two >&2; exit 3");
     let talked = said(failure(run(&talking, "# Fail\n", dir.path())));
     assert_eq!(

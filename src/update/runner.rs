@@ -18,8 +18,9 @@ use std::time::Duration;
 use rustix::io::Errno;
 use rustix::process::{kill_process_group, waitid, Pid, Signal, WaitId, WaitIdOptions};
 
+use super::format::shown;
 use crate::connection::{ADDRESS_VAR, NAMESPACE_VAR};
-use crate::lines::{one_line, working_directory};
+use crate::lines::working_directory;
 
 const ATTEMPT: &str = "attempt-";
 const INSTRUCTION: &str = "instruction.md";
@@ -309,7 +310,7 @@ pub(crate) fn run_numbered<S: AsRef<OsStr>>(
             status,
             evidence,
             evidence_written,
-            output: tail(&output_path, own.len() as u64),
+            output: tail(&output_path, &own),
             log: output_path,
         }))
     }
@@ -323,7 +324,7 @@ fn own_line() -> String {
         std::process::id(),
         working_directory()
     );
-    one_line(&line) + "\n"
+    shown(&line) + "\n"
 }
 
 /// The error of a start of `program` that failed with `error`, `output` being the attempt's
@@ -545,12 +546,15 @@ fn default_ignorable(c: char) -> bool {
         .any(|&(low, high)| (low..=high).contains(&u32::from(c)))
 }
 
-/// The last lines of the command's output in the log at `path`, whose first `own` bytes are the
-/// runner's line.
-fn tail(path: &Path, own: u64) -> String {
+/// The last lines of the command's output in the log at `path`, which `own`, the runner's line,
+/// begins unless the command truncated the log, as a shell's `>/dev/stderr` does.
+fn tail(path: &Path, own: &str) -> String {
     let mut bytes = Vec::new();
     let read = File::open(path).and_then(|mut file| {
         let length = file.metadata()?.len();
+        let mut first = vec![0; own.len()];
+        let stands = file.read_exact(&mut first).is_ok() && first == own.as_bytes();
+        let own = if stands { own.len() as u64 } else { 0 };
         let from = length.saturating_sub(OUTPUT_BYTES).max(own);
         file.seek(SeekFrom::Start(from))?;
         file.take(OUTPUT_BYTES).read_to_end(&mut bytes)

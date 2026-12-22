@@ -1479,6 +1479,50 @@ async fn a_worker_whose_error_stream_is_a_full_pipe_stops_at_sigterm() {
     drop(reader);
 }
 
+/// A worker whose standard error is a full pipe with no reader from its start, over an applier
+/// that fails: each failed attempt's report reaches the engine all the same, so the update ends
+/// `failed` at its application inside its deadline, with no attempt that the engine timed out,
+/// and the worker then stops at SIGTERM (issue #156). Rejects a line written on the activity's
+/// own thread, which blocks there ahead of the report.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_failed_attempts_report_waits_for_no_full_error_stream() {
+    use std::io::Write;
+    let id = "full-pipe-failure";
+    let case = Case::without_worker(Some(&request(id, 20, 60)), Some(FAILING_APPLICATION)).await;
+    let (reader, mut writer) = std::io::pipe().expect("a pipe");
+    let stderr = std::os::fd::OwnedFd::from(writer.try_clone().expect("a copy of its end"));
+    let size = rustix::pipe::fcntl_getpipe_size(&reader).expect("the pipe's size");
+    writer.write_all(&vec![0; size]).expect("fill the pipe");
+    let out = fs::File::create(case.path("worker.out.log")).expect("a log");
+    let apply = format!("sh {}", case.applier);
+    let mut worker = Process::spawn(
+        Path::new(env!("CARGO_BIN_EXE_factory-runtime")),
+        "worker",
+        case.dir.path(),
+        &case.namespace,
+        &["worker", "--apply", &apply, "--verify", "sh verify.sh"],
+        [out, stderr.into()],
+    );
+    let (_, deadline) = case.deadlines();
+    let (mut asked, started, _) = case.request();
+    let until = started + deadline;
+    case.wait_for("assignments/ada/full-pipe-failure.md", until)
+        .await;
+    assert!(case.answer(id, "ada", until).await.success());
+    let status = asked.wait(until).await;
+
+    assert_eq!(status.code(), Some(1));
+    let outcome = case.result(id).outcome;
+    assert_eq!(outcome, Outcome::Failed(Stage::Application));
+    let events = driver::history(&case, id).await;
+    let timed_out = driver::count(&events, EventType::ActivityTaskTimedOut);
+    assert_eq!(timed_out, 0, "attempts that the engine timed out");
+    worker.terminate();
+    assert_eq!(worker.wait(until).await.code(), Some(0));
+    drop(reader);
+}
+
 /// A whole run whose every line goes to the full device, where none can be written, ends at the
 /// statuses its work gives: the worker's two lines, the line of `request` behind its start, its
 /// outcome line and the line behind its failed application, `transfer`'s two and `answer`'s. The
