@@ -84,9 +84,10 @@ rollback rehearsal=rehearsal.md
 for kind in "$@"; do
     case $kind in
     *"$NEWLINE"*) ;;
-    'target compatibility') kind="$kind, of which this repository writes no record yet" ;;
     *) case $KINDS in *"$NEWLINE$kind="*) continue ;; esac ;;
     esac
+    [ "$kind" != 'target compatibility' ] ||
+        kind="$kind, of which this repository writes no record yet"
     known=$(printf '%s' "$KINDS" | awk -F = 'NF > 1 { printf "%s, ", $1 }')
     why "the kinds of the check are ${known}and not $kind"
 done
@@ -153,24 +154,32 @@ formed() {
             exit bad
         }'
 }
-# What a record on the input states of its own run: a line for each row under its heading
-# `Commands`, in the table that docs/RELEASING.md gives under "The records", whose status is not 0.
-# A line of a fenced block is no heading and no row, and a table with no column `Status` states
-# nothing here.
+# What a record on the input states of its own run: a line for each row of the table under its
+# heading `Commands`, as docs/RELEASING.md gives it under "The records", whose status is not 0. A
+# line of a fenced block is no heading and no row, and only a line of the fence's own character, as
+# many or more with nothing behind them, closes the block, as in the test of the records. A table
+# with no column `Status` states nothing here.
 stated_failures() {
     awk -F '|' '
-        { sub(/\r$/, "") }
-        /^[ \t]*(````*[^`]*|~~~.*)$/ { fenced = !fenced; next }
-        fenced { next }
-        /^## / { commands = $0 == "## Commands"; rows = 0 }
-        commands && /^\|/ {
+        { sub(/\r$/, ""); mark = $0; sub(/^[ \t]+/, "", mark) }
+        match(mark, /^(`+|~+)/) && RLENGTH >= (fence ? fence : 3) {
+            c = substr(mark, 1, 1)
+            rest = substr(mark, RLENGTH + 1)
+            if (!fence && (c == "~" || rest !~ /`/)) { opened = c; fence = RLENGTH; next }
+            if (fence && c == opened && rest !~ /[^ \t]/) { fence = 0; next }
+        }
+        fence { next }
+        /^## / { commands = $0 == "## Commands" }
+        !commands || !/^\|/ { rows = 0; next }
+        {
             command = $2
             status = $3
             gsub(/^[ \t]+|[ \t]+$/, "", command)
             gsub(/^[ \t]+|[ \t]+$/, "", status)
             how = status ~ /^[0-9]+$/ ? "at status" : "with a status that is no bare number:"
-            if (!rows && status == "Status") rows = 1
-            else if (rows && ++rows > 2 && status !~ /^0+$/) print command, how, status
+            if (++rows == 1) named = status == "Status"
+            else if (named && status != "0" && !(rows == 2 && status ~ /^:?-+:?$/))
+                print command, how, status
         }'
 }
 
@@ -276,10 +285,12 @@ ROW
         fault mismatched "the record of $kind was made at $made_at, and the pin is $commit"
     [ -z "$platform" ] || [ "$made_on" = "$platform" ] ||
         fault mismatched "the record of $kind was made on $made_on, and the target is $platform"
+    failures=$(printf '%s\n' "$record" | stated_failures) ||
+        fault missing "the record of $kind, $file, does not read to its end"
     while IFS= read -r stated_failure; do
         [ -z "$stated_failure" ] || fault failed "the record of $kind states $stated_failure"
     done <<ROWS
-$(printf '%s\n' "$record" | stated_failures)
+$failures
 ROWS
 done
 
