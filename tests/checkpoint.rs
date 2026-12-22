@@ -2197,12 +2197,14 @@ const UNRESOLVED: &str = r#"    {
     }"#;
 
 /// Group 1, the entries of issue 154: the handed duty behind the owner's failed laying, the same
-/// with a reason of exactly 1,024 bytes, and the duty that a resolution with no holder closed
-/// each read in. Each other form is refused, at `instructions`: a failed entry with no reason, a
+/// with a reason of exactly 1,024 bytes, the duty that a resolution with no holder closed, and the
+/// duty whose open laying carries a reason of exactly 1,024 bytes each read in and read out byte
+/// for byte. Each other form is refused, at `instructions`: a failed entry with no reason, a
 /// laid one with a reason, a reason of 1,025 bytes, and a resolution's entry, with no `to` and
 /// no `file`, beside a holder, under version 2, and as `laid`; and at `open`, the holder's
-/// awaited answer behind its failed entry alone, which is no instruction that stands. Rejects a
-/// read-in that takes an entry's `outcome`, its `reason` or a resolution's place on trust.
+/// awaited answer behind its failed entry alone, which is no instruction that stands, and an open
+/// laying's reason of 1,025 bytes. Rejects a read-in that takes an entry's `outcome`, its
+/// `reason`, an open laying's `reason` or a resolution's place on trust.
 #[test]
 fn a_failed_entry_reads_in_as_a_history_writes_it_and_each_other_form_is_refused() {
     let reason = "/updates/assignments/ada: Permission denied (os error 13)";
@@ -2213,7 +2215,16 @@ fn a_failed_entry_reads_in_as_a_history_writes_it_and_each_other_form_is_refused
         FAILED_ASSIGNMENT.into(),
     ];
     let no_holder = unassigned("closed", &unresolved);
-    for text in [&owner_failed, &at_the_bound, &no_holder] {
+    let file = "\"evidence\": \"/updates/assignments/ada/form-1.md\"";
+    let pending = |bytes| {
+        let reason = "x".repeat(bytes);
+        edited(
+            &unlaid(),
+            file,
+            &format!("{file},\n      \"reason\": \"{reason}\""),
+        )
+    };
+    for text in [&owner_failed, &at_the_bound, &no_holder, &pending(1024)] {
         let read = Record::read_in(text).unwrap_or_else(|refusal| panic!("{refusal}\n{text}"));
         assert_eq!(&read.read_out(), text);
     }
@@ -2237,8 +2248,9 @@ fn a_failed_entry_reads_in_as_a_history_writes_it_and_each_other_form_is_refused
         ),
     ];
     let instructions = instructions.map(|text| (text, "instructions"));
-    let awaited = (edited(&awaiting(), ADA_LAID, ADA_FAILED), "open");
-    for (text, field) in instructions.into_iter().chain([awaited]) {
+    let awaited = edited(&awaiting(), ADA_LAID, ADA_FAILED);
+    let open = [awaited, pending(1025)].map(|text| (text, "open"));
+    for (text, field) in instructions.into_iter().chain(open) {
         let refusal = Record::read_in(&text).expect_err(&text);
         assert_eq!(refusal.field(), Some(field), "{refusal}\n{text}");
     }

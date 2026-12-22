@@ -1426,6 +1426,11 @@ impl Record {
         // carries as its reason until a task stops naming it.
         let tried = open.iter().find(|item| item["kind"] == "lay");
         let reason = tried.and_then(|item| item["reason"].as_str());
+        if reason.is_some_and(|reason| reason.len() > REASON_BYTES) {
+            let problem =
+                format!("expected the reason of an open laying in at most {REASON_BYTES} bytes");
+            return Err(refuse("open", problem));
+        }
         record.tried = (record.holder.clone())
             .zip(reason)
             .map(|(holder, reason)| (holder, record.version(), reason.to_owned()));

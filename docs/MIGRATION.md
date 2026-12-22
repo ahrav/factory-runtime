@@ -178,7 +178,9 @@ holds each entry to the others, and refuses a text by the field where one does n
   deadline, since that version's task reads the deadline over the stage with no handoff
   (`a_text_that_no_record_reads_out_as_is_refused`,
   `a_transferred_duty_reads_in_as_its_history_writes_it_and_each_refusal_holds`,
-  `a_counted_answer_excuses_a_missing_duty_timer_only_where_its_stage_ran_to_the_deadline`).
+  `a_counted_answer_excuses_a_missing_duty_timer_only_where_its_stage_ran_to_the_deadline`). The
+  `reason` of an open laying is of at most 1,024 bytes
+  (`a_failed_entry_reads_in_as_a_history_writes_it_and_each_other_form_is_refused`).
 
 The walk holds the comparison at every record the transitions reach, a duty that a transfer
 gave to another name among them (in `tests/transitions.rs`,
