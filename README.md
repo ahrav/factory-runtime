@@ -345,10 +345,10 @@ resolution of an address, spaced 1 second with no growth since the repair of iss
 tried to within one second of it. A refusal that names the path itself, as a directory that takes no
 name, is tried until its holder's deadline and no further. A reply's system error that time does
 not cure keeps the update open until it is ended from outside. While a result waits for its
-disk the duty is outside a safe pause. Read in the engine's source and not run: an update that
-an earlier build started with an owner's or a successor's name of over 200 bytes does not replay
-on this build, whose reader refuses it. An update that v0.1.0 moved by a transfer over an open
-application or an open verification, its install ended, does not replay on this build either:
+disk the duty is outside a safe pause. An update that v0.1.0 resolved from a holders file to a
+name of over 200 bytes replays on this build, as one run between the two showed; this build's
+worker refuses such a holders file at its start. An update that v0.1.0 moved by a transfer over
+an open application or an open verification, its install ended, does not replay on this build:
 [docs/UPGRADING.md](docs/UPGRADING.md) gives its signs and the way back. The record's timers are
 relative: the server counts
 each from the completion of the
