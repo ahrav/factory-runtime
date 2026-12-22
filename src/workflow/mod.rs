@@ -50,7 +50,8 @@
 //! address, an entry that stands at a publication's name, a link where the runtime expects its
 //! directory, and another's hold on the result's path or an entry at that path behind a laying's
 //! take, so that at one result path at most one update lays, applies and writes; a system error
-//! on the runtime's own files is tried again. Where the engine ends
+//! on the runtime's own files is tried again. A laying and a reply heartbeat under
+//! the heartbeat timeout, so a worker's death ends the attempt in its hands. Where the engine ends
 //! the tries at their bound, the timer of that bound ends the stage or the holder's turn: the
 //! driver holds the resolution's end back, and hands a laying's end on as one at its bound, with
 //! its last error, which the record keeps for the task that reads that bound's deadline. An action
@@ -166,8 +167,8 @@ fn json_data(input: &RawValue) -> Option<Vec<u8>> {
 /// take of its hold taken off, counted from behind the command's start; the command line names
 /// it to its caller.
 pub const ACTIVITY_TIMEOUT: Duration = Duration::from_secs(60);
-/// A working value: how long an install or a read may go with no heartbeat that the engine
-/// records.
+/// A working value: how long an install, a read, a laying or a reply may go with no heartbeat
+/// that the engine records.
 const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(3);
 /// A working value: how long an application may go with no heartbeat that the engine records.
 /// The engine counts a pause of its own, of its database or of the worker's link to it, as that
@@ -555,7 +556,13 @@ fn begin<'a>(
     if bound.is_some_and(|due| due <= at) {
         return Box::pin(std::future::pending());
     }
-    let options_at = |attempt| options(attempt, DOUBLING, bound, at, token);
+    // The options of a laying and of a reply: a write whose worker died ends its attempt at the
+    // heartbeat timeout, and the engine's next goes to a worker that runs.
+    let options_at = |attempt| {
+        let mut options = options(attempt, DOUBLING, bound, at, token);
+        options.heartbeat_timeout = Some(HEARTBEAT_TIMEOUT);
+        options
+    };
     let acts = |closing, heartbeat| acts(closing, heartbeat, token);
     match action.clone() {
         Open::Timer { deadline, due } => {
