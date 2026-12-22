@@ -583,7 +583,8 @@ the millisecond, the time of the task that took it:
 - `versions`: each version's number with the moment the allocation took it.
 - `requested`: the standing limits, the resolved `instructions` and each key's entry.
 - `actual`: for each key with an open duty, each holder's open duties counted as `active`,
-  `queued`, `idle` and `blocked`.
+  `queued`, `idle` and `blocked`. No duty tells the allocation of itself yet, so the read-out
+  holds no `actual` and no duty is counted; a later version adds the tells.
 
 The allocation never ends by itself, and its history grows by one signal a change, a repeat and
 a refused change among them: behind 10,000 signals the pinned server refuses each further one,
