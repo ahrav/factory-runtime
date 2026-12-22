@@ -31,7 +31,17 @@
 //! request's deadline, a holder that stays the owner's behind the handoff, a read-out that states
 //! a result ahead of its file or drops what a failed end brought, an instruction, an answer or an
 //! action under a version whose install has not returned, a late end of an action left open that
-//! counts, a retry with no read, and a reply with no install.
+//! counts, a retry with no read, and a reply with no install. At every record it reaches each
+//! walk also holds W1 of the specification of scaling: an open record has the one work state and
+//! the `may_move` that the rules give from the stage, whether the present instruction stands,
+//! whether a task read the duty's deadline and whether an install, an application or a read is
+//! open, the present version's install open, returned or spent among them and a close's install
+//! and read as well; a closed one has none and may not move, and a closing one that keeps nothing
+//! open is refused, since its word waits for the lead. The first walk counts the open records of
+//! each word, those that may move and those that may not, each count failing at 0. Rejects a
+//! duty counted under no word or a word other than the rules', a closed duty with a word, an
+//! install or a close's read read as no action on the target, and `may_move` behind a read
+//! deadline, over an open application, while the duty is `moving` or while it is `closing`.
 //!
 //! Group 2, one task's events: the deadlines first by the task's time, then the answers, the
 //! transfers, and last the ends. Rejects an answer taken ahead of a due handoff, an end counted
@@ -43,7 +53,10 @@
 //! resolution of its address returns. Rejects an answer counted while the duty is unassigned,
 //! and an unresolved address that waits for a deadline.
 //!
-//! Group 4, the bounds (issue 71): the due moment at which the tries of each action that a record
+//! Group 4, the summary a duty tells the allocation: each field as written by hand from the
+//! case's request and events, and one JSON object of the summary's table alone.
+//!
+//! Group 5, the bounds (issue 71): the due moment at which the tries of each action that a record
 //! keeps open end. Rejects a laying bound by its holder's name where the handoff that is due
 //! decides, and a bound on the reply. The walk holds beside its rules that no record a task
 //! leaves keeps an action open at or behind that moment, where the driver would start nothing.
@@ -55,7 +68,8 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use factory_runtime::update::record::{
-    self, Acted, Deadline, Ended, Event, Open, Read, Reading, Record, Stated, ATTEMPTS,
+    self, Acted, Deadline, Ended, Event, Open, Read, Reading, Record, Stated, Summary, WorkState,
+    ATTEMPTS,
 };
 use factory_runtime::update::{rfc3339, Holding, Request, RequestFile, Stage};
 use serde_json::{json, Map, Value};
@@ -797,6 +811,33 @@ impl Rules {
         holder.map(|name| (name.to_owned(), self.version()))
     }
 
+    /// The work state and `may_move` the rules give (W1 of the specification of scaling), from
+    /// the stage, whether the present instruction stands, whether a task read the duty's
+    /// deadline and whether an install, an application or a read is open, the present version's
+    /// install among them: a duty that keeps one open is `active`, a close's install and read
+    /// among them; a moving duty whose install's attempts are spent is `blocked`, and so is an
+    /// application or a verification due behind the driver's step of its task, which keep the
+    /// request's timer alone; an open assignment is `queued` while its laying is owed and `idle`
+    /// once the instruction stands; a closed duty has none. The duty may move in the
+    /// assignment of a held duty alone, until a task reads its own deadline, also behind a
+    /// transfer over an open application, which opens the assignment anew.
+    fn work(&self) -> (Option<WorkState>, bool) {
+        let on_target = self.actions.iter().any(|e| e.outcome == "open");
+        let assigning = self.phase == Some(Phase::Assignment) && self.held();
+        let word = match self.phase {
+            None => return (None, false),
+            _ if on_target => WorkState::Active,
+            // A closing duty that keeps nothing open has no word: it waits for the lead's
+            // answer, and `hold` refuses it ahead of W1.
+            Some(Phase::Closing(_)) => return (None, false),
+            _ if !self.held() => WorkState::Blocked,
+            Some(Phase::Assignment) if self.laid => WorkState::Idle,
+            Some(Phase::Assignment) => WorkState::Queued,
+            Some(Phase::Application | Phase::Verification) => WorkState::Blocked,
+        };
+        (Some(word), assigning && !self.duty_read)
+    }
+
     /// Why the rules refuse an answer in `name` that names `authority`, or none where it counts:
     /// the duty is closed or closing, it names nobody, the duty is another's, it names another
     /// version, or it names none under a version that is not the first its name holds, or an
@@ -989,6 +1030,9 @@ impl Rules {
         }
     }
 }
+
+/// The refusal of W1, which the walk names at the accepted request and behind every delivery.
+const W1: &str = "W1: the work state or may_move is not the one the rules give";
 
 /// What a read states of the change: present where it passed and its evidence says so, absent
 /// where it failed and its evidence says so, and nothing otherwise.
@@ -1493,6 +1537,13 @@ fn hold(
     if applying && rules.counted.is_none() || reading && !started {
         return Err("P8: an application with no answer that counted, or a read with none");
     }
+    let closing = matches!(rules.phase, Some(Phase::Closing(_)));
+    if closing && !rules.actions.iter().any(|e| e.outcome == "open") {
+        return Err("W1: a closing record keeps nothing open, and its word waits for the lead");
+    }
+    if (after.work_state(), after.may_move()) != rules.work() {
+        return Err(W1);
+    }
     Ok(())
 }
 
@@ -1543,13 +1594,15 @@ impl Seen {
 }
 
 /// What a walk that held every rule covered: its nodes, its deliveries, each result it fixed,
-/// and the most applications and the most installs one record holds under one version.
+/// the most applications and the most installs one record holds under one version, and W1's
+/// count of the open nodes by their work state and whether they may move.
 struct Report {
     nodes: usize,
     deliveries: usize,
     results: Vec<Ended>,
     applications: usize,
     installs: usize,
+    worked: HashMap<(WorkState, bool), usize>,
 }
 
 /// The deliveries from the accepted request to the node `node`, then `last`.
@@ -1584,6 +1637,10 @@ fn walk(walk: &Walk, course: &[(Event, SystemTime)]) -> Result<Report, String> {
     // those moments alone take the same deliveries to the same ends.
     let mut seen = Seen::default();
     seen.insert(&read_out(&nodes[0].0), now, &nodes[0].2);
+    // W1 at the accepted request; `hold` holds it at every record a delivery reaches.
+    if (nodes[0].0.work_state(), nodes[0].0.may_move()) != nodes[0].2.work() {
+        return Err(W1.to_owned());
+    }
     let (mut deliveries, mut next) = (0, 0);
     while next < nodes.len() {
         let (record, now, was, _) = nodes[next].clone();
@@ -1676,9 +1733,13 @@ fn walk(walk: &Walk, course: &[(Event, SystemTime)]) -> Result<Report, String> {
     }
     let mut results: Vec<Ended> = Vec::new();
     let (mut applications, mut installs) = (0, 0);
+    let mut worked = HashMap::new();
     for (record, _, rules, _) in &nodes {
         if let Some(ended) = record.result().filter(|ended| !results.contains(ended)) {
             results.push(ended.clone());
+        }
+        if let Some(word) = record.work_state() {
+            *worked.entry((word, record.may_move())).or_insert(0) += 1;
         }
         for version in 1..=rules.version() {
             let under = |kind: &str| {
@@ -1696,6 +1757,7 @@ fn walk(walk: &Walk, course: &[(Event, SystemTime)]) -> Result<Report, String> {
         results,
         applications,
         installs,
+        worked,
     })
 }
 
@@ -1735,6 +1797,31 @@ fn every_order_of_events_holds_the_rules() {
         "the walk: {} nodes, {} deliveries",
         report.nodes, report.deliveries
     );
+    // W1: each count fails at 0, so the walk reaches every word that a record at this base
+    // reaches, open records that may move and that may not, an assignment whose own deadline
+    // a task read, and a moving duty whose install's attempts are spent, which keeps timers
+    // alone open.
+    let count = |kept: &dyn Fn(WorkState, bool) -> bool| -> usize {
+        let kept = |((word, may_move), _): &(&(WorkState, bool), &usize)| kept(*word, *may_move);
+        report.worked.iter().filter(kept).map(|(_, n)| n).sum()
+    };
+    let assigning = |word| matches!(word, WorkState::Queued | WorkState::Idle);
+    let counts = [
+        ("active", count(&|word, _| word == WorkState::Active)),
+        ("queued", count(&|word, _| word == WorkState::Queued)),
+        ("idle", count(&|word, _| word == WorkState::Idle)),
+        ("blocked", count(&|word, _| word == WorkState::Blocked)),
+        ("may move", count(&|_, may_move| may_move)),
+        ("open, may not move", count(&|_, may_move| !may_move)),
+        (
+            "assigning, may not move",
+            count(&|word, may_move| assigning(word) && !may_move),
+        ),
+    ];
+    eprintln!("W1's counts: {counts:?}");
+    for (name, counted) in counts {
+        assert!(counted > 0, "W1: no record of the walk is {name}");
+    }
     let mut reached = report.results;
     reached.sort_by_key(|ended| format!("{ended:?}"));
     assert_eq!(reached, results());
@@ -2640,7 +2727,7 @@ fn an_unassigned_duty_waits_for_its_resolution_alone() {
     }
 }
 
-/// Group 4, the bounds (issue 71): a laying's tries end at the duty's deadline while that
+/// Group 5, the bounds (issue 71): a laying's tries end at the duty's deadline while that
 /// deadline would hand the duty on, as for the owner at the acceptance and for a third name that
 /// a transfer names ahead of it, and at the request's deadline otherwise: for the successor, by
 /// a transfer or by the handoff, and for every name behind the handoff, the owner's own among
@@ -2731,5 +2818,233 @@ fn each_open_action_ends_its_tries_at_the_deadline_that_the_record_names() {
         if !matches!(action, Open::Lay { .. }) {
             assert_eq!(accepted().bound(&action), None, "{action:?}");
         }
+    }
+}
+
+/// The summary of a duty's `number`th tell as written here by hand from the walk's request: its
+/// id and address, the acceptance, the request's deadline 120 seconds behind it, and the state
+/// the case names. `held` names the holder, the version and its cause, beside the request's
+/// successor; where it is none, the duty is unassigned and reads version 1.
+fn told(
+    number: u64,
+    held: Option<(&str, u64, &str)>,
+    state: &str,
+    work_state: Option<WorkState>,
+    may_move: bool,
+) -> Summary {
+    let named = |name: &str| Some(name.to_owned());
+    Summary {
+        request: "walk-1".to_owned(),
+        number,
+        scope: "reports".to_owned(),
+        responsibility: "board".to_owned(),
+        accepted_at: at(0),
+        closes_by: at(120),
+        holder: held.and_then(|(holder, ..)| named(holder)),
+        authority_version: held.map_or(1, |(_, version, _)| version),
+        cause: held.and_then(|(.., cause)| named(cause)),
+        successor: held.and_then(|_| named(SUCCESSOR)),
+        state: state.to_owned(),
+        work_state,
+        may_move,
+    }
+}
+
+/// Group 4, the summary a duty tells the allocation (D1 and D7 of the specification of scaling),
+/// for a record of each word and each state a record at this base reaches, each event in a task
+/// of its own and each field written by hand from the case's request and events: the cause
+/// reads `accepted`, `deadline`, `transfer` and `close` in turn. A duty moving to a version whose
+/// install has not returned reads `moving`, is `active` while an attempt of that install is open
+/// and `blocked` once its attempts are spent, and may not move. A duty whose own deadline a task
+/// read while the successor held it keeps its version and may not move, and nor may one that a
+/// transfer moves over an open application, which issue 29 assigns anew: behind its install's
+/// return it is held, `active` while the read behind the application of unknown end is open and
+/// `queued` behind it, and may move again where no task read its deadline. An application that
+/// an answer made due reads `blocked` ahead of the driver's step of its task, which keeps the
+/// request's timer alone. A refused install
+/// over that application closes the duty: `closing`, held by nobody under version 3, `active`
+/// while the close's install and then its read are open, and closed behind the read. A duty
+/// whose address resolved has the holder and the successor the resolution returned. Rejects a
+/// word taken from the stage alone, a word on a closed record or on one whose reply is open, a
+/// `may_move` that holds behind a read deadline, over an open application, while the duty moves
+/// or while it closes, or that the answer counted ahead of a transfer holds back, an install or a
+/// read read as no action on the target, one failed install read as spent, a spent install read
+/// as anything but timers alone, a cause of an earlier version, a holder or successor read from
+/// the request rather than the record, and a summary that carries a field of the record beyond
+/// its table.
+#[test]
+fn a_summary_states_the_duty_as_its_record_holds_it() {
+    let (queued, idle, active, blocked) = (
+        Some(WorkState::Queued),
+        Some(WorkState::Idle),
+        Some(WorkState::Active),
+        Some(WorkState::Blocked),
+    );
+    // Each event in a task of its own, so the driver's step opens what it made due.
+    let step = |record, event: Event, seconds| record::task(record, vec![event], at(seconds));
+    let returned = |number| installed(number, Acted::Completed(application()));
+    let accepted_by_owner = Some((OWNER, 1, "accepted"));
+    let waiting = accepted();
+    assert_eq!(
+        waiting.summary(1),
+        told(1, accepted_by_owner, "held", queued, true)
+    );
+    let laid_for_owner = step(waiting, laid(OWNER, 1, true), 1);
+    assert_eq!(
+        laid_for_owner.summary(2),
+        told(2, accepted_by_owner, "held", idle, true)
+    );
+    let handed = record::task(laid_for_owner.clone(), Vec::new(), at(DUTY_SECONDS));
+    let by_deadline = Some((SUCCESSOR, 2, "deadline"));
+    assert_eq!(
+        handed.summary(3),
+        told(3, by_deadline, "moving", active, false)
+    );
+    let handed = step(handed, returned(1), DUTY_SECONDS);
+    assert_eq!(
+        handed.summary(4),
+        told(4, by_deadline, "held", queued, false)
+    );
+
+    let moving = step(accepted(), transfer(SUCCESSOR, 1), 1);
+    let to_successor = Some((SUCCESSOR, 2, "transfer"));
+    assert_eq!(
+        moving.summary(1),
+        told(1, to_successor, "moving", active, false)
+    );
+    // Each failed install opens the next attempt until the version's attempts are spent.
+    let mut spent = moving.clone();
+    for number in 1..=ATTEMPTS {
+        spent = step(spent, installed(number, Acted::Failed(None)), 1);
+        let word = if number < ATTEMPTS { active } else { blocked };
+        let told = told(number as u64 + 1, to_successor, "moving", word, false);
+        assert_eq!(spent.summary(number as u64 + 1), told, "install {number}");
+    }
+    let moved = step(moving, returned(1), 1);
+    assert_eq!(
+        moved.summary(2),
+        told(2, to_successor, "held", queued, true)
+    );
+    let read = record::task(moved, Vec::new(), at(DUTY_SECONDS));
+    assert_eq!(
+        read.summary(3),
+        told(3, to_successor, "held", queued, false)
+    );
+
+    let applying = step(laid_for_owner.clone(), answer(OWNER), 2);
+    assert_eq!(
+        applying.summary(3),
+        told(3, accepted_by_owner, "held", active, false)
+    );
+    // Ahead of the driver's step of its task the application is due and keeps the request's
+    // timer alone.
+    let due = record::transition(laid_for_owner, &answer(OWNER), at(2));
+    assert_eq!(
+        due.summary(3),
+        told(3, accepted_by_owner, "held", blocked, false)
+    );
+    let over = step(applying, transfer(STRANGER, 1), 3);
+    let to_stranger = Some((STRANGER, 2, "transfer"));
+    assert_eq!(
+        over.summary(4),
+        told(4, to_stranger, "moving", active, false)
+    );
+    // Behind the install's return the read of the application of unknown end opens (E1), an
+    // action on the target, over an assignment that the transfer opened anew.
+    let anew = step(over.clone(), returned(2), 4);
+    assert_eq!(anew.summary(5), told(5, to_stranger, "held", active, true));
+    let absent = Read::Failed(Some(reading("absent", Some("absent"))));
+    let unread = step(anew, verified(3, absent.clone()), 5);
+    assert_eq!(
+        unread.summary(6),
+        told(6, to_stranger, "held", queued, true)
+    );
+
+    // A refused install over the application of unknown end that no install fenced closes the
+    // duty (E2): version 3, which no name holds, and its install, then the close's read.
+    let refused = step(over, installed(2, Acted::Refused(None)), 4);
+    let by_close = Some((STRANGER, 3, "close"));
+    let closing = |number, state, work_state| Summary {
+        holder: None,
+        ..told(number, by_close, state, work_state, false)
+    };
+    assert_eq!(refused.summary(5), closing(5, "closing", active));
+    let reading_close = step(refused, returned(3), 5);
+    assert_eq!(reading_close.summary(6), closing(6, "closing", active));
+    let failed = step(reading_close, verified(4, absent), 6);
+    assert!(matches!(record::open(&failed)[..], [Open::Reply { .. }]));
+    assert_eq!(failed.summary(7), closing(7, "closed", None));
+    let replied = step(failed, Event::Replied { ok: true }, 7);
+    assert_eq!(replied.summary(8), closing(8, "closed", None));
+
+    let resolution = record::transition(unassigned(), &resolved(STRANGER, SUCCESSOR), at(2));
+    let found = Some((STRANGER, 1, "accepted"));
+    assert_eq!(resolution.summary(1), told(1, found, "held", queued, true));
+}
+
+/// The summary encodes for the engine as one JSON object of the table's fields alone, with no
+/// file, no version and no engine name; a field that holds nothing is left out, and the object
+/// decodes to the summary it came from, each moment to its last nanosecond. An unassigned duty
+/// has no holder, cause or successor, reads version 1, is `queued` and may not move. Rejects a
+/// summary that carries the request's file or a version, a field written as null, a moment cut
+/// to the read-out's millisecond, and an unassigned duty read as idle, blocked or free to move.
+#[test]
+fn a_summary_encodes_as_one_object_of_its_table() {
+    let waiting = unassigned().summary(1);
+    let queued = Some(WorkState::Queued);
+    assert_eq!(waiting, told(1, None, "unassigned", queued, false));
+    let closed = record::transition(accepted(), &laid(OWNER, 1, false), at(1)).summary(2);
+    assert_eq!(
+        closed,
+        told(2, Some((OWNER, 1, "accepted")), "closed", None, false)
+    );
+    // An acceptance a nanosecond off the millisecond, and the request's deadline 120 seconds
+    // behind it.
+    let odd = UNIX_EPOCH + Duration::new(1_000_000, 250_000_001);
+    let fine = Record::accept(request(), odd).summary(1);
+    let closes_by = UNIX_EPOCH + Duration::new(1_000_120, 250_000_001);
+    assert_eq!((fine.accepted_at, fine.closes_by), (odd, closes_by));
+    let table = [
+        "request",
+        "number",
+        "scope",
+        "responsibility",
+        "accepted_at",
+        "closes_by",
+        "holder",
+        "authority_version",
+        "cause",
+        "successor",
+        "state",
+        "work_state",
+        "may_move",
+    ];
+    let left_out = |absent: &[&str]| -> Vec<&str> {
+        let mut names: Vec<&str> = table.into_iter().filter(|n| !absent.contains(n)).collect();
+        names.sort_unstable();
+        names
+    };
+    for (summary, fields, word) in [
+        (
+            waiting,
+            left_out(&["holder", "cause", "successor"]),
+            json!("queued"),
+        ),
+        (accepted().summary(7), left_out(&[]), json!("queued")),
+        (fine, left_out(&[]), json!("queued")),
+        (closed, left_out(&["work_state"]), Value::Null),
+    ] {
+        let encoded = serde_json::to_value(&summary).expect("a summary encodes");
+        let mut names: Vec<&str> = (encoded.as_object().expect("one JSON object").keys())
+            .map(String::as_str)
+            .collect();
+        names.sort_unstable();
+        assert_eq!(names, fields);
+        assert_eq!(
+            encoded.get("work_state").cloned().unwrap_or(Value::Null),
+            word
+        );
+        let decoded: Summary = serde_json::from_value(encoded).expect("a summary decodes");
+        assert_eq!(decoded, summary);
     }
 }

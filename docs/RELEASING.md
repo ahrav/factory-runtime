@@ -37,8 +37,9 @@ Neither number promises anything of the library's Rust items.
 - `contract_version`: the contract's version as a string, `"0"`; it equals the `version` of each
   request under `request/accepted` of the directory that `fixtures` names.
 - `contract`: the contract's document, `docs/contract/v0.md`.
-- `fixtures`: `docs/contract/v0`, the request and result files that the format tests hold to the
-  readers and the writer, each read as its place says.
+- `fixtures`: `docs/contract/v0`, the request, result and limits' files that the format tests
+  hold to the readers and the writer, each read as its place says, and the `README.md` that says
+  how a reader of another party is held to them.
 - `reference_client`: `examples/dashboard-update`, the applier and the verifier that the three
   commands drive in the README's script and in the whole-run stack case.
 - `conformance_tests`: `tests/formats.rs`, which holds the request and the result files.

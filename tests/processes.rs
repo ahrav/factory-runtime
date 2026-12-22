@@ -6,11 +6,13 @@ mod common;
 use common::{example, TempDir};
 use factory_runtime::update::{
     self, applier_instruction, assignment_instruction, install_instruction, verifier_instruction,
-    Failure, Request, RunError,
+    Failure, Request, RunError, UpdateResult,
 };
+use rustix::process::{kill_process, Pid, Signal};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -26,7 +28,7 @@ const LIMIT: Duration = Duration::from_secs(60);
 
 /// The runner's `run` under [`LIMIT`].
 fn run<S: AsRef<OsStr>>(command: &[S], instruction: &str, dir: &Path) -> Result<PathBuf, RunError> {
-    update::run(command, instruction, dir, LIMIT)
+    update::run(command, instruction, dir, LIMIT, (0o600, 0o700))
 }
 
 /// Whether the process `pid` runs. One that has ended and waits for its parent to read its
@@ -156,6 +158,54 @@ fn a_verification_behind_a_passed_one_reads_the_target_again() {
     let failure = failure(verify(&dir, &request));
     assert_eq!(failure.status.code(), Some(1));
     assert_eq!(dashboard(&dir), DASHBOARD);
+}
+
+/// A request whose file its owner keeps at mode 600 leaves its text in no file or directory that
+/// another user of the host reads: the application's attempt directory, its instruction and its
+/// output, and the result, each of which holds the request's id and the first two its change.
+/// The expected bits are the request file's own, set by hand here. Rejects files and directories
+/// made at the caller's umask, which the usual umask 022 makes 644 and 755, as `main` at 090f5b6
+/// makes them; under a umask of 077 that implementation passes as well.
+/// The runner and the writer take the request's modes here, as the activities hand them.
+#[test]
+fn an_owner_only_request_leaves_its_text_in_no_file_another_user_reads() {
+    let (dir, _) = shipped_request();
+    let file = dir.path().join("request.json");
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).expect("keep the request");
+    let request = Request::read(&file).expect("the request reads");
+    let stage = request.runs().join("apply");
+    let evidence = update::run(
+        &script(&example("apply.sh")),
+        &applier_instruction(&request, 1),
+        &stage,
+        LIMIT,
+        request.modes(),
+    )
+    .expect("the applier passes");
+    UpdateResult::of(request.id(), Some("ada".into()), Ok(evidence.clone()))
+        .write_as(request.result(), request.modes().0)
+        .expect("the result is written");
+    let attempt = evidence.parent().expect("the attempt's directory");
+    let others = 0o077;
+    let wider: Vec<String> = [
+        dir.path().join("runs"),
+        request.runs(),
+        stage.clone(),
+        attempt.to_path_buf(),
+        attempt.join("instruction.md"),
+        attempt.join("output.log"),
+        request.result().to_path_buf(),
+    ]
+    .iter()
+    .map(|path| (path, fs::metadata(path).expect("the runtime made it")))
+    .filter(|(_, meta)| meta.permissions().mode() & others != 0)
+    .map(|(path, meta)| format!("{:o} {}", meta.permissions().mode() & 0o777, path.display()))
+    .collect();
+    assert!(
+        wider.is_empty(),
+        "the request is 600, and these are wider:\n{}",
+        wider.join("\n")
+    );
 }
 
 #[test]
@@ -1466,23 +1516,22 @@ fn a_run_that_cannot_start_keeps_its_reason_in_its_log() {
         run(&empty, "# Nothing\n", dir.path()),
         Err(RunError::Unstartable(_))
     ));
-    assert_eq!(
-        fs::read_dir(dir.path()).unwrap().count(),
-        0,
-        "a run laid files"
-    );
+    // A command with no word reaches no start, and leaves no attempt.
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
     let missing = dir.path().join("no-such-program");
     let command = [missing.as_os_str(), OsStr::new("--an-argument")];
     match run(&command, "# Nothing\n", &dir.path().join("stage")) {
         Err(RunError::Unstartable(error)) => assert_eq!(error.kind(), std::io::ErrorKind::NotFound),
         other => panic!("expected a run that cannot start, found {other:?}"),
     }
-    let log = fs::read_to_string(dir.path().join("stage/attempt-1/output.log")).unwrap();
-    let line = format!(
+    // No process wrote the attempt's output, so the runner wrote there the program and the
+    // cause, and no argument. Rejects a runner that leaves the output empty.
+    let said = fs::read_to_string(dir.path().join("stage/attempt-1/output.log")).unwrap();
+    let told = format!(
         "the runner did not start {}: No such file or directory (os error 2)\n",
         missing.display()
     );
-    assert_eq!(log, line);
+    assert_eq!(said, told);
     assert!(matches!(
         run(&["true"], "# Nothing\n", Path::new("")),
         Err(RunError::Io(_))
@@ -2012,6 +2061,7 @@ fn a_command_that_outlives_its_limit_is_stopped_with_its_descendants() {
         "# Hang\n",
         &dir.path().join("stage"),
         limit,
+        (0o600, 0o700),
     );
     let took = began.elapsed();
 
@@ -2047,10 +2097,129 @@ fn a_command_that_outlives_its_limit_is_stopped_with_its_descendants() {
 fn a_stopped_run_names_its_limit() {
     let dir = TempDir::new();
     let limit = Duration::from_millis(100);
-    let stopped = update::run(&words("sleep 3"), "# Hang\n", dir.path(), limit)
+    let modes = (0o600, 0o700);
+    let stopped = update::run(&words("sleep 3"), "# Hang\n", dir.path(), limit, modes)
         .expect_err("the run is stopped");
     assert_eq!(
         stopped.to_string(),
         "the process ran past its limit of 100ms and was stopped"
     );
+}
+
+/// A command whose leader a signal ends inside the limit, while a process of its group is at
+/// work: the run fails with the signal, and the rest of the group ends with it, as it does at the
+/// limit. The leader is a shell that waits for its child, the shape of a script that runs a
+/// tool, and SIGTERM reaches the shell alone, as an operator's `kill` or the kernel's choice of
+/// one process does. Rejects a runner that stops the group at the limit alone: behind the
+/// leader's end it returns and its timer is gone, so the member runs on with no limit above it
+/// and takes its next step behind a run that reported its failure.
+#[test]
+fn a_command_ended_by_a_signal_takes_the_rest_of_its_group_with_it() {
+    let dir = TempDir::new();
+    // The member waits for the gate, ten seconds at most, and then takes its step.
+    let member = "echo $$ >\"$0/member\"; i=0; \
+                  while [ ! -e \"$0/gate\" ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i + 1)); done; \
+                  : >\"$0/late\"";
+    let script = format!(
+        "echo $$ >'{marks}/command'; sh -c '{member}' '{marks}'; : >'{marks}/behind'",
+        marks = dir.path().display(),
+    );
+    let stage = dir.path().join("stage");
+    let run = std::thread::spawn(move || run(&words(&script), "# Work\n", &stage));
+    let pid_of = |name: &str| {
+        let began = Instant::now();
+        loop {
+            let read = fs::read_to_string(dir.path().join(name)).unwrap_or_default();
+            if read.ends_with('\n') {
+                return read.trim().to_owned();
+            }
+            assert!(began.elapsed() < Duration::from_secs(10), "no id of {name}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let (command, member) = (pid_of("command"), pid_of("member"));
+    assert!(
+        runs(&command) && runs(&member),
+        "the command or its member does not run ahead of the signal"
+    );
+    let leader = Pid::from_raw(command.parse().expect("an id")).expect("an id above 0");
+    kill_process(leader, Signal::TERM).expect("signal the command's leader");
+    let failed = failure(run.join().expect("the run returns"));
+    let returned = Instant::now();
+    while runs(&member) && returned.elapsed() < Duration::from_secs(2) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let ran_on = runs(&member);
+    fs::write(dir.path().join("gate"), "").expect("open the gate");
+    while runs(&member) {
+        assert!(returned.elapsed() < Duration::from_secs(20), "the member");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    assert_eq!(failed.status.signal(), Some(15), "{:?}", failed.status);
+    assert!(!dir.path().join("behind").exists(), "the leader ran on");
+    assert!(
+        !ran_on,
+        "a process of the command's group runs 2 seconds behind the run that reported its end"
+    );
+    assert!(
+        !dir.path().join("late").exists(),
+        "a process of the ended command's group took its next step"
+    );
+}
+
+/// A command whose leader exits by itself inside the limit, at status 0 with its evidence and
+/// at status 3, while a process of its group is at work: the run gives the leader's result,
+/// and the rest of the group ends with it, as it does behind a signal and at the limit. The
+/// member ignores SIGTERM and waits for the gate, ten seconds at most, so nothing but a kill
+/// ends it inside the case. Rejects a runner that stops the group only where a signal ended the
+/// leader, one that stops it only behind a failed status, and one that sends the group a signal
+/// that a process can ignore.
+#[test]
+fn a_command_that_exits_takes_the_rest_of_its_group_with_it() {
+    for code in [0, 3] {
+        let dir = TempDir::new();
+        let member = "trap \"\" TERM; echo $$ >\"$0/member\"; i=0; \
+                      while [ ! -e \"$0/gate\" ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i + 1)); done; \
+                      : >\"$0/late\"";
+        // The leader waits for the member's id, ten seconds at most, writes its evidence and
+        // exits.
+        let script = format!(
+            "sh -c '{member}' '{marks}' & i=0; \
+             while [ ! -s '{marks}/member' ] && [ $i -lt 1000 ]; do sleep 0.01; i=$((i + 1)); done; \
+             printf 'Done.\\n' >\"$1\"; exit {code}",
+            marks = dir.path().display(),
+        );
+        let ran = run(&words(&script), "# Work\n", &dir.path().join("stage"));
+        let returned = Instant::now();
+        let member = fs::read_to_string(dir.path().join("member")).expect("the member's id");
+        let member = member.trim();
+        while runs(member) && returned.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let ran_on = runs(member);
+        fs::write(dir.path().join("gate"), "").expect("open the gate");
+        while runs(member) {
+            assert!(returned.elapsed() < Duration::from_secs(20), "the member");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        let evidence = dir.path().join("stage/attempt-1/evidence.md");
+        if code == 0 {
+            assert_eq!(ran.expect("the run passes"), evidence);
+        } else {
+            let failed = failure(ran);
+            assert_eq!(failed.status.code(), Some(code), "{:?}", failed.status);
+            assert!(failed.evidence_written);
+        }
+        assert!(!member.is_empty(), "the member did not start");
+        assert!(
+            !ran_on,
+            "a process of the group runs 2 seconds behind a command that exited at status {code}"
+        );
+        assert!(
+            !dir.path().join("late").exists(),
+            "a process of the group took its next step behind a command that exited at {code}"
+        );
+    }
 }

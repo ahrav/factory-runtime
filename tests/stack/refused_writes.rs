@@ -579,7 +579,7 @@ async fn other_bytes_at_an_instructions_name_fail_the_assignment_at_once() {
 /// handoff's version, left to run behind the update's close, makes its files inside its attempt
 /// once the directory opens), nothing stands at the result's path and no
 /// runs of the id stand, and a third `request` of the file starts nothing by the engine's word
-/// alone and says how the update of its id ended. No line of any of them holds the engine's
+/// alone and says that the update of its id has ended. No line of any of them holds the engine's
 /// words. By the engine's spacing the case takes near 19 seconds. Rejects a `request` that waits
 /// for its reply with no end, and one that starts the update of an id again once its first
 /// update has closed, which runs the change a second time.
@@ -639,7 +639,8 @@ async fn request_ends_at_status_3_over_an_update_that_is_open_and_names_its_resu
         "the second request said {told_again:?}"
     );
     let ended = format!(
-        "so this request starts nothing; the update of this id failed at assignment; result {}",
+        "{}: a file stands at the result's path: the result of request {id}, which failed at \
+         assignment",
         path.display()
     );
     assert!(told_again.contains(&ended), "{told_again}");
@@ -659,9 +660,9 @@ async fn request_ends_at_status_3_over_an_update_that_is_open_and_names_its_resu
         "the third request said {told_third:?}"
     );
     let held = format!(
-        "request {id}: the namespace holds an update of this id, so this request starts nothing; \
-         the update of this id ended with no result: nothing stands at {}",
-        path.display()
+        "request {id} did not start: the namespace {} holds an update of this id that has ended, \
+         and an id serves one update",
+        case.namespace
     );
     assert!(told_third.contains(&held), "{told_third}");
     assert!(!path.exists(), "a second update of the id wrote a result");

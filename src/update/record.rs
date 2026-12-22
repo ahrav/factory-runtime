@@ -2,7 +2,9 @@
 //! record behind one event at the task's time, and [`open`] names what a record keeps open.
 //! Neither reads a clock, a file or an engine: the task's time is an argument. [`task`] applies
 //! the events of one workflow task in their one written order, and [`Record::read_out`] writes a
-//! record whole as one JSON object.
+//! record whole as one JSON object. [`Record::work_state`], [`Record::may_move`] and
+//! [`Record::summary`] give what the allocation of the duty's namespace reads of it, and read no
+//! clock, file or engine either.
 //!
 //! The rules are the parent specification's D2 to D6. A duty has an authority version, 1 at the
 //! acceptance, and a holder; a transfer that expects the present version raises it by one and
@@ -258,6 +260,61 @@ pub enum Open {
     },
 }
 
+/// The state of the work of an open duty (D7 of the specification of scaling): what the record
+/// awaits first, in this order, which is also the order of the variants: [`Record::work_state`]
+/// takes the least. A closed record has none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WorkState {
+    /// An action on the target is open: the install, the application or the verification.
+    Active,
+    /// The runtime's own step toward the holder is owed: a laying, or the resolution of the
+    /// address ahead of any holder.
+    Queued,
+    /// The holder's answer is awaited under an instruction that stands.
+    Idle,
+    /// Timers alone are open: a moving duty whose install's attempts are spent.
+    Blocked,
+}
+
+/// What a duty tells the allocation of its namespace (D1 of the specification of scaling): its
+/// request's id and address, its moments, its authority and its state, and the count of its
+/// tells. It encodes for the engine as one JSON object, with no file, no version and no engine
+/// name; a field that holds nothing is left out.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Summary {
+    /// The request's id.
+    pub request: String,
+    /// The count of this duty's tells, which the workflow that sends them keeps.
+    pub number: u64,
+    /// The request's scope and responsibility, its address.
+    pub scope: String,
+    pub responsibility: String,
+    /// The acceptance, from which both deadlines count.
+    pub accepted_at: SystemTime,
+    /// The request's deadline as a moment.
+    pub closes_by: SystemTime,
+    /// Who holds the duty; none while it is unassigned.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub holder: Option<String>,
+    /// The authority version that stands; 1 while the duty is unassigned.
+    pub authority_version: u64,
+    /// Why the record took the version that stands; none while the duty is unassigned.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cause: Option<String>,
+    /// Whom the duty's deadline hands the duty to; none while the duty is unassigned.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub successor: Option<String>,
+    /// The record's state as its read-out names it.
+    pub state: String,
+    /// The state of the duty's work; none where the record is closed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub work_state: Option<WorkState>,
+    /// Whether the duty may move: it is held, no answer counted in its present assignment and no
+    /// task read its own deadline.
+    pub may_move: bool,
+}
+
 /// The stage that is open, with what its state holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Opened {
@@ -498,13 +555,7 @@ impl Record {
             version: VERSION,
             request: self.request.file(),
             accepted_at: Moment(self.accepted_at),
-            state: match (&self.opened, &self.holder) {
-                (None, _) => "closed",
-                (Some(Opened::Closing(_)), _) => "closing",
-                (Some(_), None) => "unassigned",
-                (Some(_), Some(_)) if self.moving() => "moving",
-                (Some(_), Some(_)) => "held",
-            },
+            state: self.state(),
             holder: self.holder.as_deref(),
             authority_version: self.version(),
             versions: &self.versions,
@@ -558,6 +609,76 @@ impl Record {
             Open::Apply { .. } => named("apply", None, runs(APPLY)),
             Open::Verify { .. } => named("verify", None, runs(VERIFY)),
             Open::Reply { .. } => named("reply", None, Some(self.request.result().to_owned())),
+        }
+    }
+
+    /// The record's state as its read-out names it: `closed` once the result is fixed, else
+    /// `closing` while the close installs its version and reads, else `unassigned` while no one
+    /// holds the duty, else `moving` while the install of the version that stands has not
+    /// returned, else `held`.
+    fn state(&self) -> &'static str {
+        match (&self.opened, &self.holder) {
+            (None, _) => "closed",
+            (Some(Opened::Closing(_)), _) => "closing",
+            (Some(_), None) => "unassigned",
+            (Some(_), Some(_)) if self.moving() => "moving",
+            (Some(_), Some(_)) => "held",
+        }
+    }
+
+    /// The state of the duty's work (D7 of the specification of scaling), the first that holds of
+    /// what [`open`] names: an install, an application or a verification, [`WorkState::Active`];
+    /// a laying or the resolution, [`WorkState::Queued`]; the holder's answer,
+    /// [`WorkState::Idle`]; timers alone, [`WorkState::Blocked`], which a moving duty whose
+    /// install's attempts are spent keeps. A closed record has none, also while its reply is open.
+    /// Each kind of open item has its arm, so a kind added later builds only with its own.
+    pub fn work_state(&self) -> Option<WorkState> {
+        let word = |item: &Open| match item {
+            // An install is an action on the target, a close's among them.
+            Open::Install { .. } => Some(WorkState::Active),
+            // A close's read is a read as well.
+            Open::Apply { .. } | Open::Verify { .. } => Some(WorkState::Active),
+            Open::Lay { .. } | Open::Resolve => Some(WorkState::Queued),
+            Open::Answer => Some(WorkState::Idle),
+            Open::Timer { .. } => Some(WorkState::Blocked),
+            // A reply stands open on a closed record alone.
+            Open::Reply { .. } => None,
+        };
+        // A closed record has none.
+        self.opened.as_ref()?;
+        open(self).iter().filter_map(word).min()
+    }
+
+    /// Whether the duty may move: it is held, no answer counted in its present assignment and no
+    /// task read its own deadline. It is false while the duty is moving, until the install of its
+    /// version returns, while it closes, and from the task that reads that deadline on, whoever
+    /// holds the duty then. A duty that a transfer took over an open application is assigned
+    /// anew, so it may move again once it is held, where no task read its deadline; the answer
+    /// that counted ahead of the transfer stays named for the result.
+    pub fn may_move(&self) -> bool {
+        let assigning = matches!(self.opened, Some(Opened::Assignment { .. }));
+        self.state() == "held" && assigning && !self.duty_read
+    }
+
+    /// The summary the duty tells the allocation, as its `number`th tell: the request's id and
+    /// address, the acceptance and the request's deadline, the holder, the version that stands
+    /// with its cause, the successor, the state, the work state and [`Record::may_move`]. It
+    /// reads the record alone.
+    pub fn summary(&self, number: u64) -> Summary {
+        Summary {
+            request: self.request.id().to_owned(),
+            number,
+            scope: self.request.scope().to_owned(),
+            responsibility: self.request.responsibility().to_owned(),
+            accepted_at: self.accepted_at,
+            closes_by: self.due(Deadline::Request),
+            holder: self.holder.clone(),
+            authority_version: self.version(),
+            cause: self.versions.last().map(|v| v.cause.to_owned()),
+            successor: self.successor.clone(),
+            state: self.state().to_owned(),
+            work_state: self.work_state(),
+            may_move: self.may_move(),
         }
     }
 
