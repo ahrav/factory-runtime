@@ -237,6 +237,8 @@ fi
 file=release/evidence/v$version/records.tsv
 records=$(is_file "$file" && git cat-file blob "$view:$file" 2>/dev/null)
 case ${records%%"$NEWLINE"*} in "$RECORD_NAMES" | "$RECORD_NAMES$(printf '\r')") ;; *) records='' ;; esac
+[ $# -gt 0 ] || [ -z "$platform" ] ||
+    printf '%s\n' "platform: $platform, compared with no record: no kind is asked for"
 for kind in "$@"; do
     [ -z "$table" ] || stated "$kind" "the record of $kind of v$version"
     if ! found=$(printf '%s\n' "$records" | row 1 2 "$kind$TAB$version"); then
