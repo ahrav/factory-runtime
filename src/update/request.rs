@@ -273,7 +273,7 @@ impl Request {
                     format!("expected a name other than {name}, a directory of the runtime"),
                 ));
             }
-            if self.tree_of(&target) == Some(name) {
+            if Self::tree_of(&target, &beside) == Some(name) {
                 return Err(refuse(
                     "target",
                     format!("expected a path outside {}", tree.display()),
@@ -371,9 +371,9 @@ impl Request {
         self.result.parent().unwrap_or(Path::new("/"))
     }
 
-    /// The tree beside the result, `ASSIGNMENTS` or `RUNS`, in which the resolved `at` lies.
-    fn tree_of(&self, at: &Path) -> Option<&'static str> {
-        let tree = |name: &&str| at.starts_with(resolved(self.beside()).join(name));
+    /// The tree, `ASSIGNMENTS` or `RUNS`, holding the resolved `at` beside `beside`, resolved once.
+    fn tree_of(at: &Path, beside: &Path) -> Option<&'static str> {
+        let tree = |name: &&str| at.starts_with(beside.join(name));
         [ASSIGNMENTS, RUNS].into_iter().find(tree)
     }
 
@@ -383,7 +383,7 @@ impl Request {
         let dir = out.parent().filter(|dir| !dir.as_os_str().is_empty());
         let dir = std::path::absolute(dir.unwrap_or(Path::new(".")))?;
         let at = resolved(&dir).join(out.file_name().unwrap_or_default());
-        self.tree_of(&at)
+        Self::tree_of(&at, &resolved(self.beside()))
             .map_or_else(|| dir.canonicalize().map(|_| false), |_| Ok(true))
     }
 
