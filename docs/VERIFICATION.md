@@ -359,8 +359,9 @@ and 30 for the request, which bound each wait. Each step's message names its num
 8. `first`'s application instruction, which the applier kept, runs once more through the case's
    applier: status 3, an evidence that states version 1 and the stored 2, and the target and its
    stored version unchanged.
-9. The line stands once, the result is `completed` in the owner's name, and the history holds
-   one application, scheduled for one attempt of the engine's.
+9. The line stands once, read ahead of step 8's late application, the result is `completed` in
+   the owner's name, and the history holds one application, scheduled for one attempt of the
+   engine's.
 10. The closed record holds version 1 with the owner and version 2 with the successor,
     installed; one answer, under version 1, `counted`; and the application under 1 with the
     owner `unknown`, the install and the read under 2 with the successor `completed`, the read

@@ -200,6 +200,10 @@ async fn run(id: &str, first: &Path, second: &Path) {
     let stored = || fs::read_to_string(&store).unwrap_or_default();
     assert_eq!(stored(), "2\n", "{id}, step 7: the stored version");
 
+    // 9's line once, read ahead of the late application, so that a second application by the
+    // second build's worker does not read as the late one's of step 8.
+    assert_eq!(case.dashboard(), once, "{id}, step 9: the target");
+
     // 8. The first build's application instruction once more through the case's applier.
     let late =
         fs::read_to_string(case.path("late.md")).expect("the first application's instruction");
@@ -222,9 +226,7 @@ async fn run(id: &str, first: &Path, second: &Path) {
     assert_eq!(case.dashboard(), once, "{id}, step 8: the target");
     assert_eq!(stored(), "2\n", "{id}, step 8: the stored version");
 
-    // 9. The line once, the result in the owner's name, one application, which the engine may
-    // attempt once.
-    assert_eq!(case.dashboard(), once, "{id}, step 9: the target");
+    // 9. The result in the owner's name, one application, which the engine may attempt once.
     let result = case.result(id);
     assert_eq!(result.outcome, Outcome::Completed, "{id}, step 9");
     assert_eq!(result.answered_by.as_deref(), Some("ada"), "{id}, step 9");
