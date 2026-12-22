@@ -1404,7 +1404,7 @@ fn the_readers_check_reads_the_columns_and_the_kinds_of_the_rules() {
         .concat();
     let columns = STATUS_COLUMNS;
     for due in [
-        format!("\nNAMES='{columns}'\n"),
+        format!("\nNAMES='{columns}'\nRECORD_NAMES='{COLUMNS}'\n"),
         format!("\nKINDS='\n{kinds}'\n"),
     ] {
         assert!(check.contains(&due), "release/status.sh lacks {due}");

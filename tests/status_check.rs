@@ -515,6 +515,26 @@ fn what_does_not_stand_reads_missing() {
         let missing = "result: missing. It grants no use.";
         world.holds(case, &[], kinds, 1, missing);
     }
+    // The text of a table that stands, as the target of a link in its place, which git stores as
+    // the entry's text, or with one part of it changed.
+    let records = "release/evidence/v0.1.0/records.tsv";
+    for (table, from, to) in [
+        ("release/status.tsv", "", ""),
+        (records, "", ""),
+        (records, "platform", "target"),
+    ] {
+        let world = World::new();
+        let file = world.dir.path().join(table);
+        let text = fs::read_to_string(&file).expect("the table reads");
+        fs::remove_file(&file).expect("the table is removed");
+        match from {
+            "" => std::os::unix::fs::symlink(text, file).expect("the link is made"),
+            _ => world.write(table, &text.replace(from, to)),
+        }
+        world.land(ANYONE);
+        let missing = "result: missing. It grants no use.";
+        world.holds(table, &[], &["local checks"], 1, missing);
+    }
 }
 
 /// Each case plants one difference from the reader's pin or its target on a world of its own,

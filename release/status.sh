@@ -52,6 +52,7 @@ case $ref in refs/*) standing "$ref" ;; esac &&
 
 STATUS=release/status.tsv
 NAMES='version	commit	subject	state	issues'
+RECORD_NAMES='kind	version	commit	platform	record'
 TAB='	'
 NEWLINE='
 '
@@ -75,6 +76,8 @@ committed() {
         2>/dev/null | sed 1d
 }
 landing() { committed --first-parent "$view" -- ":/$1"; }
+# Git stores a link's target as a blob, so only the entry's mode shows a regular file.
+is_file() { case $(git ls-tree --full-tree "$view" -- "$1" 2>/dev/null) in 100*) ;; *) false ;; esac; }
 # Whether a record made at <commit> was made at the pin: at the pin itself or, as the cut has the
 # records of a release after v0.1.0, at an ancestor of it whose tree differs from the pin's by
 # files of the release's own records alone.
@@ -171,8 +174,8 @@ ROW
     *) fault withdrawn "$2, by $issues; no later than the table's last change, $(landing "$STATUS")" ;;
     esac
 }
-if ! table=$(git cat-file blob "$view:$STATUS" 2>/dev/null); then
-    fault missing "$STATUS does not stand at the view"
+if ! table=$(is_file "$STATUS" && git cat-file blob "$view:$STATUS" 2>/dev/null); then
+    fault missing "$STATUS does not stand at the view as a file"
 elif [ "${table%%"$NEWLINE"*}" != "$NAMES" ]; then
     fault missing "the first line of $STATUS is not its columns' names"
     table=''
@@ -184,11 +187,13 @@ fi
 # For each kind the reader's use rests on: does its record stand at the view, made at the pinned
 # commit and on the reader's platform, and between which two commits was it run: no earlier than
 # the commit it names and no later than its landing.
-records=$(git cat-file blob "$view:release/evidence/v$version/records.tsv" 2>/dev/null) || records=''
+file=release/evidence/v$version/records.tsv
+records=$(is_file "$file" && git cat-file blob "$view:$file" 2>/dev/null)
+case ${records%%"$NEWLINE"*} in "$RECORD_NAMES" | "$RECORD_NAMES$(printf '\r')") ;; *) records='' ;; esac
 for kind in "$@"; do
     [ -z "$table" ] || stated "$kind" "the record of $kind of v$version"
     if ! found=$(printf '%s\n' "$records" | row 1 2 "$kind$TAB$version"); then
-        fault missing "no record of $kind of v$version is named at the view by one row of five cells"
+        fault missing "no record of $kind of v$version is named at the view by one row of five cells under the columns' names"
         continue
     fi
     IFS=$TAB read -r skip skip made_at made_on file <<ROW
@@ -202,14 +207,10 @@ ROW
         ;;
     esac
     file=release/evidence/v$version/$file
-    # Git stores a link's target as a blob, so only the entry's mode shows a regular file.
-    case $(git ls-tree --full-tree "$view" -- "$file" 2>/dev/null) in
-    100*) ;;
-    *)
+    is_file "$file" || {
         fault missing "the record of $kind, $file, does not stand at the view as a file"
         continue
-        ;;
-    esac
+    }
     # The cell reaches git as an argument, and one of another form can read there as an option.
     if ! is_id "$made_at"; then
         fault missing "the row of $kind of v$version names $made_at, which is no full commit id"
