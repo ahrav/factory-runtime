@@ -318,8 +318,8 @@ fn stop_signal(kind: SignalKind) -> Result<Signal, String> {
 /// `REPLY_MARGIN`; the wait holds nothing durable, and the update goes on behind the command's
 /// end. [`report`] says how the update stands. An update goes on where its `request` ends ahead
 /// of the reply, so no refusal of a second `request` tells the caller to take a new `id` while
-/// the first update may be open: the one that names a new `id` stands behind a failed result of
-/// the id, which that update wrote.
+/// the first update may be open: a new `id` is named behind a failed result, for once that update
+/// has ended.
 async fn request(file: &Path) -> Result<ExitCode, String> {
     let request = Request::read(file)
         .and_then(|request| request.check_paths().map(|()| request))
@@ -672,8 +672,7 @@ fn added(open: bool, named: Option<&Path>, request: &Request) -> Option<String> 
     }
 }
 
-/// The refusal of a later request of a file, `refused`, with what the server's word on the
-/// update of its id adds, where it adds anything.
+/// The refusal `refused` of a later request of a file, with `held` behind it where one stands.
 fn later(refused: String, held: Option<String>) -> String {
     match held {
         Some(held) => format!("{refused}; {held}"),
@@ -684,9 +683,8 @@ fn later(refused: String, held: Option<String>) -> String {
 /// `standing` formats the refusal for an occupied result path. The caller sets `readable` for a
 /// regular file; when at most [`RESULT_BYTES`] of it, read from the open file, read as the
 /// result of the request's own id, the refusal says how that update ended. Behind a failed
-/// result, which that update wrote, it also says what a further update of the change takes, or,
-/// where the result states the change `applied`, that the target holds it; where the result reads
-/// `unread`, it says first that the target can hold it.
+/// result, `applied` adds that the target holds the change, and `unread` that it can hold it. The
+/// second value is the step to a further update, which the caller adds where the server says nothing.
 fn standing(path: &Path, readable: bool, file: &Path, id: &str) -> (String, Option<String>) {
     let earlier = readable
         .then(|| io::read_to_string(io::Read::take(File::open(path).ok()?, RESULT_BYTES + 1)).ok())
