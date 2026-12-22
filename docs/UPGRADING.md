@@ -48,7 +48,8 @@ A worker reads a duty out in the form of its own build, so while workers of v0.1
 build serve one namespace, `record --out` gives one of two texts for one completed duty, by which
 worker answers, and `export` refuses that duty as a record that changed between its two reads
 where each build answers one of them; a duty held ahead of its answer reads the same under both
-builds.
+builds where none of its actions ended `unknown`, since a later build writes the `reason` of such
+an end and v0.1.0 does not.
 
 A worker reads a closed duty out by a replay of its history, so the rule leaves the closed duties
 of v0.1.0 readable only in part: a later build's worker reads out and exports those that
