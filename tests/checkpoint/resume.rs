@@ -736,11 +736,12 @@ fn placed(place: &TempDir, text: &str, copies: &[(&str, &str, &str)]) -> TempDir
 /// The refusals that the caller's own files show, each in the order the usage gives, at status 1
 /// with one line and with no server named, so nothing is started: a set that is not whole, a
 /// record outside a safe pause, a duty that waits for its timers alone, with `next`'s line, a
-/// result that stands and that the set lacks, over an open record
+/// request whose target leads through a link into the runtime's runs, by the laying's own check,
+/// which a corrected tree passes, a result that stands and that the set lacks, over an open record
 /// and a closed one, and a host whose clock is behind the set. A closed record ends at status 0 with
 /// how it ended, also where its own result stands. An open set that nothing refuses goes on to the
-/// connection. Rejects a resume over a standing result, one that starts a closed update, and one that
-/// asks a server
+/// connection. Rejects a resume over a standing result, one that starts a closed update, one that
+/// leaves the request's paths to the laying, with the id spent, and one that asks a server
 /// ahead of the files.
 #[test]
 fn a_resume_refuses_by_the_callers_files_ahead_of_any_connection() {
@@ -778,6 +779,21 @@ fn a_resume_refuses_by_the_callers_files_ahead_of_any_connection() {
         said.starts_with("factory-runtime: TEMPORAL_ADDRESS"),
         "{said}"
     );
+
+    // The request's target leads through a link into the runtime's directory of runs.
+    fs::create_dir_all(place.path().join("runs/board")).expect("make a run's directory");
+    let link = place.path().join("board");
+    std::os::unix::fs::symlink(place.path().join("runs/board"), &link).expect("lay a link");
+    let within = fs::canonicalize(place.path()).expect("the place stands");
+    let led = format!(
+        "record.json: field `target`: expected a path outside {}/runs",
+        within.display()
+    );
+    refused(&resume(dir.path()), &at(&dir, &led));
+    fs::remove_file(link).expect("remove the link");
+    let output = resume(dir.path());
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(said.contains("TEMPORAL_ADDRESS"), "{said}");
     let ahead = set(&awaiting().replace("2026-", "2999-"), &copies);
     let output = resume(ahead.path());
     let said = String::from_utf8_lossy(&output.stderr);

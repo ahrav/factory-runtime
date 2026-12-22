@@ -601,7 +601,10 @@ where that version is the first its name holds, as behind the handoff
 `resume` refuses by the caller's own files first, at status 1 with one line and nothing started:
 a set that is not whole, a record outside a safe pause or one that waits for its timers alone, a
 result that stands at the result's path and that the set's record lacks, over an open record or a
-closed one, and a host whose clock is behind the record's last moment. A closed record
+closed one, and a host whose clock is behind the record's last moment. Behind the pause and ahead
+of the result it holds an open record's request to the check that a laying makes of its paths, and
+refuses with that check's line a path that leads through a link into the runtime's own trees on
+this host: the id is not spent, and a second resume over a corrected tree starts. A closed record
 starts nothing and ends at status 0 with a line that says how the update ended
 (`resume::a_resume_refuses_by_the_callers_files_ahead_of_any_connection`). Then it ends at status
 1 where the installation still holds an update of the id, where the update refused its own start,
