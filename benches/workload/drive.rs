@@ -8,6 +8,7 @@
 //! the caller trusts as `docs/TRUST.md` states, and removes it and its processes on every return.
 
 use std::fs;
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -28,7 +29,9 @@ use temporalio_common::ActivityDefinition;
 
 use crate::meter::{children, stat, End, Meter, Stack};
 use crate::record::{accepted_late, line, oracle, Fault, Kind, Run, Times, Update, Window};
-use crate::rules::{drift, send_at, CLOCK_MS, GRACE_SECONDS, GROUPS, LOAD_ANSWER_MS};
+use crate::rules::{
+    drift, send_at, CLOCK_MS, GRACE_SECONDS, GROUPS, KILL_MS, LOAD_ANSWER_MS, METER_MS,
+};
 
 /// How often the owner, the waits and the reading of a history look again.
 const POLL: Duration = Duration::from_millis(10);
@@ -120,10 +123,31 @@ impl Worker {
         self.child.id()
     }
 
-    /// Ends the process by its id, where it runs, and gives the moment the signal went.
-    pub fn kill(&mut self) -> SystemTime {
-        let _ = self.child.kill();
-        SystemTime::now()
+    /// Ends the process by its id and gives the wall clock's readings on either side of the
+    /// signal; the later is the kill's moment. The clocks are read as a pair, the process is read
+    /// running, the signal goes, and both clocks are read again. A process that does not run, a
+    /// signal that does not go, and readings further apart than `bound` on the monotonic clock are
+    /// faults. No status names a signal's sender; whoever sent it, the process had not ended at
+    /// the earlier reading, so its end stands at most `bound` ahead of the kill's moment.
+    pub fn kill(&mut self, bound: Duration) -> Result<(SystemTime, SystemTime), Fault> {
+        let (from, ahead) = clocks();
+        if !self.running() {
+            let status = self.reap().map(|status| status.to_string());
+            let status = status.unwrap_or_else(|e| format!("not reaped: {e}"));
+            return Err(Fault(format!(
+                "the worker ended ahead of its kill, {status}"
+            )));
+        }
+        (self.child.kill()).map_err(|e| Fault(format!("the worker's kill did not go: {e}")))?;
+        let kill = SystemTime::now();
+        let apart = from.elapsed();
+        if apart > bound {
+            return Err(Fault(format!(
+                "the clocks' readings on either side of the kill stand {apart:?} apart, past the \
+                 bound of {bound:?}; the run is invalid"
+            )));
+        }
+        Ok((ahead, kill))
     }
 
     /// Whether the process runs: neither reaped nor ended.
@@ -150,7 +174,7 @@ impl Worker {
 
 impl Drop for Worker {
     fn drop(&mut self) {
-        self.kill();
+        let _ = self.child.kill();
         if let Err(e) = self.reap() {
             let _ = SURVIVOR.set(format!("the worker {} was not reaped: {e}", self.id()));
         }
@@ -160,23 +184,37 @@ impl Drop for Worker {
     }
 }
 
-/// Stops each process of the run that outlived its worker. The run reaps the orphans of its
-/// processes, so each script that a worker started, once the worker ends, and each process that
-/// a script left behind, once the script ends, is a child of the run's process; the run starts
-/// no other child than its workers. Each child but a running worker goes, with the group it
-/// leads, by [`stop`], until none is left; one that does not end by the bound is a fault.
+/// The run's own children but its running workers, by their ids and start times. The run reaps
+/// the orphans of its processes, so each script that a worker started, once the worker ends, and
+/// each process that a script left behind, once the script ends, is a child of the run's process;
+/// the run starts no other child than its workers.
+pub fn left_behind() -> Result<Vec<(u32, u64)>, Fault> {
+    let running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+    let mut left = children(std::process::id())?;
+    left.retain(|(pid, _)| !running.contains(pid));
+    Ok(left)
+}
+
+/// Refuses a recovery whose killed worker, once reaped, left a command that it had started: an
+/// activity ran on it at the kill, whatever the histories record.
+pub fn none_left() -> Result<(), Fault> {
+    let left: Vec<u32> = left_behind()?.into_iter().map(|(pid, _)| pid).collect();
+    if left.is_empty() {
+        return Ok(());
+    }
+    Err(Fault(format!(
+        "the killed worker left commands that it had started: processes {left:?}"
+    )))
+}
+
+/// Stops each process of the run that outlived its worker: each of [`left_behind`] goes, with the
+/// group it leads, by [`stop`], until none is left; one that does not end by the bound is a fault.
 fn sweep() -> Result<(), String> {
     let until = Instant::now() + STOP;
     loop {
-        let left: Vec<(u32, u64)> = {
-            let running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
-            let children = children(std::process::id()).map_err(|fault| {
-                format!("the processes of the run do not read, so none is known stopped: {fault}")
-            })?;
-            (children.into_iter())
-                .filter(|(pid, _)| !running.contains(pid))
-                .collect()
-        };
+        let left = left_behind().map_err(|fault| {
+            format!("the processes of the run do not read, so none is known stopped: {fault}")
+        })?;
         if left.is_empty() {
             return Ok(());
         }
@@ -227,19 +265,44 @@ struct Due {
 }
 
 impl Due {
-    /// When this answer comes due by the owner's rule, its instruction standing `after` behind
-    /// its appearance; none where the instruction has not appeared.
-    fn comes_due(&self) -> Option<SystemTime> {
-        appeared(&self.instruction).ok().map(|at| at + self.after)
+    /// When this answer comes due, by [`comes_due`].
+    fn comes_due(&self) -> Result<Option<SystemTime>, Fault> {
+        comes_due(&self.instruction, self.after)
     }
+}
+
+/// When the answer to the instruction at `instruction` comes due by the owner's rule, `after`
+/// behind the instruction's appearance; none where it has not appeared.
+pub fn comes_due(instruction: &Path, after: Duration) -> Result<Option<SystemTime>, Fault> {
+    Ok(instructed(instruction)?.map(|at| at + after))
+}
+
+/// When the instruction at the name `path` appeared, by [`appeared`]; none where no entry stands
+/// at the name itself. Any other error is a fault: an instruction that stands and does not read
+/// is owed its answer. The name is read ahead of the time, so an instruction linked between the
+/// two reads is seen at the next look.
+pub fn instructed(path: &Path) -> Result<Option<SystemTime>, Fault> {
+    let read = match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => Err(e),
+        Ok(_) => appeared(path),
+    };
+    let unread = |e| {
+        Fault(format!(
+            "the instruction {} does not read: {e}",
+            path.display()
+        ))
+    };
+    read.map(Some).map_err(unread)
 }
 
 /// The scripted owner: it answers in each name `after` behind that name's instruction file's
 /// appearance, its link into place, unless it is held; a held answer goes once the hold ends,
 /// in a look that the hold's end wakes, with no wait for the next look.
-/// An answer that does not go is kept, by [`answer_failed`], and the run that owes it faults;
-/// each answer's task is joined ahead of the run's line, by [`Owner::settled`].
-struct Owner {
+/// An answer that does not go is kept, by [`answer_failed`], as is an instruction that does not
+/// read, and the run that owes it faults; each answer's task is joined ahead of the run's line,
+/// by [`Owner::settled`].
+pub struct Owner {
     dues: Arc<Mutex<Vec<Due>>>,
     held: Arc<AtomicBool>,
     wake: Arc<tokio::sync::Notify>,
@@ -249,22 +312,48 @@ struct Owner {
 }
 
 /// Why the answer of `name` to the update `id` that ended as `sent` did not go; none where it
-/// went, or where the server refused it because the update's workflow had closed ahead of it,
-/// which owes no answer. Whether the update has its result, by the successor's answer behind a
-/// handoff among others, forgives nothing.
+/// went, or where the server refused it as sent to no open workflow and `history`, the update's
+/// history read behind the refusal, records the workflow's close, which owes no answer. Whether
+/// the update has its result, by the successor's answer behind a handoff among others, forgives
+/// nothing.
 pub fn answer_failed(
     id: &str,
     name: &str,
     sent: &Result<(), WorkflowInteractionError>,
+    history: &Result<Vec<HistoryEvent>, String>,
 ) -> Option<String> {
-    match sent {
-        Ok(()) | Err(WorkflowInteractionError::NotFound(_)) => None,
-        Err(e) => Some(format!("update {id}: the answer of {name} did not go: {e}")),
-    }
+    let e = sent.as_ref().err()?;
+    let refused = matches!(e, WorkflowInteractionError::NotFound(_));
+    let more = match history {
+        Ok(events) if refused && closed(events) => return None,
+        Ok(_) if refused => ", and its history records no close".into(),
+        Err(unread) if refused => format!(", and its history does not read: {unread}"),
+        _ => String::new(),
+    };
+    Some(format!(
+        "update {id}: the answer of {name} did not go: {e}{more}"
+    ))
+}
+
+/// Sends the answer of `name` to the update `id` by the library's `answer`, and gives why it did
+/// not go, by [`answer_failed`], for which it reads the history behind a `NotFound` alone.
+async fn send_answer(client: Client, id: String, name: String) -> Option<String> {
+    let sent = workflow::answer(&client, &id, name.clone(), None).await;
+    let history = match sent {
+        Err(WorkflowInteractionError::NotFound(_)) => history(&client, &id).await,
+        _ => Ok(Vec::new()),
+    };
+    answer_failed(&id, &name, &sent, &history)
 }
 
 impl Owner {
-    fn start(client: Client) -> Owner {
+    /// Starts the owner, which sends each answer by `send`, called with the update's id and the
+    /// name that answers in the pass that decides on the answer: its future gives why the answer
+    /// did not go, and none where it went.
+    pub fn start<A>(send: impl Fn(String, String) -> A + Send + 'static) -> Owner
+    where
+        A: Future<Output = Option<String>> + Send + 'static,
+    {
         let dues: Arc<Mutex<Vec<Due>>> = Arc::default();
         let held: Arc<AtomicBool> = Arc::default();
         let failed: Arc<Mutex<Option<String>>> = Arc::default();
@@ -294,13 +383,17 @@ impl Owner {
                 // updates and the answers that went.
                 dues.retain(|due| due.answered || !due.result.exists());
                 for due in dues.iter_mut().filter(|due| !due.answered) {
-                    if due.comes_due().is_some_and(|at| now >= at) {
+                    let at = due.comes_due().unwrap_or_else(|fault| {
+                        let mut failed = failing.lock().expect("the owner's failure");
+                        failed.get_or_insert(fault.0);
+                        None
+                    });
+                    if at.is_some_and(|at| now >= at) {
                         due.answered = true;
-                        let (client, id, name) = (client.clone(), due.id.clone(), due.name.clone());
+                        let answer = send(due.id.clone(), due.name.clone());
                         let failing = failing.clone();
                         let answer = tokio::spawn(async move {
-                            let sent = workflow::answer(&client, &id, name.clone(), None).await;
-                            if let Some(why) = answer_failed(&id, &name, &sent) {
+                            if let Some(why) = answer.await {
                                 let mut failed = failing.lock().expect("the owner's failure");
                                 failed.get_or_insert(why);
                             }
@@ -320,7 +413,7 @@ impl Owner {
         }
     }
 
-    fn owe(&self, update: &Update, name: &str, instruction: &Path, after: Duration) {
+    pub fn owe(&self, update: &Update, name: &str, instruction: &Path, after: Duration) {
         self.dues.lock().expect("the owner's list").push(Due {
             id: update.id.clone(),
             name: name.to_owned(),
@@ -346,30 +439,36 @@ impl Owner {
 
     /// Whether the update `id` is owed an answer whose instruction has appeared, and every such
     /// answer is due now by the owner's rule, so the owner's first pass behind a hold sends them.
-    fn due(&self, id: &str) -> bool {
+    fn due(&self, id: &str) -> Result<bool, Fault> {
         let now = SystemTime::now();
         let dues = self.dues.lock().expect("the owner's list");
         let owed = dues.iter().filter(|due| due.id == id && !due.answered);
-        let laid: Vec<SystemTime> = owed.filter_map(Due::comes_due).collect();
-        !laid.is_empty() && laid.iter().all(|at| now >= *at)
+        let laid = owed.filter_map(|due| due.comes_due().transpose());
+        let laid = laid.collect::<Result<Vec<SystemTime>, Fault>>()?;
+        Ok(!laid.is_empty() && laid.iter().all(|at| now >= *at))
     }
 
     /// When each answer owed to the updates `ids` whose instruction has appeared came due.
-    fn came_due(&self, ids: &[&String]) -> Vec<(String, SystemTime)> {
+    fn came_due(&self, ids: &[&String]) -> Result<Vec<(String, SystemTime)>, Fault> {
         let dues = self.dues.lock().expect("the owner's list");
         let owed = dues.iter().filter(|due| ids.contains(&&due.id));
-        owed.filter_map(|due| Some((due.id.clone(), due.comes_due()?)))
-            .collect()
+        let came = |due: &Due| Ok(due.comes_due()?.map(|at| (due.id.clone(), at)));
+        owed.filter_map(|due| came(due).transpose()).collect()
     }
 
-    /// The first answer that did not go, where one did not.
+    /// The first answer that did not go or instruction that did not read, where one did not.
     fn failure(&self) -> Option<String> {
         self.failed.lock().expect("the owner's failure").clone()
     }
 
-    /// Joins every answer's task sent so far, and gives the first answer that did not go.
-    async fn settled(&self) -> Result<(), Fault> {
-        let answers = std::mem::take(&mut *self.answers.lock().expect("the owner's answers"));
+    /// Joins every answer's task sent so far, and gives the first failure. It takes the lock
+    /// under which a pass decides on an answer, starts its task and registers it, so an answer
+    /// that a pass has decided on is joined.
+    pub async fn settled(&self) -> Result<(), Fault> {
+        let answers = {
+            let _pass = self.dues.lock().expect("the owner's list");
+            std::mem::take(&mut *self.answers.lock().expect("the owner's answers"))
+        };
         for answer in answers {
             (answer.await).map_err(|e| Fault(format!("an answer's task ended: {e}")))?;
         }
@@ -516,8 +615,9 @@ impl Driver {
             Err(status) if status.code() == tonic::Code::AlreadyExists => {}
             Err(status) => return Err(Fault(format!("the namespace did not register: {status}"))),
         }
+        let answering = client.clone();
         let mut driver = Driver {
-            owner: Owner::start(client.clone()),
+            owner: Owner::start(move |id, name| send_answer(answering.clone(), id, name)),
             worker: None,
             client,
             work: Workdir::new(&namespace)?,
@@ -683,10 +783,7 @@ impl Driver {
     }
 
     async fn history(&self, id: &str) -> Result<Vec<HistoryEvent>, String> {
-        let handle = self.client.get_workflow_handle::<DashboardUpdate>(id);
-        let options = WorkflowFetchHistoryOptions::default();
-        let events = handle.fetch_history(options).into_events().await;
-        events.map_err(|e| e.to_string())
+        history(&self.client, id).await
     }
 
     /// Reads each update's times from its workflow's history. The reply links its result file
@@ -804,6 +901,14 @@ async fn start_one(client: Client, request: Request) -> Result<(), Fault> {
     started.map_err(|e| Fault(format!("update {id}: it did not start: {e}")))
 }
 
+/// The history of the update `id`'s workflow, as the server holds it, or why it does not read.
+async fn history(client: &Client, id: &str) -> Result<Vec<HistoryEvent>, String> {
+    let handle = client.get_workflow_handle::<DashboardUpdate>(id);
+    let options = WorkflowFetchHistoryOptions::default();
+    let events = handle.fetch_history(options).into_events().await;
+    events.map_err(|e| e.to_string())
+}
+
 /// The moment a file of the runtime appeared at its name: the runtime lays it under another name,
 /// syncs it and links it into place, and the link sets the inode's change time, where the file's
 /// modification time stands at its writing ahead of the sync.
@@ -894,18 +999,24 @@ pub fn quiet(events: &[HistoryEvent], from: SystemTime, to: SystemTime) -> bool 
     })
 }
 
-/// Whether an activity of the history stood open at `when`: scheduled by then and not ended by
-/// then, by its completion, its failure, its timeout or its cancellation; or, where it was retried,
-/// still inside the start-to-close timeout behind its last attempt's start. The history records
-/// no attempt ahead of the last, and a worker stops an attempt's command at that timeout, so an
-/// earlier attempt can run on the worker until then, behind the retry's end as well; with no
-/// timeout recorded a retried activity stands open from its scheduling on.
+/// Whether an activity of the history stood open at the moment `when`, by [`open_over`].
 pub fn open_at(events: &[HistoryEvent], when: SystemTime) -> bool {
-    let by: Vec<_> = (events.iter())
-        .filter(|e| at(e).is_some_and(|t| t <= when))
-        .collect();
+    open_over(events, when, when)
+}
+
+/// Whether an activity of the history stood open over the moments `from` to `to`: scheduled by
+/// `to` and not ended by `from`, by its completion, its failure, its timeout or its cancellation;
+/// or, where it was retried or the server timed its started attempt out, still inside the
+/// start-to-close timeout behind its last attempt's start. The history records no attempt ahead
+/// of the last, and the server's timeout does not tell that the attempt's command ended, so a
+/// command can run on the worker until then, behind the activity's end as well; with no timeout
+/// recorded such an activity stands open from its scheduling on. A failure and a cancellation of
+/// a started attempt are recorded by its worker's report alone, so they end it.
+pub fn open_over(events: &[HistoryEvent], from: SystemTime, to: SystemTime) -> bool {
+    let by = |e: &HistoryEvent, when: SystemTime| at(e).is_some_and(|t| t <= when);
+    let ended: Vec<_> = events.iter().filter(|e| by(e, from)).collect();
     let done = |id| {
-        by.iter().any(|e| match &e.attributes {
+        ended.iter().any(|e| match &e.attributes {
             Some(Attributes::ActivityTaskCompletedEventAttributes(d)) => d.scheduled_event_id == id,
             Some(Attributes::ActivityTaskFailedEventAttributes(d)) => d.scheduled_event_id == id,
             Some(Attributes::ActivityTaskTimedOutEventAttributes(d)) => d.scheduled_event_id == id,
@@ -913,12 +1024,21 @@ pub fn open_at(events: &[HistoryEvent], when: SystemTime) -> bool {
             _ => false,
         })
     };
-    // The latest moment an earlier attempt of the activity `scheduled` can run, where it was
-    // retried; none where it was not, and the end of time where its timeout is unknown.
-    let retried = |scheduled: &HistoryEvent| {
+    let timed_out = |id| {
+        events.iter().any(|e| {
+            matches!(&e.attributes,
+                Some(Attributes::ActivityTaskTimedOutEventAttributes(d))
+                if d.scheduled_event_id == id)
+        })
+    };
+    // The latest moment a command of the activity `scheduled` can run, where it was retried or a
+    // started attempt timed out; none where neither was, and the end of time where its timeout is
+    // unknown.
+    let outlived = |scheduled: &HistoryEvent| {
+        let id = scheduled.event_id;
         let last = events.iter().find_map(|e| match &e.attributes {
             Some(Attributes::ActivityTaskStartedEventAttributes(s))
-                if s.scheduled_event_id == scheduled.event_id && s.attempt > 1 =>
+                if s.scheduled_event_id == id && (s.attempt > 1 || timed_out(id)) =>
             {
                 Some(at(e))
             }
@@ -936,25 +1056,68 @@ pub fn open_at(events: &[HistoryEvent], when: SystemTime) -> bool {
         });
         Some(last.zip(timeout).map(|(last, timeout)| last + timeout))
     };
-    (by.iter()).any(|e| {
+    events.iter().filter(|e| by(e, to)).any(|e| {
         let scheduled = e.event_type() == EventType::ActivityTaskScheduled;
-        let may_run = || retried(e).is_some_and(|until| until.is_none_or(|until| when < until));
+        let may_run = || outlived(e).is_some_and(|until| until.is_none_or(|until| from < until));
         scheduled && (!done(e.event_id) || may_run())
     })
 }
 
 /// Refuses a recovery where the history of any of its updates, `histories` by their ids, shows
-/// an activity open at the kill, by [`open_at`].
+/// an activity open over the kill, by [`open_over`] between the clocks' readings on either side of
+/// it: `ahead`, at which the worker ran, and the kill's own moment `kill`.
 pub fn open_at_kill(
     histories: &[(String, Vec<HistoryEvent>)],
+    ahead: SystemTime,
     kill: SystemTime,
 ) -> Result<(), Fault> {
-    match histories.iter().find(|(_, events)| open_at(events, kill)) {
+    let mut open = histories.iter();
+    match open.find(|(_, events)| open_over(events, ahead, kill)) {
         Some((id, _)) => Err(Fault(format!(
             "update {id}: an activity stood open at the kill"
         ))),
         None => Ok(()),
     }
+}
+
+/// What a pass of the recovery's settle read of one update: its history, or why it does not read,
+/// whether an answer to it was sent, and whether each answer it is owed is due.
+pub struct Seen {
+    pub id: String,
+    pub history: Result<Vec<HistoryEvent>, String>,
+    pub answered: bool,
+    pub due: bool,
+}
+
+/// What keeps the kill waiting behind a pass that read `seen` at `now`, by the first update that
+/// is not settled; none where each is. An update is settled where its history shows no activity
+/// open and its reply completed, or its instruction laid, no answer sent and that answer due by
+/// the owner's rule, so no part of the owner's delay stands in the time to the last result. The
+/// owner's `failure`, where one is, is the run's fault.
+pub fn unsettled(
+    failure: Option<String>,
+    seen: &[Seen],
+    now: SystemTime,
+) -> Result<Option<String>, Fault> {
+    if let Some(why) = failure {
+        return Err(Fault(why));
+    }
+    let reply = ActivityDefinition::name(&Activities::reply);
+    let assign = ActivityDefinition::name(&Activities::assign);
+    Ok(seen.iter().find_map(|update| {
+        let why = match &update.history {
+            Err(e) => format!("its history does not read: {e}"),
+            Ok(events) => {
+                let replied = completed(events, reply).is_some();
+                let waits = completed(events, assign).is_some() && !update.answered && update.due;
+                if (replied || waits) && !open_at(events, now) {
+                    return None;
+                }
+                "an activity is open, or an answer went or is not due".into()
+            }
+        };
+        Some(format!("update {}: {why}", update.id))
+    }))
 }
 
 /// Refuses a recovery where an answer owed to an update open at the kill, `due` by its id with
@@ -1022,6 +1185,9 @@ pub struct Arrivals {
 /// idle window may start behind its instruction's appearance.
 const LEAD: Duration = Duration::from_millis(50);
 
+/// The bound of a meter's readings at each end of its window.
+const METER: Duration = Duration::from_millis(METER_MS);
+
 /// The schedule's start, `LEAD` from now, and its arrival window on the host's clock.
 fn schedule(arrivals: &Arrivals) -> (Instant, Window) {
     let (start, at) = (Instant::now() + LEAD, SystemTime::now() + LEAD);
@@ -1049,7 +1215,7 @@ pub async fn load(
     let roots = stack.map(|stack| stack.roots(driver.worker_pid()));
     // The readings end where the run sees the last result, whatever the starts' replies do.
     let results = prepared.iter().map(|p| p.update.result.clone()).collect();
-    let meter = roots.map(|roots| Meter::start(roots, End::Files(results)));
+    let meter = roots.map(|roots| Meter::start(roots, End::Files(results), METER));
     let meter = meter.transpose()?;
     let (start, window) = schedule(arrivals);
     let until = driver.send(&prepared, arrivals.interval, start).await?;
@@ -1075,6 +1241,30 @@ pub async fn load(
     })
 }
 
+/// Refuses an idle window that ends at `end` where that moment, with the meter's bound `bound`
+/// behind it, does not stand ahead of the acceptance `accepted` plus each of the request's two
+/// deadlines, `duty` and `deadline`: what the workflow does at a deadline is no cost of an update
+/// at rest.
+pub fn ahead_of_deadlines(
+    accepted: SystemTime,
+    end: SystemTime,
+    bound: Duration,
+    duty: Duration,
+    deadline: Duration,
+) -> Result<(), Fault> {
+    for (name, after) in [("duty deadline", duty), ("deadline", deadline)] {
+        if end + bound >= accepted + after {
+            return Err(Fault(format!(
+                "update idle: the window's end, with the bound of {} ms behind it, does not stand \
+                 ahead of the {name}, {} s behind the acceptance; the run is invalid",
+                bound.as_millis(),
+                after.as_secs_f64()
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// The idle scenario: one update open and unanswered, its deadlines `seconds` behind the
 /// example's, read over `seconds` from its instruction's appearance. The owner is held over the
 /// window, so its answer and what the answer starts stand behind the readings; then it answers,
@@ -1096,7 +1286,7 @@ pub async fn idle(
     let until = grace_end(Instant::now(), open.update.deadline);
     let instruction = &open.instructions[0].1;
     let appeared = loop {
-        if let Ok(at) = appeared(instruction) {
+        if let Some(at) = instructed(instruction)? {
             break at;
         }
         if Instant::now() >= until {
@@ -1105,7 +1295,7 @@ pub async fn idle(
         tokio::time::sleep(POLL).await;
     };
     let end = appeared + Duration::from_secs(seconds);
-    let meter = Meter::start(stack.roots(driver.worker_pid()), End::At(end))?;
+    let meter = Meter::start(stack.roots(driver.worker_pid()), End::At(end), METER)?;
     let lag = SystemTime::now()
         .duration_since(appeared)
         .unwrap_or_default();
@@ -1119,11 +1309,15 @@ pub async fn idle(
     }
     tokio::time::sleep(end.duration_since(SystemTime::now()).unwrap_or_default()).await;
     let (cpu_ms, peak) = meter.finish()?;
-    // Holding the answers holds none of the workflow's timers: a deadline that fell inside the
-    // window, as a duty deadline shorter than the instruction's latency does, put its work in
-    // the readings.
+    // Holding the answers holds none of the workflow's timers: a deadline at the window's end or
+    // inside it puts its work in the readings, and so does any other timer that fires inside it.
     let events = (driver.history("idle").await)
         .map_err(|e| Fault(format!("update idle: its history: {e}")))?;
+    let accepted = times(&events).map(|times| times.accepted);
+    let accepted =
+        accepted.ok_or_else(|| Fault("update idle: no acceptance in its history".into()))?;
+    let duty = Duration::from_secs(open.request.duty_deadline_seconds());
+    ahead_of_deadlines(accepted, end, METER, duty, open.update.deadline)?;
     if !quiet(&events, appeared, end) {
         return Err(Fault(
             "update idle: a timer fired or an activity was scheduled inside the idle window; \
@@ -1150,14 +1344,14 @@ pub async fn idle(
     })
 }
 
-/// The recovery scenario: at the arrival window's end the owner holds its answers until the
-/// history of every update records its reply's completion, or the completion of the activity
-/// that lays its instruction with no answer sent, so every update open at the kill is open in
-/// its assignment and no activity is open on the worker. Then the worker is killed by its
+/// The recovery scenario: at the arrival window's end the owner holds its answers until one pass
+/// of the settle finds every update settled, by [`unsettled`], so every update open at the kill is
+/// open in its assignment and no activity is open on the worker. Then the worker is killed by its
 /// process id, the next one starts at once, and the owner answers again. It returns the run's
-/// line, none where the worker ended ahead of its kill or a history shows an activity open at the
-/// kill, or an answer owed to an update open at it came due behind it. The settle waits for
-/// each such answer to come due, so the owner sends them in its first pass behind the kill.
+/// line, none where the kill's moment is not known, by [`Worker::kill`], or the killed worker left
+/// a command, or a history shows an activity open over the kill, or an answer owed to an update
+/// open at it came due behind it. The settle waits for each such answer to come due, so the owner
+/// sends them in its first pass behind the kill.
 pub async fn recovery(
     namespace: &str,
     example: &Path,
@@ -1179,30 +1373,18 @@ pub async fn recovery(
     let until = driver.send(&prepared, arrivals.interval, start).await?;
     hold.await
         .map_err(|e| Fault(format!("the owner's hold: {e}")))?;
-    let reply = ActivityDefinition::name(&Activities::reply);
-    let assign = ActivityDefinition::name(&Activities::assign);
-    // The kill waits for one pass that reads every update settled at its reading: its reply
-    // completed, or an instruction laid, no activity open, no answer sent and that answer due by
-    // the owner's rule, so no part of the owner's delay stands in the time to the last result.
+    // The kill waits for one pass that reads every update settled at its reading.
     loop {
-        let mut unsettled = None;
-        for prepared in &prepared {
-            let id = &prepared.update.id;
-            let why = match driver.history(id).await {
-                Ok(events) if completed(&events, reply).is_some() => continue,
-                Ok(events)
-                    if completed(&events, assign).is_some()
-                        && !open_at(&events, SystemTime::now())
-                        && !driver.owner.answered(id)
-                        && driver.owner.due(id) =>
-                {
-                    continue
-                }
-                Ok(_) => "an activity is open, or an answer went or is not due".into(),
-                Err(e) => format!("its history does not read: {e}"),
-            };
-            unsettled.get_or_insert(format!("update {id}: {why}"));
+        let mut seen = Vec::new();
+        for id in prepared.iter().map(|prepared| &prepared.update.id) {
+            seen.push(Seen {
+                id: id.clone(),
+                history: driver.history(id).await,
+                answered: driver.owner.answered(id),
+                due: driver.owner.due(id)?,
+            });
         }
+        let unsettled = unsettled(driver.owner.failure(), &seen, SystemTime::now())?;
         let Some(why) = unsettled else { break };
         if Instant::now() >= until {
             return Err(Fault(format!("{why}, at the limit of the settle")));
@@ -1210,15 +1392,7 @@ pub async fn recovery(
         tokio::time::sleep(POLL).await;
     }
     let mut old = driver.worker.take().expect("the run's worker");
-    // A worker that ended ahead of the kill makes the kill no moment of recovery.
-    if !old.running() {
-        let status = old.reap().map(|status| status.to_string());
-        let status = status.unwrap_or_else(|e| format!("not reaped: {e}"));
-        return Err(Fault(format!(
-            "the worker ended ahead of its kill, {status}"
-        )));
-    }
-    let kill = old.kill();
+    let (ahead, kill) = old.kill(Duration::from_millis(KILL_MS))?;
     let open: Vec<usize> = (0..prepared.len())
         .filter(|&at| !prepared[at].update.result.exists())
         .collect();
@@ -1232,6 +1406,7 @@ pub async fn recovery(
             "the worker ended ahead of its kill, {status}"
         )));
     }
+    none_left()?;
     drop(old);
     let mut updates: Vec<Update> = prepared.into_iter().map(|p| p.update).collect();
     driver.wait(&updates, until).await?;
@@ -1244,9 +1419,9 @@ pub async fn recovery(
         let events = events.map_err(|e| Fault(format!("update {id}: {e}")))?;
         histories.push((id.clone(), events));
     }
-    open_at_kill(&histories, kill)?;
+    open_at_kill(&histories, ahead, kill)?;
     let ids: Vec<&String> = open.iter().map(|&at| &updates[at].id).collect();
-    due_behind_kill(&driver.owner.came_due(&ids), kill)?;
+    due_behind_kill(&driver.owner.came_due(&ids)?, kill)?;
     driver.histories(&mut updates, until).await?;
     accepted_late(&updates, window.start, arrivals.interval)?;
     driver.owner.settled().await?;
