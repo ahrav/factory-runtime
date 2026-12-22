@@ -7,7 +7,8 @@
 //! reads a
 //! clock, a file or an engine: the task's time is an argument. [`open`] names what a driver
 //! starts, and [`Record::read_out`] writes the record as one JSON object with the requested limits
-//! beside the actual leads and counts. The record encodes whole by serde as the one value a turn
+//! beside the actual leads and counts; [`read_back`] reads from such a text the standing version
+//! and whether its limits are a file's. The record encodes whole by serde as the one value a turn
 //! of the history carries, its limits as their file's path and text, and reads back equal.
 //!
 //! A change, a tell, an answer and the ends of a laying and of a move are judged as [`transition`]
@@ -354,18 +355,7 @@ impl Record {
                     at: rfc3339(at),
                 })
                 .collect(),
-            requested: self.requested().map(|limits| Standing {
-                instructions: limits.instructions(),
-                limits: (limits.entries())
-                    .map(|((scope, responsibility), limit)| Entry {
-                        scope,
-                        responsibility,
-                        leads_at_most: limit.leads_at_most,
-                        held_at_most: limit.held_at_most,
-                        spare_seconds: limit.spare_seconds,
-                    })
-                    .collect(),
-            }),
+            requested: self.requested().map(Standing::of),
             actual: (actual.into_iter())
                 .map(|((scope, responsibility), tally)| KeyOut {
                     scope,
@@ -768,6 +758,15 @@ pub fn settle(mut record: Record, mut events: Vec<Event>, at: SystemTime) -> Rec
     record
 }
 
+/// The standing version that the read-out `text` states, with `true` where the limits it states
+/// are `limits`, compared as [`Record::read_out`] writes both; none where `text` is no read-out.
+pub fn read_back(text: &str, limits: &Limits) -> Option<(u64, bool)> {
+    let out: serde_json::Value = serde_json::from_str(text).ok()?;
+    let version = out.get("allocation_version")?.as_u64()?;
+    let requested = serde_json::to_value(Standing::of(limits)).ok()?;
+    Some((version, out.get("requested") == Some(&requested)))
+}
+
 /// The record behind the events of one workflow task at `at`, as [`settle`] gives it, and then the
 /// rule evaluated once over that record, its rulings taken.
 pub fn task(record: Record, events: Vec<Event>, at: SystemTime) -> Record {
@@ -875,6 +874,24 @@ struct Standing<'a> {
     instructions: &'a std::path::Path,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     limits: Vec<Entry<'a>>,
+}
+
+impl<'a> Standing<'a> {
+    /// The read-out's form of `limits`.
+    fn of(limits: &'a Limits) -> Self {
+        Standing {
+            instructions: limits.instructions(),
+            limits: (limits.entries())
+                .map(|((scope, responsibility), limit)| Entry {
+                    scope,
+                    responsibility,
+                    leads_at_most: limit.leads_at_most,
+                    held_at_most: limit.held_at_most,
+                    spare_seconds: limit.spare_seconds,
+                })
+                .collect(),
+        }
+    }
 }
 
 /// One key's limits.

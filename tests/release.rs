@@ -2,10 +2,14 @@
 //! part it names stands, its contract version is the `version` of each request that its fixtures
 //! take, and the lock file reads at its sum. The records of a release's evidence, under
 //! `release/evidence/`, are held to the table beside them, and the records that
-//! `docs/ADOPTION.md` names to those tables. The rules are what a release must hold, as
+//! `docs/ADOPTION.md` names to those tables. The table of what the project states of each release
+//! today, `release/status.tsv`, is held to its form. The rules are what a release must hold, as
 //! `docs/RELEASING.md` states them; the test reads the tree's own files alone and follows no
 //! path out of the tree.
 
+mod common;
+
+use common::TempDir;
 use serde_json::{Map, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -795,6 +799,7 @@ fn kinds_table(text: &str) -> (Option<String>, Vec<Vec<String>>) {
 /// use's `: `, to the first cell of exactly one row of the table of kinds. A use stands on one
 /// line: a line right behind it that is neither blank nor a use is a fault, since a kind on it
 /// would join no row.
+/// The uses number four, and each but the one numbered 1 names a kind: its `none` joins no row.
 fn use_faults(text: &str) -> Vec<String> {
     let (_, rows) = kinds_table(text);
     let uses = section(text, "The uses").unwrap_or_default();
@@ -806,7 +811,7 @@ fn use_faults(text: &str) -> Vec<String> {
             let list = list.trim_end_matches('.').split(", ");
             let kinds = list.flat_map(|part| part.split(" and "));
             kinds
-                .filter(|kind| *kind != "none")
+                .filter(|kind| *kind != "none" || !item.starts_with("1. "))
                 .map(move |kind| (item, kind))
         })
         .collect();
@@ -817,8 +822,8 @@ fn use_faults(text: &str) -> Vec<String> {
             (count != 1).then_some(fault)
         })
         .collect();
-    if kinds.is_empty() {
-        faults.push("the uses name no kind".to_owned());
+    if uses.lines().filter(|line| is_use(line)).count() != 4 {
+        faults.push("the uses are not four".to_owned());
     }
     for (item, next) in uses.lines().zip(uses.lines().skip(1)) {
         if is_use(item) && !is_use(next) && !next.trim().is_empty() {
@@ -860,8 +865,11 @@ const KINDS_TABLE: &str =
 fn each_kind_a_use_names_is_the_first_cell_of_one_row_of_the_kinds() {
     let text = adoption(&tree()).unwrap_or_else(|fault| panic!("{fault}"));
     assert_eq!(use_faults(&text), Vec::<String>::new(), "{ADOPTION}");
-    let uses =
-        |item: &str, more: &str| use_faults(&format!("## The uses\n{item}\n{KINDS_TABLE}{more}"));
+    let uses = |item: &str, more: &str| {
+        let behind = "3. One: rollback rehearsal.\n4. Wider: rollback rehearsal.\n";
+        let text = format!("## The uses\n1. A: none.\n{item}\n{behind}{KINDS_TABLE}{more}");
+        use_faults(&text)
+    };
     let right = "2. Observe: local checks and rollback rehearsal.";
     assert_eq!(uses(right, ""), Vec::<String>::new());
     let item = "3. One live target: the rollback rehearsal.";
@@ -872,9 +880,11 @@ fn each_kind_a_use_names_is_the_first_cell_of_one_row_of_the_kinds() {
         1
     );
     assert_eq!(
-        uses("1. The existing factory alone: none.", ""),
-        ["the uses name no kind"]
+        uses("2. Observe: none.", ""),
+        ["\"none\" of the use \"2. Observe: none.\" is the first cell of 0 rows"]
     );
+    let three: Vec<_> = text.lines().filter(|l| !l.starts_with("4. ")).collect();
+    assert_eq!(use_faults(&three.join("\n")), ["the uses are not four"]);
     let first = "2. Observe: local checks";
     for next in ["   and rollback drill.", "and rollback drill."] {
         let due = format!("the use {first:?} goes on in the line {next:?}");
@@ -1280,4 +1290,255 @@ fn the_document_of_uses_is_read_through_no_link() {
     fs::rename(elsewhere.join("ADOPTION.md"), tree.join(ADOPTION)).expect("the document moves");
     assert_eq!(adoption(&tree), Ok("# Adoption\n".to_owned()));
     fs::remove_dir_all(&tree).expect("the scratch directory is removed");
+}
+
+/// The table of what the project states of each release today, which stands on `main`, and its
+/// first line, the names of its columns.
+const STATUS: &str = "release/status.tsv";
+const STATUS_COLUMNS: &str = "version\tcommit\tsubject\tstate\tissues";
+/// The directory of the releases' notes, a file `v<version>.md` a release.
+const NOTES: &str = "release/notes";
+
+/// The faults of the status table of `tree`, by the rules that `docs/RELEASING.md` states under
+/// "The status"; none where no table stands, as at a tag's tree. The table and the notes are read
+/// through no link, and a listing of the notes that fails is a fault.
+fn status_faults(tree: &Path) -> Vec<String> {
+    if linked(tree, STATUS) {
+        return vec![format!("{STATUS} is reached through a link")];
+    }
+    let text = match fs::read_to_string(tree.join(STATUS)) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(error) => return vec![format!("{STATUS}: {error}")],
+    };
+    if linked(tree, NOTES) {
+        return vec![format!("{NOTES} is reached through a link")];
+    }
+    let entries = match listing(tree, NOTES) {
+        Ok(entries) => entries,
+        Err(fault) => return vec![fault],
+    };
+    let noted: Vec<&str> = entries
+        .iter()
+        .filter(|(name, is_dir)| !is_dir && !linked(tree, &format!("{NOTES}/{name}")))
+        .filter_map(|(name, _)| name.strip_prefix('v')?.strip_suffix(".md"))
+        .collect();
+    status_row_faults(&text, &noted)
+}
+
+/// The faults of the status table's text, where `noted` are the versions whose notes stand: a
+/// first line that is not the columns' names, and of each row its cells, its version, commit,
+/// subject, state and issues, an earlier row of its subject for its version or at its commit, and a
+/// kind's row that withdraws nothing or stands beside no row of its release at its commit.
+fn status_row_faults(text: &str, noted: &[&str]) -> Vec<String> {
+    let mut lines = text.split_terminator('\n');
+    if lines.next() != Some(STATUS_COLUMNS) {
+        return vec![format!(
+            "{STATUS}: its first line is not {STATUS_COLUMNS:?}"
+        )];
+    }
+    let rows: Vec<Vec<&str>> = lines.map(|line| line.split('\t').collect()).collect();
+    let states = |rows: &[Vec<&str>], version: &str, subject: &str| {
+        rows.iter()
+            .any(|row| row.len() == 5 && row[0] == version && row[2] == subject)
+    };
+    let is_issue = |text: &str| {
+        text.strip_prefix("issue ").is_some_and(|number| {
+            !number.is_empty()
+                && !number.starts_with('0')
+                && number.bytes().all(|b| b.is_ascii_digit())
+        })
+    };
+    let mut faults = Vec::new();
+    for (index, row) in rows.iter().enumerate() {
+        let mut fault = |text: String| faults.push(format!("{STATUS}, row {}: {text}", index + 1));
+        let &[version, commit, subject, state, issues] = row.as_slice() else {
+            let found = row.len();
+            fault(format!("expected 5 cells between tabs, found {found}"));
+            continue;
+        };
+        if !noted.contains(&version) {
+            fault(format!("no notes stand for the version {version:?}"));
+        }
+        if !is_hex(commit, 40) {
+            fault(format!("{commit:?} is not 40 lower-case hex digits"));
+        }
+        let of_release = subject == "release";
+        if !of_release && !KINDS.iter().any(|(kind, _)| *kind == subject) {
+            fault(format!("{subject:?} is neither \"release\" nor a kind"));
+        }
+        let at_commit = |row: &Vec<&str>| row[1..].starts_with(&[commit, subject]);
+        if states(&rows[..index], version, subject) {
+            fault(format!("an earlier row states {subject:?} of {version:?}"));
+        } else if rows[..index].iter().any(at_commit) {
+            fault(format!("an earlier row states {subject:?} at {commit:?}"));
+        }
+        let release = [version, commit, "release"];
+        if !of_release && !rows.iter().any(|row| row.starts_with(&release)) {
+            fault(format!("no row states release {version:?} at its commit"));
+        }
+        match state {
+            "current" if !of_release => {
+                fault("a kind's row stands only to withdraw its record".to_owned());
+            }
+            "current" if issues != "-" && !issues.split(", ").all(is_issue) => fault(format!(
+                "a current row's issues are \"-\" or each `issue <number>`, not {issues:?}"
+            )),
+            "withdrawn" if !is_issue(issues) => fault(format!(
+                "a withdrawn row's issues are one `issue <number>`, not {issues:?}"
+            )),
+            "current" | "withdrawn" => {}
+            _ => fault(format!(
+                "{state:?} is neither \"current\" nor \"withdrawn\""
+            )),
+        }
+    }
+    faults
+}
+
+/// The status table that stands in the tree holds to its form. A tree with no table passes, since
+/// a tag's tree may hold none.
+#[test]
+fn the_status_table_states_releases_whose_notes_stand() {
+    assert_eq!(status_faults(&tree()), Vec::<String>::new());
+}
+
+/// The reader's check holds a table to the column names and the kinds of this file: a kind that
+/// the rules take and the check does not would have each reader's check read `missing`.
+#[test]
+fn the_readers_check_reads_the_columns_and_the_kinds_of_the_rules() {
+    let check = fs::read_to_string(tree().join("release/status.sh")).expect("the check stands");
+    let kinds = KINDS
+        .map(|(kind, file)| format!("{kind}={file}\n"))
+        .concat();
+    let columns = STATUS_COLUMNS;
+    for due in [
+        format!("\nNAMES='{columns}'\nRECORD_NAMES='{COLUMNS}'\n"),
+        format!("\nKINDS='\n{kinds}'\n"),
+    ] {
+        assert!(check.contains(&due), "release/status.sh lacks {due}");
+    }
+}
+
+/// Rows inside the rules pass, and one planted row, listing or link against each rule reads its
+/// fault, on a scratch tree that holds the notes of 0.1.0 and of 0.4.0 alone, a directory in the
+/// place of the notes of 0.2.0 and a link in the place of the notes of 0.3.0.
+#[test]
+fn a_status_table_reads_each_fault_of_a_row() {
+    use std::os::unix::fs::symlink;
+    let scratch = TempDir::new();
+    let tree = scratch.path();
+    let notes = tree.join(NOTES);
+    fs::create_dir_all(&notes).expect("the scratch directory is made");
+    assert_eq!(status_faults(tree), Vec::<String>::new(), "no table");
+    fs::write(notes.join("v0.1.0.md"), "").expect("the notes are written");
+    fs::write(notes.join("v0.4.0.md"), "").expect("the notes are written");
+    fs::create_dir(notes.join("v0.2.0.md")).expect("the directory is made");
+    symlink("v0.1.0.md", notes.join("v0.3.0.md")).expect("the link is made");
+    let text = |text: &str| {
+        fs::write(tree.join(STATUS), text).expect("the table is written");
+        status_faults(tree)
+    };
+    let faults = |rows: &[&[&str]]| {
+        let lines: Vec<String> = rows.iter().map(|cells| cells.join("\t")).collect();
+        text(&format!("{STATUS_COLUMNS}\n{}\n", lines.join("\n")))
+    };
+    let row = |n: u8, fault: &str| format!("release/status.tsv, row {n}: {fault}");
+    let (c, up) = ("c".repeat(40), "C".repeat(40));
+    let release = |state, issues| ["0.1.0", c.as_str(), "release", state, issues];
+    let current = release("current", "-");
+    let limited = release("current", "issue 12, issue 133");
+    let withdrawn = release("withdrawn", "issue 133");
+    let record = ["0.1.0", &c, "recovery", "withdrawn", "issue 133"];
+    // Another release's rows, of a record as well: a row is told by its version and its subject.
+    let d = "d".repeat(40);
+    let later = ["0.4.0", &d, "release", "current", "-"];
+    let other = ["0.4.0", &d, "recovery", "withdrawn", "issue 133"];
+    let inside: [&[&[&str]]; 5] = [
+        &[&current],
+        &[&limited],
+        &[&withdrawn],
+        &[&current, &record],
+        &[&current, &later, &record, &other],
+    ];
+    for rows in inside {
+        assert_eq!(faults(rows), Vec::<String>::new(), "{rows:?}");
+    }
+    for issues in ["", "issue 1,issue 2", "issue 01", "-, issue 1"] {
+        let due =
+            format!("a current row's issues are \"-\" or each `issue <number>`, not {issues:?}");
+        assert_eq!(faults(&[&release("current", issues)]), [row(1, &due)]);
+    }
+    for issues in ["-", "issue 12a", "issue ", "issue 1, issue 2"] {
+        let due = format!("a withdrawn row's issues are one `issue <number>`, not {issues:?}");
+        assert_eq!(faults(&[&release("withdrawn", issues)]), [row(1, &due)]);
+    }
+    let more = ["0.1.0", &c, "release", "current", "-", "more"];
+    let cases: [(&[&str], &str); 8] = [
+        (&current[..4], "expected 5 cells between tabs, found 4"),
+        (&more, "expected 5 cells between tabs, found 6"),
+        (
+            &["0.2.0", &c, "release", "current", "-"],
+            "no notes stand for the version \"0.2.0\"",
+        ),
+        (
+            &["0.3.0", &c, "release", "current", "-"],
+            "no notes stand for the version \"0.3.0\"",
+        ),
+        (
+            &["0.1.0", &up, "release", "current", "-"],
+            &format!("{up:?} is not 40 lower-case hex digits"),
+        ),
+        (
+            &["0.1.0", &c[..39], "release", "current", "-"],
+            &format!("{:?} is not 40 lower-case hex digits", &c[..39]),
+        ),
+        (
+            &release("yanked", "-"),
+            "\"yanked\" is neither \"current\" nor \"withdrawn\"",
+        ),
+        (&record, "no row states release \"0.1.0\" at its commit"),
+    ];
+    for (cells, due) in cases {
+        assert_eq!(faults(&[cells]), [row(1, due)], "{cells:?}");
+    }
+    let kept = ["0.1.0", &c, "recovery", "current", "-"];
+    let observed = ["0.1.0", &c, "observation", "withdrawn", "issue 1"];
+    let elsewhere = ["0.1.0", &"d".repeat(40), "recovery", "withdrawn", "issue 1"];
+    let second: [(&[&str], &str); 5] = [
+        (&withdrawn, "an earlier row states \"release\" of \"0.1.0\""),
+        (&kept, "a kind's row stands only to withdraw its record"),
+        (&other, "no row states release \"0.4.0\" at its commit"),
+        (&elsewhere, "no row states release \"0.1.0\" at its commit"),
+        (
+            &observed,
+            "\"observation\" is neither \"release\" nor a kind",
+        ),
+    ];
+    for (cells, due) in second {
+        assert_eq!(faults(&[&current, cells]), [row(2, due)], "{cells:?}");
+    }
+    let same = ["0.4.0", &c, "release", "withdrawn", "issue 1"];
+    let due = format!("an earlier row states \"release\" at {c:?}");
+    assert_eq!(faults(&[&current, &same]), [row(2, &due)]);
+    let first = format!("{STATUS}: its first line is not {STATUS_COLUMNS:?}");
+    assert_eq!(text("version\tcommit\n"), [first]);
+
+    // The table and the notes' directory are read through no link, and a listing of the notes that
+    // fails is a fault.
+    assert_eq!(faults(&[&current]), Vec::<String>::new());
+    let elsewhere = tree.join("elsewhere");
+    fs::rename(&notes, &elsewhere).expect("the notes move");
+    let found = status_faults(tree);
+    let unlisted = "release/notes does not list: ";
+    assert!(
+        found.len() == 1 && found[0].starts_with(unlisted),
+        "{found:?}"
+    );
+    symlink("../elsewhere", &notes).expect("the link is made");
+    let due = |at: &str| [format!("{at} is reached through a link")];
+    assert_eq!(status_faults(tree), due("release/notes"));
+    fs::rename(tree.join(STATUS), elsewhere.join("status.tsv")).expect("the table moves");
+    symlink("../elsewhere/status.tsv", tree.join(STATUS)).expect("the link is made");
+    assert_eq!(status_faults(tree), due("release/status.tsv"));
 }

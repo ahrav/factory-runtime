@@ -33,7 +33,11 @@
 //! nothing. Behind an application that ended `failed` or `unknown`, the next action on the
 //! target, once no install is due, is a read: one that states the change present completes the
 //! update, one that states it absent alone lets a further application start, and an
-//! inconclusive one is read again. An application of unknown end that no later version's
+//! inconclusive one is read again. Behind an install, an application or a read that ended
+//! `failed`, the next entry of its kind opens at a due moment, [`WAITS`] behind that end, which
+//! [`open`] names as a timer while no action is open; behind any other end it opens at once, and
+//! so does the read behind a failed application. A further version or the result drops the
+//! wait. An application of unknown end that no later version's
 //! install fences can still write, so no further application starts behind it. A duty that
 //! ends behind such an application, over an action that is open, or over an action of unknown
 //! end with no read behind it that stated the change, is closing: the
@@ -45,6 +49,13 @@
 //! or transfer counts until it returns, and its return takes the first version at that moment.
 //! A resolution that finds no holder fails the assignment at once, and one that returns at or
 //! behind the duty's deadline hands the duty to the successor in the same task.
+//!
+//! The record says why a closed duty failed by its entries, with no field for a cause: each
+//! laying that ended, its file laid or not, and a resolution that found no holder stand in
+//! `instructions`, a failed one with the reason its end brought. A laying that the engine tries
+//! to its bound ends in the task that reads that bound's deadline: the last error of its tries,
+//! where the engine's end of them came ahead of that task or in it, gives the reason, else the
+//! reason is that the deadline came ahead of its end.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -72,6 +83,10 @@ const FIRST: u64 = 1;
 /// A working value: how many attempts an install, an application and a read each take under
 /// one version; a read counts behind the latest application.
 pub const ATTEMPTS: usize = 3;
+
+/// Working values: how long the next attempt of a kind waits behind the first of its kind that
+/// ended `failed` by the runner's report, and behind the second, counted from that end.
+pub const WAITS: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(2)];
 
 /// What a failed result states of the target: the change applied or absent, with the evidence
 /// of the read that stated it, or unread.
@@ -159,6 +174,8 @@ pub enum Deadline {
     Duty,
     /// The request's: every stage ends there.
     Request,
+    /// The next attempt's on the target, behind one of its kind that ended `failed`.
+    Attempt,
 }
 
 impl Deadline {
@@ -167,6 +184,7 @@ impl Deadline {
         match self {
             Deadline::Duty => "duty",
             Deadline::Request => "request",
+            Deadline::Attempt => "attempt",
         }
     }
 }
@@ -182,12 +200,11 @@ pub enum Event {
     },
     /// A transfer of the duty to `to` that expects the version `expect`.
     Transfer { to: String, expect: u64 },
-    /// The laying of this name's instruction under this version ended: it stands, or it ended
-    /// for good.
+    /// The laying of this name's instruction under this version ended as `ended` says.
     Laid {
         name: String,
         version: u64,
-        ok: bool,
+        ended: Laying,
     },
     /// The install of the entry `number` ended.
     Installed { number: usize, ended: Acted },
@@ -200,9 +217,9 @@ pub enum Event {
     /// The timer of this deadline fired. It wakes the workflow and decides nothing: a deadline
     /// counts by the task's time.
     Due(Deadline),
-    /// The resolution of the request's address ended: the holding it found, or none where it
-    /// failed for good: the file names none, or the reader refused the request.
-    Resolved(Option<Holding>),
+    /// The resolution of the request's address ended: the holding it found, or the reason it
+    /// found none and is tried no more: the file names none, or the reader refused the request.
+    Resolved(Result<Holding, String>),
 }
 
 impl Event {
@@ -234,7 +251,10 @@ impl Event {
     /// order where the engine hands a task's answers over ahead of its transfers.
     fn place(&self) -> u8 {
         match self {
-            Event::Laid { ok: true, .. } => 0,
+            Event::Laid {
+                ended: Laying::Laid,
+                ..
+            } => 0,
             Event::Answer { .. } => 1,
             Event::Transfer { .. } => 2,
             _ => 3,
@@ -289,7 +309,8 @@ pub enum WorkState {
     Queued,
     /// The holder's answer is awaited under an instruction that stands.
     Idle,
-    /// Timers alone are open: a moving duty whose install's attempts are spent.
+    /// Timers alone are open: a moving duty whose install's attempts are spent, or a duty that
+    /// waits for its next attempt on the target behind a failed one.
     Blocked,
 }
 
@@ -411,6 +432,10 @@ fn outcome<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Word, D::Error>
     )
 }
 
+fn laying<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Word, D::Error> {
+    one_of(deserializer, &["laid", "failed"])
+}
+
 fn found<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Word>, D::Error> {
     one_of(deserializer, &["present", "absent"]).map(Some)
 }
@@ -430,14 +455,67 @@ struct Version {
     installed_at: Option<Moment>,
 }
 
-/// An instruction that stands: to whom, its version, its file, and when its laying ended.
+/// The ending of a laying or of the resolution as an entry of `instructions`: `to`, `version`,
+/// `file` and `at`, with `laid`, or `failed` and the reason, the error cut to
+/// [`REASON_BYTES`]; a resolution's entry names no holder and no file.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Instruction {
-    to: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    to: Option<String>,
     version: u64,
-    file: PathBuf,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    file: Option<PathBuf>,
     at: Moment,
+    #[serde(deserialize_with = "laying")]
+    outcome: Word,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+}
+
+/// A working value: the most bytes of the reason of a failed laying or resolution, cut at a
+/// character's boundary.
+pub const REASON_BYTES: usize = 1024;
+
+/// `reason`, cut to [`REASON_BYTES`] at the last character's boundary that stands within them.
+fn cut(reason: &str) -> String {
+    let mut end = reason.len().min(REASON_BYTES);
+    while !reason.is_char_boundary(end) {
+        end -= 1;
+    }
+    reason[..end].to_owned()
+}
+
+/// A laying that a task stopped naming ahead of its end: its name and version, the moment of
+/// that task, the deadline that bounds its tries where that task read it, and the last error of
+/// its tries where the engine ended them at that bound ahead of the task.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Unnamed {
+    name: String,
+    version: u64,
+    at: SystemTime,
+    overtaken: Option<Deadline>,
+    tried: Option<String>,
+}
+
+/// How a laying ended: its file laid; or no file laid, with the last error of its tries, which
+/// ended for good, or which the engine ended at the bound that the record names
+/// ([`Record::bound`]), where that bound's deadline, and not the laying, ends the holder's turn.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Laying {
+    Laid,
+    Failed(String),
+    Outlasted(String),
+}
+
+impl Laying {
+    /// The reason of an end with no file laid.
+    fn reason(&self) -> Option<&str> {
+        match self {
+            Laying::Laid => None,
+            Laying::Failed(reason) | Laying::Outlasted(reason) => Some(reason),
+        }
+    }
 }
 
 /// An answer the record read: its name and the version it named where it names them, when, and
@@ -515,18 +593,27 @@ pub struct Record {
     answered_by: Option<String>,
     /// The laying the record last stopped naming ahead of its end, with the moment of the task
     /// that stopped naming it: its end in that same task, which the workflow reads behind the
-    /// task's messages, still lists its instruction, as a laying that stands is read first.
-    unnamed: Option<(String, u64, SystemTime)>,
-    /// The moment of the task whose step named the present holder's laying: the acceptance, or
-    /// the return of the present version's install.
+    /// task's messages, still lists its entry, as a laying that stands is read first. Where that
+    /// task read the deadline that bounds the laying's tries and no end came in it, the task lists
+    /// the laying as failed at its own end.
+    unnamed: Option<Unnamed>,
+    /// The engine's end of the tries of the laying the record names, at the bound that the
+    /// record names, with their last error: the task that reads that bound's deadline lists the
+    /// laying with it.
+    tried: Option<(String, u64, String)>,
+    /// The moment of the task whose step named the present holder's laying: the acceptance for a
+    /// request's pair, the resolution's return for an address, or the return of the present
+    /// version's install; a version under install names none, so a moving duty keeps the one
+    /// before.
     named_since: SystemTime,
     /// The stage that is open; none once the result is fixed.
     opened: Option<Opened>,
     /// Each stage that ended, with the moment it ended, in the order of the stages.
     ends: Vec<(Stage, SystemTime)>,
-    /// Each instruction that stands, in the order of the layings' ends. A laying whose end
-    /// reaches the record behind the answer that counted in an earlier task, or behind the
-    /// handoff, is left to run as an action the record no longer names, and stands in no entry.
+    /// The end of each laying and the failed resolution, in the order of those ends: a laying
+    /// that laid its file or ended with none, and a resolution that found no holder. A laying
+    /// whose end reaches the record behind the task that stopped naming it is left to run as an
+    /// action the record no longer names, and stands in no entry.
     instructions: Vec<Instruction>,
     /// Each answer read, in the order of their reading.
     answers: Vec<Answer>,
@@ -554,6 +641,7 @@ impl Record {
             accepted_at,
             answered_by: None,
             unnamed: None,
+            tried: None,
             named_since: accepted_at,
             ends: Vec::new(),
             instructions: Vec::new(),
@@ -580,6 +668,7 @@ impl Record {
         });
         self.holder = Some(holding.owner);
         self.successor = Some(holding.successor);
+        self.named_since = at;
     }
 
     pub fn request(&self) -> &Request {
@@ -647,9 +736,12 @@ impl Record {
     }
 
     /// The files the record names, each path once as text, in the read-out's order: the file of
-    /// each entry of `instructions`, then the evidence of each entry of `actions` that states one.
+    /// each entry of `instructions` that reads `laid`, then the evidence of each entry of
+    /// `actions` that states one. A failed entry's file, which the record saw no laying lay, can
+    /// stand as another's, as that laying's own once it ran on, or not at all, and is none of them.
     pub fn files(&self) -> Vec<&Path> {
-        let instructions = self.instructions.iter().map(|i| i.file.as_path());
+        let laid = self.instructions.iter().filter(|i| i.outcome == "laid");
+        let instructions = laid.filter_map(|i| i.file.as_deref());
         let evidence = self.actions.iter().filter_map(|a| a.evidence.as_deref());
         let mut files: Vec<&Path> = Vec::new();
         for path in instructions.chain(evidence) {
@@ -714,8 +806,9 @@ impl Record {
     /// application; an end that a version, the request's deadline, a close or a failed laying
     /// made is left out. What one task alone
     /// reads is not stated either: the laying that the record stopped naming in its last task
-    /// comes back as none, the moment that named the present laying as the last version's step
-    /// or its install's return, and, behind the assignment, the reading of the duty's deadline as
+    /// comes back as none, the moment that named the present laying as that of the last version
+    /// whose step, the first's, or whose install, a later one's, returned, and, behind the
+    /// assignment, the reading of the duty's deadline as
     /// whether a version by the deadline stands. And every moment comes back to the millisecond.
     pub fn read_in(text: &str) -> Result<Record, FormatError> {
         let mut fields = Fields::parse(text.as_bytes())?;
@@ -794,10 +887,15 @@ impl Record {
             return Err(refuse("versions", problem));
         }
         // The moment that named the present laying: the first version's step, or the return of
-        // a later version's install.
+        // a later version's install, the close's aside; a version whose install has not returned
+        // names none, so a moving duty keeps the one before.
+        let named = |v: &Version| match v.version {
+            FIRST => Some(v.at.0),
+            _ if v.cause == "close" => None,
+            _ => v.installed_at.map(|Moment(at)| at),
+        };
+        record.named_since = versions.iter().rev().find_map(named).unwrap_or(accepted_at);
         let last = versions.last();
-        record.named_since =
-            last.map_or(accepted_at, |last| last.installed_at.unwrap_or(last.at).0);
         record.holder = last.and_then(|last| last.holder.clone());
         record.versions = versions;
         let version = record.version();
@@ -831,30 +929,64 @@ impl Record {
         let unheld = |laid: &&Instruction| {
             let held = |v: &Version| {
                 v.version == laid.version
-                    && v.holder.as_ref() == Some(&laid.to)
+                    && laid.to.is_some()
+                    && v.holder == laid.to
                     && admits(v, laid.at.0)
             };
-            !stood(&record.versions, laid.at.0).any(held)
+            laid.to.is_some() && !stood(&record.versions, laid.at.0).any(held)
         };
         if let Some(laid) = instructions.iter().find(unheld) {
             let problem = format!(
                 "an instruction to {:?} under version {}, which that name did not hold at its \
                  moment with its install returned",
-                laid.to, laid.version
+                laid.to.as_deref().unwrap_or_default(),
+                laid.version
             );
             return Err(refuse("instructions", problem));
         }
-        // An instruction's file is the request's for its name, which the laying writes, compared as
-        // text, as the checkpoint's paths are.
-        let misfiled = |laid: &&Instruction| {
-            laid.file.as_os_str() != record.request.instruction(&laid.to).as_os_str()
+        // A laying's entry names the request's file for its name, which the laying writes,
+        // compared as text, as the checkpoint's paths are; a resolution's names neither, under
+        // the first version of a request with no pair whose address no holder took.
+        let misfiled = |laid: &&Instruction| match (&laid.to, &laid.file) {
+            (Some(to), Some(file)) => {
+                file.as_os_str() != record.request.instruction(to).as_os_str()
+            }
+            (None, None) => {
+                let unresolved = record.request.pair().is_none() && record.versions.is_empty();
+                laid.version != FIRST || laid.outcome != "failed" || !unresolved
+            }
+            _ => true,
         };
         if let Some(laid) = instructions.iter().find(misfiled) {
+            let problem = match (&laid.to, &laid.file) {
+                (Some(to), Some(file)) => format!(
+                    "an instruction to {to:?} of the file {}, where the request's for that name \
+                     is {}",
+                    file.display(),
+                    record.request.instruction(to).display()
+                ),
+                _ => format!(
+                    "an entry to {:?} of the file {:?}, where a laying's names the request's \
+                     file for its name and a resolution's, under version 1 of an unresolved \
+                     address, neither",
+                    laid.to, laid.file,
+                ),
+            };
+            return Err(refuse("instructions", problem));
+        }
+        // A failed entry carries its reason, cut to its bound, and a laid one none.
+        let unreasoned = |laid: &&Instruction| {
+            let cut = laid
+                .reason
+                .as_deref()
+                .is_some_and(|r| r.len() > REASON_BYTES);
+            (laid.outcome == "failed") != laid.reason.is_some() || cut
+        };
+        if let Some(laid) = instructions.iter().find(unreasoned) {
             let problem = format!(
-                "an instruction to {:?} of the file {}, where the request's for that name is {}",
-                laid.to,
-                laid.file.display(),
-                record.request.instruction(&laid.to).display()
+                "an entry {} with the reason {:?}, where a failed one holds a reason of at most \
+                 {REASON_BYTES} bytes and a laid one none",
+                laid.outcome, laid.reason
             );
             return Err(refuse("instructions", problem));
         }
@@ -954,7 +1086,9 @@ impl Record {
             .last()
             .copied()
             .filter(|a| effective(a) == Some(version));
-        let stands = |laid: &Instruction| Some(&laid.to) == record.holder.as_ref();
+        let stands = |laid: &Instruction| {
+            laid.to.is_some() && laid.to == record.holder && laid.outcome == "laid"
+        };
         let opened = match (state.as_str(), current) {
             ("closed", _) => None,
             ("closing", _) => Some(Opened::Closing(failed)),
@@ -1025,17 +1159,50 @@ impl Record {
             let fence = |v: &&Version| later(v) && v.installed_at.is_some_and(|i| i.0 <= at);
             record.versions.iter().find(fence).is_some()
         };
+        // The entries of the kind of the action at `n` that its version counted ahead of it, a
+        // read's behind the latest application (D5).
+        let counted_ahead = |n: usize| -> Vec<&Action> {
+            let action = &actions[n];
+            let behind = (actions[..n].iter().rev())
+                .find(|p| p.kind == "apply")
+                .map_or(0, |p| p.number);
+            let counted = |p: &&Action| {
+                p.kind == action.kind
+                    && p.version == action.version
+                    && (action.kind != "verify" || p.number > behind)
+            };
+            actions[..n].iter().filter(counted).collect()
+        };
         let follows = |(n, action): (usize, &Action)| {
             let start = action.started_at;
             let before = n.checked_sub(1).map(|p| &actions[p]);
             let after = before.is_none_or(|p| p.ended_at.is_some_and(|end| end.0 <= start.0));
+            // The due moment of this entry, where the last of its kind that its version counted
+            // ahead of it ended `failed`: that end and the wait of the count of such ends, as
+            // the writer's `resume` gives it (issue 135).
+            let ahead = counted_ahead(n);
+            let failed = |p: &&&Action| p.outcome == "failed";
+            let due = ahead.last().filter(failed).and_then(|last| {
+                let wait = WAITS[ahead.iter().filter(failed).count().min(WAITS.len()) - 1];
+                last.ended_at.map(|Moment(end)| end + wait)
+            });
+            // An entry opens at the later of two moments, the end of the one before it and, behind
+            // a failed one of its kind, the first task at or behind its due moment. Where that end
+            // is the later, as a read of absent behind an application's due moment is, its own task
+            // opens the entry. Else no entry of a later millisecond than the due moment's stands
+            // ahead of its start; one of the due moment's own millisecond may.
+            let ended = before.and_then(|p| p.ended_at);
+            let on_time = ended.is_some_and(|Moment(end)| match due.filter(|due| end <= *due) {
+                Some(due) => due <= start.0 && !stated.iter().any(|at| due < *at && *at < start.0),
+                None => end == start.0,
+            });
             let behind = |kind: &str, outcomes: &[&str]| {
-                before.is_some_and(|p| {
-                    p.kind == kind
-                        && p.version == action.version
-                        && p.ended_at == Some(start)
-                        && outcomes.contains(&p.outcome)
-                })
+                on_time
+                    && before.is_some_and(|p| {
+                        p.kind == kind
+                            && p.version == action.version
+                            && outcomes.contains(&p.outcome)
+                    })
             };
             let earlier = |kind: &str| {
                 let under = |p: &&Action| p.kind == kind && p.version == action.version;
@@ -1067,7 +1234,7 @@ impl Record {
                     }),
                 _ => match closer.filter(|c| c.version == action.version) {
                     Some(_) => behind("install", &["completed"]),
-                    None => prior.is_some() && before.is_some_and(|p| p.ended_at == Some(start)),
+                    None => prior.is_some() && on_time,
                 },
             };
             let under = |v: &Version| action.holder == v.holder && action.version == v.version;
@@ -1153,16 +1320,8 @@ impl Record {
         // the close's one, at most `ATTEMPTS` applications, and at most `ATTEMPTS` reads behind
         // the latest application, the close's read one of its own.
         let spent = |(n, action): (usize, &Action)| {
-            let behind = (actions[..n].iter().rev())
-                .find(|p| p.kind == "apply")
-                .map_or(0, |p| p.number);
-            let counted = |p: &&Action| {
-                p.kind == action.kind
-                    && p.version == action.version
-                    && (action.kind != "verify" || p.number > behind)
-            };
             let cap = if running(action.version) { ATTEMPTS } else { 1 };
-            actions[..=n].iter().filter(counted).count() > cap
+            counted_ahead(n).len() >= cap
         };
         // A later version's install opened at its step, and a version's install returned at the
         // end of its one completed install.
@@ -1183,29 +1342,29 @@ impl Record {
         // A stage that runs keeps its entry open, the application's an application or a read,
         // the verification's a read or a later version's install, which may spend its attempts
         // and leave the duty moving; the assignment's is an install or a read where one is open;
-        // the close keeps its own open; a closed duty keeps none.
+        // the close keeps its own open; a closed duty keeps none. A stage that keeps none open
+        // is held, once the record stands, to the wait for its next attempt.
         let open_entry = actions.iter().find(|a| a.outcome == "open");
         let keeps = match (&opened, open_entry) {
             (None, entry) => entry.is_none(),
             (Some(Opened::Closing(_)), entry) => entry.is_some_and(|a| !running(a.version)),
             (Some(Opened::Assignment { .. }), entry) => entry.is_none_or(|a| a.kind != "apply"),
-            (Some(Opened::Application), entry) => entry.is_some_and(|a| a.kind != "install"),
-            (Some(Opened::Verification), entry) => {
-                entry.is_some_and(|a| a.kind != "apply") || entry.is_none() && record.moving()
-            }
+            (Some(Opened::Application), entry) => entry.is_none_or(|a| a.kind != "install"),
+            (Some(Opened::Verification), entry) => entry.is_none_or(|a| a.kind != "apply"),
         };
+        let entries = "expected one action open at a time, an install at each later \
+            version's step and its retries behind it, an application under each counted \
+            answer, behind a read that found the change absent where one came before, a read \
+            behind an application, each behind a failed one of its kind in the first task at \
+            or behind its due moment, each in the holder's name under a version that stood at \
+            its start, no more attempts than a version allows, the stage's entry open or its \
+            next attempt awaited, and what each wrote and found as its end gives it";
         if !returns
             || !keeps
             || actions.iter().enumerate().any(spent)
             || !actions.iter().enumerate().all(follows)
         {
-            let problem = "expected one action open at a time, an install at each later \
-                version's step and its retries behind it, an application under each counted \
-                answer, behind a read that found the change absent where one came before, a read \
-                behind an application, each in the holder's name under a version that stood at \
-                its start, no more attempts than a version allows, the stage's entry open, and \
-                what each wrote and found as its end gives it";
-            return Err(refuse("actions", problem));
+            return Err(refuse("actions", entries));
         }
         // In a held assignment the duty's timer stays open until a task reads the duty's
         // deadline, which leaves the duty with the successor or with a later holder; an
@@ -1263,6 +1422,18 @@ impl Record {
         record.instructions = instructions;
         record.answers = answers;
         record.actions = actions;
+        // The engine's end of the named laying's tries at their bound, which its entry of `open`
+        // carries as its reason until a task stops naming it.
+        let tried = open.iter().find(|item| item["kind"] == "lay");
+        let reason = tried.and_then(|item| item["reason"].as_str());
+        if reason.is_some_and(|reason| reason.len() > REASON_BYTES) {
+            let problem =
+                format!("expected the reason of an open laying in at most {REASON_BYTES} bytes");
+            return Err(refuse("open", problem));
+        }
+        record.tried = (record.holder.clone())
+            .zip(reason)
+            .map(|(holder, reason)| (holder, record.version(), reason.to_owned()));
         let ended = match (applied, closed, completed) {
             (false, ..) => Err((Stage::Assignment, None)),
             (true, true, _) if close_read => Err((failed, Some(record.stated()))),
@@ -1274,6 +1445,17 @@ impl Record {
         record.opened = opened;
         record.ends = ends;
         record.replied = replied;
+        // A stage behind the assignment that keeps no entry open waits for its next attempt
+        // behind a failed one, by the writer's own test, or, in the verification, moves to a
+        // version whose install spent its attempts.
+        let rests = match record.opened {
+            Some(Opened::Application) => false,
+            Some(Opened::Verification) => record.moving(),
+            _ => true,
+        };
+        if record.open_entry().is_none() && !rests && record.wait().is_none() {
+            return Err(refuse("actions", entries));
+        }
         let out = record.read_out();
         if out != text {
             return Err(differ(&out, text));
@@ -1326,6 +1508,7 @@ impl Record {
             due: None,
             name: name.map(str::to_owned),
             evidence,
+            reason: None,
         };
         let runs = |stage| Some(self.request.runs().join(stage));
         match action {
@@ -1334,9 +1517,14 @@ impl Record {
                 due: Some(Moment(*due)),
                 ..named("timer", None, None)
             },
-            Open::Lay { name, .. } => {
-                named("lay", Some(name), Some(self.request.instruction(name)))
-            }
+            Open::Lay { name, version } => Opening {
+                reason: self
+                    .tried
+                    .as_ref()
+                    .filter(|(n, v, _)| n == name && v == version)
+                    .map(|(.., reason)| reason.clone()),
+                ..named("lay", Some(name), Some(self.request.instruction(name)))
+            },
             Open::Answer => named("answer", self.holder.as_deref(), None),
             Open::Resolve => named("resolve", None, None),
             Open::Install { .. } => named("install", None, runs(INSTALL)),
@@ -1364,7 +1552,8 @@ impl Record {
     /// what [`open`] names: an install, an application or a verification, [`WorkState::Active`];
     /// a laying or the resolution, [`WorkState::Queued`]; the holder's answer,
     /// [`WorkState::Idle`]; timers alone, [`WorkState::Blocked`], which a moving duty whose
-    /// install's attempts are spent keeps. A closed record has none, also while its reply is open.
+    /// install's attempts are spent keeps, and a duty that waits for its next attempt behind a
+    /// failed one. A closed record has none, also while its reply is open.
     /// Each kind of open item has its arm, so a kind added later builds only with its own.
     pub fn work_state(&self) -> Option<WorkState> {
         let word = |item: &Open| match item {
@@ -1469,22 +1658,48 @@ impl Record {
     }
 
     /// Whether a read is due: the latest application ended `failed` or `unknown`, and no read
-    /// behind it stated the change.
+    /// behind it stated the change under the present version or under a later one than the
+    /// application's, so a transfer or the handoff over its wait has the target read again.
     fn read_due(&self) -> bool {
-        let uncertain = |a: &Action| matches!(a.outcome, "failed" | "unknown");
-        self.latest_apply().is_some_and(uncertain) && self.statement().is_none()
+        let uncertain = |a: &&Action| matches!(a.outcome, "failed" | "unknown");
+        let Some(apply) = self.latest_apply().filter(uncertain) else {
+            return false;
+        };
+        let fresh = |a: &&Action| a.version == self.version() || a.version > apply.version;
+        self.statement().filter(fresh).is_none()
     }
 
     /// How many entries of `kind` the present version opened, a read counted behind the latest
     /// application.
     fn count(&self, kind: &str) -> usize {
+        self.counted(kind).count()
+    }
+
+    /// The entries of `kind` that the present version opened, in order, a read's behind the
+    /// latest application.
+    fn counted<'a>(&'a self, kind: &'a str) -> impl Iterator<Item = &'a Action> + 'a {
         let version = self.version();
         let behind = match kind {
             "verify" => self.latest_apply().map_or(0, |a| a.number),
             _ => 0,
         };
-        let counted = |a: &&Action| a.kind == kind && a.version == version && a.number > behind;
-        self.actions.iter().filter(counted).count()
+        let ours = move |a: &&Action| a.kind == kind && a.version == version && a.number > behind;
+        self.actions.iter().filter(ours)
+    }
+
+    /// The due moment of the next entry of `kind`, [`WAITS`] behind the latest one that counts
+    /// where it ended `failed`, by the count of such ends; none where it opens at once.
+    fn resume(&self, kind: &str) -> Option<SystemTime> {
+        let failed = |a: &&Action| a.outcome == "failed";
+        let last = self.counted(kind).last().filter(failed)?;
+        let wait = WAITS[self.counted(kind).filter(failed).count().min(WAITS.len()) - 1];
+        Some(last.ended_at?.0 + wait)
+    }
+
+    /// The due moment of the next action on the target, while its attempts allow one.
+    fn wait(&self) -> Option<SystemTime> {
+        let kind = self.next().filter(|kind| self.count(kind) < ATTEMPTS)?;
+        self.resume(kind)
     }
 
     /// What the result states of the target: the effect that the read behind the latest
@@ -1498,11 +1713,13 @@ impl Record {
         }
     }
 
-    /// The due moment of `deadline`: the acceptance plus the request's whole seconds.
+    /// The due moment of `deadline`: the acceptance plus the request's whole seconds; the next
+    /// attempt's is that of its wait, or the acceptance where it waits for nothing.
     fn due(&self, deadline: Deadline) -> SystemTime {
         let seconds = match deadline {
             Deadline::Duty => self.request.duty_deadline_seconds(),
             Deadline::Request => self.request.deadline_seconds(),
+            Deadline::Attempt => return self.wait().unwrap_or(self.accepted_at),
         };
         self.accepted_at + Duration::from_secs(seconds)
     }
@@ -1519,9 +1736,14 @@ impl Record {
     /// deadline ends the duty, and the duty's, read once by the first task at or behind it
     /// that finds the duty assigned, hands the duty to the successor where that task finds the
     /// assignment open and another holder than the successor. So an application that a transfer
-    /// behind the duty's deadline gives way to meets no handoff. A second reading at the same time
+    /// behind the duty's deadline gives way to meets no handoff. A laying that the record names
+    /// and whose bound `at` reaches stops being named here, and is kept as overtaken by that
+    /// deadline. A second reading at the same time
     /// changes nothing.
     fn reckon(&mut self, at: SystemTime) {
+        let laying = self
+            .laying()
+            .filter(|(.., deadline)| at >= self.due(*deadline));
         if self.running() && at >= self.due(Deadline::Request) {
             self.fail(at);
         }
@@ -1534,6 +1756,24 @@ impl Record {
                 }
             }
         }
+        if let (Some((name, version, deadline)), Some(unnamed)) = (laying, &mut self.unnamed) {
+            if (&unnamed.name, unnamed.version, unnamed.at) == (&name, version, at) {
+                unnamed.overtaken = Some(deadline);
+            }
+        }
+    }
+
+    /// The laying that the record names, its name and version with the deadline that bounds its
+    /// tries ([`Record::bound`]), where it names one.
+    fn laying(&self) -> Option<(String, u64, Deadline)> {
+        let laying = self.opened == Some(Opened::Assignment { laid: false }) && !self.moving();
+        let deadline = if self.handoff_due() {
+            Deadline::Duty
+        } else {
+            Deadline::Request
+        };
+        let holder = self.holder.clone().filter(|_| laying)?;
+        Some((holder, self.version(), deadline))
     }
 
     /// Takes the next version at `at` for `to` by `cause`, with its install open: an open
@@ -1628,6 +1868,14 @@ impl Record {
             (Some(Opened::Assignment { .. }), None, ..) => {
                 Some("the duty is unassigned".to_owned())
             }
+            (Some(Opened::Assignment { .. }), _, Some(_), _)
+                if self.next().is_some() && self.moving() && self.count("install") >= ATTEMPTS =>
+            {
+                Some(format!(
+                    "the install of version {version} failed; a transfer, the handoff or the \
+                     request's deadline moves the duty on"
+                ))
+            }
             (Some(Opened::Assignment { .. }), _, Some(_), _) if self.moving() => Some(format!(
                 "the duty moves to version {version}, whose install has not returned"
             )),
@@ -1672,21 +1920,33 @@ impl Record {
     /// as the one it stops naming at `at`, unless a step of the same task stopped naming another
     /// first: that one was named at the task's start, so the workflow started it.
     fn unname(&mut self, at: SystemTime) {
-        let earlier = matches!(self.unnamed, Some((.., t)) if t == at);
+        let tried = self.tried.take();
+        let earlier = matches!(&self.unnamed, Some(unnamed) if unnamed.at == at);
         let started = self.named_since < at && !self.moving();
         let laying = self.opened == Some(Opened::Assignment { laid: false });
         if let (true, false, true, Some(holder)) = (laying, earlier, started, &self.holder) {
-            self.unnamed = Some((holder.clone(), self.version(), at));
+            let version = self.version();
+            let own = |(name, v, _): &(String, u64, String)| name == holder && *v == version;
+            self.unnamed = Some(Unnamed {
+                name: holder.clone(),
+                version,
+                at,
+                overtaken: None,
+                tried: tried.filter(own).map(|(.., reason)| reason),
+            });
         }
     }
 
-    /// Lists the instruction of `name` under `version`, whose laying ended at `at`.
-    fn list(&mut self, name: &str, version: u64, at: SystemTime) {
+    /// Lists the laying of `name`'s instruction under `version`, which ended at `at`: its file
+    /// laid, or not, for `reason`.
+    fn list(&mut self, name: &str, version: u64, reason: Option<&str>, at: SystemTime) {
         self.instructions.push(Instruction {
-            file: self.request.instruction(name),
-            to: name.to_owned(),
+            file: Some(self.request.instruction(name)),
+            to: Some(name.to_owned()),
             version,
             at: Moment(at),
+            outcome: if reason.is_none() { "laid" } else { "failed" },
+            reason: reason.map(cut),
         });
     }
 
@@ -1697,6 +1957,28 @@ impl Record {
         matches!(self.opened, Some(Opened::Assignment { .. }))
             && !self.duty_read
             && self.holder != self.successor
+    }
+
+    /// A duty that moves to a version whose installs spent their attempts, in words: the holder
+    /// and the version, the failed installs by number, and what moves it on, a transfer to
+    /// another name or a deadline at its due moment. The duty's deadline moves it only where it
+    /// hands the duty to another name, so elsewhere the request's is named.
+    pub(crate) fn stalled(&self) -> String {
+        let (holder, version) = (self.holder().unwrap_or_default(), self.version());
+        let installs = self.actions.iter();
+        let installs = installs.filter(|a| a.kind == "install" && a.version == version);
+        let numbers: Vec<String> = installs.map(|a| a.number.to_string()).collect();
+        let deadline = match self.handoff_due() {
+            true => Deadline::Duty,
+            false => Deadline::Request,
+        };
+        let (numbers, due) = (numbers.join(", "), rfc3339(self.due(deadline)));
+        let deadline = deadline.name();
+        format!(
+            "moving to {holder} version {version}, whose install failed in actions {numbers} and \
+             spent its attempts; a transfer to another name or the {deadline}'s deadline at {due} \
+             moves it on"
+        )
     }
 
     /// Opens an entry of `kind` at `at` under the holder and the present version.
@@ -1741,21 +2023,29 @@ impl Record {
     /// latest application; else in the application an application, and in the verification a
     /// read. An action whose attempts under the version are spent opens no more: a spent install
     /// leaves the duty moving to the request's deadline (D4), and a spent application or read
-    /// ends the duty.
+    /// ends the duty; behind a failed one of its kind an action opens at [`Record::resume`].
     fn advance(&mut self, at: SystemTime) {
-        let kind = match &self.opened {
-            _ if !self.running() || self.open_entry().is_some() => return,
-            _ if self.moving() => "install",
-            _ if self.read_due() => "verify",
-            Some(Opened::Application) if self.unfenced() => return self.fail(at),
-            Some(Opened::Application) => "apply",
-            Some(Opened::Verification) => "verify",
-            _ => return,
+        let Some(kind) = self.next() else {
+            return;
         };
-        if self.count(kind) < ATTEMPTS {
-            self.open_action(kind, at);
-        } else if kind != "install" {
+        let spent = self.count(kind) >= ATTEMPTS;
+        if kind == "apply" && self.unfenced() || spent && kind != "install" {
             self.fail(at);
+        } else if !spent && self.resume(kind).is_none_or(|due| due <= at) {
+            self.open_action(kind, at);
+        }
+    }
+
+    /// The kind of the next action on the target where none is open and the duty runs, as
+    /// [`Record::advance`] orders them.
+    fn next(&self) -> Option<&'static str> {
+        match &self.opened {
+            _ if !self.running() || self.open_entry().is_some() => None,
+            _ if self.moving() => Some("install"),
+            _ if self.read_due() => Some("verify"),
+            Some(Opened::Application) => Some("apply"),
+            Some(Opened::Verification) => Some("verify"),
+            _ => None,
         }
     }
 
@@ -2021,6 +2311,8 @@ struct Opening {
     name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     evidence: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
 }
 
 /// The record behind `event`, which reached it in a task at the workflow's time `at`, read behind
@@ -2033,7 +2325,13 @@ struct Opening {
 /// one to lay, or one laid while the duty moves, the end of an entry that is not open, a timer,
 /// a second reply's end.
 pub fn transition(mut record: Record, event: &Event, at: SystemTime) -> Record {
-    if !matches!(event, Event::Laid { ok: true, .. }) {
+    if !matches!(
+        event,
+        Event::Laid {
+            ended: Laying::Laid,
+            ..
+        }
+    ) {
         record.reckon(at);
     }
     let opened = record.opened.clone();
@@ -2042,16 +2340,30 @@ pub fn transition(mut record: Record, event: &Event, at: SystemTime) -> Record {
         (_, Event::Transfer { to, expect }) => {
             let _ = record.transfer(to, *expect, at);
         }
-        (Some(Opened::Assignment { laid: false }), Event::Laid { name, version, ok })
-            if record.holder.as_deref() == Some(name)
-                && *version == record.version()
-                && !record.moving() =>
+        (
+            Some(Opened::Assignment { laid: false }),
+            Event::Laid {
+                name,
+                version,
+                ended,
+            },
+        ) if record.holder.as_deref() == Some(name)
+            && *version == record.version()
+            && !record.moving() =>
         {
-            if *ok {
-                record.list(name, *version, at);
-                record.opened = Some(Opened::Assignment { laid: true });
-            } else {
-                record.fail(at);
+            match ended {
+                Laying::Laid => {
+                    record.list(name, *version, None, at);
+                    record.opened = Some(Opened::Assignment { laid: true });
+                }
+                Laying::Failed(reason) => {
+                    record.list(name, *version, Some(reason), at);
+                    record.fail(at);
+                }
+                // The bound's deadline ends the holder's turn, and its task lists the laying.
+                Laying::Outlasted(reason) => {
+                    record.tried = Some((name.clone(), *version, cut(reason)));
+                }
             }
         }
         (
@@ -2059,19 +2371,32 @@ pub fn transition(mut record: Record, event: &Event, at: SystemTime) -> Record {
             Event::Laid {
                 name,
                 version,
-                ok: true,
+                ended,
             },
-        ) if record.unnamed == Some((name.clone(), *version, at)) => {
-            record.list(name, *version, at);
+        ) if record.unnamed.as_ref().is_some_and(|unnamed| {
+            (&unnamed.name, unnamed.version, unnamed.at) == (name, *version, at)
+        }) =>
+        {
+            record.list(name, *version, ended.reason(), at);
         }
         (Some(Opened::Assignment { .. }), Event::Resolved(resolved)) if record.holder.is_none() => {
             match resolved {
-                Some(holding) => {
+                Ok(holding) => {
                     record.hold(holding.clone(), at);
                     // The duty's deadline, which an unassigned duty leaves unread, is read now.
                     record.reckon(at);
                 }
-                None => record.fail(at),
+                Err(reason) => {
+                    record.instructions.push(Instruction {
+                        to: None,
+                        version: FIRST,
+                        file: None,
+                        at: Moment(at),
+                        outcome: "failed",
+                        reason: Some(cut(reason)),
+                    });
+                    record.fail(at);
+                }
             }
         }
         (_, Event::Installed { number, ended }) => record.installed(*number, ended, at),
@@ -2084,7 +2409,7 @@ pub fn transition(mut record: Record, event: &Event, at: SystemTime) -> Record {
     }
     // A laying ends once: its end, whichever, leaves no laying the record stopped naming.
     if let Event::Laid { name, version, .. } = event {
-        let ended = |(n, v, t): &(String, u64, SystemTime)| n == name && v == version && *t == at;
+        let ended = |u: &Unnamed| (&u.name, u.version, u.at) == (name, *version, at);
         if record.unnamed.as_ref().is_some_and(ended) {
             record.unnamed = None;
         }
@@ -2096,7 +2421,8 @@ pub fn transition(mut record: Record, event: &Event, at: SystemTime) -> Record {
 /// What `record` keeps open, in the order a driver starts it: while a stage is open and the
 /// duty does not close, the request's timer; in the assignment of an unassigned duty, the
 /// resolution alone; in any other assignment, the duty's timer until a
-/// task reads the duty's deadline; the open install, application or read; in the assignment of
+/// task reads the duty's deadline; the open install, application or read, or the timer of the
+/// next attempt where it waits behind a failed one; in the assignment of
 /// a duty that is held, the holder's laying under the present version while its instruction
 /// does not stand, and the awaited answer. A closing duty keeps its install or its read open
 /// alone; once the result is fixed, the reply alone until it ends; then nothing. A timer names
@@ -2142,7 +2468,7 @@ pub fn open(record: &Record) -> Vec<Open> {
     if matches!(opened, Opened::Assignment { .. }) && record.holder.is_none() {
         open.push(Open::Resolve);
     }
-    open.extend(action);
+    open.extend(action.or(record.wait().map(|_| timer(Deadline::Attempt))));
     if let (Opened::Assignment { laid }, false, Some(name)) =
         (opened, record.moving(), &record.holder)
     {
@@ -2156,11 +2482,15 @@ pub fn open(record: &Record) -> Vec<Open> {
 }
 
 /// Whether `record` stands at a safe pause (the parent's D4): it is not closing, what it keeps
-/// open names timers and the awaited answer and nothing else, no action reads `open`, and each
-/// action that reads `unknown` owes nothing by the writer's own test, `Record::owed`, by which
-/// a duty that ends over it does not close: a read behind it stated the change present or
-/// absent, and a later version's install fences it where it is an application. The refusal names
-/// the close, the first other item it keeps open, or the first action that reads `open` or owes.
+/// open names its deadlines' timers and the awaited answer and nothing else, no action reads
+/// `open`, and each action that reads `unknown` owes nothing by the writer's own test,
+/// `Record::owed`, by which a duty that ends over it does not close: a read behind it stated the
+/// change present or absent, and a later version's install fences it where it is an application.
+/// A safe pause's timers are the request's deadline and the duty's deadline alone. The timer of
+/// a next attempt on the target is no deadline's: a record that keeps it open stands at no safe
+/// pause, and the refusal names that timer, the attempt's kind and its due moment (issue 135).
+/// An install that spent its attempts waits for nothing. The refusal names the close, the first
+/// other item the record keeps open, or the first action that reads `open` or owes.
 pub fn safe_pause(record: &Record) -> Result<(), String> {
     if let Some(Opened::Closing(stage)) = &record.opened {
         let stage = stage.name();
@@ -2169,9 +2499,19 @@ pub fn safe_pause(record: &Record) -> Result<(), String> {
         ));
     }
     let open = open(record);
-    let blocks = |item: &&Open| !matches!(item, Open::Timer { .. } | Open::Answer);
-    if let Some(item) = open.iter().find(blocks) {
-        return Err(format!("the record keeps open: {}", record.describe(item)));
+    let rests = |item: &Open| match item {
+        Open::Timer { deadline, .. } => *deadline != Deadline::Attempt,
+        item => matches!(item, Open::Answer),
+    };
+    if let Some(item) = open.iter().find(|item| !rests(item)) {
+        let waits = match (item, record.next()) {
+            (Open::Timer { .. }, Some(kind)) => format!(", the wait for its next {kind}"),
+            _ => String::new(),
+        };
+        return Err(format!(
+            "the record keeps open: {}{waits}",
+            record.describe(item)
+        ));
     }
     let unsettled = |a: &&Action| a.outcome == "open" || record.owed(a);
     if let Some(action) = record.actions.iter().find(unsettled) {
@@ -2186,7 +2526,11 @@ pub fn safe_pause(record: &Record) -> Result<(), String> {
 /// task, with the deadlines that `at` reaches read behind a laying that stands and ahead of the
 /// rest. So an answer or a stage's end in a task at or behind the request's deadline counts for
 /// nothing, an answer in a task at or behind the duty's deadline meets the handoff, and an end
-/// comes behind the answers and transfers. Last, as the driver's step that starts what the record
+/// comes behind the answers and transfers. A laying that a step of the task stopped naming with no
+/// end of it among the task's events is listed as failed where that step read the deadline that
+/// bounds its tries, the deadline coming ahead of its end, or where the engine had ended its tries
+/// ahead of that deadline, with their last error; an end behind it counts for nothing. Last, as the
+/// driver's step that starts what the record
 /// names, it opens the action that is due, so an entry stands only for an action the driver
 /// starts: a transfer or the duty's end in the task of an answer that made an application due
 /// finds no entry of it (panel finding C21).
@@ -2194,6 +2538,16 @@ pub fn task(record: Record, mut events: Vec<Event>, at: SystemTime) -> Record {
     events.sort_by_key(Event::place);
     let mut record = (events.iter()).fold(record, |record, event| transition(record, event, at));
     record.reckon(at);
+    let ended = |u: &Unnamed| u.at == at && (u.overtaken.is_some() || u.tried.is_some());
+    if let Some(unnamed) = record.unnamed.take_if(|u| ended(u)) {
+        let deadline = match unnamed.overtaken {
+            Some(Deadline::Duty) => "duty's",
+            _ => "request's",
+        };
+        let reason = format!("the {deadline} deadline came ahead of its end");
+        let reason = unnamed.tried.clone().unwrap_or(reason);
+        record.list(&unnamed.name, unnamed.version, Some(&reason), at);
+    }
     record.advance(at);
     record
 }

@@ -2,7 +2,7 @@
 
 use super::format::{check_id, holds_string, refuse, Fields, FormatError};
 use super::holders::Holding;
-use super::result::{holds_result, STAGING};
+use super::result::{holds_result, names_a_file, STAGING};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
@@ -31,7 +31,7 @@ pub(crate) const MAX_NAME_BYTES: usize = 200;
 /// Measured on a quote-dense request, the record's read-out as a query's encoded answer already
 /// exceeded 1 MiB, the cap on that answer, at 256 KiB at acceptance; at 192 KiB it
 /// was 786,757 bytes, leaving 261,819 bytes of that 1 MiB for other record data.
-const MAX_TEXT_BYTES: usize = 192 * 1024;
+pub(crate) const MAX_TEXT_BYTES: usize = 192 * 1024;
 /// The reader refuses a carried path of more than 4,096 bytes: a path the system opened is at
 /// most 4,095, and with no bound a client that starts the workflow itself could carry a path that
 /// makes a payload larger than its limit whatever the text holds.
@@ -41,9 +41,9 @@ const MAX_PATH_BYTES: usize = 4096;
 /// staging prefix.
 fn result_rule() -> String {
     format!(
-        "expected the path of a file whose name does not begin with `{STAGING}`, the prefix of \
-         the names the runtime stages a result under; a path that ends with `/` or `/.` names a \
-         directory"
+        "expected the path of a file whose name does not begin with `{STAGING}` in any letter \
+         case, the prefix of the names the runtime stages a result under; a path that ends with \
+         `/` or `/.` names a directory"
     )
 }
 
@@ -78,38 +78,18 @@ pub struct Request {
 }
 
 impl Request {
-    /// Reads the request file at `path` whole, as UTF-8 text, and reads that text by
-    /// [`Request::parse`], with `path` made absolute against the working directory. A path that,
-    /// made absolute, is not UTF-8 text, a failed read and bytes that are not UTF-8 text are
-    /// refused with [`FormatError::Io`], which names the path.
-    ///
-    /// It opens `path` as the caller names it, with no check of its type, and reads no further
-    /// than one byte above the text's bound: a longer file is refused as its text is, with its
-    /// whole size where a regular file states one. A FIFO there blocks the read until a writer
-    /// opens it, and a symbolic link is followed. The file is the caller's to name.
+    /// Reads the request file at `path` by [`read_text`], and its text by [`Request::parse`].
+    /// Ahead of any read it refuses a path that, as spelled, ends with `/` or `/.`, which names a
+    /// directory, with [`FormatError::Io`], which names the path as spelled.
     pub fn read(path: &Path) -> Result<Self, FormatError> {
-        let path = std::path::absolute(path).map_err(|source| FormatError::io(path, source))?;
-        let Some(name) = path.to_str() else {
-            let problem = "the path is not UTF-8 text";
-            let source = io::Error::new(io::ErrorKind::InvalidData, problem);
-            return Err(FormatError::io(&path, source));
-        };
-        let fail = |source| FormatError::io(&path, source);
-        let mut file = fs::File::open(&path).map_err(fail)?;
-        let (mut bytes, limit) = (Vec::new(), MAX_TEXT_BYTES as u64 + 1);
-        let mut head = file.by_ref().take(limit);
-        head.read_to_end(&mut bytes).map_err(fail)?;
-        if bytes.len() > MAX_TEXT_BYTES {
-            let size = file.metadata().map_err(fail)?;
-            let whole = (size.is_file() && size.len() >= limit).then(|| size.len().to_string());
-            return Err(too_long(whole.unwrap_or("more".to_owned())));
+        if !names_a_file(path) {
+            let problem = "expected the path of a file; a path that ends with `/` or `/.` names a \
+                           directory";
+            let source = io::Error::new(io::ErrorKind::InvalidInput, problem);
+            return Err(FormatError::io(path, source));
         }
-        let invalid = |e| fail(io::Error::new(io::ErrorKind::InvalidData, e));
-        let text = String::from_utf8(bytes).map_err(invalid)?;
-        Request::parse(RequestFile {
-            path: name.to_owned(),
-            text,
-        })
+        let (path, text) = read_text(path)?;
+        Request::parse(RequestFile { path, text })
     }
 
     /// The one reader of a request. It refuses a path of `file` that is not absolute or holds a
@@ -559,6 +539,36 @@ fn folds(dir: &Path) -> io::Result<bool> {
 fn too_long(found: impl std::fmt::Display) -> FormatError {
     let problem = format!("expected at most {MAX_TEXT_BYTES} bytes, found {found}");
     refuse("text", problem)
+}
+
+/// The file at `path` as a reader of the runtime takes it: its path made absolute against the
+/// working directory, and its text, read whole as UTF-8 text and no further than one byte above
+/// the text's bound of 196,608 bytes. A longer file is refused by `text`, with its whole size
+/// where a regular file states one; a path that, made absolute, is not UTF-8 text, a failed read
+/// and bytes that are not UTF-8 text are refused with [`FormatError::Io`], which names the path.
+/// It opens `path` as the caller names it, with no check of its type: a FIFO there blocks the read
+/// until a writer opens it, and a symbolic link is followed; the file is the caller's to name. The
+/// request's and the limits' files are read by it.
+pub fn read_text(path: &Path) -> Result<(String, String), FormatError> {
+    let path = std::path::absolute(path).map_err(|source| FormatError::io(path, source))?;
+    let Some(name) = path.to_str() else {
+        let problem = "the path is not UTF-8 text";
+        let source = io::Error::new(io::ErrorKind::InvalidData, problem);
+        return Err(FormatError::io(&path, source));
+    };
+    let fail = |source| FormatError::io(&path, source);
+    let mut file = fs::File::open(&path).map_err(fail)?;
+    let (mut bytes, limit) = (Vec::new(), MAX_TEXT_BYTES as u64 + 1);
+    let mut head = file.by_ref().take(limit);
+    head.read_to_end(&mut bytes).map_err(fail)?;
+    if bytes.len() > MAX_TEXT_BYTES {
+        let size = file.metadata().map_err(fail)?;
+        let whole = (size.is_file() && size.len() >= limit).then(|| size.len().to_string());
+        return Err(too_long(whole.unwrap_or("more".to_owned())));
+    }
+    let invalid = |e| fail(io::Error::new(io::ErrorKind::InvalidData, e));
+    let text = String::from_utf8(bytes).map_err(invalid)?;
+    Ok((name.to_owned(), text))
 }
 
 /// `resolved` canonicalizes the longest prefix for which `canonicalize` succeeds, then appends

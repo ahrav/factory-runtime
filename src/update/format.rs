@@ -9,11 +9,11 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use std::{error, fmt, io};
 
-/// The one version of the request, the holders file, the limits' file, the result, the record commentlint: allow(JUDGE)
-/// and a checkpoint's layout. The value 0 names what a release states in `docs/contract/v0.md` commentlint: allow(JUDGE)
-/// for the request, the result and the limits' file; the holders file, the record's read-out and commentlint: allow(JUDGE)
-/// a checkpoint's layout stand outside that contract. The value promises nothing from one commentlint: allow(JUDGE)
-/// release to the next. commentlint: allow(JUDGE)
+/// The one version of the request, the holders file, the limits' file, the result, the record
+/// and a checkpoint's layout. The value 0 names what a release states in `docs/contract/v0.md`
+/// for the request, the result and the limits' file, and since its part 11 for the record's
+/// read-out; the holders file and a checkpoint's layout stand outside that contract. The value
+/// promises nothing from one release to the next.
 pub(crate) const VERSION: u64 = 0;
 
 /// The one form of a moment that [`rfc3339`] writes and [`parse_rfc3339`] reads, as a refusal
@@ -115,7 +115,7 @@ pub(crate) fn refuse(field: &str, problem: impl Into<String>) -> FormatError {
 
 /// `text` with each control character escaped, so that a text from a file opens no line in what
 /// prints it and reaches no terminal as a control; any other character stands as it is.
-pub(crate) fn shown(text: &str) -> String {
+pub fn shown(text: &str) -> String {
     let mut out = String::new();
     for c in text.chars() {
         if c.is_control() {
@@ -125,6 +125,26 @@ pub(crate) fn shown(text: &str) -> String {
         }
     }
     out
+}
+
+/// The characters of a refused value that a refusal shows: its first 64, and `...` where it runs
+/// on. JSON text gets its control characters alone escaped. The refusals of a value by the
+/// request's, the result's, the holders file's and the limits' file's readers show it through
+/// this one function, so each is one line of a bounded length whatever the file holds.
+fn cut(value: &str) -> String {
+    const SHOWN: usize = 64;
+    let mut chars = value.chars();
+    let head: String = chars.by_ref().take(SHOWN).collect();
+    let more = if chars.next().is_some() { "..." } else { "" };
+    head + more
+}
+
+pub(crate) fn excerpt(value: &str) -> String {
+    cut(value).escape_debug().to_string()
+}
+
+fn raw_excerpt(found: &RawValue) -> String {
+    shown(&cut(found.get()))
 }
 
 /// The fields of one file, each held as its JSON text until a rule takes it by name. Fields
@@ -149,7 +169,7 @@ impl Fields {
         if serde_json::from_str::<u64>(found.get()).ok() != Some(VERSION) {
             return Err(refuse(
                 "version",
-                format!("expected {VERSION}, found {}", found.get()),
+                format!("expected {VERSION}, found {}", raw_excerpt(&found)),
             ));
         }
         match repeated.first() {
@@ -175,7 +195,7 @@ impl Fields {
                 name,
                 format!(
                     "expected a non-empty string free of NUL, found {}",
-                    found.get()
+                    raw_excerpt(&found)
                 ),
             )),
         }
@@ -187,7 +207,7 @@ impl Fields {
         serde_json::from_str::<u64>(found.get()).map_err(|_| {
             refuse(
                 name,
-                format!("expected whole seconds, found {}", found.get()),
+                format!("expected whole seconds, found {}", raw_excerpt(&found)),
             )
         })
     }
@@ -220,7 +240,7 @@ impl Fields {
                 name,
                 format!(
                     "expected a whole number of 1 or more, found {}",
-                    found.get()
+                    raw_excerpt(&found)
                 ),
             )),
         }
@@ -235,7 +255,7 @@ impl Fields {
         let items: Vec<Box<RawValue>> = serde_json::from_str(found.get()).map_err(|_| {
             refuse(
                 name,
-                format!("expected a list of objects, found {}", found.get()),
+                format!("expected a list of objects, found {}", raw_excerpt(&found)),
             )
         })?;
         let entry = |(n, item): (usize, Box<RawValue>)| {
@@ -326,7 +346,8 @@ pub fn parse_rfc3339(text: &str) -> Option<SystemTime> {
     (rfc3339(at) == text).then_some(at)
 }
 
-pub(crate) fn check_id(field: &str, value: &str) -> Result<(), FormatError> {
+/// The rule of an `id`: ASCII letters, digits, `-` and `_`, one at least; refused by `field`.
+pub fn check_id(field: &str, value: &str) -> Result<(), FormatError> {
     if !value.is_empty()
         && value
             .chars()
@@ -336,15 +357,18 @@ pub(crate) fn check_id(field: &str, value: &str) -> Result<(), FormatError> {
     } else {
         Err(refuse(
             field,
-            format!("expected ASCII letters, digits, - and _ alone, found {value:?}"),
+            format!(
+                "expected ASCII letters, digits, - and _ alone, found \"{}\"",
+                excerpt(value)
+            ),
         ))
     }
 }
 
-/// The rule of every string of the request, the holders file, the limits' file and the result: commentlint: allow(JUDGE)
-/// not empty, and free of NUL, which no path or process argument can carry. The readers hold a commentlint: allow(JUDGE)
-/// file's strings to it, and the request's and the limits' readers hold the path they are handed commentlint: allow(JUDGE)
-/// to it as well. commentlint: allow(JUDGE)
+/// The rule of every string of the request, the holders file, the limits' file and the result:
+/// not empty, and free of NUL, which no path or process argument can carry. The readers hold a
+/// file's strings to it, and the request's and the limits' readers hold the path they are handed
+/// to it as well.
 pub(crate) fn holds_string(text: &str) -> bool {
     !text.is_empty() && !text.contains('\0')
 }

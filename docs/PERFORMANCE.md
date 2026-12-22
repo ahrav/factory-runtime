@@ -1,8 +1,9 @@
 # Performance
 
 These are the definitions of the one end-to-end benchmark, `./bench.sh`. They stand ahead of
-every comparison. A measured figure stands in a pull request's body or in a release's notes,
-and in no file of the tree.
+every comparison. A measured figure stands in a pull request's body and in a release's text on
+the review host, and in no file of the tree: a release's notes and its records under
+`release/evidence/` hold none.
 
 ## The command
 
@@ -66,6 +67,8 @@ or sets another.
 - The bound on the clocks' drift: 5 ms between two readings of the watch, 100 ms apart.
 - The grace of the wait for results: 60 seconds behind a request's deadline, counted from its
   acceptance.
+- The files' tick: 10 ms, the most a file's change time stands ahead of the wall clock at the
+  change, on a kernel of 100 ticks a second, the slowest that Linux offers on arm64 and amd64.
 - The idle window, `--seconds` of `idle`: 60 seconds from the instruction's appearance.
 - The recovery's rate, `--rate` of `recovery`: 8 updates a second.
 - The recovery's window, `--seconds` of `recovery`: 10 seconds.
@@ -104,7 +107,10 @@ or sets another.
   with the next worker's start and its first poll, and the time to it holds that worker's time
   from its start to its first task. A run's figures stand in the pull request that changed this
   item and in each comparison's own report. A run with none open is
-  invalid. So is a run whose worker had ended
+  invalid. So is a run in which the result of an update open at the kill appeared ahead of the
+  kill by more than the files' tick, since that update had ended by then; one ahead by no more
+  reads as at the kill, which is read on the clock itself where a file's change time is read on
+  the kernel's coarse one. So is a run whose worker had ended
   ahead of its kill, or ended by another cause than the kill, and one in which the history of
   any update, one with its reply or its result as well, shows an activity open at the kill: a
   retried activity counts open until the start-to-close timeout behind its last attempt's
@@ -118,7 +124,10 @@ or sets another.
 
 ## What a run reads
 
-Every time of an update is read from its workflow's history, on the server's clock. The
+Every time of an update is read from its workflow's history, on the server's clock, but for two
+that are read from a file's change time: its result's appearance, and its instruction's, which
+the owner's rule, the recovery's settle, the audit of its kill and the start of the idle window
+read. The
 accepted request is the workflow's start event, and the queue delay ends at its first started
 workflow task. The end-to-end latency ends at the completion of the reply, the activity that
 writes the result file, as the history records it, a moment at or behind the result file's
@@ -171,19 +180,30 @@ serves every run of a command, so a report states the order of its runs.
 ## The report
 
 A report gives each count and each figure with its least, median and greatest over its runs,
-5 by default. It names the scenario with its parameters, the workload's identifier, the commit
-of the harness with whether its tree is clean, and the host's architecture, cores and memory,
-and no name or path of the host. A figure holds for the host shape its report states and is no
-claim of capacity.
+5 by default, and where a run holds no value of a figure the row says how many of the arm's runs
+hold one, as `(2 of 3)`. It names the scenario with its parameters, the workload's identifier,
+the commit of the harness with whether its tree is clean, and the host's architecture, cores and
+memory, and no name or path of the host. A figure holds for the host shape its report states and
+is no claim of capacity.
+
+A run's last line is its line only where it is whole: the identifier and the scenario are text,
+the parameters an object, each count a whole number of 0 or more, `started`, `completed`,
+`failed` and `timed_out` among them, and each figure empty or a finite number of 0 or more, with
+the counts and the figures that the command's first line names and no other. Any other line is
+no line of a run: the command names the run and the reason, prints no figure and ends above
+status 0.
 
 ## A comparison
 
 `./bench.sh --against REVISION` compares the head, the tree the command runs in, with the
 commit REVISION names, normally the commit the head is based on. That commit's tree is laid
 once under `bench/<commit>/` of the cache directory of `./check.sh`, and its build stays there
-with it. A tree stands under its commit's name only whole: it is laid under another name,
-marked with its commit and moved into place, and it goes by a move aside ahead of its removal,
-so a tree found there with no mark is laid again. The trees of 3 commits stay, a working value:
+with it. A tree stands under its commit's name only whole and as its commit holds it: it is
+laid under another name, marked with its commit and moved into place, and it goes by a move
+aside ahead of its removal. Ahead of every build it is compared with its commit's archive, its
+files by their content and its names one by one, the mark and the build apart, and a tree with
+no mark, or with a file changed, missing or added, goes with its build and is laid again; a
+mode, an owner and a time are not compared. The trees of 3 commits stay, a working value:
 the one compared against and the 2 compared against last before it; an older one goes with its
 build, and a later comparison against it lays and builds it again. A revision with no workload
 is refused by name. The two arms run by turns on one stack, and the arm that goes first changes

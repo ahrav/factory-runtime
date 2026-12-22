@@ -11,8 +11,10 @@ use list::Entry;
 use serde_json::Value;
 
 /// The request's deadline of both cases, in seconds, the bound of every wait of a case and of
-/// its made applier.
-const DEADLINE: u64 = 30;
+/// its made applier: past the application's heartbeat timeout of 30 seconds, at which the engine
+/// ends the application of schedule 2's killed worker, with the read behind it inside the
+/// deadline.
+const DEADLINE: u64 = 60;
 
 /// The moment `until` as a made applier's shell reads it: hundredths of a second of the host's
 /// uptime, which no change of the wall clock moves.
