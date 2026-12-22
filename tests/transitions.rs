@@ -2163,6 +2163,80 @@ impl Resumption<'_> {
         }
     }
 
+    /// Delivers each taker of a further version to `first`, whose install `number` is open: a
+    /// transfer to each name, and a task at each later deadline. None takes one while that
+    /// install is open; behind them its refusal ends the duty with no reply, its return brings
+    /// the version that the task's time asks for, and any other end a retry or, at the request's
+    /// deadline, the end with no reply.
+    fn waits(&self, first: &Record, number: usize) -> Result<(), String> {
+        let (version, holder, cause) = self.raise();
+        let open = |number, version, closing| {
+            vec![Open::Install {
+                number,
+                version,
+                closing,
+            }]
+        };
+        for t in [self.first, at(DUTY_SECONDS), at(DEADLINE_SECONDS)] {
+            if t < self.first {
+                continue;
+            }
+            let takers = NAMES.iter().map(|to| transfer(to, version)).collect();
+            let held = record::task(first.clone(), takers, t);
+            let kept = |e: String| format!("a taker at {t:?}: {e}");
+            self.keeps(&held, &open(number, version, false))
+                .map_err(kept)?;
+            for ended in acts() {
+                let ended = own_act(ended, number);
+                let after = record::task(held.clone(), vec![installed(number, ended.clone())], t);
+                let late = t >= at(DEADLINE_SECONDS);
+                let duty = |item: &Value| item["deadline"] == "duty";
+                let unread = entries(self.set, "open").iter().any(duty) && cause == "resume";
+                let hands = unread && self.first < at(DUTY_SECONDS) && t >= at(DUTY_SECONDS);
+                let further = match (late, hands && holder != SUCCESSOR) {
+                    (true, _) => Some((Value::Null, "close")),
+                    (false, true) => Some((SUCCESSOR.into(), "deadline")),
+                    _ => None,
+                };
+                match (&ended, further) {
+                    (Acted::Completed(_), Some((holder, cause))) => {
+                        let out = read_out(&after);
+                        let taken = entries(&out, "versions").last().expect("a version");
+                        let stated = json!([taken["version"], taken["holder"], taken["cause"]]);
+                        let named: Vec<Open> = record::open(&after)
+                            .into_iter()
+                            .filter(|item| !matches!(item, Open::Timer { .. }))
+                            .collect();
+                        if stated != json!([version + 1, holder, cause])
+                            || named != open(number + 1, version + 1, late)
+                        {
+                            return Err(kept(format!("its return brings {stated} and {named:?}")));
+                        }
+                        read_in_holds(&after, &out).map_err(kept)?;
+                    }
+                    (Acted::Completed(_), None) => {
+                        let read = Open::Verify {
+                            number: number + 1,
+                            version,
+                            closing: false,
+                        };
+                        self.keeps(&after, &[read]).map_err(kept)?;
+                    }
+                    (Acted::Refused(_), _) | (_, Some((_, "close"))) => {
+                        self.keeps(&after, &[]).map_err(kept)?;
+                        if (after.stage(), after.result(), after.replied()) != (None, None, None) {
+                            return Err(kept(format!("{ended:?} left more than a closed record")));
+                        }
+                    }
+                    _ => self
+                        .keeps(&after, &open(number + 1, version, false))
+                        .map_err(kept)?,
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Drives the resume from its first task by every end of its install and its read, and holds
     /// each record and each result to the note's D8 and to what the maintainers ruled on
     /// `answered_by`.
@@ -2189,11 +2263,20 @@ impl Resumption<'_> {
         }
         let end = |record: &Record, event| record::task(record.clone(), vec![event], self.first);
 
-        let refused = Acted::Refused(Some(numbered(&application(), number)));
-        let stale = end(&first, installed(number, refused));
-        self.keeps(&stale, &[])?;
-        if (stale.stage(), stale.result(), stale.replied()) != (None, None, None) {
-            return Err("a refused install left more than a closed record".to_owned());
+        if !closing {
+            self.waits(&first, number)?;
+        }
+
+        let refused = |end: &Acted| matches!(end, Acted::Refused(_));
+        let returned = |end: &Acted| matches!(end, Acted::Completed(_));
+        for ended in acts() {
+            if refused(&ended) || closing && !returned(&ended) {
+                let stale = end(&first, installed(number, own_act(ended, number)));
+                self.keeps(&stale, &[])?;
+                if (stale.stage(), stale.result(), stale.replied()) != (None, None, None) {
+                    return Err("an install left more than a closed record".to_owned());
+                }
+            }
         }
 
         let returned = Acted::Completed(numbered(&application(), number));
@@ -2259,7 +2342,9 @@ impl Resumption<'_> {
 /// request's. It keeps the set's request, acceptance, successor and entries; raises one version,
 /// the resume's own, the handoff's or the close's; names the install alone, then the read alone,
 /// and no application or answer ahead of a read that states the change; gives each result the
-/// ruling on `answered_by` gives; closes with no result behind a refused install; and reads in as
+/// ruling on `answered_by` gives; closes with no result behind a refused install, and behind a
+/// close's that did not return; takes no further version for a transfer or a deadline that comes
+/// while that install is open (`Resumption::waits`); and reads in as
 /// itself at each step. A closed pause and one that waits for its timers alone start nothing.
 /// Each raise is met, and a set with a counted answer and one with none. Rejects a resume that
 /// arms the deadlines anew, an application with no read, and a reply behind a refused install.

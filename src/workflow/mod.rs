@@ -508,7 +508,8 @@ fn update(ctx: &WorkflowContext<DashboardUpdate>, change: impl FnOnce(Record) ->
 /// Starts what the record names and the driver has not started, in the order the record names
 /// it, at the task's time `at`, stops waiting for what the record no longer names, and returns
 /// what the record names, or none where it keeps nothing open. Every timer it names is due
-/// behind `at`, since the task read the deadlines `at` reaches.
+/// behind `at`, since the task read the deadlines `at` reaches, but for one that waits for the
+/// return of a resume's install, which starts nothing.
 fn start_named<'a>(
     ctx: &'a WorkflowContext<DashboardUpdate>,
     started: &mut Vec<Open>,
@@ -539,7 +540,8 @@ fn start_named<'a>(
 
 /// Waits for the next task's ends: every end that is ready, or none where a handler changed what
 /// the record names from `named`, or where the task's time reached a timer's due moment that
-/// `named` holds, so a task that holds only an end the record no longer names still reads its
+/// `named` holds and that this task had not reached, so a task that holds only an end the record
+/// no longer names still reads its
 /// deadlines. The wait on the record takes a token of its own, so a cancel request reaches the
 /// record as the cancelled activities' ends alone.
 async fn next_task(
@@ -547,11 +549,13 @@ async fn next_task(
     waiting: &mut Vec<(Open, Pending<'_>)>,
     named: Vec<Open>,
 ) -> Vec<WorkflowResult<Event>> {
+    let ahead = |due: &SystemTime| ctx.workflow_time().is_none_or(|at| at < *due);
     let due = (named.iter())
         .filter_map(|action| match action {
             Open::Timer { due, .. } => Some(*due),
             _ => None,
         })
+        .filter(ahead)
         .min();
     let detached = WorkflowCancellationToken::new();
     let options = WaitConditionOptions::builder()
@@ -592,7 +596,7 @@ async fn next_task(
 /// reply's failure as its cause. One whose tries the engine ended at its bound hands the record
 /// no end, and neither does one whose bound has come at `at`, which starts nothing, as a timeout
 /// of 0 would read as none: the timer of that bound, which the record names beside it, ends the
-/// stage or the holder's turn.
+/// stage or the holder's turn. A timer whose due moment has come at `at` starts nothing as well.
 fn begin<'a>(
     ctx: &'a WorkflowContext<DashboardUpdate>,
     file: &RequestFile,
@@ -601,6 +605,10 @@ fn begin<'a>(
     at: SystemTime,
 ) -> Pending<'a> {
     let file = file.clone();
+    let bound = match action {
+        Open::Timer { due, .. } => Some(*due),
+        _ => bound,
+    };
     if bound.is_some_and(|due| due <= at) {
         return Box::pin(std::future::pending());
     }
