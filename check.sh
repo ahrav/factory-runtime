@@ -232,7 +232,8 @@ stop() {
         stands "$1" "$2" "$3" || break
         [ -n "$name" ] || { [ "$2" = "-$1" ] && ! running "$1" "$3" && ! members_of "$1" 2 &&
             break; } || return 1
-        [ "$2" != session ] || kill -"$name" -- "${members[@]}" 2>/dev/null || true
+        [[ $2 != session || ${#members[@]} -eq 0 ]] ||
+            kill -"$name" -- "${members[@]}" 2>/dev/null || true
         [ "$2" = session ] || kill -"$name" -- "$2" 2>/dev/null ||
             ! running "$1" "$3" || kill -"$name" -- "$1" 2>/dev/null || true
         grace=$STOP_WAIT_SECONDS
