@@ -801,7 +801,6 @@ impl Rules {
     fn waiting(&self) -> Option<SystemTime> {
         let kind = self.kind().filter(|kind| self.attempts(kind) < ATTEMPTS)?;
         self.wait_of(kind)
-            .filter(|_| !(kind == "apply" && self.unfenced()))
     }
 
     /// Enters the wait behind the entry of `kind` that ended `failed` at `t` outside a close.
@@ -1464,19 +1463,18 @@ fn hold(
         return Err("D5: the action open on the target is not the one entry the rules open");
     }
     let staged = matches!(rules.phase, Some(Phase::Application | Phase::Verification));
-    let waits = rules.waiting().is_some();
-    if staged && rules.held() && !rules.due && on_target.is_empty() && !waits {
+    let wait = rules.waiting();
+    if staged && rules.held() && !rules.due && on_target.is_empty() && wait.is_none() {
         return Err("D5: the application or the verification waits with nothing on the target");
     }
     // The issue's rule, sentences 1 to 3: the next attempt's timer is named exactly where the
-    // rules wait, at the moment they give, beside no action on the target, and it names a
-    // moment the task has not reached where its driver's step came.
-    let waits =
+    // rules wait, at the moment they give, and at a moment the task has not reached where its
+    // driver's step came; the check of the action on the target above keeps it beside none.
+    let timed =
         |a: &&Open| matches!(a, Open::Timer { deadline, .. } if *deadline == Deadline::Attempt);
-    let named = Vec::from_iter(rules.waiting().map(attempt));
-    let reached = rules.waiting().is_some_and(|due| due <= t && !rules.due);
-    let beside = !(named.is_empty() || on_target.is_empty());
-    if open.iter().filter(waits).cloned().collect::<Vec<_>>() != named || beside || reached {
+    let reached = wait.is_some_and(|due| due <= t && !rules.due);
+    let named: Vec<Open> = open.iter().filter(timed).cloned().collect();
+    if named != Vec::from_iter(wait.map(attempt)) || reached {
         return Err("the wait's timer is open other than where the rules wait, or at another time");
     }
     read_before_retry(out_after)?;
@@ -2733,6 +2731,7 @@ fn a_failed_install_waits_and_a_spent_one_names_what_moves_the_duty() {
         let returned = "the duty moves to version 2, whose install has not returned";
         assert_eq!(reason(&record), returned);
         record = record::task(record, vec![Event::Due(Deadline::Attempt)], at(opens));
+        assert_eq!(reason(&record), returned, "while install {number} is open");
         record = record::task(record, failed(number), at(ends));
     }
     let out = read_out(&record);

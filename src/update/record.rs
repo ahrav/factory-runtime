@@ -666,7 +666,6 @@ impl Record {
     fn wait(&self) -> Option<SystemTime> {
         let kind = self.next().filter(|kind| self.count(kind) < ATTEMPTS)?;
         self.resume(kind)
-            .filter(|_| !(kind == "apply" && self.unfenced()))
     }
 
     /// What the result states of the target: the effect that the read behind the latest

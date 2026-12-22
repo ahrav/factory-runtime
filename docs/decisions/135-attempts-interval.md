@@ -19,8 +19,10 @@ read between two applications, so the engine's retry, whose interval the contrac
 that entry, cannot come back without attempts the record does not name. With no time between
 them three attempts stood inside 70 milliseconds, and a fault of a tenth of a second failed an
 update that the engine's interval had ridden out for some 3 seconds (issue 135). A timer the
-record names keeps every wait in the record, under the deadlines it reads first. The trade: an
-update whose attempts of a kind all fail fails 3 seconds later at that stage.
+record names keeps every wait in the record, under the deadlines it reads first. The trade, a
+floor: reads that all fail end their stage at least 3 seconds later, applications that all fail
+up to 9 seconds later, since the reads behind each take their own waits, and a spent install is
+spent 3 seconds later, the update still failing at the request's deadline.
 
 **What would change it:** measured faults at a target that outlast the two values and that an
 update should ride out, or deadlines that the 3 seconds make too short.
