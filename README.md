@@ -173,8 +173,9 @@ itself, and such a poll can take a task handed out behind the signal. While the 
 answer at all, a stopped worker does not end by itself either. One idle worker without the key
 ended in half a minute in the measurement of pull request #99, which bounds no worker: one inside
 an assignment's or a reply's activity runs no script either. The stopper's kill ends such a
-worker. The key does not reach a workflow task: one that the engine handed the worker in the
-moment of the signal is neither run nor given back, and the update stands until that task's
+worker. The key does not keep a workflow task from a loss: one that the engine handed the worker in the
+moment of the signal, and that the worker had not taken in, can be neither run nor given back, and
+the update then stands until that task's
 timeout, 10 seconds by the server's default, which the runtime does not set, and a worker's next
 poll behind it, so an answer sent inside a duty can be read behind the duty's deadline, where it
 counts for nothing and the duty goes to the successor.
