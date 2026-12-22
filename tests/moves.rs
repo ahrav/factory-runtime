@@ -43,6 +43,18 @@ fn quote_dense() -> Request {
     request(&text)
 }
 
+/// A request whose file encodes to `encoded` bytes, counted by hand: the object of the file
+/// takes 21 bytes around its two strings, the path 64, and the text its own bytes and one more
+/// for each of its quotes; letters for the change fill the rest.
+fn encoding_to(encoded: usize) -> Request {
+    let short = text("");
+    let filled = 21 + PATH.len() + short.len() + short.matches('"').count();
+    let request = request(&text(&"x".repeat(encoded - filled)));
+    let file = serde_json::to_string(request.file()).expect("two strings encode");
+    assert_eq!(file.len(), encoded);
+    request
+}
+
 fn at(seconds: u64) -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(1_000_000 + seconds)
 }
@@ -122,6 +134,22 @@ fn the_count_of_moves_is_the_one_worked_by_hand() {
     ];
     for (encoded, count) in table {
         assert_eq!(moves(encoded), count, "at {encoded} bytes");
+    }
+}
+
+/// The size that the door reads is the file's as it encodes, to the byte: its path, its text
+/// with each quote escaped, and the object around the two. By the table the bytes hold 2,000
+/// moves at 10,733 bytes and 1,999 at 10,734, so a duty of 1,999 moves has one more under a file
+/// of the first size and none under one of the second. Rejects a size that leaves out the path,
+/// the escapes, the object's own bytes or the 2,048 beside the file.
+#[test]
+fn the_size_is_the_files_as_it_encodes_to_the_byte() {
+    for (encoded, left) in [(10_733, true), (10_734, false)] {
+        let mut record = Record::accept(encoding_to(encoded), at(0));
+        for _ in 0..1_999 {
+            record = moved(record);
+        }
+        assert_eq!(room(&record).is_ok(), left, "at {encoded} bytes");
     }
 }
 
@@ -229,8 +257,9 @@ fn a_further_try_of_an_install_counts_as_a_move() {
 /// then unknown, so a read stands behind the next install: four inputs a move, the ones of the
 /// install, the laying, the read and the application. Under the count of 55, 110 inputs, the
 /// 28th move is taken at twice 27 installs, 27 applications and 27 reads, 108, and the 29th is
-/// refused at 110. Rejects a count of the installs alone, which takes a move that the history
-/// cannot hold.
+/// refused at 110; with one application more, at 109, a move is still taken. Rejects a count of
+/// the installs alone, which takes a move that the history cannot hold, and an odd application
+/// or read counted as a whole move.
 #[test]
 fn a_holder_that_answers_ahead_of_each_move_spends_the_count_in_half_the_moves() {
     let mut record = Record::accept(quote_dense(), at(0));
@@ -239,6 +268,9 @@ fn a_holder_that_answers_ahead_of_each_move_spends_the_count_in_half_the_moves()
     }
     assert_eq!(record.opened_actions(), [27, 27, 27]);
     assert_eq!(room(&record), Ok(()));
+    let odd = answered(record.clone());
+    assert_eq!(odd.opened_actions(), [27, 28, 27]);
+    assert_eq!(room(&odd), Ok(()));
     record = moved(record);
     assert_eq!(record.opened_actions(), [28, 27, 27]);
     let refused = room(&record).expect_err("the inputs are spent");
@@ -268,8 +300,10 @@ fn the_bound_of_updates_counts_the_installs_alone() {
 /// the events hold 2,510 moves and the updates 2,000: a holder that answered ahead of each of
 /// 1,255 moves has 1,255 installs, applications and reads, twice 1,255 and 2,510 more, the 5,020
 /// inputs of 2,510 moves, and its refusal says 2,510; a duty of 2,000 installs with none of the
-/// others is refused by the updates and its refusal says 2,000. Rejects a line that gives the
-/// lesser of the two whichever refused, whose figure the opened counts do not reach.
+/// others is refused by the updates and its refusal says 2,000, and so does the first duty's once
+/// 745 moves more by the record's own step bring its installs to 2,000, where both limits refuse.
+/// Rejects a line that gives the lesser of the two whichever refused, whose figure the opened
+/// counts do not reach, and one that gives the moves of the events where the updates are spent.
 #[test]
 fn the_refusal_names_the_limit_that_refused_it() {
     let accepted = || Record::accept(request(&text("x")), at(0));
@@ -282,6 +316,13 @@ fn the_refusal_names_the_limit_that_refused_it() {
     let refused = room(&answering).expect_err("the events are spent");
     assert!(refused.contains("a history holds 2510 moves"), "{refused}");
     assert!(!refused.contains("2000"), "{refused}");
+    for _ in 0..745 {
+        answering = moved(answering);
+    }
+    let refused = room(&answering).expect_err("the updates are spent as well");
+    let words = "no further move: a duty has 2000 moves, the updates that the engine takes of it, \
+                 and the record opened 2000 installs, 1255 applications and 1255 reads;";
+    assert!(refused.starts_with(words), "{refused}");
     let mut moving = accepted();
     for _ in 0..2_000 {
         moving = moved(moving);
