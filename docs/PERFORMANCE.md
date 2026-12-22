@@ -18,7 +18,7 @@ The command needs the prerequisites of `./check.sh` and nothing more, and it end
 
 ## The workload
 
-The workload's identifier is `dashboard-update-1`. Each run's line carries it; a change of
+The workload's identifier is `dashboard-update-2`. Each run's line carries it; a change of
 the workload these definitions state changes it. It covers no script of the example.
 
 Each run has a namespace and a worker of its own: the release build's `worker` subcommand as
@@ -71,7 +71,7 @@ or sets another.
 - The recovery's window, `--seconds` of `recovery`: 10 seconds.
 - The owner's answer in `recovery`: 1000 ms behind its instruction's appearance.
 - The threshold of a comparison: 0.1 of the base arm's median.
-- The workload's identifier: `dashboard-update-1`.
+- The workload's identifier: `dashboard-update-2`.
 
 ## The scenarios
 
@@ -82,21 +82,36 @@ or sets another.
   and the run ends as any run does.
 - **`recovery`**: the arrivals at the recovery's rate over its window. At the window's end the
   owner holds its answers until the history of every update records its reply's completion, or
-  its instruction's with no answer sent, so every update open at the kill is open in its
-  assignment and no activity is open on the worker; then the worker is killed by its process
-  id, the next one starts at once, and the owner answers again. The run reads the times from
+  its instruction's with no answer sent and that answer due by the owner's rule, its
+  instruction standing the owner's delay behind its appearance, so every update open at the kill
+  is open in its assignment, no activity is open on the worker, and the owner answers every one
+  of them in its first pass behind the kill, which so falls up to the owner's delay behind the
+  window's end; then the worker is killed by its process id, the next one starts at once, and
+  the owner answers again. The run reads the times from
   the kill to the first workflow task started behind it that a worker completed, as the
   update's history names it by its start, and to the last result of the updates open at the
   kill, each of which must end `completed` with its line once. A task the server handed to the
   killed worker's poll in the moment ahead of the poll's drop is stamped behind the kill and
   times out, so it does not count, and a run with no task behind the kill that a worker
-  completed is invalid. The report states how many stood open, and a run with none open is
+  completed is invalid. The report states how many stood open, and a comparison reads the two
+  recovery times `inconclusive`, its line naming the cause, where the arms' medians of that
+  count differ: the median by nearest rank of `open_at_kill` over the runs of the head against
+  the same of the base, each over its arm's runs that hold the count, so that a latest result
+  among more updates open at the kill, which comes later by a recovery no slower, is not judged.
+  The owner's first pass behind the kill goes as the hold ends, which wakes it with no wait for
+  its next look each 10 ms. The worker keeps no run of a workflow between tasks, so a killed
+  worker leaves no queue of its own for a task to wait on: the first task behind the kill comes
+  with the next worker's start and its first poll, and the time to it holds that worker's time
+  from its start to its first task. A run's figures stand in the pull request that changed this
+  item and in each comparison's own report. A run with none open is
   invalid. So is a run whose worker had ended
   ahead of its kill, or ended by another cause than the kill, and one in which the history of
   any update, one with its reply or its result as well, shows an activity open at the kill: a
   retried activity counts open until the start-to-close timeout behind its last attempt's
   start, since the history records no earlier attempt and the worker stops each at that
-  timeout.
+  timeout. So is a run in which an answer owed to an update open at the kill came due behind
+  the kill by the owner's rule, as an instruction a handoff lays behind the settle's reading
+  does.
 
 ## What a run reads
 
@@ -181,9 +196,11 @@ prints the counts for both arms and judges none. Where the arms' ranges of a jud
 overlap and their medians differ by more than the threshold, the figure reads `slower` if the
 head's median stands on the worse side and `faster` otherwise. Else it reads `inconclusive`, as
 it does with fewer than 5 runs an arm, whatever `--runs` says, or with a run that holds no
-value of the figure. The threshold is a tenth of the base arm's median, and a difference within
-a billionth of the greater median of it stands at it, so that medians a tenth apart in decimal,
-as 0.33 against 0.3, whose difference in floating point is a hair above, read `inconclusive`.
+value of the figure, or, for the two recovery times, with arms whose medians of the updates
+open at the kill differ. The threshold is a tenth of the base arm's median, and a difference
+within a billionth of the greater median of it stands at it, so that medians a tenth apart in
+decimal, as 0.33 against 0.3, whose difference in floating point is a hair above, read
+`inconclusive`.
 It is a working value held against the spread of the head compared with itself:
 the first baseline keeps it where that comparison reads `inconclusive` in every judged figure,
 and sets a greater one where it reads a difference.

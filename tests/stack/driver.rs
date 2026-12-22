@@ -14,7 +14,7 @@ pub(super) async fn history(case: &Case, id: &str) -> Vec<HistoryEvent> {
         .fetch_history(WorkflowFetchHistoryOptions::default())
         .into_events()
         .await
-        .expect("read the workflow's history")
+        .unwrap_or_else(|e| panic!("{id}: read the workflow's history: {e}"))
 }
 
 pub(super) fn count(events: &[HistoryEvent], kind: EventType) -> usize {

@@ -20,7 +20,7 @@ use std::time::{Duration, SystemTime};
 use serde_json::{json, Value};
 
 use record::Fault;
-use rules::{comparable, judge_runs, spread, worse};
+use rules::{comparable, judge_runs, spread, worse, Reading};
 
 const USAGE: &str = "usage: ./bench.sh [--against REVISION] [--scenario load|idle|recovery] \
 [--rate PER_SECOND] [--seconds SECONDS] [--runs RUNS] [--example DIRECTORY]";
@@ -402,8 +402,22 @@ fn table(text: &mut String, arms: &[Arm], lines: &[(Arm, Value)]) {
                 (true, Some(side)) => {
                     let (head, base) = (values(Arm::Head), values(Arm::Base));
                     let short = head.iter().chain(&base).any(Option::is_none);
-                    let why = if short { ", a run holds no value" } else { "" };
-                    format!("  {}{why}", judge_runs(&head, &base, side).name())
+                    let open = |arm: Arm| -> Vec<f64> {
+                        let of = lines.iter().filter(|(of, _)| *of == arm);
+                        of.filter_map(|(_, line)| line["counts"]["open_at_kill"].as_f64())
+                            .collect()
+                    };
+                    let differs = rules::HELD_TO_OPEN.contains(&name.as_str())
+                        && rules::open_differs(&open(Arm::Head), &open(Arm::Base));
+                    let (reading, why) = match (short, differs) {
+                        (true, _) => (Reading::Inconclusive, ", a run holds no value"),
+                        (false, true) => (
+                            Reading::Inconclusive,
+                            ", the arms' medians of open_at_kill differ",
+                        ),
+                        (false, false) => (judge_runs(&head, &base, side), ""),
+                    };
+                    format!("  {}{why}", reading.name())
                 }
             };
             let _ = writeln!(text, "{name:<34}{}{reading}", cells.join(""));

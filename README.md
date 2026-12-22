@@ -659,19 +659,21 @@ One command runs the checks and the tests on a local stack, from the top directo
     ./check.sh
 
 It runs the three plain checks, holds the tree's pins to [docs/VERSIONS.md](docs/VERSIONS.md),
-starts the pinned Temporal server on a PostgreSQL cluster of its own, runs every test marked
-`#[ignore]` on them and then, in a step of its own, the one case that stops and starts that
-cluster, and stops and removes what it started. Every listener binds the loopback
-address. What the runtime trusts on its host stands in [docs/TRUST.md](docs/TRUST.md). It ends at
-status 0 where every step passed, and above status 0 with the failed step named. Where a process
-of a step's job stands behind the stop's KILL, it names the job, keeps its scratch and tests'
-directories and ends above 0; a process that has ended, which no signal reaches, counts as
-stopped. With the pins and ahead of the three checks and of every build, it checks the
-toolchain's version, the programs of the last three of the prerequisites below, the PostgreSQL
-major and `btree_gin`, and that its ports are free, so a missing one or a taken port is named
-first. With the word `stack` it runs none of the three plain checks and no test, and serves the
-stack of the example above until a HUP, an INT or a TERM. The three plain checks run alone with
-no stack:
+builds the head's base commit beside the head, starts the pinned Temporal server on a
+PostgreSQL cluster of its own, runs every test marked `#[ignore]` on them, among them the case
+that carries an update across the two builds both ways
+([docs/VERIFICATION.md](docs/VERIFICATION.md)), and then, in a step of its own, the one case
+that stops and starts that cluster, and stops and removes what it started. Every
+listener binds the loopback address. What the runtime trusts on its host stands in
+[docs/TRUST.md](docs/TRUST.md). It ends at status 0 where every step passed, and above status 0
+with the failed step named. Where a process of a step's job stands behind the stop's KILL, it
+names the job, keeps its scratch and tests' directories and ends above 0; a process that has
+ended, which no signal reaches, counts as stopped. With the pins and ahead of the three checks
+and of every build, it checks the toolchain's version, the programs of the last three of the
+prerequisites below, the PostgreSQL major and `btree_gin`, and that its ports are free, so a
+missing one or a taken port is named first. With the word `stack` it runs none of the three
+plain checks, no earlier build and no test, and serves the stack of the example above until a
+HUP, an INT or a TERM. The three plain checks run alone with no stack:
 
     cargo fmt --all --check
     cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
@@ -683,9 +685,10 @@ the commit hook on a scratch repository, so it needs `git`. Enable the commit ho
 
     git config core.hooksPath hooks
 
-Among its tests, `cargo test` runs `check.sh` itself on stand-ins of `cargo`, of the PostgreSQL
-programs, of `strace` and of the server. For these it needs the programs of the last two of the
-prerequisites below and `mkfifo`, and neither PostgreSQL, Temporal nor `strace`.
+Among its tests, `cargo test` runs `check.sh` itself on stand-ins of `cargo`, of `git`, of
+`flock`, of `rustc`, of the PostgreSQL programs, of `strace` and of the server. For these it
+needs the programs of the last two of the prerequisites below, `mkfifo` and `setpriv`
+(util-linux), and neither PostgreSQL, Temporal nor `strace`.
 
 One stack case checks what a loss of power leaves of an update: it records the file system calls
 of one dashboard update under `strace`, builds the states that the least `fsync(2)` promises
@@ -701,10 +704,15 @@ The prerequisites of `./check.sh`:
   trace its children, for the stack case of a loss of power: where it is absent, older or cannot
   trace a child, `./check.sh` fails at its step "the tracer", naming it; where it traces a
   child and refuses the case's filter of calls alone, the case fails.
+- `setpriv` (util-linux), for the two-build runs, which fail ahead of the earlier build on a
+  host with no `flock` or no `setpriv`; and for those runs the earlier commit in the clone: a
+  clone of depth 1 or a tree with no repository passes over them with one line. The stage checks
+  for `git` once more ahead of the build, a second guard behind the prerequisites.
 - The PostgreSQL server programs `initdb`, `pg_ctl` and `postgres` of the pinned major on the
   `PATH`, with the contributed module `btree_gin` (on Amazon Linux 2023, the packages
   `postgresql17-server` and `postgresql17-contrib`).
-- `git`, for the test that the tree holds no Python and the test of the commit hook.
+- `git`, for the test that the tree holds no Python, the test of the commit hook and the
+  two-build runs.
 - `bash`, `curl`, `tar`, `gzip`, `sha256sum`, `sync` (GNU coreutils 8.24 or later, the first
   release whose `sync FILE` syncs the named file and reports its failure; the example's verifier
   runs it; an older `sync` ignores its operand: a run of a distribution's build of 8.22 on Linux
@@ -719,14 +727,26 @@ The prerequisites of `./check.sh`:
 
 It runs as a user other than root, since `initdb` and `pg_ctl` refuse root, and needs no container
 runtime and no system service. It reads `TMPDIR` for its scratch directory, a path that, with its
-links resolved, holds the characters `A-Z a-z 0-9 / . _ + -` alone. Two variables move what it
+links resolved, holds the characters `A-Z a-z 0-9 / . _ + -` alone. Three variables move what it
 uses:
 
 - `FACTORY_RUNTIME_PORT_BASE`: the first of its 10 ports on 127.0.0.1, default 17230, from 1024
   to 32758, since the server keeps each membership port in a column of PostgreSQL's `smallint`.
-- `FACTORY_RUNTIME_CACHE`: the directory of the cached server archive and, under `bench/`, of
-  the trees that `./bench.sh --against` lays, a directory of the caller's own outside the tree;
-  default `factory-runtime` under `$XDG_CACHE_HOME`, else under `~/.cache`.
+- `FACTORY_RUNTIME_CACHE`: the directory of the cached server archive, of the earlier build and,
+  under `bench/`, of the trees that `./bench.sh --against` lays, a directory of the caller's own
+  outside the tree; default `factory-runtime` under `$XDG_CACHE_HOME`, else under `~/.cache`.
+  The earlier build takes one directory there,
+  `replay`, beside its lock `replay.lock`; a `replay` that the stage did not make, with no `mark`
+  of the stage's in it, or one that is a link, fails the command and stands as it is, as does a
+  lock, mark or record that is a link or no plain file, or a target, or a directory of cargo's
+  output in it, that is a link. The directory holds about 2.2 GB behind its first build, which
+  took 79 seconds with the dependencies on an arm64 host, and more where commits of other
+  dependencies were built there. A build behind a changed commit rebuilds the package alone (16
+  seconds), and the dependencies where they changed (24 seconds where one dependency's features
+  did); one of the same commit, machine and compiler is kept.
+- `FACTORY_RUNTIME_REPLAY_BASE`: the commit of the earlier build, default HEAD's merge base with
+  `refs/remotes/origin/main` where it is not HEAD, else `HEAD^1`; empty reads as unset. A value
+  that names no commit fails the command.
 
 The platforms: Linux on arm64 or amd64; no run of the checks stands on amd64, as the notes and
 [docs/VERSIONS.md](docs/VERSIONS.md) have it.
@@ -735,7 +755,11 @@ The platforms: Linux on arm64 or amd64; no run of the checks stands on amd64, as
 
 The package's version, `0.1.0`, names the release `v0.1.0`, whose tag a maintainer makes behind
 its landing and whose notes stand in [release/notes/v0.1.0.md](release/notes/v0.1.0.md);
-[docs/RELEASING.md](docs/RELEASING.md) says how a release is cut and checked. The request and
+[docs/RELEASING.md](docs/RELEASING.md) says how a release is cut and checked. A release's
+evidence is written as records under `release/evidence/v<version>/`, which `cargo test` holds to
+their table where they stand, and [docs/ADOPTION.md](docs/ADOPTION.md) says which kinds of
+evidence each use rests on, which record stands for each kind, and which steps a factory can
+remove. The request and
 result files carry `version` 0, which [docs/contract/v0.md](docs/contract/v0.md) states and which
 promises nothing from one release to the next, so a party pins a release. Of the binary's
 commands that contract holds three, `worker`, `request` and `answer`; `transfer`, `record` and
@@ -762,4 +786,8 @@ lays and builds its own again.
 ## Public text
 
 Every text of this repository is public. Commits, issues, logs and release artifacts hold 0
-credentials, internal identifiers, raw traces and run records.
+credentials, internal identifiers, raw traces and run records. A release's record under
+`release/evidence/` is no such run record but a statement written for publication from a run: its
+commit, platform, commands, statuses and counts, and no output as it was printed, no name of a
+host, an account or a session, no path under a home or a temporary directory and no measured
+figure.
