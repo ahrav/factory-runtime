@@ -1524,10 +1524,35 @@ fn the_carried_form_reads_back_equal() {
     }
 }
 
+/// The carried form of [`read_world`], a file of the tree.
+const CARRIED: &str = include_str!("allocation/carried-v0.json");
+
+/// Group 4, M1: the carried form of version 0, held by a file of the tree: it reads into the
+/// record whose read-out is [`READ_WORLD`], and that record carries as the same JSON value. The
+/// same record under version 1, one with no version, one whose limits' text the reader refuses
+/// and a text that is no JSON are refused, the first by its version. Rejects a form changed
+/// under its version, under which a run carried by one build would read otherwise in another, and
+/// a later form read as this one.
+#[test]
+fn the_carried_form_of_version_0_is_the_file_of_the_tree() {
+    let back = Record::carried(CARRIED.as_bytes()).expect("the file reads");
+    assert_eq!(back.read_out(), READ_WORLD);
+    let written: serde_json::Value = serde_json::from_str(CARRIED).expect("the file is JSON");
+    assert_eq!(read_world().carry(), written);
+
+    let refused = |text: &str| Record::carried(text.as_bytes()).expect_err("a refusal");
+    let later = CARRIED.replacen("\"version\": 0", "\"version\": 1", 1);
+    let named = "expected a carried record of version 0, found version 1";
+    assert_eq!(refused(&later), named);
+    refused(&CARRIED.replacen("\"version\": 0, ", "", 1));
+    refused(&CARRIED.replacen("leads_at_most", "leads", 1));
+    refused("no carried form");
+}
+
 /// The record read back from its carried form equals it, with the same open items and read-out.
 fn carried(record: &Record) {
-    let carried = serde_json::to_value(record).expect("the record encodes");
-    let back: Record = serde_json::from_value(carried).expect("the carried form decodes");
+    let carried = record.carry().to_string();
+    let back = Record::carried(carried.as_bytes()).expect("the carried form reads");
     assert_eq!(&back, record);
     assert_eq!(record::open(&back), record::open(record));
     assert_eq!(back.read_out(), record.read_out());

@@ -7,8 +7,14 @@
 //!
 //! A change is a signal; the workflow takes no update. A change's payload that does not read
 //! changes nothing, so no signal fails a task, but for one that the SDK takes as a reference to
-//! external storage, which fails ahead of the handler. The driver starts no activity and no timer
-//! and never continues as new. A query, `allocation`, reads the record out and changes nothing.
+//! external storage, which fails ahead of the handler. The driver starts no activity and no timer.
+//! A query, `allocation`, reads the record out and changes nothing.
+//!
+//! The turn of the allocation's history: at a task that brings a change and at which the engine
+//! suggests a new history, the run continues as a new one under the same id, whose one input is
+//! the record whole in its carried form ([`Record::carry`]), so the engine's counts of a run's
+//! events and signals start again. The engine refuses a turn while a signal that the task did not
+//! read waits, and the next task, which reads that signal as well, turns.
 
 use std::error::Error;
 
@@ -21,7 +27,9 @@ use temporalio_client::{
 };
 use temporalio_common::data_converters::RawValue;
 use temporalio_macros::{workflow, workflow_methods};
-use temporalio_sdk::{SyncWorkflowContext, WorkflowContext, WorkflowContextView, WorkflowResult};
+use temporalio_sdk::{
+    ContinueAsNewOptions, SyncWorkflowContext, WorkflowContext, WorkflowContextView, WorkflowResult,
+};
 
 use super::{capped, detached, json, json_data, TASK_QUEUE};
 use crate::allocation::record::{task, Event, Record};
@@ -30,9 +38,20 @@ use crate::allocation::record::{task, Event, Record};
 /// request takes it.
 pub const ALLOCATION_ID: &str = "factory-runtime.allocation";
 
+/// The patch whose marker a turn writes, its name ended by the history's length at the turn's
+/// task, so each task asks a patch of its own. A run that a build with no turn drove past the
+/// engine's suggestion replays with no turn, since its history holds no marker, and turns at its
+/// next task. Under one name for every task such a run would never turn: the library keeps a
+/// patch's first answer, a replayed task's, for the rest of the task in progress.
+const TURN: &str = "allocation-turn";
+
+/// A working value: the most bytes of a carried record that a turn hands on. The pinned server
+/// ends a run whose turn carries more than 2 MiB (2,097,152 bytes), so a run whose record is
+/// larger than this goes on in its own history.
+const CARRY_CAP: usize = 2_000_000;
+
 /// The allocation of one namespace.
 #[workflow]
-#[derive(Default)]
 pub struct Allocation {
     /// The allocation's record.
     record: Record,
@@ -52,7 +71,26 @@ pub struct Change {
 
 #[workflow_methods]
 impl Allocation {
-    /// Applies each task's changes, once its signals are in, by `task` at the task's time. The
+    /// Reads the run's input: none, a first run's, is the empty record, and any other is the
+    /// record that the turn ahead of this run carried. One that does not read, as of a form that
+    /// a later build writes, panics, which fails the task and leaves the run open with its input
+    /// whole, for a worker whose build reads it.
+    #[init]
+    pub fn new(_ctx: &WorkflowContextView, input: RawValue) -> Self {
+        let record = if input.payloads.is_empty() {
+            Record::default()
+        } else {
+            let carried = json_data(&input).ok_or("it is not one JSON payload".to_owned());
+            carried
+                .and_then(|data| Record::carried(&data))
+                .unwrap_or_else(|e| panic!("the carried record does not read: {e}"))
+        };
+        let events = Vec::new();
+        Allocation { record, events }
+    }
+
+    /// Applies each task's changes, once its signals are in, by `task` at the task's time, and
+    /// then turns the history where the engine suggests it and [`carried`] gives the record. The
     /// wait takes a token of its own, so a cancel request ends no allocation. A task with no time
     /// panics, which fails the task and leaves the run open; core stamps each task's time from its
     /// history.
@@ -69,6 +107,14 @@ impl Allocation {
                 let events = std::mem::take(&mut s.events);
                 s.record = task(std::mem::take(&mut s.record), events, at);
             });
+            if !ctx.continue_as_new_suggested() {
+                continue;
+            }
+            if let Some(input) = ctx.state(|s| carried(&s.record)) {
+                if ctx.patched(&format!("{TURN}-{}", ctx.history_length())) {
+                    ctx.continue_as_new(input, ContinueAsNewOptions::default())?;
+                }
+            }
         }
     }
 
@@ -95,6 +141,14 @@ impl Allocation {
     }
 }
 
+/// The input of the run that a turn starts, `record` in its carried form as one JSON payload, or
+/// none where the form holds more than [`CARRY_CAP`] bytes.
+fn carried(record: &Record) -> Option<RawValue> {
+    let input = json(&record.carry());
+    let bytes: usize = input.payloads.iter().map(|p| p.data.len()).sum();
+    (bytes <= CARRY_CAP).then_some(input)
+}
+
 /// Sends `change` to the allocation of the client's namespace, and returns none where no outcome
 /// came. A change that expects version 0 goes as a signal with start, which starts the allocation
 /// where none runs, under the policy that refuses an id whose run has closed; any other goes as a
@@ -108,7 +162,7 @@ pub async fn send_change(client: &Client, change: &Change) -> Option<()> {
             .build();
         let sent = client.signal_with_start_workflow(
             Allocation::run,
-            (),
+            RawValue::new(Vec::new()),
             Allocation::change,
             input,
             options,
@@ -172,6 +226,28 @@ fn standing(queried: Result<String, WorkflowQueryError>) -> Standing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The input of a turn, by the bytes of its one payload: the empty record's stands, with the
+    /// record the next run's reader takes, and none stands for a record whose one summary names a
+    /// scope of 2,000,000 bytes. Rejects a turn that carries whatever its size, which the pinned
+    /// server answers above 2 MiB by ending the run.
+    #[test]
+    fn a_turn_carries_no_record_above_its_bound() {
+        let input = carried(&Record::default()).expect("the empty record is carried");
+        let data = json_data(&input).expect("one JSON payload");
+        assert_eq!(Record::carried(&data), Ok(Record::default()));
+
+        let at = std::time::UNIX_EPOCH;
+        let summary = serde_json::json!({
+            "request": "d-1", "number": 1, "scope": "s".repeat(CARRY_CAP), "responsibility": "board",
+            "accepted_at": at, "closes_by": at + std::time::Duration::from_secs(60),
+            "authority_version": 1, "state": "held", "work_state": "idle", "may_move": true
+        });
+        let tell = Event::Tell(serde_json::from_value(summary).expect("a summary"));
+        let held = task(Record::default(), vec![tell], at);
+        assert_eq!(held.duties().count(), 1);
+        assert!(carried(&held).is_none());
+    }
 
     /// Each end of the query by hand: a read-out is read; the engine's word that it holds no run
     /// is no allocation; a refusal for each closed status is an ended one; a refusal for a paused

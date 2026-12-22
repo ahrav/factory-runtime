@@ -16,7 +16,10 @@
 //! equal a tally of the duties' own records, each duty once under the scope, the holder and the
 //! word of the latest summary its record told that the allocation read; no target holds two
 //! writes of one change; every timer the allocation names is due behind
-//! the task's time, and none for a span behind an ask. A move taken shows in the duty's own
+//! the task's time, and none for a span behind an ask. The record read back from its carried form
+//! reads out as the one that was never carried, and a task over either, with every later tell and
+//! change, gives one record, so a turn of the allocation's history at any task changes nothing.
+//! A move taken shows in the duty's own
 //! record under the cause `transfer`, at the version above the one the move expected, and a move
 //! refused leaves the duty's own record as it stood. At each retirement each duty's own record,
 //! read behind the deadlines of the task's time, names the lead neither as holder nor as either
@@ -621,7 +624,17 @@ impl Walk {
         let outside = self.outside(&events);
         let pre = allocation::settle(self.alloc.clone(), events.clone(), at(t));
         let before = json(&pre);
+        // The task over the record as a turn behind the last task carried it.
+        let turned = self.alloc.carry().to_string();
+        let turned = Record::carried(turned.as_bytes()).expect("the carried form reads");
+        assert_eq!(turned.read_out(), self.alloc.read_out());
+        let turned = allocation::task(turned, events.clone(), at(t));
         self.alloc = allocation::task(self.alloc.clone(), events, at(t));
+        assert_eq!(
+            turned, self.alloc,
+            "{}: a turn ahead of {t}",
+            self.script.name
+        );
         let after = json(&self.alloc);
         let summaries: Vec<Summary> = pre.duties().cloned().collect();
 
