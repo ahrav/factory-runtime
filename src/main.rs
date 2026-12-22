@@ -72,8 +72,19 @@ the allocation's read-out, and waits up to 15 seconds for one. The worker reads 
 once, at its start, and resolves from it the address of a request that names no owner and
 successor.";
 
-#[tokio::main]
-async fn main() -> ExitCode {
+/// Runs the command on a runtime that it ends without waiting for its blocking threads, so a host
+/// lookup that hangs keeps no command alive past the end it has printed.
+fn main() -> ExitCode {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("build the runtime");
+    let code = runtime.block_on(run());
+    runtime.shutdown_background();
+    code
+}
+
+async fn run() -> ExitCode {
     let Some(args) = std::env::args_os()
         .skip(1)
         .map(|arg| arg.into_string().ok())
