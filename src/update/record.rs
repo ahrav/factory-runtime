@@ -575,6 +575,7 @@ impl Record {
         });
         self.holder = Some(holding.owner);
         self.successor = Some(holding.successor);
+        self.named_since = at;
     }
 
     pub fn request(&self) -> &Request {

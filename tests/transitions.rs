@@ -2824,13 +2824,14 @@ fn an_unassigned_duty_waits_for_its_resolution_alone() {
     let counted = record::transition(held, &answer(STRANGER), at(3));
     assert_eq!(counted.answered_by(), Some(STRANGER));
 
-    let late = record::transition(
+    let late = record::task(
         unassigned(),
-        &resolved(STRANGER, SUCCESSOR),
+        vec![resolved(STRANGER, SUCCESSOR)],
         at(DUTY_SECONDS),
     );
     assert_eq!((late.holder(), late.version()), (Some(SUCCESSOR), 2));
     assert_eq!(read_out(&late)["successor"], SUCCESSOR);
+    assert!(read_out(&late).get("instructions").is_none());
 
     let missing = record::transition(
         unassigned(),
