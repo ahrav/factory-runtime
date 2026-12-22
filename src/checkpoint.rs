@@ -520,7 +520,8 @@ async fn stage_and_rename(
         let target = files.join(&copy);
         // The copy is created owner-only and given its file's bits and group ahead of its first byte.
         let mut file = created(&target, 0o600)?;
-        let asked = carry(&file, &meta, path).map_err(|e| fault(&target, e))?;
+        let asked = extended(path).and_then(|list| carry(&file, &meta, list));
+        let asked = asked.map_err(|e| fault(&target, e))?;
         let read = file.metadata().map_err(|e| fault(&target, e))?.mode();
         #[cfg(test)]
         let read = tests::reading(&file).unwrap_or(read);
@@ -604,15 +605,16 @@ impl Read for Copying<'_> {
 
 /// Gives `file` the access bits of `kept`, and its group where the caller may give it; where the
 /// group stays another, that group has no more access than others have. Set-ID and sticky bits
-/// are left off, and an ACL is not carried; the group is held so too where `from` carries one.
+/// are left off, and an ACL is not carried; the group is held so too where `list` says that `kept`'s
+/// file carries one. The caller reads `list` ahead of `kept` where a replacement may come between.
 /// An ACL that `file` took from its directory's default ACL is taken off ahead of the bits, which
 /// would be its mask and open its named entries. Returns the access bits it gave `file`.
-pub fn carry(file: &File, kept: &fs::Metadata, from: &Path) -> io::Result<u32> {
+pub fn carry(file: &File, kept: &fs::Metadata, list: bool) -> io::Result<u32> {
     if file.metadata()?.gid() != kept.gid() {
         let _ = std::os::unix::fs::fchown(file, None, Some(kept.gid()));
     }
     let carried = file.metadata()?.gid() == kept.gid();
-    let bits = access(kept.mode(), carried, extended(from)?);
+    let bits = access(kept.mode(), carried, list);
     match rustix::fs::fremovexattr(file, "system.posix_acl_access") {
         Ok(()) | Err(rustix::io::Errno::NODATA | rustix::io::Errno::NOTSUP) => {}
         Err(e) => return Err(e.into()),
@@ -631,7 +633,7 @@ fn within(target: &Path, asked: u32, read: u32) -> Result<(), String> {
 }
 
 /// Whether `from` carries an extended access ACL; a file system that keeps none gives `false`.
-fn extended(from: &Path) -> io::Result<bool> {
+pub fn extended(from: &Path) -> io::Result<bool> {
     match rustix::fs::getxattr_query(from, "system.posix_acl_access") {
         Err(rustix::io::Errno::NODATA | rustix::io::Errno::NOTSUP) => Ok(false),
         held => held.map(|_| true).map_err(io::Error::from),

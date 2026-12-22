@@ -14,7 +14,7 @@ use std::time::{Duration, SystemTime};
 
 use factory_runtime::allocation::record::read_back;
 use factory_runtime::allocation::Limits;
-use factory_runtime::checkpoint::{self, carry};
+use factory_runtime::checkpoint::{self, carry, extended};
 use factory_runtime::connection::Error::Connect;
 use factory_runtime::connection::Target;
 use factory_runtime::update::hold::Hold;
@@ -1826,9 +1826,20 @@ fn replace(out: &Path, name: &OsStr, result: &Path, text: &str) -> Result<(), St
 }
 
 /// One try of [`replace`]: `false` where an entry came to stand at `out` behind its lookup.
+/// The lookup asks for the access list at `out` ahead of its mode: the runtime's own replacements
+/// take a list off and put none on, so a list seen first can only narrow a later mode's bits. Read
+/// the other way, a listed file's mode, whose group bits are its list's mask, would join its
+/// replacement's missing list. The order holds against those replacements alone.
 fn publish(out: &Path, name: &OsStr, result: &Path, text: &str) -> Result<bool, String> {
+    let list = extended(out);
+    #[cfg(test)]
+    tests::meets(out);
     let kept = match fs::metadata(out) {
-        Ok(meta) if meta.is_file() => Some(meta),
+        Ok(meta) if meta.is_file() => match list {
+            // The file came to stand between the two.
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
+            list => Some((meta, list)),
+        },
         Ok(_) => return Err(format!("{}: no regular file", out.display())),
         Err(e) if e.kind() != ErrorKind::NotFound => return Err(format!("{}: {e}", out.display())),
         Err(_) => None,
@@ -1864,7 +1875,7 @@ fn publish(out: &Path, name: &OsStr, result: &Path, text: &str) -> Result<bool, 
     tests::rival(out);
     let renamed = kept.is_some();
     let written = kept
-        .map_or(Ok(()), |kept| carry(&file, &kept, out).map(drop))
+        .map_or(Ok(()), |(kept, list)| carry(&file, &kept, list?).map(drop))
         .and_then(|()| file.write_all(text.as_bytes()))
         .map_err(|e| format!("{}: {e}", staged.display()))
         .and_then(|()| {
@@ -2196,6 +2207,8 @@ mod tests {
 
     thread_local!(static RIVAL: Cell<Option<u32>> = const { Cell::new(None) });
     thread_local!(static WATCHED: Cell<Option<std::path::PathBuf>> = const { Cell::new(None) });
+    type Act = fn(&Path);
+    thread_local!(static MEETS: Cell<Option<(u8, Act)>> = const { Cell::new(None) });
 
     /// The usage names the limit of a run that the worker holds it to. Rejects a usage left at
     /// its old figure where the limit changes.
@@ -2831,10 +2844,99 @@ mod tests {
         if let Some(watched) = WATCHED.take() {
             assert!(!watched.exists(), "{} stands", watched.display());
         }
+        meets(out);
         if let Some(mode) = RIVAL.take() {
             fs::write(out, "another record\n").unwrap();
             fs::set_permissions(out, fs::Permissions::from_mode(mode)).unwrap();
         }
+    }
+
+    /// Runs what a test laid for the point of a try that is due: each point counts it down.
+    pub(super) fn meets(out: &Path) {
+        match MEETS.take() {
+            Some((0, act)) => act(out),
+            later => MEETS.set(later.map(|(n, act)| (n - 1, act))),
+        }
+    }
+
+    /// Lays a file at `out` whose access list reads `user::rw-, user:<the caller>:rw-, group::---,
+    /// mask::rw-, other::---`, so that its mode reads 660.
+    fn listed(out: &Path) {
+        fs::write(out, "a listed record\n").unwrap();
+        let user = rustix::process::getuid().as_raw();
+        // A version of 2, then each entry's tag and bits in one word, and its id.
+        let words = [
+            2, 0x6_0001, !0, 0x6_0002, user, 0x4, !0, 0x6_0010, !0, 0x20, !0,
+        ];
+        let acl: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let flags = rustix::fs::XattrFlags::empty();
+        rustix::fs::setxattr(out, "system.posix_acl_access", &acl, flags).unwrap();
+        assert_eq!(fs::metadata(out).unwrap().mode() & 0o777, 0o660);
+    }
+
+    /// Holds that `replace` leaves a file of the mode `bits` at an output that `lay` laid, where
+    /// `rival` acts at one point of its first try: behind both lookups, and then between the two.
+    fn meeting(tag: &str, lay: Act, rival: Act, bits: u32) {
+        let base = std::env::temp_dir();
+        let held = rustix::fs::getxattr_query(&base, "system.posix_acl_access");
+        if held == Err(rustix::io::Errno::NOTSUP) {
+            let why = "skipped, nothing proved: the file system keeps no access list";
+            // The harness drops what `eprintln` writes in a case that passes.
+            return writeln!(io::stderr(), "{tag}: {why} at {}", base.display()).unwrap();
+        }
+        for at in [1, 0] {
+            let dir = base.join(format!("factory-runtime-{}-{tag}-{at}", std::process::id()));
+            fs::create_dir(&dir).unwrap();
+            let out = dir.join("record.json");
+            lay(&out);
+            MEETS.set(Some((at, rival)));
+            replace(&out, OsStr::new("record.json"), Path::new(""), "{}\n").unwrap();
+            let mode = fs::symlink_metadata(&out).unwrap().mode();
+            fs::set_permissions(&out, fs::Permissions::from_mode(0o600)).unwrap();
+            let text = fs::read_to_string(&out).unwrap();
+            fs::remove_dir_all(&dir).unwrap();
+            assert!(MEETS.take().is_none(), "{tag}: point {at} was not reached");
+            let left = format!("{mode:o} {text}");
+            assert_eq!(left, format!("100{bits:03o} {{}}\n"), "{tag} at {at}");
+        }
+    }
+
+    /// A listed output that an owner-only file with no list replaces, at either point, leaves its
+    /// group nothing: 600, by hand. Rejects the one's mode, 660, joined to the other's missing list.
+    #[test]
+    fn a_listed_output_replaced_behind_a_lookup_gives_its_group_nothing() {
+        let lone = |out: &Path| {
+            let rival = out.with_file_name("rival");
+            fs::write(&rival, "another record\n").unwrap();
+            fs::set_permissions(&rival, fs::Permissions::from_mode(0o600)).unwrap();
+            fs::rename(&rival, out).unwrap();
+        };
+        meeting("lone", listed, lone, 0o600);
+    }
+
+    /// The same where the replacement is a whole second `replace` of that output.
+    #[test]
+    fn a_second_read_out_over_a_listed_output_gives_its_group_nothing() {
+        let second = |out: &Path| replace(out, OsStr::new("b"), Path::new(""), "b\n").unwrap();
+        meeting("second", listed, second, 0o600);
+    }
+
+    /// A listed file that comes to stand behind a lookup is looked up again, 600; a link gives
+    /// its target's 600; one of 060 is replaced at 000. Rejects a missing entry read as one with no
+    /// list, the link's own list, and a lookup that opens the output.
+    #[test]
+    fn a_listed_output_is_found_late_through_a_link_and_with_no_right_to_open_it() {
+        meeting("late", |_| (), listed, 0o600);
+        let linked = |out: &Path| {
+            listed(&out.with_file_name("kept"));
+            std::os::unix::fs::symlink("kept", out).unwrap();
+        };
+        meeting("link", linked, |_| (), 0o600);
+        let shut = |out: &Path| {
+            listed(out);
+            fs::set_permissions(out, fs::Permissions::from_mode(0o060)).unwrap();
+        };
+        meeting("shut", shut, |_| (), 0o000);
     }
 
     /// Where another call's record comes to stand at `out` between this call's lookup, which saw
