@@ -3,10 +3,12 @@
 **Decision:** the duty's deadline stays as the record reads it, once, by the first task at or
 behind it that finds a stage open and the duty with a holder. Where that task finds no assignment
 open, it hands nothing on, then or later: a holder that a later transfer over the open application
-names holds the duty until the request's deadline. A duty that no name holds yet leaves the
+names holds the duty until a further transfer moves it or the duty ends, at the request's deadline
+at the latest. A duty that no name holds yet leaves the
 deadline to the task of its resolution's return. The version that the handoff takes carries the
 moment of the task that read the deadline, at or behind the due moment, and not that moment
-itself. The contract's part 2 and the README say so, and a case holds it.
+itself. The contract's part 2 and the README say which task reads the deadline, and part 11 that a
+version's `at` is when the record took it; a case holds the first and the walks the second.
 
 This changes one sentence of the entry "A transfer is one update, and one task reads in one
 order": the handoff is not "made once by the first task at or behind the duty's deadline that
@@ -18,20 +20,24 @@ Four rows of the reviews stay as limits:
 - `open` names an action with no file and no rule of its own (issue 41, r1 C7): the request's file
   is the record's and one for every activity, and the rule of an answer stands where the record
   judges one. It is a shape, with no fault behind it.
-- The driver copies the request's file in each task (issue 41, r1 C18), at most the request's cap
-  of 196,608 bytes a task. Issue 185 takes the text out of every activity's input and closes that
-  row.
+- The driver copies the request's file in each task (issue 41, r1 C18), once a pass and once more
+  for each action that it starts. Issue 185 takes the text out of every activity's input and closes
+  that row.
 - `rfc3339` writes a year outside 0000 to 9999 in no form of RFC 3339 (issue 65, r1 C23). Five
-  sources hand it a moment: the duty record's moments and the allocation record's, which are the
+  sources hand it a moment: the duty record's moments, a checkpoint's among them, and the
+  allocation record's, which are the
   engine's times and sums of them with a deadline of at most 100 years; the host's clock; the
   engine's time of an update's close, in a command's line; and `next --at`, whose reader takes
-  four digits of a year. The last cannot leave those years, and the others leave them only with a
-  clock that is wrong by thousands of years.
-- An activity's value that this build does not decode reads as a failed stage and not as an error
-  of the task (issue 65, the inline review's finding 1). Only a worker of another build returns
-  one, across a declared break of replay.
+  four digits of a year. The last cannot leave those years. Of a record that the runtime wrote the
+  others leave them only with a clock that is wrong by thousands of years; a checkpoint that a hand
+  wrote can state an acceptance late in 9999, whose due moment falls behind it.
+- An activity's value that this build does not decode is no error of the task, but for the reply's
+  (issue 65, the inline review's finding 1): a laying's or a resolution's fails the assignment, and
+  an install's, an application's or a read's ends its entry `unknown`. Only a worker of another
+  build returns one, across a declared break of replay.
 
-A start by another client whose input is no request's file leaves the update running with its
+A start by another client in another form of input, one that does not decode as a request's file,
+its path and its text, leaves the update running with its
 first task tried again (issue 36, r1 C5). The server authenticates no client (`docs/TRUST.md`),
 and the contract's part 6 says what such a start leaves.
 

@@ -660,9 +660,10 @@ says nothing of the target. The duty's
 deadline hands the duty to the successor by the same step, once, at the first workflow task at or
 behind that deadline, where the assignment is open, no answer has counted under the present
 version and the successor does not hold it already;
-that one task reads the deadline, so where an answer counted ahead of it, it hands nothing on,
-then or later: a holder that a later transfer over the open application names holds the duty until
-the request's deadline. A duty with no holder yet leaves the deadline to the task of its
+that one task reads the deadline, so where it finds an application or a verification open, it hands
+nothing on, then or later: a holder that a later transfer over the open application names holds
+the duty until a further transfer moves it or the duty ends, at the request's deadline at the
+latest. A duty with no holder yet leaves the deadline to the task of its
 resolution's return;
 both deadlines stay as the acceptance set them through every transfer. A transfer that expects
 the version the handoff would take, in a task ahead of the duty's deadline, passes the door and is

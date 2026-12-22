@@ -2851,7 +2851,7 @@ fn a_stages_end_in_a_task_at_the_request_deadline_fails_that_stage() {
     let out = read_out(&stood);
     assert_eq!(out["instructions"][0]["to"], OWNER);
     assert_eq!(out["actions"][0]["holder"], OWNER);
-    // The timer's end stands ahead of the laying's in the batch, and the task reads the laying first.
+    // The timer's end and the laying's in one batch: a laying that stands is listed all the same.
     let events = vec![Event::Due(Deadline::Request), laid(OWNER, 1, true)];
     let late = record::task(accepted(), events, at(DEADLINE_SECONDS));
     assert_eq!(late.result().cloned(), failed);
