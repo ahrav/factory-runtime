@@ -33,7 +33,10 @@ install the next version, which the target can admit as equal, and a second
 writer would fix a result. The record tells this end by its entries: behind the
 resume's own entry of unknown end an install ended `refused`, and none
 `completed`. A target that already holds a version equal to the raised one
-admits the install, and the duty goes on to its read.
+admits the install, and the duty goes on to its read. So does one that stores
+exactly the further version that a transfer or a deadline takes while the
+resume's first install is open: an equal version cannot be told from the
+target's side, and that duty can end with a result.
 
 `resume` refuses by the caller's files ahead of any connection. Its status 0
 is an observation of the record and no barrier. Working values: its call

@@ -603,6 +603,11 @@ once a worker answers (`three_duties_move_between_two_installations`,
 with no outcome). It ends at status 2 with the usage (in `tests/command.rs`,
 `a_misuse_is_named_on_the_last_line_behind_the_usage`).
 
+A record whose answer holds more than 1,048,576 bytes is refused to every reader. Where a
+checkpoint stands so near that bound that what the resume writes passes it, the install returns,
+`resume` ends at status 3 and `record` is refused, while the duty itself goes on (no case shows
+it).
+
 Status 0 of an open duty means that the record's read-out showed the version this resume raised,
 by its number, with its install returned, for a late duty the close's. It is an observation and no
 barrier: the duty has gone on since. The line gives the start time that the engine recorded
@@ -710,10 +715,14 @@ the update stands at the assignment, and the holder's answer opens an applicatio
 change standing and a verification that completes the update
 (`resume::a_result_behind_a_resume_names_the_answer_that_counted_last_or_nobody`,
 `three_duties_move_between_two_installations`). Where no answer had counted in the record read in
-and none counts by the request's deadline, or the duty is resumed behind it, the result is `failed` at `assignment`, with no `answered_by` and
+and none counts by the request's deadline, also where the duty is resumed behind it, the result is
+`failed` at `assignment`, with no `answered_by` and
 no `effect`, also where the read found the change: this one result is silent on a changed target,
 and the record's `actions` hold what the read found
-(`resume::each_record_a_resume_builds_is_the_one_written_by_hand`).
+(`resume::each_record_a_resume_builds_is_the_one_written_by_hand`). Where one had counted there, a
+duty resumed behind that deadline ends `failed` at `application`, in that name, with the `effect`
+that the close's read gives
+(`resume::a_result_behind_a_resume_names_the_answer_that_counted_last_or_nobody`).
 
 ### What a set is trusted for
 
