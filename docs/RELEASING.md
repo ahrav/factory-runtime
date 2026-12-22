@@ -373,13 +373,15 @@ tag and no release.
       m=release/contract-release.json && s=$(sha256sum <Cargo.lock) &&
           for p in README.md docs/contract/v0.md docs/RELEASING.md docs/VERSIONS.md check.sh "$m" LICENSE release/notes/v<version>.md; do
               test -f "$p" && test ! -h "$p" || echo "$p"; done | awk '{ print } END { exit NR > 0 }' &&
-          jq -s -e --arg s "${s%% *}" 'length == 1 and (.[0] | keys == ["build", "conformance_tests", "contract", "contract_version", "fixtures", "reference_client"] and .build == {path: "Cargo.lock", sha256: $s} and (.contract_version | type) == "string")' "$m" &&
+          jq -s -e --arg s "${s%% *}" 'length == 1 and (.[0] | keys == ["build", "conformance_tests", "contract", "contract_version", "fixtures", "reference_client"] and .build == {path: "Cargo.lock", sha256: $s} and (.contract_version | type) == "string" and (.fixtures | type == "string" and . != "" and (explode | all(. > 31)) and (split("/") | all(. != "" and . != "." and . != ".."))))' "$m" &&
           for r in "$(jq -r .fixtures "$m")"/request/accepted/*; do
               test -f "$r" && test ! -h "$r" &&
                   jq -s -e --slurpfile m "$m" 'length == 1 and (.[0] | type == "object" and has("version") and (.version | tojson) == $m[0].contract_version)' "$r" >/dev/null || echo "$r"; done | awk '{ print } END { exit NR > 0 }'
 
-  They leave to the test the rule of the four paths (relative, of plain parts, inside the tree,
-  each a regular file or a directory that holds one), a hidden entry of `request/accepted`, which
+  They hold `fixtures` to a relative path of plain parts, with no control character, which the
+  shell can drop. They leave to the test a part of that path which is a link, the rest of the
+  rule of the four paths (relative, of plain parts, inside the tree, each a regular file or a
+  directory that holds one), a hidden entry of `request/accepted`, which
   the glob does not reach, and the rules of the records; an entry there that is no regular file
   fails them, where the test passes over it.
 - A reader's build by the line of step 1 of "Behind the landing", on the record's platform and
