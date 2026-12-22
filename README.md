@@ -68,11 +68,14 @@ it starts the scripts in its own working directory. It splits each command into 
 space, so a script is named by a path free of blanks. It keeps no run of a workflow between tasks:
 each workflow task replays the update's history whole, at the tasks' own times, so an answer, a
 timer's end or an activity's end is judged in the task that reads it also where a read of the
-record reached a worker ahead of that task. The price is time on a long history, and the worker
-holds one update's run at a time, so its updates' tasks and reads take turns. On SIGTERM, SIGINT or
-SIGHUP it takes no new task, waits for the scripts it runs, reports them and ends at status 0, also
-where it was started with that signal ignored, as `nohup` starts it with SIGHUP, and it takes
-SIGCHLD from an inherited ignore, so that each script's process is left to its wait: a worker that
+record reached a worker ahead of that task. The price is time on a long history. The worker serves
+up to 4 runs at once, each in a room of its own that takes one workflow task or read at a time
+and keeps its run only for that task or read, so a task waits on the server for a free room, not
+in the worker's hands, and reads of one update no longer hold the other updates' tasks. On
+SIGTERM, SIGINT or SIGHUP it takes no new task, waits for the scripts it runs, reports them and
+ends at status 0, also where it was started with that signal ignored, as `nohup` starts it with
+SIGHUP, and it takes SIGCHLD from an inherited ignore, so that each script's process is left to
+its wait: a worker that
 is to outlive its terminal is started in a session of its own, as `setsid` starts it, where no
 hangup of the terminal reaches it. The stop goes to the worker's process alone, and whoever sends
 it waits longer than a script's 60 seconds before it kills, with time behind the script for the
@@ -143,8 +146,10 @@ request that waits for its worker, of a worker that starts behind the request's 
 linked `assignments` directory, of a worker stopped over an open application, of a request file
 that the reader refuses, which fails the update ahead of every activity, of a result named as the
 runtime's directory `runs`, which the activities refuse, of an answer that waits with the start,
-of the record read out at three moments, and of a read of it under way behind a killed worker,
-across an answer and across the duty's timer, and beside the cases of the authority version: two
+of the record read out at three moments, of a read of it under way behind a killed worker,
+across an answer and across the duty's timer, and of eight such reads across an answer, of ten
+readers of a long update in a loop beside the shipped example, which completes with no task timed
+out, and beside the cases of the authority version: two
 competing transfers, one answer delivered twice, a worker killed and started again behind the
 duty's deadline, one workflow task that holds a transfer with an answer and timers in four ways, a
 transfer in one task with an application's end, a transfer behind the handoff, a transfer that no
@@ -490,7 +495,10 @@ three tries, and `record` ends at status 1 with nothing written; an entry
 that is no regular file is refused. Where the server knows no update of that id it ends above
 status 0 at once; where no worker answers the query within its call timeout of 15 seconds it ends
 above status 0 then; in both cases it writes nothing. The read-out of a closed update replays the
-update's whole history, so its time grows with the answers the update kept. A record whose answer,
+update's whole history, so its time grows with the answers the update kept. Reads that
+overlap take one of the worker's rooms each while each replays the history, and the tasks of
+other updates wait on the server for a free room: the reads of one update no longer hold them in
+the worker's hands. A record whose answer,
 the record as one JSON string, holds more than 1,048,576 bytes cannot be read out: where the refusal
 reaches `record`, it ends at status 1 with that size and the cap and writes nothing. A read that
 meets an open task travels, answer or refusal, in that task's message, and the update goes on where
