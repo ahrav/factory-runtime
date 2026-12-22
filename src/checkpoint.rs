@@ -435,28 +435,27 @@ pub fn resolved(to: &Path) -> Result<PathBuf, String> {
     Ok(here.join(to))
 }
 
-/// Refuses a `to` that the duty of `request` needs: its result, by [`Request::is_result`], and a
+/// Refuses a `path` that the duty of `request` needs: its result, by [`Request::is_result`], and a
 /// place in a tree that the runtime writes beside it, by [`Request::in_trees`], as `record --out`
-/// refuses them; so it does where either cannot tell, and names the directory above `to` where
-/// that one does not stand. The staging directory stands beside `to`, so where `to` lies in no
-/// tree it lies in none.
-fn apart(request: &Request, to: &Path) -> Result<(), String> {
+/// refuses them; so it does where either cannot tell, and names the directory above `path` where
+/// neither can since that one does not stand.
+fn apart(request: &Request, path: &Path) -> Result<(), String> {
     let id = request.id();
     let needed = |place: &str| {
         let way = "no set was written; choose another directory";
-        Err(fault(to, format!("it {place} of request {id}; {way}")))
+        Err(fault(path, format!("it {place} of request {id}; {way}")))
     };
-    match (request.is_result(to)).and_then(|result| Ok((result, request.in_trees(to)?))) {
+    match (request.is_result(path)).and_then(|result| Ok((result, request.in_trees(path)?))) {
         Ok((false, false)) => Ok(()),
         Ok((true, _)) => needed("is the result"),
         Ok(_) => needed("lies in a directory the runtime writes beside the result"),
-        Err(e) => Err(match to.parent() {
+        Err(e) => Err(match path.parent() {
             Some(above) if !above.exists() => fault(
                 above,
                 "no directory stands there, and the export creates none",
             ),
             _ => fault(
-                to,
+                path,
                 format!(
                     "not compared with the paths the runtime writes for request {id}: {e}; no \
                      set was written"
@@ -467,11 +466,14 @@ fn apart(request: &Request, to: &Path) -> Result<(), String> {
 }
 
 /// Writes the checkpoint of the record that `read` gives at `to` (the parent's D5), in this
-/// order. It binds `to` and `staging` by [`resolved`], and every later step takes the two bound
-/// paths, whatever working directory a callback enters. It refuses a `to` that stands, whatever it
+/// order. It binds a relative `to` and a relative `staging` to the working directory at its entry,
+/// so a callback that enters another directory moves neither; an absolute path is looked up at each
+/// step as it stands. It refuses a `staging` that is no other name beside `to`, and a `to` that
+/// stands, whatever it
 /// is, and leaves it as it is. It takes the record by `read`, reads it in, and refuses it outside a
-/// safe pause by [`record::safe_pause`], with the open item or entry named, and a `to` that the
-/// duty needs by [`apart`]. It creates `staging`, and fails where that name stands;
+/// safe pause by [`record::safe_pause`], with the open item or entry named, and a `to` or a
+/// `staging` that is the request's result or lies in a tree the runtime writes beside it. It
+/// creates `staging`, and fails where that name stands;
 /// there it writes `record.json` with the read-out's bytes and, under
 /// `files/`, a copy of each file of [`Record::files`], named by its place in that list from 1, a
 /// hyphen and the path's file name; then the manifest. It checks the set by [`check`], takes the
@@ -494,6 +496,11 @@ pub async fn export(
     mut stop: impl FnMut(Point) -> bool,
 ) -> Result<(), String> {
     let (to, staging) = (&resolved(to)?, &resolved(staging)?);
+    // One directory holds both, so the one sync behind the rename keeps both names.
+    if staging == to || staging.parent() != to.parent() {
+        let problem = "expected the staging directory under another name beside the destination";
+        return Err(fault(staging, problem));
+    }
     match to.symlink_metadata() {
         Ok(_) => {
             return Err(fault(
@@ -510,6 +517,7 @@ pub async fn export(
     // The open item's path is the request's text: its control characters show escaped.
     record::safe_pause(&record).map_err(|problem| shown(&format!("no safe pause: {problem}")))?;
     apart(record.request(), to)?;
+    apart(record.request(), staging)?;
     fs::create_dir(staging).map_err(|e| fault(staging, e))?;
     match stage_and_rename(to, staging, &text, &record, &mut read, &mut stop).await {
         Ok(()) => Ok(()),
@@ -607,7 +615,7 @@ async fn stage_and_rename(
         };
         let problem = "the record changed between the export's two reads; the set is refused; the \
                        read-outs first differ at line";
-        return Err(Halt::Failed(format!("{problem} {line}{place}")));
+        return Err(Halt::Failed(shown(&format!("{problem} {line}{place}"))));
     }
     synced(staging)?;
     // `to` is absolute, and its name does not stand, so it is no root.
@@ -743,7 +751,7 @@ fn synced(dir: &Path) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::update::record::{Acted, Deadline};
-    use crate::update::{recorder, Request};
+    use crate::update::recorder;
     use std::cell::{Cell, RefCell};
     use std::time::Duration;
 
