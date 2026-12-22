@@ -415,7 +415,7 @@ done
 # readlink serve the readiness probe of step 9 and the cleanup, and the probe asks find for a link
 # by its target, printed once.
 step "the prerequisites"
-for program in initdb pg_ctl postgres git curl tar gzip sha256sum sync find cmp head readlink env; do
+for program in initdb pg_ctl postgres git curl tar gzip sha256sum jq sync find cmp head readlink env; do
     command -v "$program" >/dev/null || missing "$program"
 done
 [ -n "$(find "/proc/$$/fd" -lname '*' -print -quit 2>/dev/null)" ] ||
