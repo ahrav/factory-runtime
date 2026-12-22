@@ -1911,8 +1911,9 @@ impl Record {
 
     /// Ends the duty at `at` with a failure of the open stage, the application where one
     /// started under an open assignment, and the assignment where an answer that counted in this
-    /// task made an application due that has not started. A failed assignment is the result at once. Else, where
-    /// an application ended `unknown` with no fence above it, where an action is open, or where
+    /// task made an application due that has not started. A failed assignment is the result at
+    /// once. Else, where an application ended `unknown` with no fence above it, where an action is
+    /// open, or where
     /// an install, an application or a read ended `unknown` with no read behind it that stated
     /// the change present or absent, the duty closes: the next version with no holder takes its
     /// install, and the close's read fixes the result (E2). Else the result states what the read
@@ -2155,8 +2156,9 @@ struct Opening {
 /// The record behind `event`, which reached it in a task at the workflow's time `at`, read behind
 /// the deadlines that `at` reaches; the end of a laying that stands is read ahead of them, which
 /// lists its instruction and changes no control, and so is a cancel request, which ends the duty
-/// as the request's deadline does, ahead of a handoff that is due. An answer is kept with its verdict; a refused
-/// one changes nothing else. A transfer that [`Record::refusal`] takes raises the version for its
+/// as the request's deadline does, ahead of a handoff that is due. An answer is kept with its
+/// verdict; a refused one changes nothing else. A transfer that [`Record::refusal`] takes raises
+/// the version for its
 /// holder, and a refused one changes nothing. The resolution's return takes its holding under
 /// the first version, or fails the assignment where it found none. Any other event the record
 /// does not wait for leaves it equal: the end of a laying of another name or version than the

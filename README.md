@@ -172,7 +172,8 @@ counts for nothing and the duty goes to the successor.
 `request` starts the update and waits for its end, no longer than the request's deadline and 12
 seconds more; an update whose history passes the engine's limit ends with no reply, and a duty's
 moves alone do not take it there, by their count in "The authority version and the transfer"
-(issue 127).
+(issue 127). A cancel request that a client of the server sends is taken as the request's
+deadline: the open stage fails, and the update ends with its result file (part 6 of the contract).
 It refuses, ahead of any start, a request file whose text is larger than
 196,608 bytes (192 KiB) of UTF-8, since each carried form escapes the text again and the engine
 refuses a payload above its limit: measured on a quote-dense request, at 256 KiB the record's
@@ -1154,6 +1155,12 @@ The cases of the uncertain effect:
 - a transfer taken while the verifier runs.
 
 The case of the moves: a duty moved to its count, one move more refused, and the reply behind it.
+
+The cases of a cancel request:
+
+- over an open assignment;
+- over a running application, which the target then refuses;
+- ahead of the worker's first task.
 
 The cases of the address:
 

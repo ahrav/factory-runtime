@@ -4,7 +4,8 @@
 //! every moment an engine can deliver it, each event that what the record keeps open lets reach
 //! the update: an answer in the owner's, the successor's or a stranger's name that names no
 //! version or one of the first three, an answer in nobody's name, a transfer to each of the three
-//! that expects version 1 or 2 (one taken transfer a walk), each end of each open action, an
+//! that expects version 1 or 2 (one taken transfer a walk), a cancel request, each end of each
+//! open action, an
 //! install's and an application's by the runner's three reports or with no report, a read's
 //! with the change present, absent or neither, and each open timer at or behind its due moment.
 //! Ends that leave the target uncertain and the record waiting for another action of its own, a
@@ -65,7 +66,8 @@
 //! transfers, and last the ends. Rejects an answer taken ahead of a due handoff, an end counted
 //! in a task at or behind the request's deadline, a transfer read ahead of an answer of its task,
 //! and an end read ahead of a transfer. Beside them, the ends of the effect that no stack case
-//! forces, each as a course of its own.
+//! forces, each as a course of its own; and a cancel request over each state, and in one task with
+//! an answer or a due handoff.
 //!
 //! Group 3, a request with no pair (the parent's D8): the duty is unassigned until the
 //! resolution of its address returns. Rejects an answer counted while the duty is unassigned,
@@ -401,7 +403,8 @@ fn transfers() -> Vec<Event> {
 }
 
 /// Every event of the walk that a record of `entries` actions can be handed: the answers, the
-/// transfers, a cancel request, the ends of the two timers, of a laying for each name under each version a walk
+/// transfers, a cancel request, the ends of the two timers, of a laying for each name under each
+/// version a walk
 /// reaches, and of the reply, and, for each entry and the next one, a passed end of an install,
 /// an application and a read.
 fn alphabet(entries: usize) -> Vec<Event> {

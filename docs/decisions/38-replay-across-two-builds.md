@@ -8,10 +8,12 @@ the other build's worker started, with its history replayed, and the four
 histories of the case read equal as lists (`docs/VERIFICATION.md`, "Replay
 across two builds"). This takes the place of issue 13's line "Within M2 a
 history is replayable by the build that wrote it and by no other", under which
-issues 22 and 28 to 31 landed. A change that the case refuses, a change of the
-kind, the name or the order of the commands that its schedule reaches, also
-behind the SDK's `patched`, comes to the maintainer until a pull request can
-declare a break of replay.
+issues 22 and 28 to 31 landed. A pull request that must break replay declares
+it by its row of `docs/REPLAY-BREAKS.md`, in the same change, with one word:
+`refused` where this case fails on the pull request's pair by that change, and
+`unseen` where it passes. A change of the kind, the name or the order of the
+commands that the case's schedule reaches, also behind the SDK's `patched`, is
+refused; such a pair comes to the maintainers with the stage's output.
 
 **Reason:** the requirement asks for replay across an upgrade and a rollback,
 and at a landing the head's pair is the base branch and the combined commit:
@@ -24,6 +26,5 @@ from the history, its first task behind the stop on the workflow's own queue
 and no failed task, and not from a passing result. The price: a second build
 in the command's cache, about 2 GB, and its first build's time.
 
-**What would change it:** a release, whose upgrade and rollback instructions
-name the builds to hold; or a unit that must change the commands of an open
-update ahead of the first release, which brings the declared break forward.
+**What would change it:** a release that promises replay across builds, whose
+upgrade and rollback instructions name the builds to hold.
