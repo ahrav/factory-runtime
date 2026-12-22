@@ -4,6 +4,7 @@
 //! changes the target; a reply frees the path, and a hold that an ended update left is named
 //! until it is removed. The cases use the harness's own polls and no made delay.
 
+use super::record::read_out;
 use super::refused_writes::{said, COUNTING_APPLIER};
 use super::*;
 
@@ -178,6 +179,29 @@ async fn of_two_requests_answered_ahead_of_the_worker_exactly_one_changes_the_ta
         names(&case, "holds").is_empty(),
         "a hold stands behind both ends"
     );
+}
+
+/// Issue 154: the laying that another request's hold ends at once stands in the record as
+/// `failed`, with the hold and its holder as the reason. Rejects a join that lists no such end.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_laying_ended_at_another_requests_hold_is_listed_with_its_holder() {
+    let id = "held-out";
+    let mut case = Case::without_worker(Some(&request(id, 20, 60)), None).await;
+    let (mut request, started, _) = case.request();
+    let until = started + case.deadlines().1;
+    case.accepted(id, until).await;
+    fs::create_dir(case.path("holds")).expect("make the holds directory");
+    let hold = case.dir.write("holds/result.json", "first-holder\n");
+    case.start_worker();
+    assert_eq!(request.wait(until).await.code(), Some(3));
+    let closed = read_out(&case, id, |out| out["state"] == "closed", until).await;
+    let reason = "request first-holder holds the result's path, so this update lays, applies and \
+                  writes nothing at that path";
+    let entry = serde_json::json!({"to": "ada", "version": 1, "outcome": "failed",
+        "file": case.path(&format!("assignments/ada/{id}.md")),
+        "at": closed["instructions"][0]["at"], "reason": format!("{}: {reason}", hold.display())});
+    assert_eq!(closed["instructions"], serde_json::json!([entry]));
 }
 
 /// Group 3, an update ended from outside: the first update is terminated while it waits for its
