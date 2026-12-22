@@ -623,13 +623,15 @@ fn what_differs_from_the_readers_pin_reads_mismatched() {
 }
 
 /// A record in the form of "The records" of `docs/RELEASING.md` whose section `Commands` holds
-/// `commands`, behind a run that quotes another record's table in a fence and ahead of a table of
-/// another run: neither of the two is the record's own, and each states a command at status 1.
+/// `commands`, behind a run that quotes another record's table in a fence of four, which no line in
+/// it closes, and ahead of a table of another run: neither of the two is the record's own, and each
+/// states a command at status 1.
 fn stating(commands: &str) -> String {
     let other = "| Command | Status | Counts |\n|---|---|---|\n| `other` | 1 | |";
     format!(
         "# The local checks\n\n## Release\n\n0.1.0\n\n\
-         ## Run\n\nOne run. The platform: Linux aarch64.\n\n```\n## Commands\n{other}\n```\n\n\
+         ## Run\n\nOne run. The platform: Linux aarch64.\n\n\
+         ````\n```\n## Commands\n{other}\n~~~~\n````\n\n\
          ## Commands\n\n{commands}\n\n## Run it again\n\nThe same commands.\n\n\
          ## What this record does not show\n\n{other}\n"
     )
@@ -650,7 +652,7 @@ fn a_record_that_states_a_failed_command_reads_failed_for_its_kind() {
     let odd = "`./check.sh` with a status that is no bare number:";
     let two =
         format!("{head}\n| `cargo build` | 0 | |\n{failed}\n| `sum`, as the line has it | 127 | |");
-    let cases: [(String, &[&str]); 7] = [
+    let cases: [(String, &[&str]); 9] = [
         (two, &[one, "`sum`, as the line has it at status 127"]),
         (
             format!("{head}\n| `./check.sh` | 0 each | |"),
@@ -666,8 +668,16 @@ fn a_record_that_states_a_failed_command_reads_failed_for_its_kind() {
             format!("```ran``` once:\n\n```\n## The run\n```\n\n{head}\n{failed}"),
             &[one],
         ),
+        // A fence of the other character, and one with a word behind it, close no block.
         (
-            format!("{head}\n| `./check.sh` |\t0\t| |\n\nThe case's subject ended at status 1."),
+            format!("~~~ sh\n```\n~~~ sh\n~~~\n\n{head}\n{failed}"),
+            &[one],
+        ),
+        // The line behind the table's names is a command where it is no rule.
+        (format!("| Command | Status | Counts |\n{failed}"), &[one]),
+        // A status that stands outside the table is the reader's to read.
+        (
+            format!("{head}\n| `./check.sh` |\t0\t| |\n\nIts subject:\n\n| `other` | 1 | |"),
             &[],
         ),
         (
@@ -687,15 +697,42 @@ fn a_record_that_states_a_failed_command_reads_failed_for_its_kind() {
             0 => (0, world.current()),
             _ => (1, "result: failed. It grants no use.".to_owned()),
         };
-        world.holds(commands, &[], &["local checks"], status, &last);
         let fault = |row| format!("fault: failed: the record of local checks states {row}");
         let due: Vec<String> = stated.iter().map(fault).collect();
         let asked = ["0.1.0", world.pin.as_str(), "local checks"];
         for (output, _) in world.runs("", &asked, status) {
             let found = output.lines().filter(|line| line.starts_with("fault: "));
             assert_eq!(found.collect::<Vec<_>>(), due, "{commands}");
+            assert_eq!(output.lines().last(), Some(last.as_str()), "{commands}");
         }
     }
+}
+
+/// A read of a record's table that fails is no read that found every command at status 0. By hand:
+/// the `awk` of the case fails for the program that names the heading `Commands` and is the host's
+/// for each other, so the record states nothing and reads `missing`.
+#[test]
+fn a_record_whose_table_does_not_read_reads_missing() {
+    use std::os::unix::fs::PermissionsExt;
+    let (world, programs) = (World::new(), TempDir::new());
+    let awk = programs.path().join("awk");
+    let text = "#!/bin/sh\ncase $* in *'## Commands'*) exit 2 ;; esac\n\
+                PATH=${PATH#*:}\nexec awk \"$@\"\n";
+    fs::write(&awk, text).expect("the program is written");
+    fs::set_permissions(&awk, fs::Permissions::from_mode(0o755)).expect("it may run");
+    let dirs = std::env::var("PATH").expect("a PATH stands");
+    let output = command("sh", world.dir.path())
+        .env("PATH", format!("{}:{dirs}", programs.path().display()))
+        .arg(tree().join("release/status.sh"))
+        .args(["0.1.0", &world.pin, "local checks"])
+        .output()
+        .expect("the shell runs");
+    let text = String::from_utf8(output.stdout).expect("the check prints UTF-8");
+    let missing = Some("result: missing. It grants no use.");
+    assert_eq!(
+        (output.status.code(), text.lines().last()),
+        (Some(1), missing)
+    );
 }
 
 /// In a shallow clone the history ends at the commits that were fetched, and the commit at its end
@@ -801,7 +838,8 @@ fn a_target_with_no_kind_is_said_to_be_compared_with_no_record() {
         let without = world.runs("", &target[2..], status);
         for ((output, errors), (other, _)) in world.runs("", &target, status).iter().zip(&without) {
             assert_eq!(output.matches(line).count(), 1, "{state}: {output}");
-            assert_eq!(&output.replace(line, ""), other, "{state}");
+            let last = output.replace(&format!("{line}result: "), "result: ");
+            assert_eq!(&last, other, "{state}");
             assert_eq!(errors, "", "{state}");
         }
         for (output, _) in world.runs("", &[&target[..], &["local checks"]].concat(), 1) {
