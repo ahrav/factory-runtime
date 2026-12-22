@@ -141,6 +141,10 @@ inside the duty can be read behind the duty's deadline, where it counts for noth
 goes to the successor. Behind an outage of the engine's server the worker takes its next task up
 to 10 seconds late, the client library's pause between two polls.
 
+Behind each task the worker frees the run that it built for the task, with the request that the run
+carries, so its memory does not grow with the tasks it handles; a stack case holds it so while an
+application is open.
+
 The stop relies on the server's dynamic configuration key
 `frontend.enableCancelWorkerPollsOnShutdown`, which the local stack sets. Each of the worker's
 rooms reads it once,
