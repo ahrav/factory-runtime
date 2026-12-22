@@ -701,46 +701,30 @@ fn a_record_that_states_a_failed_command_reads_failed_for_its_kind() {
 /// In a shallow clone the history ends at the commits that were fetched, and the commit at its end
 /// reads as the one that last changed each file. "The check prints the table's landing, the commit
 /// on `main`'s first-parent line that last changed the table" ("The status" of
-/// `docs/RELEASING.md`), and a record's window ends at its landing, so a check that runs in a
-/// shallow clone prints the lines of the full clone, or runs no check and says so in one line at
-/// status 2. By hand: the record landed by the merge of 2 December, 23:15 in UTC, and the table
-/// by the commit of 5 December, which is the view; a clone of depth 1 with the tag holds the view
-/// and the pin alone, so a check that walks what it holds reads 5 December as the record's landing.
+/// `docs/RELEASING.md`), so no check runs there, whether the clone holds every landing or not. By
+/// hand: the table landed by the view and the record by the merge below it, so a clone of depth 1
+/// lacks the record's landing, which a check that walks what it holds reads as the view's, and one
+/// of depth 2 holds both.
 #[test]
-fn a_shallow_clone_prints_no_landing_that_the_full_clone_does_not() {
+fn a_shallow_clone_runs_no_check() {
     let world = World::new();
-    let shallow = TempDir::new();
     let source = format!("file://{}", world.dir.path().display());
-    for arguments in [
-        &["clone", "-q", "--depth", "1", &source, "."][..],
-        &["fetch", "-q", "--depth", "1", "origin", "tag", "v0.1.0"],
-    ] {
-        let output = command("git", shallow.path()).args(arguments).output();
-        let output = output.expect("git, a prerequisite in the README, runs");
-        assert!(output.status.success(), "git {arguments:?}: {output:?}");
-    }
-    let check = |dir: &Path| {
-        let output = command("sh", dir)
-            .arg(tree().join("release/status.sh"))
-            .args(["0.1.0", &world.pin, "local checks"])
-            .output()
-            .expect("the shell runs");
-        let text = |bytes| String::from_utf8(bytes).expect("the check prints UTF-8");
-        (
-            output.status.code(),
-            text(output.stdout),
-            text(output.stderr),
-        )
-    };
-    let (status, full, errors) = check(world.dir.path());
-    assert_eq!((status, errors.as_str()), (Some(0), ""), "{full}");
-    assert!(full.contains("its landing, 2026-12-02T23:15:00Z by Lin Lander\n"));
-    let (status, printed, errors) = check(shallow.path());
-    if status == Some(2) {
-        assert_eq!(printed, "");
-        assert_eq!(errors.lines().count(), 1, "{errors}");
-    } else {
-        assert_eq!(printed, full, "the shallow clone at status {status:?}");
+    let kinds = ["0.1.0", world.pin.as_str(), "local checks"];
+    for depth in ["1", "2"] {
+        let shallow = World {
+            dir: TempDir::new(),
+            pin: world.pin.clone(),
+        };
+        shallow.git(ANYONE, &["clone", "-q", "--depth", depth, &source, "."]);
+        let tag = ["fetch", "-q", "--depth", "1", "origin", "tag", "v0.1.0"];
+        shallow.git(ANYONE, &tag);
+        let due = "status.sh: this clone is shallow, and the check reads a full one: \
+                   git fetch --unshallow\n";
+        for (output, errors) in shallow.runs("", &kinds, 2) {
+            assert_eq!((output.as_str(), errors.as_str()), ("", due), "{depth}");
+        }
+        shallow.git(ANYONE, &["fetch", "-q", "--unshallow"]);
+        shallow.holds(depth, &[], &kinds[2..], 0, &world.current());
     }
 }
 
@@ -748,42 +732,55 @@ fn a_shallow_clone_prints_no_landing_that_the_full_clone_does_not() {
 /// "The records" in `docs/RELEASING.md`, and a fault reads `missing` for what does not stand at
 /// the view. A word that is none of the five names nothing that could stand there: a record's
 /// file name without its ending, a kind in another letter case, the first word of a kind of two,
-/// and a kind that `docs/ADOPTION.md` gives to the factory. It is a fault of the call and not of
-/// the release: no check runs, which is status 2 with one line that names the word and nothing on
-/// the standard output. A check that looks the word up among the rows prints the line of a record
-/// that was taken out, at status 1.
+/// two kinds in one word, and a kind that `docs/ADOPTION.md` gives to the factory, or to this
+/// repository with no record yet. It is a fault of the call and not of the release. A check that
+/// looks the word up among the rows prints the line of a record that was taken out, at status 1.
 #[test]
 fn a_word_that_is_no_kind_of_the_records_runs_no_check() {
     let world = World::new();
     let pin = world.pin.as_str();
-    for word in ["checks", "Local checks", "local", "observation"] {
+    for (word, named) in [
+        ("checks", "checks"),
+        ("Local checks", "Local checks"),
+        ("local", "local"),
+        ("recovery\nrollback", "recovery rollback"),
+        ("observation", "observation"),
+        (
+            "target compatibility",
+            "target compatibility, of which this repository writes no record yet",
+        ),
+    ] {
+        let due = format!(
+            "status.sh: the kinds of the check are local checks, recovery, rollback, budgets, \
+             rollback rehearsal, and not {named}\n"
+        );
         for (output, errors) in world.runs("", &["0.1.0", pin, "local checks", word], 2) {
-            assert_eq!(output, "", "{word}");
-            assert_eq!(errors.lines().count(), 1, "{word}: {errors}");
-            assert!(errors.contains(word), "{word}: {errors}");
+            assert_eq!((output.as_str(), &errors), ("", &due), "{word}");
         }
     }
 }
 
 /// "At status 2 no check ran, and one line on the standard error says why" ("The status" of
 /// `docs/RELEASING.md`). A release is written `v0.1.0` in its tag, its notes and its records'
-/// directory, and a commit is often written short or by its tag: a call that gives one of these
-/// for the pin runs no check, and the line that says why names what was given. A line that
-/// repeats the call's form names none of the three.
+/// directory, and a commit is often written short, by its tag or in upper case: a call that gives
+/// one of these for the pin runs no check, and the line that says why names the form due and what
+/// was given. A line that repeats the call's form names neither.
 #[test]
 fn a_pin_of_another_form_is_named_in_the_line_that_says_why() {
     let world = World::new();
     let pin = world.pin.as_str();
+    let version = "the version is the release's number with no v ahead of it, as 0.1.0";
+    let commit = "the commit is its full id of 40 lower-case hex digits";
     let calls = [
-        (["v0.1.0", pin], "v0.1.0"),
-        (["0.1.0", &pin[..12]], &pin[..12]),
-        (["0.1.0", "v0.1.0"], "v0.1.0"),
+        (["v0.1.0", pin], version, "v0.1.0"),
+        (["0.1.0", &pin[..12]], commit, &pin[..12]),
+        (["0.1.0", "v0.1.0"], commit, "v0.1.0"),
+        (["0.1.0", &pin.to_uppercase()], commit, &pin.to_uppercase()),
     ];
-    for (call, given) in calls {
+    for (call, form, given) in calls {
+        let due = format!("status.sh: {form}, and not {given}\n");
         for (output, errors) in world.runs("", &call, 2) {
-            assert_eq!(output, "", "{call:?}");
-            assert_eq!(errors.lines().count(), 1, "{call:?}: {errors}");
-            assert!(errors.contains(given), "{call:?}: {errors}");
+            assert_eq!((output.as_str(), &errors), ("", &due), "{call:?}");
         }
     }
 }
