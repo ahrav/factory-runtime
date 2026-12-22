@@ -55,7 +55,7 @@
 //! and holds the same holder, version and due handoff, and the same counted answer, result and
 //! reply, and [`record::safe_pause`] passes it exactly where the rule read from the read-out's
 //! own JSON does, where `open` holds the deadlines' timers and the answer alone, no timer of a
-//! next attempt, an open stage keeps more than its timers, and no `outcome` reads `open`.
+//! next attempt, and no `outcome` reads `open`.
 //! This relation is between two outputs of the code under test. Rejects a read-in that drops an
 //! entry or takes a derived field on trust, one that refuses a record a transfer or a handoff
 //! made, and a predicate that passes a closed duty with an entry that reads `open`. Group 3
@@ -1368,11 +1368,7 @@ fn read_in_holds(record: &Record, out: &Value) -> Result<(), String> {
         action["outcome"] == "unknown" && !(stated && fenced)
     };
     let settled = |action: &Value| action["outcome"] != "open" && !owes(action);
-    // An open stage that keeps nothing but its timers open moves to a version whose install
-    // spent its attempts: no line of `next` states it, so it is no safe pause (issue 29).
-    let timers = kinds.iter().all(|item| item["kind"] == "timer");
-    let stalled = out["state"] != "closed" && timers;
-    let paused = out["state"] != "closing" && waits && !stalled && actions.iter().all(settled);
+    let paused = out["state"] != "closing" && waits && actions.iter().all(settled);
     if record::safe_pause(record).is_ok() != paused {
         return Err("D4: the safe pause is not the one the read-out's JSON gives".to_owned());
     }
@@ -3134,13 +3130,10 @@ fn a_failed_install_waits_and_a_spent_one_names_what_moves_the_duty() {
 /// failed install and behind two, behind a failed application whose read found the change absent,
 /// and behind a failed read, [`record::safe_pause`] refuses the record with the wait, the kind it
 /// waits for and the due moment named, each due moment counted by hand; behind the third failed
-/// install, which waits for nothing, it refuses the record by the line of a spent install (issue
-/// 165): the three failed installs of version 2 and, a third name holding the duty, the duty's
-/// deadline as the one that moves it on. Rejects a pause between two attempts, a refusal that
-/// leaves out what the record waits for, and one that takes a spent install for a wait or for a
-/// pause.
+/// install, which waits for nothing, it passes. Rejects a pause between two attempts, a refusal
+/// that leaves out what the record waits for, and one that takes a spent install for a wait.
 #[test]
-fn a_wait_for_the_next_attempt_and_a_spent_install_are_each_no_safe_pause() {
+fn a_wait_for_the_next_attempt_is_no_safe_pause_and_a_spent_install_is_one() {
     let failed = |number| vec![installed(number, Acted::Failed(None))];
     let timer = || vec![Event::Due(Deadline::Attempt)];
     let applied = |ended| Event::Applied { number: 1, ended };
@@ -3167,13 +3160,7 @@ fn a_wait_for_the_next_attempt_and_a_spent_install_are_each_no_safe_pause() {
             format!("the record keeps open: timer attempt {due}, the wait for its next {kind}");
         assert_eq!(record::safe_pause(record), Err(refusal));
     }
-    let due = rfc3339(at(DUTY_SECONDS));
-    let stalled = format!(
-        "the duty moves to version 2, whose install failed in actions 1, 2, 3, and keeps open \
-         nothing but its timers; a transfer to another name or the duty's deadline at {due} \
-         moves it on"
-    );
-    assert_eq!(record::safe_pause(&spent), Err(stalled));
+    assert_eq!(record::safe_pause(&spent), Ok(()));
 }
 
 /// Group 1, issue 135's sentence 3: the install of version 2, which a transfer to a third name

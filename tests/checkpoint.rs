@@ -58,9 +58,9 @@
 //! closed duty that names no file reads the same with no `files/` directory. The resolution of
 //! an unassigned duty's address, an instruction not
 //! yet laid, an application that reads `open`, and a closed duty with an entry that reads `open`
-//! are each refused at status 1 with that item named, and so are a transfer's open install, an
-//! application that a transfer left `unknown`, and a moving duty whose install failed, which
-//! keeps nothing but its timers open, and `--at` with no time behind it prints
+//! are each refused at status 1 with that item named, and so are a transfer's open install and an
+//! application that a transfer left `unknown`; a moving duty whose installs are spent prints the
+//! failed installs and what moves it on, and `--at` with no time behind it prints
 //! the usage at status 2. Rejects a reader that needs a connection, one that counts a deadline
 //! from its own start, and one that names an action over an unseen end. A duty behind a
 //! transfer prints its holder's answer under the version that stands, a transfer's laying is
@@ -3351,51 +3351,34 @@ fn a_checkpoint_written_ahead_of_the_wait_whose_record_holds_a_retry_is_refused(
     }
 }
 
-/// Group 3, issue 29's records by the built binary. The duty whose install failed keeps nothing
-/// but its timers open, which is no safe pause: `next` refuses it ahead of the duty's deadline,
-/// behind it and behind the request's deadline, with the failed installs and the two ways on
-/// named, and the export's function refuses the same record in the same words. A transfer
-/// during the application, built by the driver's steps, leaves the
-/// application's entry `unknown`; behind `kai`'s install the record keeps the read of the
-/// target open that issue 30 owes it, and is refused with that read named. Once that read found
-/// the change absent, the application of unknown end owes nothing by the writer's test: a read
-/// stated its effect and `kai`'s install fences it, so the record stands at a safe pause, `next`
-/// prints `kai`'s awaited answer, and behind the request's deadline the reply failed at the
-/// application, where an application started. Rejects a reader that prints `none` for an open
-/// duty, one that takes an `unknown` end with no read behind it for a safe pause, and one that
-/// refuses an `unknown` end that a read and a fence settled, and an export that writes a set
-/// `next` refuses.
+/// Group 3, a duty whose installs are spent, by the export's function and the built binary. The
+/// export over the record passes, and `next` over the set it wrote prints the duty as moving to
+/// `kai` under version 2, the failed installs 1, 2 and 3, and the duty's deadline, 20 s behind
+/// the acceptance, as the one that moves it on. A transfer at 9 s to the successor `lin`, whose
+/// installs under version 3 fail in actions 4, 5 and 6, is named with those alone and with the
+/// request's deadline, 120 s behind the acceptance, since a task at the duty's deadline raises
+/// no version where the successor holds the duty; at that deadline its timer alone leaves the
+/// lines. Rejects an export that refuses such a duty, a `next` that refuses the set or prints
+/// `none`, a line that names another version's installs, and one that names the duty's deadline
+/// wherever its timer stands.
 #[tokio::test]
-async fn a_moving_duty_and_an_unknown_end_print_what_the_record_keeps_open() {
-    let dir = checkpoint(&install_failed(), &[ADA_MD]);
-    let at = |moment| ["--at", moment];
-    let stalled =
-        "the duty moves to version 2, whose install failed in actions 1, 2, 3, and keeps \
-        open nothing but its timers; a transfer to another name or the duty's deadline at \
-        2026-01-01T00:00:20.000Z moves it on";
-    let line = format!("{}/record.json: {stalled}", dir.path().display());
-    for moment in [
-        "2026-01-01T00:00:10.000Z",
-        "2026-01-01T00:00:20.000Z",
-        "2026-01-01T00:02:00.000Z",
-    ] {
-        refused(&next(dir.path(), &at(moment)), &line);
-    }
+async fn a_duty_whose_installs_are_spent_is_exported_and_next_says_what_moves_it_on() {
     let work = TempDir::new();
     let text = lay(&work, &install_failed(), &[ADA_MD]);
-    let staging = checkpoint::staging(&work.path().join("checkpoint")).expect("a name");
-    let refusal = run_export(&work, &staging, vec![text.clone(), text], None).await;
-    assert_eq!(refusal, Err(format!("no safe pause: {stalled}")));
-    let start = Record::read_in(&awaiting()).expect("the awaited answer reads in");
-    let task = |r, (event, t): &(Event, &str)| record::task(r, vec![event.clone()], moment(t));
-    // The successor `lin` takes the duty by a transfer at 5 s, and its installs fail at 5.25 s,
-    // 6.5 s and 8.75 s, each next one opened by its wait's timer 1 second and 2 seconds behind
-    // the end ahead of it (issue 135). A task at the duty's deadline raises no version where the
-    // successor holds the duty, so the line names the request's deadline, 120 s behind the
-    // acceptance. Rejects a line that names the duty's deadline wherever its timer stands.
+    let set = work.path().join("checkpoint");
+    let staging = checkpoint::staging(&set).expect("a name");
+    let exported = run_export(&work, &staging, vec![text.clone(), text], None).await;
+    assert_eq!(exported, Ok(()));
+    let at = |moment| ["--at", moment];
+    let kai = "request: form-1\nnext: moving to kai version 2, whose install failed in actions \
+        1, 2, 3 and spent its attempts; a transfer to another name or the duty's deadline at \
+        2026-01-01T00:00:20.000Z moves it on\nrevision: none read\n\
+        open: timer request 2026-01-01T00:02:00.000Z\n\
+        open: timer duty 2026-01-01T00:00:20.000Z\n";
+    printed(&next(&set, &at("2026-01-01T00:00:10.000Z")), kai);
     let to_lin = Event::Transfer {
         to: "lin".to_owned(),
-        expect: 1,
+        expect: 2,
     };
     let failed = |number| {
         let ended = Acted::Failed(None);
@@ -3403,21 +3386,53 @@ async fn a_moving_duty_and_an_unknown_end_print_what_the_record_keeps_open() {
     };
     let timer = || Event::Due(record::Deadline::Attempt);
     let history = [
-        (to_lin, "2026-01-01T00:00:05.000Z"),
-        (failed(1), "2026-01-01T00:00:05.250Z"),
-        (timer(), "2026-01-01T00:00:06.250Z"),
-        (failed(2), "2026-01-01T00:00:06.500Z"),
-        (timer(), "2026-01-01T00:00:08.500Z"),
-        (failed(3), "2026-01-01T00:00:08.750Z"),
+        (to_lin, "2026-01-01T00:00:09.000Z"),
+        (failed(4), "2026-01-01T00:00:09.250Z"),
+        (timer(), "2026-01-01T00:00:10.250Z"),
+        (failed(5), "2026-01-01T00:00:10.500Z"),
+        (timer(), "2026-01-01T00:00:12.500Z"),
+        (failed(6), "2026-01-01T00:00:12.750Z"),
     ];
-    let held = history.iter().fold(start.clone(), task);
+    let task = |r, (event, t): &(Event, &str)| record::task(r, vec![event.clone()], moment(t));
+    let start = Record::read_in(&install_failed()).expect("the spent install reads in");
+    let held = history.iter().fold(start, task);
     let dir = checkpoint(&held.read_out(), &[ADA_MD]);
-    let by_request = stalled.replace(
-        "the duty's deadline at 2026-01-01T00:00:20.000Z",
-        "the request's deadline at 2026-01-01T00:02:00.000Z",
-    );
-    let line = format!("{}/record.json: {by_request}", dir.path().display());
-    refused(&next(dir.path(), &at("2026-01-01T00:00:10.000Z")), &line);
+    let lin = "request: form-1\nnext: moving to lin version 3, whose install failed in actions \
+        4, 5, 6 and spent its attempts; a transfer to another name or the request's deadline at \
+        2026-01-01T00:02:00.000Z moves it on\nrevision: none read\n\
+        open: timer request 2026-01-01T00:02:00.000Z\n";
+    let duty = "open: timer duty 2026-01-01T00:00:20.000Z\n";
+    let both = format!("{lin}{duty}");
+    printed(&next(dir.path(), &at("2026-01-01T00:00:13.000Z")), &both);
+    printed(&next(dir.path(), &at("2026-01-01T00:00:20.000Z")), lin);
+}
+
+/// Group 3, issue 29's records by the built binary. The duty whose installs are spent is taken
+/// through each deadline that is due: behind the duty's deadline `next` prints
+/// the successor's install under version 3, and behind the request's deadline the reply failed
+/// at `assignment`. A transfer during the application, built by the driver's steps, leaves the
+/// application's entry `unknown`; behind `kai`'s install the record keeps the read of the
+/// target open that issue 30 owes it, and is refused with that read named. Once that read found
+/// the change absent, the application of unknown end owes nothing by the writer's test: a read
+/// stated its effect and `kai`'s install fences it, so the record stands at a safe pause, `next`
+/// prints `kai`'s awaited answer, and behind the request's deadline the reply failed at the
+/// application, where an application started. Rejects a reader that takes no due deadline of a
+/// moving duty, one that takes an `unknown` end with no read behind it for a safe pause, and one
+/// that refuses an `unknown` end that a read and a fence settled.
+#[test]
+fn a_moving_duty_and_an_unknown_end_print_what_the_record_keeps_open() {
+    let dir = checkpoint(&install_failed(), &[ADA_MD]);
+    let at = |moment| ["--at", moment];
+    let install = "request: form-1\nnext: install lin /updates/runs/form-1/install version 3\n\
+        revision: none read\n\
+        open: timer request 2026-01-01T00:02:00.000Z\n\
+        open: install /updates/runs/form-1/install\n";
+    printed(&next(dir.path(), &at("2026-01-01T00:00:20.000Z")), install);
+    let reply = "request: form-1\nnext: reply /updates/result.json failed at assignment\n\
+        revision: none read\nopen: reply /updates/result.json\n";
+    printed(&next(dir.path(), &at("2026-01-01T00:02:00.000Z")), reply);
+    let start = Record::read_in(&awaiting()).expect("the awaited answer reads in");
+    let task = |r, (event, t): &(Event, &str)| record::task(r, vec![event.clone()], moment(t));
     let history = [
         (
             Event::answer_of(br#"{"name": "ada"}"#),

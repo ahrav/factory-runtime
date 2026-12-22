@@ -1784,6 +1784,28 @@ impl Record {
             && self.holder != self.successor
     }
 
+    /// A duty that moves to a version whose installs spent their attempts, in words: the holder
+    /// and the version, the failed installs by number, and what moves it on, a transfer to
+    /// another name or a deadline at its due moment. The duty's deadline moves it only where it
+    /// hands the duty to another name, so elsewhere the request's is named.
+    pub(crate) fn stalled(&self) -> String {
+        let (holder, version) = (self.holder().unwrap_or_default(), self.version());
+        let installs = self.actions.iter();
+        let installs = installs.filter(|a| a.kind == "install" && a.version == version);
+        let numbers: Vec<String> = installs.map(|a| a.number.to_string()).collect();
+        let deadline = match self.handoff_due() {
+            true => Deadline::Duty,
+            false => Deadline::Request,
+        };
+        let (numbers, due) = (numbers.join(", "), rfc3339(self.due(deadline)));
+        let deadline = deadline.name();
+        format!(
+            "moving to {holder} version {version}, whose install failed in actions {numbers} and \
+             spent its attempts; a transfer to another name or the {deadline}'s deadline at {due} \
+             moves it on"
+        )
+    }
+
     /// Opens an entry of `kind` at `at` under the holder and the present version.
     fn open_action(&mut self, kind: &'static str, at: SystemTime) {
         self.actions.push(Action {
@@ -2253,16 +2275,12 @@ pub fn open(record: &Record) -> Vec<Open> {
 /// open names its deadlines' timers and the awaited answer and nothing else, no action reads
 /// `open`, and each action that reads `unknown` owes nothing by the writer's own test,
 /// `Record::owed`, by which a duty that ends over it does not close: a read behind it stated the
-/// change present or absent, and a later version's install fences it where it is an application;
-/// and an open stage keeps more than its timers open.
+/// change present or absent, and a later version's install fences it where it is an application.
 /// A safe pause's timers are the request's deadline and the duty's deadline alone. The timer of
 /// a next attempt on the target is no deadline's: a record that keeps it open stands at no safe
 /// pause, and the refusal names that timer, the attempt's kind and its due moment (issue 135).
-/// An install that spent its attempts waits for nothing; its duty keeps nothing but the
-/// deadlines' timers open, and stands at no safe pause by a line of its own (issue 165). The
-/// refusal names the close, the first other item the record keeps open, the first action that
-/// reads `open` or owes, or the failed installs and the ways on: a transfer, or the deadline that
-/// moves the duty, the duty's where it hands the duty on, else the request's.
+/// An install that spent its attempts waits for nothing. The refusal names the close, the first
+/// other item the record keeps open, or the first action that reads `open` or owes.
 pub fn safe_pause(record: &Record) -> Result<(), String> {
     if let Some(Opened::Closing(stage)) = &record.opened {
         let stage = stage.name();
@@ -2289,25 +2307,6 @@ pub fn safe_pause(record: &Record) -> Result<(), String> {
     if let Some(action) = record.actions.iter().find(unsettled) {
         let (number, kind, outcome) = (action.number, action.kind, action.outcome);
         return Err(format!("action {number} ({kind}) reads {outcome}"));
-    }
-    // An open stage with nothing but timers open: its version's installs spent their attempts.
-    if record.opened.is_some() && open.iter().all(|item| matches!(item, Open::Timer { .. })) {
-        let version = record.version();
-        let installs =
-            (record.actions.iter()).filter(|a| a.kind == "install" && a.version == version);
-        let numbers: Vec<String> = installs.map(|a| a.number.to_string()).collect();
-        // The duty's deadline moves the duty only where it hands it to another name.
-        let deadline = match record.handoff_due() {
-            true => Deadline::Duty,
-            false => Deadline::Request,
-        };
-        let (due, numbers) = (rfc3339(record.due(deadline)), numbers.join(", "));
-        let deadline = deadline.name();
-        return Err(format!(
-            "the duty moves to version {version}, whose install failed in actions {numbers}, and \
-             keeps open nothing but its timers; a transfer to another name or the {deadline}'s \
-             deadline at {due} moves it on"
-        ));
     }
     Ok(())
 }

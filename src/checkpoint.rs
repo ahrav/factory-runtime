@@ -264,8 +264,9 @@ pub fn check(dir: &Path) -> Result<Record, String> {
 /// the holder's name and the authority version, `lay` with the name, the instruction's file and
 /// the authority version it is laid under, `install` with the holder, the install's directory and
 /// the version a due handoff took (issue 29),
-/// or `reply` with the result's path and the failed stage; and `none` with how the duty ended
-/// and the result's path where nothing stays open. `none`
+/// or `reply` with the result's path and the failed stage; `moving` with the failed installs and
+/// what moves the duty on, where an open duty keeps nothing but timers open; and `none` with how
+/// the duty ended and the result's path where nothing stays open. `none`
 /// speaks of the read-out: where the reply spent its attempts,
 /// the read-out holds no result, and the line says so and nothing of the disk. The line
 /// `revision:` gives the target's revision, or that none was read, and one line `open:` follows
@@ -336,6 +337,9 @@ pub fn next(
                 record.describe(item)
             )))
         }
+        // An open duty that keeps nothing but its timers open moves to a version whose installs
+        // spent their attempts, and `none` would read as closed.
+        None if record.stage().is_some() => record.stalled(),
         None if record.replied() == Some(true) => format!("none {ended} {result}"),
         None => format!(
             "none {ended} {result}; the reply spent its attempts, and the record holds no \
