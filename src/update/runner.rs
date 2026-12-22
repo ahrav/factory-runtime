@@ -50,12 +50,12 @@ pub enum RunError {
     /// The command did not start for want of a resource of the system (`EAGAIN`, `ENOMEM`,
     /// `EMFILE`, `ENFILE`, or `EPERM` from the C library's start of a process at its start). The
     /// runner removed the attempt's output log, its instruction and its directory, so nothing of
-    /// the attempt reads as a start, and a run made again leaves no directory for each refusal.
+    /// the attempt reads as a start, and a run made again leaves no directory for each refusal; a
+    /// log that could not go stays, with one line of the program and the reason.
     Unavailable(io::Error),
     /// The command cannot start: it holds no word, or its start failed for another reason, as
-    /// a program that does not stand or may not be run, or for want of a resource where the
-    /// runner could not remove the log. Where the attempt's output log stands, it holds one line
-    /// with the program and the reason.
+    /// a program that does not stand or may not be run. Where the attempt's output log stands, it
+    /// holds one line with the program and the reason.
     Unstartable(io::Error),
     /// The command started and the runner lost it: its look at the command's end failed, the
     /// limit's timer did not start, the host refused its signal at the limit and the command then
@@ -164,8 +164,8 @@ impl std::error::Error for RunError {}
 /// caller's. The runner creates `output.log` last ahead of the start: where the start fails for
 /// want of a resource it removes the log, and where a command of at least one word does not
 /// start for any other cause, it writes there, as it can, one line of the program and the cause,
-/// with no argument, and returns [`RunError::Unstartable`], so a log that stands names an attempt
-/// whose command started or cannot start. The runner
+/// with no argument, and returns [`RunError::Unstartable`]; a log that cannot go takes that line
+/// as well. So a log that stands names an attempt whose command started or says why not. The runner
 /// syncs none of the attempt's files or directories; making the evidence durable is the
 /// caller's as well, ahead of the return of the activity that reports it. The run
 /// passes where the process ends at status 0 and the evidence file holds text. The runner reads
@@ -311,7 +311,7 @@ pub fn run<S: AsRef<OsStr>>(
 /// The error of a start of `program` that failed with `error`, `output` being the attempt's
 /// output log at `path`. For want of a resource the log goes, so that nothing of the attempt
 /// reads as a start; for any other cause, and where the log cannot go, the log keeps one line
-/// with the program and the reason, and no argument.
+/// with the program and the reason, and no argument. A want is [`RunError::Unavailable`] in both.
 fn unstarted(output: File, path: &Path, program: &OsStr, error: io::Error) -> RunError {
     // `EPERM` among them: glibc 2.34's `posix_spawn`, which the standard library starts the
     // command by, returns it where the kernel refused its `clone` with `EAGAIN` or `ENOMEM`, as
@@ -324,13 +324,15 @@ fn unstarted(output: File, path: &Path, program: &OsStr, error: io::Error) -> Ru
         Errno::NFILE,
         Errno::PERM,
     ];
-    if Errno::from_io_error(&error).is_some_and(|errno| wanting.contains(&errno))
-        && fs::remove_file(path).is_ok()
-    {
+    let wants = Errno::from_io_error(&error).is_some_and(|errno| wanting.contains(&errno));
+    if wants && fs::remove_file(path).is_ok() {
         return RunError::Unavailable(error);
     }
     let named = Path::new(program).display();
     let _ = writeln!(&output, "the runner did not start {named}: {error}");
+    if wants {
+        return RunError::Unavailable(error);
+    }
     RunError::Unstartable(error)
 }
 
