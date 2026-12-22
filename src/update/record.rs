@@ -530,7 +530,8 @@ pub struct Resumed {
 pub struct Record {
     /// The accepted request, which carries its file as the workflow's input held it.
     request: Request,
-    /// The workflow's start time as the engine recorded it; both deadlines count from it.
+    /// The start time of the duty's first workflow as the engine recorded it; both deadlines
+    /// count from it.
     accepted_at: SystemTime,
     /// The duty's holder: the holder of the version that stands; none under the close's, and
     /// none while the duty is unassigned.

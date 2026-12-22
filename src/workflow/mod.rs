@@ -15,7 +15,8 @@
 //! on the target, the activity itself waits a second between two makings of the attempt's files.
 //! A query, `record`, reads the record out whole and changes nothing.
 //!
-//! Both deadlines run from the workflow's start as the engine recorded it, so they include the
+//! Both deadlines run from the acceptance that the record keeps: the workflow's start as the
+//! engine recorded it or, for a resumed duty, its first workflow's. So they include the
 //! wait for a worker to take the first task. A deadline counts by the task's time: a timer wakes
 //! the workflow where its duration ends as the server counts it, from the completion of the task that starts it, behind its due moment, and decides nothing by itself. A timer takes no cancellation,
 //! so a cancel request leaves both deadlines standing.

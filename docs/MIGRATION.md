@@ -657,8 +657,8 @@ read that finds the change completes the update in that name with no application
 the update stands at the assignment, and the holder's answer opens an application that finds the
 change standing and a verification that completes the update
 (`resume::a_result_behind_a_resume_names_the_answer_that_counted_last_or_nobody`,
-`three_duties_move_between_two_installations`). Where no answer counts by the request's deadline,
-or the duty is resumed behind it, the result is `failed` at `assignment`, with no `answered_by` and
+`three_duties_move_between_two_installations`). Where no answer had counted in the record read in
+and none counts by the request's deadline, or the duty is resumed behind it, the result is `failed` at `assignment`, with no `answered_by` and
 no `effect`, also where the read found the change: this one result is silent on a changed target,
 and the record's `actions` hold what the read found
 (`resume::each_record_a_resume_builds_is_the_one_written_by_hand`).
