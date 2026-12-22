@@ -29,21 +29,6 @@ What a factory does in each, what the runtime touches, and which kinds its acts 
 A use rests on every kind of the uses ahead of it as well, and a use whose kinds are not all
 recorded for a version is not reached for that version.
 
-A reader holds a use to its kinds by the check of `docs/RELEASING.md`, "The status", asked for the
-kinds of that use and of each use ahead of it whose records this repository writes:
-
-- The existing factory alone: no kind, and no check.
-- Observe: `sh release/status.sh <version> <commit> 'local checks' recovery rollback budgets`.
-- One live target: the same line with `'rollback rehearsal'` at its end.
-- Wider use: the line of one live target.
-
-The check reads no record of the other kinds, and reads each as `missing` where it is asked for
-one. It ends at status 0 only where each kind's record was made at the pinned commit, as that
-section counts it. For v0.1.0 it ends at status 1 with `mismatched` for each of these lines: the
-records of rollback, of budgets and of rollback rehearsal were made at later commits of `main`,
-whose trees are not the release's. By that check v0.1.0 reaches no use above the first, and a
-release cut with its records at its commit can reach observe.
-
 ## The kinds of evidence
 
 | Kind | Who supplies it | Its record for v0.1.0 |
@@ -80,8 +65,7 @@ different paths, a reader takes the kind as having no record.
 
 A record and its row state a run at a commit, and nothing of a later day. What the project states
 of a release today, `current` or `withdrawn`, stands on `main` in `release/status.tsv`, and is read
-there behind a fetch by the check that `docs/RELEASING.md` gives under "The status", asked for the
-kinds the use rests on.
+there behind a fetch by the check that `docs/RELEASING.md` gives under "The status".
 
 ## Steps a factory can remove
 
