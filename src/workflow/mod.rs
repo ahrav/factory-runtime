@@ -613,8 +613,8 @@ async fn handed<T>(
 /// `acted` reads how an install or an application ended: its evidence where the activity
 /// returned, else what its attempt's failure details carry, a refusal, a failure or an end with
 /// no report; a failure whose details carry nothing, or carry a completion, is a failure, with
-/// the evidence it names; an attempt that the engine ended with no report of the activity's ends
-/// `unknown`.
+/// the evidence it names; an attempt that the engine ended with no report of the activity's, or
+/// whose details do not decode, ends `unknown`.
 fn acted(ended: Result<PathBuf, ActivityExecutionError>) -> Acted {
     match ended {
         Ok(evidence) => Acted::Completed(evidence),
@@ -630,8 +630,8 @@ fn acted(ended: Result<PathBuf, ActivityExecutionError>) -> Acted {
 
 /// `read` reads how a read of the verifier ended: what its evidence states where the activity
 /// returned; `unknown` where the engine ended the attempt with no report of the activity's, or
-/// where its failure details carry the runner's stop at its bound; else a failure, with what
-/// its evidence states where the details carry that.
+/// where its failure details carry the runner's stop at its bound or do not decode; else a
+/// failure, with what its evidence states where the details carry that.
 fn read(ended: Result<Reading, ActivityExecutionError>) -> Read {
     match ended {
         Ok(reading) => Read::Passed(reading),

@@ -8,7 +8,7 @@
 use super::durable::{deepest_standing, sync, Durable};
 use super::format::{check_id, FormatError};
 use super::request::{Request, MAX_NAME_BYTES};
-use super::result::{publish_once, replace, sync_directory};
+use super::result::{publish_once, replace_in, sync_directory};
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read};
 use std::path::Path;
@@ -71,16 +71,23 @@ impl Hold {
 /// [`Request::modes`] gives them at each call.
 /// Another request's id read there is that refusal ahead of every directory's making and sync.
 pub(crate) fn take(request: &Request) -> Result<bool, FormatError> {
+    take_again(request, None)
+}
+
+/// [`take`] behind a try of the same attempt that failed, where `owed` is the deepest directory
+/// that stood ahead of that attempt's first try: it syncs each directory up to that one ahead of
+/// the publication, also where the request's own line stands.
+pub(crate) fn take_again(request: &Request, owed: Option<&Path>) -> Result<bool, FormatError> {
     let path = request.hold();
     let line = format!("{}\n", request.id());
     let read = Hold::read(&path);
     if matches!(&read, Hold::Of(id) if id != request.id()) {
         return Err(FormatError::stands(&path));
     }
-    if read != Hold::Of(request.id().to_owned()) {
+    if owed.is_some() || read != Hold::Of(request.id().to_owned()) {
         let holds = path.parent().unwrap_or(Path::new("/"));
         let beside = request.beside();
-        let stood = deepest_standing(beside);
+        let stood = owed.map_or_else(|| deepest_standing(beside), Path::to_path_buf);
         request.make(holds)?;
         sync(Durable::Directories {
             from: beside,
@@ -106,13 +113,20 @@ fn own_turn(request: &Request, path: &Path) -> Result<Option<File>, FormatError>
 }
 
 /// Writes the line of `request`'s hold again where its own stands, in a staged file renamed over
-/// it, and syncs both: a sync behind one that failed says nothing of what that one lost.
+/// it, and syncs both: a sync behind one that failed says nothing of what that one lost. The
+/// staged file's sync comes ahead of the turn, so no release waits for it; a hold that went by
+/// then is an error that time can cure, so that the try behind it takes what stands.
 pub(crate) fn renew(request: &Request) -> Result<(), FormatError> {
     let path = request.hold();
-    let Some(_turn) = own_turn(request, &path)? else {
+    let fail = |error| FormatError::io(&path, error);
+    if Hold::look(&path).map_err(fail)? != Hold::Of(request.id().to_owned()) {
         return Ok(());
-    };
-    replace(&path, &format!("{}\n", request.id()), request.modes().0)
+    }
+    let line = format!("{}\n", request.id());
+    replace_in(&path, &line, request.modes().0, || {
+        let went = || fail(std::io::Error::new(ErrorKind::NotFound, "the hold went"));
+        own_turn(request, &path)?.ok_or_else(went)
+    })
 }
 
 /// Removes the hold of `request`'s result path where its line is the request's own, then syncs
@@ -120,13 +134,14 @@ pub(crate) fn renew(request: &Request) -> Result<(), FormatError> {
 /// A look at the hold that the system fails is its error, so no reply ends over its own hold.
 pub(crate) fn release(request: &Request) -> Result<(), FormatError> {
     let path = request.hold();
-    let Some(_turn) = own_turn(request, &path)? else {
+    let Some(turn) = own_turn(request, &path)? else {
         return Ok(());
     };
     match fs::remove_file(&path) {
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
         removed => removed.map_err(|error| FormatError::io(&path, error)),
     }?;
+    drop(turn);
     sync_directory(&path)
 }
 

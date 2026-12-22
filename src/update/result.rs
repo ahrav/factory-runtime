@@ -489,6 +489,17 @@ pub(crate) fn publish_once(
 /// the rename keeps them; another entry, or a lookup that fails, fails ahead of staging. The
 /// lookup and the rename are two steps on the path, and an entry that came between is replaced.
 pub(crate) fn replace(path: &Path, text: &str, mode: u32) -> Result<(), FormatError> {
+    replace_in(path, text, mode, || Ok(()))
+}
+
+/// [`replace`], with the rename made under what `turn` gives behind the staged file's sync; where
+/// `turn` fails, the staged file goes and nothing is replaced.
+pub(crate) fn replace_in<T>(
+    path: &Path,
+    text: &str,
+    mode: u32,
+    turn: impl FnOnce() -> Result<T, FormatError>,
+) -> Result<(), FormatError> {
     let mode = match fs::symlink_metadata(path) {
         Ok(standing) if standing.is_file() => standing.mode() & mode,
         Ok(_) => return Err(FormatError::stands(path)),
@@ -496,9 +507,10 @@ pub(crate) fn replace(path: &Path, text: &str, mode: u32) -> Result<(), FormatEr
         Err(error) => return Err(FormatError::io(path, error)),
     };
     let staged = stage(path, text, mode)?;
-    if let Err(error) = fs::rename(&staged, path) {
+    let rename = |_turn| fs::rename(&staged, path).map_err(|e| FormatError::io(path, e));
+    if let Err(error) = turn().and_then(rename) {
         let _ = fs::remove_file(&staged);
-        return Err(FormatError::io(path, error));
+        return Err(error);
     }
     sync_directory(path)
 }

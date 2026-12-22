@@ -390,7 +390,7 @@ from taking the path once the winner has replied and its result has been moved.
 What frees a path is its own update, by what stands on disk and with no memory across attempts:
 a reply, behind its result's publication and behind an end at once at another entry at the
 result's path, and a laying or an application that ends at an entry at that path, behind the
-sync of the result's directory, where its own take linked the hold in that attempt or where that
+sync of the result's directory, where that try of its take linked the hold or where that
 entry is its request's own result, each removes the hold where the line is its own. An equal
 hold beside another entry, as one that an attempt linked ahead of a failed sync, stays for the
 update's reply, which frees it. An update that
@@ -450,8 +450,9 @@ the read states, and a command that cannot start is counted as an attempt. An in
 that the record no longer names is left to run: while the update waits for its reply,
 such an attempt can still make its files and start its command once a refused directory opens,
 inside its bound. A write that hangs has these limits at the hold, read and not run: an attempt
-that hangs while it removes its hold, or while an application writes its hold's line again, keeps
-the lock of `holds` under which it looked at that hold, so it acts on no later request's, and
+that hangs while it removes its hold, or while an application puts its hold's line written again in
+its place, keeps the lock of `holds` under which it looked at that hold, so it acts on no later
+request's that a worker of this build took, and
 each other removal in that directory waits for it, a reply's among them; an attempt of a reply
 that hangs between
 its take and its result's link can link its result at the path of a later holder; an attempt of
@@ -516,8 +517,8 @@ no end of it while it is tried. An equal file that stands still
 counts as written, but a reply takes its hold first: where `holds`, or the hold in it, would be
 made at such a mode, the reply is refused at its take, writes nothing and is tried again with no
 bound, so the first attempt of a worker whose umask leaves the owner's bits writes the result, or
-settles the equal one. A worker of this release ends at its start under such a umask ("The worker
-and its stop"), so its own umask leaves it no such mode.
+settles the equal one. A worker of this release ends at its start under a umask that takes off an
+owner bit ("The worker and its stop"), where its host reports the umask.
 
 ### What a killed process and a loss of power leave
 
@@ -541,11 +542,12 @@ starts is removed when the command ends.
 What is not held: no test cuts power, so the tests show the order of the calls, and the model is
 taken on trust for the host's file system and disk. A write that a loss of power cuts inside one
 call can leave part of its bytes; no end names such a file, since each end comes behind the sync
-that follows the write. A sync that fails fails its attempt with an error that names the path,
-and that failure names no file as its end; it can leave its file visible, with its durability
-unconfirmed, and a later sync of the same file or directory that returns 0, by an equal retry or
-a stage's next attempt, is taken as kept by the model, though Linux does not promise it; an
-application's take made again inside its attempt relies on that for no line of its own. A
+that follows the write. A sync that fails fails its attempt with an error that names the path, but
+for one in an application's take, which is ridden out as above while the attempt allows it; that
+failure names no file as its end; it can leave its file visible, with its durability
+unconfirmed, and a later sync of the same file or directory that returns 0, by an equal retry, a
+stage's next attempt or, for a directory, a further try of that take, is taken as kept by the
+model, though Linux does not promise it; that further try relies on it for no line of its own. A
 further attempt comes by the rules above: a stage's is a new entry of the record in a new
 attempt's directory, and an instruction's or the result's is the equal retry. A reply is tried
 again while a sync of its result fails, so a result that stands with its sync unconfirmed leaves
@@ -847,7 +849,8 @@ every time is RFC 3339 in UTC to the millisecond, and every list keeps the order
 - `actions`: each install, application and read of the verifier the workflow starts, each one
   attempt: its number, `install`, `apply` or `verify`, its holder and version, its start and
   end, `open`, `completed`, `failed`, `refused`, or `unknown` with the `reason` no report of its
-  run came, its evidence, `found` with what a read found of the change and, on an application,
+  run came or could be read, its evidence,
+  `found` with what a read found of the change and, on an application,
   what a read behind it found, and, on a read, the revision.
 - `result`: the result as the reply wrote it.
 

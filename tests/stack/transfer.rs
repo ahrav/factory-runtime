@@ -535,8 +535,8 @@ async fn one_task_with_a_transfer_that_expects_the_handoffs_version() {
 /// answer completes the update. Rejects a first task that also schedules the install its
 /// acceptance names, of version 2, which the record no longer names (panel finding C4). A run
 /// whose history does not show the transfer in the first task, which starts behind the duty's
-/// deadline and ahead of the request's, is reported on the error stream and passes with nothing
-/// more checked: there the install of version 2 is the record's own.
+/// deadline and ahead of the request's, fails with the history's events named: there the install
+/// of version 2 is the record's own.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_first_task_behind_the_handoff_installs_the_records_version_alone() {
@@ -571,10 +571,11 @@ async fn a_first_task_behind_the_handoff_installs_the_records_version_alone() {
         .map(time_of)
         .expect("a started task");
     let behind = first >= time_of(&events[0]) + duty && first < time_of(&events[0]) + deadline;
-    if events[..accepted].iter().filter(|e| completed(e)).count() != 1 || !behind {
-        eprintln!("{id}: the history does not show the transfer in the first task");
-        return;
-    }
+    let kinds: Vec<EventType> = events.iter().map(|e| e.event_type()).collect();
+    assert!(
+        events[..accepted].iter().filter(|e| completed(e)).count() == 1 && behind,
+        "{id}: the history does not show the transfer in the first task: {kinds:?}"
+    );
     let installs: Vec<Option<u64>> = (events.iter())
         .filter_map(|e| match &e.attributes {
             Some(Attributes::ActivityTaskScheduledEventAttributes(scheduled))

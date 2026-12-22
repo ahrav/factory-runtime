@@ -199,7 +199,7 @@ impl Activities {
     }
 
     /// Applies the change by the applier's command. Ahead of it the attempt takes the hold and
-    /// looks at the result's path by [`take_path`], as the laying does.
+    /// looks at the result's path by [`taken`], which leaves the command its limit.
     #[activity]
     pub fn apply(
         self: Arc<Self>,
@@ -297,29 +297,48 @@ fn replied(request: &Request, result: &UpdateResult) -> Result<(), ActivityError
 /// attempt; an equal hold beside another entry stays for the update's reply, which frees it.
 fn take_path(request: &Request) -> Result<(), ActivityError> {
     holds_directory(request)?;
-    let linked = hold::take(request).map_err(|error| match error {
+    match take_and_look(request, None)? {
+        Some(linked) => {
+            clear(request, linked).map_err(classified)?;
+            Err(occupied(request, ""))
+        }
+        None => Ok(()),
+    }
+}
+
+/// The take of [`take_path`], by [`hold::take_again`] with `owed`, and its look at the result's
+/// path: none where nothing stands there, else whether this take linked the hold.
+fn take_and_look(request: &Request, owed: Option<&Path>) -> Result<Option<bool>, ActivityError> {
+    let linked = hold::take_again(request, owed).map_err(|error| match error {
         FormatError::Stands { .. } => held_by(request),
         error => classified(error),
     })?;
     let path = request.result();
     match fs::symlink_metadata(path) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(classified(FormatError::io(path, error))),
-        Ok(_) => {
-            sync_directory(path).map_err(classified)?;
-            if linked || UpdateResult::read(path).is_ok_and(|result| result.id == request.id()) {
-                hold::release(request).map_err(classified)?;
-            }
-            let ended = format!(
-                "{}: an entry stands at the result's path, so this update lays, applies and \
-                 writes nothing there",
-                path.display()
-            );
-            Err(ActivityError::application(
-                ApplicationFailure::non_retryable(ended),
-            ))
-        }
+        Ok(_) => Ok(Some(linked)),
     }
+}
+
+/// The steps of [`take_path`] behind an entry that stands at the result's path.
+fn clear(request: &Request, linked: bool) -> Result<(), FormatError> {
+    let path = request.result();
+    sync_directory(path)?;
+    if linked || UpdateResult::read(path).is_ok_and(|result| result.id == request.id()) {
+        hold::release(request)?;
+    }
+    Ok(())
+}
+
+/// The end at once of an activity behind an entry at the result's path, with `more` behind it.
+fn occupied(request: &Request, more: &str) -> ActivityError {
+    let ended = format!(
+        "{}: an entry stands at the result's path, so this update lays, applies and writes \
+         nothing there{more}",
+        request.result().display()
+    );
+    ActivityError::application(ApplicationFailure::non_retryable(ended))
 }
 
 /// The end at once of an activity under a hold that is not its request's, with its holder named.
@@ -600,8 +619,13 @@ fn staged(
     instruction: &str,
     limit: Duration,
 ) -> Result<Result<PathBuf, RunError>, ActivityError> {
-    if bound.is_some_and(|bound| bound.until <= Instant::now() || (bound.gone)()) {
-        let late = format!("the attempt ended ahead of the {stage} command's start");
+    let ended = match bound {
+        Some(bound) if bound.until <= Instant::now() => Some("the attempt's deadline passed"),
+        Some(bound) if (bound.gone)() => Some("the engine let the attempt go"),
+        _ => None,
+    };
+    if let Some(ended) = ended {
+        let late = format!("{ended} ahead of the {stage} command's start");
         return Err(ActivityError::application(ApplicationFailure::new(late)));
     }
     let dir = stage_directory(request, stage)?;
@@ -690,35 +714,26 @@ fn ridden<T, E: Curable>(
     }
 }
 
-/// An application's take of its hold, by [`take_path`], within `bound`, ridden out by [`ridden`]:
-/// what it leaves of the attempt's 60 seconds to the command. A further try writes the request's
-/// own line again by [`hold::renew`], so none counts the hold as made by a later sync alone, and
-/// syncs each directory up to the deepest that stood ahead of the first. A failure beside an entry
-/// at the result's path is no fault to ride out: that entry ends the application.
+/// An application's take of its hold, as [`take_path`] makes it, within `bound`, ridden out by
+/// [`ridden`]: what it leaves of the attempt's 60 seconds to the command. A further try writes the
+/// request's own line again by [`hold::renew`], so none counts the hold as made by a later sync
+/// alone, and syncs each directory up to the deepest that stood ahead of the first. An entry seen
+/// at the result's path ends the application, whatever meets the steps behind it.
 fn taken(request: &Request, bound: Option<Bound<'_>>) -> Result<Duration, ActivityError> {
     let (begun, mut again) = (Instant::now(), false);
-    let (from, upto) = (request.beside(), &deepest_standing(request.beside()));
-    let retake = || {
+    let stood = deepest_standing(request.beside());
+    let seen = ridden(bound, ACTIVITY_TIMEOUT, |_| {
         holds_directory(request)?;
-        hold::renew(request).map_err(classified)?;
-        take_path(request)?;
-        sync(Durable::Directories { from, upto }).map_err(classified)
-    };
-    ridden(bound, ACTIVITY_TIMEOUT, |_| {
         let further = std::mem::replace(&mut again, true);
-        let took = if further {
-            retake()
-        } else {
-            take_path(request)
-        };
-        took.map_err(|error| match error {
-            ActivityError::Application(e) if request.result().symlink_metadata().is_ok() => {
-                let ended = ApplicationFailure::non_retryable(e.source_error().to_string());
-                ActivityError::application(ended)
-            }
-            error => error,
-        })
+        if further {
+            hold::renew(request).map_err(classified)?;
+        }
+        take_and_look(request, further.then_some(&*stood))
     })?;
+    if let Some(linked) = seen {
+        let failed = clear(request, linked).err().map(|e| format!("; {e}"));
+        return Err(occupied(request, &failed.unwrap_or_default()));
+    }
     Ok(ACTIVITY_TIMEOUT.saturating_sub(begun.elapsed()))
 }
 
@@ -1421,7 +1436,7 @@ mod tests {
         let ahead = stage(now + std::time::Duration::from_secs(60));
         let started = fs::read_to_string(&ran).unwrap_or_default();
         fs::remove_dir_all(&dir).unwrap();
-        let expected = "the attempt ended ahead of the apply command's start";
+        let expected = "the attempt's deadline passed ahead of the apply command's start";
         assert_eq!((late.as_str(), runs), (expected, false));
         assert!(ahead.is_ok(), "{ahead:?}");
         assert_eq!(started, "started\n");
@@ -2537,7 +2552,7 @@ mod tests {
     /// its sync failed and the entry went meanwhile; an attempt that the engine lets
     /// go inside its take starts nothing behind it; a link that came to stand at `holds` ends the
     /// further try with nothing written behind it; and where the take made `x/y`, a further try
-    /// behind the failed sync of `x` syncs `x` again ahead of its link and of the applier. Rejects a riding-out
+    /// behind the failed sync of `x` syncs `x` again ahead of its link and the applier. Rejects one
     /// that forgets what its earlier try saw or made, and one that asks the engine at waits alone.
     #[test]
     fn a_further_take_keeps_what_the_first_one_saw_and_made() {

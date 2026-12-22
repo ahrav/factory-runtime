@@ -7,17 +7,24 @@ rows stand on issues 144, 147 and 107. Four choices in them are this change's:
 
 - A further try of an application's take puts the hold's own line anew in the
   place of the one that stands, by a staged file synced and renamed over it. It
-  does not free the path first. It looks and renames under a lock of `holds`,
-  and a release looks and removes under the same lock, so neither acts on a
-  later request's hold. This changes the entry of issue 77, whose release took
-  no lock and could remove a later holder's hold where it hung.
+  does not free the path first. Behind the staged file's sync it looks again and
+  renames under a lock of `holds`, and a release looks and removes under the
+  same lock, so neither acts on a later request's hold. A release that hangs
+  there holds back the others of its directory. This changes the entry of
+  issue 77, "One update holds a result's path, from its take to its reply",
+  whose release took no lock and could remove a later holder's hold where it hung.
 - An entry of `assignments` that is no directory does not refuse a `request`:
   no instruction can stand under it.
-- A worker whose host does not report its umask starts, since it cannot tell
-  what that takes off. The kernel still applies it, so such a worker under a
+- A worker ends at its start under a umask that takes off an owner bit. One
+  whose host does not report its umask starts, since it cannot tell what that
+  takes off. The kernel still applies it, so such a worker under a
   umask that masks an owner bit can make entries that it cannot use.
 - The command behind an application's take has what the take left of the
   attempt's 60 seconds, where the entry of issue 126 did not take that off.
+
+A report that does not decode changes what the task that reads it commands, so
+an update whose history holds one does not cross this change in either
+direction behind that task; no path for the earlier reading is written.
 
 **Reason:** each fault either spent an attempt with no command run, hid a
 conflict or a held path behind an error that is tried again, or was told as an
