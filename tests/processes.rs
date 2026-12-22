@@ -1510,11 +1510,22 @@ fn a_run_that_cannot_start_is_an_io_error() {
         run(&empty, "# Nothing\n", dir.path()),
         Err(RunError::Io(_))
     ));
+    // A command with no word reaches no start, and leaves no attempt.
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
     let missing = dir.path().join("no-such-program");
-    match run(&[&missing], "# Nothing\n", &dir.path().join("stage")) {
+    let command = [missing.as_os_str(), OsStr::new("--an-argument")];
+    match run(&command, "# Nothing\n", &dir.path().join("stage")) {
         Err(RunError::Io(error)) => assert_eq!(error.kind(), std::io::ErrorKind::NotFound),
         other => panic!("expected an I/O error, found {other:?}"),
     }
+    // No process wrote the attempt's output, so the runner wrote there the program and the
+    // cause, and no argument. Rejects a runner that leaves the output empty.
+    let said = fs::read_to_string(dir.path().join("stage/attempt-1/output.log")).unwrap();
+    let told = format!(
+        "the runner did not start {}: No such file or directory (os error 2)\n",
+        missing.display()
+    );
+    assert_eq!(said, told);
     assert!(matches!(
         run(&["true"], "# Nothing\n", Path::new("")),
         Err(RunError::Io(_))

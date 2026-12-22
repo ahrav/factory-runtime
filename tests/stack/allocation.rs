@@ -140,10 +140,6 @@ impl Case {
         fs::read_to_string(self.path("out.json")).expect("read the read-out")
     }
 
-    fn log(&self, name: &str) -> String {
-        fs::read_to_string(self.path(&format!("{name}.log"))).expect("read a log")
-    }
-
     /// Waits until the worker has completed a task of the allocation, which the case fails where
     /// none is at `until`, and returns the paths of the changes that stand in the history ahead of
     /// its first started task, in the history's order, with that task's time.
