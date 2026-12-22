@@ -146,8 +146,9 @@ fn a_run_the_runner_stops_at_its_bound_ends_unknown() {
     let (dir, request) = request_in_a_directory("stopped");
     let command = ["sh", "-c", "sleep 5"].map(str::to_owned);
     let bound = Duration::from_secs(1);
-    let applied = run_applier(&command, &request, APPLY, "# Apply\n", bound);
-    let verified = run_stage(&command, &request, VERIFY, "# Verify\n", bound, reading);
+    let (apply, verify) = ("# Apply\n", "# Verify\n");
+    let applied = run_applier(&command, &request, APPLY, None, apply, bound);
+    let verified = run_stage(&command, &request, VERIFY, None, verify, bound, reading);
     fs::remove_dir_all(&dir).unwrap();
     let stopped = "it was stopped at its bound";
     let applied = applied.expect_err("the applier ran past its bound");
@@ -423,7 +424,14 @@ fn a_refused_signal_at_the_leaders_end_fails_the_run() {
     for (name, command) in cases.into_iter().chain([("silent", silent)]) {
         let (dir, request) = request_in_a_directory(&format!("applied-{name}"));
         let applied = refusing(&refused, false, || {
-            run_applier(&command, &request, APPLY, "# Apply\n", ACTIVITY_TIMEOUT)
+            run_applier(
+                &command,
+                &request,
+                APPLY,
+                None,
+                "# Apply\n",
+                ACTIVITY_TIMEOUT,
+            )
         });
         fs::remove_dir_all(&dir).unwrap();
         let Err(ActivityError::Application(failure)) = applied else {
@@ -454,6 +462,7 @@ fn a_refused_signal_at_the_leaders_end_fails_the_run() {
                 &command,
                 &request,
                 VERIFY,
+                None,
                 "# Verify\n",
                 ACTIVITY_TIMEOUT,
                 reading,
@@ -551,7 +560,14 @@ fn an_application_with_an_error_behind_its_start_ends_unknown_and_holds_back_ano
         let (dir, request) = request_in_a_directory(&format!("{course}-at-apply"));
         let command = ["sh", "-c", script, "stage"].map(str::to_owned);
         let applied = refusing(&[refused], false, || {
-            run_applier(&command, &request, APPLY, "# Apply\n", ACTIVITY_TIMEOUT)
+            run_applier(
+                &command,
+                &request,
+                APPLY,
+                None,
+                "# Apply\n",
+                ACTIVITY_TIMEOUT,
+            )
         });
         fs::remove_dir_all(&dir).unwrap();
         let ended = acted(Err(reported_by(applied.expect_err("the run failed"))));

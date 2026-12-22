@@ -1,6 +1,6 @@
-//! The reading rules that the request, the holders file and the result share: one JSON object
-//! whose `version` is 0, read field by field so that every refusal names its field; and the
-//! RFC 3339 form of a moment.
+//! The reading rules that the request, the holders file, the limits' file and the result share:
+//! one JSON object whose `version` is 0, read field by field so that every refusal names its
+//! field; and the RFC 3339 form of a moment.
 
 use serde::de::{Deserialize, Deserializer, MapAccess, Visitor};
 use serde_json::value::RawValue;
@@ -9,13 +9,13 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{error, fmt, io};
 
-/// The one version of the request, the holders file, the result and the record. The value 0 commentlint: allow(JUDGE)
-/// names what a release states in `docs/contract/v0.md` for the request and the result; the commentlint: allow(JUDGE)
-/// holders file and the record's read-out stand outside that contract. The value promises commentlint: allow(JUDGE)
-/// nothing from one release to the next. commentlint: allow(JUDGE)
+/// The one version of the request, the holders file, the limits' file, the result and the record. commentlint: allow(JUDGE)
+/// The value 0 names what a release states in `docs/contract/v0.md` for the request, the result commentlint: allow(JUDGE)
+/// and the limits' file; the holders file and the record's read-out stand outside that contract. commentlint: allow(JUDGE)
+/// The value promises nothing from one release to the next. commentlint: allow(JUDGE)
 pub(crate) const VERSION: u64 = 0;
 
-/// Why a request, holders or result file was refused, or could not be read or written.
+/// Why a request, holders, limits' or result file was refused, or could not be read or written.
 #[derive(Debug)]
 pub enum FormatError {
     /// The file could not be read or written, or its path names no result: a path that ends
@@ -166,6 +166,21 @@ impl Fields {
         })
     }
 
+    /// Takes a field that must hold a whole number of 1 or more.
+    pub(crate) fn positive(&mut self, name: &str) -> Result<u64, FormatError> {
+        let found = self.0.remove(name).ok_or_else(|| refuse(name, "missing"))?;
+        match serde_json::from_str::<u64>(found.get()) {
+            Ok(number) if number > 0 => Ok(number),
+            _ => Err(refuse(
+                name,
+                format!(
+                    "expected a whole number of 1 or more, found {}",
+                    found.get()
+                ),
+            )),
+        }
+    }
+
     /// Takes a field that must hold a list of JSON objects, each read as the file is, with no
     /// version of its own, and returns each with its place, `<name>[<n>]`, where the first
     /// entry's `n` is 0: a repeated field of an entry is refused here, and an entry that is no
@@ -248,9 +263,10 @@ pub(crate) fn check_id(field: &str, value: &str) -> Result<(), FormatError> {
     }
 }
 
-/// The rule of every string of the request, the holders file and the result: not empty, and free commentlint: allow(JUDGE)
-/// of NUL, which no path or process argument can carry. The readers hold a file's strings to it, commentlint: allow(JUDGE)
-/// and the request's reader holds the path it is handed to it as well. commentlint: allow(JUDGE)
+/// The rule of every string of the request, the holders file, the limits' file and the result: commentlint: allow(JUDGE)
+/// not empty, and free of NUL, which no path or process argument can carry. The readers hold a commentlint: allow(JUDGE)
+/// file's strings to it, and the request's and the limits' readers hold the path they are handed commentlint: allow(JUDGE)
+/// to it as well. commentlint: allow(JUDGE)
 pub(crate) fn holds_string(text: &str) -> bool {
     !text.is_empty() && !text.contains('\0')
 }
