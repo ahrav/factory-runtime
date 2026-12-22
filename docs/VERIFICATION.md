@@ -328,6 +328,110 @@ stage names it, removes nothing and fails ahead of any open that could wait; so 
 whose tree tracks a symbolic link, by the link's name, and a merge base that git fails to compute
 for another reason than no common commit, by git's own line.
 
+## The cutover and the rollback rehearsed
+
+### The case
+
+The case, `rehearsal::an_update_moves_between_the_two_builds_each_way_and_applies_once` in
+`tests/stack/rehearsal.rs`, is a second user of the two builds that the stage above hands the
+tests: it builds nothing, and it reads the earlier build's program through the replay module's
+constant. With that program it runs one update forward, the earlier build first, and one back,
+the head first, side by side, each with its own id, namespace and directory; with none it runs
+one update on the head alone. One function runs each update over two programs, `first` and
+`second`, with the example's request under its own id and deadlines of 20 seconds for the duty
+and 30 for the request; the request's deadline bounds each wait. Each step's message names its
+number:
+
+1. `first`'s worker starts on the case's applier, and `first`'s `request` starts the update,
+   with the owner `ada` and the successor `lin`.
+2. `first`'s `answer` in the owner's name under version 1 ends at status 0.
+3. The applier changes the target and kills the worker: the worker ends with no status 0, the
+   request's line stands once in the target, and the history holds one application with no end.
+4. The update's sticky task queue is reset, and `second`'s `transfer` to the successor,
+   expecting version 1, is sent with no worker running.
+5. Behind a made delay of 2 seconds `second`'s worker starts; the transfer ends at status 0, and
+   its line names version 2 and the successor in the words of the build that sent it: the head's
+   `version 2, moving to lin`, or, from the earlier build, that or `version 2, held by lin`.
+6. `request` ends at status 0, with no failed or timed-out workflow task in the history, and the
+   transfer's acceptance stands in the first workflow task that the second worker completed. The
+   made delay of step 5 orders the two process starts alone: a failure at step 6 with the message
+   that the transfer was not accepted in the second worker's first task, on a loaded host, is
+   the delay's, and names no fault of the pair.
+7. The target stores version 2.
+8. `first`'s application instruction, which the applier kept, runs once more through the case's
+   applier: status 3, an evidence that states version 1 and the stored 2, and the target and its
+   stored version unchanged.
+9. The line stands once, read ahead of step 8's late application, the result is `completed` in
+   the owner's name, and the history holds one application, scheduled for one attempt of the
+   engine's.
+10. The closed record holds version 1 with the owner and version 2 with the successor,
+    installed; one answer, under version 1, `counted`; and the application under 1 with the
+    owner `unknown`, the install and the read under 2 with the successor `completed`, the read
+    finding the change `present`.
+11. The first workflow task behind the stop went to the workflow's own queue, and each workflow
+    task was completed by the worker of its side of the stop, read from the process id by which
+    the history names the worker that completed it.
+12. Beside those runs one duty closes at a failed application under the earlier build, or under
+    the head where no earlier build is given; that build's worker and `record`, and then the
+    head's, read it out. The head's read-out holds every member of the earlier build's with an
+    equal value at every depth: lists are of equal length and compared entry by entry, and an
+    object may hold further members, so a build whose read-out gained a member passes. Where the
+    two are one build, the read-outs are equal bytes. A build that does not replay the duty, drops
+    or renames a member, changes a value, or lists an entry more or fewer fails here. The
+    comparison has a plain check of its own on four made pairs
+    (`a_read_out_holds_an_earlier_one_with_further_members_and_no_other_difference`).
+
+A second case of the file,
+`a_duty_closed_behind_a_failed_laying_or_resolution_reads_out_with_that_end_under_the_head`, reads
+two duties out under both builds that closed at the assignment, behind a laying that met other bytes
+at its instruction's name and behind an address with no holder. The head lists that end in
+`instructions` as `failed` (issue 154), where a build ahead of it lists none, so step 12's
+comparison would fail on such a duty by the lists' lengths; the case holds the head's one entry
+and, by that comparison, every other member.
+
+The case's applier hands the instruction, its change taken out, to the example's applier, which
+compares the stated version with the stored one and stores an admitted one, and ends at that
+applier's status where it is above 0. Behind status 0 an instruction that holds a change appends
+the request's line with no look at the target, and behind its first append, which it marks by a
+file, it keeps the instruction and kills the worker whose process id the case wrote. So a second
+admitted application shows as a second line, and the kill falls behind the change of the target
+and ahead of the acknowledgement.
+
+Both builds of a pair that holds the worker that keeps no run (issue 122) hand no task to a
+queue of a worker's own, so there the reset of step 4 changes nothing and step 11's queue holds
+under any build; the reset serves an earlier build that keeps runs. That each task's worker is
+the one of its side of the stop rests on the worker ids.
+
+### What the case shows
+
+Across the two builds, each way: the line once and one attempt of the application (P4); the
+raised version stored at the target, and the former holder's late application refused there
+with both versions in its evidence and the target's bytes unchanged (P5); the application whose
+acknowledgement was lost read ahead of any application under the raised version and not applied
+again (P6); one holder for each of the two versions, and each workflow task completed by the
+worker of its side of the stop, with 0 failed and 0 timed-out tasks (P7). The pull request that
+brought the case showed it failing against three planted defects, one changed line each: the
+example's applier storing no admitted version, at step 7; its comparison with the stored version
+never true, at step 8; and the record's step opening no read where one is due, at step 6 of the
+run whose second worker is the head's, where the update waits for the successor's answer behind
+the install and `request` ends at no status 0 inside the request's deadline.
+
+### What the case does not establish
+
+- One update each way, moved by one transfer at one place, the application of the owner's
+  answer; a crossing at any other wait, and a move by the duty's deadline.
+- A pair of two releases: the head's pair holds the duty contract in both builds, and a
+  pair whose `src/` is equal shows the harness alone, as the stage's line says.
+- A crash of the server or of the database, a second engine, and more than one host.
+- Writers at the target that overlap: the case's append runs outside the example applier's
+  lock, and the late application runs once, behind the update's end.
+- An action under the version that the target stores already: the case runs none, so an
+  applier that refuses the standing version as well passes it; the applier's plain tests
+  (`tests/processes.rs`) hold that admission.
+- Equal lists of the two runs' histories: the case compares none, so a pair whose commands
+  differ in their order alone, which the engine refuses in no task, passes it; the replay's case
+  above compares the lists.
+
 ## The two transitions
 
 The duty contract names two high-risk transitions: the transfer of authority, and the boundary
@@ -371,6 +475,14 @@ or no deadlines in its request, fails the check by the map.
    taking the next version or counting its holder's answer. To a duty that
    was closed ahead of the step, the listing is admitted in the task that fixed its result
    alone, by the moment of that fix, whatever else is stamped in its millisecond.
+   Unit (b) of issue 154 adds two kinds of entry. A failed entry (`outcome` `failed`, with its
+   `reason`) is the end of a laying that `open` named under a version its name held: its own end
+   with no file laid, or the end of a laying that a step of its task stopped naming, by the
+   deadline that bounds its tries or behind the engine's end of those tries. A resolution's entry,
+   with no holder and no file, stands under version 1 by the resolution's end that found no holder,
+   where no name holds the duty. No entry repeats a laying's end that stands. A laying's entry of
+   `open` carries a `reason` only once the engine ended its tries, by the step's own end or as the
+   record ahead of the step shows it, and the reason leaves with the laying.
    The read-out's `open` states a laying by its name and an install, an application or a read
    by its kind, with no version and no entry number. So the model takes a laying that `open`
    names as the holder's by that name, and an install, an application or a read as the open

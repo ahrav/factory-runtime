@@ -47,6 +47,7 @@ async fn refused_transfers(case: &Case, id: &str, tasks: usize, until: Instant) 
         let input = Transfer {
             to: "ada".to_owned(),
             expect: 1,
+            token: "t-1".to_owned(),
         };
         let options = WorkflowExecuteUpdateOptions::default();
         let sent = handle.execute_update(DashboardUpdate::transfer, input, options);

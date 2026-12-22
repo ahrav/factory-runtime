@@ -76,12 +76,16 @@ async fn beside(case: &Case, id: &str, count: usize, example_id: &str) -> TempDi
     let mut readers: Vec<Process> = (0..count).map(read).collect();
     let (mut reads, mut example, mut answer, mut until) = (0, None, None, None);
     let mut waited = 0;
-    let timeout = format!("no worker gave the record of request {id} in 15s\n");
+    let timeout = format!(
+        "request {id}: no worker gave the record in 15s; a running worker of the namespace {} \
+         returns the record, of an ended update as well\n",
+        case.namespace
+    );
     loop {
         for (k, reader) in readers.iter_mut().enumerate() {
             if let Some(status) = reader.child.try_wait().expect("look at a read") {
                 let said = case.log(&format!("read-{k}"));
-                let late = status.code() == Some(1) && said.ends_with(&timeout);
+                let late = status.code() == Some(3) && said.ends_with(&timeout);
                 assert!(late || status.success(), "a read: {status}:\n{said}");
                 *if late { &mut waited } else { &mut reads } += 1;
                 fs::remove_file(case.path(&format!("read-{k}.log"))).expect("remove a log");
