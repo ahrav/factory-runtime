@@ -66,6 +66,8 @@ const HOST: &str = "stand-in-host";
 const STAND_IN: &str = r#"#!/usr/bin/env bash
 name=$(basename "$0")
 echo "$name $*" >>"$STAND_IN_WORLD/calls"
+# What the variable of a build's commit held at a call of cargo, apart from the calls.
+[ "$name" != cargo ] || echo "$1 ${FACTORY_RUNTIME_COMMIT-unset}" >>"$STAND_IN_WORLD/commits-named"
 # Each program but flock records it where it holds the cache's lock open. ls prints an error
 # for a descriptor that closes between its listing and its look, and the cases read the output.
 [ "$name" = flock ] || ! ls -l "/proc/$$/fd" 2>/dev/null | grep -q 'replay\.lock$' ||
@@ -1323,9 +1325,15 @@ fn a_run_on_an_empty_cache_fetches_the_archive_from_its_release_and_caches_it() 
 /// the package's artifacts nor lays the tree with the time of its laying; that builds `HEAD` or
 /// reads no variable; that goes on without a program that was not built or behind a variable
 /// that names no commit; and that passes over a clone with no first parent without its line.
+/// The earlier build is given its own commit in `FACTORY_RUNTIME_COMMIT`, and each other call of
+/// cargo the caller's value (issue #156): rejects a stage that names the caller's commit to the
+/// earlier build, or the earlier one to the head's.
 #[test]
 fn the_tests_get_a_copy_of_the_program_built_from_the_named_commit() {
-    let world = world("built");
+    let mut world = world("built");
+    world
+        .vars
+        .push(("FACTORY_RUNTIME_COMMIT", "the-callers".into()));
     let replay = world.dir.join("cache/replay");
     // The words of the program that the tests were handed.
     let handed = |calls: &str| {
@@ -1378,6 +1386,24 @@ fn the_tests_get_a_copy_of_the_program_built_from_the_named_commit() {
     for (case, code, start, program, kept) in steps {
         let (status, output, calls) = world.next(case);
         assert_eq!(status, Some(code), "{case}: {output}");
+        let named = world.dir.join("commits-named");
+        let told = fs::read_to_string(&named).expect("the commits named to cargo");
+        fs::remove_file(named).expect("clear the commits named");
+        for (call, commit) in told.lines().filter_map(|told| told.split_once(' ')) {
+            let built = match case {
+                "base-other" => OTHER,
+                "base-no-worker" => NO_WORKER,
+                _ => FIRST_PARENT,
+            };
+            let expected = if call == "build" {
+                built
+            } else {
+                "the-callers"
+            };
+            assert_eq!(commit, expected, "{case}: cargo {call}");
+        }
+        let builds = told.lines().any(|told| told.starts_with("build "));
+        assert_eq!(builds, calls.contains("cargo build "), "{case}: {told}");
         let line = line(&output).unwrap_or_default();
         assert!(line.starts_with(&start), "{case}: {output}");
         // The program holds the names of the files of the tree it was built from.

@@ -131,7 +131,8 @@ as container PID 1, with the worker as its child; forward the stop to the worker
 ships no unit file. A worker that ends by another cause than SIGTERM, SIGINT or SIGHUP starts
 nothing again by itself: until a worker of the namespace runs, the update stays open. A worker that
 waits outlives a restart of the server and polls again by itself, but an application that ends while
-the server is away is lost to it; a `request` whose wait meets the server's absence ends at status 3,
+the server is away can be lost to it; a `request` whose wait meets the server's absence can end at
+status 3,
 the outcome not known, with the line that names `record`. The engine counts a pause of
 its own, of its database or of the worker's link to it as the silence of each command that runs
 then: a working application outlasted a pause of 4 seconds of the database in the stack's case,
@@ -194,10 +195,13 @@ where its `request` ends ahead of the reply, and its result
 stands at the request's `result` path once a worker has replied, save where the reply's own
 writing meets an end that no further try changes, as another request's result at that path: a
 `request` that waited ends then at status 3, no outcome of this run, with a line that says what
-stands there, and a result of its own need not stand at the path. The owner `ada` finds an
+stands there, how the engine ended the update and by what cause, that a result need not stand at
+that path, and that `record` shows what the update did to the target, which can hold the change.
+The owner `ada` finds an
 instruction in `assignments/ada/dashboard-update-1.md` and answers with the third command once it
 stands. By hand, the owner answers inside the request's `duty_deadline_seconds`, 20 in the
-shipped request, or answers as the successor from `assignments/lin/<id>.md` with its
+shipped request, behind which an answer in `ada`'s name counts for nothing though `answer` ends
+at status 0, or answers as the successor from `assignments/lin/<id>.md` with its
 `--authority 2`. While it waits for the instruction and while it waits for the reply, the script
 ends where
 the worker or `request` ends first: it asks for each of the two by a `kill -0` of its own, since a
@@ -206,7 +210,8 @@ an INT or a TERM into an exit, since a shell such as dash ends on such a signal 
 trap, and `request`, started in the background, takes no INT. Where the assignment is still open
 when the duty's deadline takes effect in a worker's task, the deadline hands the duty to the
 successor `lin` under the next authority version, with an instruction of its own. Both deadlines
-count from the moment the server accepts the request, by the engine's time, which the host that
+count from the moment the server accepts the request, and the line of `request` behind its start
+names both. The deadlines count by the engine's time, which the host that
 serves the engine keeps: that host's clock is slewed and never stepped while an update is open,
 since a step of it moves both deadlines and the heartbeat's timeout of an action on the target.
 A step moves neither an attempt's latest start, counted on the worker's monotonic clock from the
@@ -221,8 +226,15 @@ own at that path, and then it says what stands there, where it saw no end of it 
 or the server gave no answer to the wait, and then it says where the result stands or will
 stand, and where it started no update or its start got no answer. The same
 file asks again: a later `request` of it starts nothing, ends at status 3, and says whether the
-update of its id is open or how it ended; `record` shows how it stands. A request of a new `id`,
-once the server admits it and its result's path is free, starts the change a second time. The
+update of its id is open or how it ended, behind a failed assignment or an `effect` of `absent`
+also what a further update of the change takes once this one has ended, a new `id` among it,
+behind `applied` or `unread` that the target is read, once no applier of that update can write,
+ahead of any further request (part 3 of [the contract](docs/contract/v0.md)), and from a copy of
+the file in
+another directory the result's path that the update's own request named; `record` shows how it
+stands. A request of a new `id`, once the server admits it and its result's path is free, is a
+new change to the applier, which applies it again where it stands: behind `applied` and `unread`
+read the target first. The
 result names the failed stage,
 and the stages
 leave their files: a failed application or verification leaves each run's instruction and output,
@@ -295,9 +307,11 @@ nothing. A start of an attempt that the host refuses, for want of a thread, is a
 and runs nothing later, and an attempt whose work begins once the time the engine allowed it
 has passed, counted on the worker's monotonic clock from the work's arrival, starts no command.
 What an applier or a verifier prints stays in `output.log` in its attempt's directory,
-`runs/<id>/apply/attempt-<n>` or `runs/<id>/verify/attempt-<n>` beside the result. Where a
+`runs/<id>/apply/attempt-<n>` or `runs/<id>/verify/attempt-<n>` beside the result, behind one line
+of the runner's. Where a
 command does not end at status 0 or writes no evidence, its stage's failure in the engine's history
-holds the command's end and that file's path, and no line of the output.
+and the worker's line on its standard error hold the command's end and that file's path, and no
+line of the output ("Operating a worker").
 When a script has run to its limit, the worker sends SIGKILL to the process group of the applier or
 the verifier. The limit is what is left of the attempt's 60 seconds when the making that starts the
 script begins, the time that earlier makings of the same attempt rode out taken off, and the worker
@@ -380,7 +394,8 @@ namespace keeps the closed update, and `request` refuses a result that stands at
 instruction stands under `assignments/` beside the result, and ends at
 status 3 where that lookup fails other than on a missing entry, so `runs` must be searchable by
 the user that runs `request`. So a rerun in the directory of an earlier run takes, beside the
-new id, another `result`, or the earlier result moved away. A second `request` of the file starts
+new id, another `result`, or, once the earlier update has ended, its result moved away. A second
+`request` of the file starts
 nothing and says how the update of its id stands, while the server's namespace still holds that
 update or its result or its `runs/<id>` still stands.
 
@@ -470,8 +485,8 @@ name, is tried until its holder's deadline and no further. A reply's system erro
 not cure keeps the update open until it is ended from outside. While a result waits for its
 disk the duty is outside a safe pause. An update that v0.1.0 resolved from a holders file to a
 name of over 200 bytes replays on this build, as one run between the two showed; this build's
-worker refuses such a holders file at its start. An update that v0.1.0 moved by a transfer over
-an open application or an open verification, its install returned, does not replay on this build:
+worker refuses such a holders file at its start. An update that v0.1.0 moved by a transfer, at its
+assignment as over an open application or an open verification, does not replay on this build:
 [docs/UPGRADING.md](docs/UPGRADING.md) gives its signs and the way back. The record's timers are
 relative: the server counts
 each from the completion of the
@@ -985,6 +1000,65 @@ closing duty, an action of unknown end that no read behind
 it settled and the wait for a next attempt behind a failed one among them. It
 starts nothing and changes no file. [docs/MIGRATION.md](docs/MIGRATION.md) gives the layout,
 what a checkpoint carries, each line, and what a safe pause is.
+
+## Operating a worker
+
+1. **What to read for a failed update.** The result names the failed stage and, behind an
+   application, its effect. For an attempt that failed, the worker that ran it wrote one line on
+   its standard error, `factory-runtime: request <id>: <what> failed at attempt <n>: <why>`, with no
+   number where the attempt left no directory:
+   `lay`, `resolve` and `reply` are the runtime's own writes, numbered by the engine's attempt, and
+   `tried no more` marks one that no try cures; `install`, `apply` and `verify` are the scripts',
+   numbered by the attempt's directory `runs/<id>/<what>/attempt-<n>` beside the result, whose
+   `output.log` holds what the script printed behind one line with the worker's process id and
+   working directory. `record` shows each action's outcome and each refused answer's reason. Part 6
+   of the contract names the attempts that write no line and the lines that are lost: read `record`
+   and the update's history at the engine there.
+2. **A worker's restart.** Stop it by SIGTERM, SIGINT or SIGHUP, sent to its process alone: it polls
+   for no new task, reports the scripts it runs and ends at status 0 where that drain completes ("The
+   worker and its stop"). Wait for that end ahead of any
+   kill: a script's limit is at most 60 seconds, and the worker's syncs and report behind it have no
+   bound. An
+   open update waits for the next worker of the namespace, which replays its history: its
+   instructions and the answers the server took stand, and a deadline that passed meanwhile takes
+   effect in that worker's first task on it. A worker that is killed loses the outcome of the
+   scripts it ran, which run on with no bound: the open application ends `unknown`, and no
+   application starts behind it ahead of a read of the target. The worker started again runs in
+   the directory and with the commands of the worker it takes the place of.
+3. **The server's restart.** A worker that waits polls again by itself and needs no restart. An
+   application that ends while the server is away is lost to it, as at a kill, where its report comes
+   behind the engine's end of the attempt, and a `request` that waits can end at status 3 with the
+   outcome not known.
+4. **Several workers of one namespace.** Any of them takes any task of any update, so each is
+   started with the same two commands, in a directory where they name the same scripts, and with the
+   same holders file, and reaches the requests'
+   directories at the same paths. An update's lines spread over the workers that ran its attempts,
+   and the first line of an attempt's `output.log` names the worker's process. The worker's line at
+   its start shows both commands whole, so a credential belongs in the worker's environment or in a
+   file that a command reads, not among a command's arguments; `<instruction> <evidence>` stands
+   there for the two paths that the worker adds to each.
+5. **Another build.** `factory-runtime --version`, the worker's line at its start and the build id
+   at the engine name the build: the version, and behind a `+` the commit where the build was
+   given one. The runtime promises to replay an update's history only on the build that wrote it,
+   and the build id keeps no update to one build: the engine hands a task to whichever worker
+   polls. So start no request, wait until the engine shows no open update (item 7), stop every worker
+   of the namespace, and then start the other build's. `record` and `export` of an ended update
+   replay its history as well: take the ones you need ahead of that stop.
+6. **Ending an update.** An update ends by its reply, and no command withdraws it. A deadline settles
+   the result, and the update stays open while its reply cannot be written.
+   A termination that a client of the server sends ends it at once with no reply. So does a cancel
+   request while a laying, a resolution, an application, a verification or the reply is open, and
+   behind a failed application or read once the wait for the next attempt ends, 1 or 2 seconds;
+   while an answer or an install is awaited, the update ends once an answer counts and else at the
+   request's deadline, since no action runs behind that request. Neither
+   stops a script that runs, so the target can still change behind it, and `request` ends at
+   status 3 unless a result of its own id stands at its path.
+7. **The engine's own view.** An update is the workflow of type `DashboardUpdate` whose id is the
+   request's, on the task queue `factory-runtime-dashboard-update`; a worker's identity there is
+   `<process id>@<host name>`, and its build id is the one above. The engine ends an update with
+   no reply in four ways: terminated, cancelled, timed out, and failed, where its reply's attempts
+   failed or the workflow refused the request's file. These names stand outside the contract (its
+   part 7).
 
 ## The allocation
 

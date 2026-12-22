@@ -738,7 +738,8 @@ async fn a_failed_run_of_either_worker_ends_with_its_line() {
     within(until, fail_the_run(&mut case, TASK_QUEUE)).await;
     let mut worker = case.worker.take().expect("the worker");
     let ended = worker.wait(Instant::now() + Duration::from_secs(20)).await;
-    let line = "it\nfactory-runtime: the worker stopped: workflow activation processing failed\n";
+    let line = "<evidence>`\nfactory-runtime: the worker stopped: workflow activation processing \
+                failed\n";
     assert_eq!(ended.code(), Some(1));
     assert!(case.log("worker").ends_with(line), "{}", case.log("worker"));
 }
