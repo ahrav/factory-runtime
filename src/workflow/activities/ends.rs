@@ -306,7 +306,22 @@ extern "C" {
 /// each later one with EPERM: a host that takes one signal to a group and refuses the next, as a
 /// policy on the signal's target can. The filter holds for that thread and each thread and
 /// process it starts.
-fn refusing_after<T: Send>(taken: usize, work: impl FnOnce() -> T + Send) -> T {
+///
+/// The case ends inside `bound`, and no wait of it is longer. A reply that the kernel does not
+/// take ends the supervisor, whose close of its descriptor lets every held call go on, and fails
+/// the case with the reply's error; a panic of `work` ends the supervisor ahead of its hand-on;
+/// a `work` that has not returned by `bound` fails the case and is left to its thread.
+fn refusing_after<T: Send + 'static>(
+    taken: usize,
+    bound: Duration,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> T {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    use std::sync::{mpsc, Arc};
+    enum End<T> {
+        Worked(std::thread::Result<T>),
+        Unanswered(std::io::Error),
+    }
     let op = |code, jt, jf, k| Instruction { code, jt, jf, k };
     let (load, equal, ret, allow) = (0x20, 0x15, 0x06, 0x7fff_0000);
     let filter = [
@@ -318,43 +333,51 @@ fn refusing_after<T: Send>(taken: usize, work: impl FnOnce() -> T + Send) -> T {
         op(ret, 0, 0, NOTIFY),
         op(ret, 0, 0, allow),
     ];
-    let done = std::sync::atomic::AtomicBool::new(false);
-    let (send, listener) = std::sync::mpsc::channel::<i32>();
-    std::thread::scope(|scope| {
-        let done = &done;
-        scope.spawn(move || {
-            let fd = listener.recv().expect("the filter's descriptor");
-            let mut answered = 0;
-            while !done.load(std::sync::atomic::Ordering::SeqCst) {
-                let mut polled = Polled {
-                    fd,
-                    events: 1,
-                    returned: 0,
-                };
-                // SAFETY: `poll` reads and writes the one entry at the pointer.
-                if unsafe { poll(&mut polled, 1, 100) } < 1 || polled.returned & 1 == 0 {
-                    continue;
-                }
-                let mut held = Held::default();
-                // SAFETY: the kernel writes a held call into `held`, of the size the request names.
-                if unsafe { ioctl(fd, RECEIVE, &mut held as *mut Held) } != 0 {
-                    continue;
-                }
-                let refused = answered >= taken;
-                let answer = Answer {
-                    id: held.id,
-                    value: 0,
-                    error: if refused { -(EPERM as i32) } else { 0 },
-                    flags: if refused { 0 } else { GO_ON },
-                };
-                answered += 1;
-                // SAFETY: the kernel reads `answer`, of the size the request names.
-                unsafe { ioctl(fd, ANSWER, &answer as *const Answer) };
+    let deadline = Instant::now() + bound;
+    let done = Arc::new(AtomicBool::new(false));
+    let (send, listener) = mpsc::channel::<i32>();
+    let (ended, ends) = mpsc::channel();
+    let (unanswered, closed) = (ended.clone(), mpsc::channel::<()>());
+    let (supervised, watched) = (Arc::clone(&done), closed.0);
+    std::thread::spawn(move || {
+        let _closed = watched;
+        let Ok(fd) = listener.recv() else { return };
+        let mut answered = 0;
+        while !supervised.load(SeqCst) {
+            let mut polled = Polled {
+                fd,
+                events: 1,
+                returned: 0,
+            };
+            // SAFETY: `poll` reads and writes the one entry at the pointer.
+            if unsafe { poll(&mut polled, 1, 100) } < 1 || polled.returned & 1 == 0 {
+                continue;
             }
-            // SAFETY: the descriptor is this thread's alone, and nothing reads it behind this.
-            unsafe { close(fd) };
-        });
-        let refusing = scope.spawn(move || {
+            let mut held = Held::default();
+            // SAFETY: the kernel writes a held call into `held`, of the size the request names.
+            if unsafe { ioctl(fd, RECEIVE, &mut held as *mut Held) } != 0 {
+                continue;
+            }
+            let refused = answered >= taken;
+            let answer = Answer {
+                id: held.id,
+                value: 0,
+                error: if refused { -(EPERM as i32) } else { 0 },
+                flags: if refused { 0 } else { GO_ON },
+            };
+            // SAFETY: the kernel reads `answer`, of the size the request names.
+            if unsafe { ioctl(fd, ANSWER, &answer as *const Answer) } != 0 {
+                let _ = unanswered.send(End::Unanswered(std::io::Error::last_os_error()));
+                break;
+            }
+            answered += 1;
+        }
+        // SAFETY: the descriptor is this thread's alone, and nothing reads it behind this. Its
+        // close lets each call that the filter still holds go on, refused with ENOSYS.
+        unsafe { close(fd) };
+    });
+    std::thread::spawn(move || {
+        let worked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
             let program = Program {
                 len: u16::try_from(filter.len()).expect("a short program"),
                 filter: filter.as_ptr(),
@@ -374,11 +397,25 @@ fn refusing_after<T: Send>(taken: usize, work: impl FnOnce() -> T + Send) -> T {
             assert!(fd >= 0, "no filter: {}", std::io::Error::last_os_error());
             send.send(fd).expect("the supervisor waits");
             work()
-        });
-        let worked = refusing.join().expect("the refusing thread ends");
-        done.store(true, std::sync::atomic::Ordering::SeqCst);
-        worked
-    })
+        }));
+        let _ = ended.send(End::Worked(worked));
+    });
+    // The supervisor ends inside one poll of 100 ms behind `done`, so the wait for the work
+    // leaves 250 ms of the bound to the wait for the supervisor.
+    let end = ends.recv_timeout(bound.saturating_sub(Duration::from_millis(250)));
+    done.store(true, SeqCst);
+    let left = deadline.saturating_duration_since(Instant::now());
+    let supervisor = closed.1.recv_timeout(left);
+    assert!(
+        supervisor == Err(mpsc::RecvTimeoutError::Disconnected),
+        "the supervisor did not end inside the case's bound of {bound:?}"
+    );
+    match end {
+        Ok(End::Worked(Ok(worked))) => worked,
+        Ok(End::Worked(Err(panic))) => std::panic::resume_unwind(panic),
+        Ok(End::Unanswered(error)) => panic!("the kernel took no reply to a held kill: {error}"),
+        Err(_) => panic!("the work did not end inside the case's bound of {bound:?}"),
+    }
 }
 
 /// Runs the shell's `script` by the runner in `dir` under `limit`, through a link to the shell
@@ -672,13 +709,14 @@ fn a_refused_signal_at_the_limit_is_no_stop() {
 /// EPERM), the run is the one stopped at its limit, and the runner judges none of its files: the
 /// command wrote evidence of a read of absent ahead of its sleep of 30 seconds under a limit of 1.
 /// Rejects a runner whose refusal at the leader's end hides the stop that the host took, which
-/// then fails the run and names that evidence.
+/// then fails the run and names that evidence. The case ends inside its bound of 10 seconds.
 #[test]
 fn a_stop_that_the_host_took_stays_the_stop_behind_a_refused_signal_at_the_end() {
     let (dir, _) = request_in_a_directory("stop-then-refused");
     let script = "printf -- '- found: absent\\n' > \"$2\"; sleep 30";
-    let ran = refusing_after(1, || {
-        run_in(&dir, "stop-refused", script, Duration::from_secs(1))
+    let running = dir.clone();
+    let ran = refusing_after(1, Duration::from_secs(10), move || {
+        run_in(&running, "stop-refused", script, Duration::from_secs(1))
     });
     fs::remove_dir_all(&dir).unwrap();
     assert!(
