@@ -344,7 +344,8 @@ impl DashboardUpdate {
     }
 
     /// Takes an answer in any form of payload and judges it at once: one JSON payload of an
-    /// object with a string `name` and, where given, a whole number `authority`, each given once,
+    /// object with a string `name` of at most 200 bytes and, where given, a whole number
+    /// `authority`, each given once,
     /// answers in that name, and any other input is an answer in nobody's name, which the record
     /// refuses. A payload the SDK takes as a reference to external storage fails ahead of this
     /// handler.

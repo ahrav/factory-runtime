@@ -1209,7 +1209,7 @@ fn reasons(request: &Request, stage: Stage, effect: Option<Effect>) -> String {
 /// the update of the request `id`. The server's taking it completes nothing: the record judges
 /// it, the result's `answered_by` names whose answer counted, and the line this prints on its
 /// standard output says so. A name longer than a holder's may be is refused ahead of the
-/// connection, since no duty is ever its.
+/// connection, since no duty that this build carries is ever its.
 async fn answer(id: &str, name: &str, authority: Option<u64>) -> Result<ExitCode, String> {
     check_id("id", id).map_err(|e| format!("--request: {e}"))?;
     if let Some(long) = overlong(name) {

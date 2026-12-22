@@ -3181,7 +3181,8 @@ fn a_transfer_to_no_name_is_refused_and_changes_nothing() {
     assert_eq!(accepted().refusal(&"k".repeat(200), 1), None);
 }
 
-/// Group 2: the answer's input in each form: an object with a string `name` and a whole-number
+/// Group 2: the answer's input in each form: an object with a string `name` of at most 200 bytes
+/// and a whole-number
 /// `authority`, or no `authority`, answers in that name, an unknown field of any JSON value
 /// aside, repeated or not; any other input answers in nobody's name, and so does an object that
 /// repeats one of its two fields, the first or the last value the holder's own, which the record

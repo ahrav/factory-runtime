@@ -722,8 +722,9 @@ the record, which states the reason; the
 one input that still fails a workflow task is a payload the SDK takes as a reference to
 external storage, which it refuses ahead of every handler. A
 delivered answer or transfer, or a laid instruction, completes nothing by itself. `answer` refuses
-a name of more than 200 bytes, the bound of a holder's name, ahead of its connection; it checks
-that length and the version alone and holds no credential of a holder: whoever reaches the namespace
+a name of more than 200 bytes, the bound of a holder's name, ahead of its connection. It judges
+neither the name against the duty's holder nor the version, which the record does, and it holds no
+credential of a holder: whoever reaches the namespace
 and types the holder's name answers for the holder. Who may call it is the adopting factory's to
 decide, as part 8 of the contract has it for the server. An
 instruction is laid for whoever holds the duty, also a name the request does not hold, save a
@@ -972,8 +973,8 @@ but `open` the order of its table in part 11:
   that bounds the laying's tries, it lists the laying as `failed`, as it does a laying whose
   tries the engine ended ahead of that task, with the last try's error. The record tells
   a task by its time, so it reads two tasks at one moment as one (part 11 of the contract).
-- `answers`: each answer the update read: the name and the version it named where the answer is in
-  a name and named one, when, and `counted`, or `refused` with the reason.
+- `answers`: each answer the update read: for one in a name, that name, of at most 200 bytes, and
+  the version where it named one; when; and `counted`, or `refused` with the reason.
 - `actions`: each install, application and read of the verifier the workflow starts, each one
   attempt: its number, `install`, `apply` or `verify`, its holder and version, its start and
   end, `open`, `completed`, `failed`, `refused`, or `unknown` with the `reason` no report of its

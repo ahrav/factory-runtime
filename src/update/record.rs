@@ -190,8 +190,9 @@ impl Deadline {
 /// What reaches a record: an answer, a transfer, or the end of something it keeps open.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
-    /// An answer in this name, naming this version where it names one; or, for an answer that is
-    /// no message of the present form, the reason it is in nobody's name.
+    /// An answer in this name, naming this version where it names one; or, for an answer in
+    /// nobody's name, the reason: it is no message of the present form, it repeats a field, or its
+    /// name is longer than a holder's may be.
     Answer {
         name: Result<String, String>,
         authority: Option<u64>,
@@ -815,7 +816,8 @@ impl Record {
     /// deadline to the successor, or, last, by the close with no holder, at moments that follow
     /// one another, with each later one's install's return between its step and the next; each
     /// instruction to a version its name held at its moment behind that return and to the
-    /// request's file for that name, as text; each counted answer to a version that stood at its
+    /// request's file for that name, as text; each answer's name to a holder's bound; each counted
+    /// answer to a version that stood at its
     /// moment behind that return, under the version it counts under, a later one under a later
     /// version; `state` to the close's version; the actions to those answers, to each other, one
     /// open at a time, to that line of versions, to their counts of attempts, to the installs'

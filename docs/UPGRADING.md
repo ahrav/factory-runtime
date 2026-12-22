@@ -53,7 +53,9 @@ the holders' rules and fails the assignment, where the earlier build laid the ow
 or, at or behind the duty's deadline, installed the successor's version. And one whose application
 the earlier build started on an answer that gives its name or its version twice, which `answer`
 never sends: this build refuses that answer. The signs and the way back are those above, by a
-worker of the build that read the resolution or counted the answer. Where this build is the first
+worker of the build that read the resolution or counted the answer; the holder of a name of over
+200 bytes answers by the `answer` of v0.1.0 as well, since this build's refuses that name. Where
+this build is the first
 to read such a resolution's return, no task fails: the update fails at `assignment` with its
 result, and no worker brings it back.
 
@@ -108,14 +110,15 @@ did: each entry of `instructions` states its `outcome`, and a duty that closed b
 laying, or behind a resolution that found no holder, holds one entry more in that list, `failed`
 with the reason that the duty's history gives, where a build ahead of this rule lists none (part
 11 of [the contract's document](contract/v0.md)). So the two builds' lists differ in length there,
-and a reader that compares them entry by entry finds them unequal. An answer in a name of more
-than 200 bytes, which an earlier build's read-out gives with its name, reads out under this build
-with no name and with that reason. A case of the stack reads two
+and a reader that compares them entry by entry finds them unequal. A case of the stack reads two
 such duties out under both builds, an instruction's name that held other bytes and an address with
 no holder
 (`a_duty_closed_behind_a_failed_laying_or_resolution_reads_out_with_that_end_under_the_head`). A
 duty whose laying failed to the duty's deadline and that the successor then held gains the
-owner's entry the same way as the code reads, and no case runs that across two builds.
+owner's entry the same way as the code reads, and no case runs that across two builds. An answer
+in a name of more than 200 bytes, which an earlier build's read-out gives with its name and the
+version it named, reads out under this build with neither, refused for that length or, where it
+was read behind the duty's close, as the duty is closed. No case runs that across two builds.
 
 ## What the replay's stage shows for a pair
 
@@ -223,7 +226,9 @@ From the present build to the next one:
    of either writes the read-out that a worker of the other returns, byte for byte; `export` and
    `next` refuse the other's at status 1, with nothing written and a line that names the field
    `instructions` and in it, on the build that writes no `outcome`, ``unknown field `outcome` ``,
-   and on the build that writes one, ``missing field `outcome` ``. v0.1.0 has neither of the two
+   and on the build that writes one, ``missing field `outcome` ``. A build that bounds an
+   answer's name refuses at `answers`, by the same two commands, a text of a build that does not
+   where it holds an answer in a longer name. v0.1.0 has neither of the two
    commands. So a duty is exported, and its checkpoint read, by the build whose worker reads it
    out.
 
