@@ -596,7 +596,7 @@ fn resolved(path: &Path) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::{handed, umask_in};
+    use super::{handed, modes, umask_in};
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
@@ -634,6 +634,56 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
         assert!(child.status.success(), "{child:?}");
         assert_eq!(found.unwrap(), "644 755");
+    }
+
+    /// A request file at 600 on which an access list names one user, `user::rw-, user:<the
+    /// caller>:r--, group::---, mask::r--, other::---`, reads 640: its group bits are the list's
+    /// mask and not its group's own entry. By hand that entry is `---`, so the file lends 600 and
+    /// 700, at umask 022 in a child. Rejects a lending of the mask as the group's bits, 640 and
+    /// 750, under which each entry the runtime creates for the request is open to the group that
+    /// the request's own list denied. Skipped where the file system keeps no access list.
+    #[test]
+    fn a_request_file_with_an_access_list_lends_its_group_no_bit_that_the_list_denied_it() {
+        const CHILD: &str = "FACTORY_RUNTIME_LISTED_REQUEST";
+        if let Some(dir) = std::env::var_os(CHILD) {
+            let (dir, request) = (Path::new(&dir), Path::new(&dir).join("request.json"));
+            let read = fs::metadata(&request).unwrap().permissions().mode() & 0o7777;
+            let (files, dirs) = modes(&request, Some("{}\n"));
+            fs::write(
+                dir.join("found"),
+                format!("{read:o} lends {files:o} {dirs:o}"),
+            )
+            .unwrap();
+            return;
+        }
+        let base = std::path::absolute(std::env::temp_dir()).unwrap();
+        let dir = base.join(format!("factory-runtime-listed-{}", std::process::id()));
+        let request = dir.join("request.json");
+        fs::create_dir(&dir)
+            .and_then(|()| fs::write(&request, "{}\n"))
+            .and_then(|()| fs::set_permissions(&request, fs::Permissions::from_mode(0o600)))
+            .unwrap();
+        // The attribute of the list above: its version, then each entry's tag and bits with the
+        // id it names.
+        let (user, r) = (rustix::process::getuid().as_raw(), 0x4_0000);
+        let words = [2, 0x6_0001, !0, r | 2, user, 4, !0, r | 16, !0, 32, !0];
+        let acl: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let none = rustix::fs::XattrFlags::empty();
+        if let Err(e) = rustix::fs::setxattr(&request, "system.posix_acl_access", &acl, none) {
+            fs::remove_dir_all(&dir).unwrap();
+            return eprintln!("acl: skipped: no ACL here: {e}");
+        }
+        let child = std::process::Command::new("sh")
+            .args(["-c", r#"umask 022 && exec "$@""#, "sh"])
+            .arg(std::env::current_exe().unwrap())
+            .args(["--exact", "update::request::tests::a_request_file_with_an_access_list_lends_its_group_no_bit_that_the_list_denied_it"])
+            .env(CHILD, &dir)
+            .output()
+            .unwrap();
+        let found = fs::read_to_string(dir.join("found"));
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(child.status.success(), "{child:?}");
+        assert_eq!(found.unwrap(), "640 lends 600 700");
     }
 
     /// By hand: a status whose task name is no UTF-8 gives the umask its own line states, 022,
