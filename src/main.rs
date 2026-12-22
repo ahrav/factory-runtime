@@ -27,7 +27,7 @@ use temporalio_client::grpc::WorkflowService;
 use temporalio_client::tonic::Code;
 use temporalio_client::{
     tonic, Client, WorkflowDescribeOptions, WorkflowExecuteUpdateOptions, WorkflowExecutionStatus,
-    WorkflowGetResultOptions, WorkflowQueryOptions,
+    WorkflowGetResultOptions, WorkflowHandle, WorkflowQueryOptions,
 };
 use temporalio_common::protos::temporal::api::workflowservice::v1::{
     DescribeNamespaceRequest, DescribeWorkflowExecutionResponse,
@@ -550,86 +550,287 @@ async fn answer(id: &str, name: &str, authority: Option<u64>) -> Result<ExitCode
 }
 
 /// Hands the duty of the request `id` to `to` where it stands at the version `expect`, by one
-/// update whose id is made of the two, so the same command again returns the first outcome. It
-/// ends at 0 where the record took the next version and its holder, with a line on standard
-/// output that names the record's state and where the holder's instruction then stands. It ends
-/// at 1 with the one-line reason where the update refused it; where the namespace holds no open
-/// update of the id, saying by one question to the engine whether the update ended by its reply,
-/// the engine ended it, or the namespace holds none of the id; where the server holds no
-/// namespace of that name; and where the server refuses the call's arguments, or refuses it as a
-/// failed precondition, as it refuses each update of one duty behind its bound of updates. It
-/// ends at 3 where no outcome came: the address does not answer, the server's rate limit held the
-/// call back, none came in `TRANSFER_TIMEOUT`, or another error. Status 0 says nothing of the
-/// target.
+/// update whose id is made of the two, so the same command again returns the first outcome. Each
+/// call sends a token of its own in the update's input, and an outcome that carries another
+/// call's token is that call's, replayed: its line reads in the past tense behind the mark
+/// `replayed`. It ends at 0 where the record took the next version and its holder, with a line on
+/// standard output that names the record's state and whether an instruction is laid for the
+/// holder. It ends at 1 with the one-line reason where the update refused it, naming the version
+/// it was judged at; where the namespace holds no open update of the id, saying by one question
+/// to the engine whether the update ended by its reply, the engine ended it, or the namespace
+/// holds none of the id; where the server holds no namespace of that name; and where the server
+/// refuses the call's arguments, or refuses it as a failed precondition, as it refuses each
+/// update of one duty behind its bound of updates. It ends at 3 where no outcome came: the
+/// address does not answer, the server's rate limit held the call back, none came in
+/// `TRANSFER_TIMEOUT`, another error, or an outcome of another holder or version than this
+/// transfer's.
+///
+/// Behind a replayed refusal judged at a version below `expect`, it reads the record's
+/// authority version once, within `RECORD_TIMEOUT`; where that is `expect`, the first refusal
+/// was judged ahead of the version that now stands, and the transfer is sent once more under
+/// [`further`] id, whose outcome ends the call. Status 0 says nothing of the target.
 async fn transfer(id: &str, to: &str, expect: u64) -> Result<ExitCode, String> {
     let target = Target::from_env().map_err(|e| e.to_string())?;
-    let input = Transfer {
-        to: to.to_owned(),
-        expect,
-    };
-    let options = WorkflowExecuteUpdateOptions::builder()
-        .update_id(format!("transfer-{expect}-{to}"))
-        .build();
-    let unknown = |why: String| {
-        say(
-            io::stderr(),
-            &format!("factory-runtime: request {id}: {why}"),
-        );
-        Ok(ExitCode::from(3))
-    };
     let client = match target.connect().await {
         Err(e @ Connect(..)) => {
-            return unknown(format!(
-                "the transfer has no outcome: {e}; the same command again sends it once a server \
-                 answers there"
-            ))
+            return Ok(tell(Told::unknown(
+                id,
+                format!(
+                    "the transfer has no outcome: {e}; the same command again sends it once a \
+                     server answers there"
+                ),
+            )))
         }
         connected => connected.map_err(|e| e.to_string())?,
     };
     match ask_namespace(&target, &client).await {
         Err(status) if status.code() != Code::NotFound => {
-            return unknown(unanswered(&target.address, &status))
+            return Ok(tell(Told::unknown(
+                id,
+                unanswered(&target.address, &status),
+            )))
         }
         asked => held(&target, asked)?,
     }
     let handle = client.get_workflow_handle::<DashboardUpdate>(id);
-    let sent = handle.execute_update(DashboardUpdate::transfer, input, options);
-    let reason = match tokio::time::timeout(TRANSFER_TIMEOUT, sent).await {
-        Ok(Ok(Transferred::Accepted { version, holder })) => {
-            say(io::stdout(), &taken(id, version, &holder));
-            return Ok(ExitCode::SUCCESS);
-        }
-        Ok(Ok(Transferred::Refused { reason })) => reason,
-        Ok(Err(WorkflowUpdateError::NotFound(_))) => {
-            let standing = ask_standing(&client, id, TRANSFER_TIMEOUT).await;
-            unmoved(&target.namespace, &standing)
-        }
-        Ok(Err(e)) => match refusal(e) {
-            Ok(reason) => reason,
-            Err(WorkflowUpdateError::Rpc(status)) => {
-                return unknown(unanswered(&target.address, &status))
-            }
-            Err(e) => {
-                let e = e.to_string();
-                return unknown(format!(
-                    "the transfer has no outcome: {}; {AGAIN}",
-                    e.escape_debug()
-                ));
-            }
-        },
-        Err(_) => {
-            return unknown(format!(
-                "the transfer is neither taken nor refused yet: no outcome came in \
-                 {TRANSFER_TIMEOUT:?}; {AGAIN}"
-            ))
-        }
+    let call = Call {
+        id,
+        to,
+        expect,
+        token: token(),
     };
+    let first = match send(&handle, &call, format!("transfer-{expect}-{to}")).await {
+        Ok(outcome) => outcome,
+        Err(unsettled) => return Ok(tell(unsettle(&client, &target, id, unsettled).await)),
+    };
+    let (at, marked) = match judge(&call, &first, false) {
+        Judged::Told(line) => return Ok(tell(line)),
+        Judged::Below { judged, marked } => (judged, marked),
+    };
+    let query = handle.query(DashboardUpdate::record, (), WorkflowQueryOptions::default());
+    let stands = tokio::time::timeout(RECORD_TIMEOUT, query)
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|out| out["authority_version"].as_u64());
+    if stands != Some(expect) {
+        return Ok(tell(marked));
+    }
     say(
         io::stderr(),
-        &format!("factory-runtime: request {id}: {reason}"),
+        &format!(
+            "factory-runtime: request {id}: the first refusal of this transfer was judged at \
+             version {at}, while the version {expect} it expects stands; it is sent again, once, \
+             under its further id"
+        ),
     );
-    Ok(ExitCode::FAILURE)
+    let second = match send(&handle, &call, further(expect, to)).await {
+        Ok(outcome) => outcome,
+        Err(unsettled) => return Ok(tell(unsettle(&client, &target, id, unsettled).await)),
+    };
+    match judge(&call, &second, true) {
+        Judged::Told(line) | Judged::Below { marked: line, .. } => Ok(tell(line)),
+    }
 }
+
+/// The one further id of a transfer that expects `expect` and names `to`, which every caller and
+/// every repeat reuses: no first id `transfer-<n>-<name>` takes it, since `again` is no number.
+fn further(expect: u64, to: &str) -> String {
+    format!("transfer-again-{expect}-{to}")
+}
+
+/// The token of this call: the process's id and the moment of the call, in nanoseconds, which
+/// no other call of the host shares.
+fn token() -> String {
+    let since = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default();
+    format!("{}-{}", std::process::id(), since.as_nanos())
+}
+
+/// One call of `transfer`: the request's id, the name it hands the duty to, the version it
+/// expects and the call's own token.
+struct Call<'a> {
+    id: &'a str,
+    to: &'a str,
+    expect: u64,
+    token: String,
+}
+
+/// What `transfer` says and where it ends: its status, whether its line goes to standard output,
+/// and the line, which a line on standard error carries behind `factory-runtime: `.
+#[derive(Debug, PartialEq)]
+struct Told {
+    status: u8,
+    out: bool,
+    line: String,
+}
+
+impl Told {
+    /// A line at status 3, where no outcome of the transfer came.
+    fn unknown(id: &str, why: String) -> Told {
+        let line = format!("request {id}: {why}");
+        Told {
+            status: 3,
+            out: false,
+            line,
+        }
+    }
+
+    /// A line at status 1, where the update or the server refused the transfer.
+    fn refused(id: &str, why: String) -> Told {
+        let line = format!("request {id}: {why}");
+        Told {
+            status: 1,
+            out: false,
+            line,
+        }
+    }
+}
+
+/// Says `told`'s line on its stream and ends at its status.
+fn tell(told: Told) -> ExitCode {
+    if told.out {
+        say(io::stdout(), &told.line);
+    } else {
+        say(io::stderr(), &format!("factory-runtime: {}", told.line));
+    }
+    ExitCode::from(told.status)
+}
+
+/// Why a sent transfer brought no outcome of the update's own: the namespace holds no open update
+/// of the id, the update or the server refused it, with the reason, the server answered it with
+/// no outcome, or none came, with why.
+enum Unsettled {
+    NotFound,
+    Refused(String),
+    Unanswered(tonic::Status),
+    NoOutcome(String),
+}
+
+/// Sends the transfer of `call` under the update id `update_id`, with the call's token, and waits
+/// `TRANSFER_TIMEOUT` for its outcome.
+async fn send(
+    handle: &WorkflowHandle<Client, DashboardUpdate>,
+    call: &Call<'_>,
+    update_id: String,
+) -> Result<Transferred, Unsettled> {
+    let input = Transfer {
+        to: call.to.to_owned(),
+        expect: call.expect,
+        token: call.token.clone(),
+    };
+    let options = WorkflowExecuteUpdateOptions::builder()
+        .update_id(update_id)
+        .build();
+    let sent = handle.execute_update(DashboardUpdate::transfer, input, options);
+    match tokio::time::timeout(TRANSFER_TIMEOUT, sent).await {
+        Ok(Ok(outcome)) => Ok(outcome),
+        Ok(Err(WorkflowUpdateError::NotFound(_))) => Err(Unsettled::NotFound),
+        Ok(Err(e)) => Err(match refusal(e) {
+            Ok(reason) => Unsettled::Refused(reason),
+            Err(WorkflowUpdateError::Rpc(status)) => Unsettled::Unanswered(status),
+            Err(e) => Unsettled::NoOutcome(format!(
+                "the transfer has no outcome: {}; {AGAIN}",
+                e.to_string().escape_debug()
+            )),
+        }),
+        Err(_) => Err(Unsettled::NoOutcome(format!(
+            "the transfer is neither taken nor refused yet: no outcome came in \
+             {TRANSFER_TIMEOUT:?}; {AGAIN}"
+        ))),
+    }
+}
+
+/// The line and the status of a transfer that brought no outcome of its own; where the
+/// namespace holds no open update of the id, by one question to the engine.
+async fn unsettle(client: &Client, target: &Target, id: &str, unsettled: Unsettled) -> Told {
+    match unsettled {
+        Unsettled::NotFound => {
+            let standing = ask_standing(client, id, TRANSFER_TIMEOUT).await;
+            Told::refused(id, unmoved(&target.namespace, &standing))
+        }
+        Unsettled::Refused(reason) => Told::refused(id, reason),
+        Unsettled::Unanswered(status) => Told::unknown(id, unanswered(&target.address, &status)),
+        Unsettled::NoOutcome(why) => Told::unknown(id, why),
+    }
+}
+
+/// How `transfer` reads an outcome: its line and status, or a replayed refusal judged at a
+/// version below the one the call expects, with that version and the marked refusal's line.
+#[derive(Debug, PartialEq)]
+enum Judged {
+    Told(Told),
+    Below { judged: u64, marked: Told },
+}
+
+/// Reads the `outcome` of `call`, of its further id where `again`: an outcome that carries
+/// another call's token is replayed; a taken outcome of another holder or version than the
+/// call's is none of this transfer's; a replayed refusal of the first id judged below the
+/// expected version may be sent again.
+fn judge(call: &Call<'_>, outcome: &Transferred, again: bool) -> Judged {
+    let id = call.id;
+    match outcome {
+        Transferred::Accepted {
+            version,
+            holder,
+            token,
+            stage,
+        } => {
+            if holder != call.to || Some(*version) != call.expect.checked_add(1) {
+                return Judged::Told(Told::unknown(
+                    id,
+                    format!(
+                        "the server holds under this transfer's id the move of version {version} \
+                         to {holder}, which is none of this transfer's; record shows how the duty \
+                         stands"
+                    ),
+                ));
+            }
+            let line = taken(id, *version, holder, *stage, *token != call.token);
+            Judged::Told(Told {
+                status: 0,
+                out: true,
+                line,
+            })
+        }
+        Transferred::Refused {
+            reason,
+            token,
+            version,
+        } => {
+            let replayed = *token != call.token;
+            let line = match (replayed, again) {
+                (false, false) => format!("refused at version {version}: {reason}"),
+                (true, false) => format!(
+                    "replayed: an earlier call of this transfer was refused at version \
+                     {version}, where the record said: {reason}"
+                ),
+                (false, true) => format!(
+                    "the further id of this transfer is spent, refused at version {version}: \
+                     {reason}; {SPENT}"
+                ),
+                (true, true) => format!(
+                    "replayed: an earlier call spent the further id of this transfer, refused \
+                     at version {version}, where the record said: {reason}; {SPENT}"
+                ),
+            };
+            let marked = Told::refused(id, line);
+            if replayed && !again && *version < call.expect {
+                Judged::Below {
+                    judged: *version,
+                    marked,
+                }
+            } else {
+                Judged::Told(marked)
+            }
+        }
+    }
+}
+
+/// What remains behind a refusal of a transfer's further id.
+const SPENT: &str = "what remains is the record, and a move at the version that stands";
 
 /// The next step of a call that the update or the server refused as it stands.
 const REFUSED_ALIKE: &str = "the same command again is refused alike";
@@ -639,14 +840,35 @@ const AGAIN: &str =
     "the same command again returns its outcome, and record shows the version only where it was \
      taken";
 
-/// The taken line of a transfer that took `version` for `holder`: the record's state until the
-/// install of that version has returned, and where the holder's instruction then stands.
-fn taken(id: &str, version: u64, holder: &str) -> String {
-    format!(
-        "request {id}: version {version}, moving to {holder}; the record reads moving until the \
-         install has returned, and then {holder}'s instruction stands at \
-         assignments/{holder}/{id}.md beside the result, where the assignment is open"
-    )
+/// The taken line of a transfer that took `version` for `holder` with `stage` open behind it, in
+/// the past tense behind the mark `replayed` where an earlier call took it: the record's state
+/// until the install of that version has returned, and whether an instruction is laid for the
+/// holder, where the assignment is open, or the holder is asked nothing.
+fn taken(id: &str, version: u64, holder: &str, stage: Option<Stage>, replayed: bool) -> String {
+    let file = format!("assignments/{holder}/{id}.md");
+    let going = stage.filter(|stage| *stage != Stage::Assignment);
+    let on = going.map_or("update", Stage::name);
+    match (replayed, going) {
+        (false, None) => format!(
+            "request {id}: version {version}, moving to {holder}; the record reads moving until \
+             the install has returned, and then an instruction is laid for {holder} at {file} \
+             beside the result"
+        ),
+        (false, Some(_)) => format!(
+            "request {id}: version {version}, moving to {holder}; the record reads moving until \
+             the install has returned, and {holder} is asked nothing: the {on} that is open goes \
+             on"
+        ),
+        (true, None) => format!(
+            "request {id}: replayed: version {version} went to {holder} by an earlier call of \
+             this transfer, and an instruction was due for {holder} at {file} beside the result \
+             once its install returned"
+        ),
+        (true, Some(_)) => format!(
+            "request {id}: replayed: version {version} went to {holder} by an earlier call of \
+             this transfer, and {holder} was asked nothing: the {on} that was open went on"
+        ),
+    }
 }
 
 /// Why a transfer that met no open update of its id moved nothing, by how the engine holds
@@ -1338,16 +1560,11 @@ mod tests {
         assert_eq!(checked("u-1", text).err().as_deref(), Some(line));
     }
 
-    /// `transfer`'s taken line and its three sentences where no open update of the id stands,
-    /// each written here by hand from the ticket: the record's word for the state and the path of
-    /// the holder's instruction beside the result; ended by its reply, ended by the engine, or
-    /// none of the id in the namespace. Rejects a line in the engine's words for an update.
+    /// `transfer`'s three sentences where no open update of the id stands, each written here by
+    /// hand from the ticket: ended by its reply, ended by the engine, or none of the id in the
+    /// namespace. Rejects a line in the engine's words for an update.
     #[test]
-    fn a_transfer_tells_its_taken_version_and_why_it_moved_nothing() {
-        let line = "request u-1: version 2, moving to kai; the record reads moving until the \
-                    install has returned, and then kai's instruction stands at \
-                    assignments/kai/u-1.md beside the result, where the assignment is open";
-        assert_eq!(taken("u-1", 2, "kai"), line);
+    fn a_transfer_tells_why_it_moved_nothing() {
         let at = Some(UNIX_EPOCH + Duration::new(1_797_847_200, 123_000_000));
         let told = [
             (
@@ -1373,6 +1590,167 @@ mod tests {
             assert_eq!(said, line);
             assert!(!said.to_lowercase().contains("workflow"), "{said}");
         }
+    }
+
+    /// A call of `transfer` to kai that expects `expect`, with the token `t-1`.
+    fn call(expect: u64) -> Call<'static> {
+        Call {
+            id: "u-1",
+            to: "kai",
+            expect,
+            token: "t-1".to_owned(),
+        }
+    }
+
+    /// A taken outcome as `transfer` reads it, each line written here by hand from the ticket:
+    /// its own and an earlier call's, the latter in the past tense behind `replayed`; an
+    /// instruction laid over an open assignment and nothing asked over an open verification; and
+    /// a move of another holder or version than the call's, which is none of this transfer's, at
+    /// status 3. Rejects a replayed outcome told as the call's own (the ticket's item 4) and a
+    /// script that trusts status 0 of another transfer's receipt (issue 90, #43's C26).
+    #[test]
+    fn a_transfer_tells_its_own_move_from_a_replayed_one_and_from_another() {
+        let accepted = |version, holder: &str, token: &str, stage| Transferred::Accepted {
+            version,
+            holder: holder.to_owned(),
+            token: token.to_owned(),
+            stage,
+        };
+        let line = |status, out, line: &str| {
+            Judged::Told(Told {
+                status,
+                out,
+                line: line.to_owned(),
+            })
+        };
+        let laid = "request u-1: version 2, moving to kai; the record reads moving until the \
+                    install has returned, and then an instruction is laid for kai at \
+                    assignments/kai/u-1.md beside the result";
+        let own = accepted(2, "kai", "t-1", Some(Stage::Assignment));
+        assert_eq!(judge(&call(1), &own, false), line(0, true, laid));
+        let asked = "request u-1: version 2, moving to kai; the record reads moving until the \
+                     install has returned, and kai is asked nothing: the verification that is \
+                     open goes on";
+        let over = accepted(2, "kai", "t-1", Some(Stage::Verification));
+        assert_eq!(judge(&call(1), &over, false), line(0, true, asked));
+        let replayed = "request u-1: replayed: version 2 went to kai by an earlier call of this \
+                        transfer, and an instruction was due for kai at assignments/kai/u-1.md \
+                        beside the result once its install returned";
+        let earlier = accepted(2, "kai", "t-0", Some(Stage::Assignment));
+        assert_eq!(judge(&call(1), &earlier, false), line(0, true, replayed));
+        let replayed = "request u-1: replayed: version 2 went to kai by an earlier call of this \
+                        transfer, and kai was asked nothing: the verification that was open went \
+                        on";
+        let earlier = accepted(2, "kai", "t-0", Some(Stage::Verification));
+        assert_eq!(judge(&call(1), &earlier, false), line(0, true, replayed));
+        for (version, holder) in [(3, "kai"), (2, "bob")] {
+            let other = accepted(version, holder, "t-0", Some(Stage::Assignment));
+            let none = format!(
+                "request u-1: the server holds under this transfer's id the move of version \
+                 {version} to {holder}, which is none of this transfer's; record shows how the \
+                 duty stands"
+            );
+            assert_eq!(judge(&call(1), &other, false), line(3, false, &none));
+        }
+    }
+
+    /// A refusal by value as `transfer` reads it: its own names the version it was judged at; an
+    /// earlier call's reads in the past tense behind `replayed`, and where it was judged below the
+    /// expected version the call may send it again; a refusal of the further id says that it is
+    /// spent and what remains. Rejects a replayed refusal judged at the expected version or above
+    /// sent again, and a second sending behind a refusal of the call's own (the ticket's A1: the
+    /// further id is sent only behind a replayed refusal).
+    #[test]
+    fn a_refusal_names_the_version_it_was_judged_at_and_a_low_replay_may_be_sent_again() {
+        let refused = |reason: &str, token: &str, version| Transferred::Refused {
+            reason: reason.to_owned(),
+            token: token.to_owned(),
+            version,
+        };
+        let marked = |line: &str| Told {
+            status: 1,
+            out: false,
+            line: line.to_owned(),
+        };
+        let behind = "expected version 2, the duty stands at version 1";
+        let own = refused(behind, "t-1", 1);
+        let line = "request u-1: refused at version 1: expected version 2, the duty stands at \
+                    version 1";
+        assert_eq!(judge(&call(2), &own, false), Judged::Told(marked(line)));
+        let earlier = refused(behind, "t-0", 1);
+        let line = "request u-1: replayed: an earlier call of this transfer was refused at \
+                    version 1, where the record said: expected version 2, the duty stands at \
+                    version 1";
+        let below = Judged::Below {
+            judged: 1,
+            marked: marked(line),
+        };
+        assert_eq!(judge(&call(2), &earlier, false), below);
+        let ahead = refused("expected version 2, the duty stands at version 3", "t-0", 3);
+        assert!(matches!(judge(&call(2), &ahead, false), Judged::Told(_)));
+        let stood = refused("the duty is closed", "t-0", 2);
+        assert!(matches!(judge(&call(2), &stood, false), Judged::Told(_)));
+        let spent = "request u-1: the further id of this transfer is spent, refused at version \
+                     3: expected version 2, the duty stands at version 3; what remains is the \
+                     record, and a move at the version that stands";
+        let again = refused("expected version 2, the duty stands at version 3", "t-1", 3);
+        assert_eq!(judge(&call(2), &again, true), Judged::Told(marked(spent)));
+        let spent = "request u-1: replayed: an earlier call spent the further id of this \
+                     transfer, refused at version 1, where the record said: expected version 2, \
+                     the duty stands at version 1; what remains is the record, and a move at the \
+                     version that stands";
+        assert_eq!(judge(&call(2), &earlier, true), Judged::Told(marked(spent)));
+    }
+
+    /// The further id is one for an expected version and a name, and no first id takes its
+    /// form: a first id is `transfer-<n>-<name>` with `<n>` a number, and `again` is none.
+    /// Rejects a further id that a first id of another name can take, as `transfer-2-kai-again`
+    /// is the first id of the name `kai-again`.
+    #[test]
+    fn the_further_id_is_one_for_its_version_and_name_and_no_first_id_takes_it() {
+        assert_eq!(further(2, "kai"), "transfer-again-2-kai");
+        assert_eq!(further(2, "kai"), further(2, "kai"));
+        let first = further(2, "kai");
+        let number = first
+            .strip_prefix("transfer-")
+            .and_then(|rest| rest.split('-').next());
+        assert!(number.is_some_and(|n| n.parse::<u64>().is_err()), "{first}");
+    }
+
+    /// The update's input and outcomes as they travel, written here by hand: the input carries
+    /// the call's token, a taken outcome the token and the stage behind it, a refusal the token
+    /// and the version it was judged at. An input of the earlier form, with no token, is refused
+    /// with no path for it (the ticket's declared break of replay).
+    #[test]
+    fn the_transfers_input_and_outcomes_carry_the_token_the_version_and_the_stage() {
+        let input = Transfer {
+            to: "kai".to_owned(),
+            expect: 1,
+            token: "t-1".to_owned(),
+        };
+        let text = serde_json::to_string(&input).unwrap();
+        assert_eq!(text, r#"{"to":"kai","expect":1,"token":"t-1"}"#);
+        assert!(serde_json::from_str::<Transfer>(r#"{"to":"kai","expect":1}"#).is_err());
+        let taken =
+            r#"{"accepted":{"version":2,"holder":"kai","token":"t-1","stage":"verification"}}"#;
+        let read: Transferred = serde_json::from_str(taken).unwrap();
+        let held = Transferred::Accepted {
+            version: 2,
+            holder: "kai".to_owned(),
+            token: "t-1".to_owned(),
+            stage: Some(Stage::Verification),
+        };
+        assert_eq!(read, held);
+        let refused = r#"{"refused":{"reason":"the duty is closed","token":"t-1","version":3}}"#;
+        let read: Transferred = serde_json::from_str(refused).unwrap();
+        let held = Transferred::Refused {
+            reason: "the duty is closed".to_owned(),
+            token: "t-1".to_owned(),
+            version: 3,
+        };
+        assert_eq!(read, held);
+        let earlier = r#"{"accepted":{"version":2,"holder":"kai"}}"#;
+        assert!(serde_json::from_str::<Transferred>(earlier).is_err());
     }
 
     /// A describe reply with the server's own number `status` for its update, or with no

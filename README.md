@@ -324,10 +324,14 @@ A duty has an authority version, 1 at the acceptance, with one holder. `transfer
 to `--to` where it stands at the version `--expect` names: the record raises the version by one
 and names the holder in one step, so of two transfers that expect the same version exactly one is
 taken. It ends at status 0 once the record took the version and its holder, with a line that
-says that the record reads `moving` until that version's install has returned and that the new
-holder's instruction then stands at `assignments/<holder>/<id>.md` beside the result, where the
-assignment is open, and the same command again returns that outcome; at status 1 with the reason
-in one line where the update refused it: another version stands, the duty is closed, the duty is unassigned, `--to` holds the duty already or is no name of a
+says that the record reads `moving` until that version's install has returned and whether an
+instruction is then laid for the new holder, at `assignments/<holder>/<id>.md` beside the result,
+or the holder is asked nothing, as behind a transfer over an open verification. Each call sends a
+token of its own, which the outcome carries back, so the same command again returns the first
+outcome behind the mark `replayed`, in the past tense; an outcome under the transfer's id that
+moves the duty to another holder or version is none of this transfer's and ends it at status 3.
+It ends at status 1 with the reason in one line where the update refused it, with the version it
+was judged at where the handler refused it by value: another version stands, the duty is closed, the duty is unassigned, `--to` holds the duty already or is no name of a
 request's form; at status 1 as well where no open update of the id stands, saying whether it
 ended by its reply, the engine ended it, or the namespace holds none of the id; and at status 3
 where no outcome came: no connection to the server was made, the server's rate limit held the
@@ -350,10 +354,15 @@ deadline hands the duty to the successor by the same step, once, at the first wo
 behind that deadline, where the assignment is open, no answer has counted under the present
 version and the successor does not hold it already;
 both deadlines stay as the acceptance set them through every transfer. A transfer that expects
-the version the handoff would take, in a task ahead of the duty's deadline, is refused, and that
-refusal stays its outcome: once the handoff made that version stand, the same command returns it
-again, so the way round is a transfer to another name under the standing version, then one from
-that name. `transfer` checks the
+the version the handoff would take, in a task ahead of the duty's deadline, passes the door and is
+refused by value, and that refusal stays its update id's outcome. Once that version stands, by the
+handoff or by another transfer, the same command again reads the record once and, where it shows
+the version `--expect` names, says so and sends the transfer again under one further id for that
+`--expect` and name, which every caller and repeat reuses; the second outcome ends the call. So a
+transfer spends at most two of the server's ids for an `--expect` and a name, and a refusal by
+value is one of the 2,000 updates while a refusal at the door is none. Behind a refusal of the
+further id what remains is the record and a move at the version that stands, or the way round: a
+transfer to another name under the standing version, then one from that name. `transfer` checks the
 expected version and the name alone and grants no use of the runtime: who may call it is the
 adopting factory's to decide.
 

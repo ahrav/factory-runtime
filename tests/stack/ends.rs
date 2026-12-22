@@ -190,8 +190,8 @@ async fn the_taken_line_stands_while_the_record_reads_moving() {
     assert!(status.success(), "{}", case.said("kai"));
     let line = format!(
         "request {id}: version 2, moving to kai; the record reads moving until the install has \
-         returned, and then kai's instruction stands at assignments/kai/{id}.md beside the \
-         result, where the assignment is open\n"
+         returned, and then an instruction is laid for kai at assignments/kai/{id}.md beside the \
+         result\n"
     );
     assert_eq!(
         (case.out("transfer-kai"), case.log("transfer-kai")),
@@ -224,4 +224,180 @@ async fn the_taken_line_stands_while_the_record_reads_moving() {
         }
         assert!(Instant::now() < until, "the duty did not come to rest");
     }
+}
+
+/// Runs `transfer` of `id` to `to` expecting `expect` as the process `name`, and returns how it
+/// ended with its standard output and its standard error.
+async fn moved(
+    case: &Case,
+    name: &str,
+    (id, to, expect): (&str, &str, u64),
+    until: Instant,
+) -> (Option<i32>, String, String) {
+    let expect = expect.to_string();
+    let args = ["transfer", "--request", id, "--to", to, "--expect", &expect];
+    let status = case.start(name, &args).wait(until).await;
+    (status.code(), case.out(name), case.log(name))
+}
+
+/// The update ids of the transfers that the update took, in the order of the history, each as
+/// often as the history holds it accepted.
+async fn taken_ids(case: &Case, id: &str) -> Vec<String> {
+    let events = case.history(id).await;
+    (events.iter())
+        .filter_map(|event| match &event.attributes {
+            Some(Attributes::WorkflowExecutionUpdateAcceptedEventAttributes(accepted)) => {
+                Some(accepted.protocol_instance_id.clone())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The same transfer twice, taken and then refused by value (issue 153, unit (b)): a transfer to
+/// kai that expects version 1 is taken with its own line, and the same command again ends at 0
+/// with the line of the first call's move in the past tense behind `replayed`. A transfer to rue
+/// that expects version 3 while version 2 stands ahead of the duty's deadline passes the door,
+/// which lets a transfer through that the due handoff's version would let stand, and the handler
+/// refuses it by value at version 2; the same command again ends at 1 with that refusal behind
+/// `replayed`, judged at version 2, below its 3, while the record still reads 2, so nothing is
+/// sent again. Rejects a replayed outcome told as the call's own, and a refusal that names no
+/// version.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn the_same_transfer_twice_is_replayed_taken_and_refused() {
+    let id = "transfer-twice";
+    let case = Case::new(Some(&request(id, 60, 120)), None).await;
+    let (_, deadline) = case.deadlines();
+    let (_request, started, _) = case.request();
+    let until = started + deadline;
+    case.instruction(id, "ada", until).await;
+
+    let taken = format!(
+        "request {id}: version 2, moving to kai; the record reads moving until the install has \
+         returned, and then an instruction is laid for kai at assignments/kai/{id}.md beside the \
+         result\n"
+    );
+    let first = moved(&case, "kai-1", (id, "kai", 1), until).await;
+    assert_eq!(first, (Some(0), taken, String::new()));
+    let replayed = format!(
+        "request {id}: replayed: version 2 went to kai by an earlier call of this transfer, and an \
+         instruction was due for kai at assignments/kai/{id}.md beside the result once its \
+         install returned\n"
+    );
+    let again = moved(&case, "kai-2", (id, "kai", 1), until).await;
+    assert_eq!(again, (Some(0), replayed, String::new()));
+    case.instruction(id, "kai", until).await;
+
+    let refused = format!(
+        "factory-runtime: request {id}: refused at version 2: expected version 3, the duty \
+         stands at version 2\n"
+    );
+    let first = moved(&case, "rue-1", (id, "rue", 3), until).await;
+    assert_eq!(first, (Some(1), String::new(), refused));
+    let replayed = format!(
+        "factory-runtime: request {id}: replayed: an earlier call of this transfer was refused \
+         at version 2, where the record said: expected version 3, the duty stands at version 2\n"
+    );
+    let again = moved(&case, "rue-2", (id, "rue", 3), until).await;
+    assert_eq!(again, (Some(1), String::new(), replayed));
+    let ids = ["transfer-1-kai", "transfer-3-rue"].map(String::from);
+    assert_eq!(taken_ids(&case, id).await, ids);
+}
+
+/// A refusal that stays, and its second sending (issue 153, unit (b); the failing case of a
+/// transfer refused ahead of its version, brought in as it stood and carried on). A transfer to
+/// kai that expects version 2 is refused at version 1, ahead of the duty's deadline; a transfer
+/// to bob that expects version 1 is taken, so version 2 stands with bob. With no worker serving,
+/// the first command again meets its refusal replayed and reads the record once, which no worker
+/// answers: it ends at 1 with the replayed refusal and sends nothing more. With a worker again,
+/// two such commands at once each meet the replayed refusal judged at version 1 below their 2;
+/// the one that reads version 2 standing says so and sends the transfer under the further id,
+/// and version 3 goes to kai once: one of the two prints that move as its own, and the other
+/// either the same move behind `replayed`, where it sent under the further id too, or the
+/// replayed refusal, where it read version 3. A third command again ends at 1 with the replayed
+/// refusal. The history holds three ids of transfers and no fourth. Rejects a refusal that stays
+/// once a transfer made its version stand, a second sending with no read of the record, a
+/// further id spent where the read got no answer, and a second accepted transfer of one version
+/// (the parent's A1).
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_refusal_ahead_of_its_version_is_sent_again_once_under_its_further_id() {
+    let id = "transfer-ahead";
+    let mut case = Case::new(Some(&request(id, 60, 120)), None).await;
+    let (_, deadline) = case.deadlines();
+    let (_request, started, _) = case.request();
+    let until = started + deadline;
+    case.instruction(id, "ada", until).await;
+
+    let early = format!(
+        "factory-runtime: request {id}: refused at version 1: expected version 2, the duty \
+         stands at version 1\n"
+    );
+    let first = moved(&case, "kai-1", (id, "kai", 2), until).await;
+    assert_eq!(first, (Some(1), String::new(), early));
+    let bob = moved(&case, "bob", (id, "bob", 1), until).await;
+    assert_eq!(bob.0, Some(0), "{bob:?}");
+    case.instruction(id, "bob", until).await;
+
+    let replayed = format!(
+        "factory-runtime: request {id}: replayed: an earlier call of this transfer was refused at \
+         version 1, where the record said: expected version 2, the duty stands at version 1\n"
+    );
+    case.worker = None;
+    let unread = moved(&case, "kai-2", (id, "kai", 2), until).await;
+    assert_eq!(unread, (Some(1), String::new(), replayed.clone()));
+
+    case.start_worker();
+    let sent = |name: &str| {
+        let args = ["transfer", "--request", id, "--to", "kai", "--expect", "2"];
+        case.start(name, &args)
+    };
+    let (mut a, mut b) = (sent("kai-a"), sent("kai-b"));
+    let ended = [a.wait(until).await.code(), b.wait(until).await.code()];
+    let again = format!(
+        "factory-runtime: request {id}: the first refusal of this transfer was judged at version \
+         1, while the version 2 it expects stands; it is sent again, once, under its further id\n"
+    );
+    let own = format!(
+        "request {id}: version 3, moving to kai; the record reads moving until the install has \
+         returned, and then an instruction is laid for kai at assignments/kai/{id}.md beside the \
+         result\n"
+    );
+    let theirs = format!(
+        "request {id}: replayed: version 3 went to kai by an earlier call of this transfer, and an \
+         instruction was due for kai at assignments/kai/{id}.md beside the result once its \
+         install returned\n"
+    );
+    let said = |name: &str| (case.out(name), case.log(name));
+    let saids = [said("kai-a"), said("kai-b")];
+    let mine = (0..2)
+        .filter(|&n| saids[n] == (own.clone(), again.clone()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        mine.len(),
+        1,
+        "one call moves the duty as its own: {saids:?}"
+    );
+    let other = 1 - mine[0];
+    assert_eq!(ended[mine[0]], Some(0));
+    let reused = (Some(0), (theirs, again.clone()));
+    let stood = (Some(1), (String::new(), replayed.clone()));
+    let told = (ended[other], saids[other].clone());
+    assert!(told == reused || told == stood, "the other call: {told:?}");
+
+    let third = moved(&case, "kai-3", (id, "kai", 2), until).await;
+    assert_eq!(third, (Some(1), String::new(), replayed));
+    let out = read_out(&case, id, |out| out["holder"] == "kai", until).await;
+    let moves = [
+        (1, "ada", "accepted"),
+        (2, "bob", "transfer"),
+        (3, "kai", "transfer"),
+    ];
+    assert_eq!(
+        super::transfer::versions(&out),
+        super::transfer::owned(&moves)
+    );
+    let ids = ["transfer-2-kai", "transfer-1-bob", "transfer-again-2-kai"].map(String::from);
+    assert_eq!(taken_ids(&case, id).await, ids);
 }

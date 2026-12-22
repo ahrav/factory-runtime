@@ -430,6 +430,15 @@ async fn a_transfer_while_the_verifier_runs_reads_again_with_no_second_applicati
         "transfer ended with {status}: {}",
         case.said("kai")
     );
+    let asked = format!(
+        "request {id}: version 2, moving to kai; the record reads moving until the install has \
+         returned, and kai is asked nothing: the verification that is open goes on\n"
+    );
+    assert_eq!(
+        case.out("transfer-kai"),
+        asked,
+        "the taken line over a verification"
+    );
     case.dir.write("released", "");
     let status = request.wait(until).await;
 
