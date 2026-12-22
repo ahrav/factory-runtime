@@ -1416,6 +1416,22 @@ fn a_tell_s_holder_stands_ahead_of_an_answer_of_its_task() {
     assert_eq!(answers(&record), verdicts(&[(1, "noor", "refused")]));
 }
 
+/// At `closes_by`, `lin`'s sole duty expires before `transition` judges the answer.
+#[test]
+fn an_answer_at_a_closes_by_reads_alike_through_transition_and_a_task() {
+    let lin = Summary {
+        responsibility: "ledger".to_owned(),
+        ..told("l-1", 1, 1, Some("lin"), Some(WorkState::Active))
+    };
+    let named = record::task(two_asked(), vec![tell(&lin)], at(2));
+    let one = record::transition(named.clone(), &answer(1, "lin"), at(CLOSES));
+    assert_eq!(answers(&one), verdicts(&[(1, "lin", "counted")]));
+    assert_eq!(
+        one,
+        record::settle(named, vec![answer(1, "lin")], at(CLOSES))
+    );
+}
+
 /// Group 4: a key whose open duties name no holder holds no lead, and its `actual` entry leaves
 /// the leads out. Rejects a count of leads written as four zeros.
 #[test]
