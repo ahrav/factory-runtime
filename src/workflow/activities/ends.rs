@@ -528,24 +528,42 @@ fn a_timer_that_does_not_start_leaves_its_error_first() {
     }
 }
 
-/// The issue's second addition: an application whose run met an I/O error behind its command's
-/// start (the look at the leader refused here with EPERM) ends `unknown`, since its group can
-/// have gone on writing; the record's rule then opens no further application behind a read that
-/// states the change absent, and the duty closes, while a later version's install fences it and
-/// lets one start under that version. The expected ends are the record's rule as the module of
-/// [`crate::update::record`] states it. Rejects such an application ended `failed`, behind which
-/// the read of absent opens a second application beside the first group.
+/// The issue's second addition, on two courses: an application whose run met an I/O error behind
+/// its command's start (the look at the leader refused here with EPERM), and one whose leader
+/// ended above 0 behind which the signal to its group was refused (`kill` refused with EPERM),
+/// each ends `unknown`, since its group can have gone on writing; the record's rule then opens no
+/// further application behind a read that states the change absent, and the duty closes, while a
+/// later version's install fences it and lets one start under that version. The expected ends are
+/// the record's rule as the module of [`crate::update::record`] states it. Rejects such an
+/// application ended `failed`, behind which the read of absent opens a second application beside
+/// the first group.
 #[test]
 fn an_application_with_an_error_behind_its_start_ends_unknown_and_holds_back_another() {
-    let (dir, request) = request_in_a_directory("look-at-apply");
-    let command = ["sh", "-c", "echo done > \"$2\""].map(str::to_owned);
-    let applied = refusing(&[(calls::WAITID, EPERM)], false, || {
-        run_applier(&command, &request, APPLY, "# Apply\n", ACTIVITY_TIMEOUT)
-    });
-    fs::remove_dir_all(&dir).unwrap();
-    let ended = acted(Err(reported_by(applied.expect_err("the look failed"))));
-    assert!(matches!(ended, Acted::Unknown(_)), "{ended:?}");
+    let courses = [
+        ("look", (calls::WAITID, EPERM), "echo done > \"$2\""),
+        (
+            "leader-end",
+            (calls::KILL, EPERM),
+            "echo done > \"$2\"; exit 1",
+        ),
+    ];
+    for (course, refused, script) in courses {
+        let (dir, request) = request_in_a_directory(&format!("{course}-at-apply"));
+        let command = ["sh", "-c", script, "stage"].map(str::to_owned);
+        let applied = refusing(&[refused], false, || {
+            run_applier(&command, &request, APPLY, "# Apply\n", ACTIVITY_TIMEOUT)
+        });
+        fs::remove_dir_all(&dir).unwrap();
+        let ended = acted(Err(reported_by(applied.expect_err("the run failed"))));
+        assert!(matches!(ended, Acted::Unknown(_)), "{course}: {ended:?}");
+        holds_back_another(request, ended, course);
+    }
+}
 
+/// Behind the owner's application 1 of `request` under version 1, which ended `ended`, a read of
+/// absent opens no further application, and behind a transfer to the successor whose install of
+/// version 2 returned, a read of absent and the successor's answer open application 5 under it.
+fn holds_back_another(request: Request, ended: Acted, course: &str) {
     let at = |millis: u64| SystemTime::UNIX_EPOCH + Duration::from_millis(1_000_000_000 + millis);
     let answer = |name: &str, authority| Event::Answer {
         name: Some(name.to_owned()),
@@ -578,7 +596,7 @@ fn an_application_with_an_error_behind_its_start_ends_unknown_and_holds_back_ano
     assert_eq!(
         applies(&unfenced),
         [],
-        "an application behind one that can still write"
+        "{course}: an application behind one that can still write"
     );
     let transfer = Event::Transfer {
         to: "lin".to_owned(),
@@ -599,6 +617,6 @@ fn an_application_with_an_error_behind_its_start_ends_unknown_and_holds_back_ano
     assert_eq!(
         applies(&answered),
         [further],
-        "no application behind the fence"
+        "{course}: no application behind the fence"
     );
 }
