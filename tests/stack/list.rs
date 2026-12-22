@@ -10,12 +10,13 @@
 //! and whose start-to-fire times differ by as much, read one timer equal, and two timers started
 //! in the other order read apart.
 //!
-//! The timer of a next attempt on the target serves no such deadline: it starts in the task that
+//! The timer of a next install or a next read serves no such deadline: it starts in the task that
 //! read the failed end before it, for a wait of whole seconds counted from that task's start. The
 //! engine names a timer by a number alone, so the timer's own times tell it: a timer whose deadline
 //! is no whole number of seconds from the first event, and whose start-to-fire time is one, reads
 //! as an attempt's, by that wait. Any other timer whose deadline is no whole number fails the
-//! reading.
+//! reading, a next application's among them, which starts behind the read between for what is left
+//! of its wait.
 //!
 //! The list is the two-build case's measure of equal histories, so a change of [`Entry`] or of
 //! [`list`] changes what that case compares; the plain tests of `rules` hold its rules.

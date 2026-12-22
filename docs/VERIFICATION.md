@@ -263,11 +263,13 @@ there for a stop.
 signal's name, and a timer's deadline in whole seconds, which is the timer's start-to-fire time
 plus the started time of the workflow task whose completion wrote it, less the time of the
 history's first event. A timer whose sum is no whole number of seconds, to the nanosecond, fails
-the reading with the timer named, but for the timer of a next attempt on the target. That one
+the reading with the timer named, but for the timer of a next install or a next read. That one
 starts in the task that read the failed end before it, for a wait of whole seconds from that task's
 start, and the engine names a timer by a number alone, so its own times tell it: a timer whose
 deadline is no whole number of seconds and whose start-to-fire time is one reads as an attempt's,
-by that wait in seconds. The list names no timer by its id or its order and compares no
+by that wait in seconds. A next application's timer starts behind the read between, for what is left
+of its wait, so neither of its times is whole and it fails the reading; neither schedule reaches
+one. The list names no timer by its id or its order and compares no
 start-to-fire time of a deadline's timer: two runs whose tasks start at other moments, and whose
 start-to-fire times differ by as much, read one deadline's timer equal, and two such timers started
 in the other order read apart.
@@ -334,16 +336,21 @@ replay in both directions. Behind an install or a read that ended `failed`, the 
 schedules the next attempt in the task that read the failed end, and the build with the wait starts
 a timer there. So neither build carries, across that landing, a history of the other's that holds a
 failed install or a failed read and the attempt behind it. Behind a failed application both builds
-make the read first, and the two part only where that read ends inside the application's wait and
-states the change absent. No case carries an open update there; on such a pair step 12 of the
-rehearsal fails by it, since the head does not replay a duty that the earlier build closed behind
+make the read first, at once. Where that read ends `failed` with no finding and a further read is
+left, the two part at that next read, as behind any failed read. Where it states the change absent
+and a further application is left, they part only where the read ends inside the application's wait.
+No case carries an open update across either; on such a pair step 12 of the rehearsal fails by the
+second, since the head does not replay a duty that the earlier build closed behind
 such applications, and gives no read-out of it.
 
 What an operator sees, as issue 196 reports: the other build's worker fails each workflow task of
 such an update and prints nothing of it, and `request` gets no result, past the request's deadline
 as well. What the one who changes the build does: let each such update end under the build that
-started it, or keep a worker of that build on the queue until it has ended. A task that reaches the
-other build's worker fails all the same. As issue 196 reports, starting a worker of the history's
+started it, ahead of the other build's first poll, as [UPGRADING.md](UPGRADING.md) has it for every
+open update. Where both have polled, keep a worker of the build whose worker read the failed end on
+the queue until the update has ended: that is the build that started it, unless the update had
+crossed before. The queue sends no task to one build by choice, and a task that reaches the other
+build's worker fails all the same. As issue 196 reports, starting a worker of the history's
 own build ended an update behind a failed install at once; it reports no such run behind a failed
 read.
 
