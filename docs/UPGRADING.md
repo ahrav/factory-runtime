@@ -18,7 +18,8 @@ So the rule of every move: **every open update ends under the build that started
 the other build's first poll**, in the move and again in its rollback. A worker of the next
 build starts only once no update that a worker of the present build started stands open, and a
 rollback starts a worker of the earlier build only once every update that the next build's
-workers started has ended.
+workers started has ended. [REPLAY-BREAKS.md](REPLAY-BREAKS.md) lists, change by change, which
+histories a crossing against this rule does not carry and what the one who upgrades does.
 
 An update that one of v0.1.0 and a later build moved by a transfer over an open application or an
 open verification, and that then crossed against the rule, does not replay on the other: behind

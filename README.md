@@ -186,7 +186,8 @@ counts for nothing and the duty goes to the successor.
 seconds more; an update whose history passes the engine's limit ends with no reply, and a duty's
 moves alone do not take it there, by their count in "The authority version and the transfer"
 (issue 127). A cancel request that a client of the server sends is taken as the request's
-deadline: the open stage fails, and the update ends with its result file (part 6 of the contract).
+deadline: the open stage fails, and the update replies as behind that deadline (part 6 of
+the contract).
 It refuses, ahead of any start, a request file whose text is larger than
 196,608 bytes (192 KiB) of UTF-8, since the update's start carries it and each read-out of the
 record escapes the text again, and the engine
