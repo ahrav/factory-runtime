@@ -1600,6 +1600,9 @@ fn hold(
 ) -> Result<(), &'static str> {
     let open = record::open(after);
     let opens = |action: &Open| open.contains(action);
+    if (open.iter().enumerate()).any(|(n, action)| open[..n].contains(action)) {
+        return Err("open names a timer, an action or the awaited answer twice");
+    }
     // Issue 71: the driver starts nothing for an action whose bound has come, so the record as
     // a task leaves it, with its deadlines read behind a laying that stands, keeps no action
     // open at or behind the moment that ends its tries.
@@ -2464,13 +2467,15 @@ fn lay(name: &str, version: u64) -> Open {
 
 /// Group 2: a task at or behind the duty's deadline hands the duty to the successor under
 /// version 2 ahead of its answers, with or without the timer's end among its events, and so at
-/// the first task too: the owner's answer counts for nothing, and the duty moves, with the
+/// the first task too, and that version carries the moment of the task, here the due moment:
+/// the owner's answer counts for nothing, and the duty moves, with the
 /// install of version 2 open and nothing laid. The successor's answer in that task is refused
 /// as well, since the install has not returned; behind its return the successor's instruction is
 /// laid and its answer counts. The failed end of the owner's laying in the handoff's task comes
 /// last, and counts for nothing, since the record no longer names that laying. Rejects an
-/// answer taken ahead of a due handoff, a handoff that raises no version, an end read ahead of
-/// the handoff, and a version that takes an instruction or an answer ahead of its install.
+/// answer taken ahead of a due handoff, a handoff that raises no version or stamps it with
+/// another moment, an end read ahead of the handoff, and a version that takes an instruction or
+/// an answer ahead of its install.
 #[test]
 fn a_task_at_the_duty_deadline_hands_the_duty_on_ahead_of_its_answers_and_ends() {
     let task = |events| record::task(accepted(), events, at(DUTY_SECONDS));
@@ -2485,6 +2490,9 @@ fn a_task_at_the_duty_deadline_hands_the_duty_on_ahead_of_its_answers_and_ends()
     ] {
         assert_eq!(owner.answered_by(), None);
         assert_eq!((owner.holder(), owner.version()), (Some(SUCCESSOR), 2));
+        // The acceptance, 1,000,000.25 seconds behind 1970, and 20 seconds more, by hand.
+        let taken = &read_out(&owner)["versions"][1];
+        assert_eq!(taken["at"], "1970-01-12T13:47:00.250Z");
         assert!(record::open(&owner).contains(&install));
         assert!(!record::open(&owner).contains(&lay(SUCCESSOR, 2)));
         assert_eq!(read_out(&owner)["state"], "moving");
@@ -2667,6 +2675,102 @@ fn two_tasks_at_one_time_differ_by_a_layings_entry_and_nothing_of_the_control() 
     assert_eq!(equal.answered_by(), later.answered_by());
 }
 
+/// Group 2: the duty's deadline is read once, by the first task at or behind it. The owner's
+/// answer counted ahead of it, so the task at the deadline finds an application open and hands
+/// nothing on, and so does every later task, also once a transfer to a third name took the duty
+/// back to the assignment: the record names no duty's timer, the holder stays whoever a transfer
+/// names, and the request's deadline ends the update. An application ran, so the task there
+/// leaves the duty closing at `application`, and behind the close's install and its read the
+/// result is failed at that stage. Rejects a record that hands the duty to the successor once
+/// the assignment is open again behind the passed deadline.
+#[test]
+fn a_duty_deadline_read_over_an_application_hands_nothing_on_later() {
+    let fourth = "kai";
+    let returned = |number| vec![installed(number, Acted::Completed(application()))];
+    let applying = record::task(accepted(), vec![answer(OWNER)], at(1));
+    let read = record::task(applying, vec![Event::Due(Deadline::Duty)], at(DUTY_SECONDS));
+    assert_eq!((read.holder(), read.version()), (Some(OWNER), 1));
+    assert_eq!(read.stage(), Some(Stage::Application));
+    let moved = record::task(read, vec![transfer(STRANGER, 1)], at(21));
+    assert_eq!(moved.stage(), Some(Stage::Assignment));
+    let held = record::task(moved, returned(2), at(22));
+    let later = record::task(held, Vec::new(), at(60));
+    assert_eq!((later.holder(), later.version()), (Some(STRANGER), 2));
+    let duty = |action: &Open| {
+        matches!(
+            action,
+            Open::Timer {
+                deadline: Deadline::Duty,
+                ..
+            }
+        )
+    };
+    assert!(!record::open(&later).iter().any(duty), "{later:?}");
+    let further = record::task(later, vec![transfer(fourth, 2)], at(61));
+    assert_eq!((further.holder(), further.version()), (Some(fourth), 3));
+
+    let closing = record::task(further, Vec::new(), at(DEADLINE_SECONDS));
+    let out = read_out(&closing);
+    assert_eq!(out["state"], "closing", "{out}");
+    assert_eq!(causes(&out), ["accepted", "transfer", "transfer", "close"]);
+    assert_eq!(closing.stage(), Some(Stage::Application));
+    let install = out["actions"].as_array().expect("the actions").len();
+    let fenced = record::task(closing, returned(install), at(121));
+    let absent = verified(install + 1, reads()[2].clone());
+    let closed = record::task(fenced, vec![absent], at(122));
+    let stated = Stated::Absent(evidence("absent"));
+    let failed = Err((Stage::Application, Some(stated)));
+    assert_eq!(closed.result(), Some(&failed));
+}
+
+/// Group 2: a task a second behind the request's due moment, the first that a late worker takes,
+/// fails the open stage as one at that moment does, with no timer's end among its events: the
+/// assignment at once, and an application or a verification by the close. Rejects a deadline
+/// that only the task at its own moment reads.
+#[test]
+fn a_task_a_second_behind_the_requests_deadline_fails_the_open_stage() {
+    let applying = record::task(accepted(), vec![answer(OWNER)], at(1));
+    let applied = Event::Applied {
+        number: 1,
+        ended: Acted::Completed(application()),
+    };
+    let verifying = record::task(applying.clone(), vec![applied], at(2));
+    let late = |record| record::task(record, Vec::new(), at(DEADLINE_SECONDS + 1));
+    assert_eq!(
+        late(accepted()).result(),
+        Some(&Err((Stage::Assignment, None)))
+    );
+    for (record, stage) in [
+        (applying, Stage::Application),
+        (verifying, Stage::Verification),
+    ] {
+        let closing = late(record);
+        assert_eq!(closing.stage(), Some(stage));
+        assert_eq!(read_out(&closing)["state"], "closing");
+    }
+}
+
+/// Group 2: three answers of one task each keep their own entry with its verdict, in the order
+/// of their arrival: a stranger's ahead of the owner's is refused as the owner's duty, the
+/// owner's counts, and the successor's behind it finds an answer that counted. Rejects a log
+/// that keeps the counted answer alone, gives the task's answers one verdict, or lists them in
+/// another order.
+#[test]
+fn three_answers_of_one_task_keep_three_verdicts_in_their_order() {
+    let sent = [STRANGER, OWNER, SUCCESSOR].map(answer).to_vec();
+    let out = read_out(&record::task(accepted(), sent, at(1)));
+    let moment = "1970-01-12T13:46:41.250Z";
+    let kept = json!([
+        { "name": STRANGER, "at": moment, "verdict": "refused", "reason": "the duty is ada's" },
+        { "name": OWNER, "at": moment, "verdict": "counted" },
+        {
+            "name": SUCCESSOR, "at": moment, "verdict": "refused",
+            "reason": "an answer counted already",
+        },
+    ]);
+    assert_eq!(out["answers"], kept, "{out}");
+}
+
 /// Group 2: the holder's answer in a task at or behind the request's deadline fails the
 /// assignment, and an open application or read there closes the duty, whether or not the
 /// timer's end stands in that task: the entry ends `unknown`, its end in that task counts for
@@ -2734,7 +2838,9 @@ fn a_stages_end_in_a_task_at_the_request_deadline_fails_that_stage() {
     let out = read_out(&stood);
     assert_eq!(out["instructions"][0]["to"], OWNER);
     assert_eq!(out["actions"][0]["holder"], OWNER);
-    let late = task(accepted(), laid(OWNER, 1, true));
+    // The timer's end stands ahead of the laying's in the batch, and the task reads the laying first.
+    let events = vec![Event::Due(Deadline::Request), laid(OWNER, 1, true)];
+    let late = record::task(accepted(), events, at(DEADLINE_SECONDS));
     assert_eq!(late.result().cloned(), failed);
     assert_eq!(read_out(&late)["instructions"][0]["to"], OWNER);
 }
@@ -2743,8 +2849,10 @@ fn a_stages_end_in_a_task_at_the_request_deadline_fails_that_stage() {
 /// to the record behind them, so a laying that stands, in the task of an answer that counts, of
 /// a transfer that is taken, or at the duty's deadline, reaches the record behind the step that
 /// stopped naming it; the record lists its instruction all the same, as `task` does with the
-/// laying read first. Rejects a record whose instructions depend on whether a message shared the
-/// laying's task (a finding of a second reviewer, W1).
+/// laying read first, and so the successor's under version 2 in the task of its counted answer,
+/// whole. Rejects a record whose instructions depend on whether a message shared the
+/// laying's task (a finding of a second reviewer, W1), and an entry that names the first
+/// version or the first holder's file.
 #[test]
 fn a_laying_that_stands_is_listed_behind_the_messages_of_its_task() {
     let behind = |message: Event, at: SystemTime| {
@@ -2771,6 +2879,23 @@ fn a_laying_that_stands_is_listed_behind_the_messages_of_its_task() {
         read_out(&late).get("instructions").is_none(),
         "a later task listed it"
     );
+
+    let handed = record::task(accepted(), Vec::new(), at(DUTY_SECONDS));
+    let returned = installed(1, Acted::Completed(application()));
+    let held = record::task(handed, vec![returned], at(21));
+    let judged = record::transition(held, &answer(SUCCESSOR), at(22));
+    let driven = record::task(judged, vec![laid(SUCCESSOR, 2, true)], at(22));
+    assert_eq!(driven.answered_by(), Some(SUCCESSOR));
+    let entry = json!({
+        "to": SUCCESSOR,
+        "version": 2,
+        "file": format!("/updates/assignments/{SUCCESSOR}/walk-1.md"),
+        "at": "1970-01-12T13:47:02.250Z",
+        "outcome": "laid",
+    });
+    let out = read_out(&driven);
+    let last = out["instructions"].as_array().and_then(|laid| laid.last());
+    assert_eq!(last, Some(&entry), "{out}");
 }
 
 /// Group 2: the answers of a task come ahead of its transfers, and its transfers ahead of its

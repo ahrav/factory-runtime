@@ -321,6 +321,56 @@ async fn a_restart_behind_the_duty_deadline_keeps_the_record_and_hands_the_duty_
     kept(&behind, &closed);
 }
 
+/// Group 4, one judgment of one answer: the successor's answer that names no version is refused
+/// as the owner's duty while the owner holds it. The worker is stopped, a transfer to the
+/// successor is sent with no worker, and a new worker, whose first task rebuilds the record from
+/// the history, takes it. Under version 2, the first that the successor holds, the same answer
+/// would count. The read-out behind the transfer holds the entry whole as the read-out ahead of
+/// the stop did, its `at` equal, with no second one; the successor's further answer completes
+/// the update with the change once, and the entry still stands so behind the result. Rejects a
+/// restart that judges a stored answer again, at the later task's time or by the later holder.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn an_answer_judged_ahead_of_a_stop_keeps_its_moment_behind_a_new_workers_transfer() {
+    let id = "answer-across-stop";
+    let mut case = Case::new(Some(&request(id, 20, 40)), None).await;
+    let (_, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+    let until = started + deadline;
+
+    case.instruction(id, "ada", until).await;
+    assert!(case.answer(id, "lin", until).await.success());
+    let judged = |out: &Value| answers(out).len() == 1 && at_rest(out);
+    let ahead = read_out(&case, id, judged, until).await;
+    assert_eq!(answers(&ahead), [("lin".to_owned(), "refused".to_owned())]);
+    assert_eq!(ahead["answers"][0]["reason"], "the duty is ada's");
+
+    let mut worker = case.worker.take().expect("the case's worker");
+    worker.terminate();
+    assert!(
+        worker.wait(until).await.success(),
+        "the worker did not stop"
+    );
+    let mut transfer = case.transfer(id, "lin", 1);
+    tokio::time::sleep(AHEAD).await;
+    case.start_worker();
+    let status = transfer.wait(until).await;
+    assert!(status.success(), "{status}: {}", case.said("lin"));
+    let moved = |out: &Value| out["authority_version"] == 2 && at_rest(out);
+    let behind = read_out(&case, id, moved, until).await;
+    assert_eq!(behind["answers"], ahead["answers"], "{behind}");
+    assert_eq!(behind["holder"], "lin");
+
+    case.answer_as(id, "lin", 2, until).await;
+    let status = request.wait(until).await;
+    assert!(status.success(), "request ended with {status}");
+    assert_eq!(case.dashboard(), format!("{DASHBOARD}{}\n", line(id)));
+    let closed = read_out(&case, id, |out| out["state"] == "closed", until).await;
+    assert_eq!(closed["answers"][0], ahead["answers"][0], "{closed}");
+    let verdicts = ["refused", "counted"].map(|v| ("lin".to_owned(), v.to_owned()));
+    assert_eq!(answers(&closed), verdicts);
+}
+
 /// The four ways of group 5's one task.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Way {
@@ -979,7 +1029,30 @@ exec sh \"$(dirname \"$0\")/apply.sh\" \"$@\"
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_transfer_in_one_task_with_the_applications_end_applies_once() {
-    let id = "transfer-over-application";
+    beside_the_applications_end("transfer-over-application", First::Transfer).await;
+}
+
+/// The same with the end first: the history holds the application's passed end when the transfer
+/// is sent, and one task takes the two. A task reads its transfers ahead of its ends, so the
+/// application still ends `unknown`, and the read behind the install finds the change: one
+/// effective change and one result. Rejects a task that takes the two in the order of the
+/// history, under which the application reads `completed`, its verification is left open and the
+/// transfer asks nothing of `kai`.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn an_applications_end_ahead_of_a_transfer_of_its_task_ends_unknown() {
+    beside_the_applications_end("end-ahead-of-transfer", First::End).await;
+}
+
+/// Which of the two reaches the server first: the transfer, or the application's end.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum First {
+    Transfer,
+    End,
+}
+
+/// The case of a transfer in one task with the application's end, whichever came `first`.
+async fn beside_the_applications_end(id: &str, first: First) {
     let case = Case::without_worker(Some(&request(id, 20, 40)), Some(SLOW_APPLIER)).await;
     let (_, deadline) = case.deadlines();
     let script = |name: &str| format!("sh {}", case.path(name).display());
@@ -994,9 +1067,17 @@ async fn a_transfer_in_one_task_with_the_applications_end_applies_once() {
     case.reached(id, EventType::ActivityTaskScheduled, 2, until)
         .await;
     drop(workflows);
-    let mut transfer = case.transfer(id, "kai", 1);
+    let sent = (first == First::Transfer).then(|| case.transfer(id, "kai", 1));
     case.reached(id, EventType::ActivityTaskCompleted, 2, until)
         .await;
+    let mut transfer = match sent {
+        Some(transfer) => transfer,
+        None => {
+            let transfer = case.transfer(id, "kai", 1);
+            tokio::time::sleep(AHEAD).await;
+            transfer
+        }
+    };
     let _workflows = Part::start(&case.namespace, None);
     let status = transfer.wait(until).await;
     assert!(
@@ -1042,6 +1123,7 @@ async fn a_transfer_in_one_task_with_the_applications_end_applies_once() {
     };
     assert_eq!(field("kind"), ["apply", "install", "verify"], "{out}");
     assert_eq!(field("outcome"), ["unknown", "completed", "completed"]);
+    assert_eq!(field("reason")[0], "the duty moved while it was open");
     assert_eq!(field("found")[2], "present", "{out}");
 }
 

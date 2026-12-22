@@ -723,7 +723,9 @@ impl Record {
         self.result.as_ref()
     }
 
-    /// How the reply ended, once it did: whether the result is written.
+    /// How the reply ended, once it did: whether the result is written. A reply that failed does
+    /// not say that no result stands: a try whose sync failed behind the result's link leaves the
+    /// whole file at its path.
     pub fn replied(&self) -> Option<bool> {
         self.replied
     }
