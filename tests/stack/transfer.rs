@@ -900,8 +900,6 @@ async fn a_failed_laying_in_one_task_with_the_duty_timer_hands_the_duty_on() {
     let id = "failed-laying";
     let case = Case::without_worker(Some(&request(id, 2, 40)), None).await;
     let (_, deadline) = case.deadlines();
-    fs::create_dir_all(case.path(&format!("assignments/ada/{id}.md")))
-        .expect("lay a directory at the instruction's name");
     let script = |name: &str| format!("sh {}", case.path(name).display());
     let (apply, verify) = (script(case.applier), script("verify.sh"));
     let workflows = Part::start(&case.namespace, None);
@@ -909,6 +907,8 @@ async fn a_failed_laying_in_one_task_with_the_duty_timer_hands_the_duty_on() {
     let until = started + deadline;
 
     case.accepted(id, until).await;
+    fs::create_dir_all(case.path(&format!("assignments/ada/{id}.md")))
+        .expect("lay a directory at the instruction's name");
     case.reached(id, EventType::WorkflowTaskCompleted, 1, until)
         .await;
     drop(workflows);

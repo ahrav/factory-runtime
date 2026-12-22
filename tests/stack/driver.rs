@@ -135,12 +135,15 @@ fn answer_and_timer_in_one_task(events: &[HistoryEvent]) -> bool {
 /// a later step, one that cancels the duty's timer in the task that started it, which leaves one
 /// timer in the history, an activity started under another bound or count of attempts, a bound
 /// counted from another moment than the record's, and a laying whose attempt asks for another
-/// time than 60 seconds, which a duty's deadline of 20 seconds cut to itself and hid.
+/// time than 60 seconds, which a duty's deadline of 20 seconds cut to itself and hid. The applier
+/// waits for the instruction to stand ([`super::held_path::laid_first`]), so that the reply comes
+/// behind the laying's look at the result's path.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn the_owners_answer_among_three_in_the_first_task_counts_and_each_action_starts_once() {
     let id = "three-answers";
-    let mut case = Case::without_worker(Some(&request(id, 70, 120)), None).await;
+    let applier = super::held_path::laid_first("exec sh apply.sh \"$1\" \"$2\"\n");
+    let mut case = Case::without_worker(Some(&request(id, 70, 120)), Some(&applier)).await;
     let (duty, deadline) = case.deadlines();
     let (mut request, started, _) = case.request();
     let until = started + deadline;

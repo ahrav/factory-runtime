@@ -13,16 +13,18 @@ pub(crate) fn stated_authority(text: &str) -> Option<u64> {
 }
 
 /// The instruction of `name`, the duty's holder under the authority version `version`: the
-/// request, the change, the version in the list item `- authority: <n>`, and the command that
-/// answers in that name under that version.
+/// request, the change, the version in the list item `- authority: <n>`, the request's result's
+/// path in the item `- result: <path>`, so that two requests of one id and change at two result
+/// paths render two texts, and the command that answers in that name under that version.
 pub fn assignment_instruction(request: &Request, name: &str, version: u64) -> String {
     format!(
         "# Assignment\n\nYou own the dashboard update of request {id}. Answer once you take the \
          duty; the update goes on behind your answer.\n\n- request: {id}\n- change: {change}\n\
-         - authority: {version}\n\nThe answer:\n\n    factory-runtime answer --request {id} --as \
-         {name} --authority {version}\n",
+         - authority: {version}\n- result: {result}\n\nThe answer:\n\n    factory-runtime answer \
+         --request {id} --as {name} --authority {version}\n",
         id = request.id(),
         change = request.change(),
+        result = request.result().display(),
     )
 }
 
