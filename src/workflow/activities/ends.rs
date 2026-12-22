@@ -200,6 +200,7 @@ mod calls {
     pub const WAIT4: u32 = 260;
     pub const KILL: u32 = 129;
     pub const CLONE: u32 = 220;
+    pub const UNLINK: u32 = 35;
     pub const CLONE3: u32 = 435;
     pub const SECCOMP: i64 = 277;
 }
@@ -210,14 +211,17 @@ mod calls {
     pub const WAIT4: u32 = 61;
     pub const KILL: u32 = 62;
     pub const CLONE: u32 = 56;
+    pub const UNLINK: u32 = 87;
     pub const CLONE3: u32 = 435;
     pub const SECCOMP: i64 = 317;
 }
 
-/// The errors the filter returns: a refusal, no child, no resource, a bad argument, no call.
+/// The errors the filter returns: a refusal, no child, no resource, no access, a bad argument, no
+/// call.
 const EPERM: u32 = 1;
 const ECHILD: u32 = 10;
 const EAGAIN: u32 = 11;
+const EACCES: u32 = 13;
 const EINVAL: u32 = 22;
 const ENOSYS: u32 = 38;
 
@@ -597,6 +601,48 @@ fn a_run_lost_behind_its_start_is_made_once() {
         std::io::ErrorKind::PermissionDenied,
         "{error}"
     );
+}
+
+/// A start that the host refuses for want of a resource (`clone` refused here with EAGAIN) ends
+/// as such a refusal also where the runner cannot remove the attempt's output log (its removal
+/// refused with EACCES), and the riding-out makes the run again inside the same attempt: the
+/// second making, with no filter, starts the command, and the application ends `completed`. The
+/// log that stays holds the one line of the program and the reason, whose number the C library
+/// gives. Rejects a runner that reads the refusal as a command that cannot start, behind which
+/// the attempt ends `failed` with no command run (issue 144, round 1's C21).
+#[test]
+fn a_start_refused_for_want_of_a_resource_whose_log_stays_is_made_again() {
+    let (dir, _) = request_in_a_directory("log-stays");
+    let refused = [
+        (calls::CLONE3, ENOSYS),
+        (calls::CLONE, EAGAIN),
+        (calls::UNLINK, EACCES),
+    ];
+    let until = Instant::now() + Duration::from_secs(10);
+    let gone = || false;
+    let (mut makings, mut first) = (0, None);
+    let bound = Some(Bound { until, gone: &gone });
+    let ran = ridden(bound, ACTIVITY_TIMEOUT, |left| {
+        makings += 1;
+        let name = format!("log-{makings}");
+        let making = || run_in(&dir, &name, "echo done > \"$2\"", left);
+        if makings > 1 {
+            return making();
+        }
+        let ended = refusing(&refused, false, making);
+        first = Some(format!("{ended:?}"));
+        ended
+    });
+    let log = fs::read_to_string(dir.join("attempt-1/output.log"));
+    fs::remove_dir_all(&dir).unwrap();
+    let first = first.expect("a first making");
+    assert!(first.starts_with("Err(Unavailable("), "{first}");
+    assert_eq!(makings, 2, "the makings inside the attempt");
+    let ended = acted(applier_end(APPLY, ran).map_err(reported_by));
+    assert_eq!(ended, Acted::Completed(dir.join("attempt-2/evidence.md")));
+    let log = log.expect("the log that could not go");
+    let line = format!("the runner did not start {}: ", dir.join("log-1").display());
+    assert!(log.starts_with(&line) && log.lines().count() == 1, "{log}");
 }
 
 /// Decision 2 of issue #126, at the leader's end: where the runner's signal to the group behind
