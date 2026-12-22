@@ -1,10 +1,11 @@
 # Migration
 
 A checkpoint is a directory of plain files that holds one duty's record; `export` writes it at a
-safe pause, and `next` checks it and
-reads it with no engine. This document grows by one section with each change of the
+safe pause, `next` checks it and reads it with no engine, and `resume` starts its duty on another
+installation, a Temporal server with its databases and the workers on it. This document grows by one section with each change of the
 checkpoint's milestone (M3). Each sentence names the case that shows it; a case named by its
-function stands in `tests/checkpoint.rs` unless another file is named.
+function stands in `tests/checkpoint.rs` unless another file is named, and one named with
+`resume::` ahead of it in `tests/checkpoint/resume.rs`.
 
 ## What a checkpoint carries and what it does not carry
 
@@ -59,7 +60,9 @@ holds each entry to the others, and refuses a text by the field where one does n
   ahead of it in the line of versions stands at a later millisecond, though it ties the
   handoff's (`a_claimed_handoff_stands_behind_no_transfer_behind_the_duty_deadlines_millisecond`),
   each at no moment ahead of the one before and none behind
-  the request's deadline; last, the close may take the next number with no holder, at the
+  the request's deadline; a version by the cause `resume` keeps the holder of the one before it,
+  and a version by any other cause never does (`resume::the_read_in_holds_what_a_resume_writes`);
+  last, the close may take the next number with no holder, at the
   moment the duty ended (issue 30), and no version follows it
   (`each_kind_of_issue_30s_entries_reads_in_as_its_history_writes_it`). The holder is the last
   version's, none under the close's. The first version states no
@@ -108,7 +111,15 @@ holds each entry to the others, and refuses a text by the field where one does n
   further application behind one of failed or unknown end stands only where a read found the
   change absent on it and, behind one of unknown end, a later version's install fences it, and
   a version takes three applications at most
-  (`each_kind_of_issue_30s_entries_reads_in_as_its_history_writes_it`). A read stands behind an
+  (`each_kind_of_issue_30s_entries_reads_in_as_its_history_writes_it`). One application is no
+  attempt and stands under no answer: the one a resume enters for the installation that the duty
+  left, `unknown` for the reason `the installation that the duty left may have run it`, which
+  ends at its own start, the resumed workflow's, and is followed by the install of the next
+  version. That start is no task's, so no rule on the deadlines reads it. A read behind it that
+  found the change present, with no answer counted, lets an application start all the same,
+  which finds the change standing (`resume::the_read_in_holds_what_a_resume_writes`,
+  `resume::each_record_a_resume_builds_is_the_one_written_by_hand`,
+  `resume::a_result_behind_a_resume_names_the_answer_that_counted_last_or_nobody`). A read stands behind an
   application, at the end of the entry before it, and the close's behind its install's return;
   an application that ended by its runner's report, or with none, is read at its end; a version
   takes three reads behind the latest application at most; and a verification that a transfer
@@ -315,8 +326,12 @@ prints:
 - one line `open: ` for each item the record keeps open, in the order the workflow starts them
   (`an_awaited_answer_prints_answer_then_lay_then_reply_as_the_deadlines_fall_due`).
 
-`none` speaks of the read-out, which is what a checkpoint holds, and never of the disk: where a
-closed duty's reply spent its attempts, the read-out holds no `result`, and the line says so
+`none` speaks of the read-out, which is what a checkpoint holds, and never of the disk. A closed
+record with no `result` has two meanings, which its entries tell apart, and the line says which.
+Where the target refused the version that a resume raised, the duty ended with no reply: the line
+says that, that the record holds no result, and that none follows from that installation
+(`resume::a_refused_install_of_the_raised_version_closes_with_no_reply_and_next_says_which`).
+Else the reply ended with no result written, and the line says so
 also where a file stands at the result's path, since the writer publishes ahead of the
 acknowledgement that failed; the operator reads the result's path
 (`a_closed_duty_whose_reply_ended_prints_none_with_the_result_and_the_revision`).
@@ -356,7 +371,10 @@ base two states pass it:
   of the handoff; `an_awaited_answer_prints_answer_then_lay_then_reply_as_the_deadlines_fall_due`,
   behind it, by `next`);
 - the duty is closed, its reply has ended and no entry reads `open`
-  (`an_export_at_each_safe_pause_holds_the_list_and_none_is_written_over_an_application`).
+  (`an_export_at_each_safe_pause_holds_the_list_and_none_is_written_over_an_application`), or the
+  target refused the version that its resume raised, over whose entry of unknown end nothing is
+  owed any more
+  (`resume::a_refused_install_of_the_raised_version_closes_with_no_reply_and_next_says_which`).
 
 An export in the middle of an action is refused: the set would name the action as open with its
 effect unread, and no reader could state a safe next action from it, since the record cannot
@@ -514,3 +532,131 @@ The export reads a record and copies files: it changes nothing in the duty it re
 signal and no update, and grants no use of the runtime
 (`an_export_at_each_safe_pause_holds_the_list_and_none_is_written_over_an_application`, where
 the duty completes behind two exports and a refused one).
+
+## What must finish ahead of a migration
+
+In this section a case named with `resume::` ahead of it stands in `tests/checkpoint/resume.rs`;
+`three_duties_move_between_two_installations` and the two cases behind it stand in
+`tests/stack/checkpoint.rs` and run on the stack of `./check.sh`; and
+`a_resume_from_every_safe_pause_installs_then_reads_ahead_of_all_else` stands in
+`tests/transitions.rs`.
+
+### The rule
+
+The workers of the installation that a duty leaves are stopped ahead of its resume, and one
+checkpoint is resumed once. The rule is the operator's to keep: no mechanism holds it (no case
+shows a break of it). In order:
+
+1. Export the duty at a safe pause, and wait for the export's status 0.
+2. Stop every worker of the installation that is left. An action that runs at that moment ends
+   first: a stopped worker waits for its commands.
+3. See that the target, the version stored beside it, the result's path and the files that the
+   record names stand where they stood: a resume lays and restores none. Both installations
+   address one target, one store of versions and one result path.
+4. Resume on an installation that knows no update of the duty's id, with a worker there.
+
+The installation that was left must not take the duty up again: its workers stay stopped, or its
+server and databases go. That is a rule and no mechanism, since that server still holds the open
+update. A later version of the runtime may make the export end the duty where it leaves. Between
+the export and the stop of the workers the duty can move on, and the set does not show it; that
+window stays open. A set is behind once the duty was raised after its export; the operator exports
+again while the installation that wrote the set still answers, and at no later time.
+
+A duty whose working directory is lost, its instructions and its evidence, is not resumed by this
+release of the command.
+
+### The resume
+
+    factory-runtime resume --from <dir>
+
+`resume` starts the one duty that `<dir>` names, under the request's id, and grants no use of the
+runtime. The duty is one workflow in Temporal that holds every wait. It keeps its request, its
+acceptance, its successor and each entry of its record, and both deadlines count from the first
+acceptance (`three_duties_move_between_two_installations`,
+`a_resume_from_every_safe_pause_installs_then_reads_ahead_of_all_else`). Its record gains one
+application of unknown end at the workflow's start, for what the installation that was left may
+have done since the export, and then one authority version, by the time of its first task: behind
+the request's deadline the close's, with no holder; behind the duty's deadline, where no task had
+read it and another than the successor holds the duty, the handoff's; else its own, with the
+holder kept and the cause `resume` (`resume::each_record_a_resume_builds_is_the_one_written_by_hand`).
+The install of that version runs ahead of anything else, and the read of the target behind it;
+until that read states the change present or absent nothing is applied, no instruction is laid and
+no answer counts, and an answer then counts only where it names the raised version
+(`a_resume_from_every_safe_pause_installs_then_reads_ahead_of_all_else`).
+
+`resume` refuses by the caller's own files first, at status 1 with one line and nothing started:
+a set that is not whole, a record outside a safe pause or one that waits for its timers alone, a
+result that stands at the result's path and that the set's record lacks, over an open record or a
+closed one, and a host whose clock is behind the record's last moment. A closed record starts
+nothing and ends at status 0 with a line that says how the update ended
+(`resume::a_resume_refuses_by_the_callers_files_ahead_of_any_connection`). Then it ends at status
+1 where the installation still holds an update of the id, where the update refused its own start,
+and where the target refused the install; and at status 3 where 15 seconds pass with no outcome,
+or where the start's call ended with none: the update may have started, and `record` settles it
+once a worker answers (`three_duties_move_between_two_installations`,
+`a_resume_with_no_worker_ends_at_3_and_record_settles_a_late_duty`; no case shows a start's call
+with no outcome). It ends at status 2 with the usage (in `tests/command.rs`,
+`a_misuse_is_named_on_the_last_line_behind_the_usage`).
+
+Status 0 of an open duty means that the record's read-out showed the version this resume raised,
+by its number, with its install returned, for a late duty the close's. It is an observation and no
+barrier: the duty has gone on since. The line gives the start time that the engine recorded
+(`three_duties_move_between_two_installations`).
+
+### The clocks
+
+A workflow started from a record compares its start time, as the engine recorded it, with the last
+moment that the record shows, ahead of its raise and of every activity: an earlier start fails the
+workflow with both moments named, and an equal one passes
+(`resume::a_start_ahead_of_the_sets_last_moment_is_refused_and_one_at_it_is_taken`,
+`a_start_ahead_of_the_sets_last_moment_fails_the_update`). `resume` makes the same comparison by
+its host's clock ahead of the start, and its refusal leaves the id free; the workflow's own failure
+spends the id on that installation. The comparison is a floor and no bound: both deadlines run by
+the clock of the installation that the duty is resumed on, and the offset between the two
+installations' clocks is the operator's to bound (no case shows two clocks). A resumed duty holds
+each deadline as the checkpoint states it, to the millisecond, so up to one millisecond ahead of
+the deadline of the duty that was exported.
+
+### What the raise fences
+
+Behind the resume's install the target refuses an action under the checkpoint's version and stays
+as it was, and a change made under it ahead of the install is found by the read
+(`three_duties_move_between_two_installations`). A target that stores a higher version refuses the
+install: the set is behind, the resumed duty ends with a closed record and no result, and nothing
+is tried again (`three_duties_move_between_two_installations`).
+
+Two ways are not fenced, since a target admits a version equal to the one it stores: a raise that
+the installation that was left makes itself behind the export, by its handoff, a transfer or a
+close; and a second resume of one checkpoint on another installation. In each the change still
+stands in the target at most once, since the applier looks for the request's change under its lock
+(in `tests/processes.rs`, `appliers_at_once_leave_each_requests_line_once`), and at most one result
+is written, since the writer replaces none (in `tests/formats.rs`,
+`a_different_result_leaves_the_first_in_place`); which of the two duties wrote it is not said, and
+no case runs two.
+
+The way back to the installation that was left is the same way: a fresh checkpoint of the resumed
+duty, resumed there under a higher version, once that installation knows no update of the id. A
+resumed duty whose answer is awaited is at a safe pause
+(`resume::a_result_behind_a_resume_names_the_answer_that_counted_last_or_nobody`; no case moves a
+duty back).
+
+### What a result says behind a resume
+
+`answered_by` names the name whose answer counted last, in the resumed run or in the record read
+in, and never a holder who did not answer. Where an answer had counted in the record read in, a
+read that finds the change completes the update in that name with no application. Where none had,
+the update stands at the assignment, and the holder's answer opens an application that finds the
+change standing and a verification that completes the update
+(`resume::a_result_behind_a_resume_names_the_answer_that_counted_last_or_nobody`,
+`three_duties_move_between_two_installations`). Where no answer counts by the request's deadline,
+or the duty is resumed behind it, the result is `failed` at `assignment`, with no `answered_by` and
+no `effect`, also where the read found the change: this one result is silent on a changed target,
+and the record's `actions` hold what the read found
+(`resume::each_record_a_resume_builds_is_the_one_written_by_hand`).
+
+### What a set is trusted for
+
+A `record.json` that no history of the runtime writes, laid with a manifest made to match, is
+read in where none of the rules above names it, and a resume acts on what it states. That is the
+read-in's limit; the kinds of such text given above are not the whole list. The directory is
+trusted as [TRUST.md](TRUST.md) states.

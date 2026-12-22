@@ -122,7 +122,8 @@ fn nothing_new(case: &Case, before: &[String], to: &str) {
 }
 
 /// The owner answers once, and the applier waits for the case's word. The case ends with its
-/// worker stopped and one export that the call timeout ends.
+/// worker stopped and one export that the call timeout ends, beside the resume that
+/// `stack/checkpoint.rs` holds to its call timeout.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn an_export_at_each_safe_pause_holds_the_list_and_none_is_written_over_an_application() {
@@ -270,10 +271,14 @@ async fn an_export_at_each_safe_pause_holds_the_list_and_none_is_written_over_an
     assert_eq!(printed.lines().count(), 1, "{printed}");
     nothing_new(&case, &before, "unknown");
 
-    // With no worker, at the call timeout of `record`, which the README states as 15 seconds.
+    // With no worker, at the call timeout of `record`, which the README states as 15 seconds, and
+    // beside it a resume of another duty that waits out its own.
     case.worker = None;
     let before = names(&case);
-    let (status, printed) = export(&case, id, "unanswered", until).await;
+    let ((status, printed), ()) = tokio::join!(
+        export(&case, id, "unanswered", until),
+        super::checkpoint::a_resume_with_no_worker_ends_at_3_and_record_settles_a_late_duty()
+    );
     assert_eq!(
         status.code(),
         Some(1),

@@ -82,6 +82,9 @@
 //! `src/checkpoint.rs`, over the recorder. Rejects a set copied across a
 //! transition, a directory filled in place, a manifest written ahead of a copy it names, a copy
 //! cut short under its own digest, and an export that judges the pause by `state` alone.
+//!
+//! Group 5, the resume with no server, in `checkpoint/resume.rs`: the texts that a resume writes,
+//! its results, its refusals by the caller's files, and the two forms of an update's input.
 
 mod common;
 #[path = "checkpoint/resume.rs"]

@@ -71,6 +71,10 @@
 //! case's request and events, and one JSON object of the summary's table alone.
 //!
 //! Group 5, in `transitions/model.rs`: the model's own steps, on read-outs written by hand.
+//!
+//! Group 6, the walk across a resume: from every safe pause of the first walk whose duty is open,
+//! what a resume's record keeps, raises, names open and ends with, each held to the note's D8 read
+//! from the pause's own read-out.
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;

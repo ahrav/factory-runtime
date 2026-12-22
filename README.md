@@ -516,8 +516,8 @@ is left out,
 every time is RFC 3339 in UTC to the millisecond, and every list keeps the order of its events:
 
 - `request`: the accepted request as the runtime carries it, its file's path and text.
-- `accepted_at`: the workflow's start time as the engine recorded it; both deadlines count from
-  it.
+- `accepted_at`: the workflow's start time as the engine recorded it, for a resumed duty that of
+  its first workflow; both deadlines count from it.
 - `state`: `unassigned` while a request with no pair waits for its address's resolution, `held`
   while a stage is open under the first version or one whose install returned, `moving` while
   the install of the present version has not returned, `closing` while the update's close
@@ -527,9 +527,9 @@ every time is RFC 3339 in UTC to the millisecond, and every list keeps the order
   in a duty closed with none.
 - `authority_version`: the duty's authority version, 1 at the acceptance and until a holder is
   named, also in a duty closed with none.
-- `versions`: each version with its holder, its cause (`accepted`, `transfer`, `deadline` or
-  `close`), when the record took it and, for each version but the first, when its install
-  returned.
+- `versions`: each version with its holder, its cause (`accepted`, `transfer`, `deadline`,
+  `close` or `resume`, which keeps the holder), when the record took it and, for each version but
+  the first, when its install returned.
 - `successor`: whom the duty's deadline hands the duty to.
 - `target_revision`: the target's revision as the latest verification read it.
 - `open`: what the update waits for: its timers with their due moments, the resolution of the
@@ -545,7 +545,8 @@ every time is RFC 3339 in UTC to the millisecond, and every list keeps the order
   attempt: its number, `install`, `apply` or `verify`, its holder and version, its start and
   end, `open`, `completed`, `failed`, `refused`, or `unknown` with the `reason` no report of its
   run came, its evidence, `found` with what a read found of the change and, on an application,
-  what a read behind it found, and, on a read, the revision.
+  what a read behind it found, and, on a read, the revision. A resume enters one application that
+  it did not start, `unknown`, for what the installation that the duty left may have run.
 - `result`: the result as the reply wrote it.
 
 Where nothing stands at `--out`, the file that `record` creates takes the read and write bits
@@ -583,6 +584,22 @@ changed with that file named, and a record outside a safe pause with the open it
 closing duty and an action of unknown end that no read behind it settled among them. It
 starts nothing and changes no file. [docs/MIGRATION.md](docs/MIGRATION.md) gives the layout,
 what a checkpoint carries, each line, and what a safe pause is.
+
+## The resume of a checkpoint
+
+    factory-runtime resume --from checkpoint
+
+`resume` starts the duty of a checkpoint directory on a server that knows no update of its id,
+under the next authority version and the original deadlines, and restores no file: the target, the
+version stored beside it, the result's path and the files the record names stand where they stood.
+Stop every worker of the installation that the duty leaves first, and resume one checkpoint once.
+The resumed update installs its version at the target ahead of anything else, reads the target,
+and goes on as the checkpoint had it. `resume` ends at status 0 once that install returned, or
+with nothing started where the update is closed; at status 1 with one line where it refuses,
+where the server holds an update of the id, or where the target stores a higher version, since
+the checkpoint is then behind; and at status 3 where 15 seconds bring no outcome, which `record`
+settles once a worker answers. [docs/MIGRATION.md](docs/MIGRATION.md) gives what must finish ahead
+of a migration, what the new version fences and what a result says.
 
 ## What the runtime owns
 

@@ -45,6 +45,11 @@
 //! or transfer counts until it returns, and its return takes the first version at that moment.
 //! A resolution that finds no holder fails the assignment at once, and one that returns at or
 //! behind the duty's deadline hands the duty to the successor in the same task.
+//!
+//! A record read in from a checkpoint is resumed by [`Record::resume`] (M3's D8): it gains one
+//! application of unknown end, and the first task takes the next version once, the close's, the
+//! handoff's or the resume's own for the same holder. The install and then a read that states
+//! the change come ahead of all else, and a refusal of that install ends the duty with no result.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -716,14 +721,17 @@ impl Record {
     /// request its reader refuses, and it holds the entries to one another, each refusal by its
     /// field, as `docs/MIGRATION.md` states them one by one: `versions` to the first holding and
     /// then the next number by a transfer to a name that a transfer takes, by the duty's
-    /// deadline to the successor, or, last, by the close with no holder, at moments that follow
+    /// deadline to the successor, by a resume to the same holder, or, last, by the close with no
+    /// holder, at moments that follow
     /// one another, with each later one's install's return between its step and the next; each
     /// instruction to a version its name held at its moment behind that return and to the
     /// request's file for that name, as text; each counted answer to a version that stood at its
     /// moment behind that return, under the version it counts under, a later one under a later
     /// version; `state` to the close's version; the actions to those answers, to each other, one
     /// open at a time, to that line of versions, to their counts of attempts, to the installs'
-    /// returns and to what each wrote and found; and a held assignment's duty's timer to the
+    /// returns and to what each wrote and found, but for the application that a resume enters,
+    /// which stands under no answer ahead of its version's install; and a held assignment's duty's
+    /// timer to the
     /// versions and to the moments of its entries. A moment of the request's deadline's own
     /// millisecond reads in, since the form cannot tell it from one just ahead of a deadline
     /// that falls inside that millisecond.
@@ -1004,9 +1012,9 @@ impl Record {
         for (n, action) in actions.iter().enumerate() {
             // An action's end and its moment are written together, and an open one states none;
             // it ends at no moment ahead of its start, and none behind the request's deadline but
-            // with the duty or under the close's version.
-            let with_the_duty = action.reason.as_deref() == Some(ENDED) || action.left();
-            let bounded = running(action.version) && !with_the_duty;
+            // with the duty, at a resume or under the close's version.
+            let apart = action.reason.as_deref() == Some(ENDED) || action.left();
+            let bounded = running(action.version) && !apart;
             let ends_late = action
                 .ended_at
                 .is_some_and(|Moment(at)| at < action.started_at.0 || bounded && close < at);

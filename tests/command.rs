@@ -32,6 +32,7 @@ const USAGE: &str = "usage:
   factory-runtime record --request <id> --out <file>
   factory-runtime export --request <id> --to <dir>
   factory-runtime next --from <dir> [--at <time>]
+  factory-runtime resume --from <dir>
   factory-runtime --help
 The server is the one TEMPORAL_ADDRESS names, in the namespace TEMPORAL_NAMESPACE names; the
 server holds the namespace already, since no command creates one. The two options of worker
@@ -60,6 +61,13 @@ export: writes the checkpoint directory --to names, which must not stand, at a s
 the update, and refuses outside one.
 next: reads the checkpoint directory --from names with no server and prints the next safe
 action at --at, a time of the form YYYY-MM-DDTHH:MM:SS.mmmZ, the present moment by default.
+resume: starts the duty of the checkpoint directory --from names on a server that knows no
+update of its id, under the next authority version and the original deadlines, and restores no
+file. It ends at 0 once the install of that version returned, or with nothing started where the
+update is closed; at 1 where it refuses, in this order: a set that is not whole, a record
+outside a safe pause, a result that stands and that the set lacks, a clock behind the record's
+last moment, an update of the id on the server, a start the update refused, an install the
+target refused; and at 3 with no outcome in 15 seconds, which record settles.
 ";
 
 fn request(from: &str, to: &str) -> (TempDir, String) {
@@ -317,17 +325,17 @@ fn a_misuse_is_named_on_the_last_line_behind_the_usage() {
         "sh",
         "verify.sh",
     ];
-    let cases: [(Vec<&OsStr>, &str); 13] = [
+    let cases: [(Vec<&OsStr>, &str); 14] = [
         (vec![], "no command was given"),
         (
             vec![OsStr::new("deliver")],
-            "`deliver` is none of the commands worker, request, answer, transfer, record, export \
-             and next",
+            "`deliver` is none of the commands worker, request, answer, transfer, record, export, \
+             next and resume",
         ),
         (
             vec![OsStr::new("de\nliver")],
             "`de\\nliver` is none of the commands worker, request, answer, transfer, record, \
-             export and next",
+             export, next and resume",
         ),
         (vec![not_utf8], "an argument is not UTF-8 text"),
         (unquoted.map(OsStr::new).to_vec(), worker),
@@ -366,6 +374,10 @@ fn a_misuse_is_named_on_the_last_line_behind_the_usage() {
             "next takes --from <dir> [--at <time>]",
         ),
         (
+            words("resume --from set --at now"),
+            "resume takes --from <dir>",
+        ),
+        (
             ["--help", "extra"].map(OsStr::new).to_vec(),
             "the call for help takes no argument",
         ),
@@ -388,7 +400,7 @@ fn a_misuse_is_named_on_the_last_line_behind_the_usage() {
 #[test]
 fn each_listed_command_is_one_the_binary_takes() {
     for word in [
-        "worker", "request", "answer", "transfer", "record", "export", "next",
+        "worker", "request", "answer", "transfer", "record", "export", "next", "resume",
     ] {
         let output = run(&[word, "--mistyped", "x"]);
         assert_eq!(output.status.code(), Some(2), "{word}");
@@ -523,7 +535,7 @@ fn request_refuses_a_file_far_above_the_texts_bound_with_no_read_of_it_whole() {
 
 /// An unknown word prints the usage at status 2, and the usage names every command the binary
 /// takes, once each, in this order: the commands of issue 22, the transfer of issue 28, the export
-/// of issue 51 and the reader of issue 40, and then the call for help. Rejects a usage that leaves
+/// of issue 51, the reader of issue 40 and the resume, and then the call for help. Rejects one that leaves
 /// out a command a merge brought.
 #[test]
 fn an_unknown_subcommand_prints_the_usage_and_ends_at_status_2() {
@@ -537,7 +549,7 @@ fn an_unknown_subcommand_prints_the_usage_and_ends_at_status_2() {
         .filter_map(|line| line.split(' ').next())
         .collect();
     let all = [
-        "worker", "request", "answer", "transfer", "record", "export", "next", "--help",
+        "worker", "request", "answer", "transfer", "record", "export", "next", "resume", "--help",
     ];
     assert_eq!(commands, all, "{stderr}");
     // An export with no `--to` is no command, and the usage names the export.

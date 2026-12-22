@@ -252,10 +252,9 @@ async fn three_duties_move_between_two_installations() {
 /// then, so the worker that starts behind it closes the duty: the record takes version 2 with no
 /// holder, installs it and reads, and the result fails at the assignment in no name, with no
 /// deadline armed anew. Rejects a wait past the timeout, one that reads as a refusal, and a late
-/// duty that awaits an answer.
-#[tokio::test]
-#[ignore = "needs the stack that ./check.sh starts"]
-async fn a_resume_with_no_worker_ends_at_3_and_record_settles_a_late_duty() {
+/// duty that awaits an answer. The export's case runs it beside its own wait of 15 seconds, so
+/// the two take one place among the stack cases and not two.
+pub(super) async fn a_resume_with_no_worker_ends_at_3_and_record_settles_a_late_duty() {
     let id = "late-resume";
     let case = Case::without_worker(Some(&request(id, 12, 14)), None).await;
     let mut late = exported(case, id).await;

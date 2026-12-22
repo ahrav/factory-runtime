@@ -20,7 +20,10 @@
 //! of 1 second, with two bounds of its own: the 10 seconds past its first case's request
 //! deadline and the 20 seconds in which its second request lays its instruction. The export's
 //! case holds its applier until it has refused an export over the running application, and ends
-//! with one export that waits out the record's call timeout with its worker stopped.
+//! with one export that waits out the record's call timeout with its worker stopped, beside a
+//! resume that waits out its own, whose waits end 40 seconds behind its start. The case of two
+//! installations in `stack/checkpoint.rs` starts and removes two servers of its own, one behind
+//! the other, each of which has 30 seconds to serve.
 //! The outage's case of
 //! `stack/outage.rs` is the one that runs alone, in a step of its own behind the others, since it
 //! stops for 18 seconds the cluster they share and a case beside it would fail by that outage.
@@ -32,6 +35,8 @@ mod support;
 
 #[path = "stack/address.rs"]
 mod address;
+#[path = "stack/checkpoint.rs"]
+mod checkpoint;
 #[path = "stack/driver.rs"]
 mod driver;
 #[path = "stack/effect.rs"]
@@ -50,8 +55,6 @@ mod read_under_way;
 mod record;
 #[path = "stack/refusal.rs"]
 mod refusal;
-#[path = "stack/resume.rs"]
-mod resume;
 #[path = "stack/signals.rs"]
 mod signals;
 #[path = "stack/threads.rs"]
