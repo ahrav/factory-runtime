@@ -18,7 +18,9 @@ A checkpoint is one directory that holds two entries, `record.json` and `manifes
   `version` 0 whose fields the README's section "The record" lists.
 - `files/`: a copy of each file the record names, each path once: the file of each entry of
   `instructions` that reads `laid`, then the evidence of each entry of `actions` that states
-  one; a failed entry's file, which its laying did not lay, is none of them
+  one; a `failed` entry's file has no copy: the record saw no file laid by the task that listed
+  the entry, and what stands at that path can be another's, nothing, or what such a laying, left
+  to run, wrote later
   (`a_duty_behind_a_failed_laying_exports_with_no_copy_of_the_file_it_did_not_lay`). A checkpoint
   whose record names no file needs no `files/`
   (`a_closed_duty_whose_reply_ended_prints_none_with_the_result_and_the_revision`).
@@ -85,7 +87,13 @@ holds each entry to the others, and refuses a text by the field where one does n
   neither `to` nor `file` is a resolution's: it reads `failed`, under version 1 of a request
   with no pair whose read-out holds no `versions`. A `failed` entry holds a `reason` of at most
   1,024 bytes, and a `laid` one holds none
-  (`a_failed_entry_reads_in_as_a_history_writes_it_and_each_other_form_is_refused`).
+  (`a_failed_entry_reads_in_as_a_history_writes_it_and_each_other_form_is_refused`). The read-in
+  refuses a failed entry with no reason or with a longer one, a laid one with a reason, and a
+  resolution's beside a holder, under another version or as `laid`. It holds neither the count
+  of a laying's or a resolution's failed entries nor their place against what the record keeps
+  open: a resolution's failed entry twice on a closed record, or on a duty still unassigned with
+  its resolution open, a failed entry for the laying that `open` names, and one laying's failed
+  entry twice each read in, and no history writes them (no case shows these).
 - `answers`: each counted answer is in the name of a version that stood at its moment, behind
   the return of that version's install where it is a later one, naming that version or none
   where it is the first its name holds, and none behind the request's deadline; a later counted

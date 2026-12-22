@@ -737,8 +737,8 @@ impl Record {
 
     /// The files the record names, each path once as text, in the read-out's order: the file of
     /// each entry of `instructions` that reads `laid`, then the evidence of each entry of
-    /// `actions` that states one. A failed entry names the file its laying did not lay, which
-    /// can stand as another's or not at all, and is none of the record's files.
+    /// `actions` that states one. A failed entry's file, which the record saw no laying lay, can
+    /// stand as another's, as that laying's own once it ran on, or not at all, and is none of them.
     pub fn files(&self) -> Vec<&Path> {
         let laid = self.instructions.iter().filter(|i| i.outcome == "laid");
         let instructions = laid.filter_map(|i| i.file.as_deref());

@@ -14,7 +14,8 @@ so the read-out holds what the record keeps of such a laying, and a record read 
 the laying as the record it was read from does. Two parts of a record cross no read-in: the
 laying that the record stopped naming in its last task, which serves that laying's end in the
 same task alone, and the moments of a closing record's own stage ends. The task that stops naming
-the laying, by that deadline, a transfer or an answer, lists it as failed with that error, and a
+the laying, by that deadline, a transfer, an answer or a read that ends the duty, lists it as
+failed with that error, and a
 task that reads the deadline over a laying with no such end lists it with the reason that the
 deadline came ahead of its end. The resolution's end at its
 bound stays held back, so an address still unresolved at the request's deadline leaves no

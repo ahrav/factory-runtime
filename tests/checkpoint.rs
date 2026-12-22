@@ -2204,7 +2204,10 @@ const UNRESOLVED: &str = r#"    {
 /// no `file`, beside a holder, under version 2, and as `laid`; and at `open`, the holder's
 /// awaited answer behind its failed entry alone, which is no instruction that stands, and an open
 /// laying's reason of 1,025 bytes. Rejects a read-in that takes an entry's `outcome`, its
-/// `reason`, an open laying's `reason` or a resolution's place on trust.
+/// `reason`, an open laying's `reason` or a resolution's place on trust. The read-in holds neither
+/// the count of a laying's or a resolution's failed entries nor their place against what the
+/// record keeps open, so an edit that lists one twice, or beside its laying or its resolution
+/// still open, reads in; no case holds those.
 #[test]
 fn a_failed_entry_reads_in_as_a_history_writes_it_and_each_other_form_is_refused() {
     let reason = "/updates/assignments/ada: Permission denied (os error 13)";
