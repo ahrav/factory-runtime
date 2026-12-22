@@ -8,9 +8,12 @@ found no holder each leave a failed entry; a laying's entry names its holder and
 resolution's names neither. This changes the entry "An update rides out refused writes" of
 issue 71, which says that where the engine ends the tries at the bound, the driver hands the
 record no end: for a laying the driver now hands that end on, as one at its bound, with the last
-try's error. It fails nothing: the bound's deadline still ends the stage or the holder's turn,
-and the task that reads that deadline lists the laying as failed with that error, or with the
-reason that the deadline came ahead of its end where no end came. The resolution's end at its
+try's error. It fails nothing: the bound's deadline still ends the stage or the holder's turn.
+While the record still names the laying, its entry of `open` carries that error as its `reason`,
+so the read-out shows the whole of what the record knows and a record read in from it is the
+same record; the task that stops naming the laying, by that deadline, a transfer or an answer,
+lists it as failed with that error, and a task that reads the deadline over a laying with no
+such end lists it with the reason that the deadline came ahead of its end. The resolution's end at its
 bound stays held back, so an address still unresolved at the request's deadline leaves no
 entry. A reason is cut to 1,024 bytes at a character's boundary, a working value: it holds the
 runtime's own errors, a path and an error's sentence, whole in the common case, and keeps a record

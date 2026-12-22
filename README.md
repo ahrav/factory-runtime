@@ -616,9 +616,10 @@ every time is RFC 3339 in UTC to the millisecond, and every list keeps the order
 - `successor`: whom the duty's deadline hands the duty to.
 - `target_revision`: the target's revision as the latest verification read it.
 - `open`: what the update waits for: its timers with their due moments, the resolution of the
-  address, the laying of an instruction with its file, the answer with the holder's name, the
-  install, the application or the verification with the directory of its evidence, and the reply
-  with the result's file.
+  address, the laying of an instruction with its file, and its `reason` once the engine ended
+  its tries ahead of their bound, the answer with the holder's name, the install, the
+  application or the verification with the directory of its evidence, and the reply with the
+  result's file.
 - `instructions`: each laying that ended, and a resolution that found no holder: to whom, its
   version, its file, when it ended, `laid` or `failed`, and a failed one's `reason`, the last
   error cut to 1,024 bytes, a working value; a resolution's entry names no holder and no file.

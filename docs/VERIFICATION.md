@@ -371,6 +371,14 @@ or no deadlines in its request, fails the check by the map.
    taking the next version or counting its holder's answer. To a duty that
    was closed ahead of the step, the listing is admitted in the task that fixed its result
    alone, by the moment of that fix, whatever else is stamped in its millisecond.
+   Unit (b) of issue 154 adds two kinds of entry. A failed entry (`outcome` `failed`, with its
+   `reason`) is the end of a laying that `open` named under a version its name held: its own end
+   with no file laid, or the end of a laying that a step of its task stopped naming, by the
+   deadline that bounds its tries or behind the engine's end of those tries. A resolution's entry,
+   with no holder and no file, stands under version 1 by the resolution's end that found no holder,
+   where no name holds the duty. No entry repeats a laying's end that stands. A laying's entry of
+   `open` carries a `reason` only once the engine ended its tries, by the step's own end or as the
+   record ahead of the step shows it, and the reason leaves with the laying.
    The read-out's `open` states a laying by its name and an install, an application or a read
    by its kind, with no version and no entry number. So the model takes a laying that `open`
    names as the holder's by that name, and an install, an application or a read as the open
