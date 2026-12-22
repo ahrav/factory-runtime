@@ -975,10 +975,11 @@ deadline at the latest, at the first task of the allocation behind it.
 The allocation never ends by itself. Where its history reaches 4,096 events or 4 MiB, the pinned
 server's figures for the suggestion of a new history, the turn of the allocation's history starts
 one at its next task that brings a change or a tell, under the same id and with the record whole,
-and a read-out behind the turn equals the one ahead of it. So the server's limit of 10,000 signals
-of one history is met only where 10,000 signals arrive with no task of the allocation completed
-between them, as while no worker polls: each further change is then refused, `allocate` ends at 1,
-and a further tell fails in its duty's history, until a worker completes the allocation's next
+and a read-out behind the turn equals the one ahead of it. The replay's time ends the allocation's
+service first, the sooner the more keys it holds: the worker keeps no run between tasks, each task
+replays the history, and one that passes the engine's 10 seconds does not complete, nor turn. The
+server's limit of 10,000 signals of one history is met only where that many arrive with no task of
+the allocation completed between them: a further tell then fails in its duty's history, until a worker completes the allocation's next
 task, which reads every signal that waits and turns. A record of more than 2,000,000 bytes in the
 form a turn carries, near 5,000 open duties, does not turn, since the server ends a history whose
 turn carries more than 2 MiB; its history goes on toward the server's limits.
