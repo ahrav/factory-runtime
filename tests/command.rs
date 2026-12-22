@@ -82,7 +82,8 @@ action at --at, a time of the form YYYY-MM-DDTHH:MM:SS.mmmZ, the present moment 
 allocate: sends the limits' file <f> as a change of the namespace's allocation that expects its
 version <n>, and ends at 0 where the allocation stands at n+1 with the file's limits, at 3
 where it still stands at n or no value came in 15 seconds, and at 1 where it stands at another
-version, at n+1 with other limits, or has ended.
+version, at n+1 with other limits, or has ended, or where the engine takes no further signal of
+it.
 allocation: writes the allocation's read-out, and waits up to 15 seconds for one.
 ";
 
