@@ -72,13 +72,13 @@ error kept together, in the form of a row's cell, by:
             if (s == 2) printf "; the outage\047s case alone: %d passed, %d failed", p[2], f[2]
             print "" }' <log>
 
-Its one line is the cell of a run that passed as the record's did, so `grep -c -F` of that line
-in the record ends at status 0 where the counts are the record's.
+Its one line is the cell of a run that passed as the record's did: with that line in the place of
+`<line>`, `grep -c -F '| <line> |' <record>` ends at status 0 where the counts are the record's.
 
-A reader's own run of a record's command shows the kind where the lines of the cases that the
-record names end in `ok`. A run that ends above status 0 ahead of those lines, or by another
-case, shows nothing of the kind: the reader reads which case failed, and runs the command again.
-A run in which a case that the record names fails is the kind's failure for that reader.
+A reader's run again shows the kind where the lines of the cases that the record names end in
+`ok`. A run that ends above status 0 ahead of those lines, or by another case, shows nothing of
+the kind: the reader reads which case failed, and runs the command again. A run in which a named
+case fails is the kind's failure for that reader.
 
 ## The status
 
@@ -109,8 +109,8 @@ holds. No two releases have one commit, so two rows of `release` that name one b
 
 `current` says that the project has not withdrawn the release. It names no day until which that
 stands, and how old a release's evidence may be is the reader's to judge. A reader that holds
-evidence to an age takes the two instants of a kind's window in seconds, in a full clone behind a
-fetch, with the commit and the record that the kind's row of `records.tsv` names:
+evidence to an age takes the two instants of a kind's window in seconds, at the top of a full clone
+behind a fetch, with the commit and the record that the kind's row of `records.tsv` names:
 
     git log -1 --format=%ct <commit>
     git log -1 --first-parent --format=%ct origin/main -- release/evidence/v<version>/<record>
@@ -131,20 +131,26 @@ landing; a row's own day stands in the table's history and in its issue.
     sh release/status.sh [--ref <ref>] [--platform '<kernel> <arch>'] <version> <commit> [<kind>]...
 
 where `<version>` and `<commit>` are the reader's pin and each `<kind>` is one of the five kinds
-whose records this repository writes, of those its use rests on. The kinds that a factory
-supplies stand in the factory's own records, and the check reads none of them: a word that is
-none of the five ends the call at status 2. It needs `sh`, `git`, `awk` and `sed`. It reads the
-clone's annotated tag and, at one view, the commit at `refs/remotes/origin/main` or at `--ref`,
-the table, the release's
-`records.tsv` and the records it names, and it reads no working tree and no clock. `--platform` is
-the reader's target, spelled as "The records" gives a row's `platform`, and is compared byte for
-byte with the `platform` of the row of each kind asked for;
-with no kind it is compared with nothing. The check reads the repository that git names for the
-reader's directory, as the reader's git is configured, and takes no replacement object. A full ref
-name, one that begins with `refs/`, is read exactly, and a short one by git's rules.
-In a shallow clone, whose history ends at the commits that were fetched, no check runs, since the
-commit at that end would read as each file's landing: the check ends at status 2, and
-`git fetch --unshallow` makes the clone full.
+whose records this repository writes, of those its use rests on. The script stands in `main`'s
+tree: in a checkout of a pin whose tree holds none, as that of v0.1.0, a reader takes its copy with
+
+    git show origin/main:release/status.sh >status.sh
+
+and runs `sh status.sh` in its place. The check takes the five kinds alone: a factory holds the
+kinds that it supplies to its own records, a kind left out of the call is not met by that, and
+any other word, `target compatibility` among them, of which this repository writes no record yet,
+ends the call at status 2. It needs `sh`, `git`, `awk` and `sed`. It reads the clone's annotated
+tag and, at one view, the commit at `refs/remotes/origin/main` or at `--ref`, the table, the
+release's `records.tsv` and the records of the kinds asked for, and it reads no working tree and
+no clock. `--platform` is the reader's target, spelled as "The records" gives a row's `platform`,
+and is compared byte for byte with the `platform` of the row of each kind asked for; with no kind
+it is compared with no record, and a line `platform:` says so. The check reads the repository that
+git names for the reader's directory, as the reader's git is configured, and takes no replacement
+object. A full ref name, one that begins with `refs/`, is read exactly, and a short one by git's
+rules. In a shallow clone, whose history ends at the commits that were fetched, no check runs,
+since the commit at that end would read as each file's landing: the check ends at status 2, and
+`git fetch --unshallow` makes the clone full. Git older than 2.15 does not tell a shallow clone,
+and there a reader sees to a full one itself.
 The check prints, each instant as the committer's date
 in UTC with the committer:
 
@@ -164,20 +170,17 @@ step 6 of "The cut" lays the records of a release after v0.1.0. A record of v0.1
 commit of `main` reads `mismatched`, and its own words say at which commit it was made; a release
 cut by step 6 has each of its records at its commit in this sense.
 
-A record reads `failed` where a row of its table under `Commands` states a status other than 0,
-and the fault names each such command with its status: a record of a run that failed is a true
-record, and the kind's failure. The check reads the table's rows and no other line of a record:
-a status that stands outside the table, and a line that a record reads as over its budget, are
-the reader's to read.
+A record reads `failed` where a row of its table under `Commands` states a status other than a
+bare 0, with one fault for each such row that names the command and prints the status as it
+stands. A record with no such table states no status to the check.
 
 The check grants no use and changes nothing, and nothing that builds the runtime runs it or reads
 the table. `cargo test --locked --test status_check` holds its status and its last line for each
 fault, on repositories that the test makes. A reader runs a copy of the script that it has read,
-since the copy at `main`'s head changes with a landing. The script stands in `main`'s tree: in a
-checkout of a pin whose tree holds none, as that of v0.1.0, a reader takes the copy with
-`git show origin/main:release/status.sh >status.sh` and runs `sh status.sh` in the clone.
+since the copy at `main`'s head changes with a landing.
 
-**What the check does not decide:** whether a record is true, whether the clone is fresh, whether
+**What the check does not decide:** whether a record is true, a status that stands outside a
+record's table, a line that a record reads as over its budget, whether the clone is fresh, whether
 a committer's name and date are honest, and any use. A reader trusts the review host's refs and
 its own record of its pin, since nothing is signed by the project: the tag's object carries no
 signature, and a merge made on the review host carries that host's own signature and date, which

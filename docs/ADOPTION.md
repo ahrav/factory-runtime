@@ -39,11 +39,12 @@ ahead of it:
 
 The check ends at status 0 only where the project has not withdrawn the release and each kind
 asked for has a record that stands, was made at the pinned commit and states no failed command.
-The kinds that a factory supplies stand in the factory's own records, and the check reads none
-of them. For v0.1.0 the check ends at status 1 with `mismatched` from observe on: the records
-of rollback, of budgets and of rollback rehearsal were made at later commits of `main`, whose
-trees are not the release's. By that check v0.1.0 reaches no use above the first, and a release
-cut with its records at its commit can.
+It takes the five kinds alone whose records this repository writes. A factory holds the kinds that
+it supplies to its own records, target compatibility has no record of this repository yet, and a
+kind left out of the call is not met by that. For v0.1.0 the check ends at status 1 with
+`mismatched` from observe on: the records of rollback, of budgets and of rollback rehearsal were
+made at later commits of `main`, whose trees are not the release's. By that check v0.1.0 reaches
+no use above the first, and a release cut with its records at its commit can.
 
 ## The kinds of evidence
 
