@@ -34,13 +34,15 @@ use temporalio_sdk::{Runtime, Worker, WorkerOptions};
 use tokio::signal::unix::{signal, Signal, SignalKind};
 
 /// A working value: how many runs the worker serves at once. Each is a worker of the SDK on the
-/// one task queue that takes one workflow task at a time, so no task waits in its hands while
-/// the reads of another update fill its room for a run.
+/// one task queue that takes one workflow task or read at a time, so no task waits in its hands
+/// behind further reads of another update; the case of `tests/stack/read_under_way.rs` with more
+/// reads than rooms counts on more reads than this.
 const ROOMS: usize = 4;
-/// How many activities the worker runs at once, shared among its rooms: the SDK's default. The
-/// workflow starts no local activity and the worker serves no Nexus task; their slots take the
-/// same share.
+/// How many activities the worker runs at once, split among its rooms, 25 each: the number of the
+/// SDK's default, set here. The workflow starts no local activity and the worker serves no Nexus
+/// task; their slots take the same share.
 const ACTIVITY_SLOTS: usize = 100;
+const _: () = assert!(ROOMS > 0 && ACTIVITY_SLOTS.is_multiple_of(ROOMS));
 /// A working value: how long `record` waits for a worker to answer its query.
 const RECORD_TIMEOUT: Duration = Duration::from_secs(15);
 /// A working value: how long `transfer` waits for its outcome. A workflow task that a killed
@@ -227,8 +229,9 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
         // workflow's code events ahead of their task, at the earlier task's time; with no kept
         // run that pass is thrown away and each task replays its history at the tasks' own times.
         .max_cached_workflows(0_usize)
-        // A room polls for its next workflow task once its task is done, so a task of one update
-        // waits on the server, not in the room, behind the reads of another (issue #155).
+        // A room polls for its next workflow task once its task is done (issue #155): the slot
+        // frees as the room reports, ahead of the run's eviction, so a task taken in that moment
+        // waits in the room for the eviction alone, and the others on the server.
         .tuner(
             TunerHolder::builder()
                 .workflow_task_slot_supplier(FixedSizeSlotSupplier::new(1))
@@ -257,9 +260,22 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
     let (served, serving) = std::sync::mpsc::channel::<()>();
     std::thread::spawn(move || (say(io::stderr(), &line), drop(served)));
     let _ = serving.recv_timeout(Duration::from_secs(1));
+    let halts: Vec<_> = workers.iter().map(Worker::shutdown_handle).collect();
     let stop = futures::FutureExt::shared(stop);
-    futures::future::try_join_all(workers.into_iter().map(|w| w.run_until(stop.clone())))
-        .await
+    let ends = futures::future::join_all(workers.into_iter().map(|w| {
+        let (stop, halts) = (stop.clone(), &halts);
+        async move {
+            let end = w.run_until(stop).await;
+            // A room that fails stops the others, which wait for their commands as at a signal.
+            if end.is_err() {
+                halts.iter().for_each(|halt| halt());
+            }
+            end
+        }
+    }));
+    ends.await
+        .into_iter()
+        .collect::<Result<Vec<()>, _>>()
         .map_err(|e| format!("the worker stopped: {e}"))?;
     // The end waits a second at most for the stop's line, and leaves a line it cannot write.
     let _ = written.recv_timeout(Duration::from_secs(1));

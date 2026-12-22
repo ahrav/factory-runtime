@@ -1,5 +1,5 @@
 //! Reads of one long update that overlap, beside another update of the same worker (issue #155).
-//! stands against the README's first outcome and its paragraph on the worker: a workflow task
+//! The case stands against the README's first outcome and its paragraph on the worker: a workflow task
 //! that the server hands the worker is served in its time, so the shipped example completes
 //! behind its owner's answer also while the records of another update are read.
 
@@ -10,20 +10,19 @@ use super::*;
 const MOVES: u64 = 205;
 
 /// How many readers read the long update's record, each sending its next read as soon as one
-/// returns, and for how long.
+/// returns, until the shipped example ends.
 const READERS: usize = 10;
-const READING: Duration = Duration::from_secs(20);
 
 /// How long behind the readers' start the shipped example starts.
 const BEHIND: Duration = Duration::from_secs(5);
 
 /// One update's duty moves 205 times, each move behind the new holder's instruction; ten readers
-/// then read its record in a loop for 20 seconds, and 5 seconds behind their start a copy of the
-/// shipped example starts with its shipped deadlines in a directory of its own, and its owner
-/// answers as soon as the instruction stands. The example completes, and its history holds no
-/// workflow task that timed out. Rejects a worker that keeps the other update's tasks in its
-/// hands while it serves the reads: those tasks time out, and the task that reads the owner's
-/// answer comes behind the duty's deadline.
+/// then read its record in a loop, each read at status 0, until a copy of the shipped example,
+/// started 5 seconds behind them with its shipped deadlines in a directory of its own and answered
+/// by its owner as soon as the instruction stands, ends. The example completes, and its history
+/// holds no workflow task that timed out. Rejects a worker that keeps the other update's tasks
+/// in its hands while it serves the reads: those tasks time out, and the task that reads the
+/// owner's answer comes behind the duty's deadline.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn overlapping_reads_of_a_moved_duty_leave_another_update_its_tasks() {
@@ -64,33 +63,30 @@ async fn overlapping_reads_of_a_moved_duty_leave_another_update_its_tasks() {
 
     let reading = Instant::now();
     let mut readers: Vec<Process> = (0..READERS).map(read).collect();
-    let (mut reads, mut example, mut answer) = (0, None, None);
-    let mut until = reading + READING + duty;
+    let (mut reads, mut example, mut answer, mut until) = (0, None, None, None);
     loop {
-        if reading.elapsed() < READING {
-            for (k, reader) in readers.iter_mut().enumerate() {
-                if reader.child.try_wait().expect("look at a read").is_some() {
-                    reads += 1;
-                    *reader = read(k);
-                }
+        for (k, reader) in readers.iter_mut().enumerate() {
+            if let Some(status) = reader.child.try_wait().expect("look at a read") {
+                let said = case.log(&format!("read-{k}"));
+                assert!(status.success(), "a read ended with {status}:\n{said}");
+                reads += 1;
+                *reader = read(k);
             }
-        } else {
-            readers.clear();
         }
         if example.is_none() && reading.elapsed() >= BEHIND {
             let args = ["request", file.to_str().expect("a UTF-8 path")];
             example = Some(shipped_start("request", &args));
-            let (_, deadline) = case.deadlines();
-            until = Instant::now() + deadline + duty;
+            let shipped = Request::read(&file).expect("the shipped request reads");
+            let bound = shipped.deadline_seconds() + shipped.duty_deadline_seconds();
+            until = Some(Instant::now() + Duration::from_secs(bound));
         }
         if answer.is_none() && instruction.is_file() {
             let args = ["answer", "--request", example_id, "--as", "ada"];
             answer = Some(shipped_start("answer", &args));
         }
-        let ended = example
-            .as_mut()
-            .and_then(|e: &mut Process| e.child.try_wait().ok()?);
-        if let Some(status) = ended {
+        let ended = (example.as_mut()).map(|e: &mut Process| e.child.try_wait());
+        if let Some(status) = ended.transpose().expect("look at the example").flatten() {
+            readers.clear();
             let history = case.history(example_id).await;
             let timed_out = (history.iter())
                 .filter(|e| e.event_type() == EventType::WorkflowTaskTimedOut)
@@ -109,7 +105,8 @@ async fn overlapping_reads_of_a_moved_duty_leave_another_update_its_tasks() {
             );
             return;
         }
-        assert!(Instant::now() < until, "the example did not end in time");
+        let left = until.is_none_or(|until| Instant::now() < until);
+        assert!(left, "the example did not end in time");
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }

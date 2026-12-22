@@ -19,8 +19,8 @@
 //! worker's start, and in `stack/threads.rs` the idle 11 seconds and the waits of 3 seconds and
 //! of 1 second, with two bounds of its own: the 10 seconds past its first case's request
 //! deadline and the 20 seconds in which its second request lays its instruction. In
-//! `stack/overlapping_reads.rs` the 20 seconds of its reads and the 5 seconds behind their start
-//! are made delays.
+//! `stack/overlapping_reads.rs` the 5 seconds between its readers' start and the example's are a
+//! made delay.
 //! The outage's case of
 //! `stack/outage.rs` is the one that runs alone, in a step of its own behind the others, since it
 //! stops for 18 seconds the cluster they share and a case beside it would fail by that outage.

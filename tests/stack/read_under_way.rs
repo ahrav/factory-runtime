@@ -3,7 +3,8 @@
 //! stands against the sentence of `docs/contract/v0.md`, part 2, on the task that reads an
 //! answer and the README's that reading a record changes nothing in the record; the second, with
 //! no answer at all, against the README's first outcome: the update finishes also where nobody
-//! responds.
+//! responds. The third holds the first's condition with more reads under way than the worker has
+//! rooms for a run (issue #155).
 
 use super::transfer::{answers, owned, versions};
 use super::*;
@@ -164,9 +165,11 @@ const READS: usize = 8;
 /// By the contract's part 2 the owner's answer counts for nothing, since the task that reads it
 /// comes behind the duty's deadline, and by the README no read changes the record: the duty
 /// stands at version 2 with the successor by the cause `deadline`, and the owner's answer is
-/// `refused`. Rejects a worker that keeps a run between tasks in any of its rooms: a read's pass
-/// hands that room's run the answer and the timer's end at the time of the task before, and the
-/// task that the room takes next counts the owner's answer.
+/// `refused`. Rejects a worker that keeps a run between tasks in its rooms, where a room that
+/// served a read takes the task behind it: the read's pass hands that room's run the answer and
+/// the timer's end at the time of the task before, and the task counts the owner's answer. With
+/// several rooms the first case rejects such a worker only where its one read and the task reach
+/// one room.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn reads_under_way_in_every_room_leave_the_owners_answer_behind_the_duty_deadline_refused() {

@@ -70,8 +70,10 @@ each workflow task replays the update's history whole, at the tasks' own times, 
 timer's end or an activity's end is judged in the task that reads it also where a read of the
 record reached a worker ahead of that task. The price is time on a long history. The worker serves
 up to 4 runs at once, each in a room of its own that takes one workflow task or read at a time
-and keeps its run only for that task or read, so a task waits on the server for a free room, not
-in the worker's hands, and reads of one update no longer hold the other updates' tasks. On
+and keeps its run only for that task or read. A room takes its next task as it reports the last,
+so a task taken in that moment waits in the room for the last run's eviction alone, and the
+others wait on the server for a free room, where no start-to-close timeout of theirs runs: reads
+of one update no longer hold the other updates' tasks in the worker's hands. On
 SIGTERM, SIGINT or SIGHUP it takes no new task, waits for the scripts it runs, reports them and
 ends at status 0, also where it was started with that signal ignored, as `nohup` starts it with
 SIGHUP, and it takes SIGCHLD from an inherited ignore, so that each script's process is left to
@@ -88,7 +90,8 @@ file. A worker that ends by another cause than SIGTERM, SIGINT or SIGHUP starts 
 itself: until a worker of the namespace runs, the update stays open.
 
 The stop relies on the server's dynamic configuration key
-`frontend.enableCancelWorkerPollsOnShutdown`, which the local stack sets. A worker reads it once,
+`frontend.enableCancelWorkerPollsOnShutdown`, which the local stack sets. Each of the worker's
+rooms reads it once,
 at its start, as a capability of its namespace, so the key stands ahead of the workers' start.
 Without the key the worker ends its polls at the signal, and an activity task that the engine
 handed to one of them in that moment can be lost: the worker ends at status 0 with the task
@@ -98,7 +101,8 @@ application, which has one attempt, fails the update with no applier run. With t
 server ends the worker's polls, and the worker runs and reports a task that reached it through
 one of them. A task handed out in the moment in which the server ends the polls can still be
 lost, since the SDK takes the first poll that the server ended as the end of them all. With the
-key the worker ends once the server has ended its polls, which the worker asks for in one call
+key the worker ends once the server has ended the polls of every room, which each room asks for
+in one call
 that the SDK does not repeat: where the server does not take that call, the polls stand until
 they expire by themselves, and a task handed to one of them meanwhile is run; and while the
 server does not answer at all, a stopped worker does not end by itself, where without the key
@@ -498,11 +502,14 @@ above status 0 then; in both cases it writes nothing. The read-out of a closed u
 update's whole history, so its time grows with the answers the update kept. Reads that
 overlap take one of the worker's rooms each while each replays the history, and the tasks of
 other updates wait on the server for a free room: the reads of one update no longer hold them in
-the worker's hands. A record whose answer,
+the worker's hands. While more reads overlap than the worker has rooms, the server can hand a
+room that frees another read ahead of such a task, whose duty's and request's deadlines run on;
+a monitor that waits for each read to end before it sends the next takes one room. A record
+whose answer,
 the record as one JSON string, holds more than 1,048,576 bytes cannot be read out: where the refusal
 reaches `record`, it ends at status 1 with that size and the cap and writes nothing. A read that
 meets an open task travels, answer or refusal, in that task's message, and the update goes on where
-its own commands and the transfers that task takes leave that room in the pinned stack's 4 MiB a
+its own commands and the transfers that task takes leave space for it in the pinned stack's 4 MiB a
 message, with one query buffered for an update; `docs/DECISIONS.md` gives the measured sizes. If
 `--out` names this request's result entry, `record` exits with status 1 without writing a
 snapshot; choose a separate output file. Where `--out` ends in the result's name, or in one equal
