@@ -828,7 +828,8 @@ what a checkpoint carries, each line, and what a safe pause is.
    instructions and the answers the server took stand, and a deadline that passed meanwhile takes
    effect in that worker's first task on it. A worker that is killed loses the outcome of the
    scripts it ran, which run on with no bound: the open application ends `unknown`, and no
-   application starts behind it ahead of a read of the target.
+   application starts behind it ahead of a read of the target. The worker started again runs in
+   the directory and with the commands of the worker it takes the place of.
 3. **The server's restart.** A worker that waits polls again by itself and needs no restart. An
    application that ends while the server is away is lost to it, as at a kill, where its report comes
    behind the engine's end of the attempt, and a `request` that waits can end at status 3 with the
@@ -839,7 +840,8 @@ what a checkpoint carries, each line, and what a safe pause is.
    directories at the same paths. An update's lines spread over the workers that ran its attempts,
    and the first line of an attempt's `output.log` names the worker's process. The worker's line at
    its start shows both commands whole, so a credential belongs in the worker's environment or in a
-   file that a command reads, not among a command's arguments.
+   file that a command reads, not among a command's arguments; `<instruction> <evidence>` stands
+   there for the two paths that the worker adds to each.
 5. **Another build.** `factory-runtime --version`, the worker's line at its start and the build id
    at the engine name the build: the version, and behind a `+` the commit where the build was
    given one. The runtime promises to replay an update's history only on the build that wrote it,

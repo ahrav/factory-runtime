@@ -524,12 +524,13 @@ fn waits(case: &Case, id: &str) -> String {
 }
 
 /// The worker's line at its start, on its standard error, in the case's namespace, with the build
-/// it is, its working directory and its two commands.
+/// it is, its working directory and its two commands as it starts them, each with the paths of an
+/// attempt's instruction and evidence behind its words (part 5 of the contract).
 fn serves(case: &Case) -> String {
     format!(
         "factory-runtime: the worker serves the namespace {} of the server at {}; SIGTERM, \
-         SIGINT or SIGHUP stops it; it is version {}, works in {}, applies by `sh {}` and \
-         verifies by `sh verify.sh`\n",
+         SIGINT or SIGHUP stops it; it is version {}, works in {}, applies by \
+         `sh {} <instruction> <evidence>` and verifies by `sh verify.sh <instruction> <evidence>`\n",
         case.namespace,
         address(),
         version(),
@@ -1190,7 +1191,7 @@ async fn an_applier_that_cannot_start_is_told_by_its_attempts_directory() {
                 .display()
         )
     });
-    let serves = serves(&case).replace("`sh apply.sh`", &format!("`{program}`"));
+    let serves = serves(&case).replace("`sh apply.sh ", &format!("`{program} "));
     assert_eq!(case.worker_log(7, until).await, serves + &lines.concat());
 }
 

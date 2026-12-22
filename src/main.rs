@@ -304,7 +304,8 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
     let version = version(COMMIT);
     let line = format!(
         "the worker serves the namespace {} of the server at {}; SIGTERM, SIGINT or SIGHUP stops \
-         it; it is version {version}, works in {}, applies by `{}` and verifies by `{}`",
+         it; it is version {version}, works in {}, applies by `{} <instruction> <evidence>` and \
+         verifies by `{} <instruction> <evidence>`",
         target.namespace,
         target.address,
         lines::working_directory(),
