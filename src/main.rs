@@ -261,22 +261,25 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
     std::thread::spawn(move || (say(io::stderr(), &line), drop(served)));
     let _ = serving.recv_timeout(Duration::from_secs(1));
     let halts: Vec<_> = workers.iter().map(Worker::shutdown_handle).collect();
-    let stop = futures::FutureExt::shared(stop);
+    let (stop, failed) = (
+        futures::FutureExt::shared(stop),
+        std::cell::RefCell::new(None),
+    );
     let ends = futures::future::join_all(workers.into_iter().map(|w| {
-        let (stop, halts) = (stop.clone(), &halts);
+        let (stop, halts, failed) = (stop.clone(), &halts, &failed);
         async move {
-            let end = w.run_until(stop).await;
-            // A room that fails stops the others, which wait for their commands as at a signal.
-            if end.is_err() {
+            // A room that fails stops the others, which wait for their commands as at a signal,
+            // and the worker reports the first room's error once every room has ended.
+            if let Err(e) = w.run_until(stop).await {
+                failed.borrow_mut().get_or_insert(e);
                 halts.iter().for_each(|halt| halt());
             }
-            end
         }
     }));
-    ends.await
-        .into_iter()
-        .collect::<Result<Vec<()>, _>>()
-        .map_err(|e| format!("the worker stopped: {e}"))?;
+    ends.await;
+    if let Some(e) = failed.into_inner() {
+        return Err(format!("the worker stopped: {e}"));
+    }
     // The end waits a second at most for the stop's line, and leaves a line it cannot write.
     let _ = written.recv_timeout(Duration::from_secs(1));
     Ok(ExitCode::SUCCESS)

@@ -86,6 +86,11 @@ async fn overlapping_reads_of_a_moved_duty_leave_another_update_its_tasks() {
         }
         let ended = (example.as_mut()).map(|e: &mut Process| e.child.try_wait());
         if let Some(status) = ended.transpose().expect("look at the example").flatten() {
+            for (k, reader) in readers.iter_mut().enumerate() {
+                let ended = reader.child.try_wait().expect("look at a read");
+                let said = case.log(&format!("read-{k}"));
+                assert!(ended.is_none_or(|s| s.success()), "a read failed:\n{said}");
+            }
             readers.clear();
             let history = case.history(example_id).await;
             let timed_out = (history.iter())
