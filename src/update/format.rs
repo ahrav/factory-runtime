@@ -11,7 +11,8 @@ use std::{error, fmt, io};
 
 /// The one version of the request, the holders file, the limits' file, the result and the record. commentlint: allow(JUDGE)
 /// The value 0 names what a release states in `docs/contract/v0.md` for the request, the result commentlint: allow(JUDGE)
-/// and the limits' file; the holders file and the record's read-out stand outside that contract. commentlint: allow(JUDGE)
+/// and the limits' file, and since its part 11 for the record's read-out; the holders file stands commentlint: allow(JUDGE)
+/// outside that contract. commentlint: allow(JUDGE)
 /// The value promises nothing from one release to the next. commentlint: allow(JUDGE)
 pub(crate) const VERSION: u64 = 0;
 
