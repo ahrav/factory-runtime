@@ -2273,9 +2273,10 @@ pub fn open(record: &Record) -> Vec<Open> {
 
 /// Whether `record` stands at a safe pause (the parent's D4): it is not closing, what it keeps
 /// open names its deadlines' timers and the awaited answer and nothing else, no action reads
-/// `open`, and each action that reads `unknown` owes nothing by the writer's own test,
-/// `Record::owed`, by which a duty that ends over it does not close: a read behind it stated the
-/// change present or absent, and a later version's install fences it where it is an application.
+/// `open`, and, while the duty is open, each action that reads `unknown` owes nothing by the
+/// writer's own test, `Record::owed`, by which a duty that ends over it does not close: a read
+/// behind it stated the change present or absent, and a later version's install fences it where it
+/// is an application. A closed duty whose reply has ended owes nothing on an earlier attempt.
 /// A safe pause's timers are the request's deadline and the duty's deadline alone. The timer of
 /// a next attempt on the target is no deadline's: a record that keeps it open stands at no safe
 /// pause, and the refusal names that timer, the attempt's kind and its due moment (issue 135).
@@ -2303,7 +2304,7 @@ pub fn safe_pause(record: &Record) -> Result<(), String> {
             record.describe(item)
         ));
     }
-    let unsettled = |a: &&Action| a.outcome == "open" || record.owed(a);
+    let unsettled = |a: &&Action| a.outcome == "open" || record.opened.is_some() && record.owed(a);
     if let Some(action) = record.actions.iter().find(unsettled) {
         let (number, kind, outcome) = (action.number, action.kind, action.outcome);
         return Err(format!("action {number} ({kind}) reads {outcome}"));

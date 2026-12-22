@@ -291,18 +291,25 @@ an unassigned
 duty's address, an install and a read among them, and the timer of a next attempt behind a
 failed one, at any `--at`
 (`a_retry_behind_a_failed_install_stands_at_its_due_moment_and_its_wait_is_no_safe_pause`), or
-one that holds an action that reads
-`open`, or `unknown` with something still owed on it. The parent's D4 passes an `unknown` end
+one that holds an action that reads `open`, or, while the duty is open, one that reads `unknown`
+with something still owed on it. An attempt of unknown end holds a pause only while the duty is
+open: a closed duty whose reply has ended keeps nothing open and owes nothing on an earlier
+attempt, so `next` prints `none` for it and `export` writes it
+(`a_completed_duty_over_an_install_attempt_of_unknown_end_prints_none`,
+`a_failed_duty_over_an_application_of_unknown_end_is_read_and_exported`). For an open duty the
+parent's D4 passes an `unknown` end
 behind a later read of its effect, and the rule takes the writer's own test of that, the one by
 which a duty that ends over the entry does not close (`Record::owed` in
 `src/update/record.rs`): an entry of unknown end owes nothing where a later read stated the
-change present or absent and, for an application, a later version's install fences it. So a
-pause stays refused over an install, an application or a read of unknown end that no read
-behind it stated, an application of unknown end that no later install fences, and so over an
-install of unknown end in a duty where no application started, though that duty's end does
-not close
+change present or absent and, for an application, a later version's install fences it. So an open
+duty's pause stays refused over an install, an application or a read of unknown end that no read
+behind it stated, and over an application of unknown end that no later install fences
 (`a_record_outside_a_safe_pause_is_refused_with_the_open_item_named`,
-`a_moving_duty_and_an_unknown_end_print_what_the_record_keeps_open`). Of what the transfer
+`a_moving_duty_and_an_unknown_end_print_what_the_record_keeps_open`). The refusal holds at every
+moment, so its line says that no `--at` changes it and that the way on is a new record from the
+installation once the open item has ended; where no installation stands, the set states no next
+action (`a_record_outside_a_safe_pause_is_refused_with_the_open_item_named`, for the line). Of
+what the transfer
 brings, the install of the raised version and then the laying of the new holder's instruction
 under it are such items, from the transfer or the handoff until that instruction stands: `next`
 refuses the first with `install` and its directory named, and the second with `lay`, the name
