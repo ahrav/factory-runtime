@@ -2001,10 +2001,7 @@ async fn allocate(file: &Path, expect: u64) -> Result<ExitCode, String> {
         }
         match workflow::send_change(&client, &change).await {
             Ok(()) => Ok(Ok(workflow::read_allocation(&client).await)),
-            Err(workflow::Unsent::Full) => Err(FULL.to_owned()),
-            Err(workflow::Unsent::Failed(why)) => {
-                Ok(Err(format!("the call that sent it failed: {why}")))
-            }
+            Err(why) => unsent(why),
         }
     };
     let unsettled = |why| {
@@ -2036,6 +2033,16 @@ async fn allocate(file: &Path, expect: u64) -> Result<ExitCode, String> {
             say(io::stderr(), &format!("factory-runtime: {no_outcome}"));
             Ok(ExitCode::from(3))
         }
+    }
+}
+
+/// What `allocate`'s read gives where the engine did not take its change: at the engine's limit
+/// of signals the line [`FULL`] as the command's error, which is status 1, since no repeat is taken
+/// either; and behind a failed call no read, by the call's cause, which is no outcome.
+fn unsent(why: workflow::Unsent) -> Result<Result<workflow::Standing, String>, String> {
+    match why {
+        workflow::Unsent::Full => Err(FULL.to_owned()),
+        workflow::Unsent::Failed(why) => Ok(Err(format!("the call that sent it failed: {why}"))),
     }
 }
 
@@ -3844,6 +3851,20 @@ mod tests {
             let row = format!("{read:?} expecting {expect}");
             assert_eq!(judged(read, &limits, expect), ended, "{row}");
         }
+    }
+
+    /// A change that the engine did not take, by hand: at the engine's limit of signals of one
+    /// run `allocate` ends with an error, so at status 1, whose line says that the change was not
+    /// taken, and a failed call leaves the change with no outcome, by its cause. Rejects the
+    /// limit read as no outcome, at status 3, whose line sends the caller to the same command
+    /// again, which the engine refuses again.
+    #[test]
+    fn a_change_refused_at_the_engines_limit_of_signals_ends_allocate_with_its_own_line() {
+        let full = unsent(workflow::Unsent::Full).expect_err("an end at status 1");
+        assert!(full.contains("the change was not taken"), "{full}");
+        let failed = unsent(workflow::Unsent::Failed("Unavailable"));
+        let cause = "the call that sent it failed: Unavailable";
+        assert_eq!(failed, Ok(Err(cause.to_owned())));
     }
 
     /// The duties are served to their own end behind a failure of the allocation's worker, and
