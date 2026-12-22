@@ -16,20 +16,27 @@ A checkpoint is one directory that holds two entries, `record.json` and `manifes
 
 - `record.json`: the duty's record as `record` writes it, byte for byte, one JSON object of
   `version` 0 whose fields the README's section "The record" lists.
-- `files/`: a copy of each file the record names, each path once: the file of each entry of
-  `instructions`, then the evidence of each entry of `actions` that states one. A checkpoint
-  whose record names no file needs no `files/`
-  (`a_closed_duty_whose_reply_ended_prints_none_with_the_result_and_the_revision`).
+- `files/`: a copy of the file of each entry of `instructions`, then of the evidence of each
+  entry of `actions` that states one, each path once, at the place where the record names it
+  first (`a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named`). The request's
+  file and the result's have no copy, since `record.json` holds the request's text and the
+  result. A checkpoint whose record names no file needs no `files/`
+  (`a_closed_duty_whose_reply_ended_prints_none_with_the_result_and_the_revision`), and what else
+  stands in `files/` is not read.
 - `manifest.json`: one JSON object with the fields `version`, `record` and `files` and no
   other, of `version` 0. `record` holds the `bytes` and the `sha256` of `record.json`; `files`
   holds one entry for each copy, in the order in which the record names the paths, with `path`
-  (as the record names it), `copy` (one file name under `files/`, with no separator), `bytes`
-  and `sha256` (64 lower-case hex digits).
+  (as the record names it), `copy` (one file name under `files/`, with no separator; each entry
+  names a copy of its own), `bytes` (a number) and `sha256` (64 lower-case hex digits). A field
+  of an entry is refused by its place, as ``field `files[2].bytes` ``, and a digest in another
+  form by its field (`a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named`).
 
 A set is whole where, checked in this order, the manifest reads, `record.json` has the length
 and the digest the manifest states and reads in as a record, the paths the record names are the
 manifest's paths, once each and in the record's order, and each copy has its entry's length and
-digest; else it is refused in one line that names the first file that fails
+digest; else it is refused in one line that names the first file that fails, and where the
+paths differ the first entry that differs and, for a path given twice, the entry that gives it
+already
 (`a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named`), with each control
 character of a path or of a file's text escaped
 (`a_refusal_is_one_line_with_each_control_character_escaped`). Each entry is a plain file: a
@@ -316,8 +323,12 @@ task's time has reached. `--at` is a time of the record's form, `YYYY-MM-DDTHH:M
 the present moment where none is given, read behind the check of the set, so a deadline that
 falls due during the check counts (`the_present_moment_is_read_behind_the_check_of_the_set`).
 A moment ahead of the last one the record shows it reached is refused in one line that names
-both, since `next` answers from the record as it stands and not as it stood earlier
-(`an_awaited_answer_prints_answer_then_lay_then_reply_as_the_deadlines_fall_due`). That moment
+both and whose the moment is, `--at`'s or this host's clock's, since `next` answers from the
+record as it stands and not as it stood earlier
+(`an_awaited_answer_prints_answer_then_lay_then_reply_as_the_deadlines_fall_due`). On a reading
+host whose clock is behind the writing host's, `next` with no `--at` refuses so, and its line
+names `--at` and the clock as the two ways on
+(`the_present_moment_is_read_behind_the_check_of_the_set`). That moment
 is the latest of `accepted_at`, each version's, instruction's and answer's `at`, and each
 action's `started_at` and `ended_at`, and the duty's deadline where a held assignment's `open`
 holds no duty's timer: a task read that deadline, which raises no version where the successor
@@ -327,24 +338,32 @@ reply's end, bounds nothing
 (`a_duty_behind_a_transfer_prints_the_answer_under_the_holder_and_version_that_stand`). It
 prints:
 
+- one line `request: ` with the request's id
+  (`an_awaited_answer_prints_answer_then_lay_then_reply_as_the_deadlines_fall_due`);
 - one line `next: ` with the next safe action: `answer` with the holder's name and the
-  authority version; `install` with the name the handoff gives the duty to, the install's
-  directory and the authority version the handoff takes, where the duty's deadline is due,
-  since the successor's install comes ahead of
+  authority version, which the holder takes; `install` with the name the handoff gives the duty
+  to, the install's directory and the authority version the handoff takes, where the duty's
+  deadline is due, since the successor's install comes ahead of
   its laying (issue 29); `lay` with the name, the instruction's file and the authority version,
   where a due deadline leaves a laying first, which at this base no deadline does; `reply` with
   the result's path and the failed stage, where the
-  request's deadline is due
+  request's deadline is due, each of the three a worker's task
   (`an_awaited_answer_prints_answer_then_lay_then_reply_as_the_deadlines_fall_due`); or `none`
-  with the result's path, for a closed duty
+  with how the duty ended, `completed` or `failed at <stage>` from the record's result, and the
+  result's path, for a closed duty, which nobody takes
   (`a_closed_duty_whose_reply_ended_prints_none_with_the_result_and_the_revision`). A duty that
-  moves to a version whose install spent its attempts keeps nothing but its timers open; no line
-  states it, and `next` refuses it, naming the version, until a due deadline changes it
-  (`a_moving_duty_and_an_unknown_end_print_what_the_record_keeps_open`);
+  moves to a version whose install spent its attempts is at a safe pause and has no action to
+  take: the line reads `moving to` with the holder's name and that version, the failed installs
+  by their numbers in `actions`, and what moves the duty on, a transfer to another name or a
+  deadline with its due moment, the duty's where it hands the duty to the successor, else the
+  request's (`a_duty_whose_installs_are_spent_is_exported_and_next_says_what_moves_it_on`);
 - one line `revision: ` with the target's revision, or `none read`
   (`a_closed_duty_whose_reply_ended_prints_none_with_the_result_and_the_revision`);
 - one line `open: ` for each item the record keeps open, in the order the workflow starts them
   (`an_awaited_answer_prints_answer_then_lay_then_reply_as_the_deadlines_fall_due`).
+
+No command takes a checkpoint up yet, so the lines state where the duty stands and ask no step
+of the reader. A set is read by the build that wrote it, until a release states more.
 
 `none` speaks of the read-out, which is what a checkpoint holds, and never of the disk: where a
 closed duty's reply spent its attempts, the read-out holds no `result`, and the line says so
@@ -353,7 +372,8 @@ acknowledgement that failed; the operator reads the result's path
 (`a_closed_duty_whose_reply_ended_prints_none_with_the_result_and_the_revision`).
 
 `next` ends at status 0 where it printed, at status 1 with one line on the error stream and
-nothing on the output where it refuses, and at status 2 with the usage
+nothing on the output where it refuses, at status 1 with one line where its lines cannot be
+written (`lines_that_cannot_be_written_end_next_at_status_1`), and at status 2 with the usage
 (`an_awaited_answer_prints_answer_then_lay_then_reply_as_the_deadlines_fall_due`,
 `a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named`). It calls no
 connection and changes no file
@@ -453,7 +473,10 @@ export with `<dir>` named, and the entry stays as it was (in `src/checkpoint.rs`
 `the_rename_replaces_no_empty_directory`); where the file system refuses the rename's flag, the
 export ends with that error named and renames nothing (no case shows it). The cases, and the
 export, need a file system that takes a rename which replaces nothing; on one that does not, the
-export ends at status 1 with its error, as `Invalid argument (os error 22)`. Each copy takes its file's
+export ends at status 1 with its error, as `Invalid argument (os error 22)`. Where the directory
+above `<dir>` does not stand, it ends at status 1 with a line that names that directory and says
+that the export creates none, so the directory above `<dir>` stands already
+(`an_export_to_a_name_that_stands_is_refused_and_leaves_it_as_it_was`). Each copy takes its file's
 access bits and, where the caller may give it, its group, by the function `record --out` gives its
 file by; a group it cannot give has no more access than others, and the users of the file's own
 group are others to the copy then; no ACL is carried (`a_copy_takes_its_file_s_access_bits`; in `src/checkpoint.rs`,
@@ -492,12 +515,14 @@ leaves nothing at `<dir>` and no staging directory; the recorder shows calls, no
 export stopped behind its copies has written `record.json` and every
 copy and no manifest (`an_export_stopped_at_each_point_leaves_no_set_or_a_whole_one`).
 
-`export` ends at status 0 with one line that names `<dir>`
-(`an_export_at_each_safe_pause_holds_the_list_and_none_is_written_over_an_application`). It
+`export` ends at status 0 with one line that names `<dir>`, each control character of it
+shown escaped, as the refusals show it, and so does its line where that one cannot be written
+(`an_export_at_each_safe_pause_holds_the_list_and_none_is_written_over_an_application`; in
+`src/main.rs`, `a_success_line_that_cannot_be_written_says_the_set_stands`). It
 ends at status 1 with one line on the error stream where `<dir>` stands (in `tests/command.rs`,
 `an_export_to_a_directory_that_stands_is_refused_ahead_of_any_connection`), and with one line
 where the record is outside a safe pause, where the server knows no update of that id, and
-where no worker answers the query within the call timeout, as `record` does
+where no worker answers the query within the call timeout
 (`an_export_at_each_safe_pause_holds_the_list_and_none_is_written_over_an_application`, which
 reads the export's two streams from their own logs). The line of a record outside a safe pause shows each control character
 of the open item's path escaped, as `next` shows it

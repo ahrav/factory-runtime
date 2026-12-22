@@ -20,9 +20,10 @@ pub const LOAD_SECONDS: u64 = 60;
 pub const LOAD_ANSWER_MS: u64 = 100;
 /// The runs of a report, and the fewest runs an arm that a comparison judges.
 pub const RUNS: usize = 5;
-/// A send later than this behind its schedule makes the run invalid.
+/// A start that the server accepts later than this behind its moment makes the run invalid.
 pub const LATE_MS: u64 = 100;
-/// How long a run waits for results behind the last request deadline it started.
+/// A result that appears later than this behind its request's deadline, counted from the
+/// request's acceptance, makes the run invalid.
 pub const GRACE_SECONDS: u64 = 60;
 /// The idle scenario's window, counted from its instruction's appearance.
 pub const IDLE_SECONDS: u64 = 60;
@@ -35,6 +36,11 @@ pub const THRESHOLD: f64 = 0.1;
 /// How far the wall clock may run apart from the monotonic clock between two readings of the
 /// two, one behind the other, before a run is invalid.
 pub const CLOCK_MS: u64 = 5;
+
+/// The most a file's change time stands ahead of the wall clock at the change: the kernel stamps a
+/// file on its coarse clock, which moves once a tick, and a kernel of 100 ticks a second, the
+/// slowest that Linux offers on arm64 and amd64, ticks each 10 ms.
+pub const TICK_MS: u64 = 10;
 
 /// The groups whose CPU time and memory a run reads, in the order of every reading.
 pub const GROUPS: [&str; 3] = ["worker", "server", "database"];
@@ -55,23 +61,24 @@ pub fn send_at(k: u64, interval: Duration) -> Duration {
     interval * u32::try_from(k).unwrap_or(u32::MAX)
 }
 
-/// Whether a send made `sent` behind the run's start, scheduled `scheduled` behind it, is later
-/// than the bound.
-pub fn late(scheduled: Duration, sent: Duration, bound: Duration) -> bool {
-    sent.saturating_sub(scheduled) > bound
+/// Whether a start accepted `accepted` behind the run's start, scheduled `scheduled` behind it, is
+/// later than the bound.
+pub fn late(scheduled: Duration, accepted: Duration, bound: Duration) -> bool {
+    accepted.saturating_sub(scheduled) > bound
 }
 
-/// The first late send of a run, by its place in the schedule, with how far it stands behind its
-/// moment: `sent` holds each send's moment behind the run's start, the k-th at its place.
+/// The first late start of a run, by its place in the schedule, with how far its acceptance stands
+/// behind its moment: `accepted` holds the moment the server accepted each start, behind the run's
+/// start, the k-th at its place.
 pub fn first_late(
-    sent: &[Duration],
+    accepted: &[Duration],
     interval: Duration,
     bound: Duration,
 ) -> Option<(usize, Duration)> {
     let found = (0u64..)
-        .zip(sent)
+        .zip(accepted)
         .position(|(k, at)| late(send_at(k, interval), *at, bound))?;
-    Some((found, sent[found] - send_at(found as u64, interval)))
+    Some((found, accepted[found] - send_at(found as u64, interval)))
 }
 
 /// How far the wall clock ran apart from the monotonic clock between two readings of both: its
@@ -92,17 +99,17 @@ pub enum Ended {
     TimedOut,
 }
 
-/// A `failed` result written at or behind its request's deadline, counted from the request's
-/// acceptance, is `timed out`; every other `failed` one is `failed`.
+/// A `failed` result that appeared at or behind its request's deadline, counted from the
+/// request's acceptance, is `timed out`; every other `failed` one is `failed`.
 pub fn ended(
     outcome: Outcome,
-    written: SystemTime,
+    appeared: SystemTime,
     accepted: SystemTime,
     deadline: Duration,
 ) -> Ended {
     match outcome {
         Outcome::Completed => Ended::Completed,
-        Outcome::Failed(_) if written >= accepted + deadline => Ended::TimedOut,
+        Outcome::Failed(_) if appeared >= accepted + deadline => Ended::TimedOut,
         Outcome::Failed(_) => Ended::Failed,
     }
 }
@@ -146,19 +153,16 @@ pub enum Worse {
     Smaller,
 }
 
+/// The counts that every run's line holds.
+const COUNTS: [&str; 4] = ["started", "completed", "failed", "timed_out"];
+
 /// Every count and figure a run's line can hold, in the report's order, each with the side a
 /// comparison judges the worse; the counts and the groups' CPU time over the arrivals are
 /// printed and judged by none.
 pub fn names() -> Vec<(String, Option<Worse>)> {
-    let counts = [
-        "started",
-        "completed",
-        "failed",
-        "timed_out",
-        "open_at_kill",
-    ];
+    let counts = COUNTS.into_iter().chain(["open_at_kill"]);
     let mut names: Vec<(String, Option<Worse>)> =
-        counts.iter().map(|name| (name.to_string(), None)).collect();
+        counts.map(|name| (name.to_string(), None)).collect();
     let greater = [
         "queue_delay_median_ms",
         "queue_delay_p95_ms",
@@ -188,12 +192,61 @@ pub fn worse(name: &str) -> Option<Worse> {
         .and_then(|(_, side)| side)
 }
 
-/// Whether two runs' lines may be compared: their workload's identifier, their scenario and its
-/// parameters are equal.
+/// Holds `line` to the form of a run's line, or says where it leaves it: the workload's
+/// identifier and the scenario are text and the parameters an object; each count is a whole number
+/// of 0 or more, the four that every line holds among them; each figure is empty or a number of 0
+/// or more, finite as every number the parser takes; and the counts and the figures have the
+/// names of the command's first line, `first`, so every run holds each row's name, with a value or
+/// an empty one.
+pub fn whole(line: &Value, first: Option<&Value>) -> Result<(), String> {
+    for key in ["workload", "scenario"] {
+        if !line[key].is_string() {
+            return Err(format!("its {key} is no text"));
+        }
+    }
+    let object = |key: &str| {
+        let held = line[key].as_object();
+        held.ok_or_else(|| format!("its {key} are no object"))
+    };
+    object("parameters")?;
+    let (counts, figures) = (object("counts")?, object("figures")?);
+    if let Some(name) = COUNTS.iter().find(|name| !counts.contains_key(**name)) {
+        return Err(format!("it lacks the count {name}"));
+    }
+    if let Some((name, value)) = counts.iter().find(|(_, value)| !value.is_u64()) {
+        return Err(format!(
+            "its count {name} is {value}, no whole number of 0 or more"
+        ));
+    }
+    let read = |value: &Value| match value.as_f64() {
+        Some(number) => number >= 0.0,
+        None => value.is_null(),
+    };
+    if let Some((name, value)) = figures.iter().find(|(_, value)| !read(value)) {
+        return Err(format!(
+            "its figure {name} is {value}, no number of 0 or more"
+        ));
+    }
+    for (section, held) in [("counts", counts), ("figures", figures)] {
+        let Some(due) = first.and_then(|first| first[section].as_object()) else {
+            continue;
+        };
+        let mut names = due.keys().chain(held.keys());
+        if let Some(name) = names.find(|name| due.contains_key(*name) != held.contains_key(*name)) {
+            return Err(format!(
+                "its {section} are not the first line's: one of the two lacks {name}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Whether two runs' lines may be compared: each holds its workload's identifier, its scenario and
+/// its parameters, and the three are equal.
 pub fn comparable(one: &Value, other: &Value) -> bool {
     ["workload", "scenario", "parameters"]
         .iter()
-        .all(|key| one[key] == other[key])
+        .all(|key| !one[key].is_null() && one[key] == other[key])
 }
 
 /// The reading of one judged figure of a comparison.

@@ -5,7 +5,7 @@
 use std::ffi::OsStr;
 use std::fmt;
 use std::fs::{self, DirBuilder, File, OpenOptions};
-use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
+use std::io::{self, ErrorKind, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -57,15 +57,17 @@ pub enum RunError {
     /// runner could not remove the log. Where the attempt's output log stands, it holds one line
     /// with the program and the reason.
     Unstartable(io::Error),
-    /// The command started and the runner lost it: the limit's timer did not start, at which the
-    /// runner killed the command's process group, or the wait for the process failed. Its end
-    /// is not known and the command can still write, so an install, an application and a read
-    /// whose run the runner lost end `unknown`, as one it stopped at its limit does.
+    /// The command started and the runner lost it: its look at the command's end failed, the
+    /// limit's timer did not start, the host refused its signal at the limit and the command then
+    /// ended, or its final wait for the process failed. The group can run on, so an install, an
+    /// application and a read whose run the runner lost end `unknown`, as one it stopped at its
+    /// limit does.
     Lost(io::Error),
     /// The process ended without a passed run.
     Failed(Failure),
-    /// The process ran to the run's `limit`, and the runner killed its process group. The
-    /// attempt's files stay as the stopped processes left them, and the runner judges none.
+    /// The process ran to the run's `limit`, and the host took the runner's SIGKILL to its process
+    /// group. The attempt's files stay as the stopped processes left them, and the runner judges
+    /// none.
     Stopped { limit: Duration },
 }
 
@@ -89,14 +91,23 @@ pub struct Failure {
     pub output: String,
     /// The absolute path of `output.log` in the attempt's directory, which keeps the whole output.
     pub log: PathBuf,
+    /// The error of the runner's signal to the group at the process's own end, where the host
+    /// refused it: the group can run on, and an exit at 0 then names no evidence.
+    /// The signal is one call for the whole group, read as sent where the host accepted that call
+    /// for at least one process of the group, the ended command among them, which is no word on
+    /// its delivery to each; so a refusal by a part of the group is not reported.
+    pub unkilled: Option<io::Error>,
 }
 
 /// The run's end and no line of its output: the status, and evidence that was not written.
 impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "the process ended with {}", self.status)?;
-        if !self.evidence_written {
+        if !self.evidence_written && !(self.status.success() && self.unkilled.is_some()) {
             f.write_str(" and wrote no evidence")?;
+        }
+        if let Some(error) = &self.unkilled {
+            write!(f, ", and its group took no signal: {error}")?;
         }
         Ok(())
     }
@@ -174,18 +185,18 @@ impl std::error::Error for RunError {}
 /// The command starts with the caller's environment but for `TEMPORAL_ADDRESS` and
 /// `TEMPORAL_NAMESPACE`, the caller's connection to the engine, which no command receives.
 ///
-/// `run` blocks until the command exits or has run for `limit`, whichever comes first. The
+/// `run` blocks until the command exits, by itself or behind the signal it is sent at `limit`. The
 /// command starts as the leader of a process group of its own. Where it runs to `limit`, the
 /// runner sends SIGKILL to that group, waits for the command's end and returns
 /// [`RunError::Stopped`]: the command and each descendant that stayed in its group end there,
-/// with no step of their own, so a stopped run can leave its work in part. A descendant that
+/// once the signal reaches them, so a stopped run can leave its work in part. A descendant that
 /// left the group runs on. A command that ends in the moment of `limit` can read as stopped.
 /// A signal that the caller's own process group receives does not reach the command.
 ///
 /// The runner waits for the command process alone, and a command's work ends with it. Where the
 /// command ends inside `limit`, by an exit at any status or by a signal, the runner sends
 /// SIGKILL to its group ahead of reading its status, so each descendant that stayed in the
-/// group is killed there as at `limit` and takes no further step of its own behind that
+/// group is killed there as at `limit` and takes no further step of its own once it takes that
 /// signal: a process that must outlive its command leaves the group. The runner waits for no
 /// descendant's end, at the leader's end as at `limit`: a system call that a killed process was
 /// inside at the signal can still finish, so a write it had begun can reach `evidence.md`,
@@ -197,15 +208,16 @@ impl std::error::Error for RunError {}
 /// The caller leaves the command waitable by this call alone: no other waiter of the process
 /// reaps the command, and SIGCHLD is not ignored in the process, where the kernel reaps it. Where
 /// that does not hold, the runner's look at the command's end finds no child, the run sends no
-/// signal behind that look and returns [`RunError::Lost`], and the command's group runs on.
+/// signal for that look and returns [`RunError::Lost`], and the command's group runs on, but for a
+/// signal that the timer of `limit` sent earlier.
 ///
 /// The runner and the command name every file of the attempt by its path, so the run holds
 /// while `dir` and the attempt directory stay where they are from the start of the run to its
 /// end. The runner checks that `evidence.md` is a regular file, following a symbolic link,
-/// ahead of opening it, and opens `output.log` for reading only on a failure. A party that
-/// writes in the attempt directory can put a FIFO at either name between the check and the
-/// open, or ahead of the read of `output.log`, and the open then blocks until a writer opens
-/// the FIFO. The attempt directory is the caller's, and the runner does not defend it against
+/// ahead of opening it, and reads `output.log` only on a failure, from its own handle of the
+/// file it created and not by the name. A party that writes in the attempt directory can put a
+/// FIFO at that name between the check and the open, and the open then blocks until a writer
+/// opens the FIFO. The attempt directory is the caller's, and the runner does not defend it against
 /// such a party.
 pub fn run<S: AsRef<OsStr>>(
     command: &[S],
@@ -247,6 +259,7 @@ pub fn run<S: AsRef<OsStr>>(
         .map_err(|error| unmade(&[INSTRUCTION], error))?;
     drop(written);
     let output = OpenOptions::new()
+        .read(true)
         .append(true)
         .create_new(true)
         .mode(files)
@@ -277,10 +290,10 @@ pub fn run<S: AsRef<OsStr>>(
         },
     };
     let (status, stopped) = wait_within(&mut child, limit).map_err(RunError::Lost)?;
-    if stopped {
+    if stopped == Ok(true) {
         return Err(RunError::Stopped { limit });
     }
-    let evidence_written = holds_text(&evidence);
+    let evidence_written = (stopped.is_ok() || !status.success()) && holds_text(&evidence);
     if status.success() && evidence_written {
         Ok(evidence)
     } else {
@@ -288,8 +301,9 @@ pub fn run<S: AsRef<OsStr>>(
             status,
             evidence,
             evidence_written,
-            output: tail(&output_path),
+            output: tail(&output),
             log: output_path,
+            unkilled: stopped.err().map(io::Error::from),
         }))
     }
 }
@@ -320,16 +334,21 @@ fn unstarted(output: File, path: &Path, program: &OsStr, error: io::Error) -> Ru
     RunError::Unstartable(error)
 }
 
-/// Waits for `child`, the leader of a process group of its own, to end, kills what is left of
-/// its group and reads its status. Where it runs to `limit`, the process group is killed
-/// there, and the second value is true.
+/// Waits for `child`, the leader of a process group of its own, to end, sends SIGKILL to what is
+/// left of its group and reads its status. Where it runs to `limit`, the timer sends SIGKILL to the
+/// group, and the second value is `Ok(true)` where the host took it; it is the error of a refused
+/// signal at the end.
 ///
 /// The main thread waits for the end with the child left unread, so where `run`'s caller leaves
 /// the child to this wait alone, the child's id names the child's group, and no later one, for
 /// as long as the timer or the main thread can signal the group: the status is read behind the
 /// timer's end and the signal at the child's end. Behind a look that found no child, neither
-/// signals. The wait wakes at the child's end, and at no interval.
-fn wait_within(child: &mut Child, limit: Duration) -> io::Result<(ExitStatus, bool)> {
+/// signals; a signal that the timer sent earlier stands. The wait wakes at the child's end, and at
+/// no interval.
+fn wait_within(
+    child: &mut Child,
+    limit: Duration,
+) -> io::Result<(ExitStatus, Result<bool, Errno>)> {
     let group = Pid::from_child(child);
     let (ended, timer_wait) = mpsc::channel::<()>();
     let unwaitable = &Mutex::new(false);
@@ -338,10 +357,9 @@ fn wait_within(child: &mut Child, limit: Duration) -> io::Result<(ExitStatus, bo
             let outlived = timer_wait.recv_timeout(limit) == Err(RecvTimeoutError::Timeout);
             let unwaitable = unwaitable.lock().unwrap_or_else(PoisonError::into_inner);
             if outlived && !*unwaitable {
-                // The group is gone where its last process ended in this moment.
-                let _ = kill_process_group(group, Signal::KILL);
+                return kill_process_group(group, Signal::KILL).map(|()| true);
             }
-            outlived
+            Ok(outlived)
         });
         let timer = match timer {
             Ok(timer) => timer,
@@ -355,17 +373,19 @@ fn wait_within(child: &mut Child, limit: Duration) -> io::Result<(ExitStatus, bo
         *unwaitable.lock().unwrap_or_else(PoisonError::into_inner) = exited.is_err();
         // The timer is told first, so the signal below takes none of the command's limit.
         drop(ended);
-        if exited.is_ok() {
+        let killed = match &exited {
+            Err(error) if error.raw_os_error() == Some(Errno::CHILD.raw_os_error()) => Ok(()),
             // A command's work ends with its leader, at any status: what is left of its group
             // is killed here as at the limit, and where nothing is left the signal reaches no
             // process.
-            let _ = kill_process_group(group, Signal::KILL);
-        }
+            _ => kill_process_group(group, Signal::KILL),
+        };
         let stopped = timer.join().expect("the timer does not panic");
-        exited.map(|()| stopped)
+        exited?;
+        Ok(stopped?.then_some(true).ok_or(()).or(killed.and(Ok(false))))
     });
-    let status = child.wait()?;
-    Ok((status, waited?))
+    let status = child.wait();
+    waited.and_then(|stopped| Ok((status?, stopped)))
 }
 
 /// Blocks until the child `pid` has ended, and leaves its status unread.
@@ -512,12 +532,12 @@ fn default_ignorable(c: char) -> bool {
         .any(|&(low, high)| (low..=high).contains(&u32::from(c)))
 }
 
-fn tail(path: &Path) -> String {
+fn tail(file: &File) -> String {
     let mut bytes = Vec::new();
-    let read = File::open(path).and_then(|mut file| {
-        let length = file.metadata()?.len();
-        file.seek(SeekFrom::Start(length.saturating_sub(OUTPUT_BYTES)))?;
-        file.take(OUTPUT_BYTES).read_to_end(&mut bytes)
+    let read = file.metadata().and_then(|entry| {
+        let start = entry.len().saturating_sub(OUTPUT_BYTES);
+        bytes.resize((entry.len() - start) as usize, 0);
+        std::os::unix::fs::FileExt::read_exact_at(file, &mut bytes, start)
     });
     if read.is_err() {
         return String::new();
