@@ -161,7 +161,7 @@ async fn of_two_transfers_that_expect_one_version_exactly_one_is_taken() {
     };
     assert!(case
         .said(winner)
-        .contains(&format!("version 2, held by {winner}")));
+        .contains(&format!("version 2, moving to {winner}")));
     let refused = "expected version 1, the duty stands at version 2";
     assert!(case.said(loser).contains(refused), "{}", case.said(loser));
 
@@ -454,7 +454,7 @@ async fn one_task_hands_the_duty_on(id: &str, way: Way) {
     } else {
         let status = case.transfer(id, "kai", 2).wait(far).await;
         assert!(status.success(), "{}", case.said("kai"));
-        assert!(case.said("kai").contains("version 3, held by kai"));
+        assert!(case.said("kai").contains("version 3, moving to kai"));
     }
 }
 
@@ -520,7 +520,7 @@ async fn one_task_with_a_transfer_that_expects_the_handoffs_version() {
     let (_request, started, _) = case.request();
     let far = started + deadline;
     let out = one_task(&mut case, id, Way::Behind, far).await;
-    assert!(case.said("kai").contains("version 3, held by kai"));
+    assert!(case.said("kai").contains("version 3, moving to kai"));
     let moved = [
         (1, "ada", "accepted"),
         (2, "lin", "deadline"),
@@ -556,7 +556,7 @@ async fn a_first_task_behind_the_handoff_installs_the_records_version_alone() {
         "transfer ended with {status}: {}",
         case.said("kai")
     );
-    assert!(case.said("kai").contains("version 3, held by kai"));
+    assert!(case.said("kai").contains("version 3, moving to kai"));
     case.instruction(id, "kai", until).await;
     case.answer_as(id, "kai", 3, until).await;
     let status = request.wait(until).await;
@@ -625,7 +625,7 @@ async fn a_transfer_behind_the_handoff_keeps_the_requests_deadline() {
         "transfer ended with {status}: {}",
         case.said("kai")
     );
-    assert!(case.said("kai").contains("version 3, held by kai"));
+    assert!(case.said("kai").contains("version 3, moving to kai"));
     let instruction = case.instruction(id, "kai", started + deadline).await;
     assert!(instruction.contains("- authority: 3\n"), "{instruction}");
     let status = request.wait(started + deadline + duty).await;
@@ -674,6 +674,10 @@ async fn a_transfer_with_no_outcome_ends_at_3_and_the_same_command_settles_it() 
 
     let status = case.transfer(id, "kai", 1).wait(until).await;
     assert_eq!(status.code(), Some(3), "{}", case.said("kai"));
+    let unsettled = "factory-runtime: request transfer-no-worker: the transfer is neither taken \
+                     nor refused yet: no outcome came in 15s; the same command again returns its \
+                     outcome, and record shows the version only where it was taken\n";
+    assert_eq!(case.log("transfer-kai"), unsettled);
     case.start_worker();
     let again = case.transfer(id, "kai", 1).wait(until).await;
     assert!(again.success(), "{}", case.said("kai"));
@@ -949,11 +953,14 @@ exec sh \"$(dirname \"$0\")/apply.sh\" \"$@\"
 /// application, no worker takes workflow tasks while it runs, and a transfer to `kai` that
 /// expects version 1 reaches the update ahead of its end. The next workflow worker takes both in
 /// one task: the transfer ends at 0 with version 2 and reads ahead of the end (the parent's D4
-/// and D5), so the application's entry stays `unknown` and its end counts for nothing; behind
-/// the install's return the target is read ahead of any application under version 2 (E1), the
-/// read finds the change, and the update completes in the owner's name with the change once and
-/// no second application. Rejects a late completion that is counted, and a second application
-/// behind one of unknown end with no read.
+/// and D5), so the application's entry stays `unknown` and its end counts for nothing; the
+/// transfer took the update back to the assignment, so its line says that an instruction is laid
+/// for `kai`; behind the install's return the target is read ahead of any application under
+/// version 2 (E1), the read finds the change, and the update completes in the owner's name with
+/// the change once and no second application. Rejects a late completion that is counted, a
+/// second application behind one of unknown end with no read, and a taken outcome that carries
+/// the stage that was open ahead of the transfer, under which the line says that `kai` is asked
+/// nothing.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_transfer_in_one_task_with_the_applications_end_applies_once() {
@@ -982,7 +989,12 @@ async fn a_transfer_in_one_task_with_the_applications_end_applies_once() {
         "transfer ended with {status}: {}",
         case.said("kai")
     );
-    assert!(case.said("kai").contains("version 2, held by kai"));
+    let laid = format!(
+        "request {id}: version 2, moving to kai; the record reads moving until the install has \
+         returned, and then an instruction is laid for kai at assignments/kai/{id}.md beside the \
+         result\n"
+    );
+    assert_eq!(case.out("transfer-kai"), laid);
     let status = request.wait(until).await;
 
     assert!(status.success(), "request ended with {status}");

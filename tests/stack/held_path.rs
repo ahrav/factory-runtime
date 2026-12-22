@@ -186,6 +186,35 @@ async fn of_two_requests_answered_ahead_of_the_worker_exactly_one_changes_the_ta
     );
 }
 
+/// Issue 154: the laying that another request's hold ends at once stands in the record as
+/// `failed`, with the hold and its holder as the reason. The reply meets the hold as well, so the
+/// engine ends the update with no reply, and `record` writes the record and ends at status 1
+/// (part 6 of the contract). Rejects a join that lists no such end.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_laying_ended_at_another_requests_hold_is_listed_with_its_holder() {
+    let id = "held-out";
+    let mut case = Case::without_worker(Some(&request(id, 20, 60)), None).await;
+    let (mut request, started, _) = case.request();
+    let until = started + case.deadlines().1;
+    case.accepted(id, until).await;
+    fs::create_dir(case.path("holds")).expect("make the holds directory");
+    let hold = case.dir.write("holds/result.json", "first-holder\n");
+    case.start_worker();
+    assert_eq!(request.wait(until).await.code(), Some(3));
+    let (status, written) = case.record(id, "record.json", until).await;
+    assert_eq!(status.code(), Some(1), "{:?}", said(&case, "record.log"));
+    let written = written.expect("the record's file stands");
+    let closed: serde_json::Value = serde_json::from_slice(&written).expect("the record is JSON");
+    assert_eq!(closed["state"], "closed", "{closed}");
+    let reason = "request first-holder holds the result's path, so this update lays, applies and \
+                  writes nothing at that path";
+    let entry = serde_json::json!({"to": "ada", "version": 1, "outcome": "failed",
+        "file": case.path(&format!("assignments/ada/{id}.md")),
+        "at": closed["instructions"][0]["at"], "reason": format!("{}: {reason}", hold.display())});
+    assert_eq!(closed["instructions"], serde_json::json!([entry]));
+}
+
 /// Group 3, an update ended from outside: the first update is terminated while it waits for its
 /// answer, and leaves its hold. A second request of another id names the first as ended and the
 /// hold's file to remove, and starts nothing; once the file is gone, the same request is admitted

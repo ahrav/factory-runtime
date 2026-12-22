@@ -38,7 +38,7 @@ const UNSTOPPED: &str = "its group can run on behind an error of its run";
 /// own, in the runtime's context of its hand-over as the pool's were: a start that fails leaves
 /// nothing behind, and the activity fails with the start's error, which an install, an
 /// application and a read end `failed` by, an attempt that the update counts as any other.
-/// The worker's activity slots bound these threads, 100 by the SDK's default: an attempt that
+/// The worker's activity slots bound these threads, 100 by `ACTIVITY_SLOTS` of `main.rs`: an attempt that
 /// the engine ended keeps its slot until its work returns. Where the macro names the crate, the
 /// lint of dead code fails the checks on this unused function.
 mod tokio {
