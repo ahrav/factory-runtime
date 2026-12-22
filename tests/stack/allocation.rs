@@ -704,6 +704,7 @@ async fn fail_the_run(case: &mut Case, queue: &str) {
     let mut client = case.client.clone();
     let task = client.poll_workflow_task_queue(tonic::Request::new(poll));
     let mut done = service::RespondWorkflowTaskCompletedRequest::default();
+    done.namespace.clone_from(&case.namespace);
     done.task_token = task.await.expect("the first task").into_inner().task_token;
     let done = client.respond_workflow_task_completed(tonic::Request::new(done));
     done.await.expect("complete the first task");
