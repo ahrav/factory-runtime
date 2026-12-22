@@ -1,0 +1,227 @@
+//! The room for the reply (issues 127 and 185): the count of moves a duty has under a request,
+//! and the refusal at it. Each count is worked by hand from the pinned server's bounds of
+//! 52,428,800 bytes, 51,200 events and 2,000 updates and from the reserve that issue 185 states;
+//! none comes from the code under test.
+//!
+//! With `A` the bytes of the request's file as it encodes and 2,048 more, a move takes two `A`
+//! and the reserve is 20 `A` and 1,048,576 bytes, so the bytes leave
+//! `(51,380,224 - 20 A) / (2 A)` moves, and the events leave `50,200 / 20 = 2,510`.
+
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use factory_runtime::update::record::{self, Acted, Event, Open, Read, Reading, Record};
+use factory_runtime::update::{Request, RequestFile};
+use factory_runtime::workflow::{moves, room};
+
+/// The bytes of a path of 64 bytes, a plain one.
+const PATH: &str = "/updates/of/the/reports/board/in/a/directory/of/its/own/req.json";
+
+/// The text of a request whose file spells its change as `change`.
+fn text(change: &str) -> String {
+    format!(
+        "{{\"version\": 0, \"id\": \"moves-1\", \"scope\": \"reports\", \
+         \"responsibility\": \"board\", \"target\": \"board\", \"change\": \"{change}\", \
+         \"owner\": \"ada\", \"successor\": \"lin\", \"duty_deadline_seconds\": 20, \
+         \"deadline_seconds\": 120, \"result\": \"result.json\"}}"
+    )
+}
+
+/// The request of that text, as its file at [`PATH`] carries it.
+fn request(text: &str) -> Request {
+    let carried = serde_json::json!({ "path": PATH, "text": text });
+    let file: RequestFile = serde_json::from_value(carried).expect("the carried form decodes");
+    Request::parse(file).expect("the reader accepts the request")
+}
+
+/// The most quote characters, each `\"` in the file, that a text at the reader's bound of 196,608
+/// bytes holds, with one letter where a byte is left.
+fn quote_dense() -> Request {
+    let left = 196_608 - text("").len();
+    let change = "x".repeat(left % 2) + &r#"\""#.repeat(left / 2);
+    let text = text(&change);
+    assert_eq!(text.len(), 196_608);
+    request(&text)
+}
+
+fn at(seconds: u64) -> SystemTime {
+    UNIX_EPOCH + Duration::from_secs(1_000_000 + seconds)
+}
+
+/// `record` moved once more, to the name that does not hold it, by the record's own step.
+fn moved(mut record: Record) -> Record {
+    let to = if record.holder() == Some("kai") {
+        "ada"
+    } else {
+        "kai"
+    };
+    let taken = record.transfer(to, record.version(), at(1));
+    assert_eq!(taken, Ok(()), "at version {}", record.version());
+    record
+}
+
+/// `record` behind the end `ended` of the one action it keeps open, at one moment.
+fn end(record: Record, ended: Acted) -> Record {
+    let evidence = || Reading {
+        evidence: "/updates/evidence.md".into(),
+        revision: None,
+        found: Some("absent".to_owned()),
+    };
+    let event = record::open(&record)
+        .into_iter()
+        .find_map(|open| match open {
+            Open::Install { number, .. } => Some(Event::Installed {
+                number,
+                ended: ended.clone(),
+            }),
+            Open::Apply { number, .. } => Some(Event::Applied {
+                number,
+                ended: ended.clone(),
+            }),
+            Open::Verify { number, .. } => Some(Event::Verified {
+                number,
+                ended: Read::Failed(Some(evidence())),
+            }),
+            _ => None,
+        });
+    record::task(record, vec![event.expect("an open action")], at(1))
+}
+
+fn returned(record: Record) -> Record {
+    end(record, Acted::Completed("/updates/evidence.md".into()))
+}
+
+/// `record` behind the counted answer of its holder, with the application it opens.
+fn answered(record: Record) -> Record {
+    let answer = Event::Answer {
+        name: record.holder().map(str::to_owned),
+        authority: Some(record.version()),
+    };
+    record::task(record, vec![answer], at(1))
+}
+
+/// The table, at each size and at both sides of the step where the bytes take over from the
+/// updates. Rejects a count of the text's own bytes where its form is twice as large, a reserve
+/// left out, a move counted as one input, and no bound of updates.
+#[test]
+fn the_count_of_moves_is_the_one_worked_by_hand() {
+    let table = [
+        // A 2,048: 51,339,264 / 4,096 = 12,533, above the bound of updates.
+        (0, 2_000),
+        // A 12,781: 51,124,604 / 25,562 = 2,000.02.
+        (10_733, 2_000),
+        // A 12,782: 51,124,584 / 25,564 = 1,999.8.
+        (10_734, 1_999),
+        // A 18,432: 51,011,584 / 36,864 = 1,383.8.
+        (16_384, 1_383),
+        // A 67,584: 50,028,544 / 135,168 = 370.1.
+        (65_536, 370),
+        // A 198,656: 47,407,104 / 397,312 = 119.3.
+        (196_608, 119),
+        // A 395,264: 43,474,944 / 790,528 = 54.99, a text that encodes to twice its bytes whole.
+        (393_216, 54),
+    ];
+    for (encoded, count) in table {
+        assert_eq!(moves(encoded), count, "at {encoded} bytes");
+    }
+}
+
+/// A duty under a quote-dense request at the text's bound moves 55 times: at 54 moves a further
+/// one is taken, and at 55 it is refused with the count, the engine's bounds, what the record
+/// opened, the version that stays, what still moves the duty and what remains, with the record as
+/// it stood. The record's own step, which a replay runs, takes the 56th. Rejects a refusal in the
+/// handler's step, which would change what a replayed history gives, a count off by one, and
+/// words that ask for the same command again.
+#[test]
+fn a_move_is_refused_at_the_count_at_the_door_alone() {
+    let mut record = Record::accept(quote_dense(), at(0));
+    for _ in 0..54 {
+        record = moved(record);
+    }
+    assert_eq!(room(&record), Ok(()));
+    record = moved(record);
+    let stood = record.clone();
+    let refused = room(&record).expect_err("the count is reached");
+    assert_eq!(
+        refused,
+        "no further move: under this request a duty has 55 moves, two applications or reads \
+         counted as one, which keep room for the reply inside the bounds of the engine, 52428800 \
+         bytes and 51200 events of history and 2000 updates, and the record opened 55 installs, \
+         0 applications and 0 reads; the duty stays at version 56, the deadline of the duty alone \
+         still moves it, to the successor, and what remains is the answer of kai or the deadline \
+         of the request"
+    );
+    assert_eq!(record, stood);
+    assert_eq!(moved(record).version(), 57);
+}
+
+/// Behind the handoff no deadline moves the duty on, and the refusal says so. Rejects a refusal
+/// that promises a handoff that was made, and a count of the transfers alone.
+#[test]
+fn the_refusal_behind_the_handoff_names_no_deadline_that_moves_the_duty() {
+    let mut record = Record::accept(quote_dense(), at(0));
+    for _ in 0..54 {
+        record = moved(record);
+    }
+    let record = record::task(record, Vec::new(), at(20));
+    assert_eq!((record.version(), record.holder()), (56, Some("lin")));
+    let refused = room(&record).expect_err("the handoff's install is the 55th");
+    let words = "stays at version 56, no deadline moves it on, and what remains is the answer of \
+                 lin or";
+    assert!(refused.contains(words), "{refused}");
+}
+
+/// A move whose install was tried again counts for each try: 53 moves with the last install's
+/// second try, 1 second behind its failure, are 54, and one move more reaches the count at
+/// version 55. Rejects a count of the versions.
+#[test]
+fn a_further_try_of_an_install_counts_as_a_move() {
+    let mut record = Record::accept(quote_dense(), at(0));
+    for _ in 0..53 {
+        record = moved(record);
+    }
+    record = end(record, Acted::Failed(None));
+    record = record::task(record, Vec::new(), at(2));
+    assert_eq!(record.opened_actions(), [54, 0, 0]);
+    assert_eq!(room(&record), Ok(()));
+    record = moved(record);
+    assert_eq!(record.version(), 55);
+    assert!(room(&record).is_err());
+}
+
+/// A holder that answers ahead of each move has an application open at the move, whose end is
+/// then unknown, so a read stands behind the next install: four inputs a move, the ones of the
+/// install, the laying, the read and the application. Under the count of 55, 110 inputs, the
+/// 28th move is taken at twice 27 installs, 27 applications and 27 reads, 108, and the 29th is
+/// refused at 110. Rejects a count of the installs alone, which takes a move that the history
+/// cannot hold.
+#[test]
+fn a_holder_that_answers_ahead_of_each_move_spends_the_count_in_half_the_moves() {
+    let mut record = Record::accept(quote_dense(), at(0));
+    for _ in 0..27 {
+        record = returned(returned(moved(answered(record))));
+    }
+    assert_eq!(record.opened_actions(), [27, 27, 27]);
+    assert_eq!(room(&record), Ok(()));
+    record = moved(record);
+    assert_eq!(record.opened_actions(), [28, 27, 27]);
+    let refused = room(&record).expect_err("the inputs are spent");
+    let words = "a duty has 55 moves, two applications or reads counted as one,";
+    assert!(refused.contains(words), "{refused}");
+    let opened = "the record opened 28 installs, 27 applications and 27 reads;";
+    assert!(refused.contains(opened), "{refused}");
+}
+
+/// Under a small request the engine's bound of 2,000 updates holds the installs alone: an
+/// application and a read beside 1,999 moves leave the next one. Rejects a bound of updates
+/// that counts what is no update.
+#[test]
+fn the_bound_of_updates_counts_the_installs_alone() {
+    let mut record = answered(Record::accept(request(&text("x")), at(0)));
+    record = end(record, Acted::Failed(None));
+    for _ in 0..1_999 {
+        record = moved(record);
+    }
+    assert_eq!(record.opened_actions(), [1_999, 1, 1]);
+    assert_eq!(room(&record), Ok(()));
+    assert!(room(&moved(record)).is_err());
+}

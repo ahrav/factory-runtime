@@ -158,7 +158,9 @@ counts for nothing and the duty goes to the successor.
 ### `request`, the answer and the result
 
 `request` starts the update and waits for its end, no longer than the request's deadline and 12
-seconds more; an update whose history the engine's limit ended has no reply (issue 127).
+seconds more; an update whose history passes the engine's limit ends with no reply, and a duty's
+moves alone do not take it there, by their count in "The authority version and the transfer"
+(issue 127).
 It refuses, ahead of any start, a request file whose text is larger than
 196,608 bytes (192 KiB) of UTF-8, since each carried form escapes the text again and the engine
 refuses a payload above its limit: measured on a quote-dense request, at 256 KiB the record's
@@ -578,11 +580,23 @@ and names the holder in one step, so of two transfers that expect the same versi
 taken. It ends at status 0 once the record took the version and its holder, and the same command
 again returns that outcome; at status 1 with the reason in one line where the update refused it:
 another version stands, the duty is closed, the duty is unassigned, `--to` holds the duty already or is no name of a
-request's form; and at status 3 where no outcome came: no connection to the server was made, its
+request's form, or the duty's moves are spent (below); and at status 3 where no outcome came: no connection to the server was made, its
 call timeout of 15 seconds, a working value, passed, or the call ended with another error. A sent
 update is then taken when a worker returns, unless the server lost it, and the same command
-again or `record` settles it; behind 2,000 transfers of one duty the server refuses each further
-one, and the command still ends at status 3 (issue 127). A read of the record of an open update
+again or `record` settles it. The engine's bounds limit how often one duty moves. Each step's
+input carries the request's text, and the engine ends an update, with no reply, whose history
+passes 52,428,800 bytes or 51,200 events, so `transfer` refuses a move that would leave the
+update no room for its reply: at status 1, with the count of moves the request's size leaves,
+what the record opened, the version the duty stays at, what still moves it and what remains. The
+count is some 1,380 moves under a text that the history carries in 16 KiB, 119 at 192 KiB, and 55
+under a text of quotes at the reader's bound, whose carried form is twice its bytes; a move is
+refused where twice the installs that the record opened, each further try among them, plus its
+applications and its reads reach twice that count, so a holder that answers ahead of each move
+leaves about half as many. The duty's deadline still hands such a duty to the successor, and the
+holder's answer completes it. Under a small request the count is the server's bound of 2,000
+updates, compared with the installs alone: behind 2,000 accepted transfers the server itself
+refuses each further one, ahead of the update, and the command then ends at status 3 (issue 127).
+A read of the record of an open update
 that is under way while no
 worker serves the update is answered in a pass of its own, at an earlier task's time, and can
 show an answer or a deadline that arrived meanwhile as no task judges it, such as the owner's
@@ -1109,6 +1123,8 @@ The cases of the uncertain effect:
 - the request's deadline over an applier that writes behind it;
 - an application that runs past the heartbeat timeout;
 - a transfer taken while the verifier runs.
+
+The case of the moves: a duty moved to its count, one move more refused, and the reply behind it.
 
 The cases of the address:
 

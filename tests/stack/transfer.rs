@@ -121,7 +121,7 @@ pub(super) fn owned(entries: &[(u64, &str, &str)]) -> Vec<(u64, String, String)>
 /// awaited answer, and its duty is not moving, which a failed install leaves it (the second review
 /// round, C18): two read-outs taken while a laying, a stage, a wait for an attempt or the reply
 /// runs can straddle its end.
-fn at_rest(out: &Value) -> bool {
+pub(super) fn at_rest(out: &Value) -> bool {
     let rest =
         |e: &Value| e["kind"] == "answer" || e["kind"] == "timer" && e["deadline"] != "attempt";
     let mut open = out["open"].as_array().into_iter().flatten();
