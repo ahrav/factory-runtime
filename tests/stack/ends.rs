@@ -373,9 +373,10 @@ async fn the_same_transfer_twice_is_replayed_taken_and_refused() {
 /// two such commands at once each meet the replayed refusal judged at version 1 below their 2;
 /// the one that reads version 2 standing says so and sends the transfer under the further id,
 /// and version 3 goes to kai once: one of the two prints that move as its own, and the other
-/// either the same move behind `replayed`, where it sent under the further id too, or the
-/// replayed refusal, where it read version 3. A third command again ends at 1 with the replayed
-/// refusal. The history holds three ids of transfers and no fourth. Rejects a refusal that stays
+/// prints the same move with the `replayed` prefix. If the other command reads version 2, it
+/// sends the transfer under the further id; if it reads version 3, it polls that id. A third
+/// command prints the version 3 move with the `replayed` prefix and exits with status 0. The
+/// history contains exactly three transfer ids. Rejects a refusal that stays
 /// once a transfer made its version stand, a second sending with no read of the record, a
 /// further id spent where the read got no answer, and a second accepted transfer of one version
 /// (the parent's A1).
@@ -405,7 +406,7 @@ async fn a_refusal_ahead_of_its_version_is_sent_again_once_under_its_further_id(
     );
     case.worker = None;
     let unread = moved(&case, "kai-2", (id, "kai", 2), until).await;
-    assert_eq!(unread, (Some(1), String::new(), replayed.clone()));
+    assert_eq!(unread, (Some(1), String::new(), replayed));
 
     case.start_worker();
     let sent = |name: &str| {
@@ -440,13 +441,13 @@ async fn a_refusal_ahead_of_its_version_is_sent_again_once_under_its_further_id(
     );
     let other = 1 - mine[0];
     assert_eq!(ended[mine[0]], Some(0));
-    let reused = (Some(0), (theirs, again.clone()));
-    let stood = (Some(1), (String::new(), replayed.clone()));
+    let sent = (Some(0), (theirs.clone(), again.clone()));
+    let polled = (Some(0), (theirs.clone(), String::new()));
     let told = (ended[other], saids[other].clone());
-    assert!(told == reused || told == stood, "the other call: {told:?}");
+    assert!(told == sent || told == polled, "the other call: {told:?}");
 
     let third = moved(&case, "kai-3", (id, "kai", 2), until).await;
-    assert_eq!(third, (Some(1), String::new(), replayed));
+    assert_eq!(third, (Some(0), theirs, String::new()));
     let out = read_out(&case, id, |out| out["holder"] == "kai", until).await;
     let moves = [
         (1, "ada", "accepted"),
