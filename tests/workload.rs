@@ -360,6 +360,64 @@ fn a_recovery_reads_its_times_from_the_kill_and_needs_its_open_updates_completed
     );
 }
 
+/// A recovery counts no result as one of an update open at the kill that appeared ahead of the
+/// kill by more than the files' tick of 10 ms. Of two updates open at it the later one's result
+/// stands 1.5 s behind; the other's half a second ahead, and 11 ms ahead, is the run's fault, and
+/// at the kill itself, and at the tick ahead, has its line, with 1.5 s to the last result. A lone
+/// open update whose result stands at the tick ahead reads as one at the kill, 0 s. Rejects a line
+/// that holds the latest result alone to the kill, which counts the early one as open at the kill
+/// and among the verified completions, and one that allows no tick, which refuses a result of the
+/// kill's own moment.
+#[test]
+fn a_recovery_with_an_open_result_ahead_of_its_kill_is_a_fault_and_no_figure() {
+    let (ms, s) = (Duration::from_millis, Duration::from_secs);
+    let dir = TempDir::new();
+    let open = |id: &str| update(&dir, id, Some(Outcome::Completed), 1);
+    let (early, late) = (open("u-1"), open("u-2"));
+    let kill = written(&early);
+    // The update with its result at `appeared` and a task that a worker completed 0.1 s behind
+    // the kill.
+    let at = |update: &Update, appeared: SystemTime| {
+        let mut update = update.clone();
+        update.appeared = Some(appeared);
+        update.times = Some(Times {
+            accepted: kill - s(2),
+            tasks: vec![kill + ms(100)],
+            completed_tasks: vec![kill + ms(100)],
+            replied: Some(kill + s(2)),
+        });
+        update
+    };
+    let run = |updates: Vec<Update>| {
+        let window = Window {
+            start: kill - s(10),
+            end: kill,
+        };
+        let open = (0..updates.len()).collect();
+        let line = line(&Run {
+            parameters: json!({}),
+            kind: Kind::Recovery { window, kill, open },
+            updates,
+            figures: Map::new(),
+        });
+        line.map(|line| {
+            let line: Value = serde_json::from_str(&line).expect("the line is JSON");
+            let last = line["figures"]["recovery_last_result_s"].as_f64();
+            (line["counts"]["open_at_kill"].as_u64(), last)
+        })
+    };
+    let two = |ahead: Duration| run(vec![at(&early, kill - ahead), at(&late, kill + ms(1_500))]);
+    let fault = "update u-1: open at the kill, its result appeared ahead of it";
+    for ahead in [ms(500), ms(11)] {
+        assert_eq!(two(ahead), Err(Fault(fault.into())), "{ahead:?} ahead");
+    }
+    for ahead in [ms(0), ms(10)] {
+        assert_eq!(two(ahead), Ok((Some(2), Some(1.5))), "{ahead:?} ahead");
+    }
+    let alone = run(vec![at(&early, kill - ms(10))]);
+    assert_eq!(alone, Ok((Some(1), Some(0.0))));
+}
+
 /// A result whose time stands ahead of its update's acceptance, or behind its reply's completion,
 /// leaves the run with no figure, as a step of the wall clock between the two sets it; so does a
 /// pair of times the clocks reversed, as a first task ahead of the acceptance, where the line
@@ -2385,6 +2443,7 @@ fn the_definitions_state_the_programs_defaults() {
             format!("{} ms", rules::CLOCK_MS),
         ),
         ("The grace", format!("{} seconds", rules::GRACE_SECONDS)),
+        ("The files' tick", format!("{} ms", rules::TICK_MS)),
         (
             "The idle window",
             format!("{} seconds", rules::IDLE_SECONDS),

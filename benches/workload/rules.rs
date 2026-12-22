@@ -38,7 +38,7 @@ pub const CLOCK_MS: u64 = 5;
 
 /// The most a file's change time stands behind the wall clock at the change: the kernel stamps a
 /// file on its coarse clock, which moves once a tick, and a kernel of 100 ticks a second, the
-/// slowest that Linux offers, ticks each 10 ms.
+/// slowest that Linux offers on arm64 and amd64, ticks each 10 ms.
 pub const TICK_MS: u64 = 10;
 
 /// The groups whose CPU time and memory a run reads, in the order of every reading.

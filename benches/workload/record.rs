@@ -287,9 +287,8 @@ pub fn line(run: &Run) -> Result<String, Fault> {
                 // read on the clock itself and the result on the files' coarse one, so one of the
                 // kill's own moment can stand up to a tick ahead of it.
                 if read[at].appeared + Duration::from_millis(TICK_MS) < *kill {
-                    let fault = format!(
-                        "update {id}: open at the kill, its result appeared ahead of it"
-                    );
+                    let fault =
+                        format!("update {id}: open at the kill, its result appeared ahead of it");
                     return Err(Fault(fault));
                 }
             }
@@ -305,13 +304,12 @@ pub fn line(run: &Run) -> Result<String, Fault> {
                 .ok_or_else(|| {
                     Fault("no workflow task started behind the kill was completed".into())
                 })?;
-            let last = open.iter().max_by_key(|&&at| read[at].appeared);
-            let last = last.map_or(0, |&at| at);
+            let last = open.iter().map(|&at| read[at].appeared);
+            let last = last.fold(*kill, SystemTime::max);
             figures.insert("verified_per_second".into(), verified(window)?);
             let first = seconds(first, *kill, "the recovery")?;
             figures.insert("recovery_first_task_s".into(), json!(first));
-            let id = format!("update {}", run.updates[last].id);
-            let last = seconds(read[last].appeared, *kill, &id)?;
+            let last = seconds(last, *kill, "the recovery")?;
             figures.insert("recovery_last_result_s".into(), json!(last));
             counts["open_at_kill"] = json!(open.len());
         }

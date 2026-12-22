@@ -66,6 +66,8 @@ or sets another.
 - The bound on the clocks' drift: 5 ms between two readings of the watch, 100 ms apart.
 - The grace of the wait for results: 60 seconds behind a request's deadline, counted from its
   acceptance.
+- The files' tick: 10 ms, the most a file's change time stands behind the wall clock at the
+  change, on a kernel of 100 ticks a second, the slowest that Linux offers on arm64 and amd64.
 - The idle window, `--seconds` of `idle`: 60 seconds from the instruction's appearance.
 - The recovery's rate, `--rate` of `recovery`: 8 updates a second.
 - The recovery's window, `--seconds` of `recovery`: 10 seconds.
@@ -104,7 +106,10 @@ or sets another.
   with the next worker's start and its first poll, and the time to it holds that worker's time
   from its start to its first task. A run's figures stand in the pull request that changed this
   item and in each comparison's own report. A run with none open is
-  invalid. So is a run whose worker had ended
+  invalid. So is a run in which the result of an update open at the kill appeared ahead of the
+  kill by more than the files' tick, since that update had ended by then; one ahead by no more
+  reads as at the kill, which is read on the clock itself where a file's change time is read on
+  the kernel's coarse one. So is a run whose worker had ended
   ahead of its kill, or ended by another cause than the kill, and one in which the history of
   any update, one with its reply or its result as well, shows an activity open at the kill: a
   retried activity counts open until the start-to-close timeout behind its last attempt's
