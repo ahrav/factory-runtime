@@ -243,7 +243,7 @@ fn a_withdrawn_release_or_record_reads_withdrawn() {
 #[test]
 fn what_does_not_stand_reads_missing() {
     type Plant = fn(&World);
-    let cases: [(&str, &[&str], Plant); 13] = [
+    let cases: [(&str, &[&str], Plant); 14] = [
         ("no table", &[], |world| {
             let table = world.dir.path().join("release/status.tsv");
             fs::remove_file(table).expect("the table is removed");
@@ -284,6 +284,12 @@ fn what_does_not_stand_reads_missing() {
         ("a record's file", &["local checks"], |world| {
             let record = world.dir.path().join("release/evidence/v0.1.0/checks.md");
             fs::remove_file(record).expect("the record is removed");
+            world.land(ANYONE);
+        }),
+        ("a link in the record's place", &["local checks"], |world| {
+            let record = world.dir.path().join("release/evidence/v0.1.0/checks.md");
+            fs::remove_file(&record).expect("the record is removed");
+            std::os::unix::fs::symlink("none.md", record).expect("the link is made");
             world.land(ANYONE);
         }),
         ("a commit the clone lacks", &["local checks"], |world| {

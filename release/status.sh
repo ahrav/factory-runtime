@@ -163,10 +163,14 @@ ROW
         ;;
     esac
     file=release/evidence/v$version/$file
-    if [ "$(git cat-file -t "$view:$file" 2>/dev/null)" != blob ]; then
-        fault missing "the record of $kind, $file, does not stand at the view"
+    # Git stores a link's target as a blob, so only the entry's mode shows a regular file.
+    case $(git ls-tree --full-tree "$view" -- "$file" 2>/dev/null) in
+    100*) ;;
+    *)
+        fault missing "the record of $kind, $file, does not stand at the view as a file"
         continue
-    fi
+        ;;
+    esac
     ran=$(committed "$made_at^{commit}")
     if [ -z "$ran" ]; then
         fault missing "the record of $kind names $made_at, a commit this clone does not hold"
