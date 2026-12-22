@@ -287,6 +287,8 @@ fn the_instructions_give_the_request_the_target_and_the_change() {
         "passes with `present`",
         "fails with `absent`",
         "a complete read of the target finds no line",
+        "a read that would show a change which an applier of this request handed to the target",
+        "a side of the target that can lag behind an applier's write",
         "for every other reading state no finding",
         "no later line takes its place",
         "behind `> `",
@@ -2025,7 +2027,9 @@ fn an_applier_behind_the_kill_of_the_locks_holder_makes_its_change() {
         .arg("-KILL")
         .args(ids.split_whitespace())
         .status();
-    assert!(killed.expect("run kill").success());
+    // The runner kills the group at the leader's end, so the second id can be gone ahead of kill's
+    // signal to it, which ends kill above 0; the holder's own end below says that it was killed.
+    killed.expect("run kill");
     let killed = failure(held.join().expect("the killed run returns"));
     assert_eq!(killed.status.code(), None, "the holder ended by its signal");
 

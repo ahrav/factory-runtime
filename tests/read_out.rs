@@ -7,7 +7,8 @@
 //! `docs/contract/v0/record`, one read-out of each state, is byte for byte the read-out of its
 //! scripted course, with no stack; and the tables of part 11 of `docs/contract/v0.md` hold the
 //! read-outs of those five courses and of the courses that reach what the five do not: an awaited
-//! answer with its laying, an open reply, the cause `deadline`, a refusal at the target, spent
+//! answer with its laying, an open reply, the cause `deadline`, a wait for the next attempt, a
+//! refusal at the target, spent
 //! installs, two entries of one name, a laying behind the task that stopped naming it, a
 //! resolution that found no holder, a laying that the engine ended at its bound and one that
 //! failed for good. Every
@@ -23,8 +24,8 @@
 //! reads `always` stands in every object of its list. Rejects a table that types a field as the
 //! read-out does not write it, and one that states `always` of a field an entry leaves out.
 //! The courses beside the fixtures exercise part 11's rules for an end's cause, an open reply,
-//! spent installs, the instructions, a read behind a due moment and a read behind an application
-//! of unknown end.
+//! the wait between two attempts, spent installs, the instructions, a read behind a due moment
+//! and a read behind an application of unknown end.
 //!
 //! Group 2, the times: the formatter against instants worked by hand, leap days, a century that
 //! is no leap year, the first and the last day of each month, the last millisecond of a year and
@@ -203,10 +204,10 @@ fn handed_on() -> Record {
     run(accept(TEXT), &course)
 }
 
-/// Behind [`held`], the application failed at 3 s with evidence, the read behind it at 3.5 s
-/// found the change absent, the second application was refused at the target at 4 s, and the
-/// reply wrote the result at 5 s.
-fn refused() -> Record {
+/// Behind [`held`], the application failed at 3 s with evidence, and the read behind it at 3.5 s
+/// found the change absent: the second application waits for 4 s, 1 second behind the first's
+/// failed end.
+fn waiting() -> Record {
     let absent = Reading {
         evidence: evidence("verify", 1),
         revision: None,
@@ -227,28 +228,43 @@ fn refused() -> Record {
             },
             3500,
         ),
+    ];
+    run(held(), &course)
+}
+
+/// Behind [`waiting`], the timer of the wait opened the second application at 4 s, the target
+/// refused it at 4.5 s, and the reply wrote the result at 5 s.
+fn refused() -> Record {
+    let course = [
+        (Event::Due(Deadline::Attempt), 4000),
         (
             Event::Applied {
                 number: 3,
                 ended: Acted::Refused(Some(evidence("apply", 2))),
             },
-            4000,
+            4500,
         ),
         (Event::Replied { ok: true }, 5000),
     ];
-    run(held(), &course)
+    run(waiting(), &course)
 }
 
-/// Behind [`moving`], each of the three installs of version 2 failed, at 4, 5 and 6 s.
-fn spent() -> Record {
+/// Behind [`moving`], the first `count` installs of version 2 failed, of the three it allows: the
+/// first at 4 s; the second, opened at 5 s, 1 second behind that end, at 6 s; and the third,
+/// opened at 8 s, 2 seconds behind the second's end, at 9 s.
+fn failed_installs(count: usize) -> Record {
     let failed = |number: usize| Event::Installed {
         number,
         ended: Acted::Failed(Some(evidence("install", number as u8))),
     };
-    run(
-        moving(),
-        &[(failed(1), 4000), (failed(2), 5000), (failed(3), 6000)],
-    )
+    let course = [
+        (failed(1), 4000),
+        (Event::Due(Deadline::Attempt), 5000),
+        (failed(2), 6000),
+        (Event::Due(Deadline::Attempt), 8000),
+        (failed(3), 9000),
+    ];
+    run(moving(), &course[..2 * count - 1])
 }
 
 /// The owner's instruction laid at 1 s; a transfer to the successor at 2 s, whose install
@@ -564,8 +580,8 @@ fn orders(text: &str) -> Vec<(String, Vec<String>)> {
 /// order, and each fixed word in its field's row. The `request` fields match the `request` row
 /// exactly, including order. Each open entry holds fields its kind's row names, each of which
 /// some entry of that kind holds, and the
-/// entries follow the `Kind` table's order. The `deadline` row orders the `request` timer before
-/// the `duty` timer. The result's fields stand in part 3's table.
+/// entries follow the `Kind` table's order. The `deadline` row orders the timers: `request`, then
+/// `duty`, then `attempt`. The result's fields stand in part 3's table.
 fn unlisted(
     text: &str,
     tables: &BTreeMap<String, Table>,
@@ -665,13 +681,14 @@ fn unlisted(
 }
 
 /// The courses beside the fixtures, each named by what it reaches that the five do not.
-fn courses() -> [(&'static str, Record); 12] {
+fn courses() -> [(&'static str, Record); 13] {
     [
         ("an awaited answer with its laying", accept(TEXT)),
         ("an open reply", replying()),
         ("the cause deadline", handed_on()),
+        ("a wait for the next attempt", waiting()),
         ("a refusal at the target", refused()),
-        ("spent installs", spent()),
+        ("spent installs", failed_installs(3)),
         ("two entries of one name", returned()),
         ("a laying behind the task that stopped naming it", late()),
         ("a resolution that found no holder", unresolved()),
@@ -783,9 +800,37 @@ fn the_courses_hold_the_sentences_of_the_part() {
     assert_eq!(refused["result"]["effect"], "unread");
     assert!(refused["result"].get("evidence").is_none());
 
-    // A `moving` duty with no `install` in `open` has spent its installs, and waits for a
-    // transfer, the handoff, by the duty's timer, or the request's deadline.
-    let spent = value(&spent());
+    // Behind a failed end `open` names the wait for the next attempt of its kind as the timer
+    // `attempt`, last of the timers, with no action open: the application's due 1 second behind
+    // its end at 3 s and not behind the read's at 3.5 s, the second install's 1 second behind 4 s
+    // and the third's 2 seconds behind 6 s. The timer leaves with the entry it opens.
+    let timers = |record: &Record| -> Vec<(String, String)> {
+        let out = value(record);
+        let open = out["open"].as_array().unwrap();
+        let word = |entry: &Value, field: &str| entry[field].as_str().unwrap().to_owned();
+        open.iter()
+            .map(|e| (word(e, "deadline"), word(e, "due")))
+            .collect()
+    };
+    let timer = |deadline: &str, time: &str| {
+        let due = format!("2027-01-01T00:{time}.000Z");
+        (deadline.to_owned(), due)
+    };
+    let (request, duty) = (timer("request", "02:00"), timer("duty", "00:20"));
+    let behind_the_application = [request.clone(), timer("attempt", "00:04")];
+    assert_eq!(timers(&waiting()), behind_the_application);
+    for (count, due) in [(1, "00:05"), (2, "00:08")] {
+        let waits = [request.clone(), duty.clone(), timer("attempt", due)];
+        let installs = failed_installs(count);
+        assert_eq!(timers(&installs), waits);
+        assert_eq!(value(&installs)["state"], "moving");
+    }
+
+    // A `moving` duty with neither an `install` nor the timer `attempt` in `open` has spent its
+    // installs, and waits for a transfer, the handoff, by the duty's timer, or the request's
+    // deadline.
+    assert_eq!(timers(&failed_installs(3)), [request, duty]);
+    let spent = value(&failed_installs(3));
     assert_eq!(
         (&spent["state"], open_kinds(&spent)),
         (&"moving".into(), vec!["timer", "timer"])

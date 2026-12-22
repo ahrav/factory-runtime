@@ -1,6 +1,6 @@
 //! These tests exercise the commands with no server: their validation before the connection,
-//! their statuses, the lines they print, and a transfer that makes no connection. Every
-//! expected word is written here by hand.
+//! their statuses, the lines they print, and a transfer, an allocation's change and its read-out
+//! that make no connection. Every expected word is written here by hand.
 
 mod common;
 
@@ -32,6 +32,8 @@ const USAGE: &str = "usage:
   factory-runtime record --request <id> --out <file>
   factory-runtime export --request <id> --to <dir>
   factory-runtime next --from <dir> [--at <time>]
+  factory-runtime allocate --file <f> --expect <n>
+  factory-runtime allocation --out <file>
   factory-runtime --help
 The server is the one TEMPORAL_ADDRESS names, in the namespace TEMPORAL_NAMESPACE names; the
 server holds the namespace already, since no command creates one. The two options of worker
@@ -41,7 +43,10 @@ of it holds a blank: name a script by a path free of blanks. The update counts u
 the applier and up to 3 of the verifier under an authority version, each run one attempt with a
 heartbeat each second and a heartbeat timeout of 3 seconds, each run for up to 60 seconds; the
 worker kills the process group of a run that reaches its 60 seconds and of a run whose command
-ends, and waits for the command's own process alone, SIGCHLD ignored or not. Behind an
+ends, and waits for the command's own process alone, SIGCHLD ignored or not. Behind a run
+that failed, the next of its kind starts 1 second later, and 2 seconds behind the second such
+failure; a read that states no finding counts as failed, so an update over a target that shows a
+change up to about 3 seconds late completes on a later read. Behind an
 application that failed or whose end the update did not see, the verifier reads the target once
 any install that is due has run and ahead of any further application, which runs only behind a
 read that found the change absent, and not at all behind an application of unknown end that no
@@ -70,9 +75,15 @@ transfer: ends at 0 where the record took the next version and its holder, at 1 
 update refused it, and at 3 with no connection or no outcome in 15 seconds.
 record: writes the update's record as a worker returns it, and waits up to 15 seconds for one.
 export: writes the checkpoint directory --to names, which must not stand, at a safe pause of
-the update, and refuses outside one.
+the update, and refuses outside one, as while the update waits for its next run behind one that
+failed.
 next: reads the checkpoint directory --from names with no server and prints the next safe
 action at --at, a time of the form YYYY-MM-DDTHH:MM:SS.mmmZ, the present moment by default.
+allocate: sends the limits' file <f> as a change of the namespace's allocation that expects its
+version <n>, and ends at 0 where the allocation stands at n+1 with the file's limits, at 3
+where it still stands at n or no value came in 15 seconds, and at 1 where it stands at another
+version, at n+1 with other limits, or has ended.
+allocation: writes the allocation's read-out, and waits up to 15 seconds for one.
 ";
 
 fn request(from: &str, to: &str) -> (TempDir, String) {
@@ -480,13 +491,13 @@ fn a_misuse_is_named_on_the_last_line_behind_the_usage() {
         (vec![], "no command was given"),
         (
             vec![OsStr::new("deliver")],
-            "`deliver` is none of the commands worker, request, answer, transfer, record, export \
-             and next",
+            "`deliver` is none of the commands worker, request, answer, transfer, record, export, \
+             next, allocate and allocation",
         ),
         (
             vec![OsStr::new("de\nliver")],
             "`de\\nliver` is none of the commands worker, request, answer, transfer, record, \
-             export and next",
+             export, next, allocate and allocation",
         ),
         (vec![not_utf8], "an argument is not UTF-8 text"),
         (unquoted.map(OsStr::new).to_vec(), worker),
@@ -547,7 +558,15 @@ fn a_misuse_is_named_on_the_last_line_behind_the_usage() {
 #[test]
 fn each_listed_command_is_one_the_binary_takes() {
     for word in [
-        "worker", "request", "answer", "transfer", "record", "export", "next",
+        "worker",
+        "request",
+        "answer",
+        "transfer",
+        "record",
+        "export",
+        "next",
+        "allocate",
+        "allocation",
     ] {
         let output = run(&[word, "--mistyped", "x"]);
         assert_eq!(output.status.code(), Some(2), "{word}");
@@ -682,8 +701,8 @@ fn request_refuses_a_file_far_above_the_texts_bound_with_no_read_of_it_whole() {
 
 /// An unknown word prints the usage at status 2, and the usage names every command the binary
 /// takes, once each, in this order: the commands of issue 22, the transfer of issue 28, the export
-/// of issue 51 and the reader of issue 40, and then the call for help. Rejects a usage that leaves
-/// out a command a merge brought.
+/// of issue 51, the reader of issue 40 and the allocation's two commands of issue 102, and then the
+/// call for help. Rejects a usage that leaves out a command a merge brought.
 #[test]
 fn an_unknown_subcommand_prints_the_usage_and_ends_at_status_2() {
     let output = run(&["deliver"]);
@@ -696,7 +715,16 @@ fn an_unknown_subcommand_prints_the_usage_and_ends_at_status_2() {
         .filter_map(|line| line.split(' ').next())
         .collect();
     let all = [
-        "worker", "request", "answer", "transfer", "record", "export", "next", "--help",
+        "worker",
+        "request",
+        "answer",
+        "transfer",
+        "record",
+        "export",
+        "next",
+        "allocate",
+        "allocation",
+        "--help",
     ];
     assert_eq!(commands, all, "{stderr}");
     // An export with no `--to` is no command, and the usage names the export.
@@ -824,6 +852,23 @@ fn worker_refuses_a_holders_file_it_cannot_read_at_its_start() {
     }
 }
 
+/// Runs the binary with `args` on the server at `address`, in the namespace `default`.
+fn run_at(address: &str, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_factory-runtime"))
+        .args(args)
+        .env("TEMPORAL_ADDRESS", address)
+        .env("TEMPORAL_NAMESPACE", "default")
+        .output()
+        .expect("run the binary")
+}
+
+/// A local address where nothing listens.
+fn nothing_listens() -> std::net::SocketAddr {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .and_then(|listener| listener.local_addr())
+        .expect("a free port")
+}
+
 /// `transfer` at a local port where nothing listens ends at 3 and says that the transfer has no
 /// outcome. Rejects a failed connection reported at 1, which reads as the update's refusal (the
 /// inline review's second finding). With its standard error on a full device it ends at 3 as
@@ -846,4 +891,138 @@ fn a_transfer_with_no_connection_ends_at_3_with_no_outcome() {
     let full = fs::File::options().write(true).open("/dev/full");
     let unwritten = transfer.stderr(full.expect("the full device")).status();
     assert_eq!(unwritten.expect("run the binary").code(), Some(3));
+}
+
+/// A limits' file that the reader refuses, for a bound of 0, ends `allocate` at 1 with the file and
+/// the field's name, and a text that is no JSON object with the file and no field named, each
+/// ahead of any connection: the server's address is a listener of the test's, which no connection
+/// reaches. Rejects an `allocate` that sends the change and leaves the refusal to the record,
+/// which ends at 3 or 0.
+#[test]
+fn allocate_refuses_a_limits_file_by_the_field_name_with_no_connection() {
+    let dir = TempDir::new();
+    let zero = r#"{"version": 0, "instructions": "leads", "limits": [{"scope": "reports",
+        "responsibility": "board", "leads_at_most": 2, "held_at_most": 0, "spare_seconds": 60}]}"#;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
+    listener
+        .set_nonblocking(true)
+        .expect("a listener that does not block");
+    let address = listener.local_addr().expect("the listener's address");
+    let held = Some("field `limits[0].held_at_most`");
+    for (text, named) in [(zero, held), ("[1]", None)] {
+        let file = dir.write("limits.json", text);
+        let args = [
+            "allocate",
+            "--file",
+            file.to_str().expect("a UTF-8 path"),
+            "--expect",
+            "0",
+        ];
+        let output = run_at(&address.to_string(), &args);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert!(output.stdout.is_empty());
+        assert!(
+            stderr.contains(&format!("{}: ", file.display())),
+            "{stderr}"
+        );
+        match named {
+            Some(named) => assert!(stderr.contains(named), "{stderr}"),
+            None => assert!(!stderr.contains("field `"), "{stderr}"),
+        }
+        assert!(listener.accept().is_err(), "allocate opened a connection");
+    }
+}
+
+/// `allocate` at a local port where nothing listens ends at 3 with the line of no outcome, for a
+/// change that expects version 0 and one that expects version 1, and `allocation` there ends at 1
+/// with the connection's line and nothing written; at an address that is no `host:port`,
+/// `allocate` ends at 1 with the address's refusal. Rejects a failed connection read as the
+/// allocation's refusal of a change, at 1, also one read as no allocation, which a change that
+/// expects 1 would take for version 0, and a malformed address read as no outcome, which the same
+/// command again never settles.
+#[test]
+fn allocate_with_no_connection_ends_at_3_with_no_outcome() {
+    let dir = TempDir::new();
+    let file = dir.write(
+        "limits.json",
+        r#"{"version": 0, "instructions": "leads", "limits": []}"#,
+    );
+    let (file, out) = (
+        file.to_str().expect("a UTF-8 path"),
+        dir.path().join("out.json"),
+    );
+    let address = nothing_listens().to_string();
+    let line =
+        "factory-runtime: no outcome in 15s; the same command again or allocation settles it\n";
+    for expect in ["0", "1"] {
+        let output = run_at(&address, &["allocate", "--file", file, "--expect", expect]);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!((output.status.code(), stderr.as_ref()), (Some(3), line));
+        assert!(output.stdout.is_empty());
+    }
+    let output = run_at(
+        &address,
+        &["allocation", "--out", out.to_str().expect("a UTF-8 path")],
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    let named = format!("factory-runtime: no connection to the Temporal server at {address}: ");
+    assert!(stderr.starts_with(&named), "{stderr}");
+    assert!(output.stdout.is_empty() && !out.exists());
+    let output = run_at("127.0.0.1", &["allocate", "--file", file, "--expect", "1"]);
+    let refused = "factory-runtime: TEMPORAL_ADDRESS is not an address of the form host:port\n";
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!((output.status.code(), stderr.as_ref()), (Some(1), refused));
+    assert!(output.stdout.is_empty());
+}
+
+/// The usage names the allocation's two commands in their forms. Rejects a usage that leaves
+/// either out.
+#[test]
+fn the_usage_names_the_allocation_s_two_commands() {
+    let output = run(&["allocate"]);
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    for form in [
+        "\n  factory-runtime allocate --file <f> --expect <n>\n",
+        "\n  factory-runtime allocation --out <file>\n",
+    ] {
+        assert!(stderr.contains(form), "{stderr}");
+    }
+}
+
+/// A request whose `id` is the allocation's id in the engine is refused by `id` ahead of any
+/// connection, so no update of a request takes that id. Rejects an allocation's id that the rule
+/// of an `id` takes.
+#[test]
+fn a_request_of_the_allocation_s_id_is_refused_by_id() {
+    let id = factory_runtime::workflow::ALLOCATION_ID;
+    let (_dir, file) = request(r#""dashboard-update-1""#, &format!("{id:?}"));
+    let output = run(&["request", &file]);
+    assert_eq!(output.status.code(), Some(3));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("field `id`"), "{stderr}");
+}
+
+/// `--request` with the allocation's id ends `answer`, `transfer` and `record` at 1 each, in the
+/// request reader's words on the rule of an `id`, ahead of any connection. Rejects an `answer`
+/// that hands the id to the engine, which writes its signal to the allocation's history and ends
+/// at 0, a `transfer` or a `record` that asks the allocation's run, and one of the three that ends
+/// above 0 for want of a server alone.
+#[test]
+fn an_answer_a_transfer_and_a_record_of_the_allocation_s_id_are_refused_by_id() {
+    let id = factory_runtime::workflow::ALLOCATION_ID;
+    let words = r#"field `id`: expected ASCII letters, digits, - and _ alone, found "factory-runtime.allocation""#;
+    for form in [
+        "answer --request <id> --as ada",
+        "transfer --request <id> --to kai --expect 1",
+        "record --request <id> --out record.json",
+    ] {
+        let args = form.replace("<id>", id);
+        let output = run(&args.split(' ').collect::<Vec<_>>());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{form}: {stderr}");
+        assert!(stderr.contains(words), "{form}: {stderr}");
+    }
 }

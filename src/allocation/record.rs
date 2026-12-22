@@ -1,32 +1,39 @@
-//! The allocation's record (D1, D2, D3 and D7 of the specification of scaling): the limits a
-//! factory requested, under a version, and the latest summary of each open duty of the
-//! namespace. It changes by [`transition`] alone, and [`task`] applies the events of one
-//! workflow task in their one written order. Neither reads a clock, a file or an engine: the
-//! task's time is an argument. [`Record::read_out`] writes the record as one JSON object with the
-//! requested limits beside the actual counts.
+//! The allocation's record (D1 to D8 of the specification of scaling): the limits a factory
+//! requested, under a version; the latest summary of each open duty of the namespace; the leads
+//! on record; the unsettled moves; and what the record keeps of each key's last evaluation of the
+//! rule. It changes by [`transition`], one event at a time, and by [`settle`] and [`task`], which
+//! apply the events of one workflow task in their one written order, read the record once behind
+//! its changes and tells and once behind the rest, and, in [`task`], evaluate the rule once. None
+//! reads a
+//! clock, a file or an engine: the task's time is an argument. [`open`] names what a driver
+//! starts, and [`Record::read_out`] writes the record as one JSON object with the requested limits
+//! beside the actual leads and counts; [`read_back`] reads from such a text the standing version
+//! and whether its limits are a file's. The record encodes whole by serde as the one value a turn
+//! of the history carries, its limits as their file's path and text, and reads back equal.
 //!
-//! A change carries a limits' file as its path and its text, and the version it expects. Where
-//! that is the standing version and the limits' reader takes the text, the record takes the next
-//! version with the file's limits, in one step that touches no duty; any other change changes
-//! nothing, so a version never falls. A tell carries a duty's summary: the record keeps, for each
-//! open duty, the one of the greatest `authority_version`, then of the greatest `number`, and a
-//! closed summary drops the duty. A task drops each duty whose `closes_by` its time reaches, so
-//! the record holds no summary at or past that moment.
+//! A change, a tell, an answer and the ends of a laying and of a move are judged as [`transition`]
+//! states; the leads the factory named, the settling of a move and the overdue duties as
+//! [`Record`]'s reading of itself states; and the rule's rulings as [`task`] takes them.
 
-use std::collections::BTreeMap;
-use std::path::Path;
-use std::time::SystemTime;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+use std::time::{Duration, SystemTime};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
+use super::rule::{rule, Kept, Lead as Ranked, Move, Ruling};
 use super::Limits;
-use crate::update::record::{Summary, WorkState};
+use crate::update::record::{unnameable, Summary, WorkState};
 use crate::update::rfc3339;
 
 /// The version of the read-out's form.
 const VERSION: u64 = 0;
 
-/// What reaches the allocation's record: a change of the limits or a duty's tell.
+/// A key: a scope and a responsibility.
+type Key = (String, String);
+
+/// What reaches the allocation's record: a change of the limits, a duty's tell, an asked lead's
+/// answer, the end of a laying, or the end of a move.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
     /// A change to the limits' file of this path and this text, which expects the record to
@@ -38,34 +45,231 @@ pub enum Event {
     },
     /// A duty's summary, as the duty told it.
     Tell(Summary),
+    /// The answer of the asked lead of number `lead`: the name it serves under.
+    Answer { lead: u64, name: String },
+    /// The laying of lead `lead`'s ask instruction, or of its retire instruction where `retire`,
+    /// ended: it stands, or its attempts are spent.
+    Laid { lead: u64, retire: bool, ok: bool },
+    /// The end of the move of the duty `request` that expects the version `expect`.
+    Moved {
+        request: String,
+        expect: u64,
+        ended: Ended,
+    },
+}
+
+/// How a move's transfer ended at its duty: taken, refused, or with no outcome read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ended {
+    Taken,
+    Refused,
+    Unknown,
 }
 
 impl Event {
-    /// The place of an event among the events of one workflow task, which [`task`] applies in
-    /// this order: the changes, then the open tells, then the closing ones, each in the order of
-    /// its arrival; so each duty's close applies behind that duty's open tells of the task.
+    /// The place of an event among the events of one workflow task, which [`settle`] applies in
+    /// this order: the changes, then the open tells, then the closing ones, then the answers,
+    /// the layings' ends and the moves' ends together, each in the order of its arrival; so each
+    /// duty's close applies behind that duty's open tells of the task.
     fn place(&self) -> u8 {
         match self {
             Event::Change { .. } => 0,
             Event::Tell(summary) if summary.work_state.is_some() => 1,
             Event::Tell(_) => 2,
+            Event::Answer { .. } | Event::Laid { .. } | Event::Moved { .. } => 3,
         }
     }
 }
 
-/// The allocation of one namespace: the standing version with the moment of each version, the
-/// limits that stand, and each open duty's latest summary by its request's id. It starts empty, at
-/// version 0 with no limits and no duty ([`Record::default`]), and changes by [`transition`]
-/// alone. Each moment of `versions` is the time of the task that took its change.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// What [`open`] names for a driver to start, each once.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Open {
+    /// Lay the ask instruction of lead `number` of the key, or its retire instruction where
+    /// `retire`, as `file`.
+    Lay {
+        scope: String,
+        responsibility: String,
+        number: u64,
+        retire: bool,
+        file: PathBuf,
+    },
+    /// Send the move's transfer under its duty's request's id.
+    Move(Move),
+    /// The one timer, due at `due`. It wakes a task and decides nothing.
+    Timer { due: SystemTime },
+}
+
+/// The allocation of one namespace. It starts empty, at version 0 with no limits, no duty, no
+/// lead and no move ([`Record::default`]), and changes by [`transition`], [`settle`] and [`task`]
+/// alone. Each moment in
+/// it is the time of the task that took it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Record {
     /// Each version the record took, with the moment of its task, in order; the last one
     /// stands. It keeps no earlier limits.
     versions: Vec<(u64, SystemTime)>,
     /// The limits that stand; none at version 0.
-    requested: Option<Limits>,
+    requested: Option<Requested>,
     /// Each open duty's summary, by its request's id.
     duties: BTreeMap<String, Summary>,
+    /// The leads on record, in the order they entered it.
+    leads: Vec<Lead>,
+    /// The number the last ask took; the next ask takes the one above it.
+    numbered: u64,
+    /// The unsettled moves, in the order of their rulings.
+    moves: Vec<Moving>,
+    /// What the record keeps of each key's last evaluation, where it keeps anything.
+    #[serde(with = "pairs")]
+    keys: BTreeMap<Key, Ruled>,
+}
+
+/// The limits that stand, with the file's path and text that the carried form holds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(into = "File", try_from = "File")]
+struct Requested {
+    file: File,
+    limits: Limits,
+}
+
+/// A limits' file as a change carries it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct File {
+    path: String,
+    text: String,
+}
+
+impl From<Requested> for File {
+    fn from(requested: Requested) -> File {
+        requested.file
+    }
+}
+
+impl TryFrom<File> for Requested {
+    type Error = crate::update::FormatError;
+
+    fn try_from(file: File) -> Result<Requested, Self::Error> {
+        let limits = Limits::parse(&file.path, &file.text)?;
+        Ok(Requested { file, limits })
+    }
+}
+
+/// A lead on record: its key, its number where the runtime asked for it, the name it serves
+/// under, the moment the record first read it or the task of its ask, and, for an asked lead,
+/// the directory of its instructions, its ask's laying, its counted answer's moment, its latest
+/// refused answer with the reason, and the task that retired it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Lead {
+    scope: String,
+    responsibility: String,
+    number: Option<u64>,
+    name: Option<String>,
+    since: SystemTime,
+    instructions: Option<PathBuf>,
+    ask: Option<Laying>,
+    answered_at: Option<SystemTime>,
+    refused: Option<(String, String)>,
+    retired_at: Option<SystemTime>,
+}
+
+/// An ask's laying: owed, standing since its end, or ended with its attempts spent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Laying {
+    Owed,
+    Stands(SystemTime),
+    Spent,
+}
+
+/// An unsettled move of a key, and how its transfer last ended: `open` while no end is read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Moving {
+    scope: String,
+    responsibility: String,
+    change: Move,
+    outcome: Outcome,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Outcome {
+    Open,
+    Accepted,
+    Refused,
+    Unknown,
+}
+
+/// What the record keeps of a key's last evaluation: the rule's own memory, the leaving leads and
+/// `waiting` for the read-out, and the end of the spare span that stands where it is later than
+/// the evaluation's task.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Ruled {
+    kept: Kept,
+    leaving: Vec<u64>,
+    waiting: Option<u64>,
+    due: Option<SystemTime>,
+}
+
+/// A map carried as the list of its pairs, since a key of two strings is no JSON object's key.
+mod pairs {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use std::collections::BTreeMap;
+
+    pub fn serialize<S: Serializer, K: Serialize, V: Serialize>(
+        map: &BTreeMap<K, V>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(map)
+    }
+
+    pub fn deserialize<'de, D, K, V>(deserializer: D) -> Result<BTreeMap<K, V>, D::Error>
+    where
+        D: Deserializer<'de>,
+        K: Deserialize<'de> + Ord,
+        V: Deserialize<'de>,
+    {
+        Ok(Vec::<(K, V)>::deserialize(deserializer)?
+            .into_iter()
+            .collect())
+    }
+}
+
+impl Lead {
+    /// A lead of the key that enters the record at `since`, with nothing else known of it.
+    fn entering(scope: &str, responsibility: &str, since: SystemTime) -> Lead {
+        let (scope, responsibility) = (scope.to_owned(), responsibility.to_owned());
+        let (number, name, instructions, ask) = (None, None, None, None);
+        let (answered_at, refused, retired_at) = (None, None, None);
+        Lead {
+            scope,
+            responsibility,
+            number,
+            name,
+            since,
+            instructions,
+            ask,
+            answered_at,
+            refused,
+            retired_at,
+        }
+    }
+    /// D6's joining order within a key: the leads the factory named by the moment the record
+    /// first read each, then by name, then the asked ones by number.
+    fn order(&self) -> (&str, &str, Option<u64>, SystemTime, Option<&str>) {
+        let key = (self.scope.as_str(), self.responsibility.as_str());
+        (key.0, key.1, self.number, self.since, self.name.as_deref())
+    }
+
+    fn key(&self) -> Key {
+        (self.scope.clone(), self.responsibility.clone())
+    }
+
+    /// The file of the lead's ask instruction, or of its retire instruction where `retire`, under
+    /// the directory that stood at its ask; none for a lead the factory named.
+    fn file(&self, retire: bool) -> Option<PathBuf> {
+        let name = if retire { "retire.md" } else { "ask.md" };
+        let leads = self.instructions.as_ref()?.join("leads");
+        Some(leads.join(self.number?.to_string()).join(name))
+    }
 }
 
 impl Record {
@@ -81,7 +285,7 @@ impl Record {
 
     /// The limits that stand; none at version 0.
     pub fn requested(&self) -> Option<&Limits> {
-        self.requested.as_ref()
+        self.requested.as_ref().map(|requested| &requested.limits)
     }
 
     /// Each open duty's latest summary, by its request's id.
@@ -89,20 +293,24 @@ impl Record {
         self.duties.values()
     }
 
-    /// The record as one JSON object of `version` 0, with a line's end behind it: the standing
-    /// version, each version's number and moment, the requested limits (the resolved
-    /// `instructions` and the entries by key) and, for each key with an open duty, each holder's
-    /// open duties counted under the four words. As in a duty's read-out, a field that holds
-    /// nothing is left out and a moment reads as RFC 3339. Keys stand by scope and then
-    /// responsibility, and holders by name, the duties that name no holder counted first in one
-    /// entry that names none; so the text is a function of the record alone, and two read-outs of
-    /// one record are equal byte for byte. It lists no single duty.
+    /// The record as one JSON object of `version` 0, with a line's end behind it, in the order of
+    /// D7's table: the standing version, each version's number and moment, the requested limits
+    /// (the resolved `instructions` and the entries by key); `actual`, for each key with an open
+    /// duty or a lead, its leads counted by state (`asked`, `serving`, `leaving`, `retired`),
+    /// each holder's open duties counted under the four words and, where the key has limits,
+    /// `waiting`; each lead with its number where it was asked for, its key, its name, its state
+    /// and moments; each ask instruction that stands; each lead's counted answer and its latest
+    /// refused one; and what stands open: the timer, each laying and each unsettled move with how
+    /// its transfer last ended. As in a duty's read-out, a field that holds nothing is left out
+    /// and a moment reads as RFC 3339. Keys stand by scope and then responsibility, holders by
+    /// name, the duties that name no holder counted first in one entry that names none, and leads
+    /// in joining order; so the text is a function of the record alone, and two read-outs of one
+    /// record are equal byte for byte. No single duty is listed outside `open`.
     pub fn read_out(&self) -> String {
-        // A duty that names no holder is keyed by `None`, which orders ahead of every name.
-        let mut actual: BTreeMap<(&str, &str), BTreeMap<Option<&str>, Counts>> = BTreeMap::new();
+        let mut actual: BTreeMap<(&str, &str), Tally> = BTreeMap::new();
         for duty in self.duties.values() {
             let key = (duty.scope.as_str(), duty.responsibility.as_str());
-            let holders = actual.entry(key).or_default();
+            let holders = &mut actual.entry(key).or_default().holders;
             let counts = holders.entry(duty.holder.as_deref()).or_default();
             match duty.work_state {
                 Some(WorkState::Active) => counts.active += 1,
@@ -113,6 +321,31 @@ impl Record {
                 None => {}
             }
         }
+        let mut leads: Vec<&Lead> = self.leads.iter().collect();
+        leads.sort_by(|a, b| a.order().cmp(&b.order()));
+        for lead in &leads {
+            let key = (lead.scope.as_str(), lead.responsibility.as_str());
+            let states = &mut actual.entry(key).or_default().leads;
+            match self.state(lead) {
+                "asked" => states.asked += 1,
+                "serving" => states.serving += 1,
+                "leaving" => states.leaving += 1,
+                _ => states.retired += 1,
+            }
+        }
+        let at = |moment: Option<SystemTime>| moment.map(rfc3339);
+        let open = open(self).into_iter().filter_map(|item| match item {
+            Open::Timer { due } => Some(Opening::Timer { due: rfc3339(due) }),
+            Open::Lay { number, file, .. } => Some(Opening::Lay { number, file }),
+            Open::Move(_) => None,
+        });
+        let moves = self.moves.iter().map(|m| Opening::Move {
+            request: &m.change.request,
+            from: &m.change.from,
+            to: &m.change.to,
+            expect: m.change.expect,
+            outcome: m.outcome,
+        });
         let out = ReadOut {
             version: VERSION,
             allocation_version: self.allocation_version(),
@@ -122,27 +355,67 @@ impl Record {
                     at: rfc3339(at),
                 })
                 .collect(),
-            requested: self.requested.as_ref().map(|limits| Requested {
-                instructions: limits.instructions(),
-                limits: (limits.entries())
-                    .map(|((scope, responsibility), limit)| Entry {
-                        scope,
-                        responsibility,
-                        leads_at_most: limit.leads_at_most,
-                        held_at_most: limit.held_at_most,
-                        spare_seconds: limit.spare_seconds,
-                    })
-                    .collect(),
-            }),
+            requested: self.requested().map(Standing::of),
             actual: (actual.into_iter())
-                .map(|((scope, responsibility), holders)| Key {
+                .map(|((scope, responsibility), tally)| KeyOut {
                     scope,
                     responsibility,
-                    holders: (holders.into_iter())
+                    leads: tally.leads,
+                    holders: (tally.holders.into_iter())
                         .map(|(holder, counts)| Held { holder, counts })
                         .collect(),
+                    waiting: (self
+                        .keys
+                        .get(&(scope.to_owned(), responsibility.to_owned())))
+                    .and_then(|ruled| ruled.waiting),
                 })
                 .collect(),
+            leads: (leads.iter())
+                .map(|lead| LeadOut {
+                    number: lead.number,
+                    scope: &lead.scope,
+                    responsibility: &lead.responsibility,
+                    name: lead.name.as_deref(),
+                    state: self.state(lead),
+                    since: rfc3339(lead.since),
+                    answered_at: at(lead.answered_at),
+                    retired_at: at(lead.retired_at),
+                })
+                .collect(),
+            instructions: (leads.iter())
+                .filter_map(|lead| match (lead.number, lead.ask, lead.file(false)) {
+                    (Some(number), Some(Laying::Stands(at)), Some(file)) => Some(Instruction {
+                        number,
+                        file,
+                        at: rfc3339(at),
+                    }),
+                    _ => None,
+                })
+                .collect(),
+            answers: (leads.iter())
+                .filter_map(|lead| Some((lead.number?, lead)))
+                .flat_map(|(number, lead)| {
+                    let counted = lead
+                        .answered_at
+                        .and(lead.name.as_deref())
+                        .map(|name| Answer {
+                            number,
+                            name,
+                            verdict: "counted",
+                            at: at(lead.answered_at),
+                            reason: None,
+                        });
+                    let refused = lead.refused.as_ref().map(|(name, reason)| Answer {
+                        number,
+                        name,
+                        verdict: "refused",
+                        at: None,
+                        reason: Some(reason),
+                    });
+                    counted.into_iter().chain(refused)
+                })
+                .collect(),
+            open: open.chain(moves).collect(),
         };
         // The limits' directory comes from the file's text and path, which are UTF-8 text.
         let mut text = serde_json::to_string_pretty(&out).expect("the record reads as UTF-8 text");
@@ -150,58 +423,412 @@ impl Record {
         text
     }
 
-    /// Drops each duty whose `closes_by` the task's time `at` reaches.
+    /// A lead's state as the read-out names it: `retired` once the rule retired it, else
+    /// `leaving` where its key's last evaluation found it leaving, else `asked` while no answer of
+    /// it counted, else `serving`.
+    fn state(&self, lead: &Lead) -> &'static str {
+        let ruled = self.keys.get(&lead.key());
+        let leaving = |n: u64| ruled.is_some_and(|ruled| ruled.leaving.contains(&n));
+        match (lead.retired_at, lead.number, &lead.name) {
+            (Some(_), ..) => "retired",
+            (None, Some(n), _) if leaving(n) => "leaving",
+            (None, Some(_), None) => "asked",
+            _ => "serving",
+        }
+    }
+
+    /// Judges the answer of lead `number` in `name` at `at`: it counts where the lead is asked and
+    /// not retired, the name passes the rule of a transfer's target and no other lead on record
+    /// serves under it; any other answer of a lead on record is kept as its latest refused one,
+    /// with the reason, and the answer of a number that no lead on record holds changes nothing.
+    fn answer(&mut self, number: u64, name: &str, at: SystemTime) {
+        let Some(place) = self.leads.iter().position(|l| l.number == Some(number)) else {
+            return;
+        };
+        let named = |(k, l): (usize, &Lead)| k != place && l.name.as_deref() == Some(name);
+        let other = self.leads.iter().enumerate().any(named);
+        let lead = &mut self.leads[place];
+        let refused = match &lead.name {
+            _ if lead.retired_at.is_some() => Some(format!("lead {number} is retired")),
+            Some(serving) => Some(format!("lead {number} serves as {serving}")),
+            None => {
+                unnameable(name).or_else(|| other.then(|| format!("another lead serves as {name}")))
+            }
+        };
+        match refused {
+            None => (lead.name, lead.answered_at) = (Some(name.to_owned()), Some(at)),
+            Some(reason) => lead.refused = Some((name.to_owned(), reason)),
+        }
+    }
+
+    /// Reads the end of a laying of lead `number` at `at`: the end of its retire instruction's
+    /// laying takes a retired lead off the record, and the end of an owed ask's laying leaves the
+    /// ask standing or spent; any other end changes nothing.
+    fn laid(&mut self, number: u64, retire: bool, ok: bool, at: SystemTime) {
+        let Some(place) = self.leads.iter().position(|l| l.number == Some(number)) else {
+            return;
+        };
+        let lead = &mut self.leads[place];
+        match (retire, lead.retired_at, lead.ask) {
+            (true, Some(_), _) => {
+                self.leads.remove(place);
+            }
+            (false, None, Some(Laying::Owed)) => {
+                lead.ask = Some(if ok {
+                    Laying::Stands(at)
+                } else {
+                    Laying::Spent
+                })
+            }
+            _ => {}
+        }
+    }
+
+    /// Reads the record at `at`: drops each duty whose `closes_by` `at` reaches; settles each move
+    /// whose duty the record no longer holds, or reads above the version the move expects either
+    /// `held` or naming another holder than the move's target; takes off each lead the factory
+    /// named that no open duty of its key names and no move of its key names as its target; and
+    /// enters, at `at`, each holder of an open duty that no lead of its key, not retired, serves
+    /// under.
     fn reckon(&mut self, at: SystemTime) {
         self.duties.retain(|_, duty| duty.closes_by > at);
+        let duties = &self.duties;
+        self.moves.retain(|m| {
+            duties.get(&m.change.request).is_some_and(|d| {
+                let named = |name: &str| d.holder.as_deref() == Some(name);
+                d.authority_version <= m.change.expect || (d.state != "held" && named(&m.change.to))
+            })
+        });
+        let mine = |scope: &str, responsibility: &str, lead: &Lead| {
+            (scope, responsibility) == (lead.scope.as_str(), lead.responsibility.as_str())
+        };
+        let moves = &self.moves;
+        self.leads.retain(|lead| {
+            let Some(name) = lead.name.as_deref().filter(|_| lead.number.is_none()) else {
+                return true;
+            };
+            let holds = |d: &Summary| d.holder.as_deref() == Some(name);
+            let toward = |m: &Moving| m.change.to == name;
+            duties
+                .values()
+                .any(|d| mine(&d.scope, &d.responsibility, lead) && holds(d))
+                || moves
+                    .iter()
+                    .any(|m| mine(&m.scope, &m.responsibility, lead) && toward(m))
+        });
+        for duty in duties.values() {
+            let Some(holder) = &duty.holder else { continue };
+            let serves = |l: &Lead| {
+                mine(&duty.scope, &duty.responsibility, l)
+                    && l.name == duty.holder
+                    && l.retired_at.is_none()
+            };
+            if !self.leads.iter().any(serves) {
+                self.leads.push(Lead {
+                    name: Some(holder.clone()),
+                    ..Lead::entering(&duty.scope, &duty.responsibility, at)
+                });
+            }
+        }
+    }
+
+    /// Evaluates the rule once at `at`, for each key with limits, an open duty, a lead or a kept
+    /// evaluation, each from the record as the task's events left it, and takes the rulings.
+    fn evaluate(&mut self, at: SystemTime) {
+        let mut keys: BTreeSet<Key> = self.keys.keys().cloned().collect();
+        let limited = self.requested().into_iter().flat_map(Limits::entries);
+        keys.extend(limited.map(|((s, r), _)| (s.to_owned(), r.to_owned())));
+        keys.extend(
+            self.duties
+                .values()
+                .map(|d| (d.scope.clone(), d.responsibility.clone())),
+        );
+        keys.extend(self.leads.iter().map(Lead::key));
+        let rulings: Vec<(Key, Ruling)> = (keys.into_iter())
+            .map(|key| {
+                let ruling = self.rule(&key, at);
+                (key, ruling)
+            })
+            .collect();
+        for (key, ruling) in rulings {
+            self.take(key, ruling, at);
+        }
+    }
+
+    /// D8's `rule` for `key` at `at`, over the record's limits for the key, its leads that are not
+    /// retired, its open duties' summaries, its unsettled moves, what the record kept of its last
+    /// evaluation, and the names that the other keys' open duties and unsettled moves hold.
+    fn rule(&self, key: &Key, at: SystemTime) -> Ruling {
+        let mine =
+            |scope: &String, responsibility: &String| (scope, responsibility) == (&key.0, &key.1);
+        let limit = self
+            .requested()
+            .and_then(|limits| limits.limit(&key.0, &key.1));
+        let leads: Vec<Ranked> = (self.leads.iter())
+            .filter(|l| mine(&l.scope, &l.responsibility) && l.retired_at.is_none())
+            .map(|l| match l.number {
+                Some(number) => Ranked::Asked {
+                    number,
+                    name: l.name.clone(),
+                },
+                None => Ranked::Named {
+                    name: l.name.clone().unwrap_or_default(),
+                    since: l.since,
+                },
+            })
+            .collect();
+        let (duties, others): (Vec<&Summary>, Vec<&Summary>) =
+            (self.duties.values()).partition(|d| mine(&d.scope, &d.responsibility));
+        let (moves, apart): (Vec<&Moving>, Vec<&Moving>) =
+            (self.moves.iter()).partition(|m| mine(&m.scope, &m.responsibility));
+        let names = (others.iter().filter_map(|d| d.holder.clone())).chain(
+            apart
+                .iter()
+                .flat_map(|m| [m.change.from.clone(), m.change.to.clone()]),
+        );
+        let duties: Vec<Summary> = duties.into_iter().cloned().collect();
+        let moves: Vec<Move> = moves.iter().map(|m| m.change.clone()).collect();
+        let kept = self
+            .keys
+            .get(key)
+            .map(|ruled| ruled.kept.clone())
+            .unwrap_or_default();
+        let others: Vec<String> = names.collect();
+        rule(limit, &leads, &duties, &moves, &kept, &others, at)
+    }
+
+    /// Takes `ruling` of `key` at `at`: each transfer an unsettled move; the ask that many leads
+    /// under the next numbers, each owing its ask's laying under the standing `instructions`; each
+    /// retirement; and D5's moment of spare, none behind a task without spare or behind the key's
+    /// last retirement, this task's behind an ask or a retirement where spare holds, and else the
+    /// one that stood, with the end of its span where that is later than `at` and fits a moment;
+    /// and the rest of the ruling as it is.
+    fn take(&mut self, key: Key, ruling: Ruling, at: SystemTime) {
+        let (scope, responsibility) = key.clone();
+        for change in ruling.transfers {
+            let (scope, responsibility) = (scope.clone(), responsibility.clone());
+            let outcome = Outcome::Open;
+            (self.moves).push(Moving {
+                scope,
+                responsibility,
+                change,
+                outcome,
+            });
+        }
+        let instructions = self.requested().map(|l| l.instructions().to_owned());
+        for _ in 0..ruling.ask {
+            // A counter at its greatest asks for no lead, so no number stands twice.
+            let Some(number) = self.numbered.checked_add(1) else {
+                break;
+            };
+            self.numbered = number;
+            self.leads.push(Lead {
+                number: Some(number),
+                instructions: instructions.clone(),
+                ask: Some(Laying::Owed),
+                ..Lead::entering(&scope, &responsibility, at)
+            });
+        }
+        for lead in &mut self.leads {
+            if lead.number.is_some_and(|n| ruling.retirements.contains(&n)) {
+                lead.retired_at = Some(at);
+            }
+        }
+        let stood = self.keys.get(&key).and_then(|ruled| ruled.kept.spare_since);
+        // Spare needs an asked lead: behind the key's last retirement it holds there no more.
+        let asked = |l: &Lead| l.key() == key && l.number.is_some() && l.retired_at.is_none();
+        let spare = ruling.spare && self.leads.iter().any(asked);
+        let spare_since = match (spare, ruling.ask > 0 || !ruling.retirements.is_empty()) {
+            (false, _) => None,
+            (true, true) => Some(at),
+            (true, false) => stood.or(Some(at)),
+        };
+        let limit = self
+            .requested()
+            .and_then(|limits| limits.limit(&scope, &responsibility));
+        let span = |l: &super::Limit| Duration::from_secs(l.spare_seconds);
+        let due = (limit.zip(spare_since))
+            .and_then(|(limit, since)| since.checked_add(span(limit)))
+            .filter(|due| *due > at);
+        let kept = Kept {
+            spare_since,
+            bound: ruling.bound,
+            marked: ruling.marked,
+        };
+        let (leaving, waiting) = (ruling.leaving, ruling.waiting);
+        match (Ruled {
+            kept,
+            leaving,
+            waiting,
+            due,
+        }) {
+            ruled if ruled == Ruled::default() => self.keys.remove(&key),
+            ruled => self.keys.insert(key, ruled),
+        };
     }
 }
 
-/// The record behind `event`, which reached it in a task at the workflow's time `at`, and behind
-/// the duties' deadlines that `at` reaches, which drop each duty whose `closes_by` it reaches
-/// whatever the event. A change that expects the standing version and whose text the limits'
-/// reader takes sets the next version, at `at`, with the file's limits, and touches no duty;
-/// another change changes nothing. A tell whose summary is closed (it names no work state, as a
-/// closed record's alone does) drops its duty; another one stands where the record holds no
-/// summary of its duty or one of a lower `authority_version`, or of the same and a lower
-/// `number`, and else changes nothing. So, while its duty stands open, a tell read twice, or
-/// behind a later one, changes nothing.
-pub fn transition(mut record: Record, event: &Event, at: SystemTime) -> Record {
-    match event {
-        Event::Change { path, text, expect } if *expect == record.allocation_version() => {
-            if let (Some(next), Ok(limits)) = (expect.checked_add(1), Limits::parse(path, text)) {
-                record.versions.push((next, at));
-                record.requested = Some(limits);
+/// The record behind `event`, which reached it in a task at the workflow's time `at`: [`settle`]
+/// over that one event. The record is read at `at` as [`Record`] states, behind a change or a tell,
+/// and both ahead of an answer or an end and behind it: each duty whose `closes_by` `at` reaches
+/// dropped, the moves that settle settled and the leads the factory named entered or taken off,
+/// whatever the event. So an answer or an end is judged by the record as it reads at `at`. A
+/// change that expects the standing version and whose text the limits' reader takes sets the next
+/// version, at `at`, with the file's limits, and touches no duty and no lead; another change
+/// changes nothing. A tell whose summary is closed (it names no work state, as a closed record's
+/// alone does) drops its duty; another one stands where the record holds no summary of its duty
+/// or one of a lower `authority_version`, or of the same and a lower `number`, and else changes
+/// nothing. So, while its duty stands open, a tell read twice, or behind a later one, changes
+/// nothing. An answer is judged as [`Record`] states; a laying's end lists an ask that stands or
+/// takes a retired lead off the record; a move's end is kept on the unsettled move it names,
+/// whose end is unread or unknown, and settles nothing.
+///
+/// A workflow task's events go to [`task`] together.
+pub fn transition(record: Record, event: &Event, at: SystemTime) -> Record {
+    settle(record, vec![event.clone()], at)
+}
+
+impl Record {
+    /// The step of `event` alone at `at`. [`settle`] reads the record at `at` behind a task's
+    /// changes and tells, so ahead of the step of an answer or an end, and again behind those.
+    fn apply(&mut self, event: &Event, at: SystemTime) {
+        let record = self;
+        match event {
+            Event::Change { path, text, expect } if *expect == record.allocation_version() => {
+                if let (Some(next), Ok(limits)) = (expect.checked_add(1), Limits::parse(path, text))
+                {
+                    record.versions.push((next, at));
+                    let file = File {
+                        path: path.clone(),
+                        text: text.clone(),
+                    };
+                    record.requested = Some(Requested { file, limits });
+                }
             }
-        }
-        Event::Change { .. } => {}
-        Event::Tell(summary) if summary.work_state.is_none() => {
-            record.duties.remove(&summary.request);
-        }
-        Event::Tell(summary) => {
-            let order = |s: &Summary| (s.authority_version, s.number);
-            let held = record.duties.get(&summary.request);
-            if held.is_none_or(|held| order(held) < order(summary)) {
-                record
-                    .duties
-                    .insert(summary.request.clone(), summary.clone());
+            Event::Change { .. } => {}
+            Event::Tell(summary) if summary.work_state.is_none() => {
+                record.duties.remove(&summary.request);
+            }
+            Event::Tell(summary) => {
+                let order = |s: &Summary| (s.authority_version, s.number);
+                let held = record.duties.get(&summary.request);
+                if held.is_none_or(|held| order(held) < order(summary)) {
+                    record
+                        .duties
+                        .insert(summary.request.clone(), summary.clone());
+                }
+            }
+            Event::Answer { lead, name } => record.answer(*lead, name, at),
+            Event::Laid { lead, retire, ok } => record.laid(*lead, *retire, *ok, at),
+            Event::Moved {
+                request,
+                expect,
+                ended,
+            } => {
+                let unread = |m: &&mut Moving| {
+                    (m.change.request == *request && m.change.expect == *expect)
+                        && matches!(m.outcome, Outcome::Open | Outcome::Unknown)
+                };
+                if let Some(moving) = record.moves.iter_mut().find(unread) {
+                    moving.outcome = match ended {
+                        Ended::Taken => Outcome::Accepted,
+                        Ended::Refused => Outcome::Refused,
+                        Ended::Unknown => Outcome::Unknown,
+                    };
+                }
             }
         }
     }
-    record.reckon(at);
-    record
 }
 
 /// The record behind the events of one workflow task, which reached it together at the
-/// workflow's time `at`: the changes in their order of arrival, then the open tells in theirs,
-/// then the closing tells in theirs, each through [`transition`], and then the duties whose
-/// `closes_by` `at` reaches dropped, so a task with no event drops them too. A close is a duty's
-/// last tell, so every open tell of that duty in the same task is an earlier one, and the task
-/// ends with no summary of that duty whatever the order of its list.
-pub fn task(record: Record, mut events: Vec<Event>, at: SystemTime) -> Record {
+/// workflow's time `at`, ahead of the rule: the changes and the tells, in the order [`Event`]
+/// writes for one task, then the record read at `at` once, then the answers and the ends, then
+/// the record read again. So the leads that the tells name stand whatever the order of the tells,
+/// ahead of an answer in their name, and a task with no event drops the overdue duties too. A
+/// close is a duty's last tell, so every open tell of that duty in the same task is an earlier
+/// one, and the task ends with no summary of that duty whatever the order of its list.
+pub fn settle(mut record: Record, mut events: Vec<Event>, at: SystemTime) -> Record {
     events.sort_by_key(Event::place);
-    let mut record = (events.iter()).fold(record, |record, event| transition(record, event, at));
-    record.reckon(at);
+    let (tells, rest): (Vec<Event>, Vec<Event>) = events.into_iter().partition(|e| e.place() < 3);
+    for events in [tells, rest] {
+        events.iter().for_each(|event| record.apply(event, at));
+        record.reckon(at);
+    }
     record
+}
+
+/// The standing version that the read-out `text` states, with `true` where the limits it states
+/// are `limits`, compared as [`Record::read_out`] writes both; none where `text` is no read-out.
+pub fn read_back(text: &str, limits: &Limits) -> Option<(u64, bool)> {
+    let out: serde_json::Value = serde_json::from_str(text).ok()?;
+    let version = out.get("allocation_version")?.as_u64()?;
+    let requested = serde_json::to_value(Standing::of(limits)).ok()?;
+    Some((version, out.get("requested") == Some(&requested)))
+}
+
+/// The record behind the events of one workflow task at `at`, as [`settle`] gives it, and then the
+/// rule evaluated once over that record, its rulings taken.
+pub fn task(record: Record, events: Vec<Event>, at: SystemTime) -> Record {
+    let mut record = settle(record, events, at);
+    record.evaluate(at);
+    record
+}
+
+/// What `record` names for a driver to start, each once: one timer, due at the earlier of the end
+/// of the earliest spare span that is later than the task that kept it and the earliest
+/// `closes_by` of the record's summaries; the laying of each owed ask instruction of a lead that
+/// is not retired, and of the retire instruction of each retired lead, under the directory that
+/// stood at its ask, by the lead's number; and each unsettled move whose end is unread or unknown,
+/// of a key the standing limits name.
+pub fn open(record: &Record) -> Vec<Open> {
+    let layings = record.leads.iter().filter_map(|lead| {
+        let retire = lead.retired_at.is_some();
+        if !retire && lead.ask != Some(Laying::Owed) {
+            return None;
+        }
+        Some(Open::Lay {
+            scope: lead.scope.clone(),
+            responsibility: lead.responsibility.clone(),
+            number: lead.number?,
+            retire,
+            file: lead.file(retire)?,
+        })
+    });
+    let limited = |m: &Moving| {
+        let limits = record.requested();
+        limits.is_some_and(|l| l.limit(&m.scope, &m.responsibility).is_some())
+    };
+    let moves = (record.moves.iter())
+        .filter(|m| matches!(m.outcome, Outcome::Open | Outcome::Unknown) && limited(m))
+        .map(|m| Open::Move(m.change.clone()));
+    let spans = record.keys.values().filter_map(|ruled| ruled.due);
+    let due = (spans.chain(record.duties.values().map(|d| d.closes_by))).min();
+    let timer = due.map(|due| Open::Timer { due });
+    (timer.into_iter().chain(layings).chain(moves)).collect()
+}
+
+/// A key's leads counted by state, and each holder's open duties under the four words.
+#[derive(Default)]
+struct Tally<'a> {
+    leads: States,
+    holders: BTreeMap<Option<&'a str>, Counts>,
+}
+
+/// A key's leads by state.
+#[derive(Default, Serialize)]
+struct States {
+    asked: u64,
+    serving: u64,
+    leaving: u64,
+    retired: u64,
+}
+
+impl States {
+    /// Whether the key has no lead, as where its open duties name no holder.
+    fn none(&self) -> bool {
+        self.asked + self.serving + self.leaving + self.retired == 0
+    }
 }
 
 /// A holder's open duties under the four words.
@@ -221,9 +848,17 @@ struct ReadOut<'a> {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     versions: Vec<Taken>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    requested: Option<Requested<'a>>,
+    requested: Option<Standing<'a>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    actual: Vec<Key<'a>>,
+    actual: Vec<KeyOut<'a>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    leads: Vec<LeadOut<'a>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    instructions: Vec<Instruction>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    answers: Vec<Answer<'a>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    open: Vec<Opening<'a>>,
 }
 
 /// A version the record took, with the moment of its task.
@@ -235,10 +870,28 @@ struct Taken {
 
 /// The limits that stand, as the limits' file names them.
 #[derive(Serialize)]
-struct Requested<'a> {
-    instructions: &'a Path,
+struct Standing<'a> {
+    instructions: &'a std::path::Path,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     limits: Vec<Entry<'a>>,
+}
+
+impl<'a> Standing<'a> {
+    /// The read-out's form of `limits`.
+    fn of(limits: &'a Limits) -> Self {
+        Standing {
+            instructions: limits.instructions(),
+            limits: (limits.entries())
+                .map(|((scope, responsibility), limit)| Entry {
+                    scope,
+                    responsibility,
+                    leads_at_most: limit.leads_at_most,
+                    held_at_most: limit.held_at_most,
+                    spare_seconds: limit.spare_seconds,
+                })
+                .collect(),
+        }
+    }
 }
 
 /// One key's limits.
@@ -251,12 +904,18 @@ struct Entry<'a> {
     spare_seconds: u64,
 }
 
-/// A key with an open duty, and each holder's counts.
+/// A key with an open duty or a lead: its leads by state, each holder's counts, and `waiting`
+/// where the key has limits.
 #[derive(Serialize)]
-struct Key<'a> {
+struct KeyOut<'a> {
     scope: &'a str,
     responsibility: &'a str,
+    #[serde(skip_serializing_if = "States::none")]
+    leads: States,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     holders: Vec<Held<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    waiting: Option<u64>,
 }
 
 /// A holder's counts; the duties that name no holder stand in one entry with no `holder`.
@@ -266,4 +925,62 @@ struct Held<'a> {
     holder: Option<&'a str>,
     #[serde(flatten)]
     counts: Counts,
+}
+
+/// A lead as the read-out lists it.
+#[derive(Serialize)]
+struct LeadOut<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    number: Option<u64>,
+    scope: &'a str,
+    responsibility: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<&'a str>,
+    state: &'static str,
+    since: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    answered_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retired_at: Option<String>,
+}
+
+/// An ask instruction that stands, by its lead's number, and when its laying ended.
+#[derive(Serialize)]
+struct Instruction {
+    number: u64,
+    file: PathBuf,
+    at: String,
+}
+
+/// A lead's counted answer, with its moment, or its latest refused one, with the reason.
+#[derive(Serialize)]
+struct Answer<'a> {
+    number: u64,
+    name: &'a str,
+    verdict: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<&'a str>,
+}
+
+/// What stands open as the read-out states it: the timer, a laying by its lead's number and its
+/// file, and each unsettled move by its duty's request's id, with how its transfer last ended.
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+enum Opening<'a> {
+    Timer {
+        due: String,
+    },
+    Lay {
+        number: u64,
+        file: PathBuf,
+    },
+    Move {
+        request: &'a str,
+        from: &'a str,
+        to: &'a str,
+        expect: u64,
+        outcome: Outcome,
+    },
 }
