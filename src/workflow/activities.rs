@@ -2079,6 +2079,57 @@ mod tests {
         assert_eq!(found.unwrap(), expected.join("\n"));
     }
 
+    /// A laying that replaces a lower version's instruction whose access list denies its group
+    /// gives the new one no group bit, at umask 022 in a child, by hand: the standing instruction
+    /// carries `user::rw-, user:<the caller>:r--, group::---, mask::r--, other::---`, so its mode
+    /// reads 640, whose group bits are the list's mask and not the group's own entry; that entry
+    /// `---` and the handed 640 hold no group bit in common, so the new instruction is 600.
+    /// Rejects a replacement that takes the standing mode's group bits for the group's own,
+    /// which lays the new instruction at 640 with no list: readable by the group that the list's
+    /// own entry denied. Skipped where the file system keeps no access list.
+    #[test]
+    fn a_replaced_instruction_gives_its_group_no_bit_that_the_standing_list_denied_it() {
+        use std::os::unix::fs::PermissionsExt;
+        if let Some(dir) = std::env::var_os("FACTORY_RUNTIME_CHILD") {
+            let request = request_in(Path::new(&dir), "result.json");
+            let own = |version| assignment_instruction(&request, "ada", version);
+            let path = request.instruction("ada");
+            let mode = || fs::metadata(&path).unwrap().permissions().mode() & 0o7777;
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, own(1)).unwrap();
+            // The attribute of the list above: its version, then each entry's tag and bits
+            // with the id it names.
+            let (user, r) = (rustix::process::getuid().as_raw(), 0x4_0000);
+            let words = [2, 0x6_0001, !0, r | 2, user, 4, !0, r | 16, !0, 32, !0];
+            let acl: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+            let none = rustix::fs::XattrFlags::empty();
+            let found = match rustix::fs::setxattr(&path, "system.posix_acl_access", &acl, none) {
+                Err(e) => format!("skipped: no ACL here: {e}"),
+                Ok(()) => {
+                    let standing = mode();
+                    super::lay(&path, &own, 2, &|| 0o640).unwrap();
+                    let laid = fs::read_to_string(&path).unwrap() == own(2);
+                    format!("{standing:o} under 640: {:o}, version 2: {laid}", mode())
+                }
+            };
+            fs::write(Path::new(&dir).join("found"), found).unwrap();
+            return;
+        }
+        let base = std::path::absolute(std::env::temp_dir()).unwrap();
+        let dir = base.join(format!("factory-runtime-denied-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let name = "a_replaced_instruction_gives_its_group_no_bit_that_the_standing_list_denied_it";
+        let child = in_child(name, "022", &dir);
+        let found = fs::read_to_string(dir.join("found"));
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(ran_once(&child), "{child:?}");
+        let found = found.unwrap();
+        if found.starts_with("skipped") {
+            return eprintln!("acl: {found}");
+        }
+        assert_eq!(found, "640 under 640: 600, version 2: true");
+    }
+
     /// Under umasks 0200, 0100 and 0400, each in a child, the reply, the laying and a stage each
     /// refuse the directory mode that the request at 600 gives, 500, 600 and 300, ahead of their
     /// first directory: the diagnostic names the directory, the mode, the owner bit it lacks and
