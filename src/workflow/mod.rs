@@ -613,16 +613,17 @@ async fn handed<T>(
 /// `acted` reads how an install or an application ended: its evidence where the activity
 /// returned, else what its attempt's failure details carry, a refusal, a failure or an end with
 /// no report; a failure whose details carry nothing, or carry a completion, is a failure, with
-/// the evidence it names; an attempt that the engine ended with no report of the activity's ends
-/// `unknown`.
+/// the evidence it names; an attempt that the engine ended with no report of the activity's, or
+/// whose details do not decode, ends `unknown`.
 fn acted(ended: Result<PathBuf, ActivityExecutionError>) -> Acted {
     match ended {
         Ok(evidence) => Acted::Completed(evidence),
         Err(error) => match unreported(&error) {
             Some(reason) => Acted::Unknown(reason),
             None => match reported(&error) {
-                Some(Acted::Completed(evidence)) => Acted::Failed(Some(evidence)),
-                reported => reported.unwrap_or(Acted::Failed(None)),
+                Ok(Some(Acted::Completed(evidence))) => Acted::Failed(Some(evidence)),
+                Ok(reported) => reported.unwrap_or(Acted::Failed(None)),
+                Err(unread) => Acted::Unknown(unread),
             },
         },
     }
@@ -630,14 +631,14 @@ fn acted(ended: Result<PathBuf, ActivityExecutionError>) -> Acted {
 
 /// `read` reads how a read of the verifier ended: what its evidence states where the activity
 /// returned; `unknown` where the engine ended the attempt with no report of the activity's, or
-/// where its failure details carry the runner's stop at its bound; else a failure, with what
-/// its evidence states where the details carry that.
+/// where its failure details carry the runner's stop at its bound or do not decode; else a
+/// failure, with what its evidence states where the details carry that.
 fn read(ended: Result<Reading, ActivityExecutionError>) -> Read {
     match ended {
         Ok(reading) => Read::Passed(reading),
         Err(error) => match (unreported(&error), reported(&error)) {
-            (Some(reason), _) | (None, Some(Acted::Unknown(reason))) => Read::Unknown(reason),
-            _ => Read::Failed(reported(&error)),
+            (Some(reason), _) | (_, Ok(Some(Acted::Unknown(reason)))) => Read::Unknown(reason),
+            _ => reported(&error).map_or_else(Read::Unknown, Read::Failed),
         },
     }
 }
@@ -659,12 +660,16 @@ fn unreported(error: &ActivityExecutionError) -> Option<String> {
 }
 
 /// `reported` reads what the attempt's application failure details carry: how an install or an
-/// application ended, or what the verifier's evidence states.
-fn reported<T: DeserializeOwned + 'static>(error: &ActivityExecutionError) -> Option<T> {
-    match error.cause()? {
-        IncomingError::Application(failure) => failure.details::<T>().ok().flatten(),
-        _ => None,
-    }
+/// application ended, or what the verifier's evidence states. Details that do not decode are the
+/// reason that the end is not known.
+fn reported<T: DeserializeOwned + 'static>(
+    error: &ActivityExecutionError,
+) -> Result<Option<T>, String> {
+    let Some(IncomingError::Application(failure)) = error.cause() else {
+        return Ok(None);
+    };
+    let details = failure.details();
+    details.map_err(|_| "its report could not be read".to_owned())
 }
 
 /// The options of every activity, the one place of its retries: an attempt asks for `attempt`;
