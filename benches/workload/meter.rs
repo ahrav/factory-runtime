@@ -288,12 +288,14 @@ pub enum End {
 }
 
 impl End {
-    /// The end's moment, where it has come: this sight of the files, or the moment itself.
+    /// The end's moment, where it has come: the sight of the last file, or the moment itself.
     fn come(&self) -> Option<SystemTime> {
-        let now = SystemTime::now();
         match self {
-            End::Files(files) => files.iter().all(|file| file.exists()).then_some(now),
-            End::At(at) => (now >= *at).then_some(*at),
+            End::Files(files) => {
+                let all = files.iter().all(|file| file.exists());
+                all.then(SystemTime::now)
+            }
+            End::At(at) => (SystemTime::now() >= *at).then_some(*at),
         }
     }
 }
