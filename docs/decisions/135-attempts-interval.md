@@ -85,10 +85,11 @@ whose install spent its attempts waits for nothing and stays at a safe pause, as
 wait. This reads the predicate of the parent's D4, "timers and the awaited answer and nothing
 else", for a timer that the sentence did not know: its timers are the two deadlines'.
 
-**Reason:** a safe pause is a moment at which the record owes the target no action of its own
-accord, and a wait is an action on the target that is decided and only deferred. The export is
-refused for 1 or 2 seconds, which the caller's second call answers, and `next` needs no line for
-a deferred attempt. Ahead of the wait those instants stood inside one task, where no export
+**Reason:** A safe pause's timers are the request's deadline and the duty's deadline alone. The
+timer of a next attempt on the target is no deadline's: a record that keeps it open stands at no
+safe pause, and the refusal names that timer, the attempt's kind and its due moment. The export
+is refused for 1 or 2 seconds, which the caller's second call answers, and `next` needs no line
+for the next attempt. Ahead of the wait those instants stood inside one task, where no export
 fell, so what a checkpoint can hold stays as it was. Weighed and set aside: the wait as a safe
 pause by the letter of the sentence, timers alone. The transition of a due attempt's timer takes
 that timer out of nothing, since the driver's step opens the attempt, so `next` behind the due

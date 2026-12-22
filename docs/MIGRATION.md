@@ -372,9 +372,10 @@ entry `open`, and both refuse it with the entry named
 (`an_export_across_a_change_outside_a_safe_pause_or_of_a_missing_file_leaves_nothing`;
 `a_record_outside_a_safe_pause_is_refused_with_the_open_item_named`, by `next`). A record that
 waits for its next attempt behind a failed one (issue 135) keeps that attempt's timer open and
-no action, and is at no safe pause: at one the record owes the target no action of its own
-accord, and the wait is an action on the target that is decided and only deferred. Both refuse
-it with the timer, its due moment and the kind it waits for named, `install`, `apply` or
+no action. A safe pause's timers are the request's deadline and the duty's deadline alone. The
+timer of a next attempt on the target is no deadline's: a record that keeps it open stands at no
+safe pause, and the refusal names that timer, the attempt's kind and its due moment. The kind
+reads `install`, `apply` or
 `verify`; the wait lasts a second or two, and the caller's second call is the retry
 (`a_retry_behind_a_failed_install_stands_at_its_due_moment_and_its_wait_is_no_safe_pause`, by
 `next`;
