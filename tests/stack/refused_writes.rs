@@ -229,7 +229,7 @@ async fn a_runs_directory_closed_for_2_seconds_behind_the_answer_starts_the_appl
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn an_owners_directory_closed_to_the_duty_deadline_hands_the_duty_to_the_successor() {
     let id = "closed-to-handoff";
-    let case = counting(id, 4, 30).await;
+    let case = counting(id, 6, 30).await;
     let owner = case.path("assignments/ada");
     fs::create_dir_all(&owner).expect("make the owner's directory");
     let _closed = Mode::set(owner.clone(), 0o555);
@@ -260,9 +260,6 @@ async fn an_owners_directory_closed_to_the_duty_deadline_hands_the_duty_to_the_s
     assert_eq!(result.answered_by.as_deref(), Some("lin"));
     assert_eq!(case.assignments(), [format!("lin/{id}.md")]);
     assert_eq!(case.dashboard(), format!("{DASHBOARD}{}\n", line(id)));
-    // Issue 154: the record lists the owner's laying as failed, with its path and its reason:
-    // the last try's error where the engine's end reached the deadline's task, else that the
-    // deadline came ahead of its end; the successor's laying follows as laid.
     let closed = read_out(&case, id, |out| out["state"] == "closed", until).await;
     let entries = closed["instructions"].as_array().expect("instructions");
     let file = case.path(&format!("assignments/ada/{id}.md"));
@@ -271,9 +268,8 @@ async fn an_owners_directory_closed_to_the_duty_deadline_hands_the_duty_to_the_s
     assert_eq!(entries[0]["file"], file.to_str().expect("a UTF-8 path"));
     assert_eq!(entries[0]["outcome"], "failed");
     let reason = entries[0]["reason"].as_str().expect("a reason");
-    let refused = reason.contains(&*owner.to_string_lossy()) && reason.contains("os error 13");
     assert!(
-        refused || reason == "the duty's deadline came ahead of its end",
+        reason.contains(&*owner.to_string_lossy()) && reason.contains("os error 13"),
         "the reason {reason:?}"
     );
     assert_eq!(
@@ -593,12 +589,26 @@ async fn other_bytes_at_an_instructions_name_fail_the_assignment_at_once() {
     assert_eq!(status.code(), Some(1), "request said {told:?}");
     assert!(told.contains("failed at assignment"), "{told}");
     assert_eq!(case.result(id).outcome, Outcome::Failed(Stage::Assignment));
-    assert_eq!(fs::read_to_string(instruction).unwrap(), OTHER);
+    assert_eq!(fs::read_to_string(&instruction).unwrap(), OTHER);
     assert!(
         !case.path("runs").exists(),
         "a stage behind the assignment ran"
     );
     assert_eq!(case.dashboard(), DASHBOARD);
+    let closed = read_out(&case, id, |out| out["state"] == "closed", until).await;
+    let path = instruction.to_str().expect("a UTF-8 path");
+    let entries = closed["instructions"].as_array().expect("instructions");
+    assert_eq!(entries.len(), 1, "{closed}");
+    let entry = |field: &str| entries[0][field].clone();
+    assert_eq!(
+        [entry("to"), entry("file"), entry("outcome")],
+        ["ada", path, "failed"].map(serde_json::Value::from)
+    );
+    let reason = entries[0]["reason"].as_str().expect("a reason");
+    assert!(
+        reason.contains(path) && reason.contains("another file stands there"),
+        "the reason {reason:?}"
+    );
 }
 
 /// Group 6, the end of `request`: the result's directory takes no name from ahead of the request
