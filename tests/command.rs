@@ -832,6 +832,26 @@ fn a_line_that_cannot_be_written_leaves_the_status_as_it_is() {
     assert_eq!(helped.code(), Some(0));
 }
 
+/// `answer` in a name of 201 bytes ends at status 1 with the bound named, ahead of the missing
+/// server variables and so of any connection; in one of 200 bytes it goes on to them, whatever
+/// characters the name holds. Rejects a name that reaches the update, where the record would
+/// refuse it, and a bound counted in characters.
+#[test]
+fn answer_refuses_a_name_longer_than_a_holders_ahead_of_its_connection() {
+    let said = |name: &str| {
+        let output = run(&["answer", "--request", "an-id", "--as", name]);
+        assert_eq!(output.status.code(), Some(1), "{name}");
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    };
+    let refused = "factory-runtime: --as: a name of 201 bytes: expected at most 200\n";
+    assert_eq!(said(&"k".repeat(201)), refused);
+    assert_eq!(said(&format!("{}k", "é".repeat(100))), refused);
+    for name in ["k".repeat(200), "é".repeat(100)] {
+        let told = said(&name);
+        assert!(told.contains("TEMPORAL_ADDRESS"), "{told}");
+    }
+}
+
 /// The worker reads its holders file at its start, ahead of its connection: a file of another
 /// version, one of a byte above the bound, and a file that is not there, each end it at status 1
 /// with the file and the refusal named, ahead of the missing server variables. Rejects a worker

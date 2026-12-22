@@ -3232,6 +3232,45 @@ fn an_answer_is_an_object_with_a_name_and_an_optional_whole_number_version() {
     assert_eq!(read(spare), answer(OWNER));
 }
 
+/// Group 2: an answer in a name of 201 bytes, one above a holder's bound, is an answer in
+/// nobody's name: its entry is `refused` with that reason and no name, and the read-out holds the
+/// name nowhere, in letters of one byte or of two; one of 200 bytes keeps its name and is refused
+/// as the owner's duty. Of a checkpoint that an earlier build wrote with such a name, the read-in
+/// refuses the answer by its list. Rejects a name of any length kept in the record, by which
+/// sixteen answers held a read-out above its cap.
+#[test]
+fn an_answer_in_a_longer_name_than_a_holders_is_in_nobodys_name() {
+    let judged = |name: &str| {
+        let sent = json!({ "name": name, "authority": 1 }).to_string();
+        record::task(accepted(), vec![Event::answer_of(sent.as_bytes())], at(1))
+    };
+    let moment = "1970-01-12T13:46:41.250Z";
+    for name in ["k".repeat(201), format!("{}k", "é".repeat(100))] {
+        let record = judged(&name);
+        let kept = json!([{
+            "at": moment,
+            "verdict": "refused",
+            "reason": "the answer gives a name of 201 bytes: expected at most 200",
+        }]);
+        assert_eq!(read_out(&record)["answers"], kept);
+        assert!(!record.read_out().contains(&name), "{}", record.read_out());
+    }
+    let longest = "k".repeat(200);
+    let text = judged(&longest).read_out();
+    let read = Record::read_in(&text).expect("a name of 200 bytes reads in");
+    let kept = json!([{
+        "name": longest,
+        "version": 1,
+        "at": moment,
+        "verdict": "refused",
+        "reason": "the duty is ada's",
+    }]);
+    assert_eq!(read_out(&read)["answers"], kept);
+    let long = text.replace(&longest, &"k".repeat(201));
+    let refused = Record::read_in(&long).expect_err("a name of 201 bytes");
+    assert_eq!(refused.field(), Some("answers"), "{refused}");
+}
+
 /// The record behind `events` from the owner's counted answer at 0 s, each in a task of its own
 /// at the moment it names.
 fn course(events: &[(Event, u64)]) -> Record {

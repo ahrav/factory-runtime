@@ -101,7 +101,9 @@ holds each entry to the others, and refuses a text by the field where one does n
   open: a resolution's failed entry twice on a closed record, or on a duty still unassigned with
   its resolution open, a failed entry for the laying that `open` names, and one laying's failed
   entry twice each read in, and no history writes them (no case shows these).
-- `answers`: each counted answer is in the name of a version that stood at its moment, behind
+- `answers`: no answer is in a name of more than 200 bytes, which the record keeps with no name
+  (`an_answer_in_a_longer_name_than_a_holders_is_in_nobodys_name`); each counted answer is in the
+  name of a version that stood at its moment, behind
   the return of that version's install where it is a later one, naming that version or none
   where it is the first its name holds, and none behind the request's deadline; a later counted
   answer stands under a later version than the one before, since only a further version gives

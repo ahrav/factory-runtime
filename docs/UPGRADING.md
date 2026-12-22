@@ -88,7 +88,9 @@ did: each entry of `instructions` states its `outcome`, and a duty that closed b
 laying, or behind a resolution that found no holder, holds one entry more in that list, `failed`
 with the reason that the duty's history gives, where a build ahead of this rule lists none (part
 11 of [the contract's document](contract/v0.md)). So the two builds' lists differ in length there,
-and a reader that compares them entry by entry finds them unequal. A case of the stack reads two
+and a reader that compares them entry by entry finds them unequal. An answer in a name of more
+than 200 bytes, which an earlier build's read-out gives with its name, reads out under this build
+with no name and with that reason. A case of the stack reads two
 such duties out under both builds, an instruction's name that held other bytes and an address with
 no holder
 (`a_duty_closed_behind_a_failed_laying_or_resolution_reads_out_with_that_end_under_the_head`). A

@@ -224,24 +224,29 @@ impl Event {
     /// The answer that the JSON text `input` carries: an object with a string `name` and, where
     /// it holds one, a whole-number `authority` answers in that name. The two known fields alone
     /// are read, so another field of any JSON value is passed over, repeated or not; an object
-    /// that repeats a known one, and any other input, is an answer in nobody's name.
+    /// that repeats a known one, one whose name holds more than `MAX_NAME_BYTES` bytes, which no
+    /// holder's does, and any other input, is an answer in nobody's name.
     pub fn answer_of(input: &[u8]) -> Event {
         let read = || {
-            let form = "the answer is no object with a string name and an optional whole-number \
-                authority";
+            let form = || {
+                "the answer is no object with a string name and an optional whole-number authority"
+                    .to_owned()
+            };
             let object = serde_json::from_slice::<Distinct>(input);
-            let Distinct { fields, repeated } = object.map_err(|_| form)?;
+            let Distinct { fields, repeated } = object.map_err(|_| form())?;
             let twice = |field: &str| repeated.iter().any(|name| name == field);
-            if twice("name") {
-                return Err("the answer repeats its name");
-            }
-            if twice("authority") {
-                return Err("the answer repeats its authority");
+            if let Some(field) = ["name", "authority"].into_iter().find(|field| twice(field)) {
+                return Err(format!("the answer repeats its {field}"));
             }
             let field = |name: &str| fields.get(name).map(|raw| raw.get());
             let name = field("name").and_then(|raw| serde_json::from_str::<String>(raw).ok());
             let authority = field("authority").map(serde_json::from_str::<u64>);
-            Ok((name.ok_or(form)?, authority.transpose().map_err(|_| form)?))
+            let name = name.ok_or_else(form)?;
+            let authority = authority.transpose().map_err(|_| form())?;
+            match overlong(&name) {
+                Some(long) => Err(format!("the answer gives {long}")),
+                None => Ok((name, authority)),
+            }
         };
         match read() {
             Ok((name, authority)) => Event::Answer {
@@ -249,7 +254,7 @@ impl Event {
                 authority,
             },
             Err(nobody) => Event::Answer {
-                name: Err(nobody.to_owned()),
+                name: Err(nobody),
                 authority: None,
             },
         }
@@ -1018,6 +1023,11 @@ impl Record {
             .iter()
             .filter_map(|item| item["kind"].as_str())
             .collect();
+        // The record keeps no answer in a longer name than a holder's may be.
+        let named = answers.iter().filter_map(|answer| answer.name.as_deref());
+        if let Some(long) = named.filter_map(overlong).next() {
+            return Err(refuse("answers", format!("an answer in {long}")));
+        }
         let counted: Vec<&Answer> = answers.iter().filter(|a| a.verdict == "counted").collect();
         // An answer counts in the name of a version that stood at its moment with its install
         // returned, none behind the request's deadline, naming that version, or none where it is
@@ -2263,14 +2273,15 @@ fn differ(out: &str, text: &str) -> FormatError {
 /// Why a transfer cannot give the duty to `to`, or none where it can: a name of more than
 /// `MAX_NAME_BYTES` bytes, which becomes a directory of its instruction's path, or no id.
 pub(crate) fn unnameable(to: &str) -> Option<String> {
-    if to.len() > MAX_NAME_BYTES {
-        let bytes = to.len();
-        Some(format!(
-            "a name of {bytes} bytes: expected at most {MAX_NAME_BYTES}"
-        ))
-    } else {
-        check_id("to", to).err().map(|refused| refused.to_string())
-    }
+    overlong(to).or_else(|| check_id("to", to).err().map(|refused| refused.to_string()))
+}
+
+/// Why `name` is longer than a holder's may be, or none where it is not: more than
+/// `MAX_NAME_BYTES` bytes, 200.
+pub fn overlong(name: &str) -> Option<String> {
+    let bytes = name.len();
+    (bytes > MAX_NAME_BYTES)
+        .then(|| format!("a name of {bytes} bytes: expected at most {MAX_NAME_BYTES}"))
 }
 
 /// The versions that stood at `at`: each one taken at or ahead of it whose next one, where it has
