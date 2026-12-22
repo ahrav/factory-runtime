@@ -163,8 +163,11 @@ async fn run(id: &str, first: &Path, second: &Path) {
         status.success(),
         "{id}, step 5: transfer ended with {status}: {said}"
     );
+    // The head prints the first form alone; an earlier build may print the form that stood before it.
+    let head = Path::new(env!("CARGO_BIN_EXE_factory-runtime"));
+    let earlier = second != head && said.contains("version 2, held by lin");
     assert!(
-        said.contains("version 2, held by lin"),
+        said.contains("version 2, moving to lin") || earlier,
         "{id}, step 5: {said}"
     );
 
