@@ -859,8 +859,11 @@ holds for the update that is not done. An item of `pending` has:
   until the engine ends that attempt.
 - `at`: when a task was scheduled; for the runtime's work, when the attempt that a worker holds
   started, or else when the next attempt is due, which lies ahead between two attempts.
-- `attempt` and `last_failed`, on the runtime's work alone: the attempt's number, and whether the
-  one before it failed. `record` gives the reason.
+- `attempt` and `last_failed`, on the runtime's work alone: which of the engine's tries of this one
+  item it is, and whether the try before it failed. The engine tries a `lay`, a `resolve` and a
+  `reply` again; each run of an `install`, an `apply` or a `verify` is an item of its own, so
+  these read 1 and false there, also behind a run that failed. `record` counts those runs in its
+  `actions`, each with how it ended.
 
 The last line holds `updates`, the count of the lines ahead of it; `polled_at`, when a worker last
 asked the engine for a task, or `null`; and `read_at`, the moment of the read by the host's clock.
@@ -875,13 +878,17 @@ open updates, with what answers each:
 3. Whose move it is, and under which version: `record`.
 4. Since when it waits so: the item's `at`.
 5. What takes effect next: `record`.
-6. What stands still out of course: an item with `taken` false whose `at` has passed, and an
-   `attempt` above 1 with `last_failed` true.
+6. What stands still out of course: an item with `taken` false whose `at` has passed, and a `lay`,
+   a `resolve` or a `reply` with an `attempt` above 1 and `last_failed` true. An install, an
+   application or a verification that failed before shows in `record` alone.
 7. Whether a worker polls: `polled_at`. One poll stands for up to a minute, so `null` or a moment
    older than that tells that no worker waits for a task; a recent one does not tell that one
    polls now.
 
-The read is a scan and no snapshot: an update that starts or ends meanwhile may be missed. Its
+The read is a scan and no snapshot: an update that starts or ends meanwhile may be missed, and so
+may one that started a moment ahead of the read, since the engine's list trails its record of a
+start. A last line tells that the list was read to its end. The read ends at the first line that
+standard output does not take, with no last line. Its
 statuses stand in part 7 of [docs/contract/v0.md](docs/contract/v0.md).
 
 ## The export of a checkpoint

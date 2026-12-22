@@ -1325,7 +1325,8 @@ async fn updates(prefix: Option<&str>) -> Result<ExitCode, String> {
 /// behind them the last line, with the count of the lines, the latest poll of a worker for
 /// workflow tasks and the moment of the read. It makes three kinds of call and no query: a page of
 /// the list of open runs, one description of each listed run, `UPDATES_AT_ONCE` at once, and
-/// one description of the task queue. An update that closed since its page is left out.
+/// one description of the task queue. An update that closed since its page is left out. The read
+/// ends at the first line that standard output does not take, with no last line.
 async fn open_updates(
     client: &Client,
     namespace: &str,
@@ -1367,14 +1368,10 @@ async fn open_updates(
             described => described.map(|reply| update_line(&reply)),
         }
     });
-    let mut lines = pin!(lines.buffered(UPDATES_AT_ONCE));
-    let mut count = 0_u64;
-    while let Some(line) = lines.next().await {
-        if let Some(line) = line? {
-            say(io::stdout(), &line.to_string());
-            count += 1;
-        }
-    }
+    let lines = lines.buffered(UPDATES_AT_ONCE);
+    let Some(count) = written(io::stdout(), lines).await? else {
+        return Ok(());
+    };
     let queue = DescribeTaskQueueRequest {
         namespace: namespace.to_owned(),
         task_queue: Some(TaskQueue {
@@ -1398,6 +1395,25 @@ async fn open_updates(
     });
     say(io::stdout(), &last.to_string());
     Ok(())
+}
+
+/// Writes each line of `lines` to `out` and counts them, or gives none at the first line that `out`
+/// does not take, behind which it asks for no further line: a later line that `out` takes again
+/// would tell a part of the lines as the whole.
+async fn written(
+    mut out: impl Write,
+    lines: impl Stream<Item = Result<Option<serde_json::Value>, tonic::Status>>,
+) -> Result<Option<u64>, tonic::Status> {
+    let mut lines = pin!(lines);
+    let mut count = 0;
+    while let Some(line) = lines.next().await {
+        let Some(line) = line? else { continue };
+        if writeln!(out, "{line}").and_then(|()| out.flush()).is_err() {
+            return Ok(None);
+        }
+        count += 1;
+    }
+    Ok(Some(count))
 }
 
 /// The runs of the engine's list in its order: those of the page that `page` gives for an empty
@@ -2046,6 +2062,37 @@ mod tests {
         let refused = Err(tonic::Status::resource_exhausted("busy"));
         let ended = [id("a"), id("b"), Err(Code::ResourceExhausted)];
         assert_eq!(read(refused).await, ended);
+    }
+
+    /// A line that the output refuses ends the lines, also where the output takes one again behind
+    /// it, and gives no count, so no last line follows; an update with no line is no refusal.
+    /// Rejects a refused line passed over and counted, behind which a last line tells a part of
+    /// the open updates as the whole.
+    #[tokio::test]
+    async fn a_line_the_output_refuses_ends_the_lines_with_no_count() {
+        struct Refusing<'a>(&'a mut Vec<u8>, &'a str);
+        impl Write for Refusing<'_> {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                if bytes == self.1.as_bytes() {
+                    return Err(ErrorKind::WouldBlock.into());
+                }
+                self.0.write(bytes)
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let lines =
+            || stream::iter([Some(1), None, Some(2), Some(3)].map(|n| Ok(n.map(Into::into))));
+        let mut taken = Vec::new();
+        let count = written(Refusing(&mut taken, "2"), lines()).await;
+        assert_eq!((count.unwrap(), taken.as_slice()), (None, &b"1\n"[..]));
+        taken.clear();
+        let count = written(Refusing(&mut taken, ""), lines()).await;
+        assert_eq!(
+            (count.unwrap(), taken.as_slice()),
+            (Some(3), &b"1\n2\n3\n"[..])
+        );
     }
 
     /// Lays another call's record at `out`, at the mode a test set for it, once.
