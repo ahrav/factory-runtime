@@ -9,12 +9,14 @@ install fences, holds its pause.
 
 **Reason:** the test answers whether a duty that ends over an entry has to close first, and a
 closed duty has ended. Asked of one, it refused for good a duty that completed behind an install
-of unknown end and a second that returned, and it told two duties of one end apart by whether a
-read stood ahead of the close. No later moment and no further act could change either answer, so
-such a duty could be neither read nor kept as a checkpoint. What the attempts read stays in the
-set, in the entries of `actions`, and a failed result states the effect that was read of the
-target, or that none was. Weighed and set aside: a line of `next` that names the attempt of
-unknown end beside `none`, since nothing is owed on it and the record holds it.
+of unknown end and a second that returned, where no read stated the change, and it told two duties
+of one end apart by whether a read stood ahead of the close. No later moment and no further act
+could change either answer, so such a duty could be neither read nor kept as a checkpoint. What the
+attempts read stays in the set, in the entries of `actions`. A result that failed at the application or the verification
+states the effect that was read of the target, or `unread`; one that failed at the assignment
+states none, and the entries alone show how its installs ended. Passing says that the duty asks
+no further step of its own, and not that its effect is settled. Weighed and set aside: a line
+of `next` that names the attempt of unknown end beside `none`, since nothing is owed on it and the record holds it.
 
 **What would change it:** an act that a closed duty's reader has to take over an earlier attempt,
 which the record would then keep open.

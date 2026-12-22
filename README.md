@@ -857,9 +857,9 @@ It writes `record.json`, a copy of each instruction and evidence file the record
 names and the manifest in a new directory beside `--to`, which one rename puts in place. It
 ends at status 0 with one line that names `--to`. Outside a safe pause,
 where `--to` stands or the directory above it does not, where `--to` is the request's result or
-lies in `assignments`, `runs` or `holds` beside it, where a file the record names does not
-read, or where the record changed between its two reads, with the first place where the two
-differ named,
+lies in `assignments`, `runs` or `holds` beside it, told by their resolved paths as for `record`,
+where a file the record names does not
+read, or where the two read-outs differ, with the first place where they do named,
 it ends at status 1 with one line and leaves nothing new at `--to`. It changes nothing in the
 update and neither waits for a pause nor holds the update at one.
 

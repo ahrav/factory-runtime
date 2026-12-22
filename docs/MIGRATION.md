@@ -279,9 +279,10 @@ above status 0 where one does not
 
 It checks the digests alone; `next` checks the set whole
 (`a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named`). It reads one name a
-line: where a copy's name holds a line feed, it reads the name up to that line feed, so it does
-not check that copy and can end at status 0 all the same. `next` takes such a name and checks the
-copy; the runtime's own files have none (no case shows it).
+line: where a copy's name holds a line feed, it looks for a file of the name up to that line feed.
+Where none stands there, as in a set the export wrote, it ends above status 0 though the set is
+whole; where one stands with the stated digest, it can end at status 0 with the copy unchecked.
+`next` takes such a name and checks the copy; the runtime's own files have none (no case shows it).
 
 ### The next safe action
 
@@ -307,8 +308,8 @@ which a duty that ends over the entry does not close (`Record::owed` in
 change present or absent and, for an application, a later version's install fences it. So an open
 duty's pause stays refused over an install, an application or a read of unknown end that no read
 behind it stated, and over an application of unknown end that no later install fences
-(`a_record_outside_a_safe_pause_is_refused_with_the_open_item_named`,
-`a_moving_duty_and_an_unknown_end_print_what_the_record_keeps_open`). The refusal holds at every
+(`a_completed_duty_over_an_install_attempt_of_unknown_end_prints_none`, for an install, while that
+duty is open). The refusal holds at every
 moment, so its line says that no `--at` changes it and that the way on is a new record from the
 installation once the open item has ended; where no installation stands, the set states no next
 action (`a_record_outside_a_safe_pause_is_refused_with_the_open_item_named`, for the line). Of
@@ -336,12 +337,13 @@ A moment ahead of the last one the record shows it reached is refused in one lin
 both and whose the moment is, `--at`'s or this host's clock's, since `next` answers from the
 record as it stands and not as it stood earlier
 (`an_awaited_answer_prints_answer_then_lay_then_reply_as_the_deadlines_fall_due`). So `next` with
-no `--at` refuses where this host's clock reads a moment ahead of that last one, and its line
+no `--at` refuses where this host's clock reads a moment earlier than that last one, and its line
 names `--at` and the clock as the two ways on
 (`the_present_moment_is_read_behind_the_check_of_the_set`). It compares the clock with nothing
-else: a clock that is behind the writing host's and reads that last moment or a later one passes,
-and `next` then leaves out a deadline that is due by the writing host's clock and not by this one
-(no case shows it). That moment
+else: a clock that reads earlier than the writing host's passes where it reads that last moment
+or a later one. `next` then takes no deadline that is due by the writing host's clock and not by
+this one: it states the action ahead of that deadline and prints its timer, with its due moment,
+under `open:` (no case shows it). The last moment the record shows
 is the latest of `accepted_at`, each version's, instruction's and answer's `at`, and each
 action's `started_at` and `ended_at`, and the duty's deadline where a held assignment's `open`
 holds no duty's timer: a task read that deadline, which raises no version where the successor
@@ -405,14 +407,16 @@ In this section a case named by its function stands in `tests/checkpoint.rs`, an
 
 A record is at a safe pause where what it keeps open names its deadlines' timers, the
 request's and the duty's, and the awaited answer and
-nothing else, no laying, application, verification or reply, and no entry of `actions` reads
-`open` (`a_record_outside_a_safe_pause_is_refused_with_the_open_item_named`, for a laying and
+nothing else, no laying, application, verification or reply, no entry of `actions` reads
+`open`, and, while the duty is open, no entry of unknown end has something still owed on it, as
+"The next safe action" states it
+(`a_record_outside_a_safe_pause_is_refused_with_the_open_item_named`, for a laying and
 an application, by `next`;
 `an_export_across_a_change_outside_a_safe_pause_or_of_a_missing_file_leaves_nothing`, for a
 laying, an application, a verification and a reply, by the export's function). The export and
 `next` judge a record by this one predicate, `record::safe_pause`, and never by `state` alone: a
-duty that the request's deadline closed over its application reads `closed` and keeps that
-entry `open`, and both refuse it with the entry named
+duty that the request's deadline ends over its application reads `closing` until its close's read
+fixes the result, and both refuse it with the close named
 (`an_export_across_a_change_outside_a_safe_pause_or_of_a_missing_file_leaves_nothing`;
 `a_record_outside_a_safe_pause_is_refused_with_the_open_item_named`, by `next`). A record that
 waits for its next attempt behind a failed one (issue 135) keeps that attempt's timer open and
@@ -463,19 +467,24 @@ It resolves a relative `<dir>` against the working directory once, at its start,
 later path from that, so its error lines name the resolved path (in `src/checkpoint.rs`,
 `a_destination_is_resolved_against_the_working_directory`); the export's function binds its
 destination and its staging path so at its entry, and refuses a relative one where the working
-directory has no absolute name (`an_export_keeps_to_its_paths_as_bound_at_its_entry`).
+directory has no absolute name (`an_export_keeps_to_its_paths_as_bound_at_its_entry`). It takes a
+staging path beside `<dir>` alone, under another name.
 The path is the caller's to choose outside the duty's own paths: once the record is read, and
 ahead of the staging directory, the export refuses at status 1 with one line a `<dir>` that is
 the request's result, or that lies in one of the three trees the runtime writes beside it,
 `assignments`, `runs` and `holds`, by the two readings that `record --out` refuses its output by,
-and one that it cannot compare with them
+and one that it cannot compare with them; its function holds the staging path to the same
 (`an_export_to_a_path_the_duty_needs_is_refused_ahead_of_any_staging`; on the stack, at the
 result's path ahead of the reply,
-`an_export_at_each_safe_pause_holds_the_list_and_none_is_written_over_an_application`). It
-takes the record by the query that `record` uses, within the same call timeout of 15 seconds
+`an_export_at_each_safe_pause_holds_the_list_and_none_is_written_over_an_application`). The trees
+are told by their resolved paths, so a second mount of one, or another spelling of it in a
+directory that folds case, is not told, and the caller keeps off it. It
+takes the record by the query that `record` uses, twice, each within a call timeout of its own of
+15 seconds
 (`an_export_at_each_safe_pause_holds_the_list_and_none_is_written_over_an_application`, with
-the duty's worker stopped), and a worker of the namespace answers each of its two reads, also for
-a closed update, so one runs while the export does (the same case). `record.json` is that
+the duty's worker stopped, for the first read), and a worker of the namespace answers each of the
+two, also for a closed update, so one runs while the export does (the same case, for a closed
+update; no case stops a worker between the two). `record.json` is that
 read-out byte for byte
 (`an_export_at_each_safe_pause_holds_the_list_and_none_is_written_over_an_application`). In a
 staging directory beside `<dir>`, `.<name>.export-<pid>-<nanoseconds>-<n>`, with `<name>` cut to
@@ -497,8 +506,8 @@ export with `<dir>` named, and the entry stays as it was (in `src/checkpoint.rs`
 export ends with that error named and renames nothing (no case shows it). The cases, and the
 export, need a file system that takes a rename which replaces nothing; on one that does not, the
 export ends at status 1 with its error, as `Invalid argument (os error 22)`. Where the directory
-above `<dir>` does not stand, it ends at status 1 with a line that names that directory and says
-that the export creates none, so the directory above `<dir>` stands already
+above a `<dir>` outside the three trees does not stand, it ends at status 1 with a line that names
+that directory and says that the export creates none, so the directory above `<dir>` stands already
 (`an_export_to_a_name_that_stands_is_refused_and_leaves_it_as_it_was`). Each copy takes its file's
 access bits and, where the caller may give it, its group, by the function `record --out` gives its
 file by; a group it cannot give has no more access than others, and the users of the file's own
@@ -571,11 +580,14 @@ fails, so its record is one read-out
 (`an_export_across_a_change_outside_a_safe_pause_or_of_a_missing_file_leaves_nothing`), and it
 names the first place where the two differ, the line and what each holds there
 (`two_read_outs_that_differ_by_a_field_are_refused_with_the_place_named`). A worker reads a duty
-out in the form of its own build. So while workers of two builds whose forms differ serve the
-namespace, the two reads of a duty that nothing changes can differ, and the export is refused
-until one build serves; and two sets of one closed duty taken under two builds can differ in
-`record.json` (no case runs two builds here). The
-second read comes behind its check of the set as well (the same case, where a copy that does
+out in the form of its own build, and the export reads the first read-out in by its own. So while
+workers of two builds whose forms differ serve the namespace, the export of a duty that nothing
+changes passes only where both reads come in the form of the command's own build, and is refused
+else, until that build alone serves; and two sets of one closed duty taken under two builds can
+differ in `record.json` (no case runs two builds here). The
+second read comes behind its check of the set as well
+(`an_export_across_a_change_outside_a_safe_pause_or_of_a_missing_file_leaves_nothing`, where a
+copy that does
 not hold is refused with no second read-out to take). The
 second read locks nothing: nothing holds the duty or a file between the two reads, and a file
 that changes between them while the record does not is copied as the export read it (none of
@@ -613,4 +625,5 @@ operator removes a staging directory left by a stopped export (no case shows it)
 The export reads a record and copies files: it changes nothing in the duty it read, sends no
 signal and no update, and grants no use of the runtime
 (`an_export_at_each_safe_pause_holds_the_list_and_none_is_written_over_an_application`, where
-the duty completes behind two exports and a refused one).
+the duty completes behind two exports and two refused ones, at its result's path and over its
+application).

@@ -148,6 +148,7 @@ async fn an_export_at_each_safe_pause_holds_the_list_and_none_is_written_over_an
     let status = refused.wait(started + duty).await;
     assert_eq!(status.code(), Some(1));
     let printed = fs::read_to_string(case.path("export-needed.log")).expect("read the log");
+    assert_eq!(case.out("export-needed"), "");
     let line = format!(
         "/result.json: it is the result of request {id}; no set was written; choose another \
          directory\n"
