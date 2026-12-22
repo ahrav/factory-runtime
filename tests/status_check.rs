@@ -239,11 +239,27 @@ fn a_withdrawn_release_or_record_reads_withdrawn() {
     world.holds("two words", &[], &["rollback", "budgets"], 1, both);
 }
 
+#[test]
+fn a_withdrawal_that_breaks_the_tables_form_reads_missing() {
+    let world = World::new();
+    let pin = &world.pin;
+    let rows = [
+        "0.1.0\tlocal checks\twithdrawn\tissue 9".to_owned(),
+        format!("0.1.0\t{pin}\tLocal checks\twithdrawn\tissue 9"),
+        format!("v0.1.0\t{pin}\tlocal checks\twithdrawn\tissue 9"),
+    ];
+    for row in rows {
+        world.table(&[world.release("current", "-"), row.clone()], ANYONE);
+        let missing = "result: missing. It grants no use.";
+        world.holds(&row, &[], &["local checks"], 1, missing);
+    }
+}
+
 /// Each case plants one fault on a world of its own.
 #[test]
 fn what_does_not_stand_reads_missing() {
     type Plant = fn(&World);
-    let cases: [(&str, &[&str], Plant); 14] = [
+    let cases: [(&str, &[&str], Plant); 15] = [
         ("no table", &[], |world| {
             let table = world.dir.path().join("release/status.tsv");
             fs::remove_file(table).expect("the table is removed");
@@ -279,6 +295,10 @@ fn what_does_not_stand_reads_missing() {
         ("a kind with no record", &["rollback"], |_| {}),
         ("another kind's record", &["recovery"], |world| {
             world.record("recovery", &world.pin);
+            world.land(ANYONE);
+        }),
+        ("an empty cell of a record", &["local checks"], |world| {
+            world.record("local checks", &format!("{}\t", world.pin));
             world.land(ANYONE);
         }),
         ("a record's file", &["local checks"], |world| {

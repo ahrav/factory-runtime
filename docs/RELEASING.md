@@ -68,8 +68,10 @@ a kind stands only to withdraw that kind's record, beside its release's row, whi
 is. A withdrawn row is never taken out and never made `current` again: what repairs a withdrawn
 release is a new release, and what repairs a withdrawn record is a new record in a new release.
 `cargo test --locked --test release` holds the form of the table that stands, and passes where
-none does, as at a tag's tree. That a withdrawn row stays is the maintainers' rule for their own
-acts, which no test holds.
+none does, as at a tag's tree. A reader's check reads `missing` where any row has not five filled
+cells, a subject of this list and a row of its release: a withdrawal misspelled there would name
+no record. That a withdrawn row stays is the maintainers' rule for their own acts, which no test
+holds.
 
 `current` says that the project has not withdrawn the release. It names no day until which that
 stands, and how old a release's evidence may be is the reader's to judge.

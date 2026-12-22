@@ -85,6 +85,21 @@ row() { # <a> <b> <the two cells>
             print line
         }'
 }
+# row() checks the shape of matching rows, so formed() validates all data rows before lookup.
+formed() {
+    KINDS=$KINDS awk -F "$TAB" '
+        NR > 1 {
+            whole = NF == 5 && ($3 == "release" || index(ENVIRON["KINDS"], "\n" $3 "="))
+            for (i = 1; i <= NF; i++) if ($i == "") whole = 0
+            if (!whole) { bad = 1; next }
+            if ($3 == "release") released[$1]; else of_kind[$1]
+        }
+        { print }
+        END {
+            for (version in of_kind) if (!(version in released)) bad = 1
+            exit bad
+        }'
+}
 
 printf '%s\n' "view: $view, the commit at $ref, committed $(committed "$view")"
 
@@ -109,12 +124,8 @@ stated() { # <subject> <the subject in words>
         [ "$1" != release ] || fault missing "$STATUS has no row of $2"
         return
         ;;
-    2)
-        fault mismatched "$STATUS has more than one row of $2"
-        return
-        ;;
     *)
-        fault missing "the row of $2 in $STATUS has not five cells"
+        fault mismatched "$STATUS has more than one row of $2"
         return
         ;;
     esac
@@ -139,6 +150,7 @@ elif [ "${table%%"$NEWLINE"*}" != "$NAMES" ]; then
     fault missing "the first line of $STATUS is not its columns' names"
     table=''
 else
+    table=$(printf '%s\n' "$table" | formed) || fault missing "a row of $STATUS breaks the table's form"
     stated release "the release v$version"
 fi
 
