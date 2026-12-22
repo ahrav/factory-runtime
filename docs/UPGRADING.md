@@ -29,8 +29,9 @@ task of the update fails on the worker that took it, which prints nothing of it,
 stays open with no result, also past its request's deadline. The signs: `answer` ends at status
 0, since the server takes the answer; a later build's `request` of the update's file ends at
 status 3 and says that the update is open and that its result will stand, and v0.1.0's ends at
-status 1 and says neither; `record` ends at status 1, with the engine's line or with the line
-that no worker gave the record in 15 seconds; `transfer` ends at status 3 with no outcome. The
+status 1 and says neither; `record` ends at status 1 with the engine's line, or ends with the
+line that no worker gave the record in 15 seconds, a later build's at status 3 and v0.1.0's at
+status 1; `transfer` ends at status 3 with no outcome. The
 way back: stop each worker of the build that cannot replay the update, and start a worker of the
 build that moved it, which is the one that started it unless it had crossed before. That worker
 takes the update at the engine's next try of the failed task and carries it on by that task's
