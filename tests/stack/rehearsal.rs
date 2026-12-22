@@ -84,8 +84,8 @@ fn applications(events: &[HistoryEvent]) -> Vec<(i64, i32)> {
         .collect()
 }
 
-/// Awaits `call`, a call of the replay module's helpers to the server, which sets no deadline of
-/// its own, and fails the run at `step` where the server has not answered by `until`.
+/// Awaits `call`, a call of a sibling module's helper to the server, which sets no deadline of its
+/// own, and fails the run at `step` where the server has not answered by `until`.
 async fn bounded<T>(
     id: &str,
     step: u8,
@@ -244,7 +244,8 @@ async fn run(id: &str, first: &Path, second: &Path) {
     );
 
     // 10. The closed record.
-    let out = read_out(&case, id, |out| out["state"] == "closed", until).await;
+    let closed = read_out(&case, id, |out| out["state"] == "closed", until);
+    let out = bounded(id, 10, until, closed).await;
     let moved = owned(&[(1, "ada", "accepted"), (2, "lin", "transfer")]);
     assert_eq!(versions(&out), moved, "{id}, step 10: {out}");
     assert!(
