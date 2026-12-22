@@ -22,7 +22,8 @@
 //! read behind the deadlines of the task's time, names the lead neither as holder nor as either
 //! end of a move whose install has not returned (P7), and a retirement by spare comes at a task
 //! where the walk's own reading of D5, over the summaries the allocation read, has held for a
-//! whole span since its run began (P8). At each ask every serving lead of the key is full (P2) and
+//! whole span since its run began, and at each task where it has, the key's last asked lead
+//! reads leaving or retired (P8). At each ask every serving lead of the key is full (P2) and
 //! the key's leads stay inside `leads_at_most` (P3). No retirement follows an ask, nor an ask a
 //! retirement, inside a stretch of a key with no outside event (P9); the scenarios hold it and do
 //! not reach a world that breaks it, which the record's cases of point 27 hold. No duty misses
@@ -36,7 +37,8 @@
 //! transfer, a retirement on a spare moment, an ask while a lead has room, an ask past the bound,
 //! a move taken under another cause than `transfer`, a refused move that changed its duty, a
 //! count of the read-out that the duties' own records do not hold, a duty's own deadline missed
-//! where the limits allowed it, and a scenario that ends otherwise than the ticket states.
+//! where the limits allowed it, a last asked lead that serves on behind a span of spare that
+//! lasted, and a scenario that ends otherwise than the ticket states.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
