@@ -28,7 +28,9 @@ A name is a staging name where it begins with `.result-staging-` in any ASCII
 letter case, in every directory; the reader, the writer and a request's
 `result` refuse it. A request's path that, as spelled, ends with `/` or `/.`
 is refused ahead of being made absolute. A refusal shows a refused value by
-its first 64 characters, escaped as a field's name is, through one function.
+its first 64 characters, through one cut: a decoded string escaped as a
+field's name is, and a value's JSON text with its control characters alone
+escaped, so that it stands as the file spells it.
 A failed open of a path to sync says that the open failed.
 
 Two limits stay, stated here:

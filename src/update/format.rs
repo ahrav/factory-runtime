@@ -127,16 +127,24 @@ pub(crate) fn shown(text: &str) -> String {
     out
 }
 
-/// The characters of a refused value that a refusal shows: its first 64, escaped as a field's
-/// name is, and `...` behind them where the value runs on. The refusals of a value by the
+/// The characters of a refused value that a refusal shows: its first 64, and `...` where it runs
+/// on. JSON text gets its control characters alone escaped. The refusals of a value by the
 /// request's, the result's, the holders file's and the limits' file's readers show it through
 /// this one function, so each is one line of a bounded length whatever the file holds.
-pub(crate) fn excerpt(value: &str) -> String {
+fn cut(value: &str) -> String {
     const SHOWN: usize = 64;
     let mut chars = value.chars();
     let head: String = chars.by_ref().take(SHOWN).collect();
     let more = if chars.next().is_some() { "..." } else { "" };
-    format!("{}{more}", head.escape_debug())
+    head + more
+}
+
+pub(crate) fn excerpt(value: &str) -> String {
+    cut(value).escape_debug().to_string()
+}
+
+fn raw_excerpt(found: &RawValue) -> String {
+    shown(&cut(found.get()))
 }
 
 /// The fields of one file, each held as its JSON text until a rule takes it by name. Fields
@@ -161,7 +169,7 @@ impl Fields {
         if serde_json::from_str::<u64>(found.get()).ok() != Some(VERSION) {
             return Err(refuse(
                 "version",
-                format!("expected {VERSION}, found {}", excerpt(found.get())),
+                format!("expected {VERSION}, found {}", raw_excerpt(&found)),
             ));
         }
         match repeated.first() {
@@ -187,7 +195,7 @@ impl Fields {
                 name,
                 format!(
                     "expected a non-empty string free of NUL, found {}",
-                    excerpt(found.get())
+                    raw_excerpt(&found)
                 ),
             )),
         }
@@ -199,7 +207,7 @@ impl Fields {
         serde_json::from_str::<u64>(found.get()).map_err(|_| {
             refuse(
                 name,
-                format!("expected whole seconds, found {}", excerpt(found.get())),
+                format!("expected whole seconds, found {}", raw_excerpt(&found)),
             )
         })
     }
@@ -232,7 +240,7 @@ impl Fields {
                 name,
                 format!(
                     "expected a whole number of 1 or more, found {}",
-                    excerpt(found.get())
+                    raw_excerpt(&found)
                 ),
             )),
         }
@@ -247,7 +255,7 @@ impl Fields {
         let items: Vec<Box<RawValue>> = serde_json::from_str(found.get()).map_err(|_| {
             refuse(
                 name,
-                format!("expected a list of objects, found {}", excerpt(found.get())),
+                format!("expected a list of objects, found {}", raw_excerpt(&found)),
             )
         })?;
         let entry = |(n, item): (usize, Box<RawValue>)| {

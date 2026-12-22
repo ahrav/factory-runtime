@@ -610,7 +610,7 @@ fn a_refusal_shows_a_field_name_with_its_control_characters_escaped() {
     );
 }
 
-/// A refusal shows a refused value by its first 64 characters, escaped as a field's name is:
+/// A refusal shows a refused value by its first 64 characters, its control characters escaped:
 /// a long value that holds line feeds and a control character, whether a string the reader
 /// decoded or a value's raw text over several lines, gives a refusal of one line under 200
 /// bytes, at each place where a reader of the request, the result, the holders file or the
@@ -709,6 +709,31 @@ fn a_refused_value_is_shown_by_its_first_64_characters_with_a_mark_where_it_runs
     // 64 characters, 65 bytes.
     let whole = format!("é{}", "a".repeat(63));
     assert_eq!(refusal(&whole), format!("{rule} \"{whole}\""));
+}
+
+/// A refused value that is shown as the file's JSON text stands as the file spells it: a string
+/// with its own two quotes, an empty one too, and an escape that the file wrote with its one
+/// backslash. Rejects a text escaped again, as `\"30\"` and `a\\u0007b`, which the file does not
+/// hold (issue #149, the review of its pull request).
+#[test]
+fn a_refused_values_json_text_is_shown_as_the_file_spells_it() {
+    let dir = TempDir::new();
+    let seconds = "field `deadline_seconds`: expected whole seconds, found";
+    let string = "field `change`: expected a non-empty string free of NUL, found";
+    let cases = [
+        ("30", r#""30""#, format!(r#"{seconds} "30""#)),
+        (
+            r#""Add a row for the nightly run""#,
+            r#""""#,
+            format!(r#"{string} """#),
+        ),
+        ("30", r#""a\u0007b""#, format!(r#"{seconds} "a\u0007b""#)),
+    ];
+    for (held, value, refusal) in cases {
+        let text = edited(REQUEST, held, value);
+        let error = Request::read(&dir.write("request.json", &text)).expect_err(value);
+        assert_eq!(error.to_string(), refusal);
+    }
 }
 
 /// A field under the JSON library's reserved key for a raw value is a field like any other, also
