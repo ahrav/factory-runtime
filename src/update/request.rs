@@ -569,17 +569,28 @@ fn absent(dir: &Path) -> bool {
     false
 }
 
-/// Whether directory `dir` folds case: its attribute `FS_CASEFOLD_FL` (`0x4000_0000` in the
-/// kernel's `linux/fs.h`, unnamed in `rustix`) by `FS_IOC_GETFLAGS`. A file system that does not
-/// support the call can still fold case, so that answer is an error as any other failure is.
+/// `folds` returns `Err` if opening `dir`, `FS_IOC_GETFLAGS`, or `fstatfs` fails, or if
+/// [`folding`] returns `None`.
 fn folds(dir: &Path) -> io::Result<bool> {
-    let flags = rustix::fs::ioctl_getflags(fs::File::open(dir)?);
-    let flags = flags.map_err(|e| {
+    let open = fs::File::open(dir)?;
+    let told = rustix::fs::ioctl_getflags(&open).and_then(|flags| {
+        let told = folding(flags.bits(), rustix::fs::fstatfs(&open)?.f_type);
+        told.ok_or(rustix::io::Errno::OPNOTSUPP)
+    });
+    told.map_err(|e| {
         let e = io::Error::from(e);
         let problem = format!("whether {} folds case is not told: {e}", dir.display());
         io::Error::new(e.kind(), problem)
-    })?;
-    Ok(flags.bits() & 0x4000_0000 != 0)
+    })
+}
+
+/// The kernel's `linux/fs.h` defines the directory case-folding flag `FS_CASEFOLD_FL` as
+/// `0x4000_0000`. `folding` treats a clear flag as conclusive on ext4, F2FS, tmpfs and Btrfs, by
+/// their type numbers in `linux/magic.h`. `None` signals that the directory's rule is unknown.
+fn folding(flags: u32, held_by: FsWord) -> Option<bool> {
+    let folds = flags & 0x4000_0000 != 0;
+    let told = folds || matches!(held_by, 0xef53 | 0xf2f5_2010 | 0x0102_1994 | 0x9123_683e);
+    told.then_some(folds)
 }
 
 /// The refusal of a text above [`MAX_TEXT_BYTES`], by the field `text`, with the size `found`.
@@ -644,7 +655,7 @@ fn resolved(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::{
-        folds, handed, modes, of_a_process, passes_proc, umask, umask_in, usable, Request,
+        folding, folds, handed, modes, of_a_process, passes_proc, umask, umask_in, usable, Request,
         RequestFile,
     };
     use crate::update::child;
@@ -694,6 +705,19 @@ mod tests {
         let unsupported = folds(Path::new("/proc")).unwrap_err().to_string();
         let named = "whether /proc folds case is not told: ";
         assert!(unsupported.starts_with(named), "{unsupported}");
+        // A clear case-folding bit means case folding is off for ext4, F2FS, tmpfs, and Btrfs; it
+        // leaves the status unknown for XFS and NTFS3.
+        for (held_by, clear) in [
+            (0xef53, Some(false)),
+            (0xf2f5_2010, Some(false)),
+            (0x0102_1994, Some(false)),
+            (0x9123_683e, Some(false)),
+            (0x5846_5342, None),
+            (0x7366_746e, None),
+        ] {
+            let told = [0, 0x4000_0000].map(|flags| folding(flags, held_by));
+            assert_eq!(told, [clear, Some(true)], "{held_by:#x}");
+        }
     }
 
     /// A request at 644 that is reached through a link of a process's own gives 600 and 700, by
