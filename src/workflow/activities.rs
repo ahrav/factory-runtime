@@ -2224,6 +2224,71 @@ mod tests {
         );
     }
 
+    /// A reply whose release cannot read its own hold: the process may open no file, its soft
+    /// `RLIMIT_NOFILE` at 0 as `tests/stack/refused_writes.rs` sets a worker's, from the sync of
+    /// the result's directory behind the result's link on, which holds its handle already, so the
+    /// result stands and the release's read of the hold fails with `EMFILE`. Such a reply ends as
+    /// a failure that is tried again, with its hold standing, and the try behind it, with the
+    /// limit given back, ends `Ok` with the hold gone: no hold stays behind a reply that reported
+    /// its end (decision 77). The limit is the process's, so the reply runs in a child. Rejects a
+    /// release that takes a failed read of the hold for another's entry and ends `Ok`, behind
+    /// which the hold of an update that completed stands, and `request` starts no update at that
+    /// path until an operator removes the file (an outside reader's case).
+    #[test]
+    fn a_reply_that_cannot_read_its_hold_at_the_release_is_tried_again_and_frees_it() {
+        use rustix::process::{getrlimit, setrlimit, Resource, Rlimit};
+        if let Some(dir) = std::env::var_os("FACTORY_RUNTIME_CHILD") {
+            let dir = Path::new(&dir);
+            let request = request_in(dir, "result.json");
+            let beside = request.beside().to_path_buf();
+            hold::take(&request).unwrap();
+            recorder::start(None, None);
+            replied(&request, &completed()).unwrap();
+            let linked = recorder::take()
+                .iter()
+                .position(|c| !c.held && c.path == beside);
+            fs::remove_file(request.result()).unwrap();
+            hold::take(&request).unwrap();
+            let held = getrlimit(Resource::Nofile);
+            recorder::start(None, None);
+            recorder::on(
+                linked.expect("no sync of the result's directory"),
+                move || {
+                    let none = Rlimit {
+                        current: Some(0),
+                        maximum: held.maximum,
+                    };
+                    setrlimit(Resource::Nofile, none).unwrap();
+                },
+            );
+            let ended = replied(&request, &completed());
+            setrlimit(Resource::Nofile, held).unwrap();
+            recorder::take();
+            let first = match ended {
+                Ok(()) => "ended".to_owned(),
+                Err(error) => format!("failed, tried again: {}", handed(error)),
+            };
+            let (written, standing) = (request.result().is_file(), Hold::read(&request.hold()));
+            let again = replied(&request, &completed()).map_err(|e| format!("{e:?}"));
+            let freed = Hold::read(&request.hold());
+            let found = format!(
+                "{first}; result: {written}; hold: {standing:?}\n{again:?}; hold: {freed:?}"
+            );
+            fs::write(dir.join("found"), found).unwrap();
+            return;
+        }
+        let dir = hold_dir("reply-unread");
+        let name = "a_reply_that_cannot_read_its_hold_at_the_release_is_tried_again_and_frees_it";
+        let child = in_child(name, "022", &dir);
+        let found = fs::read_to_string(dir.join("found"));
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(ran_once(&child), "{child:?}");
+        assert_eq!(
+            found.unwrap(),
+            "failed, tried again: true; result: true; hold: Of(\"update-7\")\nOk(()); hold: Free"
+        );
+    }
+
     /// A take that reads another request's id ends as held by that id ahead of any sync: the
     /// recorder fails the first sync, the laying's, the application's and the reply's takes each
     /// end at once with the holder named, and no sync was called. Rejects a take that makes and
