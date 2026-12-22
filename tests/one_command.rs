@@ -3123,6 +3123,36 @@ kill "$holder" "$other" 2>/dev/null || true
     );
 }
 
+/// A record cut inside its start, whose digits so far are the job's start. The id names a group's
+/// leader that is not the job and that started later, at a time that begins with those digits, and
+/// the world's read cuts its record there: the stop sends it nothing. Read whole, the record holds
+/// the leader to its own start, by which the stop ends it. Rejects a reader that takes a record's
+/// last field for a whole start, and one that takes no record for a whole one.
+#[test]
+fn a_record_cut_inside_its_start_is_not_the_job_s_and_its_process_gets_no_signal() {
+    const CUT: &str = r#"
+start_of "$other" whole
+job_start=${whole%?}
+read() {
+    [ "${*: -1}" = stat ] || { builtin read "$@"; return; }
+    builtin read "$@" || true
+    stat="${stat%% "$whole" *} $job_start" cut=1
+}
+stop "$other" "-$other" "$job_start" || true
+[ -z "${cut:-}" ] || echo "a record was cut"
+! kill -0 "$other" 2>/dev/null || echo "the process runs on"
+unset -f read
+stop "$other" "-$other" "$whole" || true
+kill -0 "$other" 2>/dev/null || echo "its own start: the stop ends it"
+kill -KILL -- "-$other" 2>/dev/null || true
+"#;
+    let (_, output, _) = behind_the_head("cut-start", &format!("{OTHER_LEADER}{CUT}"));
+    assert_eq!(
+        output,
+        "a record was cut\nthe process runs on\nits own start: the stop ends it\n"
+    );
+}
+
 /// The stand-in of `sync` ends at 0 for every operand and takes no option, as a `sync` older than
 /// GNU coreutils 8.24 does with its operand unread: the command ends at status 1 at the
 /// prerequisites, ahead of every build, with no argument and with the word `stack`. Rejects a

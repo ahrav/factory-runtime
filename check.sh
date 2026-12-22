@@ -121,13 +121,13 @@ now_hundredths() {
 }
 
 # record sets stat to the process $1's record in /proc, read whole, so that a name with a line
-# break cuts none short. It returns 1 where none could be read, and 2 where the record holds fewer
+# break cuts none short. It returns 1 where none could be read, and 2 where the record holds no more
 # than $2 fields behind the name, which running takes as a start that could not be read.
 record() {
     local fields
     stat=
     { read -r -d '' stat </proc/"$1"/stat; } 2>/dev/null || [ -n "$stat" ] || return 1
-    [[ $stat == *') '* ]] && read -ra fields <<<"${stat##*) }" && [ "${#fields[@]}" -ge "$2" ] ||
+    [[ $stat == *') '* ]] && read -ra fields <<<"${stat##*) }" && [ "${#fields[@]}" -gt "$2" ] ||
         return 2
 }
 
