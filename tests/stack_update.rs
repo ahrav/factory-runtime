@@ -40,6 +40,8 @@ mod effect;
 mod export;
 #[path = "stack/load.rs"]
 mod load;
+#[path = "stack/memory.rs"]
+mod memory;
 #[path = "stack/outage.rs"]
 mod outage;
 #[path = "stack/power.rs"]

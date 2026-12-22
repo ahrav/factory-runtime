@@ -242,6 +242,11 @@ impl DashboardUpdate {
         if let Some(refused) = ctx.state(|s| s.record.as_ref().err().cloned()) {
             return Err(ApplicationFailure::non_retryable(refused).into());
         }
+        // Every activity takes this child of the run's token, which this frame alone holds. While
+        // an activity is open the SDK keeps, at its token, a callback that holds the run's context,
+        // which holds the run's token: at that token the callback would keep a run that the worker
+        // drops, its input with it, for the process's life. A cancel request reaches the child.
+        let token = &ctx.cancellation_token().child_token();
         let mut started = Vec::new();
         let mut waiting = Vec::new();
         let at = now(ctx)?;
@@ -257,7 +262,7 @@ impl DashboardUpdate {
             {
                 if action != Open::Answer {
                     let bound = named.bound(&action);
-                    waiting.push((action.clone(), begin(ctx, &file, &action, bound, at)));
+                    waiting.push((action.clone(), begin(ctx, token, &file, &action, bound, at)));
                 }
                 started.push(action);
             }
@@ -273,7 +278,7 @@ impl DashboardUpdate {
             if let Some(error) = unreplied {
                 return Err(error);
             }
-            let Some(named) = start_named(ctx, &mut started, &mut waiting, at) else {
+            let Some(named) = start_named(ctx, token, &mut started, &mut waiting, at) else {
                 return Ok(());
             };
             for end in next_task(ctx, &mut waiting, named).await {
@@ -388,6 +393,7 @@ fn update(ctx: &WorkflowContext<DashboardUpdate>, change: impl FnOnce(Record) ->
 /// behind `at`, since the task read the deadlines `at` reaches.
 fn start_named<'a>(
     ctx: &'a WorkflowContext<DashboardUpdate>,
+    token: &WorkflowCancellationToken,
     started: &mut Vec<Open>,
     waiting: &mut Vec<(Open, Pending<'a>)>,
     at: SystemTime,
@@ -406,7 +412,7 @@ fn start_named<'a>(
         if !started.contains(action) {
             started.push(action.clone());
             if *action != Open::Answer {
-                waiting.push((action.clone(), begin(ctx, &file, action, bound, at)));
+                waiting.push((action.clone(), begin(ctx, token, &file, action, bound, at)));
             }
         }
     }
@@ -461,17 +467,18 @@ async fn next_task(
 }
 
 /// Starts `action` at the task's time `at` on the request's `file`, and returns its end as the
-/// record's event. An action on the target runs as one attempt under bounds of its own, and ends
-/// `unknown` where it ended with no report of its run or the runner stopped it at its bound. A
-/// write of the workflow's own runs within `bound`, the due moment that the record which names it
-/// gives it: one that ended for good ends as failed, and the reply's failure stays an error,
-/// which ends the workflow, marked as one that no retry runs again where the reply's was, with the
-/// reply's failure as its cause. One whose tries the engine ended at its bound hands the record
-/// no end, and neither does one whose bound has come at `at`, which starts nothing, as a timeout
-/// of 0 would read as none: the timer of that bound, which the record names beside it, ends the
-/// stage or the holder's turn.
+/// record's event. An activity takes `token`, by which a cancel request reaches it. An action on
+/// the target runs as one attempt under bounds of its own, and ends `unknown` where it ended with
+/// no report of its run or the runner stopped it at its bound. A write of the workflow's own runs
+/// within `bound`, the due moment that the record which names it gives it: one that ended for good
+/// ends as failed, and the reply's failure stays an error, which ends the workflow, marked as
+/// one that no retry runs again where the reply's was, with the reply's failure as its cause. One
+/// whose tries the engine ended at its bound hands the record no end, and neither does one whose
+/// bound has come at `at`, which starts nothing, as a timeout of 0 would read as none: the timer of
+/// that bound, which the record names beside it, ends the stage or the holder's turn.
 fn begin<'a>(
     ctx: &'a WorkflowContext<DashboardUpdate>,
+    token: &WorkflowCancellationToken,
     file: &RequestFile,
     action: &Open,
     bound: Option<SystemTime>,
@@ -481,7 +488,8 @@ fn begin<'a>(
     if bound.is_some_and(|due| due <= at) {
         return Box::pin(std::future::pending());
     }
-    let options_at = |attempt| options(attempt, DOUBLING, bound, at);
+    let options_at = |attempt| options(attempt, DOUBLING, bound, at, token);
+    let acts = |closing| acts(closing, token);
     match action.clone() {
         Open::Timer { deadline, due } => {
             // A token of its own: a cancel request ends no deadline.
@@ -508,7 +516,7 @@ fn begin<'a>(
             })
         }
         Open::Resolve => {
-            let options = options(RESOLVE_TIMEOUT, STEADY, bound, at);
+            let options = options(RESOLVE_TIMEOUT, STEADY, bound, at, token);
             let resolved = ctx.execute_activity(Activities::resolve, file, options);
             Box::pin(async move { Ok(Event::Resolved(handed(resolved.await).await.ok())) })
         }
@@ -660,6 +668,7 @@ fn options(
     growth: f64,
     bound: Option<SystemTime>,
     at: SystemTime,
+    token: &WorkflowCancellationToken,
 ) -> ActivityOptions {
     let close = match bound {
         Some(due) => ActivityCloseTimeouts::ScheduleAndStartToClose {
@@ -675,12 +684,13 @@ fn options(
         .build();
     ActivityOptions::with_close_timeouts(close)
         .retry_policy(retries)
+        .cancellation_token(token.clone())
         .build()
 }
 
 /// The options of an action on the target: one engine attempt under the heartbeat timeout,
 /// inside the close's bound from its schedule in a close, else inside the start-to-close bound.
-fn acts(closing: bool) -> ActivityOptions {
+fn acts(closing: bool, token: &WorkflowCancellationToken) -> ActivityOptions {
     let bound = if closing {
         ActivityCloseTimeouts::ScheduleToClose(CLOSE_STEP)
     } else {
@@ -689,5 +699,6 @@ fn acts(closing: bool) -> ActivityOptions {
     ActivityOptions::with_close_timeouts(bound)
         .heartbeat_timeout(HEARTBEAT_TIMEOUT)
         .retry_policy(RetryPolicy::builder().maximum_attempts(1).build())
+        .cancellation_token(token.clone())
         .build()
 }

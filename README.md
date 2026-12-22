@@ -87,6 +87,10 @@ a restart of the server and polls again by itself, but an application that ends 
 is away is lost to it; a `request` whose wait meets the server's absence ends at status 3, the
 outcome not known, with the line that names `record`.
 
+Behind each task the worker frees the run that it built for the task, with the request that the run
+carries, so its memory does not grow with the tasks it handles; a stack case holds it so while an
+application is open.
+
 The stop relies on the server's dynamic configuration key
 `frontend.enableCancelWorkerPollsOnShutdown`, which the local stack sets. A worker reads it once,
 at its start, as a capability of its namespace, so the key stands ahead of the workers' start.
