@@ -208,7 +208,8 @@ tag and no release.
    run whose `<commit>` names no commit or another than the record's leaves no local tag; the
    third `test` holds `<version>` to the package's version at `<commit>`, the first line
    `version = "<number>"` of its `Cargo.toml` as `package_version` of `tests/release.rs` reads
-   it, so a tag names the commit's own number and never another;
+   it, so the tag's name and the test that holds the notes to the version read one number, the
+   `[package]` table's while it stands first in the file, as it does in this tree;
    where `git tag -a` refuses, as it does where a tag of that name stands already, nothing is
    pushed. A local tag that was never pushed is removed with `git tag -d v<version>` ahead of a
    retry, and "never moved" binds the pushed tag. The first `test` holds `origin` to the release's
