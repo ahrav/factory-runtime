@@ -1229,8 +1229,9 @@ evidence each use rests on, which record stands for each kind, and which steps a
 remove. The request and
 result files carry `version` 0, which [docs/contract/v0.md](docs/contract/v0.md) states and which
 promises nothing from one release to the next, so a party pins a release. Of the binary's
-commands that contract holds three, `worker`, `request` and `answer`; `transfer`, `record`,
-`export`, `next`, the checkpoint's layout and the worker's holders file stand in this release,
+commands that contract holds three, `worker`, `request` and `answer`; `transfer`, `record`
+and the worker's holders file stand in this release, and `export`, `next` and the checkpoint's
+layout stand on `main` behind the tag `v0.1.0` and come with the release after it,
 and a caller relies on none of their forms,
 statuses or fields until a release of the duty contract states them (part 7 of the contract).
 The pinned stack and its licenses stand in [docs/VERSIONS.md](docs/VERSIONS.md); the code is
