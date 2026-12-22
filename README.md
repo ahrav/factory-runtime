@@ -137,41 +137,71 @@ and the evidence where the run wrote one, under `runs/<id>/` beside the result, 
 assignment, at which no application started, leaves the laid instructions under `assignments/`
 and, where a transfer or the handoff took a version, under `runs/<id>/` that version's install.
 
-`./check.sh` runs these commands as its whole-run case, beside cases of a stopped lead, of a
-reported success over an unchanged target, of no answer at all, of a failed application, of a
-request that waits for its worker, of a worker that starts behind the request's deadline, of a
-linked `assignments` directory, of a worker stopped over an open application, of a request file
-that the reader refuses, which fails the update ahead of every activity, of a result named as the
-runtime's directory `runs`, which the activities refuse, of an answer that waits with the start,
-of the record read out at three moments, and of a read of it under way behind a killed worker,
-across an answer and across the duty's timer, and beside the cases of the authority version: two
-competing transfers, one answer delivered twice, a worker killed and started again behind the
-duty's deadline, one workflow task that holds a transfer with an answer and timers in four ways, a
-transfer in one task with an application's end, a transfer behind the handoff, a transfer that no
-worker takes within its call timeout, a message that is no answer of the present form, a failed
-laying in the task of the duty's timer, a former holder's late application, which the target
-refuses behind a transfer, and an install that fails at each attempt, which fails the update at
-the request's deadline; the case of the stopped lead also runs the shipped applier under the
-former version behind the handoff, which the target refuses; and beside the cases of the
-uncertain effect: a reply that comes late behind a missed heartbeat, a worker killed behind the
-effect and ahead of its acknowledgement, the request's deadline over an applier that writes
-behind it, an application that runs past the heartbeat timeout, and a transfer taken while the
-verifier runs. Beside them stand the cases of the
-address: a request with no pair, resolved from a holders file and scanned for the engine's names,
-a pair that the file contradicts, and an address that the file lacks, and the cases of the stop:
-a hangup over an open application, an applier whose leader a signal ends while its child works,
-and an activity task in the worker's hands at the stop; each case runs in
-namespaces of its own, and the cases run side by side. One more case
-runs the script above as its text stands, but for the line that names the server and the
-namespace: its first run completes the example, a second run of the same id ends at status 1
-where `request` ends first, a run whose worker the case ends behind the assignment ends above
-status 0, a run that the case sends a TERM behind the assignment ends at status 1, and a run
-whose worker ends ahead of the assignment ends above status 0; behind each run the worker and
-`request` have ended. One case more runs alone behind them,
-since it stops the stack's database once a made applier has started and starts it again 18
-seconds later, a working value, while the applier changes the target and ends: the target is
-read, and the update completes with the change once. It shows one outage of the database at one
-moment, on one host, with the server and the worker alive, and no other outage.
+`./check.sh` runs these commands as its whole-run case, beside cases of:
+
+- a stopped lead;
+- a reported success over an unchanged target;
+- no answer at all;
+- a failed application;
+- a request that waits for its worker;
+- a worker that starts behind the request's deadline;
+- a linked `assignments` directory;
+- a worker stopped over an open application;
+- a request file that the reader refuses, which fails the update ahead of every activity;
+- a result named as the runtime's directory `runs`, which the activities refuse;
+- an answer that waits with the start;
+- the record read out at three moments;
+- a read of it under way behind a killed worker, across an answer and across the duty's timer.
+
+The cases of the authority version:
+
+- two competing transfers;
+- one answer delivered twice;
+- a worker killed and started again behind the duty's deadline;
+- one workflow task that holds a transfer with an answer and timers in four ways;
+- a transfer in one task with an application's end;
+- a transfer behind the handoff;
+- a transfer that no worker takes within its call timeout;
+- a message that is no answer of the present form;
+- a failed laying in the task of the duty's timer;
+- a former holder's late application, which the target refuses behind a transfer;
+- an install that fails at each attempt, which fails the update at the request's deadline.
+
+The case of the stopped lead also runs the shipped applier under the former version behind the
+handoff, which the target refuses.
+
+The cases of the uncertain effect:
+
+- a reply that comes late behind a missed heartbeat;
+- a worker killed behind the effect and ahead of its acknowledgement;
+- the request's deadline over an applier that writes behind it;
+- an application that runs past the heartbeat timeout;
+- a transfer taken while the verifier runs.
+
+The cases of the address:
+
+- a request with no pair, resolved from a holders file and scanned for the engine's names;
+- a pair that the file contradicts;
+- an address that the file lacks.
+
+The cases of the stop:
+
+- a hangup over an open application;
+- an applier whose leader a signal ends while its child works;
+- an activity task in the worker's hands at the stop.
+
+Each case runs in namespaces of its own, and the cases run side by side.
+
+One more case runs the script above as its text stands, but for the line that names the server
+and the namespace: its first run completes the example, a second run of the same id ends at
+status 1 where `request` ends first, a run whose worker the case ends behind the assignment ends
+above status 0, a run that the case sends a TERM behind the assignment ends at status 1, and a
+run whose worker ends ahead of the assignment ends above status 0; behind each run the worker
+and `request` have ended. One case more runs alone behind them, since it stops the stack's
+database once a made applier has started and starts it again 18 seconds later, a working value,
+while the applier changes the target and ends: the target is read, and the update completes
+with the change once. It shows one outage of the database at one moment, on one host, with the
+server and the worker alive, and no other outage.
 
 The example's verifier reads the dashboard once and ends its evidence with the list item
 `- revision: <value>`, the SHA-256 of the dashboard's bytes as it read them, and with
@@ -645,17 +675,30 @@ The prerequisites of `./check.sh`:
   `postgresql17-server` and `postgresql17-contrib`).
 - `git`, for the test that the tree holds no Python, the test of the commit hook and the
   two-build runs.
-- `bash`, `curl`, `tar`, `gzip`, `sha256sum`, `sync` (GNU coreutils 8.24 or later, the first
-  release whose `sync FILE` syncs the named file and reports its failure; the example's verifier
-  runs it; an older `sync` ignores its operand: a run of a distribution's build of 8.22 on Linux
-  arm64 printed `ignoring all arguments`, called `sync(2)`, a sync of every file system, and no
-  `fsync(2)`, and ended at status 0 for an operand that does not exist as well), `awk`, `sed`,
-  `grep`, `head`, `readlink`, and `setsid` and `flock` (util-linux), `find` (findutils; the
-  command finds the server's listener by it), `cmp` (diffutils; the example's applier and verifier
-  find a NUL byte in the dashboard by it), `env` (GNU coreutils 8.28 or later, the first release
-  whose `env -C` runs a program in another directory; the plain tests use it), the other programs
-  of GNU coreutils that the command and the example call, and network access to crates.io and to
-  the server's release archive on github.com.
+- The programs and the access below:
+  - `bash`;
+  - `curl`;
+  - `tar`;
+  - `gzip`;
+  - `sha256sum`;
+  - `sync` (GNU coreutils 8.24 or later, the first release whose `sync FILE` syncs the named file
+    and reports its failure; the example's verifier runs it; an older `sync` ignores its operand:
+    a run of a distribution's build of 8.22 on Linux arm64 printed `ignoring all arguments`,
+    called `sync(2)`, a sync of every file system, and no `fsync(2)`, and ended at status 0 for
+    an operand that does not exist as well);
+  - `awk`;
+  - `sed`;
+  - `grep`;
+  - `head`;
+  - `readlink`;
+  - `setsid` (util-linux);
+  - `flock` (util-linux);
+  - `find` (findutils; the command finds the server's listener by it);
+  - `cmp` (diffutils; the example's applier and verifier find a NUL byte in the dashboard by it);
+  - `env` (GNU coreutils 8.28 or later, the first release whose `env -C` runs a program in
+    another directory; the plain tests use it);
+  - the other programs of GNU coreutils that the command and the example call;
+  - network access to crates.io and to the server's release archive on github.com.
 
 It runs as a user other than root, since `initdb` and `pg_ctl` refuse root, and needs no container
 runtime and no system service. It reads `TMPDIR` for its scratch directory, a path that, with its
