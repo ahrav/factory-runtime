@@ -17,11 +17,12 @@ use temporalio_sdk::ApplicationFailure;
 use super::{ACTIVITY_TIMEOUT, HEARTBEAT_INTERVAL};
 use crate::update::hold::{self, Hold};
 use crate::update::record::{Acted, Ended, Reading};
+use crate::update::standing;
 use crate::update::{
     applier_instruction, assignment_instruction, deepest_standing, install_instruction,
-    publish_once, replace, run, standing, stated_authority, sync, sync_directory,
-    verifier_instruction, Durable, FormatError, Holders, Holding, Request, RequestFile, RunError,
-    UpdateResult, APPLY, INSTALL, VERIFY,
+    publish_once, replace, run, stated_authority, sync, sync_directory, verifier_instruction,
+    Durable, FormatError, Holders, Holding, Request, RequestFile, RunError, UpdateResult, APPLY,
+    INSTALL, VERIFY,
 };
 
 /// The applier's status for a refusal at the target (the parent's D4).
@@ -198,7 +199,7 @@ impl Activities {
     }
 
     /// Applies the change by the applier's command. Ahead of it the attempt takes the hold and
-    /// looks at the result's path by [`taken`], which leaves the command its limit.
+    /// looks at the result's path by [`take_path`], as the laying does.
     #[activity]
     pub fn apply(
         self: Arc<Self>,
@@ -376,8 +377,7 @@ fn curable(error: &std::io::Error) -> bool {
     error.kind() != std::io::ErrorKind::InvalidFilename
 }
 
-/// Lays the instruction of `name` for `request`. An entry that stands at the instruction's name
-/// and that [`lay`] would refuse ends it ahead of every sync. Ahead of the publication it syncs each
+/// Lays the instruction of `name` for `request`. Ahead of the publication it syncs each
 /// directory from `assignments` up to the result's directory, whether or not this call created
 /// it; where the result's directory did not stand at the start, it syncs on up to the deepest
 /// directory that did. The publication then syncs the instruction's content and its directory.
@@ -386,12 +386,14 @@ fn curable(error: &std::io::Error) -> bool {
 /// directories it creates take the request's directory mode as one lookup ahead of their create
 /// call reads it, and the instruction its file mode as a lookup behind the syncs and the wait
 /// for the laying's turn, ahead of the publication, reads it.
+/// An entry at the instruction's name that [`lay`] would refuse ends it ahead of every sync.
 fn lay_instruction(request: &Request, name: &str, version: u64) -> Result<(), FormatError> {
     let stood = deepest_standing(request.beside());
     let path = request.instruction(name);
     let own = |version| assignment_instruction(request, name, version);
-    standing(&path, &|b| {
-        b == own(version).as_bytes() || earlier(b, &own, version)
+    standing(&path, &|bytes| {
+        let stated = stated_authority(&String::from_utf8_lossy(bytes));
+        stated.is_some_and(|n| n <= version && bytes == own(n).as_bytes())
     })?;
     let owner = path.parent().unwrap_or(Path::new("/"));
     request.make(owner)?;
@@ -407,7 +409,8 @@ fn lay_instruction(request: &Request, name: &str, version: u64) -> Result<(), Fo
 /// syncs each level above it up to the deepest directory that did, then publishes; the
 /// publication syncs the result's content and its directory. `Ok` means that the result was
 /// visible and that each of those syncs returned 0 in this call. The modes are looked up as
-/// [`lay_instruction`] looks them up.
+/// [`lay_instruction`] looks them up. These writers retain standalone directory setup; in an
+/// activity the hold take has already established the result directory.
 fn write_result(request: &Request, result: &UpdateResult) -> Result<(), FormatError> {
     let beside = request.beside();
     let stood = deepest_standing(beside);
@@ -657,13 +660,14 @@ struct Bound<'a> {
 /// the attempt, asked ahead of each further making and behind each sleep, so the last refusal
 /// reaches the engine a second ahead of the allowance's end: no command
 /// started, so nothing is repeated, the attempt's heartbeat goes on meanwhile, and no making
-/// begins behind a check that finds the attempt let go. Any other end, and the last such refusal,
+/// begins behind a check that finds the attempt let go. The engine's hold is the word that the last
+/// heartbeat's answer brought, one heartbeat a second, so a command can start about a second, and
+/// more where that answer is late, behind its update's end. Any other end, and the last refusal,
 /// are the stage's: an error that no further try changes, as a name too long for the file system or
 /// a command that cannot start, ends the attempt at once with the runner's report. `run` takes
 /// the command's limit, `limit` less the time ridden out: what is left of the attempt's 60 seconds
 /// when this making starts. The runner counts it on its own timer from behind the command's start
 /// and, where it ends, sends SIGKILL to the command's group.
-/// An application's take of its hold is ridden out here as well, by [`taken`].
 fn ridden<T, E: Curable>(
     bound: Option<Bound<'_>>,
     limit: Duration,
@@ -841,20 +845,18 @@ fn lay(
     let _turn = turn.map_err(|e| FormatError::io(parent, e))?;
     let mode = mode();
     let text = own(version);
-    let earlier = |bytes: &[u8]| earlier(bytes, own, version);
+    // The earlier instruction of this request for this holder: its exact bytes at the version it
+    // states, a lower one. Another request's file of the same id, or any other file, is not.
+    let earlier = |bytes: &[u8]| {
+        let stated = stated_authority(&String::from_utf8_lossy(bytes));
+        stated.is_some_and(|n| n < version && bytes == own(n).as_bytes())
+    };
     match publish_once(path, &text, mode, &|bytes| bytes == text.as_bytes()) {
         Err(FormatError::Stands { .. }) if earlier_stands(path, &earlier)? => {
             replace(path, &text, mode)
         }
         laid => laid.map(drop),
     }
-}
-
-/// Whether `bytes` are the earlier instruction of this request for this holder: its exact bytes at
-/// the version it states, one lower than `version`. Another request's file of the same id is not.
-fn earlier(bytes: &[u8], own: &dyn Fn(u64) -> String, version: u64) -> bool {
-    let stated = stated_authority(&String::from_utf8_lossy(bytes));
-    stated.is_some_and(|n| n < version && bytes == own(n).as_bytes())
 }
 
 /// Whether the entry at `path`, which the publication found standing, is a regular file whose

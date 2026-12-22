@@ -58,8 +58,7 @@ impl Hold {
     }
 }
 
-/// Takes the hold of `request`'s result path for its id. Where another request's id stands there
-/// it ends at once, ahead of any directory's making and sync. Where the request's own line does not
+/// Takes the hold of `request`'s result path for its id. Where the request's own line does not
 /// stand there yet, it makes `holds` beside the result where it is missing and syncs each
 /// directory from the result's up to the deepest that stood at the start, whether or not this
 /// call made `holds`, so that behind every link of a hold the name `holds` is durable; it then
@@ -70,6 +69,7 @@ impl Hold {
 /// The directories it makes take the request's directory mode, by [`Request::make`], which
 /// refuses a mode short of owner `rwx` ahead of the first of them, and the hold its file mode, as
 /// [`Request::modes`] gives them at each call.
+/// Another request's id read there is that refusal ahead of every directory's making and sync.
 pub(crate) fn take(request: &Request) -> Result<bool, FormatError> {
     let path = request.hold();
     let line = format!("{}\n", request.id());
@@ -102,8 +102,8 @@ pub(crate) fn renew(request: &Request) -> Result<(), FormatError> {
 }
 
 /// Removes the hold of `request`'s result path where its line is the request's own, then syncs
-/// the directory that held it; another entry, and a path that is free, stay as they are. A look
-/// at the hold that the system fails is the release's error, so no reply ends over its own hold.
+/// the directory that held it; another entry, and a path that is free, stay as they are.
+/// A look at the hold that the system fails is its error, so no reply ends over its own hold.
 pub(crate) fn release(request: &Request) -> Result<(), FormatError> {
     let path = request.hold();
     let held = Hold::look(&path).map_err(|error| FormatError::io(&path, error))?;

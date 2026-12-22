@@ -252,8 +252,7 @@ fn usage_fault(args: &[&str]) -> String {
 /// ends, and a command whose wait stays open keeps the drain open; an attempt
 /// has its allowance, and the syncs behind a command have no bound of their own. It reads the
 /// holders file at `holders` once,
-/// ahead of its connection, and ends above status 0 where the file cannot be read by its rules,
-/// and where its umask takes off an owner bit of what it creates.
+/// ahead of its connection, and ends above status 0 where the file cannot be read by its rules.
 /// It says on its standard error that it serves, ahead of its first poll, and that it stops, at
 /// the signal.
 async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<ExitCode, String> {
@@ -263,11 +262,11 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
         Some(file) => Holders::read(file).map_err(|e| located(file, e))?,
         None => Holders::default(),
     };
+    // Under such a umask each laying and reply would meet its refused mode at every attempt.
     if let Some(umask) = umask().filter(|umask| umask & 0o700 != 0) {
         return Err(format!(
             "the worker's umask {umask:04o} takes the owner's bits {:04o} off the files and \
-             directories that it creates, which it reads, writes and searches: start it under a \
-             umask that leaves them, as 0022 or 0077",
+             directories it creates: start it under one that leaves them, as 0022 or 0077",
             umask & 0o700
         ));
     }
@@ -415,16 +414,15 @@ async fn request(file: &Path) -> Result<ExitCode, String> {
             Err(e) => return Err(format!("{}: {e}", runs.display())),
         },
     };
-    let laid = match refusal {
-        Some(_) => None,
-        // A look that fails refuses ahead of any connection, as one of the id's runs does.
-        None => request.standing_instruction().map_err(|e| e.to_string())?,
-    };
+    // A look that fails refuses ahead of any connection, as one of the id's runs does.
+    let laid = refusal.is_none().then(|| request.standing_instruction());
+    let laid = laid.transpose().map_err(|e| e.to_string())?.flatten();
     let refusal = refusal.or_else(|| {
+        let laid = laid?;
         Some(Refusal::Files(format!(
             "{}: an instruction of this id stands beside the result, so this request starts \
              nothing",
-            laid?.display()
+            laid.display()
         )))
     });
     if let Some(refusal) = refusal {

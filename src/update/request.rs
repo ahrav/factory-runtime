@@ -417,13 +417,14 @@ impl Request {
     }
 
     /// The first instruction of this id that stands under `assignments/` beside the result, under
-    /// any name, as a directory listing gives the names; `None` where none stands, with no such
-    /// directory among it. A listing, an entry or a look at a candidate that fails otherwise is
-    /// that path's error; under an entry that is no directory no candidate can stand.
+    /// any name, as a directory listing gives the names; `None` where none stands, also with no
+    /// such directory. A listing, an entry or a look at a candidate that fails otherwise is that
+    /// path's error; under an entry that is no directory none can stand.
     pub fn standing_instruction(&self) -> Result<Option<PathBuf>, FormatError> {
+        use io::ErrorKind::{NotADirectory, NotFound};
         let tree = self.assignments();
         let names = match fs::read_dir(&tree) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) if e.kind() == NotFound => return Ok(None),
             names => names.map_err(|e| FormatError::io(&tree, e))?,
         };
         for name in names {
@@ -431,8 +432,7 @@ impl Request {
             let path = name.path().join(format!("{}.md", self.id));
             match path.symlink_metadata() {
                 Ok(_) => return Ok(Some(path)),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                Err(e) if e.kind() == io::ErrorKind::NotADirectory => {}
+                Err(e) if matches!(e.kind(), NotFound | NotADirectory) => {}
                 Err(e) => return Err(FormatError::io(&path, e)),
             }
         }
@@ -488,7 +488,8 @@ pub(crate) fn handed(file: Option<fs::File>, text: Option<&str>) -> (u32, u32) {
         (bytes == text.as_bytes()).then_some(entry.mode())
     });
     let bits = lent.map_or(0o600, |mode| mode & 0o777 | 0o400);
-    let kept = !umask().unwrap_or(0o077);
+    let status = fs::read("/proc/thread-self/status").unwrap_or_default();
+    let kept = !umask_in(&status).unwrap_or(0o077);
     let dirs = 0o700 | bits & 0o077 | (bits & 0o044) >> 2;
     (bits & 0o666 & kept, dirs & kept)
 }
@@ -500,7 +501,8 @@ pub(crate) fn usable(path: &Path, mode: u32, owner: u32) -> Result<(), FormatErr
     if mode & owner == owner {
         return Ok(());
     }
-    let mask = umask().map_or("the fallback mask 0077".into(), |umask| {
+    let status = fs::read("/proc/thread-self/status").unwrap_or_default();
+    let mask = umask_in(&status).map_or("the fallback mask 0077".into(), |umask| {
         format!("the creating thread's umask {umask:04o}")
     });
     let problem = format!(
