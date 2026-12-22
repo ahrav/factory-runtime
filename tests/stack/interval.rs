@@ -4,7 +4,9 @@
 //! away or the change absent. The fault is the case's own, in the case's directory, and is
 //! lifted again. At `5e57bd6f36d3ed6c35292e7c4327caae192e5beb`, ahead of the read before a retry,
 //! the engine tried an install and a read three times, a second and then two apart, and the
-//! first three cases pass there. Each case's id ends with the test's process id.
+//! first three cases pass there. The last four stand over a made target that shows a change
+//! behind the applier's handing of it, with no fault at all (issue 139). Each case's id ends with
+//! the test's process id.
 
 use super::*;
 use serde_json::Value;
@@ -228,4 +230,245 @@ async fn a_runs_tree_closed_for_a_moment_at_the_handoff_is_ridden_out() {
     );
     assert_eq!(result["outcome"], "completed", "{result}");
     assert!(status.success(), "request ended with {status}");
+}
+
+/// How long the late target takes to show a change that it took, in seconds, as `sleep` reads
+/// it: inside the 3 seconds that the waits between reads cover.
+const LATE: &str = "1";
+
+/// A lateness past the reads: the third read starts about 3 seconds behind the first.
+const PAST_THE_READS: &str = "5";
+
+/// A made applier for the late target: under the target's lock it compares the version as the
+/// example's applier does, looks in the dashboard for a line of the request, leaving the target
+/// as it is where one stands, and else hands the line to the target's own queue, the directory
+/// `spool` beside the dashboard, which [`LateTarget`] takes up. With `fails_once` its first
+/// application ends at status 1 behind the handing, with no evidence, as an applier does whose
+/// call to its target ended in an error behind the target's taking of it.
+fn queueing_applier(fails_once: bool) -> String {
+    let failing = if fails_once {
+        "[ -e queued-once ] || { : >queued-once; exit 1; }"
+    } else {
+        ":"
+    };
+    format!(
+        "#!/bin/sh
+set -eu
+field() {{ sed -n \"s/^- $1: //p\" \"$2\"; }}
+id=$(field request \"$1\") target=$(field target \"$1\")
+change=$(field change \"$1\") authority=$(field authority \"$1\")
+exec 9>>\"$target/dashboard.lock\"
+flock 9
+stored=$(cat \"$target/$id.authority\" 2>/dev/null || echo 0)
+if [ \"$authority\" -lt \"$stored\" ]; then
+    printf '# Refused\\n\\n- stated: %s\\n- stored: %s\\n' \"$authority\" \"$stored\" >\"$2\"
+    exit 3
+fi
+printf '%s\\n' \"$authority\" >\"$target/$id.authority\"
+if [ -n \"$change\" ]; then
+    if grep -q \"(request $id)\\$\" \"$target/dashboard.md\"; then
+        printf '# Done\\n\\nThe target held the change already.\\n' >\"$2\"
+        exit 0
+    fi
+    queued=$(mktemp \"$target/spool/XXXXXX\")
+    printf -- '- %s (request %s)\\n' \"$change\" \"$id\" >\"$queued.line\"
+    rm -f \"$queued\"
+    {failing}
+fi
+printf '# Done\\n\\nUnder version %s.\\n' \"$authority\" >\"$2\"
+"
+    )
+}
+
+/// A verifier made for the late target, which keeps its instruction: the dashboard is a side
+/// that can lag behind an applier's write, so a read that shows no line of the request states
+/// no finding and ends at status 1, and one that shows the line once passes with
+/// `- found: present`.
+const LAGGING_SIDE_VERIFIER: &str = "#!/bin/sh
+set -eu
+field() { sed -n \"s/^- $1: //p\" \"$2\"; }
+id=$(field request \"$1\") target=$(field target \"$1\")
+count=$(grep -c \"(request $id)\\$\" \"$target/dashboard.md\" || :)
+if [ \"$count\" = 1 ]; then
+    printf '# Verification\\n\\nThe dashboard shows the line once.\\n\\n- found: present\\n' >\"$2\"
+    exit 0
+fi
+printf '# Verification\\n\\nThe dashboard shows the line %s times; it can show it later.\\n' \\
+    \"$count\" >\"$2\"
+exit 1
+";
+
+/// The late target's own process: it takes each line that an applier queued and appends it to
+/// the dashboard `late` seconds on, one line after another. It runs in a process group of its
+/// own, which ends with the case.
+struct LateTarget(Child);
+
+impl LateTarget {
+    fn start(case: &Case, late: &str) -> LateTarget {
+        fs::create_dir(case.path("dashboard/spool")).expect("make the target's queue");
+        let script = format!(
+            "while :; do
+    for line in dashboard/spool/*.line; do
+        [ -f \"$line\" ] || continue
+        sleep {late}
+        cat \"$line\" >>dashboard/dashboard.md
+        rm -f \"$line\"
+    done
+    sleep 0.05
+done"
+        );
+        let mut command = Command::new("sh");
+        command.args(["-c", &script]).current_dir(case.dir.path());
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        LateTarget(command.spawn().expect("start the late target"))
+    }
+}
+
+impl Drop for LateTarget {
+    fn drop(&mut self) {
+        let _ = kill_process_group(Pid::from_child(&self.0), Signal::KILL);
+        let _ = self.0.wait();
+    }
+}
+
+/// How an update over the late target ended: `request`'s status, the result, how often the line
+/// stands once the target showed every line it took, and the record's applications and reads.
+struct OverLate {
+    status: ExitStatus,
+    result: Value,
+    lines: usize,
+    applications: Vec<[String; 3]>,
+    reads: Vec<[String; 3]>,
+}
+
+/// Runs one update over a target that shows each change `late` seconds behind its handing, on
+/// the made applier, behind the owner's one answer, with `verifier` in the example's place where
+/// given, and waits until the target has shown every line it took.
+async fn over_a_late_target(
+    name: &str,
+    late: &str,
+    fails_once: bool,
+    verifier: Option<&str>,
+) -> OverLate {
+    let id = format!("late-{name}-{}", std::process::id());
+    let id = id.as_str();
+    let applier = queueing_applier(fails_once);
+    let case = Case::new(Some(&request(id, 20, 30)), Some(&applier)).await;
+    if let Some(verifier) = verifier {
+        fs::write(case.path("verify.sh"), verifier).expect("write the verifier");
+    }
+    let _target = LateTarget::start(&case, late);
+    let (_, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+    let until = started + deadline + Duration::from_secs(15);
+    case.wait_for(&format!("assignments/ada/{id}.md"), until)
+        .await;
+    assert!(case.answer(id, "ada", until).await.success());
+    let status = request.wait(until).await;
+    let result = result_of(&case);
+    // Every line the target took is shown once its queue is empty and the last one has landed.
+    let queued = || fs::read_dir(case.path("dashboard/spool")).map_or(0, Iterator::count);
+    while queued() > 0 {
+        assert!(Instant::now() < until, "the target did not show its lines");
+        tokio::time::sleep(POLL).await;
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let marker = format!("(request {id})");
+    let lines = (case.dashboard().lines())
+        .filter(|line| line.ends_with(&marker))
+        .count();
+    let (applications, reads) = (
+        entries_of(&case, id, "apply", until).await,
+        entries_of(&case, id, "verify", until).await,
+    );
+    eprintln!(
+        "{name}: request {status}; result {result}; the line {lines} times; applications \
+         {applications:?}; reads {reads:?}"
+    );
+    OverLate {
+        status,
+        result,
+        lines,
+        applications,
+        reads,
+    }
+}
+
+/// The target shows a change a second behind the applier's handing of it, as a service does
+/// that takes a write at once and serves reads from a copy, and its verifier keeps its
+/// instruction: behind the completed application its first read states no finding, and the
+/// read a second behind it finds the line and completes the update. Rejects reads that follow
+/// one another with no time between them: the three are spent inside the second, and the update
+/// fails at `verification`, `unread`, behind a target that holds the change.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_change_the_target_shows_a_second_late_completes_on_a_later_read() {
+    let late = over_a_late_target("later-read", LATE, false, Some(LAGGING_SIDE_VERIFIER)).await;
+    assert_eq!(late.lines, 1, "the line stands other than once");
+    assert_eq!(late.result["outcome"], "completed", "{}", late.result);
+    assert!(late.reads.len() > 1, "no later read: {:?}", late.reads);
+    assert!(late.status.success(), "request ended with {}", late.status);
+}
+
+/// The same target and verifier, with a lateness of 5 seconds, past the three reads: none finds
+/// the line or states the change absent, and the update fails at `verification` with `effect`
+/// `unread`, which says nothing of the target; the target holds the line once a moment later.
+/// Rejects a read with no finding taken as one that states the change absent, a result that
+/// says `absent` of a target that holds the change.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_change_the_target_shows_past_the_reads_fails_unread_and_stands_once() {
+    let late = over_a_late_target("past", PAST_THE_READS, false, Some(LAGGING_SIDE_VERIFIER)).await;
+    let result = &late.result;
+    assert_eq!(late.lines, 1, "the line stands other than once");
+    assert_eq!(late.reads.len(), 3, "the reads: {:?}", late.reads);
+    assert_eq!(result["outcome"], "failed", "{result}");
+    assert_eq!(result["failed_stage"], "verification", "{result}");
+    assert_eq!(result["effect"], "unread", "{result}");
+    assert_eq!(
+        late.status.code(),
+        Some(1),
+        "request ended with {}",
+        late.status
+    );
+}
+
+/// The same target and verifier, and an applier whose first application hands the change over
+/// and then ends at status 1. The read behind it states no finding, the next read a second on
+/// finds the line, and the update ends with the line once on that one application. Rejects a
+/// further application behind a read that stated no finding: the record holds two, and over a
+/// later target the second hands the line over again.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_change_handed_over_by_a_failed_application_stands_once_on_one_application() {
+    let late = over_a_late_target("one-application", LATE, true, Some(LAGGING_SIDE_VERIFIER)).await;
+    assert_eq!(
+        late.lines, 1,
+        "the target holds the line {} times: {}",
+        late.lines, late.result
+    );
+    assert_eq!(
+        late.applications.len(),
+        1,
+        "the applications: {:?}",
+        late.applications
+    );
+}
+
+/// The course that the verifier's instruction forbids a verifier to bring about: the example's
+/// verifier reads `dashboard.md`, the side its own applier writes to, and states the change
+/// absent where no line stands, which over this target's lagging side is no read of what the
+/// applier handed over. Behind the failed application the runtime takes that `absent` as true,
+/// as the contract gives it, and a second application starts. The line count is left out: it
+/// depends on whether the target shows the first line ahead of the second application's look.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_verifier_that_states_absent_on_a_lagging_side_lets_a_second_application_start() {
+    let late = over_a_late_target("absent-stated", LATE, true, None).await;
+    assert_eq!(
+        late.applications.len(),
+        2,
+        "the applications: {:?}",
+        late.applications
+    );
 }
