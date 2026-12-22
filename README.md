@@ -712,8 +712,9 @@ states no value.
   `deadline_seconds`.
 - The bytes of a verifier's item `- revision: ` or `- found: `: part 4, the verifier's
   instruction.
-- A command's seconds, its heartbeat, and the attempts of an install, an application, a read, a
-  laying, a reply and a resolution: part 5, "The time and the attempts".
+- A command's seconds, its heartbeat, the attempts of an install, an application and a read, and
+  the seconds and the spacing of the tries of a laying, a reply and a resolution, which have no
+  count: part 5, "The time and the attempts".
 - The bound of the close's install and read: part 5, "The close".
 - How many activities a worker runs at once: part 5, "How many at once".
 - The seconds of one dial of the server: part 6, "The two environment variables".
