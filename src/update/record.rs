@@ -2253,12 +2253,11 @@ pub fn open(record: &Record) -> Vec<Open> {
 /// `open`, and each action that reads `unknown` owes nothing by the writer's own test,
 /// `Record::owed`, by which a duty that ends over it does not close: a read behind it stated the
 /// change present or absent, and a later version's install fences it where it is an application.
-/// A safe pause is a moment at which the record owes the target no action of its own accord, and
-/// a wait between two attempts is an action that is decided and only deferred, so a record that
-/// waits to try an install, an application or a read again is refused, with the attempt's timer,
-/// its due moment and the kind it waits for named (issue 135). An install that spent its
-/// attempts waits for nothing. The refusal names the close, the first other item the record keeps
-/// open, or the first action that reads `open` or owes.
+/// A safe pause's timers are the request's deadline and the duty's deadline alone. The timer of
+/// a next attempt on the target is no deadline's: a record that keeps it open stands at no safe
+/// pause, and the refusal names that timer, the attempt's kind and its due moment (issue 135).
+/// An install that spent its attempts waits for nothing. The refusal names the close, the first
+/// other item the record keeps open, or the first action that reads `open` or owes.
 pub fn safe_pause(record: &Record) -> Result<(), String> {
     if let Some(Opened::Closing(stage)) = &record.opened {
         let stage = stage.name();
