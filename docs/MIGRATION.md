@@ -560,7 +560,9 @@ of the open item's path escaped, as `next` shows it
 (`an_export_s_refusal_outside_a_safe_pause_is_one_line`, by the export's function). The
 export's function refuses, with the line the command prints, a staging name that stands
 (`an_export_to_a_name_that_stands_is_refused_and_leaves_it_as_it_was`), a file the record names
-that is missing or does not read, two read-outs that differ, and a second read that fails
+that is missing, does not read or is no plain file, a named pipe or a link among them
+(`an_export_refuses_an_evidence_path_that_holds_no_plain_file_at_once`), two read-outs that
+differ, and a second read that fails
 (`an_export_across_a_change_outside_a_safe_pause_or_of_a_missing_file_leaves_nothing`); the
 command ends at status 1 on each
 (no case runs the command on these). It ends at status 2 with the usage for other arguments (in

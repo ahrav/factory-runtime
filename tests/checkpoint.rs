@@ -1895,7 +1895,7 @@ async fn an_export_across_a_change_outside_a_safe_pause_or_of_a_missing_file_lea
     // and does not read.
     for (directory, problem) in [
         (false, "No such file or directory (os error 2)"),
-        (true, "Is a directory (os error 21)"),
+        (true, "expected a plain file"),
     ] {
         let work = TempDir::new();
         let unlaid = lay(&work, &awaiting(), &[]);
@@ -2227,6 +2227,44 @@ async fn a_copy_under_a_default_acl_holds_no_entry_of_it() {
     assert_eq!(held("files/1-form-1.md"), Err(rustix::io::Errno::NODATA));
     let copy = fs::metadata(to.join("files/1-form-1.md")).expect("the copy");
     assert_eq!(copy.permissions().mode() & 0o777, 0o640);
+}
+
+/// A named pipe with no writer at an evidence path, and a link there to a plain file, each end the
+/// export inside 10 seconds with one line, no set at the destination and no staging directory left.
+/// Rejects an open that waits for a writer, a copy of what is no plain file, and a followed link.
+#[test]
+fn an_export_refuses_an_evidence_path_that_holds_no_plain_file_at_once() {
+    for (link, problem) in [
+        (false, "expected a plain file"),
+        (true, "Too many levels of symbolic links (os error 40)"),
+    ] {
+        let work = TempDir::new();
+        let text = lay(&work, &verified(), &[ADA_MD, APPLIED_MD, VERIFIED_MD]);
+        let file = work.path().join("runs/form-1/verify/attempt-1/evidence.md");
+        fs::rename(&file, work.path().join("kept.md")).expect("move the evidence");
+        if link {
+            std::os::unix::fs::symlink(work.path().join("kept.md"), &file).expect("a link");
+        } else {
+            let made = Command::new("mkfifo").arg(&file).status();
+            assert!(made.expect("run mkfifo").success(), "a named pipe");
+        }
+        let to = work.path().join("checkpoint");
+        let (ended, end) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let staging = checkpoint::staging(&to).expect("a name");
+            let export =
+                checkpoint::export(&to, &staging, scripted(vec![text.clone(), text]), |_| false);
+            ended.send(futures::executor::block_on(export))
+        });
+        let end = end.recv_timeout(std::time::Duration::from_secs(10));
+        let line = format!(
+            "{}: the record names it, and it does not read: {problem}",
+            file.display()
+        );
+        assert_eq!(end, Ok(Err(line)));
+        let left = fs::read_dir(work.path()).expect("list the work").count();
+        assert_eq!(left, 3, "the two trees and the kept file");
+    }
 }
 
 /// Group 4: the refusal outside a safe pause is one line where the result's directory, and so the

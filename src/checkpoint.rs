@@ -521,7 +521,7 @@ async fn stage_and_rename(
         let name = name.ok_or_else(|| fault(path, "the record names no file there"))?;
         let copy = format!("{}-{name}", place + 1);
         let unread = |e| fault(path, format!("the record names it, and {e}"));
-        let source = File::open(path).map_err(|e| unread(Copying::unread(e)))?;
+        let source = source(path).map_err(|e| unread(Copying::unread(e)))?;
         let target = files.join(&copy);
         // The copy is created owner-only and given its file's bits and group ahead of its first byte.
         let mut file = created(&target, 0o600)?;
@@ -678,6 +678,18 @@ pub fn access(mode: u32, carried: bool, extended: bool) -> u32 {
     } else {
         bits & (!0o070 | bits << 3)
     }
+}
+
+/// Opens the file `path` that a record names, with no wait on a writer and no link followed, and
+/// refuses what the handle shows to be no plain file.
+fn source(path: &Path) -> io::Result<File> {
+    use rustix::fs::{Mode, OFlags};
+    let look = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let file = File::from(rustix::fs::open(path, look, Mode::empty())?);
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("expected a plain file"));
+    }
+    Ok(file)
 }
 
 /// Creates the file `path` for writing with the access bits `mode` less the umask, or as a
