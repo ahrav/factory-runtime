@@ -1929,6 +1929,39 @@ fn a_line_that_is_no_line_of_a_run_leaves_no_report() {
     assert_eq!(compared, Err(refused(2, 10, "base", why)));
 }
 
+/// A figure that a run of an arm holds no value of says in its row how many of that arm's runs
+/// hold one, in a report of one arm as in a comparison, and an arm whose runs all hold it says
+/// nothing of them. An arm's values 30, none and 20 give the row `20 / 20 / 30`, the median at
+/// rank 1 of the 2 values, with `2 of 3`; an arm with no value at all reads `no value` with
+/// `0 of 3`. Rejects a row with the spread alone, and one that counts the arm's runs.
+#[test]
+fn a_spread_over_a_part_of_an_arms_runs_says_how_many_hold_the_figure() {
+    let lines = |values: [Option<f64>; 3]| {
+        let line = |value| {
+            let figures = json!({"latency_p95_ms": value, "worker_cpu_per_completion_ms": null});
+            run_line(1.0, figures)
+        };
+        values.map(line)
+    };
+    let dir = TempDir::new();
+    let head = arm(&dir, "head", &lines([Some(30.0), None, Some(20.0)]));
+    let report = reported(&head, &["--runs", "3"]).expect("a report");
+    let p95 = row(&report, "latency_p95_ms").join(" ");
+    assert_eq!(p95, "latency_p95_ms 20 / 20 / 30 (2 of 3)");
+    let empty = row(&report, "worker_cpu_per_completion_ms").join(" ");
+    assert_eq!(empty, "worker_cpu_per_completion_ms no value (0 of 3)");
+    let dir = TempDir::new();
+    let head = arm(&dir, "head", &lines([10.0, 11.0, 12.0].map(Some)));
+    let base = arm(&dir, "base", &lines([Some(30.0), None, Some(20.0)]));
+    let base = base.to_str().expect("a path");
+    let args = ["--runs", "3", "--base", "0abc", "--base-run", base];
+    let compared = reported(&head, &args).expect("a comparison");
+    let p95 = row(&compared, "latency_p95_ms").join(" ");
+    let read = "latency_p95_ms 10 / 11 / 12 20 / 20 / 30 (2 of 3) \
+                inconclusive, a run holds no value";
+    assert_eq!(p95, read);
+}
+
 /// A comparison runs its arms by turns, the head first in the odd pairs and the base first in
 /// the even ones, and reads each judged figure over every run of both arms. Over six runs an
 /// arm, latencies of 120 to 125 ms against 100 to 105 read `slower`, equal queue delays
@@ -1973,8 +2006,11 @@ fn a_comparison_runs_its_arms_by_turns_and_reports_no_arms_whose_workloads_diffe
     assert_eq!(row(&report, "started")[11..], ["not", "judged"]);
     let verified = row(&report, "verified_per_second");
     let no_value = ["inconclusive,", "a", "run", "holds", "no", "value"];
-    assert_eq!(verified[1..6], ["80", "/", "83", "/", "85"]);
-    assert_eq!(verified[11..], no_value);
+    assert_eq!(
+        verified[1..9],
+        ["80", "/", "83", "/", "85", "(5", "of", "6)"]
+    );
+    assert_eq!(verified[14..], no_value);
     let (four, _) = compared(4, 1.0);
     let four = four.expect("a comparison of four runs an arm");
     assert_eq!(row(&four, "latency_p95_ms").last(), Some(&"inconclusive"));

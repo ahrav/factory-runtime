@@ -10,7 +10,8 @@ use factory_runtime::update::{Outcome, UpdateResult};
 use serde_json::{json, Map, Value};
 
 use crate::rules::{
-    ended, first_late, in_grace, nearest_rank, Ended, GRACE_SECONDS, GROUPS, LATE_MS, WORKLOAD,
+    ended, first_late, in_grace, nearest_rank, Ended, GRACE_SECONDS, GROUPS, LATE_MS, TICK_MS,
+    WORKLOAD,
 };
 
 /// Why a run has no figures: the update it names, where one is to blame, and what is wrong.
@@ -277,9 +278,18 @@ pub fn line(run: &Run) -> Result<String, Fault> {
                 return Err(Fault("no update stood open at the kill".into()));
             }
             for &at in open {
+                let id = &run.updates[at].id;
                 if outcomes[at] != Outcome::Completed {
-                    let id = &run.updates[at].id;
                     let fault = format!("update {id}: open at the kill, it did not end completed");
+                    return Err(Fault(fault));
+                }
+                // A result that appeared ahead of the kill is of no update open at it. The kill is
+                // read on the clock itself and the result on the files' coarse one, so one of the
+                // kill's own moment can stand up to a tick ahead of it.
+                if read[at].appeared + Duration::from_millis(TICK_MS) < *kill {
+                    let fault = format!(
+                        "update {id}: open at the kill, its result appeared ahead of it"
+                    );
                     return Err(Fault(fault));
                 }
             }

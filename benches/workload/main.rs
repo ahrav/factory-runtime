@@ -370,7 +370,8 @@ pub fn reported(head: &Path, options: &Options) -> Result<String, String> {
 }
 
 /// Writes each count and figure of the lines with its least, median and greatest for each arm,
-/// and, behind two arms, its reading.
+/// over the arm's runs that hold it and with their count where a run holds none, and, behind two
+/// arms, its reading.
 fn table(text: &mut String, arms: &[Arm], lines: &[(Arm, Value)]) {
     let cell = |text: String| format!("{text:>32}");
     let heads: Vec<String> = arms
@@ -393,12 +394,20 @@ fn table(text: &mut String, arms: &[Arm], lines: &[(Arm, Value)]) {
             let held = |arm: Arm| values(arm).into_iter().flatten().collect::<Vec<f64>>();
             let cells: Vec<String> = arms
                 .iter()
-                .map(|arm| match spread(&held(*arm)) {
-                    Some(s) => {
-                        let (least, median) = (shown(s.least), shown(s.median));
-                        cell(format!("{least} / {median} / {}", shown(s.greatest)))
+                .map(|arm| {
+                    let held = held(*arm);
+                    let runs = values(*arm).len();
+                    let of = match held.len() == runs {
+                        true => String::new(),
+                        false => format!(" ({} of {runs})", held.len()),
+                    };
+                    match spread(&held) {
+                        Some(s) => {
+                            let (least, median) = (shown(s.least), shown(s.median));
+                            cell(format!("{least} / {median} / {}{of}", shown(s.greatest)))
+                        }
+                        None => cell(format!("no value{of}")),
                     }
-                    None => cell("no value".into()),
                 })
                 .collect();
             let reading = match (compared, worse(name)) {

@@ -168,10 +168,11 @@ serves every run of a command, so a report states the order of its runs.
 ## The report
 
 A report gives each count and each figure with its least, median and greatest over its runs,
-5 by default. It names the scenario with its parameters, the workload's identifier, the commit
-of the harness with whether its tree is clean, and the host's architecture, cores and memory,
-and no name or path of the host. A figure holds for the host shape its report states and is no
-claim of capacity.
+5 by default, and where a run holds no value of a figure the row says how many of the arm's runs
+hold one, as `(2 of 3)`. It names the scenario with its parameters, the workload's identifier,
+the commit of the harness with whether its tree is clean, and the host's architecture, cores and
+memory, and no name or path of the host. A figure holds for the host shape its report states and
+is no claim of capacity.
 
 A run's last line is its line only where it is whole: the identifier and the scenario are text,
 the parameters an object, each count a whole number of 0 or more, `started`, `completed`,
