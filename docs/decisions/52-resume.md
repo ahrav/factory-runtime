@@ -16,6 +16,11 @@ no task had read, else the resume's own. The raise is owed while the added
 entry stands last, so the first of a task's messages meets it, and no second
 flag holds it.
 
+A duty whose installs are spent is resumed as any other: it keeps open its timers
+and nothing else and no action owes anything, so it stands at the safe pause that
+the specification names, `export` writes its set, and the version that the resume
+raises has installs of its own, which the version that stands has no more.
+
 Until a read behind that entry states the change, no instruction is laid and
 no answer counts. A read that finds the change completes the update only where
 the record read in holds a counted answer, in that answer's name; else the

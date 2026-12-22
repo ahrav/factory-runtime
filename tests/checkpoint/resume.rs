@@ -637,6 +637,73 @@ fn a_resume_whose_installs_all_failed_takes_no_further_version_and_ends_with_no_
     ends_with_no_reply(&resumed(&awaiting(), "10", &course), 2, NO_RETURN);
 }
 
+/// The duty that moved to `kai` under version 2 and whose three installs there ended `failed`
+/// keeps its timers alone. A resume takes it as it takes every open duty: it enters its
+/// application of unknown end for `kai` under version 2, raises version 3 for him, and opens that
+/// version's first install behind the three that stand. Version 3 has three installs of its own,
+/// and where each fails as well the duty keeps its timers alone again and is at no safe pause.
+/// Rejects a resume that refuses such a set, one that installs version 2 again, and one that
+/// counts the spent installs against version 3.
+#[test]
+fn a_duty_whose_installs_are_spent_is_resumed_under_the_next_version_with_installs_of_its_own() {
+    let spent = |number: &str, from: &str, to: &str| {
+        action([number, "install", "kai", "2"], [from, to], "failed", &[])
+    };
+    let runs = object(&[
+        ("kind", "install"),
+        ("evidence", "/updates/runs/form-1/install"),
+    ]);
+    let text = whole(
+        REQUEST,
+        "moving",
+        &[
+            "  \"holder\": \"kai\"".to_owned(),
+            "  \"authority_version\": 3".to_owned(),
+            list(
+                "versions",
+                &[
+                    &version("1", "ada", "accepted", "0", ""),
+                    &version("2", "kai", "transfer", "5", ""),
+                    &version("3", "kai", "resume", "10.500", ""),
+                ],
+            ),
+            "  \"successor\": \"lin\"".to_owned(),
+            list("open", &[REQUEST_TIMER, DUTY_TIMER, &runs]),
+            list("instructions", &[ADA_LAID]),
+            list(
+                "actions",
+                &[
+                    &spent("1", "5", "5.250"),
+                    &spent("2", "5.250", "5.500"),
+                    &spent("3", "5.500", "5.750"),
+                    &action(
+                        ["4", "apply", "kai", "2"],
+                        ["10", "10"],
+                        "unknown",
+                        &[("reason", LEFT)],
+                    ),
+                    &action(["5", "install", "kai", "3"], ["10.500", ""], "open", &[]),
+                ],
+            ),
+        ],
+    );
+    let course = [
+        (None, "10.500"),
+        (failure(5), "11"),
+        (failure(6), "12"),
+        (failure(7), "13"),
+    ];
+    holds(&resumed(&install_failed(), "10", &course[..1]), &text);
+    for number in [6, 7] {
+        let again = resumed(&install_failed(), "10", &course[..number - 4]);
+        stands(&again, 3, Some("kai"), &[install(number, 3, false)]);
+    }
+    let again = resumed(&install_failed(), "10", &course);
+    stands(&again, 3, Some("kai"), &[]);
+    let owed = "action 4 (apply) reads unknown";
+    assert_eq!(record::safe_pause(&again), Err(owed.to_owned()));
+}
+
 #[test]
 fn a_read_out_with_no_outcome_of_the_raise_is_no_refusal() {
     let first = (None, "10.500");
@@ -735,14 +802,14 @@ fn placed(place: &TempDir, text: &str, copies: &[(&str, &str, &str)]) -> TempDir
 
 /// The refusals that the caller's own files show, each in the order the usage gives, at status 1
 /// with one line and with no server named, so nothing is started: a set that is not whole, a
-/// record outside a safe pause, a duty that waits for its timers alone, with `next`'s line, a
-/// request whose target leads through a link into the runtime's runs, by the laying's own check,
-/// which a corrected tree passes, a result that stands and that the set lacks, over an open record
-/// and a closed one, and a host whose clock is behind the set. A closed record ends at status 0 with
-/// how it ended, also where its own result stands. An open set that nothing refuses goes on to the
-/// connection. Rejects a resume over a standing result, one that starts a closed update, one that
-/// leaves the request's paths to the laying, with the id spent, and one that asks a server
-/// ahead of the files.
+/// record outside a safe pause, a request whose target leads through a link into the runtime's
+/// runs, by the laying's own check, which a corrected tree passes, a result that stands and that
+/// the set lacks, over an open record and a closed one, and a host whose clock is behind the set.
+/// A closed record ends at status 0 with how it ended, also where its own result stands. An open
+/// set that nothing refuses goes on to the connection, also that of a duty whose installs are
+/// spent. Rejects a resume over a standing result, one that starts a closed update, one that
+/// leaves the request's paths to the laying, with the id spent, one that refuses a duty that
+/// waits for its timers alone, and one that asks a server ahead of the files.
 #[test]
 fn a_resume_refuses_by_the_callers_files_ahead_of_any_connection() {
     let place = TempDir::new();
@@ -766,19 +833,17 @@ fn a_resume_refuses_by_the_callers_files_ahead_of_any_connection() {
         &format!("record.json: the record keeps open: apply {apply}"),
     );
     refused(&resume(dir.path()), &open);
-    let dir = set(&install_failed(), &copies);
-    let waits = "record.json: the duty moves to version 2, whose install has not returned, and \
-        keeps open nothing but its timers";
-    refused(&resume(dir.path()), &at(&dir, waits));
-
     let dir = set(&awaiting(), &copies);
-    let output = resume(dir.path());
-    let said = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(1), "{said}");
-    assert!(
-        said.starts_with("factory-runtime: TEMPORAL_ADDRESS"),
-        "{said}"
-    );
+    let spent = set(&install_failed(), &copies);
+    for dir in [&spent, &dir] {
+        let output = resume(dir.path());
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{said}");
+        assert!(
+            said.starts_with("factory-runtime: TEMPORAL_ADDRESS"),
+            "{said}"
+        );
+    }
 
     // The request's target leads through a link into the runtime's directory of runs.
     fs::create_dir_all(place.path().join("runs/board")).expect("make a run's directory");

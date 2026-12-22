@@ -575,10 +575,7 @@ window stays open. A set is behind once the duty was raised after its export; th
 again while the installation that wrote the set still answers, and at no later time.
 
 A duty whose working directory is lost, its instructions and its evidence, is not resumed by this
-release of the command. A duty that keeps nothing but its timers open, since the installs of its
-version spent their attempts, has no resume either: `resume` refuses it with `next`'s line, so
-it ends with the installation that holds it
-(`resume::a_resume_refuses_by_the_callers_files_ahead_of_any_connection`).
+release of the command.
 
 ### The resume
 
@@ -601,14 +598,22 @@ where that version is the first its name holds, as behind the handoff
 (`a_resume_from_every_safe_pause_installs_then_reads_ahead_of_all_else`,
 `resume::the_successor_of_a_resumed_handoff_answers_with_no_version_named`).
 
+A duty that moves to a version whose three installs ended `failed` keeps nothing but its timers
+open and stands at a safe pause. `resume` takes its set as any other: it raises the next version,
+ahead of both deadlines for the same holder, and that version has three installs of its own
+(`resume::a_duty_whose_installs_are_spent_is_resumed_under_the_next_version_with_installs_of_its_own`,
+`a_resume_from_every_safe_pause_installs_then_reads_ahead_of_all_else`). Where they end with no
+return as well, the duty is at no safe pause, since the read of what the installation that was left
+may have run is owed, and it ends as "What the raise fences" says.
+
 `resume` refuses by the caller's own files first, at status 1 with one line and nothing started:
-a set that is not whole, a record outside a safe pause or one that waits for its timers alone, a
-result that stands at the result's path and that the set's record lacks, over an open record or a
-closed one, and a host whose clock is behind the record's last moment. Behind the pause and ahead
-of the result it holds an open record's request to the check that a laying makes of its paths, and
-refuses with that check's line a path that leads through a link into the runtime's own trees on
-this host: the id is not spent, and a second resume over a corrected tree starts. A closed record
-starts nothing and ends at status 0 with a line that says how the update ended
+a set that is not whole, a record outside a safe pause, a result that stands at the result's path
+and that the set's record lacks, over an open record or a closed one, and a host whose clock is
+behind the record's last moment. Behind the pause and ahead of the result it holds an open
+record's request to the check that a laying makes of its paths, and refuses with that check's line
+a path that leads through a link into the runtime's own trees on this host: the id is not spent,
+and a second resume over a corrected tree starts. A closed record starts nothing and ends at
+status 0 with a line that says how the update ended
 (`resume::a_resume_refuses_by_the_callers_files_ahead_of_any_connection`). Then it ends at status
 1 where the installation still holds an update of the id, where the update refused its own start,
 and where the target refused the install, or none had returned by the request's deadline; and at

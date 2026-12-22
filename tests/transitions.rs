@@ -2337,24 +2337,53 @@ impl Resumption<'_> {
 }
 
 /// Group 7, the walk across a resume (P3 and P6): from every safe pause that the walk of every
-/// order of events reaches with its duty open, the record read out, read in and started as a
-/// resume, with its first task at the pause's own moment, at the duty's deadline and at the
-/// request's. It keeps the set's request, acceptance, successor and entries; raises one version,
-/// the resume's own, the handoff's or the close's; names the install alone, then the read alone,
-/// and no application or answer ahead of a read that states the change; gives each result the
-/// ruling on `answered_by` gives; closes with no result behind a refused install, and behind a
-/// close's that did not return; takes no further version for a transfer or a deadline that comes
-/// while that install is open (`Resumption::waits`); and reads in as
-/// itself at each step. A closed pause and one that waits for its timers alone start nothing.
-/// Each raise is met, and a set with a counted answer and one with none. Rejects a resume that
-/// arms the deadlines anew, an application with no read, and a reply behind a refused install.
+/// order of events reaches with its duty open, and from two more, a duty behind a transfer whose
+/// three installs failed, with an answer counted ahead of it and with none, the record read out,
+/// read in and started as a resume, with its first task at the pause's own moment, at the duty's
+/// deadline and at the request's. It keeps the set's request, acceptance, successor and entries;
+/// raises one version, the resume's own, the handoff's or the close's; names the install alone,
+/// then the read alone, and no application or answer ahead of a read that states the change;
+/// gives each result the ruling on `answered_by` gives; closes with no result behind a refused
+/// install, and behind a close's that did not return; takes no further version for a transfer or
+/// a deadline that comes while that install is open (`Resumption::waits`); and reads in as itself
+/// at each step. A closed pause starts nothing. Each raise is met, over a set with a counted
+/// answer and one with none, and over one whose installs are spent and one that awaits an answer.
+/// Rejects a resume that arms the deadlines anew, an application with no read, a reply behind a
+/// refused install, and a raise over spent installs that the read-in does not take.
 #[test]
 fn a_resume_from_every_safe_pause_installs_then_reads_ahead_of_all_else() {
-    let mut met: HashMap<(&str, bool), usize> = HashMap::new();
-    for (record, now) in &every_order().paused {
+    let behind = |history: &[Event], number: usize| {
+        let failed = (number..number + ATTEMPTS).map(|n| installed(n, Acted::Failed(None)));
+        let record = (history.iter().cloned().chain(failed)).fold(accepted(), |record, event| {
+            record::task(record, vec![event], at(1))
+        });
+        (record, at(1))
+    };
+    let spent = [
+        behind(&[laid(OWNER, 1, true), transfer(STRANGER, 1)], 1),
+        behind(
+            &[
+                laid(OWNER, 1, true),
+                answer(OWNER),
+                transfer(SUCCESSOR, 1),
+                installed(2, Acted::Completed(application())),
+                verified(3, reads()[2].clone()),
+                transfer(STRANGER, 2),
+            ],
+            4,
+        ),
+    ];
+    let mut met: HashMap<(&str, bool, bool), usize> = HashMap::new();
+    for (record, now) in every_order().paused.iter().chain(&spent) {
         let (text, set) = (record.read_out(), read_out(record));
-        if record.stage().is_none() || record::stalled(record).is_err() {
+        if record.stage().is_none() {
             assert!(record.clone().resume(*now).is_err(), "it started: {set}");
+            continue;
+        }
+        // The driver's step of an answer's own task opens its application, so no read-out shows
+        // the record between the two, and the read-in refuses its text.
+        if record.stage() == Some(Stage::Application) {
+            assert!(Record::read_in(&text).is_err(), "it reads in: {set}");
             continue;
         }
         for first in [*now, at(DUTY_SECONDS), at(DEADLINE_SECONDS)] {
@@ -2371,13 +2400,16 @@ fn a_resume_from_every_safe_pause_installs_then_reads_ahead_of_all_else() {
             let held = resumption.holds();
             held.unwrap_or_else(|e| panic!("the first task at {behind:?}: {e}\n{set:#}"));
             let counted = resumption.counted().is_some();
-            *met.entry((resumption.raise().2, counted)).or_default() += 1;
+            let spent = set["state"] == "moving";
+            let raise = (resumption.raise().2, counted, spent);
+            *met.entry(raise).or_default() += 1;
         }
     }
-    eprintln!("the resumes by their cause and whether an answer counted: {met:?}");
+    eprintln!("the resumes by cause, by a counted answer and by spent installs: {met:?}");
     for cause in ["resume", "deadline", "close"] {
-        for counted in [true, false] {
-            assert!(met.contains_key(&(cause, counted)), "no {cause}, {counted}");
+        for (counted, spent) in [(true, true), (true, false), (false, true), (false, false)] {
+            let raise = (cause, counted, spent);
+            assert!(met.contains_key(&raise), "no {raise:?}");
         }
     }
 }
