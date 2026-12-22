@@ -1246,8 +1246,8 @@ needs the programs of the last two of the prerequisites below, `mkfifo` and `set
 - two requests on one path at one moment;
 - holds that an ended update or an unknown id left;
 - a checkpoint exported at each safe pause and refused over the running application;
-- fifty open updates and six closed ones read by `updates`, with a worker and with every worker
-  killed.
+- fifty open updates and six closed ones read by `updates`, beside the namespace's allocation,
+  with a worker and with every worker killed.
 
 The cases of the authority version:
 

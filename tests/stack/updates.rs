@@ -29,6 +29,11 @@ const FIXTURE: [(&str, usize, u64, u64); 9] = [
 /// a store's comparison of texts.
 const PREFIXES: [&str; 2] = ["north_", "north-"];
 
+/// The limits of the namespace's allocation, whose run is open beside the updates and is none.
+const LIMITS: &str = "{\"version\": 0, \"instructions\": \"leads\", \"limits\": [{\"scope\": \
+    \"reports\", \"responsibility\": \"board\", \"leads_at_most\": 2, \"held_at_most\": 2, \
+    \"spare_seconds\": 60}]}\n";
+
 /// The made applier and verifier: the first fails each install of a `spent` update, and each
 /// holds the updates of its own word at the gate, which the end of the case's directory opens.
 const APPLIER: &str = "#!/bin/sh
@@ -126,23 +131,25 @@ impl Case {
 }
 
 /// Fifty open updates in seven states and six closed at two ends, under two prefixes, in one
-/// namespace. While a worker serves, `updates` gives one line for each open update with its
-/// acceptance and for no closed one, names each held application and verification as pending with
-/// a worker since behind the owner's answer, and nothing for any other, and a poll behind the
-/// worker's start. With the worker killed and none other running it ends at status 0, lists the
-/// same updates, names a task that no worker has taken, since behind the kill, for each update
-/// whose verification the engine has ended, and names no poll behind the kill.
+/// namespace, beside the namespace's allocation, an open run of another type that `allocate`
+/// set. While a worker serves, `updates` gives one line for each open update with its acceptance
+/// and for no closed one and no other run, names each held application and verification as
+/// pending with a worker since behind the owner's answer, and nothing for any other, and a poll
+/// behind the worker's start. With the worker killed and none other running it ends at status 0,
+/// lists the same updates, names a task that no worker has taken, since behind the kill, for each
+/// update whose verification the engine has ended, and names no poll behind the kill.
 /// With `--prefix` it lists that prefix's updates alone. What becomes of the held applications
 /// behind the kill rests on their heartbeat's bound, so the case asserts none of it. Rejects a
-/// read that asks a worker, which has no answer here; a closed update listed as open; a task that
-/// a worker holds read as one that none has taken, and the reverse; and a prefix whose `_` takes
-/// a `-`.
+/// read that asks a worker, which has no answer here; a closed update listed as open; the
+/// allocation's run listed as an update; a task that a worker holds read as one that none has
+/// taken, and the reverse; and a prefix whose `_` takes a `-`.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn updates_lists_what_is_open_and_what_no_worker_has_taken_with_every_worker_stopped() {
     let mut case = Case::without_worker(Some(&request("open-updates", 20, 30)), None).await;
     case.dir.write("made-apply.sh", APPLIER);
     case.dir.write("made-verify.sh", VERIFIER);
+    case.dir.write("limits.json", LIMITS);
     fs::create_dir(case.path("out")).expect("make the results' directory");
     let until = Instant::now() + Duration::from_secs(60);
     let begun = rfc3339(SystemTime::now());
@@ -183,7 +190,9 @@ async fn updates_lists_what_is_open_and_what_no_worker_has_taken_with_every_work
         .into_iter()
         .map(answer("ada"));
     let refused = ids("wrong").into_iter().map(answer("zed"));
-    case.each(moves.chain(counted).chain(refused), until).await;
+    let allocation = ["allocate", "--file", "limits.json", "--expect", "0"];
+    let others = refused.chain([allocation.map(str::to_owned).to_vec()]);
+    case.each(moves.chain(counted).chain(others), until).await;
     let handed = ids("late").into_iter().map(stands("lin"));
     let moved = ids("moved").into_iter().map(stands("kai"));
     let closed = of(&["done", "fail"])

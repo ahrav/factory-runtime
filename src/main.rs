@@ -45,9 +45,9 @@ use temporalio_common::protos::temporal::api::enums::v1::{
 };
 use temporalio_common::protos::temporal::api::taskqueue::v1::TaskQueue;
 use temporalio_common::protos::temporal::api::workflowservice::v1::{
-    DescribeNamespaceRequest, DescribeTaskQueueRequest, DescribeWorkflowExecutionRequest,
-    DescribeWorkflowExecutionResponse, ListWorkflowExecutionsRequest,
-    ListWorkflowExecutionsResponse,
+    DescribeNamespaceRequest, DescribeTaskQueueRequest, DescribeTaskQueueResponse,
+    DescribeWorkflowExecutionRequest, DescribeWorkflowExecutionResponse,
+    ListWorkflowExecutionsRequest, ListWorkflowExecutionsResponse,
 };
 use temporalio_common::worker::WorkerDeploymentOptions;
 use temporalio_common::WorkflowDefinition;
@@ -1976,13 +1976,20 @@ fn next(dir: &Path, at: Option<&str>) -> Result<ExitCode, String> {
 }
 
 /// Prints how each open update of the namespace stands, by [`open_updates`], for the ids that
-/// begin with `prefix` where one is given. It ends at 0 behind the last line; at 1 where the
-/// connection or a call of the read fails; and at 3 where a call got no answer inside its bound or
-/// the engine refused it for its rate, with the lines written ahead of it left as they stand and
-/// no last line.
+/// begin with `prefix` where one is given, and ends as [`ended`] says; at 1 as well where the
+/// connection fails.
 async fn updates(prefix: Option<&str>) -> Result<ExitCode, String> {
     let (target, client) = connect().await?;
-    let Err(status) = open_updates(&client, &target.namespace, prefix).await else {
+    let read = open_updates(&client, &target.namespace, prefix).await;
+    ended(io::stderr(), read)
+}
+
+/// How `updates` ends behind its `read`: at 0 behind the last line; at 1, by the failure's line,
+/// where a call of the read failed; and at 3 where a call got no answer inside its bound or the
+/// engine refused it for its rate, with one line on `err` that names `--prefix`. Behind either
+/// failure the lines written ahead of it are left as they stand, with no last line.
+fn ended(err: impl Write, read: Result<(), tonic::Status>) -> Result<ExitCode, String> {
+    let Err(status) = read else {
         return Ok(ExitCode::SUCCESS);
     };
     let why = told(&status);
@@ -1993,7 +2000,7 @@ async fn updates(prefix: Option<&str>) -> Result<ExitCode, String> {
         return Err(format!("the read of the open updates failed: {why}"));
     }
     say(
-        io::stderr(),
+        err,
         &format!(
             "factory-runtime: the read of the open updates stopped ahead of its end: {why}; the \
              lines written are a part of them, and --prefix <text> reads fewer"
@@ -2002,36 +2009,72 @@ async fn updates(prefix: Option<&str>) -> Result<ExitCode, String> {
     Ok(ExitCode::from(3))
 }
 
-/// Writes one line for each open update of `namespace`, in the order of the engine's list, and
-/// behind them the last line, with the count of the lines, the latest poll of a worker for
-/// workflow tasks and the moment of the read. It makes three kinds of call and no query: a page of
-/// the list of open runs, one description of each listed run, `UPDATES_AT_ONCE` at once, and
-/// one description of the task queue. An update that closed since its page is left out. The read
-/// ends at the first line that standard output does not take, with no last line.
+/// Reads the open updates of `namespace` to standard output by [`read`], from the engine's own
+/// answers, each awaited for `UPDATES_TIMEOUT`: a page of its list, its description of one run,
+/// and its description of a task queue.
 async fn open_updates(
     client: &Client,
     namespace: &str,
     prefix: Option<&str>,
 ) -> Result<(), tonic::Status> {
+    let page = |asked| {
+        let mut client = client.clone();
+        answered(UPDATES_TIMEOUT, async move {
+            let asked = tonic::Request::new(asked);
+            client.list_workflow_executions(asked).await
+        })
+    };
+    let describe = |asked| {
+        let mut client = client.clone();
+        answered(UPDATES_TIMEOUT, async move {
+            let asked = tonic::Request::new(asked);
+            client.describe_workflow_execution(asked).await
+        })
+    };
+    let queue = |asked| {
+        let mut client = client.clone();
+        answered(UPDATES_TIMEOUT, async move {
+            let asked = tonic::Request::new(asked);
+            client.describe_task_queue(asked).await
+        })
+    };
+    read(io::stdout(), namespace, prefix, page, describe, queue).await
+}
+
+/// Writes to `out` one line for each open update of `namespace`, in the order of the engine's
+/// list, and behind them the last line, with the count of the lines, the latest poll of a worker
+/// for workflow tasks and the moment of the read. It asks the engine three kinds of question and
+/// sends no query: `page` for a page of the list of open runs, `describe` for each listed run,
+/// `UPDATES_AT_ONCE` at once, and `queue`, once, for the worker's task queue. An update that
+/// closed since its page, or is not found, is left out. The read ends at the first line that
+/// `out` does not take, with no last line.
+async fn read<P, D, Q>(
+    mut out: impl Write,
+    namespace: &str,
+    prefix: Option<&str>,
+    page: impl Fn(ListWorkflowExecutionsRequest) -> P,
+    describe: impl Fn(DescribeWorkflowExecutionRequest) -> D,
+    queue: impl FnOnce(DescribeTaskQueueRequest) -> Q,
+) -> Result<(), tonic::Status>
+where
+    P: Future<Output = Result<ListWorkflowExecutionsResponse, tonic::Status>>,
+    D: Future<Output = Result<DescribeWorkflowExecutionResponse, tonic::Status>>,
+    Q: Future<Output = Result<DescribeTaskQueueResponse, tonic::Status>>,
+{
     let kind = DashboardUpdate::run.name();
     let begins = prefix.map_or_else(String::new, |prefix| {
         format!(" AND WorkflowId STARTS_WITH \"{prefix}\"")
     });
-    // The statuses that `open` reads as open.
+    // The two statuses that `open` reads as open.
     let query = format!(
         "WorkflowType = \"{kind}\" AND ExecutionStatus IN (\"Running\", \"Paused\"){begins}"
     );
     let listed = listed(|next_page_token| {
-        let page = ListWorkflowExecutionsRequest {
+        page(ListWorkflowExecutionsRequest {
             namespace: namespace.to_owned(),
             query: query.clone(),
             next_page_token,
             ..Default::default()
-        };
-        let mut client = client.clone();
-        answered(async move {
-            let asked = tonic::Request::new(page);
-            client.list_workflow_executions(asked).await
         })
     });
     let lines = listed.map(|run| async {
@@ -2039,21 +2082,16 @@ async fn open_updates(
             namespace: namespace.to_owned(),
             execution: Some(run?),
         };
-        let mut client = client.clone();
-        let described = answered(async move {
-            let asked = tonic::Request::new(run);
-            client.describe_workflow_execution(asked).await
-        });
-        match described.await {
+        match describe(run).await {
             Err(status) if status.code() == Code::NotFound => Ok(None),
             described => described.map(|reply| update_line(&reply)),
         }
     });
     let lines = lines.buffered(UPDATES_AT_ONCE);
-    let Some(count) = written(io::stdout(), lines).await? else {
+    let Some(count) = written(&mut out, lines).await? else {
         return Ok(());
     };
-    let queue = DescribeTaskQueueRequest {
+    let queue = queue(DescribeTaskQueueRequest {
         namespace: namespace.to_owned(),
         task_queue: Some(TaskQueue {
             name: TASK_QUEUE.to_owned(),
@@ -2061,11 +2099,6 @@ async fn open_updates(
         }),
         task_queue_type: TaskQueueType::Workflow.into(),
         ..Default::default()
-    };
-    let mut client = client.clone();
-    let queue = answered(async move {
-        let asked = tonic::Request::new(queue);
-        client.describe_task_queue(asked).await
     });
     let queue = queue.await?;
     let polls = queue.pollers.iter().filter_map(|p| p.last_access_time);
@@ -2074,7 +2107,7 @@ async fn open_updates(
         "polled_at": polls.filter_map(moment).max(),
         "read_at": rfc3339(SystemTime::now()),
     });
-    say(io::stdout(), &last.to_string());
+    say(out, &last.to_string());
     Ok(())
 }
 
@@ -2120,17 +2153,18 @@ where
     .try_flatten()
 }
 
-/// The answer to one call of `updates`, or a status that says that none came inside
-/// `UPDATES_TIMEOUT`. The call runs on a task of its own, so its bound counts the engine's time
+/// The answer to one call of `updates`, or a status that says that none came `within` its bound.
+/// The call runs on a task of its own, so its bound counts the engine's time
 /// alone, also while a reader of the lines, as a pager, holds the writer back.
 async fn answered<T: Send + 'static>(
+    within: Duration,
     call: impl Future<Output = Result<tonic::Response<T>, tonic::Status>> + Send + 'static,
 ) -> Result<T, tonic::Status> {
-    let bounded = tokio::spawn(tokio::time::timeout(UPDATES_TIMEOUT, call));
+    let bounded = tokio::spawn(tokio::time::timeout(within, call));
     match bounded.await.expect("a call of the read") {
         Ok(answer) => answer.map(tonic::Response::into_inner),
         Err(_) => Err(tonic::Status::deadline_exceeded(format!(
-            "a call got no answer in {UPDATES_TIMEOUT:?}"
+            "a call got no answer in {within:?}"
         ))),
     }
 }
@@ -2278,6 +2312,7 @@ mod tests {
     use temporalio_client::tonic;
     use temporalio_common::protos::temporal::api::common::v1::{ActivityType, WorkflowType};
     use temporalio_common::protos::temporal::api::failure::v1::Failure;
+    use temporalio_common::protos::temporal::api::taskqueue::v1::PollerInfo;
     use temporalio_common::protos::temporal::api::workflow::v1::{
         PendingActivityInfo, PendingWorkflowTaskInfo, WorkflowExecutionExtendedInfo,
         WorkflowExecutionInfo,
@@ -3233,25 +3268,30 @@ mod tests {
         assert_eq!(line["pending"], serde_json::json!(items));
     }
 
+    /// A page of the engine's list with the runs `ids`, each of the run id `run-<id>`, which names
+    /// the page `next` behind it, or none by an empty text.
+    fn page(ids: &[&str], next: &str) -> ListWorkflowExecutionsResponse {
+        ListWorkflowExecutionsResponse {
+            executions: ids
+                .iter()
+                .map(|id| WorkflowExecutionInfo {
+                    execution: Some(WorkflowExecution {
+                        workflow_id: id.to_string(),
+                        run_id: format!("run-{id}"),
+                    }),
+                    ..Default::default()
+                })
+                .collect(),
+            next_page_token: next.into(),
+        }
+    }
+
     /// The list goes on behind each page that names a further one, an empty page among them, and
     /// ends behind the page that names none; a page that fails ends it with the failure, behind the
     /// runs ahead of it. Rejects a list that ends at its first page or at an empty one, which reads
     /// a part of the open updates as the whole, and a failed page read as the list's end.
     #[tokio::test]
     async fn the_list_follows_each_pages_token_to_the_last_page() {
-        let page = |ids: &[&str], next: &str| ListWorkflowExecutionsResponse {
-            executions: ids
-                .iter()
-                .map(|id| WorkflowExecutionInfo {
-                    execution: Some(WorkflowExecution {
-                        workflow_id: id.to_string(),
-                        ..Default::default()
-                    }),
-                    ..Default::default()
-                })
-                .collect(),
-            next_page_token: next.into(),
-        };
         let read = async |last: Result<ListWorkflowExecutionsResponse, tonic::Status>| {
             let runs = listed(|token| {
                 std::future::ready(match token.as_slice() {
@@ -3300,6 +3340,265 @@ mod tests {
             (count.unwrap(), taken.as_slice()),
             (Some(3), &b"1\n2\n3\n"[..])
         );
+    }
+
+    /// An activity reads as taken in each state in which a worker holds it: started, and started
+    /// with its cancellation or its pause asked. One that is scheduled or paused, or whose state
+    /// the engine does not tell, is held by none. A taken one names its start and any other its
+    /// schedule, and a moment that the engine does not give reads `null`, the acceptance and the
+    /// id among them. Rejects an activity that a worker still holds read as one that none has
+    /// taken, a paused one read as held, and a moment of 1970 where the engine gives none.
+    #[test]
+    fn an_activity_is_taken_in_each_state_in_which_a_worker_holds_it() {
+        use PendingActivityState::{
+            CancelRequested, PauseRequested, Paused, Scheduled, Started, Unspecified,
+        };
+        let (due, begun) = ("2026-01-02T03:04:05.678Z", "2026-01-02T03:04:06.789Z");
+        let states = [
+            (Scheduled, false, due),
+            (Started, true, begun),
+            (CancelRequested, true, begun),
+            (Paused, false, due),
+            (PauseRequested, true, begun),
+            (Unspecified, false, due),
+        ];
+        let mut reply = described(Some(WorkflowExecutionStatus::Running as i32));
+        let activities = states.map(|(state, ..)| PendingActivityInfo {
+            state: state.into(),
+            scheduled_time: parse_rfc3339(due).map(Into::into),
+            last_started_time: parse_rfc3339(begun).map(Into::into),
+            ..Default::default()
+        });
+        reply.pending_activities = activities.into();
+        reply.pending_activities.push(PendingActivityInfo {
+            state: Started.into(),
+            ..Default::default()
+        });
+        let item = |taken: bool, at: Option<&str>| {
+            serde_json::json!({
+                "kind": "other", "at": at, "taken": taken, "attempt": 0, "last_failed": false
+            })
+        };
+        let mut items = states.map(|(_, taken, at)| item(taken, Some(at))).to_vec();
+        items.push(item(true, None));
+        assert_eq!(
+            update_line(&reply),
+            Some(serde_json::json!({ "id": null, "accepted_at": null, "pending": items }))
+        );
+    }
+
+    /// `updates` ends at 3, with one line that names `--prefix`, behind a call that got no answer
+    /// inside its bound, which `answered` ends there, and behind one that the engine refused for
+    /// its rate; at 1, with the server's words and no such line, behind any other failed call; and
+    /// at 0 with no line behind a whole read. A call answered inside its bound gives its answer.
+    /// Rejects a call that waits with no bound; a bound's end or a refusal for the rate ended at
+    /// 1, where `--prefix` would help; and a broken call ended at 3, where it would not.
+    #[tokio::test]
+    async fn updates_ends_at_3_behind_a_call_with_no_answer_or_refused_for_its_rate() {
+        let bound = Duration::from_millis(20);
+        let silent = std::future::pending::<Result<tonic::Response<()>, tonic::Status>>();
+        let unanswered = tokio::time::timeout(Duration::from_secs(10), answered(bound, silent));
+        let unanswered = unanswered.await.expect("the call ends at its bound");
+        let answer = answered(bound, std::future::ready(Ok(tonic::Response::new(7))));
+        assert_eq!(answer.await.ok(), Some(7));
+        let ends = |read: Result<(), tonic::Status>| {
+            let mut line = Vec::new();
+            let ended = ended(&mut line, read);
+            (ended, String::from_utf8(line).expect("a text"))
+        };
+        let part = |why: &str| {
+            let line = format!(
+                "factory-runtime: the read of the open updates stopped ahead of its end: {why}; \
+                 the lines written are a part of them, and --prefix <text> reads fewer\n"
+            );
+            (Ok(ExitCode::from(3)), line)
+        };
+        assert_eq!(ends(unanswered), part("a call got no answer in 20ms"));
+        let refused = tonic::Status::resource_exhausted("namespace rate limit exceeded");
+        assert_eq!(ends(Err(refused)), part("namespace rate limit exceeded"));
+        let broken = tonic::Status::unavailable("connection reset");
+        let failed = "the read of the open updates failed: connection reset".to_owned();
+        assert_eq!(ends(Err(broken)), (Err(failed), String::new()));
+        assert_eq!(ends(Ok(())), (Ok(ExitCode::SUCCESS), String::new()));
+    }
+
+    /// The lines that a read wrote, each whole and with no line's end. The output refuses the
+    /// line `refused`, counted from 0, and takes each later line again.
+    #[derive(Default)]
+    struct Taken {
+        lines: Vec<String>,
+        line: Vec<u8>,
+        refused: Option<usize>,
+    }
+
+    impl Write for Taken {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.line.extend_from_slice(bytes);
+            if let Some(line) = self.line.strip_suffix(b"\n") {
+                let line = String::from_utf8(line.to_vec()).expect("a text");
+                self.line.clear();
+                if self.refused.take_if(|at| *at == self.lines.len()).is_some() {
+                    return Err(ErrorKind::WouldBlock.into());
+                }
+                self.lines.push(line);
+            }
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// The line of an open update `id` with nothing pending and no acceptance, by hand.
+    fn row(id: &str) -> String {
+        format!(r#"{{"accepted_at":null,"id":"{id}","pending":[]}}"#)
+    }
+
+    /// The engine's description of a task queue whose pollers last polled at each moment of `at`.
+    fn polled(at: &[Option<&str>]) -> DescribeTaskQueueResponse {
+        let poller = |at: &Option<&str>| PollerInfo {
+            last_access_time: at.and_then(parse_rfc3339).map(Into::into),
+            ..Default::default()
+        };
+        DescribeTaskQueueResponse {
+            pollers: at.iter().map(poller).collect(),
+            ..Default::default()
+        }
+    }
+
+    /// One read of `updates` into `out`, of the namespace `made-up` and the ids that begin with
+    /// `prefix`, over an engine written by hand, with how it ended and how many descriptions it
+    /// asked for at once at most. The engine takes each question in the form written here by hand:
+    /// a page of the list of the runs of the update's type that run or are paused, the first page
+    /// once; the description of a listed run by its run id; and the description of the worker's
+    /// task queue for workflow tasks. It lists the runs `a` to `e` on a first page and `f` to `h`
+    /// on a second. Each is open, but `c` is gone since its page and `f` has closed, and the
+    /// description of the run `refused`, where one is given, is refused for its rate. The earlier
+    /// a run stands in the list, the later its description comes. `queue` is the engine's answer
+    /// for the task queue.
+    async fn read_from(
+        out: &mut Taken,
+        prefix: Option<&str>,
+        refused: Option<&str>,
+        queue: Result<DescribeTaskQueueResponse, tonic::Status>,
+    ) -> (Result<(), Code>, usize) {
+        let open =
+            r#"WorkflowType = "DashboardUpdate" AND ExecutionStatus IN ("Running", "Paused")"#;
+        let open = match prefix {
+            Some(prefix) => format!(r#"{open} AND WorkflowId STARTS_WITH "{prefix}""#),
+            None => open.to_owned(),
+        };
+        let first = Cell::new(true);
+        let pages = |asked: ListWorkflowExecutionsRequest| {
+            assert_eq!((&*asked.namespace, &asked.query), ("made-up", &open));
+            std::future::ready(match asked.next_page_token.as_slice() {
+                b"" if first.replace(false) => Ok(page(&["a", "b", "c", "d", "e"], "2")),
+                b"2" => Ok(page(&["f", "g", "h"], "")),
+                other => panic!("no page names {other:?}, or the first is asked for twice"),
+            })
+        };
+        let asked = Cell::new((0, 0));
+        let describe = |run: DescribeWorkflowExecutionRequest| {
+            let asked = &asked;
+            async move {
+                let (now, most) = asked.get();
+                asked.set((now + 1, most.max(now + 1)));
+                let (namespace, run) = (run.namespace, run.execution.expect("a run"));
+                let listed = format!("run-{}", run.workflow_id);
+                assert_eq!((&*namespace, &run.run_id), ("made-up", &listed));
+                for _ in run.workflow_id.as_bytes()[0]..b'z' {
+                    tokio::task::yield_now().await;
+                }
+                asked.set((asked.get().0 - 1, asked.get().1));
+                let status = match &*run.workflow_id {
+                    "c" => return Err(tonic::Status::not_found("no such run")),
+                    id if Some(id) == refused => {
+                        return Err(tonic::Status::resource_exhausted("busy"));
+                    }
+                    "f" => WorkflowExecutionStatus::Completed,
+                    _ => WorkflowExecutionStatus::Running,
+                };
+                let mut reply = described(Some(status as i32));
+                reply.workflow_execution_info.as_mut().unwrap().execution = Some(run);
+                Ok(reply)
+            }
+        };
+        let polls = |asked: DescribeTaskQueueRequest| {
+            let kind = asked.task_queue_type();
+            let named = (&*asked.namespace, asked.task_queue.map(|queue| queue.name));
+            let workers = ("made-up", Some(TASK_QUEUE.to_owned()));
+            assert_eq!((named, kind), (workers, TaskQueueType::Workflow));
+            std::future::ready(queue)
+        };
+        let ended = read(out, "made-up", prefix, pages, describe, polls).await;
+        (ended.map_err(|status| status.code()), asked.get().1)
+    }
+
+    /// A read of `updates` over an engine written by hand, of eight runs on two pages, whose
+    /// answers come in the reverse of the list's order. The lines stand in the list's order, one
+    /// for each open run and none for a run that is gone or has closed since its page, with four
+    /// descriptions asked for at once and no more. The last line counts the lines and names the
+    /// latest of the pollers' polls, or none where the engine names no poll, and the moment of the
+    /// read. The engine refuses a question in another form than the read's own, with a prefix and
+    /// with none; the pinned stack refuses a pause, so its case holds no paused update and the
+    /// list's question here alone holds the read to one. Rejects lines in the order of the
+    /// answers, every listed run asked about at once, a run that is gone failing the read, the
+    /// earliest poll in the latest one's place, a last line that counts a run with no line, a list
+    /// that leaves a paused update out or takes a run of another type, a page asked for with no
+    /// token, which reads the first page for ever, a description of another run of the id than the
+    /// listed one, and the poll for activities in the place of the one for workflow tasks.
+    #[tokio::test]
+    async fn a_read_of_updates_keeps_the_lists_order_and_names_the_latest_poll() {
+        let (early, late) = ("2026-01-02T03:04:05.678Z", "2026-01-02T03:04:06.789Z");
+        let before = rfc3339(SystemTime::now());
+        let mut out = Taken::default();
+        let queue = polled(&[Some(early), Some(late), None, Some(early)]);
+        assert_eq!(
+            read_from(&mut out, Some("north_"), None, Ok(queue)).await,
+            (Ok(()), 4)
+        );
+        let last = out.lines.pop().expect("a last line");
+        let last: serde_json::Value = serde_json::from_str(&last).expect("a JSON line");
+        assert_eq!(out.lines, ["a", "b", "d", "e", "g", "h"].map(row));
+        let read_at = last["read_at"].as_str().expect("a moment");
+        let after = rfc3339(SystemTime::now());
+        assert!(*before <= *read_at && *read_at <= *after, "{last}");
+        let whole = serde_json::json!({ "updates": 6, "polled_at": late, "read_at": read_at });
+        assert_eq!(last, whole);
+        let mut out = Taken::default();
+        let ended = read_from(&mut out, None, None, Ok(polled(&[]))).await;
+        assert_eq!(ended.0, Ok(()));
+        let last = out.lines.pop().expect("a last line");
+        let last: serde_json::Value = serde_json::from_str(&last).expect("a JSON line");
+        assert_eq!(last["polled_at"], serde_json::Value::Null);
+    }
+
+    /// A read of `updates` that does not reach its end writes no last line. A line that the
+    /// output refuses ends it with no failure and with no later line, though the output takes one
+    /// again. A description that the engine refuses for its rate, and a failed read of the latest
+    /// poll, each end it with that failure, behind the lines ahead of it. Rejects a last line
+    /// behind a refused line, a failed description read as a closed update, and a failed read of
+    /// the poll told as no poll, each of which tells a part of the open updates as the whole.
+    #[tokio::test]
+    async fn a_read_of_updates_that_stops_writes_no_last_line() {
+        let mut out = Taken {
+            refused: Some(1),
+            ..Default::default()
+        };
+        let ended = read_from(&mut out, None, None, Ok(polled(&[]))).await;
+        assert_eq!(ended.0, Ok(()));
+        assert_eq!(out.lines, ["a"].map(row));
+        let mut out = Taken::default();
+        let ended = read_from(&mut out, None, Some("e"), Ok(polled(&[])))
+            .await
+            .0;
+        assert_eq!(ended, Err(Code::ResourceExhausted));
+        assert_eq!(out.lines, ["a", "b", "d"].map(row));
+        let mut out = Taken::default();
+        let broken = Err(tonic::Status::unavailable("connection reset"));
+        let ended = read_from(&mut out, None, None, broken).await.0;
+        assert_eq!(ended, Err(Code::Unavailable));
+        assert_eq!(out.lines, ["a", "b", "d", "e", "g", "h"].map(row));
     }
 
     /// Lays another call's record at `out`, at the mode a test set for it, once.
