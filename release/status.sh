@@ -160,7 +160,7 @@ formed() {
 stated_failures() {
     awk -F '|' '
         { sub(/\r$/, "") }
-        /^[ \t]*(```|~~~)/ { fenced = !fenced; next }
+        /^[ \t]*(````*[^`]*|~~~.*)$/ { fenced = !fenced; next }
         fenced { next }
         /^## / { commands = $0 == "## Commands"; rows = 0 }
         commands && /^\|/ {
@@ -169,7 +169,7 @@ stated_failures() {
             gsub(/^[ \t]+|[ \t]+$/, "", command)
             gsub(/^[ \t]+|[ \t]+$/, "", status)
             how = status ~ /^[0-9]+$/ ? "at status" : "with a status that is no bare number:"
-            if (status == "Status") rows = 1
+            if (!rows && status == "Status") rows = 1
             else if (rows && ++rows > 2 && status !~ /^0+$/) print command, how, status
         }'
 }

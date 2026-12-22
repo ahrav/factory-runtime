@@ -667,8 +667,12 @@ fn a_record_that_states_a_failed_command_reads_failed_for_its_kind() {
             format!("{head}\n| `./check.sh` | | |"),
             &[&format!("{odd} ")],
         ),
-        // A line of a fenced block is no heading, and the section goes on behind it.
-        (format!("```\n## The run\n```\n\n{head}\n{failed}"), &[one]),
+        // A line of a fenced block is no heading, and the section goes on behind it; a line that
+        // closes its code itself opens no block.
+        (
+            format!("```ran``` once:\n\n```\n## The run\n```\n\n{head}\n{failed}"),
+            &[one],
+        ),
         (
             format!("{head}\n| `./check.sh` |\t0\t| |\n\nThe case's subject ended at status 1."),
             &[],
