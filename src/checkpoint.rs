@@ -256,19 +256,20 @@ pub fn check(dir: &Path) -> Result<Record, String> {
 
 /// The lines that `next` prints for the checkpoint at `dir` at the moment that `at` gives (the
 /// parent's D6). It checks the set by [`check`] and refuses a record outside a safe pause by
-/// [`record::safe_pause`]; only then does it read `at`, so a deadline that falls due during the
-/// check counts, and it refuses a moment ahead of [`Record::last_moment`], naming both. It
-/// takes each deadline that is due at `at` by the transition
-/// function, the request's first, as a driver takes a timer whose due moment its task's time has
-/// reached. Then it states the first item the record keeps open that is no timer: `answer` with
-/// the holder's name and the authority version, `lay` with the name, the instruction's file and
+/// [`record::safe_pause`], with the way on, since no moment changes that refusal; only then does
+/// it read `at`, so a deadline that falls due during the check counts, and it refuses a moment
+/// ahead of [`Record::last_moment`], naming both. It takes each deadline that is due at `at` by the
+/// transition function, the request's first, as a driver takes a timer whose due moment its task's
+/// time has reached. Then it states the first item the record keeps open that is no timer:
+/// `answer` with the holder's name and the authority version, `lay` with the name, the
+/// instruction's file and
 /// the authority version it is laid under, `install` with the holder, the install's directory and
 /// the version a due handoff took (issue 29),
 /// or `reply` with the result's path and the failed stage; `moving` with the failed installs and
 /// what moves the duty on, where an open duty keeps nothing but timers open; and `none` with how
 /// the duty ended and the result's path where nothing stays open. `none`
-/// speaks of the read-out: where the reply spent its attempts,
-/// the read-out holds no result, and the line says so and nothing of the disk. The line
+/// speaks of the read-out: where the reply ended with no result,
+/// the read-out holds none, and the line says so, with no cause and nothing of the disk. The line
 /// `revision:` gives the target's revision, or that none was read, and one line `open:` follows
 /// for each item the record keeps open, in the order of [`record::open`]. The record's texts in
 /// these lines show each control character escaped, so a revision or a path opens no line.
@@ -281,7 +282,12 @@ pub fn next(
 ) -> Result<String, String> {
     let refused = |problem: String| fault(&dir.join("record.json"), problem);
     let mut record = check(dir)?;
-    record::safe_pause(&record).map_err(refused)?;
+    record::safe_pause(&record).map_err(|problem| {
+        refused(format!(
+            "{problem}; no --at changes this, and the way on is a new record from the installation \
+             once the open item has ended"
+        ))
+    })?;
     let way = ": give --at a moment at or behind it, or set the clock";
     let (whose, way) = at.map_or(("this host's clock", way), |_| ("--at", ""));
     let at = at.unwrap_or_else(clock);
@@ -342,8 +348,7 @@ pub fn next(
         None if record.stage().is_some() => record.stalled(),
         None if record.replied() == Some(true) => format!("none {ended} {result}"),
         None => format!(
-            "none {ended} {result}; the reply spent its attempts, and the record holds no \
-             result"
+            "none {ended} {result}; the record holds no result, since the reply ended without one"
         ),
     };
     let revision = shown(record.target_revision().unwrap_or("none read"));

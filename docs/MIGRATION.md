@@ -372,10 +372,11 @@ prints:
 No command takes a checkpoint up yet, so the lines state where the duty stands and ask no step
 of the reader. A set is read by the build that wrote it, until a release states more.
 
-`none` speaks of the read-out, which is what a checkpoint holds, and never of the disk: where a
-closed duty's reply spent its attempts, the read-out holds no `result`, and the line says so
-also where a file stands at the result's path, since the writer publishes ahead of the
-acknowledgement that failed; the operator reads the result's path
+`none` speaks of the read-out, which is what a checkpoint holds, and never of the disk: where the
+read-out of a closed duty holds no `result`, the line says that the record holds none, since the
+reply ended without one, and names no cause. It says so also where a file stands at the result's
+path, since a reply can publish its file and end with no acknowledgement of it; the operator
+reads the result's path
 (`a_closed_duty_whose_reply_ended_prints_none_with_the_result_and_the_revision`).
 
 `next` ends at status 0 where it printed, at status 1 with one line on the error stream and
