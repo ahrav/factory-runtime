@@ -190,10 +190,10 @@ fn worker_refuses_a_holders_file_it_cannot_read_at_its_start() {
 }
 
 /// Runs the binary with `args` on the server at `address`, in the namespace `default`.
-fn run_at(address: std::net::SocketAddr, args: &[&str]) -> Output {
+fn run_at(address: &str, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_factory-runtime"))
         .args(args)
-        .env("TEMPORAL_ADDRESS", address.to_string())
+        .env("TEMPORAL_ADDRESS", address)
         .env("TEMPORAL_NAMESPACE", "default")
         .output()
         .expect("run the binary")
@@ -212,7 +212,10 @@ fn nothing_listens() -> std::net::SocketAddr {
 #[test]
 fn a_transfer_with_no_connection_ends_at_3_with_no_outcome() {
     let args = ["transfer", "--request", "dashboard-update-1", "--to", "kai"];
-    let output = run_at(nothing_listens(), &[&args[..], &["--expect", "1"]].concat());
+    let output = run_at(
+        &nothing_listens().to_string(),
+        &[&args[..], &["--expect", "1"]].concat(),
+    );
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(3), "{stderr}");
     assert!(stderr.contains("the transfer has no outcome"), "{stderr}");
@@ -243,7 +246,7 @@ fn allocate_refuses_a_limits_file_by_the_field_name_with_no_connection() {
             "--expect",
             "0",
         ];
-        let output = run_at(address, &args);
+        let output = run_at(&address.to_string(), &args);
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(1), "{stderr}");
         assert!(
@@ -260,8 +263,11 @@ fn allocate_refuses_a_limits_file_by_the_field_name_with_no_connection() {
 
 /// `allocate` at a local port where nothing listens ends at 3 with the line of no outcome, for a
 /// change that expects version 0 and one that expects version 1, and `allocation` there ends at 1
-/// with nothing written. Rejects a failed connection read as the allocation's refusal of a change,
-/// at 1, also one read as no allocation, which a change that expects 1 would take for version 0.
+/// with the connection's line and nothing written; at an address that is no `host:port`,
+/// `allocate` ends at 1 with the address's refusal. Rejects a failed connection read as the
+/// allocation's refusal of a change, at 1, also one read as no allocation, which a change that
+/// expects 1 would take for version 0, and a malformed address read as no outcome, which the same
+/// command again never settles.
 #[test]
 fn allocate_with_no_connection_ends_at_3_with_no_outcome() {
     let dir = TempDir::new();
@@ -273,21 +279,27 @@ fn allocate_with_no_connection_ends_at_3_with_no_outcome() {
         file.to_str().expect("a UTF-8 path"),
         dir.path().join("out.json"),
     );
-    let address = nothing_listens();
+    let address = nothing_listens().to_string();
     let line =
         "factory-runtime: no outcome in 15s; the same command again or allocation settles it\n";
     for expect in ["0", "1"] {
-        let output = run_at(address, &["allocate", "--file", file, "--expect", expect]);
+        let output = run_at(&address, &["allocate", "--file", file, "--expect", expect]);
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!((output.status.code(), stderr.as_ref()), (Some(3), line));
     }
     let output = run_at(
-        address,
+        &address,
         &["allocation", "--out", out.to_str().expect("a UTF-8 path")],
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{stderr}");
+    let named = format!("factory-runtime: no connection to the Temporal server at {address}: ");
+    assert!(stderr.starts_with(&named), "{stderr}");
     assert!(!out.exists());
+    let output = run_at("127.0.0.1", &["allocate", "--file", file, "--expect", "1"]);
+    let refused = "factory-runtime: TEMPORAL_ADDRESS is not an address of the form host:port\n";
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!((output.status.code(), stderr.as_ref()), (Some(1), refused));
 }
 
 /// The usage names the allocation's two commands in their forms. Rejects a usage that leaves

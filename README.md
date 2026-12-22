@@ -558,11 +558,12 @@ duty. `allocate` ends:
   set;
 - at 3, with `no outcome in 15s; the same command again or allocation settles it`, where it still
   stands at n or no value came: no worker, no connection, the 15 seconds spent, or a read the
-  engine refused as busy, as one read beside another that waits for the same task is, or not
-  ready, as a read of a paused allocation is;
+  engine refused as busy, as one read beside another that waits for the same task is, or as not
+  ready, as while the allocation's task keeps failing, or rejected for a paused allocation;
 - at 1, with `expected version <n>, the allocation stands at version <v>`, otherwise, also at
   n+1 with other limits, and with `the allocation of this namespace has ended` where it has
-  ended. No allocation reads as version 0. A malformed `TEMPORAL_ADDRESS` ends it at 1 as well.
+  ended. No allocation reads as version 0. An unset or empty `TEMPORAL_ADDRESS` or
+  `TEMPORAL_NAMESPACE`, or an address that is no `host:port`, ends it at 1 as well.
 
 The first change comes ahead of the requests it is to count. A repeat of `allocate`, or
 `allocation`, settles a change only while no further change was accepted behind it: the
@@ -584,7 +585,11 @@ the millisecond, the time of the task that took it:
 - `actual`: for each key with an open duty, each holder's open duties counted as `active`,
   `queued`, `idle` and `blocked`.
 
-The allocation never ends by itself. One ended from outside, as by a termination, refuses each
+The allocation never ends by itself, and its history grows by one signal a change, a repeat and
+a refused change among them: behind 10,000 signals the pinned server refuses each further one,
+and `allocate` ends at 3 each time, which no repeat settles; and a history past the server's size
+limit, near 260 changes of the largest files, the server ends, as its source reads and no check
+runs. One ended from outside, as by a termination, refuses each
 change and its read-out with the line of an ended allocation while the engine keeps the closed
 run, as long as the namespace's retention. Behind that, a first change starts a new allocation
 with an empty record, which the engine's source shows and no check runs, with three limits: the

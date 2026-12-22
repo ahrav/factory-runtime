@@ -145,19 +145,77 @@ pub enum Standing {
 /// Reads the allocation of the client's namespace out by one query of the run that the id alone
 /// names, which the engine refuses where that run is not open.
 pub async fn read_allocation(client: &Client) -> Standing {
-    use WorkflowExecutionStatus::{
-        Canceled, Completed, ContinuedAsNew, Failed, Terminated, TimedOut,
-    };
     let handle = client.get_workflow_handle::<Allocation>(ALLOCATION_ID);
     let options = WorkflowQueryOptions::builder()
         .reject_condition(QueryRejectCondition::NotOpen)
         .build();
-    match handle.query(Allocation::allocation, (), options).await {
+    standing(handle.query(Allocation::allocation, (), options).await)
+}
+
+/// What the query's end says: a refusal for a closed run is an ended allocation, and one for a
+/// paused run, or a refusal that names no status, is no read-out, as every other error is but
+/// the engine's word that it holds no such run.
+fn standing(queried: Result<String, WorkflowQueryError>) -> Standing {
+    use WorkflowExecutionStatus::{
+        Canceled, Completed, ContinuedAsNew, Failed, Terminated, TimedOut,
+    };
+    match queried {
         Ok(text) => Standing::Read(text),
         Err(WorkflowQueryError::NotFound(_)) => Standing::Absent,
         Err(WorkflowQueryError::Rejected {
             status: Some(Completed | Failed | Canceled | Terminated | ContinuedAsNew | TimedOut),
         }) => Standing::Ended,
         Err(_) => Standing::Unknown,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each end of the query by hand: a read-out is read; the engine's word that it holds no run
+    /// is no allocation; a refusal for each closed status is an ended one; a refusal for a paused
+    /// run, one with no status, a busy or not-ready status and a failed query are no read-out.
+    /// Rejects a paused run read as ended, where its change still stands and applies behind the
+    /// pause, and a refused or failed read taken for no allocation, which a change that expects
+    /// 1 or more would end at 1 as version 0.
+    #[test]
+    fn the_query_s_end_says_whether_an_allocation_stands() {
+        use temporalio_client::tonic::Status;
+        use WorkflowExecutionStatus::*;
+        let rejected = |status| Err(WorkflowQueryError::Rejected { status });
+        let closed = [
+            Completed,
+            Failed,
+            Canceled,
+            Terminated,
+            ContinuedAsNew,
+            TimedOut,
+        ];
+        for status in closed {
+            assert_eq!(
+                standing(rejected(Some(status))),
+                Standing::Ended,
+                "{status:?}"
+            );
+        }
+        let unknown = [
+            rejected(Some(Paused)),
+            rejected(None),
+            Err(WorkflowQueryError::Rpc(Status::resource_exhausted("busy"))),
+            Err(WorkflowQueryError::Rpc(Status::failed_precondition(
+                "not ready",
+            ))),
+            Err(WorkflowQueryError::Rpc(Status::invalid_argument(
+                "query failed",
+            ))),
+        ];
+        for queried in unknown {
+            let row = format!("{queried:?}");
+            assert_eq!(standing(queried), Standing::Unknown, "{row}");
+        }
+        let absent = Err(WorkflowQueryError::NotFound(Status::not_found("no run")));
+        assert_eq!(standing(absent), Standing::Absent);
+        assert_eq!(standing(Ok("{}".into())), Standing::Read("{}".into()));
     }
 }

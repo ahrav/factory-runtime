@@ -67,6 +67,12 @@ fn read_out(dir: &Path, at: &str, name: &str, (leads, held, spare): (u64, u64, u
     )
 }
 
+/// The end of a client's `call`, which the case fails where it has not come at `until`.
+async fn within<T>(until: Instant, call: impl std::future::Future<Output = T>) -> T {
+    let ended = tokio::time::timeout_at(until.into(), call).await;
+    ended.unwrap_or_else(|_| panic!("a call of the client did not end in time"))
+}
+
 /// The path that a change's signal carries, where `event` is one.
 fn signalled(event: &HistoryEvent) -> Option<String> {
     let Some(Attributes::WorkflowExecutionSignaledEventAttributes(signal)) = &event.attributes
@@ -130,9 +136,10 @@ impl Case {
             task_queue_type: TaskQueueType::Workflow as i32,
             ..Default::default()
         };
+        let mut client = self.client.clone();
         loop {
-            let described = (self.client.clone())
-                .describe_task_queue(tonic::Request::new(request.clone()))
+            let describe = client.describe_task_queue(tonic::Request::new(request.clone()));
+            let described = within(until, describe)
                 .await
                 .expect("describe the task queue");
             if !described.into_inner().pollers.is_empty() {
@@ -204,7 +211,7 @@ async fn of_two_changes_that_expect_version_0_one_stands_and_the_other_is_refuse
 
     case.start_worker();
     let events = loop {
-        let events = case.history(ALLOCATION_ID).await;
+        let events = within(until, case.history(ALLOCATION_ID)).await;
         if events
             .iter()
             .any(|e| e.event_type() == EventType::WorkflowTaskCompleted)
@@ -270,7 +277,8 @@ async fn an_allocation_that_no_worker_answers_writes_no_read_out() {
         text,
         expect: 0,
     };
-    assert_eq!(send_change(&case.client, &change).await, Some(()));
+    let sent = within(until, send_change(&case.client, &change)).await;
+    assert_eq!(sent, Some(()));
     let unanswered = "factory-runtime: no worker gave the allocation in 15s\n";
     let read = case.allocation("allocation", until).await;
     assert_eq!(read, (1, unanswered.into()));
@@ -303,7 +311,7 @@ async fn an_ended_allocation_refuses_each_change_and_its_read_out() {
 
     let first = case.allocated("first", "limits.json", 0, until).await;
     assert_eq!(first, (0, "allocation: version 1\n".into()));
-    let events = case.history(ALLOCATION_ID).await;
+    let events = within(until, case.history(ALLOCATION_ID)).await;
     let opened: Vec<EventType> = events
         .iter()
         .take(2)
@@ -327,22 +335,18 @@ async fn an_ended_allocation_refuses_each_change_and_its_read_out() {
     };
     let unread = RawValue::new(vec![payload]);
     let options = WorkflowSignalOptions::default();
-    handle
-        .signal(Allocation::change, unread, options)
-        .await
-        .expect("send the payload");
+    let signal = handle.signal(Allocation::change, unread, options);
+    within(until, signal).await.expect("send the payload");
     let second = case.allocated("second", "limits.json", 1, until).await;
     assert_eq!(second, (0, "allocation: version 2\n".into()));
     let failed = |e: &HistoryEvent| e.event_type() == EventType::WorkflowTaskFailed;
-    assert!(
-        !case.history(ALLOCATION_ID).await.iter().any(failed),
-        "a task failed"
-    );
+    let events = within(until, case.history(ALLOCATION_ID)).await;
+    assert!(!events.iter().any(failed), "a task failed");
 
     let reason = "the case ends the allocation from outside";
     let options = WorkflowTerminateOptions::builder().reason(reason).build();
-    handle
-        .terminate(options)
+    let terminate = handle.terminate(options);
+    within(until, terminate)
         .await
         .expect("terminate the allocation");
     let ended = "factory-runtime: the allocation of this namespace has ended\n";
