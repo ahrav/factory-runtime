@@ -18,8 +18,8 @@ bits only while that file holds the accepted request's bytes, a file its read an
 owner read and no execute bit, a directory with owner `rwx` and with search where read stands,
 narrowed by the creating thread's umask, or by 077 where the thread reports none; where the file at
 the request's path cannot be read or holds other bytes, the entry is its owner's alone. An
-instruction laid in the place of a lower version's takes only the bits that both that mode and the
-instruction that stood there hold. A mode short of owner `rwx` for a directory the worker creates
+instruction laid in the place of a lower version's takes only the bits that both the mode it would
+take as a new file and the instruction that stood there hold, and not the standing one's group. A mode short of owner `rwx` for a directory the worker creates
 in, or of owner read for a file it reads back, is refused ahead of that entry. A parent's default
 ACL, under which the kernel applies no umask, can narrow an entry further. Equal bits do not copy
 the request file's group, its access lists or the rights to traverse its path, and a shared `runs`

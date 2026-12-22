@@ -211,12 +211,14 @@ thread's umask masks, or 077 where the thread reports none; a file that a comman
 command's mode. Where the request file's path names no regular file when an entry is created, or
 the file there cannot be read or holds other bytes than the accepted text, the entry is its owner's
 alone: 600 or 700, less the umask's bits. An instruction that a laying puts in the place of a lower
-version's takes only the bits that both that mode and the instruction that stood there hold. A
-default ACL of the parent, under which the kernel applies no umask, can narrow an entry further,
-and equal bits carry neither the request file's group nor its ACL. A mode short of owner `rwx`
-for a directory the worker creates in, or of owner read for a file it reads back, as a umask of
-0200, 0100 or 0400 leaves, fails the operation ahead of that entry, with the path, the mode and
-the umask in the failure; an equal file that stands still counts as written.
+version's takes only the bits that both the mode it would take as a new file and the instruction
+that stood there hold, and the laying worker's group, not the standing one's. A default ACL of the
+parent, under which the kernel applies no umask, can narrow an entry further, and equal bits carry
+neither the request file's group nor its ACL. A mode to be handed that lacks owner `rwx` for a
+directory the worker creates in, or owner read for a file it reads back, as the umask 0200, 0100
+or 0400 of its thread leaves it, fails the operation ahead of that entry, with the path, the mode
+and the mask in the failure, which the engine's history holds; an equal file that stands still
+counts as written.
 
 An update's files are written to survive a killed process. Behind a loss of power the runtime
 holds to the least that `fsync(2)` promises: a file's content is durable once the file was synced,

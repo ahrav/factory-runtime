@@ -1,9 +1,10 @@
-## 2026-12-22: A replaced instruction keeps no wider bits than the one that stood, and a mode the worker cannot use is refused ahead of its entry
+## 2026-12-21: A replaced instruction keeps no wider bits than the one that stood, and a mode the worker cannot use is refused ahead of its entry
 
 **Decision:** where a laying puts this holder's instruction in the place of
 its own lower version's, `replace` looks the standing entry up with no link
 followed ahead of staging and creates the staging file at the bits that both
-the mode handed and the standing instruction's access bits hold; another
+the mode handed and the standing instruction's access bits hold, and the
+laying worker's group, not the standing one's; another
 entry at the name is refused, a lookup error other than `NotFound` is
 reported, and a missing one takes the mode handed. An instruction that
 already holds this version's bytes settles with no staging and keeps its
