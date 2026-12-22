@@ -139,16 +139,18 @@ impl World {
     /// Runs the check of the tree under test with `arguments` in `dir` of the repository, under
     /// each shell, holds each run to `status`, and returns what each printed on its two streams.
     /// The caller's zone is nine hours ahead of UTC, and no instant of the check follows it. The
-    /// caller also has git read each path as its literal text, and no path of the check follows it.
+    /// caller also has git read each path by each of three other rules, and no path follows one.
     fn runs(&self, dir: &str, arguments: &[&str], status: i32) -> Vec<(String, String)> {
         let dirs = std::env::var_os("PATH").expect("a PATH stands");
         let stands = |name: &str| std::env::split_paths(&dirs).any(|dir| dir.join(name).is_file());
+        let shells = SHELLS.iter().filter(|(shell, _)| stands(shell));
+        let paths = ["LITERAL", "GLOB", "ICASE"];
         let mut printed = Vec::new();
-        for (shell, options) in SHELLS.iter().filter(|(shell, _)| stands(shell)) {
-            println!("under {shell}: {arguments:?}");
+        for ((shell, options), path) in shells.flat_map(|shell| paths.map(|path| (shell, path))) {
+            println!("under {shell}, {path}: {arguments:?}");
             let output = command(shell, &self.dir.path().join(dir))
                 .env("TZ", "JST-9")
-                .env("GIT_LITERAL_PATHSPECS", "1")
+                .env(format!("GIT_{path}_PATHSPECS"), "1")
                 .args(*options)
                 .arg(tree().join("release/status.sh"))
                 .args(arguments)
@@ -395,6 +397,8 @@ fn a_withdrawal_that_breaks_the_tables_form_reads_missing() {
         format!("v0.1.0\t{pin}\trelease\twithdrawn\tissue 7"),
         format!("0.2.0\t{}\trelease\twithdrawn\tissue 7", &pin[..39]),
         format!("0.2.0\t{other}\trelease\twithdraw\tissue 7"),
+        format!("0.2.0\t{other}\trelease\twithdrawn\tissue 7\tmore"),
+        format!("0.2.0\t{other}\trelease\twithdrawn\t"),
     ];
     let missing = "result: missing. It grants no use.";
     for row in &rows {
@@ -522,6 +526,8 @@ fn what_does_not_stand_reads_missing() {
         ("release/status.tsv", "", ""),
         (records, "", ""),
         (records, "platform", "target"),
+        (records, "Linux aarch64", ""),
+        (records, "checks.md", "checks.md\tmore"),
     ] {
         let world = World::new();
         let file = world.dir.path().join(table);
