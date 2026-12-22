@@ -1064,12 +1064,13 @@ impl Record {
                 let wait = WAITS[ahead.iter().filter(failed).count().min(WAITS.len()) - 1];
                 last.ended_at.map(|Moment(end)| end + wait)
             });
-            // An entry opens in the task that read the end of the one before it or, behind a
-            // failed one of its kind, in the first task at or behind its due moment, so no entry
-            // of a later millisecond than the due moment's stands ahead of its start, the end of
-            // the one before it among them; one of the due moment's own millisecond may.
+            // An entry opens at the later of two moments, the end of the one before it and, behind
+            // a failed one of its kind, the first task at or behind its due moment. Where that end
+            // is the later, as a read of absent behind an application's due moment is, its own task
+            // opens the entry. Else no entry of a later millisecond than the due moment's stands
+            // ahead of its start; one of the due moment's own millisecond may.
             let ended = before.and_then(|p| p.ended_at);
-            let on_time = ended.is_some_and(|Moment(end)| match due {
+            let on_time = ended.is_some_and(|Moment(end)| match due.filter(|due| end <= *due) {
                 Some(due) => due <= start.0 && !stated.iter().any(|at| due < *at && *at < start.0),
                 None => end == start.0,
             });
