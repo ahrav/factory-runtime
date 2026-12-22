@@ -3001,6 +3001,116 @@ fn a_read_and_an_application_behind_a_failed_one_stand_at_their_due_moments() {
     refused_at_actions(&edited(&text, &started("04.500"), &started("05.000")));
 }
 
+/// Group 1, the break that issue 135's wait makes in the read-in: a checkpoint written ahead of
+/// the wait, whose record holds a retry, is refused. Three records that such a build wrote at a
+/// safe pause, each with its retries in the task that read the end before them: `kai`'s install
+/// failed at 5.25 s, 5.5 s and 5.75 s, each retry at the failed end; the read failed at 4.25 s,
+/// 5.25 s and 6.25 s, likewise; and the application failed at 3 s, the read behind it found the
+/// change absent at 3.25 s, and the second application started at that read's end and completed
+/// the update. `next` refuses each with one line, held whole, and each reads in once its retries
+/// stand at their due moments. Rejects a read-in that takes the earlier form beside its own for
+/// any of the three kinds.
+#[test]
+fn a_checkpoint_written_ahead_of_the_wait_whose_record_holds_a_retry_is_refused() {
+    let absent = (VERIFIED_MD.0, VERIFIED_MD.1, "- found: absent\n");
+    let applied = (
+        "/updates/runs/form-1/apply/attempt-2/evidence.md",
+        "apply-2.md",
+        "Added the row.\n",
+    );
+    let present = (
+        "/updates/runs/form-1/verify/attempt-2/evidence.md",
+        "verify-2.md",
+        "- revision: 4f2c\n- found: present\n",
+    );
+    let read = |copy: (&str, &str, &str), revision: Option<&str>, found: &str| Reading {
+        evidence: copy.0.into(),
+        revision: revision.map(str::to_owned),
+        found: Some(found.to_owned()),
+    };
+    let ends = [
+        (Event::answer_of(br#"{"name": "ada"}"#), "02.000"),
+        (
+            Event::Applied {
+                number: 1,
+                ended: Acted::Failed(None),
+            },
+            "03.000",
+        ),
+        (
+            Event::Verified {
+                number: 2,
+                ended: Read::Failed(Some(read(absent, None, "absent"))),
+            },
+            "03.250",
+        ),
+        (Event::Due(record::Deadline::Attempt), "04.000"),
+        (
+            Event::Applied {
+                number: 3,
+                ended: Acted::Completed(applied.0.into()),
+            },
+            "04.250",
+        ),
+        (
+            Event::Verified {
+                number: 4,
+                ended: Read::Passed(read(present, Some("4f2c"), "present")),
+            },
+            "04.500",
+        ),
+        (Event::Replied { ok: true }, "04.500"),
+    ];
+    let start = Record::read_in(&awaiting()).expect("the awaited answer reads in");
+    let applied_again = ends.into_iter().fold(start, |record, (event, at)| {
+        let at = moment(&format!("2026-01-01T00:00:{at}Z"));
+        record::task(record, vec![event], at)
+    });
+    let installs = [
+        ("06.250", "05.250"),
+        ("06.500", "05.500"),
+        ("08.500", "05.500"),
+        ("08.750", "05.750"),
+    ];
+    let reads = [
+        ("05.250", "04.250"),
+        ("06.250", "05.250"),
+        ("08.250", "05.250"),
+        ("09.250", "06.250"),
+    ];
+    let records = [
+        (install_failed(), &installs[..], vec![ADA_MD]),
+        (
+            applied_again.read_out(),
+            &[("04.000", "03.250")],
+            vec![ADA_MD, absent, applied, present],
+        ),
+        (
+            failed_verification(),
+            &reads,
+            vec![ADA_MD, APPLIED_MD, VERIFIED_MD],
+        ),
+    ];
+    for (text, moves, copies) in records {
+        Record::read_in(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+        let earlier = moves.iter().fold(text, |text, (from, to)| {
+            edited(&text, &format!(":{from}Z"), &format!(":{to}Z"))
+        });
+        let dir = checkpoint(&earlier, &copies);
+        let line = format!(
+            "{}/record.json: field `actions`: expected one action open at a time, an install at \
+             each later version's step and its retries behind it, an application under each \
+             counted answer, behind a read that found the change absent where one came before, a \
+             read behind an application, each behind a failed one of its kind in the first task \
+             at or behind its due moment, each in the holder's name under a version that stood at \
+             its start, no more attempts than a version allows, the stage's entry open or its \
+             next attempt awaited, and what each wrote and found as its end gives it",
+            dir.path().display()
+        );
+        refused(&next(dir.path(), &[]), &line);
+    }
+}
+
 /// Group 3, issue 29's records by the built binary. The duty whose install failed keeps nothing
 /// but its timers open: ahead of the duty's deadline `next` refuses it, since no line states a
 /// duty that waits for a further version or its deadline; behind the duty's deadline it prints
