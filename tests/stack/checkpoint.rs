@@ -101,8 +101,8 @@ fn keeps(set: &Value, out: &Value) {
 /// under version 2 completes the update inside the first acceptance's deadline with the change
 /// once; a second resume finds the result. `behind`: the shipped applier makes the change behind
 /// the export, the resume's read finds it, the update stands at the assignment, and the owner's
-/// answer under version 2 completes it with the change once; a second resume meanwhile finds the
-/// id held. `stale`: the target stores version 3 ahead of the resume, which ends at status 1 with
+/// answer under version 2 completes it with the change once; a second resume meanwhile is refused
+/// by the first one's install and the instruction laid behind it. `stale`: the target stores version 3 ahead of the resume, which ends at status 1 with
 /// a closed record, no result and no instruction anew. Rejects a resume that keeps the version,
 /// one that counts the deadlines from its own start, one that applies with no read, one that
 /// names a holder who never answered, and a stale one that writes a result.
@@ -202,15 +202,19 @@ async fn three_duties_move_between_two_installations() {
     assert!(!case.path("result.json").exists());
     let (status, printed, said) = case.resume("again", behind.until).await;
     assert_eq!((status, printed.as_str()), (Some(1), ""));
-    let held = format!(
-        "factory-runtime: request {id} did not start: the namespace {} holds an open update of \
-         this id",
-        case.namespace
-    );
-    assert!(
-        said.starts_with(&held) && said.lines().count() == 1,
-        "{said}"
-    );
+    let files = [
+        (
+            format!("assignments/ada/{id}.md"),
+            " 2, for the holder ada,",
+        ),
+        (format!("runs/{id}/install/attempt-1/instruction.md"), " 2,"),
+    ];
+    assert_eq!(said.lines().count(), files.len(), "{said}");
+    for (line, (file, states)) in said.lines().zip(files) {
+        let file = case.path(&file).display().to_string();
+        let start = format!("factory-runtime: {file}: it states authority version{states} above");
+        assert!(line.starts_with(&start), "{said}");
+    }
     case.answer_as(id, "ada", 2, behind.until).await;
     case.closed(id, behind.until).await;
     let result = case.result(id);
@@ -248,7 +252,8 @@ async fn three_duties_move_between_two_installations() {
 }
 
 /// A resume on a namespace with no worker ends at status 3 at its call timeout, which the usage
-/// states as 15 seconds, and says that `record` settles it. The request's deadline has passed by
+/// states as 15 seconds, and says that `record` settles it; a second resume, with nothing of the
+/// first in the duty's trees yet, finds the id held. The request's deadline has passed by
 /// then, so the worker that starts behind it closes the duty: the record takes version 2 with no
 /// holder, installs it and reads, and the result fails at the assignment in no name, with no
 /// deadline armed anew. Rejects a wait past the timeout, one that reads as a refusal, and a late
@@ -267,6 +272,17 @@ pub(super) async fn a_resume_with_no_worker_ends_at_3_and_record_settles_a_late_
          answers\n"
     );
     assert_eq!((status, printed.as_str(), said), (Some(3), "", line));
+    let (status, printed, said) = late.case.resume("again", until).await;
+    let held = format!(
+        "factory-runtime: request {id} did not start: the namespace {} holds an open update of \
+         this id",
+        late.case.namespace
+    );
+    assert_eq!((status, printed.as_str()), (Some(1), ""));
+    assert!(
+        said.starts_with(&held) && said.lines().count() == 1,
+        "{said}"
+    );
     late.case.start_worker();
     let closed = |out: &Value| out["result"].is_object();
     let out = read_out(&late.case, id, closed, until).await;

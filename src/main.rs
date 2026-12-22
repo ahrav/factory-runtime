@@ -59,7 +59,7 @@ const USAGE: &str = "usage:
   factory-runtime transfer --request <id> --to <name> --expect <n>
   factory-runtime record --request <id> --out <file>
   factory-runtime export --request <id> --to <dir>
-  factory-runtime next --from <dir> [--at <time>]
+  factory-runtime next --from <dir> [--at <time>] [--trees]
   factory-runtime resume --from <dir>
   factory-runtime --help
 The server is the one TEMPORAL_ADDRESS names, in the namespace TEMPORAL_NAMESPACE names; the
@@ -98,12 +98,15 @@ record: writes the update's record as a worker returns it, and waits up to 15 se
 export: writes the checkpoint directory --to names, which must not stand, at a safe pause of
 the update, and refuses outside one.
 next: reads the checkpoint directory --from names with no server and prints the next safe
-action at --at, a time of the form YYYY-MM-DDTHH:MM:SS.mmmZ, the present moment by default.
+action at --at, a time of the form YYYY-MM-DDTHH:MM:SS.mmmZ, the present moment by default. It
+speaks of the set alone; with --trees it adds one line for each instruction under assignments/
+and runs/<id>/ beside the result that states an authority version above the set's.
 resume: starts the duty of the checkpoint directory --from names on a server that knows no
 update of its id, under the next authority version and the original deadlines, and restores no
 file. It ends at 0 once the install of that version returned, or with nothing started where the
 update is closed; at 1 where it refuses, in this order: a set that is not whole, a record
-outside a safe pause, a result that stands and that the set lacks, a clock behind the record's
+outside a safe pause, a result that stands and that the set lacks, an instruction beside the
+result that states a version above the set's, one line for each, a clock behind the record's
 last moment, an update of the id on the server, a start the update refused, an install the
 target refused; and at 3 with no outcome in 15 seconds, which record settles.";
 
@@ -119,9 +122,13 @@ fn main() -> ExitCode {
     // `next` reads a directory alone, so it is dispatched ahead of the runtime's start: no
     // setting of the runtime bears on it, and its usage error keeps status 2.
     let ran = match args.as_slice() {
-        ["next", "--from", dir] => next(Path::new(dir), None),
-        ["next", "--from", dir, "--at", at] => next(Path::new(dir), Some(at)),
-        ["next", ..] => return refuse_usage(&usage_fault(&args)),
+        ["next", rest @ ..] => match rest {
+            ["--from", dir] => next(Path::new(dir), None, false),
+            ["--from", dir, "--at", at] => next(Path::new(dir), Some(at), false),
+            ["--from", dir, "--trees"] => next(Path::new(dir), None, true),
+            ["--from", dir, "--at", at, "--trees"] => next(Path::new(dir), Some(at), true),
+            _ => return refuse_usage(&usage_fault(&args)),
+        },
         _ => serve(&args),
     };
     match ran {
@@ -201,7 +208,7 @@ fn usage_fault(args: &[&str]) -> String {
         ["transfer", ..] => "transfer takes --request <id> --to <name> --expect <n>".to_owned(),
         ["record", ..] => "record takes --request <id> --out <file>".to_owned(),
         ["export", ..] => "export takes --request <id> --to <dir>".to_owned(),
-        ["next", ..] => "next takes --from <dir> [--at <time>]".to_owned(),
+        ["next", ..] => "next takes --from <dir> [--at <time>] [--trees]".to_owned(),
         ["resume", ..] => "resume takes --from <dir>".to_owned(),
         [other, ..] => format!(
             "`{}` is none of the commands worker, request, answer, transfer, record, export, \
@@ -900,7 +907,9 @@ async fn export(id: &str, to: &Path) -> Result<ExitCode, String> {
 /// engine recorded, at 1 with one line where it refuses, and at 3 where `RESUME_TIMEOUT` passes
 /// or the start's call fails with no outcome: the update can have started all the same.
 async fn resume(dir: &Path) -> Result<ExitCode, String> {
-    let record = checkpoint::resumable(dir)?;
+    // Each line of a set that is behind stands behind the program's name, as every refusal does.
+    let named = |lines: String| lines.replace('\n', "\nfactory-runtime: ");
+    let record = checkpoint::resumable(dir).map_err(named)?;
     let (id, version) = (record.request().id(), record.version() + 1);
     if record.stage().is_none() {
         let ended = record.ended().unwrap_or_default();
@@ -1034,19 +1043,23 @@ fn publish(out: &Path, name: &OsStr, result: &Path, text: &str) -> Result<bool, 
 }
 
 /// Prints the next safe action of the checkpoint at `dir` at the moment `at`, the present moment
-/// where none is given, read behind the check of the set. It reads the directory alone: it calls
-/// no connection, starts nothing and changes no file.
-fn next(dir: &Path, at: Option<&str>) -> Result<ExitCode, String> {
+/// where none is given, read behind the check of the set, and behind it, where `trees` asks for
+/// them, the lines of [`checkpoint::behind`]. It reads the directory and those trees alone: it
+/// calls no connection, starts nothing and changes no file.
+fn next(dir: &Path, at: Option<&str>, trees: bool) -> Result<ExitCode, String> {
     let parsed = |text: &str| {
         parse_rfc3339(text).ok_or_else(|| {
             format!("--at: expected a time of the form {MOMENT_FORM}, found {text:?}")
         })
     };
     let at = at.map(parsed).transpose()?;
-    print!(
-        "{}",
-        checkpoint::next(dir, || at.unwrap_or_else(SystemTime::now))?
-    );
+    let mut lines = checkpoint::next(dir, || at.unwrap_or_else(SystemTime::now))?;
+    if trees {
+        for line in checkpoint::behind(&checkpoint::check(dir)?)? {
+            lines.push_str(&(line + "\n"));
+        }
+    }
+    print!("{lines}");
     Ok(ExitCode::SUCCESS)
 }
 

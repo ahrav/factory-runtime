@@ -31,7 +31,7 @@ const USAGE: &str = "usage:
   factory-runtime transfer --request <id> --to <name> --expect <n>
   factory-runtime record --request <id> --out <file>
   factory-runtime export --request <id> --to <dir>
-  factory-runtime next --from <dir> [--at <time>]
+  factory-runtime next --from <dir> [--at <time>] [--trees]
   factory-runtime resume --from <dir>
   factory-runtime --help
 The server is the one TEMPORAL_ADDRESS names, in the namespace TEMPORAL_NAMESPACE names; the
@@ -70,12 +70,15 @@ record: writes the update's record as a worker returns it, and waits up to 15 se
 export: writes the checkpoint directory --to names, which must not stand, at a safe pause of
 the update, and refuses outside one.
 next: reads the checkpoint directory --from names with no server and prints the next safe
-action at --at, a time of the form YYYY-MM-DDTHH:MM:SS.mmmZ, the present moment by default.
+action at --at, a time of the form YYYY-MM-DDTHH:MM:SS.mmmZ, the present moment by default. It
+speaks of the set alone; with --trees it adds one line for each instruction under assignments/
+and runs/<id>/ beside the result that states an authority version above the set's.
 resume: starts the duty of the checkpoint directory --from names on a server that knows no
 update of its id, under the next authority version and the original deadlines, and restores no
 file. It ends at 0 once the install of that version returned, or with nothing started where the
 update is closed; at 1 where it refuses, in this order: a set that is not whole, a record
-outside a safe pause, a result that stands and that the set lacks, a clock behind the record's
+outside a safe pause, a result that stands and that the set lacks, an instruction beside the
+result that states a version above the set's, one line for each, a clock behind the record's
 last moment, an update of the id on the server, a start the update refused, an install the
 target refused; and at 3 with no outcome in 15 seconds, which record settles.
 ";
@@ -429,7 +432,7 @@ fn a_misuse_is_named_on_the_last_line_behind_the_usage() {
             ["next", "--at", "2026-01-01T00:00:00.000Z"]
                 .map(OsStr::new)
                 .to_vec(),
-            "next takes --from <dir> [--at <time>]",
+            "next takes --from <dir> [--at <time>] [--trees]",
         ),
         (
             words("resume --from set --at now"),

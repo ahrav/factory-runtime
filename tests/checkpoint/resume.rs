@@ -7,6 +7,7 @@
 //! returns at 10.75 s and its read ends at 11 s.
 
 use super::*;
+use factory_runtime::update::{applier_instruction, assignment_instruction, install_instruction};
 use factory_runtime::workflow::Input;
 use temporalio_common::data_converters::{
     GenericPayloadConverter, PayloadConverter, SerializationContext, SerializationContextData,
@@ -582,7 +583,126 @@ fn a_resume_refuses_by_the_callers_files_ahead_of_any_connection() {
     }
 }
 
-/// The update's input by the engine's own converter: the request's object and the object with
+/// Lays `text` at `file` of `place`, last written at 200 s, behind the acceptance.
+fn lay_at(place: &TempDir, file: &str, text: &str) {
+    let path = place.path().join(file);
+    fs::create_dir_all(path.parent().expect("a directory")).expect("lay the directories");
+    fs::write(&path, text).expect("write the file");
+    let file = fs::File::options().write(true).open(&path);
+    let written = file.and_then(|file| file.set_modified(moment(&t("150"))));
+    written.expect("set the file's time");
+}
+
+/// The document's hand check of the same, run in the result's directory: the versions that both
+/// trees state, beside the set's.
+const TREES_BY_HAND: &str = "grep -H '^- authority: ' assignments/*/<id>.md \
+    runs/<id>/install/attempt-*/instruction.md runs/<id>/apply/attempt-*/instruction.md\n    \
+    jq .authority_version <dir>/record.json";
+
+/// A set that the duty's own trees show to be behind is refused at status 1 with one line for
+/// each instruction there that states a version above the set's, and `next --trees` prints the
+/// same lines behind its own, where `next` alone speaks of the set. The trees: a transfer to
+/// `kai` behind the export, its install and `kai`'s instruction under version 2; then `kai`'s
+/// application as well; then a first resume's install alone, at the version the second would
+/// raise. Passed over: files at the set's own version, another duty's of a higher one, a file
+/// that states none, and a name with no file of the duty. The document's hand check names the
+/// same files. With nothing above the set's version the resume goes on to the connection, and a
+/// file that does not read is refused by name. Rejects a resume that installs the transfer's own
+/// version, which the target admits as equal, and gives the duty back to the holder it removed,
+/// one that asks for two versions above, and a `next` that reads the trees unasked.
+#[test]
+fn a_set_that_the_dutys_own_trees_show_to_be_behind_is_refused_with_each_file_named() {
+    let place = TempDir::new();
+    let dir = placed(&place, &awaiting(), &[ADA_MD]);
+    let record = fs::read_to_string(dir.path().join("record.json")).expect("read the record");
+    let request = record::request_of(&record).expect("the request reads");
+    let line = |file: &str, states: &str| {
+        format!(
+            "{}/{file}: it states authority version {states}, above the set's 1; it was last \
+             written at 2026-01-01T00:02:30.000Z, and the set's accepted_at is \
+             2026-01-01T00:00:00.000Z",
+            place.path().display()
+        )
+    };
+    let connects = |dir: &TempDir| {
+        let output = resume(dir.path());
+        let said = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(
+            said.starts_with("factory-runtime: TEMPORAL_ADDRESS"),
+            "{said}"
+        );
+    };
+    let install = |n: u64| install_instruction(&request, n);
+    let (first, second) = (
+        "runs/form-1/install/attempt-1/instruction.md",
+        "runs/form-1/install/attempt-2/instruction.md",
+    );
+    lay_at(
+        &place,
+        "assignments/ada/form-1.md",
+        &assignment_instruction(&request, "ada", 1),
+    );
+    lay_at(&place, "assignments/kai/form-2.md", "- authority: 9\n");
+    lay_at(
+        &place,
+        "assignments/lin/form-1.md",
+        "an instruction of no version\n",
+    );
+    lay_at(&place, first, &install(1));
+    connects(&dir);
+
+    let kai = "assignments/kai/form-1.md";
+    lay_at(&place, kai, &assignment_instruction(&request, "kai", 2));
+    lay_at(&place, second, &install(2));
+    let transferred = [line(kai, "2, for the holder kai"), line(second, "2")];
+    refused(
+        &resume(dir.path()),
+        &transferred.join("\nfactory-runtime: "),
+    );
+    let at = ["--at", "2026-01-01T00:00:10.000Z"];
+    let alone = "next: answer ada version 1\nrevision: none read\n\
+        open: timer request 2026-01-01T00:02:00.000Z\n\
+        open: timer duty 2026-01-01T00:00:20.000Z\nopen: answer ada\n";
+    printed(&next(dir.path(), &at), alone);
+    let lines = format!("{alone}{}\n", transferred.join("\n"));
+    printed(&next(dir.path(), &[&at[..], &["--trees"]].concat()), &lines);
+
+    let applied = "runs/form-1/apply/attempt-1/instruction.md";
+    lay_at(&place, applied, &applier_instruction(&request, 2));
+    let answered = [&transferred[..], &[line(applied, "2")]].concat();
+    refused(&resume(dir.path()), &answered.join("\nfactory-runtime: "));
+    let document = fs::read_to_string(common::tree().join("docs/MIGRATION.md"));
+    assert!(document.expect("read the document").contains(TREES_BY_HAND));
+    let set = dir.path().to_str().expect("a UTF-8 path");
+    let by_hand = TREES_BY_HAND
+        .replace("<id>", "form-1")
+        .replace("<dir>", set);
+    let output = Command::new("sh")
+        .args(["-c", &by_hand])
+        .current_dir(place.path())
+        .output()
+        .expect("run the hand check");
+    let told = String::from_utf8(output.stdout).expect("UTF-8 text");
+    let stated = |(file, version): (&str, u64)| format!("{file}:- authority: {version}\n");
+    let ada = "assignments/ada/form-1.md";
+    let files = [(ada, 1), (kai, 2), (first, 1), (second, 2), (applied, 2)];
+    assert_eq!(told, files.map(stated).concat() + "1\n");
+
+    for file in [kai, applied] {
+        fs::remove_file(place.path().join(file)).expect("move the file away");
+    }
+    refused(&resume(dir.path()), &line(second, "2"));
+    fs::remove_file(place.path().join(second)).expect("move the file away");
+    connects(&dir);
+    fs::create_dir(place.path().join(second)).expect("lay a directory");
+    let unread = format!(
+        "{}/{second}: Is a directory (os error 21)",
+        place.path().display()
+    );
+    refused(&resume(dir.path()), &unread);
+}
+
+/// The update's input by the engine's own converter:the request's object and the object with
 /// the one field `record` each decode to their start and encode back to the same bytes, and
 /// a sequence, an object with a field of another name beside the record or beside the request's
 /// two, and a field held twice are each refused, the last three by the field's name. Rejects the

@@ -27,4 +27,5 @@ pub use request::{modes, Request, RequestFile};
 pub(crate) use request::{APPLY, INSTALL, MAX_DEADLINE_SECONDS, VERIFY};
 pub(crate) use result::{publish_once, replace};
 pub use result::{Effect, Outcome, Stage, UpdateResult};
+pub(crate) use runner::INSTRUCTION;
 pub use runner::{run, Failure, RunError};

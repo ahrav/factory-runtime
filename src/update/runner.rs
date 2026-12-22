@@ -21,7 +21,7 @@ use rustix::process::{kill_process_group, waitid, Pid, Signal, WaitId, WaitIdOpt
 use crate::connection::{ADDRESS_VAR, NAMESPACE_VAR};
 
 const ATTEMPT: &str = "attempt-";
-const INSTRUCTION: &str = "instruction.md";
+pub(crate) const INSTRUCTION: &str = "instruction.md";
 const EVIDENCE: &str = "evidence.md";
 const OUTPUT: &str = "output.log";
 

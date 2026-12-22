@@ -652,7 +652,9 @@ the request's deadline is due, or `none` for a closed duty, with the target's re
 none was read, and each item the record keeps open. It refuses a set with a file missing or
 changed with that file named, and a record outside a safe pause with the open item named, a
 closing duty and an action of unknown end that no read behind it settled among them. It
-starts nothing and changes no file. [docs/MIGRATION.md](docs/MIGRATION.md) gives the layout,
+starts nothing and changes no file. It speaks of the set alone; with `--trees` it also prints one
+line for each instruction under `assignments/` and `runs/<id>/` beside the result that states an
+authority version above the set's. [docs/MIGRATION.md](docs/MIGRATION.md) gives the layout,
 what a checkpoint carries, each line, and what a safe pause is.
 
 ## The resume of a checkpoint
@@ -666,7 +668,8 @@ Stop every worker of the installation that the duty leaves first, and resume one
 The resumed update installs its version at the target ahead of anything else, reads the target,
 and goes on as the checkpoint had it. `resume` ends at status 0 once that install returned, or
 with nothing started where the update is closed; at status 1 with one line where it refuses,
-where the server holds an update of the id, or where the target stores a higher version, since
+with one line for each instruction beside the result that states a version above the set's, since
+the duty was raised behind its export, where the server holds an update of the id, or where the target stores a higher version, since
 the checkpoint is then behind; and at status 3 where 15 seconds bring no outcome, which `record`
 settles once a worker answers. [docs/MIGRATION.md](docs/MIGRATION.md) gives what must finish ahead
 of a migration, what the new version fences and what a result says.

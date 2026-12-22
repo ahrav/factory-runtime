@@ -259,7 +259,7 @@ It checks the digests alone; `next` checks the set whole
 
 ### The next safe action
 
-    factory-runtime next --from <dir> [--at <time>]
+    factory-runtime next --from <dir> [--at <time>] [--trees]
 
 `next` checks the set, reads the record in, and refuses a record outside a safe pause with the
 open item named: a duty that is `closing`, whose close's read is to fix the result, a record
@@ -559,8 +559,7 @@ The installation that was left must not take the duty up again: its workers stay
 server and databases go. That is a rule and no mechanism, since that server still holds the open
 update. A later version of the runtime may make the export end the duty where it leaves. Between
 the export and the stop of the workers the duty can move on, and the set does not show it; that
-window stays open. A set is behind once the duty was raised after its export; the operator exports
-again while the installation that wrote the set still answers, and at no later time.
+window stays open, and "A set that is behind" below says what a resume finds of it.
 
 A duty whose working directory is lost, its instructions and its evidence, is not resumed by this
 release of the command.
@@ -587,7 +586,8 @@ no answer counts, and an answer then counts only where it names the raised versi
 `resume` refuses by the caller's own files first, at status 1 with one line and nothing started:
 a set that is not whole, a record outside a safe pause or one that waits for its timers alone, a
 result that stands at the result's path and that the set's record lacks, over an open record or a
-closed one, and a host whose clock is behind the record's last moment. A closed record starts
+closed one, a set that the duty's own trees show to be behind, with one line for each file, and a
+host whose clock is behind the record's last moment. A closed record starts
 nothing and ends at status 0 with a line that says how the update ended
 (`resume::a_resume_refuses_by_the_callers_files_ahead_of_any_connection`). Then it ends at status
 1 where the installation still holds an update of the id, where the update refused its own start,
@@ -616,6 +616,45 @@ the clock of the installation that the duty is resumed on, and the offset betwee
 installations' clocks is the operator's to bound (no case shows two clocks). A resumed duty holds
 each deadline as the checkpoint states it, to the millisecond, so up to one millisecond ahead of
 the deadline of the duty that was exported.
+
+### A set that is behind
+
+A set is behind once the duty was raised after its export, by a transfer, by its deadline's
+handoff, by a close or by a resume. Such a raise installs its version first, on an instruction
+under `runs/<id>/install/`; a holder's instruction under `assignments/` follows only behind that
+install's return, and an application's under `runs/<id>/apply/` behind the answer. Ahead of any
+start `resume` reads these two trees beside the result, and refuses an open set at status 1 where
+an instruction there states a version above the set's. It prints one line for each such file: its
+path, the version it states, the set's version, the file's last writing beside the set's
+`accepted_at`, and the holder where the file is a holder's. No other sign refuses, and no count of
+attempts does (`resume::a_set_that_the_dutys_own_trees_show_to_be_behind_is_refused_with_each_file_named`).
+A second resume of one set is refused so once the first one's install reached the trees
+(`three_duties_move_between_two_installations`).
+
+The lines state what the files hold. They do not say who holds the duty or that a transfer
+completed: a file can be an earlier duty's of the same id, or a resume's own install behind a
+resume that did not end. `next --from <dir> --trees` prints the same lines behind its own; without
+`--trees` it speaks of the set alone. By hand, from the result's directory
+(`resume::a_set_that_the_dutys_own_trees_show_to_be_behind_is_refused_with_each_file_named`):
+
+    grep -H '^- authority: ' assignments/*/<id>.md runs/<id>/install/attempt-*/instruction.md runs/<id>/apply/attempt-*/instruction.md
+    jq .authority_version <dir>/record.json
+
+At a refusal, an operator who has judged a named file foreign moves it away and resumes again.
+Where the file is a resume's own, the way on is `record` and an export from the installation that
+holds the workflow. Else the set is stale: export again, which works only while the installation
+that wrote the set still answers.
+
+What stays open (no case shows these):
+
+- A duty that was raised behind its export, where the raise reached the trees, has no resume from
+  that set. Where the installation that wrote the set is lost, nothing exports again until a later
+  change of the runtime resumes from the place the trees give.
+- A raise that no activity had acted on stands on no disk, so neither the command nor the check by
+  hand shows it, and an empty list does not say that nothing happened. Nor does an empty list on a
+  host whose trees were not carried over.
+- A close has no holder and lays nothing under `assignments/`: only its install shows it.
+- The window between the export and the stop of the workers stays open.
 
 ### What the raise fences
 
