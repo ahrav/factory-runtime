@@ -121,8 +121,8 @@ in UTC with the committer:
   table's landing;
 - a line for each kind asked for: its record's path and platform, and the window of the record's
   run, no older than the commit its row names and no younger than the record's landing;
-- `fault: <word>: <what was read>` for each fault, where the word is `missing`, `withdrawn` or
-  `mismatched`;
+- `fault: <word>: <what was read>` for each fault, where the word is `missing`, `withdrawn`,
+  `mismatched` or `failed`;
 - `result:` last: `current` at status 0, or each fault's word once at status 1. At status 2 no
   check ran, and one line on the standard error says why.
 
@@ -131,6 +131,12 @@ ancestor of it and the two trees differ by files under `release/evidence/v<versi
 step 6 of "The cut" lays the records of a release after v0.1.0. A record of v0.1.0 made at a later
 commit of `main` reads `mismatched`, and its own words say at which commit it was made; a release
 cut by step 6 has each of its records at its commit in this sense.
+
+A record reads `failed` where a row of its table under `Commands` states a status other than 0,
+and the fault names each such command with its status: a record of a run that failed is a true
+record, and the kind's failure. The check reads the table's rows and no other line of a record:
+a status that stands outside the table, and a line that a record reads as over its budget, are
+the reader's to read.
 
 The check grants no use and changes nothing, and nothing that builds the runtime runs it or reads
 the table. `cargo test --locked --test status_check` holds its status and its last line for each

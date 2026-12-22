@@ -2,8 +2,9 @@
 # A reader's check of a pinned release, as docs/RELEASING.md has it under "The status". In a clone
 # of the release's repository it reads the tag and, at `main` as the clone fetched it, the status
 # table, the table of records and the records, and prints what the project states of the release
-# today: current, or one or more of missing, withdrawn and mismatched. It reads no working tree and
-# no clock, changes nothing and grants no use: an adopting factory's own check decides each use.
+# today: current, or one or more of missing, withdrawn, mismatched and failed. It reads no working
+# tree and no clock, changes nothing and grants no use: an adopting factory's own check decides
+# each use.
 #
 #   sh release/status.sh [--ref <ref>] [--platform '<kernel> <arch>'] <version> <commit> [<kind>]...
 #
@@ -127,6 +128,25 @@ formed() {
             exit bad
         }'
 }
+# What a record states of its own run: each row of the table under its heading `Commands`, in the
+# form that docs/RELEASING.md gives under "The records", whose status is not 0, as
+# `<command> at status <status>`, with a comma between two. A record of a run that failed is a true
+# record, and it is the kind's failure.
+stated_failures() { # <the record's path>
+    git cat-file blob "$view:$1" 2>/dev/null | awk -F '|' '
+        { sub(/\r$/, "") }
+        /^## / { commands = $0 == "## Commands"; rows = 0; next }
+        commands && /^\|/ && ++rows > 2 {
+            command = $2
+            status = $3
+            gsub(/^ +| +$/, "", command)
+            gsub(/^ +| +$/, "", status)
+            if (status != "0") {
+                printf "%s%s at status %s", sep, command, status
+                sep = ", "
+            }
+        }'
+}
 
 printf '%s\n' "view: $view, the commit at $ref, committed $(committed "$view")"
 
@@ -186,8 +206,8 @@ else
 fi
 
 # For each kind the reader's use rests on: does its record stand at the view, made at the pinned
-# commit and on the reader's platform, and between which two commits was it run: no earlier than
-# the commit it names and no later than its landing.
+# commit and on the reader's platform, does it state each of its commands at status 0, and between
+# which two commits was it run: no earlier than the commit it names and no later than its landing.
 file=release/evidence/v$version/records.tsv
 records=$(is_file "$file" && git cat-file blob "$view:$file" 2>/dev/null)
 case ${records%%"$NEWLINE"*} in "$RECORD_NAMES" | "$RECORD_NAMES$(printf '\r')") ;; *) records='' ;; esac
@@ -228,6 +248,8 @@ ROW
         fault mismatched "the record of $kind was made at $made_at, and the pin is $commit"
     [ -z "$platform" ] || [ "$made_on" = "$platform" ] ||
         fault mismatched "the record of $kind was made on $made_on, and the target is $platform"
+    failures=$(stated_failures "$file")
+    [ -z "$failures" ] || fault failed "the record of $kind states $failures"
 done
 
 if [ -z "$faults" ]; then
