@@ -198,7 +198,7 @@ impl Activities {
     }
 
     /// Applies the change by the applier's command. Ahead of it the attempt takes the hold and
-    /// looks at the result's path by [`take_path`], as the laying does.
+    /// looks at the result's path by [`taken`], which leaves the command its limit.
     #[activity]
     pub fn apply(
         self: Arc<Self>,
@@ -210,15 +210,8 @@ impl Activities {
         let gone = || ctx.is_cancelled();
         let bound = deadline(&ctx).map(|until| Bound { until, gone: &gone });
         heartbeating(&ctx, || {
-            take_path(&request)?;
-            run_applier(
-                &self.apply,
-                &request,
-                APPLY,
-                bound,
-                &instruction,
-                ACTIVITY_TIMEOUT,
-            )
+            let left = taken(&request, bound)?;
+            run_applier(&self.apply, &request, APPLY, bound, &instruction, left)
         })
     }
 
@@ -668,22 +661,18 @@ struct Bound<'a> {
 /// are the stage's: an error that no further try changes, as a name too long for the file system or
 /// a command that cannot start, ends the attempt at once with the runner's report. `run` takes
 /// the command's limit, `limit` less the time ridden out: what is left of the attempt's 60 seconds
-/// when this making starts, with the time of an application's take of its hold, ahead of this
-/// call, not taken off. The runner counts it on its own timer from behind the command's start
+/// when this making starts. The runner counts it on its own timer from behind the command's start
 /// and, where it ends, sends SIGKILL to the command's group.
-fn ridden(
+/// An application's take of its hold is ridden out here as well, by [`taken`].
+fn ridden<T, E: Curable>(
     bound: Option<Bound<'_>>,
     limit: Duration,
-    mut run: impl FnMut(Duration) -> Result<PathBuf, RunError>,
-) -> Result<PathBuf, RunError> {
+    mut run: impl FnMut(Duration) -> Result<T, E>,
+) -> Result<T, E> {
     let begun = std::time::Instant::now();
     loop {
         let ended = run(limit.saturating_sub(begun.elapsed()));
-        let unstarted = match &ended {
-            Err(RunError::Io(error)) => curable(error),
-            Err(RunError::Unavailable(_)) => true,
-            _ => false,
-        };
+        let unstarted = ended.as_ref().is_err_and(E::curable);
         let next = Instant::now() + MAKING_AGAIN;
         let held = |bound: Bound| next + MAKING_AGAIN < bound.until && !(bound.gone)();
         if !unstarted || !bound.is_some_and(held) {
@@ -694,6 +683,37 @@ fn ridden(
         if bound.is_some_and(|bound| woke + MAKING_AGAIN >= bound.until || (bound.gone)()) {
             return ended;
         }
+    }
+}
+
+/// An application's take of its hold, by [`take_path`], within `bound`, ridden out by [`ridden`]:
+/// what it leaves of the attempt's 60 seconds to the command. A further try writes the request's
+/// own line again by [`hold::renew`], so none counts the hold as made by a later sync alone.
+fn taken(request: &Request, bound: Option<Bound<'_>>) -> Result<Duration, ActivityError> {
+    let (begun, mut again) = (Instant::now(), false);
+    ridden(bound, ACTIVITY_TIMEOUT, |_| {
+        if std::mem::replace(&mut again, true) {
+            hold::renew(request).map_err(classified)?;
+        }
+        take_path(request)
+    })?;
+    Ok(ACTIVITY_TIMEOUT.saturating_sub(begun.elapsed()))
+}
+
+/// An error of a step ahead of a command's start, and whether time can cure it.
+trait Curable {
+    fn curable(&self) -> bool;
+}
+
+impl Curable for RunError {
+    fn curable(&self) -> bool {
+        matches!(self, RunError::Io(e) if curable(e)) || matches!(self, RunError::Unavailable(_))
+    }
+}
+
+impl Curable for ActivityError {
+    fn curable(&self) -> bool {
+        matches!(self, ActivityError::Application(failure) if !failure.is_non_retryable())
     }
 }
 
@@ -1108,7 +1128,7 @@ mod tests {
         let started = starts(&dir);
         let mut tries = 0;
         let bound = held(2500);
-        let spent = ridden(bound, ACTIVITY_TIMEOUT, |_| {
+        let spent: Result<(), _> = ridden(bound, ACTIVITY_TIMEOUT, |_| {
             tries += 1;
             Err(wanting())
         });
@@ -1155,7 +1175,7 @@ mod tests {
             gone: &let_go,
         });
         let mut tries = 0;
-        let ended = ridden(bound, ACTIVITY_TIMEOUT, |_| {
+        let ended: Result<(), _> = ridden(bound, ACTIVITY_TIMEOUT, |_| {
             tries += 1;
             gone.set(true);
             Err(RunError::Unavailable(std::io::Error::from_raw_os_error(11)))
@@ -1172,7 +1192,7 @@ mod tests {
         let until = Instant::now() + Duration::from_millis(2500);
         let bound = Some(Bound { until, gone: &word });
         let mut tries = 0;
-        let ended = ridden(bound, ACTIVITY_TIMEOUT, |_| {
+        let ended: Result<(), _> = ridden(bound, ACTIVITY_TIMEOUT, |_| {
             tries += 1;
             Err(RunError::Unavailable(std::io::Error::from_raw_os_error(11)))
         });
@@ -2429,8 +2449,7 @@ mod tests {
         request: &Request,
         bound: Option<Bound<'_>>,
     ) -> Result<PathBuf, ActivityError> {
-        take_path(request)?;
-        let left = ACTIVITY_TIMEOUT;
+        let left = taken(request, bound)?;
         run_applier(command, request, APPLY, bound, "", left)
     }
 
@@ -2506,6 +2525,21 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
         assert_eq!(ends, [Err(false), Err(false)]);
         assert_eq!((quick, started), (true, 0));
+    }
+
+    /// A take ridden out for a second leaves the command that second less of its attempt's 60:
+    /// the first sync fails once, and the take is made again 1 second later. Rejects a take that
+    /// leaves the whole limit, by which the applier runs on past its attempt's bound.
+    #[test]
+    fn a_ridden_take_leaves_the_command_what_it_left_of_the_limit() {
+        let dir = hold_dir("take-limit");
+        let request = request_in(&dir, "result.json");
+        recorder::start(Some(0), None);
+        let left = taken(&request, held(10_000));
+        recorder::take();
+        fs::remove_dir_all(&dir).unwrap();
+        let left = left.expect("the take made again");
+        assert!(left <= ACTIVITY_TIMEOUT - MAKING_AGAIN, "{left:?}");
     }
 
     /// An application whose take linked the hold and failed at the sync of `holds` behind it

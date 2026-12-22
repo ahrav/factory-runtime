@@ -8,7 +8,7 @@
 use super::durable::{deepest_standing, sync, Durable};
 use super::format::{check_id, FormatError};
 use super::request::{Request, MAX_NAME_BYTES};
-use super::result::{publish_once, sync_directory};
+use super::result::{publish_once, replace, sync_directory};
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read};
 use std::path::Path;
@@ -89,6 +89,16 @@ pub(crate) fn take(request: &Request) -> Result<bool, FormatError> {
     }
     let (file, _) = request.modes();
     publish_once(&path, &line, file, &|bytes| bytes == line.as_bytes())
+}
+
+/// Writes the line of `request`'s hold again where its own stands, in a staged file renamed over
+/// it, and syncs both: a sync behind one that failed says nothing of what that one lost.
+pub(crate) fn renew(request: &Request) -> Result<(), FormatError> {
+    let (path, id) = (request.hold(), request.id());
+    if Hold::read(&path) != Hold::Of(id.to_owned()) {
+        return Ok(());
+    }
+    replace(&path, &format!("{id}\n"), request.modes().0)
 }
 
 /// Removes the hold of `request`'s result path where its line is the request's own, then syncs

@@ -241,8 +241,11 @@ resource, is made again 1 second later, a working value, while the attempt's all
 the time the engine allowed it on the worker's monotonic clock from the hand-over of its work to
 a thread, which the stage's entry checks, and the engine, by its last word, holds the attempt: no
 command started, so nothing is repeated, and where the allowance ends first the attempt fails as
-one whose command did not start. Ahead of each further
-making, and behind each wait, the worker reads its own allowance and the word of the engine that
+one whose command did not start. An application's take of its hold (below), ahead of its first
+making, is ridden out as a making is where a system error meets it that time can cure, a sync that
+fails among them; a further try of it writes the hold's own line again and syncs that, and counts
+no line that stood behind a failed sync as made. Ahead of each further
+making or take, and behind each wait, the worker reads its own allowance and the word of the engine that
 its last heartbeat's answer brought, one heartbeat a second; so a command can start about a
 second, and more where that answer is late, behind its update's end, and a result that reads
 `unread` covers it. The last of
@@ -264,9 +267,9 @@ command does not end at status 0 or writes no evidence, its stage's failure in t
 holds the command's end and that file's path, and no line of the output.
 When a script has run to its limit, the worker sends SIGKILL to the process group of the applier or
 the verifier. The limit is what is left of the attempt's 60 seconds when the making that starts the
-script begins, the time that earlier makings of the same attempt rode out taken off, and the worker
-counts it on a timer of its own from behind the script's start. The time of an application's take
-of its hold (below), ahead of its first making, is not taken off. A process ends once the kernel
+script begins, the time that earlier makings of the same attempt rode out and that an
+application's take of its hold (below) took taken off, and the worker
+counts it on a timer of its own from behind the script's start. A process ends once the kernel
 delivers that signal, and a leader inside a kernel
 wait that takes no kill, an unanswered NFS or FUSE request, a stalled sync or a frozen file
 system, does not end at it: neither the leader's end, the release of the activity's slot nor a
@@ -444,7 +447,9 @@ of a reply that hangs past its attempt's timeout, between its read of the hold a
 can remove the hold of a later request once its own result was moved away, and so can an
 attempt of a laying or an application that hangs between those two steps, behind its update's
 reply; an attempt of a reply that hangs between
-its take and its result's link can link its result at the path of a later holder; an attempt of
+its take and its result's link can link its result at the path of a later holder; an attempt of an
+application that hangs, in a further try of its take, between its read of its own line and the
+rename of that line written again, can put it over a later holder's; an attempt of
 a laying or an application that hangs ahead of its take until behind its update's reply can,
 once the path is free again, take the hold, lay its instruction or start its applier behind an
 update that ended, and leave that hold. A reply whose completion did not reach the engine, as
@@ -498,9 +503,8 @@ directory the worker creates in, or owner read for a file it reads back, as the 
 or 0400 of its thread leaves it, fails the operation ahead of that entry, with the path, the mode
 and the mask in the failure that the worker reports to the engine at the end of each attempt. An
 attempt of a stage, which the engine runs once, meets the refusal again each second while its
-allowance stands, as above, and the engine's history holds its failure, but an application so
-refused at its take of the hold, as where `holds` went missing behind the laying, ends its attempt
-at once; a laying so refused is
+allowance stands, as above, and so does an application at its take of the hold, as where `holds`
+went missing behind the laying, and the engine's history holds its failure; a laying so refused is
 tried again until the deadline that bounds it, and the history holds its failure where that
 deadline ended the tries; a reply so refused is tried again with no bound, so the history holds
 no end of it while it is tried. An equal file that stands still
@@ -534,7 +538,8 @@ call can leave part of its bytes; no end names such a file, since each end comes
 that follows the write. A sync that fails fails its attempt with an error that names the path,
 and that failure names no file as its end; it can leave its file visible, with its durability
 unconfirmed, and a later sync of the same file or directory that returns 0, by an equal retry or
-a stage's next attempt, is taken as kept by the model, though Linux does not promise it. A
+a stage's next attempt, is taken as kept by the model, though Linux does not promise it; an
+application's take made again inside its attempt relies on that for no line of its own. A
 further attempt comes by the rules above: a stage's is a new entry of the record in a new
 attempt's directory, and an instruction's or the result's is the equal retry. A reply is tried
 again while a sync of its result fails, so a result that stands with its sync unconfirmed leaves
