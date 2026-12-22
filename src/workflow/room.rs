@@ -56,24 +56,31 @@ const fn least(a: usize, b: usize) -> usize {
 /// whose install was tried again counting for each try, or where those installs, each at a move's
 /// two inputs, and the applications and reads, each at one, reach the inputs of the moves that
 /// the history holds: a holder that answers ahead of each move opens an application and a read
-/// beside each install. The refusal names the count with the engine's bounds, what the record
-/// opened, the version the duty stays at, what still moves it and what remains, and asks for no
-/// repeat. The command escapes an apostrophe, so its words hold none.
+/// beside each install. The refusal names the limit that refused it, the cap of updates where both
+/// did, with what the record opened, the version the duty stays at, what still moves it and what
+/// remains, and asks for no repeat. The command escapes an apostrophe, so its words hold none.
 pub fn room(record: &Record) -> Result<(), String> {
     let [installs, applications, reads] = record.opened_actions();
     let inputs = MOVE_INPUTS * installs + applications + reads;
     if installs < UPDATES && inputs < MOVE_INPUTS * HELD {
         return Ok(());
     }
+    let limit = if installs >= UPDATES {
+        format!("a duty has {UPDATES} moves, the updates that the engine takes of it")
+    } else {
+        format!(
+            "a history holds {HELD} moves with room for the reply, two applications or reads \
+             counted as one, inside the bounds of the engine, {HISTORY_BYTES} bytes and \
+             {HISTORY_EVENTS} events"
+        )
+    };
     let onward = match record.handoff_due() {
         true => "the deadline of the duty alone still moves it, to the successor",
         false => "no deadline moves it on",
     };
     Err(format!(
-        "no further move: a duty has {MOVES} moves, two applications or reads \
-         counted as one, which keep room for the reply inside the bounds of the engine, \
-         {HISTORY_BYTES} bytes and {HISTORY_EVENTS} events of history and {UPDATES} updates, and \
-         the record opened {installs} installs, {applications} applications and {reads} reads; \
+        "no further move: {limit}, and the record opened {installs} installs, {applications} \
+         applications and {reads} reads; \
          the duty stays at version {}, {onward}, and what remains is the answer of {} or the \
          deadline of the request",
         record.version(),

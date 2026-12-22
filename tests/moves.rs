@@ -100,8 +100,8 @@ fn answered(record: Record) -> Record {
 }
 
 /// A duty moves 2,000 times, under a small request as under one at the text's bound: at 1,999
-/// moves a further one is taken, and at 2,000 it is refused with the count, the engine's bounds,
-/// what the record opened, the version that stays, what still moves the duty and what remains,
+/// moves a further one is taken, and at 2,000 it is refused with the count of the updates, what
+/// the record opened, the version that stays, what still moves the duty and what remains,
 /// with the record as it stood. The record's own step, which a replay runs, takes the 2,001st.
 /// Rejects a count that shrinks with the request's text, which no input carries, a refusal in the
 /// handler's step, which would change what a replayed history gives, a count off by one, and words
@@ -120,9 +120,8 @@ fn a_move_is_refused_at_the_count_at_the_door_alone() {
         let refused = room(&record).expect_err("the count is reached");
         assert_eq!(
             refused,
-            "no further move: a duty has 2000 moves, two applications or reads counted as one, \
-             which keep room for the reply inside the bounds of the engine, 52428800 bytes and \
-             51200 events of history and 2000 updates, and the record opened 2000 installs, 0 \
+            "no further move: a duty has 2000 moves, the updates that the engine takes of it, \
+             and the record opened 2000 installs, 0 \
              applications and 0 reads; the duty stays at version 2001, the deadline of the duty \
              alone still moves it, to the successor, and what remains is the answer of ada or the \
              deadline of the request"
@@ -171,8 +170,9 @@ fn a_further_try_of_an_install_counts_as_a_move() {
 /// then unknown, so a read stands behind the next install: with the laying four activities a
 /// move. The events hold 2,510 moves, 5,020 activities: at 1,254 such moves twice the installs,
 /// the applications and the reads are 5,016, one move more makes them 5,018 and a second 5,020,
-/// where the next is refused. Rejects a count of the installs alone, under which such a duty
-/// passes the engine's 51,200 events.
+/// where the next is refused, by the 2,510 and not by the 2,000 updates. Rejects a count of the
+/// installs alone, under which such a duty passes the engine's 51,200 events, and a line that
+/// gives the lesser of the two limits whichever refused.
 #[test]
 fn a_holder_that_answers_ahead_of_each_move_spends_the_events_in_fewer_moves() {
     let mut record = accepted(&text("x"));
@@ -185,8 +185,11 @@ fn a_holder_that_answers_ahead_of_each_move_spends_the_events_in_fewer_moves() {
     assert_eq!(room(&record), Ok(()));
     record = moved(record);
     let refused = room(&record).expect_err("the events are spent");
-    let opened = "the record opened 1256 installs, 1254 applications and 1254 reads;";
-    assert!(refused.contains(opened), "{refused}");
+    let words = "no further move: a history holds 2510 moves with room for the reply, two \
+                 applications or reads counted as one, inside the bounds of the engine, 52428800 \
+                 bytes and 51200 events, and the record opened 1256 installs, 1254 applications \
+                 and 1254 reads;";
+    assert!(refused.starts_with(words), "{refused}");
 }
 
 /// The engine's bound of 2,000 updates holds the installs alone: an application and a read beside

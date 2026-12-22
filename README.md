@@ -627,9 +627,9 @@ update, with no reply, whose history
 passes 52,428,800 bytes or 51,200 events, and it takes 2,000 updates of one duty. No step's input
 carries the request's text, so a duty has 2,000 moves whatever its request, and `transfer` refuses
 a move that would leave the
-update no room for its reply: at status 1, with that count,
-what the record opened, the version the duty stays at, what still moves it and what remains. A move
-is refused where the installs that the record opened, each further try among them, reach 2,000, or
+update no room for its reply: at status 1, with the limit that refused it, the 2,000 or the 2,510
+below, what the record opened, the version the duty stays at, what still moves it and what
+remains. A move is refused where the installs that the record opened, each further try among them, reach 2,000, or
 where twice those installs plus its applications and its reads reach twice the 2,510 moves that
 the events hold, so a holder that answers ahead of each move
 leaves about 1,250. The duty's deadline still hands such a duty to the successor, and the
