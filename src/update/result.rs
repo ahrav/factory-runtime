@@ -584,6 +584,33 @@ mod tests {
     use super::super::durable::recorder;
     use super::*;
 
+    /// The standing check's bound reads the longest text it is to check whole (the panel's C5,
+    /// the ticket's Risk): a text of the request's text bound and the room of an instruction's
+    /// lines, published once and then again, counts as published the second time and stays one
+    /// file; a text one byte above the standing check's bound, published again, stands as
+    /// another's. Rejects a standing bound below the longest instruction, such as the result's
+    /// bound in its place, which takes an instruction that stands for another's.
+    #[test]
+    fn the_longest_instruction_stands_as_published_and_one_byte_above_the_bound_as_anothers() {
+        let dir = unit_dir("standing-bound");
+        let publish_twice = |name: &str, len: usize| {
+            let (path, text) = (dir.join(name), "i".repeat(len));
+            let same = |bytes: &[u8]| bytes == text.as_bytes();
+            publish_once(&path, &text, 0o600, &same).expect("the first publication");
+            publish_once(&path, &text, 0o600, &same)
+        };
+        let longest = publish_twice("longest.md", MAX_TEXT_BYTES + INSTRUCTION_ROOM);
+        let above = publish_twice("above.md", STANDING_BYTES + 1);
+        let count = fs::read_dir(&dir).unwrap().count();
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(longest.is_ok(), "{longest:?}");
+        assert!(
+            matches!(above, Err(FormatError::Stands { .. })),
+            "{above:?}"
+        );
+        assert_eq!(count, 2, "one file each, and no staging file");
+    }
+
     /// `STANDING` represents `completed()` and supplies the exact bytes `publish` must preserve.
     const STANDING: &str = r#"{"version": 0, "id": "update-7", "outcome": "completed", "answered_by": "tomas", "evidence": "/results/update-7/verify/evidence.md", "live_adoption": "pending"}"#;
 
