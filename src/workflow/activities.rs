@@ -1755,6 +1755,41 @@ mod tests {
         assert_eq!(stands, laid, "the second's instruction went");
     }
 
+    /// A conflicting instruction ends its laying at once also where the sync of `assignments`,
+    /// ahead of the publication, fails: another change's instruction of this id stands at the
+    /// name, the recorder fails that directory's sync, and the laying ends with the file named,
+    /// not tried again, with that sync not called and the file as it was. A lower version of the
+    /// request's own is no conflict: over it the same failed sync is the end, tried again.
+    /// Rejects a laying that syncs first, which tries the sync again inside the holder's window
+    /// and reads the conflict at the handoff alone (issue 144, round 1's C36), and a look that
+    /// takes the request's own earlier instruction for a conflict.
+    #[test]
+    fn a_conflicting_instruction_ends_the_laying_ahead_of_a_directorys_failed_sync() {
+        let dir = hold_dir("conflict-first");
+        let request = request_in(&dir, "result.json");
+        let (path, assignments) = (request.instruction("ada"), request.assignments());
+        assigned(&request, "ada", 1).unwrap();
+        // The second laying finds the hold standing, as each laying below does.
+        recorder::start(None, None);
+        assigned(&request, "ada", 1).unwrap();
+        let calls = recorder::take();
+        let at = calls.iter().position(|call| call.path == assignments);
+        let other = assignment_instruction(&request, "ada", 1).replace("Add a row", "Remove it");
+        let lower = assignment_instruction(&request, "ada", 1);
+        let ends = [(&other, 1), (&lower, 2)].map(|(standing, version)| {
+            fs::write(&path, standing).unwrap();
+            recorder::start(at, None);
+            let end = assigned(&request, "ada", version).expect_err("no laying");
+            let synced = recorder::take().iter().any(|c| c.path == assignments);
+            let said = format!("{end:?}").contains("another file stands there already");
+            let kept = fs::read_to_string(&path).unwrap() == *standing;
+            (said, handed(end), synced, kept)
+        });
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(ends[0], (true, false, false, true), "the conflict");
+        assert_eq!(ends[1], (false, true, true, true), "the earlier version");
+    }
+
     /// The output of this test binary run again for the case `name` alone, in a child at
     /// `umask`, with `dir` in the variable `FACTORY_RUNTIME_CHILD`: a case that sets a umask sets
     /// it there, never in the process the other cases share.
