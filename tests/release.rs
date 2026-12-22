@@ -465,7 +465,12 @@ fn url_rest(text: &str, word: &str) -> bool {
 /// regular file, a link among them; one that does not read as text; and those of `text_faults`:
 /// each heading it lacks, a first version under `Release` or a first commit under `Run` other
 /// than the row's, each other full commit id under `Run it again`, and each private path.
-fn record_faults(tree: &Path, at: &str, record: &str, version: &str, commit: &str) -> Vec<String> {
+fn record_faults(
+    tree: &Path,
+    at: &str,
+    record: &str,
+    [version, commit, platform]: [&str; 3],
+) -> Vec<String> {
     if record.contains('/') || !record.ends_with(".md") {
         return vec![format!("{record:?} is no name of a Markdown file in {at}")];
     }
@@ -476,7 +481,75 @@ fn record_faults(tree: &Path, at: &str, record: &str, version: &str, commit: &st
     let Ok(text) = fs::read_to_string(&path) else {
         return vec![format!("{at}/{record} does not read as text")];
     };
-    text_faults(&text, &format!("{at}/{record}"), version, commit)
+    let name = format!("{at}/{record}");
+    let mut faults = text_faults(&text, &name, version, commit);
+    faults.extend(form_faults(&text, &name, platform));
+    faults
+}
+
+/// The architectures of the README's two platforms, Linux on arm64 and on amd64, as `uname -m`
+/// prints them.
+const ARCHITECTURES: [&str; 2] = ["aarch64", "x86_64"];
+
+/// `form_faults` holds a record to its row's `platform`, two words with one space between, the
+/// second one of `ARCHITECTURES`, and the first two words behind `The platform:` under `Run`; and
+/// its `Commands` to one table of the form that `docs/RELEASING.md` states.
+fn form_faults(text: &str, name: &str, platform: &str) -> Vec<String> {
+    let mut faults = Vec::new();
+    let stated = section(text, "Run").and_then(|run| {
+        let words = words(run.split_once("The platform:")?.1).filter(|word| !word.is_empty());
+        Some(words.take(2).collect::<Vec<_>>().join(" "))
+    });
+    if !matches!(platform.split(' ').collect::<Vec<_>>()[..],
+        [kernel, machine] if !kernel.is_empty() && ARCHITECTURES.contains(&machine))
+    {
+        faults.push(format!(
+            "{name}: the platform {platform:?} is not uname -s and uname -m"
+        ));
+    }
+    if stated.as_deref() != Some(platform) {
+        faults.push(format!(
+            "{name}: The platform: under Run reads {stated:?}, not {platform:?}"
+        ));
+    }
+    let commands = section(text, "Commands").unwrap_or_default();
+    let mut lines = commands.lines().skip_while(|line| !line.starts_with('|'));
+    let head = [lines.next(), lines.next()];
+    let rows: Vec<&str> = lines
+        .by_ref()
+        .take_while(|line| line.starts_with('|'))
+        .collect();
+    if head != [Some("| Command | Status | Counts |"), Some("|---|---|---|")] || rows.is_empty() {
+        faults.push(format!("{name}: Commands holds no table of its commands"));
+    }
+    let digits = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
+    // A group of counts, `<what>: <n> passed, <n> failed`, with `, <n> ignored` behind them.
+    let group = |group: &str| {
+        let Some((what, counts)) = group.split_once(": ") else {
+            return false;
+        };
+        let labels = counts.split(", ").map(|count| match count.split_once(' ') {
+            Some((n, label)) if digits(n) => label,
+            _ => "",
+        });
+        let labels = labels.collect::<Vec<_>>().join(",");
+        !what.is_empty() && ["passed,failed", "passed,failed,ignored"].contains(&&*labels)
+    };
+    for row in rows {
+        match row.split('|').map(str::trim).collect::<Vec<_>>()[..] {
+            ["", command, status, counts, ""]
+                if !command.is_empty()
+                    && digits(status)
+                    && (counts.is_empty() || counts.split("; ").all(group)) => {}
+            _ => faults.push(format!(
+                "{name}: {row:?} is no command, bare status and counts"
+            )),
+        }
+    }
+    if lines.any(|line| line.starts_with('|')) {
+        faults.push(format!("{name}: Commands holds a second table"));
+    }
+    faults
 }
 
 /// `record_paths` returns the paths under `release/evidence` ending in `.md` that `text` names.
@@ -576,7 +649,7 @@ fn evidence_faults(tree: &Path) -> Vec<String> {
         let mut named = vec![TABLE];
         for (number, cells) in rows.iter().enumerate() {
             let row = format!("{at}/{TABLE}, row {}", number + 1);
-            let [kind, version, commit, _platform, record] = cells.as_slice() else {
+            let [kind, version, commit, platform, record] = cells.as_slice() else {
                 faults.push(format!(
                     "{row}: expected 5 cells between tabs, found {}",
                     cells.len()
@@ -617,7 +690,7 @@ fn evidence_faults(tree: &Path) -> Vec<String> {
                 continue;
             }
             named.push(record);
-            let found = record_faults(tree, &at, record, version, commit);
+            let found = record_faults(tree, &at, record, [version, commit, platform]);
             faults.extend(found.into_iter().map(|fault| format!("{row}: {fault}")));
         }
         match listing(tree, &at) {
@@ -690,6 +763,183 @@ fn document_faults(text: &str, rows: &[(String, String)]) -> Vec<String> {
         }
     }
     faults
+}
+
+/// The rows of the table of kinds of `docs/ADOPTION.md` behind its two first lines, each as its
+/// cells, and the version that its third column's name gives, as `Its record for v<version>`.
+fn kinds_table(text: &str) -> (Option<String>, Vec<Vec<String>>) {
+    let kinds = section(text, "The kinds of evidence").unwrap_or_default();
+    let lines = kinds.lines().filter(|line| line.starts_with('|'));
+    let cells = |line: &str| {
+        line.split('|')
+            .skip(1)
+            .map(|cell| cell.trim().to_owned())
+            .collect()
+    };
+    let rows: Vec<Vec<String>> = lines.map(cells).collect();
+    let version = rows
+        .first()
+        .and_then(|head| Some(first_version(head.get(2)?)?.to_owned()));
+    (version, rows.into_iter().skip(2).collect())
+}
+
+/// `use_faults` holds each kind that a use of `text` names, between `, ` and ` and ` behind the
+/// use's `: `, to the first cell of exactly one row of the table of kinds.
+fn use_faults(text: &str) -> Vec<String> {
+    let (_, rows) = kinds_table(text);
+    let uses = section(text, "The uses").unwrap_or_default();
+    let items = uses
+        .lines()
+        .filter(|line| line.starts_with(|c: char| c.is_ascii_digit()));
+    let kinds: Vec<(&str, &str)> = items
+        .flat_map(|item| {
+            let list = item.split_once(": ").map_or("", |(_, list)| list);
+            let list = list.trim_end_matches('.').split(", ");
+            let kinds = list.flat_map(|part| part.split(" and "));
+            kinds
+                .filter(|kind| *kind != "none")
+                .map(move |kind| (item, kind))
+        })
+        .collect();
+    let mut faults: Vec<String> = (kinds.iter())
+        .filter_map(|(item, kind)| {
+            let count = rows.iter().filter(|row| row[0] == *kind).count();
+            let fault = format!("{kind:?} of the use {item:?} is the first cell of {count} rows");
+            (count != 1).then_some(fault)
+        })
+        .collect();
+    if kinds.is_empty() {
+        faults.push("the uses name no kind".to_owned());
+    }
+    faults
+}
+
+/// `row_faults` holds each row of `rows`, of the table of records of the version that the table of
+/// kinds of `text` names, to that table: the row of the row's kind names the row's record by its
+/// path, so a row whose kind the document gives as having no record is a fault.
+fn row_faults(text: &str, rows: &[Vec<String>]) -> Vec<String> {
+    let (Some(version), kinds) = kinds_table(text) else {
+        return vec!["the table of kinds names no version".to_owned()];
+    };
+    let faults = rows.iter().filter_map(|cells| {
+        let (kind, record) = (cells.first()?, cells.get(4)?);
+        let path = format!("{EVIDENCE}/v{version}/{record}");
+        let row = kinds.iter().find(|row| row[0] == *kind);
+        let cell = row.and_then(|row| row.get(2));
+        let fault = format!(
+            "{kind}: the row names {path}, which the document's row of the kind does not name"
+        );
+        (!cell.is_some_and(|cell| record_paths(cell).contains(&path.as_str()))).then_some(fault)
+    });
+    faults.collect()
+}
+
+/// The table of kinds of a document of uses written by hand, of the version 0.1.0.
+const KINDS_TABLE: &str =
+    "## The kinds of evidence\n| Kind | Who | Its record for v0.1.0 |\n|---|---|---|\n\
+    | local checks | this repository | `release/evidence/v0.1.0/checks.md` |\n\
+    | rollback rehearsal | this repository | no record yet |\n";
+
+/// Each kind that a use of `docs/ADOPTION.md` names is the first cell of exactly one row of its
+/// table of kinds, as the row writes it, so a reader joins the list of uses to the table by name.
+#[test]
+fn each_kind_a_use_names_is_the_first_cell_of_one_row_of_the_kinds() {
+    let text = adoption(&tree()).unwrap_or_else(|fault| panic!("{fault}"));
+    assert_eq!(use_faults(&text), Vec::<String>::new(), "{ADOPTION}");
+    let uses =
+        |item: &str, more: &str| use_faults(&format!("## The uses\n{item}\n{KINDS_TABLE}{more}"));
+    let right = "2. Observe: local checks and rollback rehearsal.";
+    assert_eq!(uses(right, ""), Vec::<String>::new());
+    let item = "3. One live target: the rollback rehearsal.";
+    let due = format!("\"the rollback rehearsal\" of the use {item:?} is the first cell of 0 rows");
+    assert_eq!(uses(item, ""), [due]);
+    assert_eq!(
+        uses(right, "| local checks | the factory | `pending` |\n").len(),
+        1
+    );
+    assert_eq!(
+        uses("1. The existing factory alone: none.", ""),
+        ["the uses name no kind"]
+    );
+}
+
+/// Each row of the table of records of the version that the table of kinds of `docs/ADOPTION.md`
+/// names is named by the row of its kind there.
+#[test]
+fn each_row_of_the_records_is_named_by_the_row_of_its_kind_in_the_document() {
+    let tree = tree();
+    let text = adoption(&tree).unwrap_or_else(|fault| panic!("{fault}"));
+    let version = kinds_table(&text)
+        .0
+        .expect("the table of kinds names its version");
+    let rows = table(&tree, &format!("{EVIDENCE}/v{version}")).unwrap_or_default();
+    assert_eq!(row_faults(&text, &rows), Vec::<String>::new(), "{ADOPTION}");
+    let faults = |kind: &str, record: &str| {
+        let cells = [kind, "0.1.0", "c", "Linux aarch64", record].map(str::to_owned);
+        row_faults(KINDS_TABLE, &[cells.to_vec()])
+    };
+    assert_eq!(faults("local checks", "checks.md"), Vec::<String>::new());
+    for (kind, record) in [
+        ("rollback rehearsal", "rehearsal.md"),
+        ("recovery", "recovery.md"),
+        ("local checks", "other.md"),
+    ] {
+        let due = format!(
+            "{kind}: the row names release/evidence/v0.1.0/{record}, which the document's row of \
+             the kind does not name"
+        );
+        assert_eq!(faults(kind, record), [due]);
+    }
+}
+
+/// A record's platform and its `Commands` read in one form: a right record passes, one of a run
+/// that failed among them, and each other spelling of the platform or form of a command fails.
+#[test]
+fn a_records_platform_and_commands_read_in_one_form() {
+    let record = |platform: &str, rows: &str| {
+        let head = "| Command | Status | Counts |\n|---|---|---|";
+        let run = format!("## Run\n- The platform: {platform}, 16 cores.\n");
+        format!("{run}## Commands\nA run.\n\n{head}\n{rows}\n\nThe cases.\n")
+    };
+    let faults = |text: &str, platform: &str| form_faults(text, "checks.md", platform);
+    let check =
+        "| `./check.sh` | 0 | plain: 247 passed, 0 failed, 52 ignored; stack: 52 passed, 0 \
+                 failed |";
+    let right = record("Linux, aarch64", check);
+    assert_eq!(faults(&right, "Linux aarch64"), Vec::<String>::new());
+    let failed = record(
+        "Linux, x86_64",
+        "| `cargo build` | 0 | |\n| `cargo test` | 101 | tests: 9 passed, 1 failed |",
+    );
+    assert_eq!(faults(&failed, "Linux x86_64"), Vec::<String>::new());
+    let due = [
+        "checks.md: the platform \"linux/arm64\" is not uname -s and uname -m",
+        "checks.md: The platform: under Run reads Some(\"Linux aarch64\"), not \"linux/arm64\"",
+    ];
+    assert_eq!(faults(&right, "linux/arm64"), due);
+    for (platform, due) in [
+        ("Linux amd64", 2),
+        ("Linux  aarch64", 2),
+        ("Linux x86_64", 1),
+    ] {
+        assert_eq!(faults(&right, platform).len(), due, "{platform:?}");
+    }
+    let list = "## Run\n- The platform: Linux, aarch64.\n## Commands\n- `./check.sh`: status 0.\n";
+    let mut texts = vec![list.to_owned(), format!("{right}| `cargo build` | 0 | |\n")];
+    texts.extend(
+        [
+            "| `git checkout` and the three `export`s | 0 each | |",
+            "| `./check.sh` | 0, with the last line `check.sh: passed` | |",
+            "| `./check.sh` | 0 | 247 passed, 0 failed |",
+            "| `./check.sh` | 0 | plain: 0 failed, 247 passed |",
+            "| `./check.sh` | 0 | plain: 247 passed failed |",
+            "| `./check.sh` | 0 |",
+        ]
+        .map(|rows| record("Linux, aarch64", rows)),
+    );
+    for text in texts {
+        assert_eq!(faults(&text, "Linux aarch64").len(), 1, "{text:?}");
+    }
 }
 
 /// A line that names a record with its row's commit or with no commit passes; one that names it
@@ -895,8 +1145,9 @@ fn a_directory_of_records_reads_each_fault_of_a_row() {
         for cells in rows {
             if let [_, version, commit, _, record] = cells[..] {
                 let text = format!(
-                    "## Release\nv{version}\n## Run\n{commit}\n## Commands\n## Run it again\n\
-                     ## What this record does not show\n"
+                    "## Release\nv{version}\n## Run\n{commit}\n- The platform: Linux, aarch64.\n\
+                     ## Commands\n| Command | Status | Counts |\n|---|---|---|\n| `x` | 0 | |\n\
+                     ## Run it again\n## What this record does not show\n"
                 );
                 fs::write(at.join(record), text).expect("the record is written");
             }
