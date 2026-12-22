@@ -5,7 +5,7 @@ use super::holders::Holding;
 use super::result::{holds_result, STAGING};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Component, Path, PathBuf};
 use std::{fs, io};
 
@@ -451,6 +451,17 @@ impl Request {
     /// its text.
     pub fn modes(&self) -> (u32, u32) {
         modes(Path::new(&self.file.path), Some(&self.file.text))
+    }
+
+    /// Makes `dir` and each directory missing above it at this request's directory mode, as one
+    /// lookup by [`Request::modes`] ahead of the create call gives it. Where `dir` does not
+    /// stand, [`usable`] refuses a mode short of owner `rwx` ahead of the first directory, so a
+    /// refused making leaves none; where it stands, no mode is judged.
+    pub(crate) fn make(&self, dir: &Path) -> Result<(), FormatError> {
+        let (_, dirs) = self.modes();
+        fs::metadata(dir).map_or_else(|_| usable(dir, dirs, 0o700), |_| Ok(()))?;
+        let made = fs::DirBuilder::new().mode(dirs).recursive(true).create(dir);
+        made.map_err(|e| FormatError::io(dir, e))
     }
 }
 

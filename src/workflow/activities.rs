@@ -3,9 +3,8 @@
 //! runs, make their attempt's files again where a refusal that time can cure met them ahead of
 //! the start, and sync the data of the evidence file they name ahead of their end.
 
-use std::fs::{self, DirBuilder};
+use std::fs;
 use std::io::{BufRead, BufReader, Read};
-use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
@@ -396,10 +395,7 @@ fn lay_instruction(request: &Request, name: &str, version: u64) -> Result<(), Fo
     let stood = deepest_standing(request.beside());
     let path = request.instruction(name);
     let owner = path.parent().unwrap_or(Path::new("/"));
-    let (_, dirs) = request.modes();
-    fs::metadata(owner).map_or_else(|_| crate::update::usable(owner, dirs, 0o700), |_| Ok(()))?;
-    let made = DirBuilder::new().mode(dirs).recursive(true).create(owner);
-    made.map_err(|e| FormatError::io(owner, e))?;
+    request.make(owner)?;
     let assignments = owner.parent().unwrap_or(owner);
     sync(Durable::Directories {
         from: assignments,
@@ -417,10 +413,7 @@ fn lay_instruction(request: &Request, name: &str, version: u64) -> Result<(), Fo
 fn write_result(request: &Request, result: &UpdateResult) -> Result<(), FormatError> {
     let beside = request.beside();
     let stood = deepest_standing(beside);
-    let (_, dirs) = request.modes();
-    fs::metadata(beside).map_or_else(|_| crate::update::usable(beside, dirs, 0o700), |_| Ok(()))?;
-    let made = DirBuilder::new().mode(dirs).recursive(true).create(beside);
-    made.map_err(|e| FormatError::io(beside, e))?;
+    request.make(beside)?;
     if let Some(above) = beside.parent().filter(|_| stood != beside) {
         sync(Durable::Directories {
             from: above,
@@ -1827,10 +1820,13 @@ mod tests {
     /// does not stand (issue #124, decision 8). Beside it, where the directories stand, the
     /// laying and the reply create their files at the file mode, 400 and 600 by hand, with no
     /// refusal for the directory mode they leave unused; at 0400 that file mode, 200, lacks owner
-    /// read and each is refused at its file's path. Rejects a refusal behind the first creation,
+    /// read and each is refused at its file's path. The reply's and the laying's steps as their
+    /// activities run them, [`replied`] and [`assigned`], take the hold of the result's path
+    /// first, and are refused at `x/y/holds`, the first directory that they would make. Rejects a
+    /// refusal behind the first creation,
     /// which leaves `x` for the retry, as the bare `PermissionDenied` of a recursive creation
-    /// does; a check of the owner write bit alone, which passes 0100 and 0400; and a directory
-    /// check that also runs where the directories stand.
+    /// does, a hold's among them; a check of the owner write bit alone, which passes 0100 and
+    /// 0400; and a directory check that also runs where the directories stand.
     #[test]
     fn a_directory_mode_short_of_an_owner_bit_is_refused_ahead_of_the_first_directory() {
         use std::os::unix::fs::PermissionsExt;
@@ -1849,13 +1845,18 @@ mod tests {
             let command = ["sh", "-c", "echo evidence >\"$1\""].map(String::from);
             let (text, limit) = ("# Stage\n", ACTIVITY_TIMEOUT);
             let stage = run_stage(&command, &missing, APPLY, None, text, limit, identity);
+            let step = |end: Result<(), ActivityError>| {
+                end.map_err(|e| match e {
+                    ActivityError::Application(failure) => failure.source_error().to_string(),
+                    other => format!("{other:?}"),
+                })
+            };
             let mut found = vec![
                 write_result(&missing, &result).map_err(|e| e.to_string()),
                 lay_instruction(&missing, "ada", 1).map_err(|e| e.to_string()),
-                stage.map(drop).map_err(|e| match e {
-                    ActivityError::Application(failure) => failure.source_error().to_string(),
-                    other => format!("{other:?}"),
-                }),
+                step(stage.map(drop)),
+                step(replied(&missing, &result)),
+                step(assigned(&missing, "ada", 1)),
             ]
             .into_iter()
             .map(|end| end.err().unwrap_or_else(|| "no refusal".into()))
@@ -1926,6 +1927,8 @@ mod tests {
                     "the run failed: {}",
                     refused("missing/x/y/runs/update-7/apply", dirs, lacks)
                 ),
+                refused("missing/x/y/holds", dirs, lacks),
+                refused("missing/x/y/holds", dirs, lacks),
                 "x stands: false".into(),
             ]
             .into_iter()
