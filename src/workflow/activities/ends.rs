@@ -259,11 +259,15 @@ fn refusing<T: Send>(refused: &[(u32, u32)], threads: bool, work: impl FnOnce() 
 }
 
 /// Runs the shell's `script` by the runner in `dir` under `limit`, through a link to the shell
-/// named `name` in `dir`, which the kernel keeps as the leader's name: the instruction's path is
-/// the script's `$1` and the evidence's its `$2`.
+/// named `name` in `dir`, from a thread that takes the same name: the kernel keeps that name as
+/// the leader's from its start, ahead of its exec and behind it. The instruction's path is the
+/// script's `$1` and the evidence's its `$2`.
 fn run_in(dir: &Path, name: &str, script: &str, limit: Duration) -> Result<PathBuf, RunError> {
     let shell = dir.join(name);
     std::os::unix::fs::symlink("/bin/sh", &shell).expect("link the shell");
+    let named = std::ffi::CString::new(name).expect("a name with no zero byte");
+    // SAFETY: PR_SET_NAME reads the string at the pointer, which stands until the call returns.
+    assert_eq!(unsafe { prctl(15, named.as_ptr()) }, 0, "name the thread");
     let command = [
         shell.as_os_str(),
         "-c".as_ref(),
