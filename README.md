@@ -922,8 +922,8 @@ duty. `allocate` ends:
   `TEMPORAL_NAMESPACE` holds, it ends at 1 as well, with a line that says so and names the
   variable, and nothing was sent; so it does with an unset or empty `TEMPORAL_ADDRESS` or
   `TEMPORAL_NAMESPACE`, or an address that is no `host:port`. The engine's limit of signals,
-  below, ends it at 1 too, with a line that says that the change was not taken and that a
-  worker's next task makes room for it.
+  below, ends it at 1 too, with a line that says that the change was not taken and what makes
+  room for it.
 
 The first change comes ahead of the requests it is to count. A repeat of `allocate`, or
 `allocation`, settles a change only while no further change was accepted behind it: the
@@ -961,7 +961,8 @@ states, in each task that changes it, the last in the task that fixes the result
 no other value, and a duty whose request lacks it tells nothing and is not counted. The duty waits
 on nothing for it: its deadlines, its transitions and its result are those of the same request
 without the field, also where no allocation stands, where the allocation has ended and where the
-engine refuses the tell, and the only trace is the signal in the duty's own history. A tell starts
+engine refuses the tell, and the only trace is the signal in the duty's own history with the task
+that its outcome brings. A tell starts
 no allocation, grants nothing and authorizes nothing, so the first change comes ahead of the
 requests it is to count: a duty that told no allocation is counted from its next change of its
 summary on.
@@ -970,7 +971,7 @@ The read-out needs one polling worker and no holder: `allocation` reads the coun
 holder is stopped and answers nothing, and that holder's duties read `idle` in it until their own
 deadlines hand them on. A read-out shows what the tells that reached the allocation said; it waits
 for none on its way. A summary leaves the record with its duty's last tell, and at the request's
-deadline at the latest, at the first task of the allocation behind it.
+deadline at the latest, at the first task behind it that brings the allocation a change or a tell.
 
 The allocation never ends by itself. Where its history reaches 4,096 events or 4 MiB, the pinned
 server's figures for the suggestion of a new history, the turn of the allocation's history starts
@@ -978,11 +979,16 @@ one at its next task that brings a change or a tell, under the same id and with 
 and a read-out behind the turn equals the one ahead of it. The replay's time ends the allocation's
 service first, the sooner the more keys it holds: the worker keeps no run between tasks, each task
 replays the history, and one that passes the engine's 10 seconds does not complete, nor turn. The
-server's limit of 10,000 signals of one history is met only where that many arrive with no task of
-the allocation completed between them: a further tell then fails in its duty's history, until a worker completes the allocation's next
-task, which reads every signal that waits and turns. A record of more than 2,000,000 bytes in the
-form a turn carries, near 5,000 open duties, does not turn, since the server ends a history whose
-turn carries more than 2 MiB; its history goes on toward the server's limits.
+server's limit of 10,000 signals of one history is met where that many arrive and the history does
+not turn: with no task of the allocation completed between them, where the next completed task
+reads every signal that waits and turns, and with a record too large to turn, where no task makes
+room. A further tell then fails in its duty's history, and a change is not taken. A record of more
+than 2,000,000 bytes in the form a turn carries, near 5,000 open duties of 350 bytes each, does not
+turn, since the server ends a history whose turn carries more than 2 MiB. And the server ends a
+history above 50 MiB, as its source reads and no check runs, so where no task of the allocation
+completes, as with no worker of it or with one whose tasks fail, the signals that go on arriving
+can end it. No worker brings such an allocation back, and its record is gone with it: it is one
+ended from outside, below.
 
 The read-out grows by one entry of `versions` with each accepted change, and one of more than
 1,048,576 bytes as a JSON string is refused, as a duty's record is, so `allocation` then ends at 1
@@ -994,9 +1000,13 @@ that `allocate` takes, between the 7,848th, where the file holds as many keys as
 10,034th, where it holds one.
 
 A worker of a build that has no turn cannot serve an allocation whose history turned: its tasks
-fail, `allocate` and `allocation` give no value, the record waits whole, and a worker of a build
-with the turn takes it up again. Such a build refuses a request that holds `tell`, and an open
-duty of one waits the same way for a build that knows the field.
+fail, `allocate` and `allocation` give no value, and the record waits, inside the server's 50 MiB,
+for a worker of a build with the turn. A build that does not know `tell`, the release v0.1.0 among
+them, refuses a request that holds it, and so does its worker: where that worker takes such a
+duty's first task it fails the update for good, and one that takes an activity of it can fail it;
+any later task alone fails and waits for a worker that knows the field. So start a request with
+`tell` once no worker of such a build polls the namespace, and go back to such a build once every
+duty with the field has ended, its reply written.
 
 An allocation ended from outside, as by a termination, refuses each
 change and its read-out with the line of an ended allocation while the engine keeps the closed

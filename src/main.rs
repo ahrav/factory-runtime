@@ -57,9 +57,9 @@ const ALLOCATION_TIMEOUT: Duration = Duration::from_secs(15);
 /// change starts the allocation again.
 const ENDED: &str = "the allocation of this namespace has ended";
 /// The line of a change that the engine refused at its limit of signals of one run.
-const FULL: &str = "the allocation holds as many signals as the engine takes ahead of a new \
-                    history, and the change was not taken; a worker that serves the namespace \
-                    starts one at its next task, and the same command then sends the change again";
+const FULL: &str = "the allocation holds as many signals as the engine takes in one history, and \
+                    the change was not taken; the same command can send it again once a worker's \
+                    task has turned the history, which a record too large to carry does not do";
 /// The line of the allocation's two commands in a namespace that the server does not hold, which
 /// names the variable, since no line of theirs names the namespace.
 const NO_NAMESPACE: &str = "the server holds no namespace of the name TEMPORAL_NAMESPACE holds, \

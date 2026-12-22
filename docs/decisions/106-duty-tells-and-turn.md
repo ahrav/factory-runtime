@@ -6,7 +6,8 @@ task that changes the summary, the last in the task that fixes the result. The r
 once a task, behind the task's messages and its own step, against the summary last told, which the
 workflow keeps with the count of its tells beside the record; so what a handler changed is told as
 well, and a task tells once. The signal's future is dropped: with no allocation, or where the
-engine refuses the signal, the duty's history holds the failed signal and nothing else follows.
+engine refuses the signal, the duty's history holds the failed signal and one task that its outcome
+brings, and nothing else follows.
 The signal takes a token of its own, so a cancel request drops no later tell. A request without
 the field sends no command it did not send before.
 
@@ -30,10 +31,12 @@ the worker. A record above 2,000,000 bytes in the carried form does not turn, si
 ends a run whose turn carries more than 2 MiB.
 
 Two bounds stand on a run between two turns. The server refuses a run's 10,001st signal, so a run
-meets that only where 10,000 signals arrive with no task of the allocation completed between them;
-`allocate` then ends at 1 with a line of its own, a tell fails in its duty's history, and the next
-completed task reads them all and turns. The server ends a history at 51,200 events or 50 MiB,
-which a run that turns does not near; one whose record is too large to turn goes on toward them.
+meets that where 10,000 signals arrive with no task of the allocation completed between them, and
+the next completed task reads them all and turns, or where its record is too large to turn, and
+then no task makes room; `allocate` ends at 1 with a line of its own, and a tell fails in its
+duty's history. The server ends a history at 51,200 events or 50 MiB, which a run whose tasks
+complete and turn does not near; one with no task completed, or whose record is too large to turn,
+goes on toward them, and its record is lost where it reaches one.
 
 The turn stands under a patch whose name ends with the history's length at its task. A build with
 no turn may have driven a run past the suggestion; its tasks replay with no marker and so with no
@@ -46,10 +49,12 @@ and a turn can come between the two.
 **A break of replay across builds:** the rollback over a run that a turn carried. A build without
 the turn that serves the allocation's queue fails that run's tasks at the creation of the workflow,
 and an earlier one takes none of them; either way its duties go on, and `allocate` and
-`allocation` give no value until a build with the turn serves the run again, with nothing lost.
-Such a build also refuses a request that carries the field, and fails the tasks of an open duty of
-such a request until a build that knows the field serves it. A request without the field replays
-both ways.
+`allocation` give no value until a build with the turn serves the run again, with nothing lost
+inside the server's bounds above. Such a build also refuses a request that carries the field: its
+worker fails such an update for good where it takes the first task, can fail it where it takes an
+activity, and fails any later task until a build that knows the field serves it. So a request
+carries the field once no worker of an earlier build polls, and a rollback waits for the end of
+each duty that tells. A request without the field replays both ways.
 
 **Reason:** D1 and D2 of the specification of scaling (issue #73) and points 24 and 25 of its
 comments. The gate is the field alone: the field stands in the workflow's input and replays the
