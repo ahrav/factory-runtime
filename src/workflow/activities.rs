@@ -590,7 +590,7 @@ fn deadline(ctx: &ActivityContext) -> Option<Instant> {
 /// Runs `command` for the stage and syncs the evidence it wrote, as [`run_stage`] states: the
 /// evidence of a run that passed, or the failed run, whose evidence, where it wrote some, synced,
 /// or the run the runner stopped at its limit, `limit`, or lost; its run comes by [`ridden`] within
-/// `bound`.
+/// `bound`, each making at the modes that the request's file gives then.
 /// A refusal of the applier whose syncs fail stays a refusal, not run again, with no evidence.
 fn staged(
     command: &[String],
@@ -606,9 +606,8 @@ fn staged(
     }
     let dir = stage_directory(request, stage)?;
     let stood = deepest_standing(request.beside());
-    let modes = request.modes();
     match ridden(bound, limit, |left| {
-        run(command, instruction, &dir, left, modes)
+        run(command, instruction, &dir, left, request.modes())
     }) {
         Ok(evidence) => {
             sync_evidence(&evidence, &stood)?;
@@ -1032,25 +1031,32 @@ mod tests {
     /// command once, in the one call of the stage that the attempt makes: `runs` takes no name
     /// until 1.5 seconds behind the call, so the makings 1 second apart meet it closed twice, and
     /// the third makes the attempt and starts the applier ahead of the attempt's bound, 10 seconds
-    /// on. Rejects an action that ends its attempt at the first refused making, as one whose
-    /// command did not start. Passed over where the mode binds nothing, as for root.
+    /// on. Its owner narrows the request's file from 600 to 400 ahead of the opening, so the third
+    /// making's instruction and output log are at 400, by hand, at umask 022 in a child. Rejects
+    /// an action that ends its attempt at the first refused making, as one whose command did not
+    /// start, and modes looked up once ahead of the first making, 600 there (pull request 92,
+    /// round C8). Passed over where the mode binds nothing, as for root.
     #[test]
     fn a_making_refused_twice_and_then_taken_starts_the_command_once_in_one_attempt() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("factory-runtime-ride-{}", std::process::id()));
-        fs::create_dir(&dir).unwrap();
+        let name = "a_making_refused_twice_and_then_taken_starts_the_command_once_in_one_attempt";
+        let Some(dir) = child_of(name) else {
+            return;
+        };
         let request = request_in(&dir, "result.json");
+        let file = dir.join("request.json");
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
         let runs = dir.join("runs");
         fs::create_dir(&runs).unwrap();
         fs::set_permissions(&runs, fs::Permissions::from_mode(0o555)).unwrap();
         if fs::create_dir(runs.join("probe")).is_ok() {
-            fs::remove_dir_all(&dir).unwrap();
             eprintln!("mode 555 binds nothing here: case passed over");
             return;
         }
         let opened = runs.clone();
         let opening = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(1500));
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o400)).unwrap();
             fs::set_permissions(&opened, fs::Permissions::from_mode(0o755)).unwrap();
         });
         let until = held(10_000);
@@ -1059,8 +1065,12 @@ mod tests {
         opening.join().unwrap();
         let made = fs::read_dir(request.runs().join(APPLY)).map_or(0, |d| d.count());
         let started = starts(&dir);
-        fs::remove_dir_all(&dir).unwrap();
         let evidence = applied.expect("the run behind the third making");
+        let modes = ["instruction.md", "output.log"].map(|name| {
+            let made = fs::metadata(evidence.with_file_name(name)).unwrap();
+            made.permissions().mode() & 0o7777
+        });
+        assert_eq!(modes, [0o400; 2], "the third making's files");
         assert!(
             evidence.ends_with("apply/attempt-1/evidence.md"),
             "{evidence:?}"
@@ -1407,14 +1417,14 @@ mod tests {
     }
 
     /// Each entry that a laying, a stage and a reply create for a request takes the request
-    /// file's access bits, each row by hand: a file at 640 gives files of 640 and directories of
-    /// 750, one at 266, which its owner does not read, so that its open is refused and its bytes
-    /// are not compared, gives 600 and 700 (a row passed over for a user whom no mode keeps from
-    /// the file, whose open is not refused), one at 751 gives files of 640, with no execute bit,
-    /// and directories of 751, one at 400 gives 400 under 700, and one that is gone at the
-    /// creation, or whose path names a directory by then, gives 600 and 700; each less the bits
-    /// the umask masks, which a directory made at 777 shows, and the modes handed to the create
-    /// calls hold no masked bit either. The evidence is the command's. The instruction is laid at
+    /// file's access bits, each row by hand at umask 022, in a child: a file at 640 gives files of
+    /// 640 and directories of 750, one at 266, which its owner does not read, so that its open is
+    /// refused and its bytes are not compared, gives 600 and 700 (a row passed over for a user whom
+    /// no mode keeps from the file, whose open is not refused), one at 751 gives files of 640, with
+    /// no execute bit, and directories of 751, one at 400 gives 400 under 700, one at 666 gives
+    /// 644 and 755, and one that is gone at the creation, or whose path names a directory by then,
+    /// gives 600 and 700; the modes handed to the create calls are the same, so none holds a bit
+    /// that the umask masks. The evidence is the command's. The instruction is laid at
     /// version 1 and read, then laid at version 2, so the file the walk reads is the one created
     /// in the first's place. Rejects a writer left at the umask's mode, 644 and 755 at umask 022,
     /// the replacement of a lower version's instruction among them, a directory with no owner
@@ -1425,8 +1435,12 @@ mod tests {
     #[test]
     fn each_entry_made_for_a_request_takes_the_request_files_access_bits() {
         use std::os::unix::fs::PermissionsExt;
-        let base = std::path::absolute(std::env::temp_dir()).unwrap();
-        let dir = base.join(format!("factory-runtime-modes-{}", std::process::id()));
+        let Some(root) =
+            child_of("each_entry_made_for_a_request_takes_the_request_files_access_bits")
+        else {
+            return;
+        };
+        let dir = root.join("made");
         let command = ["sh", "-c", "echo evidence >\"$1\""].map(String::from);
         // A request file's mode, 0 for a file that is gone and 40755 for a directory in its
         // place, then its files' and directories'.
@@ -1435,12 +1449,12 @@ mod tests {
             (0o266, 0o600, 0o700),
             (0o751, 0o640, 0o751),
             (0o400, 0o400, 0o700),
+            (0o666, 0o644, 0o755),
             (0, 0o600, 0o700),
             (0o40755, 0o600, 0o700),
         ];
         for (bits, files, dirs) in rows {
             fs::create_dir(&dir).unwrap();
-            let kept = fs::metadata(&dir).unwrap().permissions().mode();
             let request = request_in(&dir, "x/y/result.json");
             let file = dir.join("request.json");
             match bits {
@@ -1489,36 +1503,26 @@ mod tests {
                 }
             }
             fs::remove_dir_all(&dir).unwrap();
-            assert_eq!(
-                handed,
-                (files & kept, dirs & kept),
-                "{bits:o}: the modes handed"
-            );
-            assert_eq!(made[0], [files & kept; 4], "{bits:o}: the files");
-            assert_eq!(
-                first,
-                files & kept,
-                "{bits:o}: the instruction at version 1"
-            );
+            assert_eq!(handed, (files, dirs), "{bits:o}: the modes handed");
+            assert_eq!(made[0], [files; 4], "{bits:o}: the files");
+            assert_eq!(first, files, "{bits:o}: the instruction at version 1");
             assert!(second.contains("- authority: 2\n"), "{bits:o}: {second}");
-            assert_eq!(made[1], [dirs & kept; 8], "{bits:o}: the directories");
-            let (file, made, umask) = (made[0][0], made[1][0], !kept & 0o777);
-            println!("a request at {bits:o}, umask {umask:03o}: {file:o} and {made:o}");
+            assert_eq!(made[1], [dirs; 8], "{bits:o}: the directories");
         }
     }
 
     /// A request file that its owner narrows while a reply or a laying syncs its directories
     /// narrows the file that the write then creates: by hand, a request at 600 at the start and at
-    /// 400 from the write's first sync on leaves a result and an instruction of 400, at any umask
-    /// that masks no owner bit. Rejects a file mode looked up ahead of the syncs, 600 there (the
-    /// panel's finding C8).
+    /// 400 from the write's first sync on leaves a result and an instruction of 400, at umask 022
+    /// in a child. Rejects a file mode looked up ahead of the syncs, 600 there (the panel's
+    /// finding C8).
     #[test]
     fn a_request_narrowed_while_a_write_syncs_narrows_the_file_the_write_creates() {
         use std::os::unix::fs::PermissionsExt;
-        let base = std::path::absolute(std::env::temp_dir()).unwrap();
-        let dir = base.join(format!("factory-runtime-narrowed-{}", std::process::id()));
-        fs::create_dir(&dir).unwrap();
-        let kept = fs::metadata(&dir).unwrap().permissions().mode();
+        let name = "a_request_narrowed_while_a_write_syncs_narrows_the_file_the_write_creates";
+        let Some(dir) = child_of(name) else {
+            return;
+        };
         let request = request_in(&dir, "x/result.json");
         let result = UpdateResult::of("update-7", Some("ada".into()), Ok("/e.md".into()));
         let writes: [&dyn Fn() -> Result<(), FormatError>; 2] =
@@ -1536,23 +1540,22 @@ mod tests {
             writes[n]().unwrap();
             fs::metadata(&made[n]).unwrap().permissions().mode() & 0o777
         });
-        fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(modes, [0o400 & kept; 2]);
+        assert_eq!(modes, [0o400; 2]);
     }
 
     /// A request file that its owner narrows while a laying waits for its turn narrows the
     /// instruction that the laying then creates: by hand, a request at 600 at the laying's start
     /// and at 400 from its wait on, under the lock of the instruction's directory that this test
-    /// holds, leaves an instruction of 400, at any umask that masks no owner bit. Rejects a file
+    /// holds, leaves an instruction of 400, at umask 022 in a child. Rejects a file
     /// mode looked up ahead of the wait for the turn, 600 there, where the laying reaches its
     /// wait within the 200 ms that the test gives it.
     #[test]
     fn a_request_narrowed_while_a_laying_waits_its_turn_narrows_the_instruction() {
         use std::os::unix::fs::PermissionsExt;
-        let base = std::path::absolute(std::env::temp_dir()).unwrap();
-        let dir = base.join(format!("factory-runtime-waited-{}", std::process::id()));
-        fs::create_dir(&dir).unwrap();
-        let kept = fs::metadata(&dir).unwrap().permissions().mode();
+        let name = "a_request_narrowed_while_a_laying_waits_its_turn_narrows_the_instruction";
+        let Some(dir) = child_of(name) else {
+            return;
+        };
         let request = request_in(&dir, "x/result.json");
         let file = dir.join("request.json");
         let at = |bits| fs::set_permissions(&file, fs::Permissions::from_mode(bits)).unwrap();
@@ -1570,9 +1573,8 @@ mod tests {
             laying.join().unwrap()
         });
         let mode = fs::metadata(&path).map(|made| made.permissions().mode() & 0o777);
-        fs::remove_dir_all(&dir).unwrap();
         laid.unwrap();
-        assert_eq!(mode.unwrap(), 0o400 & kept);
+        assert_eq!(mode.unwrap(), 0o400);
     }
 
     /// The instruction's path read as `<dir>/sub/../assignments` names nothing while `sub` does
@@ -1773,6 +1775,21 @@ mod tests {
     fn ran_once(child: &std::process::Output) -> bool {
         let report = String::from_utf8_lossy(&child.stdout);
         child.status.success() && report.contains("test result: ok. 1 passed")
+    }
+
+    /// Runs the case `name` again alone in a child at umask 022, with a new directory of its own,
+    /// and gives `None` where it passed there; in that child, the directory, for its body.
+    fn child_of(name: &str) -> Option<PathBuf> {
+        if let Some(dir) = std::env::var_os("FACTORY_RUNTIME_CHILD") {
+            return Some(PathBuf::from(dir));
+        }
+        let base = std::path::absolute(std::env::temp_dir()).unwrap();
+        let dir = base.join(format!("factory-runtime-{name}-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let child = in_child(name, "022", &dir);
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(ran_once(&child), "{child:?}");
+        None
     }
 
     /// A laying that replaces a lower version's instruction gives the new one the bits that

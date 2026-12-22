@@ -2028,6 +2028,7 @@ mod tests {
     use factory_runtime::checkpoint::access;
     use std::cell::Cell;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::path::PathBuf;
     use std::time::UNIX_EPOCH;
     use temporalio_client::tonic;
 
@@ -2243,7 +2244,7 @@ mod tests {
     }
 
     thread_local!(static RIVAL: Cell<Option<u32>> = const { Cell::new(None) });
-    thread_local!(static WATCHED: Cell<Option<std::path::PathBuf>> = const { Cell::new(None) });
+    thread_local!(static WATCHED: Cell<Option<PathBuf>> = const { Cell::new(None) });
 
     /// The usage names the limit of a run that the worker holds it to. Rejects a usage left at
     /// its old figure where the limit changes.
@@ -2885,27 +2886,46 @@ mod tests {
         }
     }
 
+    /// Runs the case `name` again alone in a child at umask 022, with a new directory of its own,
+    /// and gives `None` where it passed there; in that child, the directory, for its body.
+    fn child_of(name: &str) -> Option<PathBuf> {
+        const CHILD: &str = "FACTORY_RUNTIME_MODES_CHILD";
+        if let Some(dir) = std::env::var_os(CHILD) {
+            return Some(PathBuf::from(dir));
+        }
+        let base = std::path::absolute(std::env::temp_dir()).unwrap();
+        let dir = base.join(format!("factory-runtime-{name}-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let child = std::process::Command::new("sh")
+            .args(["-c", r#"umask 022 && exec "$@""#, "sh"])
+            .arg(std::env::current_exe().unwrap())
+            .args(["--exact", &format!("tests::{name}")])
+            .env(CHILD, &dir)
+            .output()
+            .unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        let printed = String::from_utf8_lossy(&child.stdout);
+        assert!(child.status.success(), "{printed}");
+        assert!(printed.contains("1 passed"), "{printed}");
+        None
+    }
+
     /// Where another call's record comes to stand at `out` between this call's lookup, which saw
     /// none, and its publication, the output keeps that first record's mode and holds this call's
     /// record whole: for a first record of mode 400, owner-only and narrower than any usual umask
     /// gives, and for one of mode 666, wider than any umask but 000 gives; with no such record, the
     /// mode is that of the request file the record names, set to 640 here by hand and holding the
-    /// record's `request.text`, less the umask's bits. Rejects a rename over the record that came
+    /// record's `request.text`, at umask 022 in a child. Rejects a rename over the record that came
     /// to stand, at this call's umask (round 2's panel finding C6), a new file at the umask's mode
     /// or at 600 whatever the request's (issue #83), and a lost link reported as success, which
     /// leaves the rival's record at the output (issue #124, part 4).
     #[test]
     fn replace_keeps_the_mode_of_a_record_that_came_to_stand_after_the_lookup() {
-        let base = std::path::absolute(std::env::temp_dir()).unwrap();
-        let root = base.join(format!("factory-runtime-race-{}", std::process::id()));
+        let name = "replace_keeps_the_mode_of_a_record_that_came_to_stand_after_the_lookup";
+        let Some(root) = child_of(name) else { return };
         let (dir, request) = (root.join("out"), root.join("request.json"));
-        fs::create_dir(&root)
-            .and_then(|()| fs::create_dir(&dir))
-            .unwrap();
+        fs::create_dir(&dir).unwrap();
         let out = dir.join("record.json");
-        fs::write(&out, "").unwrap();
-        let umask = fs::metadata(&out).unwrap().mode() & 0o7777;
-        fs::remove_file(&out).unwrap();
         let said = "{\"id\": \"update-7\"}\n";
         fs::write(&request, said).unwrap();
         fs::set_permissions(&request, fs::Permissions::from_mode(0o640)).unwrap();
@@ -2921,9 +2941,7 @@ mod tests {
             fs::remove_file(&out).unwrap();
             (meta.mode() & 0o7777, written.unwrap(), count)
         });
-        fs::remove_dir_all(&root).unwrap();
-        for ((mode, written, count), first) in found.into_iter().zip([0o400, 0o666, umask & 0o640])
-        {
+        for ((mode, written, count), first) in found.into_iter().zip([0o400, 0o666, 0o640]) {
             assert_eq!(mode, first);
             assert_eq!(written, text);
             assert_eq!(count, 1, "no staging file stays");
@@ -2931,28 +2949,33 @@ mod tests {
     }
 
     /// A new record whose text names no request file that an absolute path reaches with the
-    /// record's `request.text` in it is its owner's alone, 600 less the umask's bits, and holds the
-    /// text whole: for a relative path to a file of the working directory, the check's script at
-    /// 755, with its own bytes as the text; a device, `/dev/null`, with an empty text; a directory;
+    /// record's `request.text` in it is its owner's alone, 600 by hand at umask 022 in a child, and
+    /// holds the text whole: for a relative path to a file of the working directory, `script.sh`
+    /// at 755, with its own bytes as the text; a device, `/dev/null`, with an empty text; a
+    /// directory;
     /// a path to nothing; an empty regular file at 644 at an absolute path, with no text; a text
     /// with no path; and one that is no JSON. Rejects a mode taken from the working directory's
-    /// file or from an entry that is no regular file: the script and the directory give an owner's
-    /// execute bit at umask 022 and at 077 (the panel's C5 and C32), `/dev/null` 644 at 022; and a
-    /// missing text taken for an empty file's, 644 at 022 (issue #124, decision 1).
+    /// file or from an entry that is no regular file, 644 for the script (the panel's C5 and C32)
+    /// and for `/dev/null`, and a missing text taken for an empty file's, 644 (issue #124,
+    /// decision 1).
     #[test]
     fn a_new_record_is_its_owners_alone_where_its_text_names_no_request_file() {
-        let base = std::path::absolute(std::env::temp_dir()).unwrap();
-        let dir = base.join(format!("factory-runtime-none-{}", std::process::id()));
+        let name = "a_new_record_is_its_owners_alone_where_its_text_names_no_request_file";
+        let Some(dir) = child_of(name) else { return };
         let (empty, out) = (dir.join("empty.json"), dir.join("out/record.json"));
-        fs::create_dir(&dir)
-            .and_then(|()| fs::create_dir(dir.join("out")))
+        let script = "#!/bin/sh\n";
+        fs::create_dir(dir.join("out"))
             .and_then(|()| fs::write(&empty, ""))
             .and_then(|()| fs::set_permissions(&empty, fs::Permissions::from_mode(0o644)))
+            .and_then(|()| fs::write(dir.join("script.sh"), script))
+            .and_then(|()| {
+                fs::set_permissions(dir.join("script.sh"), fs::Permissions::from_mode(0o755))
+            })
+            .and_then(|()| std::env::set_current_dir(&dir))
             .unwrap();
-        let script = fs::read_to_string("check.sh").unwrap();
         let empty = empty.to_str().unwrap();
         let named = [
-            ("check.sh", Some(script.as_str())),
+            ("script.sh", Some(script)),
             ("/dev/null", Some("")),
             ("/", Some("")),
             ("/no/such/request.json", Some("")),
@@ -2969,25 +2992,13 @@ mod tests {
             .iter()
             .map(String::as_str)
             .chain(["{}\n", "no JSON\n"]);
-        fs::write(&out, "").unwrap();
-        let umask = fs::metadata(&out).unwrap().mode() & 0o600;
-        let found: Vec<_> = texts
-            .map(|text| {
-                fs::remove_file(&out).unwrap();
-                replace(&out, OsStr::new("record.json"), Path::new(""), text).unwrap();
-                let written = fs::read_to_string(&out).unwrap();
-                let mode = fs::metadata(&out).unwrap().mode() & 0o7777;
-                (
-                    text,
-                    written,
-                    mode,
-                    fs::read_dir(dir.join("out")).unwrap().count(),
-                )
-            })
-            .collect();
-        fs::remove_dir_all(&dir).unwrap();
-        for (text, written, mode, count) in found {
-            assert_eq!((written.as_str(), mode, count), (text, umask, 1));
+        for text in texts {
+            replace(&out, OsStr::new("record.json"), Path::new(""), text).unwrap();
+            let written = fs::read_to_string(&out).unwrap();
+            let mode = fs::metadata(&out).unwrap().mode() & 0o7777;
+            let count = fs::read_dir(dir.join("out")).unwrap().count();
+            fs::remove_file(&out).unwrap();
+            assert_eq!((written.as_str(), mode, count), (text, 0o600, 1));
         }
     }
 
@@ -3001,28 +3012,9 @@ mod tests {
     /// alone, which leaves `Request::modes` at 644 and 755. The umask, 022, is set in a child.
     #[test]
     fn a_reused_request_path_lends_its_bits_to_no_older_record_or_entry() {
-        const CHILD: &str = "FACTORY_RUNTIME_REUSED_PATH";
-        let Some(dir) = std::env::var_os(CHILD) else {
-            let base = std::path::absolute(std::env::temp_dir()).unwrap();
-            let dir = base.join(format!("factory-runtime-reused-{}", std::process::id()));
-            fs::create_dir(&dir).unwrap();
-            let name = "tests::a_reused_request_path_lends_its_bits_to_no_older_record_or_entry";
-            let child = std::process::Command::new("sh")
-                .args(["-c", r#"umask 022 && exec "$@""#, "sh"])
-                .arg(std::env::current_exe().unwrap())
-                .args(["--exact", name])
-                .env(CHILD, &dir)
-                .output()
-                .unwrap();
-            fs::remove_dir_all(&dir).unwrap();
-            let printed = String::from_utf8_lossy(&child.stdout);
-            assert!(child.status.success(), "{printed}");
-            assert!(printed.contains("1 passed"), "{printed}");
-            return;
-        };
-        let (dir, mode) = (Path::new(&dir), |path| {
-            fs::metadata(path).unwrap().mode() & 0o7777
-        });
+        let name = "a_reused_request_path_lends_its_bits_to_no_older_record_or_entry";
+        let Some(dir) = child_of(name) else { return };
+        let mode = |path| fs::metadata(path).unwrap().mode() & 0o7777;
         let (path, out) = (dir.join("request.json"), dir.join("out/record.json"));
         fs::create_dir(dir.join("out")).unwrap();
         let accepted = r#"{"version": 0, "id": "update-7", "scope": "reports",

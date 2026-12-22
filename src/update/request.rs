@@ -343,9 +343,19 @@ impl Request {
     /// Whether `path` names the result's entry: its parent directory, as a writer of `path`
     /// reaches it, is the result's by device and inode, and its final name is the result's by
     /// `Request::one_name` under the directory's rule, or finds, no link followed, the standing
-    /// result of one link. Where the names are one without regard to case a failed lookup, or a
-    /// parent that is no directory, is the error, but for a result's directory plainly absent.
+    /// result of one link. Where the names are one without regard to case a failed lookup, a
+    /// parent that is no directory, or a directory whose rule cannot be read is the error, but for
+    /// a result's directory plainly absent.
     pub fn is_result(&self, path: &Path) -> io::Result<bool> {
+        self.is_result_by(path, folds)
+    }
+
+    /// [`Request::is_result`], with each directory's rule read by `folds`.
+    fn is_result_by(
+        &self,
+        path: &Path,
+        folds: impl Fn(&Path) -> io::Result<bool>,
+    ) -> io::Result<bool> {
         // The trailing separator that `join("")` adds asks the kernel for a directory.
         let id = |dir: &Path| fs::metadata(dir.join("")).map(|dir| (dir.dev(), dir.ino()));
         let at = |path: &Path| fs::symlink_metadata(path).map(|f| (f.dev(), f.ino(), f.nlink()));
@@ -452,21 +462,38 @@ impl Request {
 /// takes its read and write bits and owner read, and no execute bit; a directory takes owner `rwx`
 /// and its group and other bits, with search where read stands. Any other path, file or text, a
 /// missing text and a failed open or read among them, gives 600 and 700. A link is followed, as
-/// the reader follows it; one of a process's own, such as `/dev/stdin`, resolves in the calling
-/// process. Neither mode holds
+/// the reader follows it, but for one of a process's own, by [`of_a_process`]: the file it names
+/// here can be another than the submitter's, and wider, so such a path gives 600 and 700 as well.
+/// Neither mode holds
 /// a bit that the calling thread's umask masks, as `/proc/thread-self/status` gives it (no group
 /// or other bit where that gives none): under a parent's default ACL the kernel applies no umask
 /// to a create call's mode.
 pub fn modes(request: &Path, text: Option<&str>) -> (u32, u32) {
     use rustix::fs::{Mode, OFlags};
-    let eligible = request.is_absolute() && fs::metadata(request).is_ok_and(|f| f.is_file());
+    let eligible = request.is_absolute()
+        && fs::metadata(request).is_ok_and(|f| f.is_file())
+        && !of_a_process(request);
     let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC;
     let file = eligible.then(|| rustix::fs::open(request, flags, Mode::empty()).ok());
-    handed(file.flatten().map(fs::File::from), text)
+    handed(file.flatten().map(fs::File::from), text, umask())
 }
 
-/// The modes that [`modes`] gives for `file`, opened at a request's path, and the request's `text`.
-pub(crate) fn handed(file: Option<fs::File>, text: Option<&str>) -> (u32, u32) {
+/// Whether `path`, an absolute path that resolves, passes a link that a proc file system holds,
+/// itself or through another link's target: `/proc/self`, `/proc/thread-self` and each link below
+/// a process's directory there, and so `/dev/fd`, `/dev/stdin`, `/dev/stdout` and `/dev/stderr`.
+/// Such a link can name another file in each process.
+fn of_a_process(path: &Path) -> bool {
+    use rustix::fs::{statfs, PROC_SUPER_MAGIC};
+    let in_proc = |dir: &Path| statfs(dir).is_ok_and(|at| at.f_type == PROC_SUPER_MAGIC);
+    path.ancestors().any(|link| {
+        let dir = link.parent().unwrap_or(link);
+        fs::read_link(link).is_ok_and(|to| in_proc(dir) || of_a_process(&dir.join(to)))
+    })
+}
+
+/// The modes that [`modes`] gives for `file`, opened at a request's path, and the request's `text`
+/// under `umask`, that of the calling thread, or `None` where its status states none.
+fn handed(file: Option<fs::File>, text: Option<&str>, umask: Option<u32>) -> (u32, u32) {
     let lent = file.zip(text).and_then(|(file, text)| {
         let entry = file.metadata().ok().filter(fs::Metadata::is_file)?;
         let mut bytes = Vec::new();
@@ -476,8 +503,7 @@ pub(crate) fn handed(file: Option<fs::File>, text: Option<&str>) -> (u32, u32) {
         (bytes == text.as_bytes()).then_some(entry.mode())
     });
     let bits = lent.map_or(0o600, |mode| mode & 0o777 | 0o400);
-    let status = fs::read("/proc/thread-self/status").unwrap_or_default();
-    let kept = !umask_in(&status).unwrap_or(0o077);
+    let kept = !umask.unwrap_or(0o077);
     let dirs = 0o700 | bits & 0o077 | (bits & 0o044) >> 2;
     (bits & 0o666 & kept, dirs & kept)
 }
@@ -489,8 +515,7 @@ pub(crate) fn usable(path: &Path, mode: u32, owner: u32) -> Result<(), FormatErr
     if mode & owner == owner {
         return Ok(());
     }
-    let status = fs::read("/proc/thread-self/status").unwrap_or_default();
-    let mask = umask_in(&status).map_or("the fallback mask 0077".into(), |umask| {
+    let mask = umask().map_or("the fallback mask 0077".into(), |umask| {
         format!("the creating thread's umask {umask:04o}")
     });
     let problem = format!(
@@ -499,6 +524,12 @@ pub(crate) fn usable(path: &Path, mode: u32, owner: u32) -> Result<(), FormatErr
     );
     let denied = io::Error::new(io::ErrorKind::PermissionDenied, problem);
     Err(FormatError::io(path, denied))
+}
+
+/// The calling thread's umask, as `/proc/thread-self/status` states it at this call: a thread can
+/// hold a file-system context, and so a umask, of its own.
+fn umask() -> Option<u32> {
+    umask_in(&fs::read("/proc/thread-self/status").unwrap_or_default())
 }
 
 /// The umask that the text of a task's `/proc` status states, read as bytes, since the task's
@@ -526,13 +557,16 @@ fn absent(dir: &Path) -> bool {
 }
 
 /// Whether directory `dir` folds case: its attribute `FS_CASEFOLD_FL` (`0x4000_0000` in the
-/// kernel's `linux/fs.h`, unnamed in `rustix`) by `FS_IOC_GETFLAGS`; where unsupported, no.
+/// kernel's `linux/fs.h`, unnamed in `rustix`) by `FS_IOC_GETFLAGS`. A file system that does not
+/// support the call can still fold case, so that answer is an error as any other failure is.
 fn folds(dir: &Path) -> io::Result<bool> {
-    match rustix::fs::ioctl_getflags(fs::File::open(dir)?) {
-        Ok(flags) => Ok(flags.bits() & 0x4000_0000 != 0),
-        Err(e) if e == rustix::io::Errno::NOTTY || e == rustix::io::Errno::OPNOTSUPP => Ok(false),
-        Err(e) => Err(e.into()),
-    }
+    let flags = rustix::fs::ioctl_getflags(fs::File::open(dir)?);
+    let flags = flags.map_err(|e| {
+        let e = io::Error::from(e);
+        let problem = format!("whether {} folds case is not told: {e}", dir.display());
+        io::Error::new(e.kind(), problem)
+    })?;
+    Ok(flags.bits() & 0x4000_0000 != 0)
 }
 
 /// The refusal of a text above [`MAX_TEXT_BYTES`], by the field `text`, with the size `found`.
@@ -596,10 +630,161 @@ fn resolved(path: &Path) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::{handed, umask_in};
+    use super::{folds, handed, modes, umask, umask_in, usable, Request, RequestFile};
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
+    use std::io::{Error, ErrorKind};
+    use std::os::unix::fs::{symlink, PermissionsExt};
     use std::path::Path;
+
+    /// The variable that hands a case, run again in a child, its directory.
+    const CHILD: &str = "FACTORY_RUNTIME_REQUEST_CHILD";
+
+    /// What the case `name` of this module, run again alone in a child at umask 022, wrote to
+    /// `found` in its directory, which is made here and holds `request.json`, the text `{}\n` at
+    /// mode 644, open as the child's standard input too.
+    fn found_in_a_child(name: &str) -> String {
+        let base = std::path::absolute(std::env::temp_dir()).unwrap();
+        let dir = base.join(format!("factory-runtime-{name}-{}", std::process::id()));
+        let request = dir.join("request.json");
+        fs::create_dir(&dir)
+            .and_then(|()| fs::write(&request, "{}\n"))
+            .and_then(|()| fs::set_permissions(&request, fs::Permissions::from_mode(0o644)))
+            .unwrap();
+        let child = std::process::Command::new("sh")
+            .args(["-c", r#"umask 022 && exec "$@""#, "sh"])
+            .arg(std::env::current_exe().unwrap())
+            .args(["--exact", &format!("update::request::tests::{name}")])
+            .env(CHILD, &dir)
+            .stdin(fs::File::open(&request).unwrap())
+            .output()
+            .unwrap();
+        let found = fs::read_to_string(dir.join("found"));
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(child.status.success(), "{child:?}");
+        found.unwrap()
+    }
+
+    /// Where the folding rule of the result's directory cannot be read, a name that differs from a
+    /// pending result's by case alone is not told apart from it: `Request::is_result` ends with
+    /// the rule's error, by which `record --out` writes nothing. The rule is handed as the error
+    /// here; the result's own name is told with no rule read, and a name that differs by more
+    /// than case is another. A directory of `/proc`, whose file system does not support the
+    /// attribute's call, gives such an error, which names it. Rejects an unsupported call read as
+    /// a directory that does not fold case, as on `main` at 51ea7db, under which the read-out can
+    /// take the pending reply's place (pull request 86, round C3), and a rule read for every name.
+    #[test]
+    fn a_name_equal_but_for_case_is_not_told_where_the_folding_rule_is_not_read() {
+        let base = std::path::absolute(std::env::temp_dir()).unwrap();
+        let request = Request::parse(RequestFile {
+            path: base.join("request.json").to_str().unwrap().into(),
+            text: r#"{"version": 0, "id": "update-7", "scope": "reports",
+                "responsibility": "board", "target": "board", "change": "Add a row",
+                "duty_deadline_seconds": 5, "deadline_seconds": 30,
+                "result": "factory-runtime-pending.json"}"#
+                .into(),
+        })
+        .unwrap();
+        let told = |name: &str| {
+            let unread = |_: &Path| Err(Error::from(ErrorKind::Unsupported));
+            let told = request.is_result_by(&base.join(name), unread);
+            told.map_err(|e| e.kind())
+        };
+        let case = told("Factory-Runtime-Pending.json");
+        assert_eq!(case, Err(ErrorKind::Unsupported));
+        assert_eq!(told("factory-runtime-pending.json"), Ok(true));
+        assert_eq!(told("factory-runtime-other.json"), Ok(false));
+        let unsupported = folds(Path::new("/proc")).unwrap_err().to_string();
+        let named = "whether /proc folds case is not told: ";
+        assert!(unsupported.starts_with(named), "{unsupported}");
+    }
+
+    /// A request at 644 that is reached through a link of a process's own gives 600 and 700, by
+    /// hand, though the file it names in this process, the test's own, holds the request's text
+    /// at 644: its standard input as `/dev/stdin`, a descriptor below `/dev/fd`, `/proc/self` and
+    /// `/proc/thread-self`, the working directory below `/proc/self`, and a link in the
+    /// request's directory to such a descriptor. By its own path, and through a plain link to
+    /// it, the file gives 644 and 755 at umask 022. Rejects the bits of the file that such a link
+    /// names in the process that asks, 644 and 755 in each row, which can be wider than the
+    /// submitter's (pull request 92, round C4), a look at the path's own text, which passes the
+    /// link in the directory, and a refusal of every link.
+    #[test]
+    fn a_request_path_through_a_link_of_a_processs_own_lends_no_bits() {
+        const NAME: &str = "a_request_path_through_a_link_of_a_processs_own_lends_no_bits";
+        let Some(dir) = std::env::var_os(CHILD) else {
+            let expected = ["600 700"; 6].into_iter().chain(["644 755"; 2]);
+            let expected: Vec<_> = expected.collect();
+            assert_eq!(found_in_a_child(NAME), expected.join("\n"));
+            return;
+        };
+        let dir = Path::new(&dir);
+        let request = dir.join("request.json");
+        std::env::set_current_dir(dir).unwrap();
+        symlink("/proc/self/fd/0", dir.join("own")).unwrap();
+        symlink("request.json", dir.join("plain")).unwrap();
+        let own = [
+            "/dev/stdin",
+            "/dev/fd/0",
+            "/proc/self/fd/0",
+            "/proc/thread-self/fd/0",
+            "/proc/self/cwd/request.json",
+        ];
+        let paths = own.map(|path| Path::new(path).to_path_buf());
+        let found: Vec<_> = paths
+            .into_iter()
+            .chain([dir.join("own"), request.clone(), dir.join("plain")])
+            .map(|path| {
+                assert_eq!(fs::read_to_string(&path).unwrap(), "{}\n", "{path:?}");
+                let (files, dirs) = modes(&path, Some("{}\n"));
+                format!("{files:o} {dirs:o}")
+            })
+            .collect();
+        fs::write(dir.join("found"), found.join("\n")).unwrap();
+    }
+
+    /// The mask is the calling thread's own: in a process at umask 022 a request at 644 gives 644
+    /// and 755, and 600 and 700 on a thread with a file-system context of its own at umask 077,
+    /// whose refusal of a directory mode short of the owner's write names 0077. A status with no
+    /// `Umask:` line gives 600 and 700 too. Each by hand. Rejects the umask of the process's
+    /// first thread, read from `/proc/self/status`, 644 and 755 on that thread (pull request 92,
+    /// round C3), a parser of the status that `modes` does not call (its later runs' C15 and C4),
+    /// a refusal that names another mask than the modes took, and a missing umask read as 000,
+    /// 644 and 755 (round C2, second run C5).
+    #[test]
+    fn a_thread_with_a_umask_of_its_own_masks_by_it_and_a_status_with_none_by_077() {
+        const NAME: &str =
+            "a_thread_with_a_umask_of_its_own_masks_by_it_and_a_status_with_none_by_077";
+        let Some(dir) = std::env::var_os(CHILD) else {
+            let found = found_in_a_child(NAME);
+            let lines: Vec<_> = found.lines().collect();
+            assert_eq!(lines[..3], ["644 755", "600 700", "600 700"]);
+            let named = "the mode 0500 lacks the owner bits 0200 under the creating thread's \
+                         umask 0077";
+            assert!(lines[3].ends_with(named), "{found}");
+            return;
+        };
+        let dir = Path::new(&dir);
+        let request = dir.join("request.json");
+        let line = |(files, dirs): (u32, u32)| format!("{files:o} {dirs:o}");
+        let shared = line(modes(&request, Some("{}\n")));
+        let own = std::thread::scope(|scope| {
+            let own = scope.spawn(|| {
+                use rustix::thread::{unshare_unsafe, UnshareFlags};
+                // SAFETY: `CLONE_FS` alone gives this thread a copy of its own of the working
+                // directory, the root and the umask; it closes no descriptor and shares no memory
+                // anew.
+                unsafe { unshare_unsafe(UnshareFlags::FS) }.unwrap();
+                rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o077));
+                let refused = usable(dir, 0o500, 0o700).unwrap_err();
+                (line(modes(&request, Some("{}\n"))), refused.to_string())
+            });
+            own.join().unwrap()
+        });
+        let file = fs::File::open(&request).unwrap();
+        let none = umask_in(b"Name:\tworker\nState:\tR (running)\n");
+        let none = line(handed(Some(file), Some("{}\n"), none));
+        let found = [shared, own.0, none, own.1].join("\n");
+        fs::write(dir.join("found"), found).unwrap();
+    }
 
     /// The calculation of the modes on a handle that reads the request's bytes: a file opened
     /// while its owner reads it and then set to 266 still lends its bits, as a read that succeeds
@@ -609,31 +794,16 @@ mod tests {
     /// kernel's masking, 666 and 777 (issue #124, decision 2). The umask is set in a child.
     #[test]
     fn a_readable_handle_at_266_that_gives_the_requests_bytes_lends_its_bits() {
-        const CHILD: &str = "FACTORY_RUNTIME_HANDLE_AT_266";
+        const NAME: &str = "a_readable_handle_at_266_that_gives_the_requests_bytes_lends_its_bits";
         if let Some(dir) = std::env::var_os(CHILD) {
             let (dir, request) = (Path::new(&dir), Path::new(&dir).join("request.json"));
             let file = fs::File::open(&request).unwrap();
             fs::set_permissions(&request, fs::Permissions::from_mode(0o266)).unwrap();
-            let (files, dirs) = handed(Some(file), Some("{}\n"));
+            let (files, dirs) = handed(Some(file), Some("{}\n"), umask());
             fs::write(dir.join("found"), format!("{files:o} {dirs:o}")).unwrap();
             return;
         }
-        let base = std::path::absolute(std::env::temp_dir()).unwrap();
-        let dir = base.join(format!("factory-runtime-handle-{}", std::process::id()));
-        fs::create_dir(&dir)
-            .and_then(|()| fs::write(dir.join("request.json"), "{}\n"))
-            .unwrap();
-        let child = std::process::Command::new("sh")
-            .args(["-c", r#"umask 022 && exec "$@""#, "sh"])
-            .arg(std::env::current_exe().unwrap())
-            .args(["--exact", "update::request::tests::a_readable_handle_at_266_that_gives_the_requests_bytes_lends_its_bits"])
-            .env(CHILD, &dir)
-            .output()
-            .unwrap();
-        let found = fs::read_to_string(dir.join("found"));
-        fs::remove_dir_all(&dir).unwrap();
-        assert!(child.status.success(), "{child:?}");
-        assert_eq!(found.unwrap(), "644 755");
+        assert_eq!(found_in_a_child(NAME), "644 755");
     }
 
     /// By hand: a status whose task name is no UTF-8 gives the umask its own line states, 022,

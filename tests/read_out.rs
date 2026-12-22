@@ -421,12 +421,15 @@ fn each_fixture_is_the_read_out_of_its_course_byte_for_byte() {
         );
     }
     // The request a read-out carries reads to the result beside the carried path, with no file
-    // and no working directory read; a read-out that carries no such request is refused.
+    // and no working directory read; a read-out that carries no such request is refused, one with
+    // no `request` by that field's name.
     let closed = closed().read_out();
     let carried = record::request_of(&closed).expect("the read-out carries its request");
     assert_eq!(carried.result().to_str(), Some("/updates/result.json"));
     let other = closed.replace("\\\"version\\\": 0", "\\\"version\\\": 1");
-    assert!(record::request_of("{}").is_err() && record::request_of(&other).is_err());
+    assert!(record::request_of(&other).is_err());
+    let without = record::request_of("{}").unwrap_err().to_string();
+    assert!(without.contains("`request`"), "{without}");
 }
 
 /// Names with backquoted words, as [`part_tables`] reads them: a `Field` or a `Kind` row with
