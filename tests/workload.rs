@@ -1896,6 +1896,56 @@ fn a_comparison_runs_its_arms_by_turns_and_reports_no_arms_whose_workloads_diffe
     );
 }
 
+/// A comparison reads the two recovery times `inconclusive`, with the cause, where the arms'
+/// medians of the updates open at the kill differ, and judges them as any figure where they are
+/// equal. Against a base of 8 open in each run and last results of 0.188 to 0.192 s, a head of
+/// 10 to 12 open reads both times `inconclusive`, its cause named, at equal times and at last
+/// results of 0.255 to 0.259 s; a head of 8, 8, 8, 9 and 9 open, median 8, reads those last
+/// results `slower` and equal times `inconclusive` with no cause. Rejects a comparison that
+/// judges the times whatever the counts, and one that holds them to any run's count.
+#[test]
+fn a_comparison_holds_the_recovery_times_to_the_count_open_at_kill() {
+    let lines = |open: [u32; 5], last: f64| {
+        let line = |(n, open): (u32, u32)| {
+            Some(json!({
+                "workload": rules::WORKLOAD, "scenario": "recovery", "parameters": {"rate": 8.0},
+                "counts": {"started": 80, "open_at_kill": open},
+                "figures": {"recovery_first_task_s": 0.006,
+                    "recovery_last_result_s": last + f64::from(n) / 1000.0},
+            }))
+        };
+        (0..).zip(open).map(line).collect::<Vec<Option<Value>>>()
+    };
+    let compared = |open: [u32; 5], last: f64| {
+        let dir = TempDir::new();
+        let head = arm(&dir, "head", &lines(open, last));
+        let base = arm(&dir, "base", &lines([8; 5], 0.188));
+        let base = base.to_str().expect("a path").to_owned();
+        let args = [
+            "--scenario",
+            "recovery",
+            "--base",
+            "0abc",
+            "--base-run",
+            &base,
+        ];
+        reported(&head, &args).expect("a comparison")
+    };
+    let reading = |report: &str, name: &str| row(report, name)[11..].join(" ");
+    let differ = "inconclusive, the arms' medians of open_at_kill differ";
+    for last in [0.188, 0.255] {
+        let report = compared([10, 11, 12, 10, 11], last);
+        assert_eq!(reading(&report, "recovery_first_task_s"), differ);
+        assert_eq!(reading(&report, "recovery_last_result_s"), differ);
+        assert_eq!(reading(&report, "open_at_kill"), "not judged");
+    }
+    let report = compared([8, 8, 8, 9, 9], 0.255);
+    assert_eq!(reading(&report, "recovery_last_result_s"), "slower");
+    assert_eq!(reading(&report, "recovery_first_task_s"), "inconclusive");
+    let report = compared([8, 8, 8, 9, 9], 0.188);
+    assert_eq!(reading(&report, "recovery_last_result_s"), "inconclusive");
+}
+
 /// A copy of `bench.sh` in a directory of its own, beside a stand-in of `check.sh` that records
 /// its words in the file `calls`, with stand-ins on the `PATH` of `git`, which answers by the
 /// arms `git` of a shell's `case` on its first two words, and of `cargo`, which leaves a build

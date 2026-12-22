@@ -93,7 +93,11 @@ or sets another.
   kill, each of which must end `completed` with its line once. A task the server handed to the
   killed worker's poll in the moment ahead of the poll's drop is stamped behind the kill and
   times out, so it does not count, and a run with no task behind the kill that a worker
-  completed is invalid. The report states how many stood open.
+  completed is invalid. The report states how many stood open, and a comparison reads the two
+  recovery times `inconclusive`, its line naming the cause, where the arms' medians of that
+  count differ: the median by nearest rank of `open_at_kill` over the runs of the head against
+  the same of the base, each over its arm's runs that hold the count, so that a latest result
+  among more updates open at the kill, which comes later by a recovery no slower, is not judged.
   The owner's first pass behind the kill goes as the hold ends, which wakes it with no wait for
   its next look each 10 ms, so the time to the first task holds the next worker's time from its
   start to its first task. Where that time is about 0.006 s, as with a worker that keeps no run
@@ -191,9 +195,11 @@ prints the counts for both arms and judges none. Where the arms' ranges of a jud
 overlap and their medians differ by more than the threshold, the figure reads `slower` if the
 head's median stands on the worse side and `faster` otherwise. Else it reads `inconclusive`, as
 it does with fewer than 5 runs an arm, whatever `--runs` says, or with a run that holds no
-value of the figure. The threshold is a tenth of the base arm's median, and a difference within
-a billionth of the greater median of it stands at it, so that medians a tenth apart in decimal,
-as 0.33 against 0.3, whose difference in floating point is a hair above, read `inconclusive`.
+value of the figure, or, for the two recovery times, with arms whose medians of the updates
+open at the kill differ. The threshold is a tenth of the base arm's median, and a difference
+within a billionth of the greater median of it stands at it, so that medians a tenth apart in
+decimal, as 0.33 against 0.3, whose difference in floating point is a hair above, read
+`inconclusive`.
 It is a working value held against the spread of the head compared with itself:
 the first baseline keeps it where that comparison reads `inconclusive` in every judged figure,
 and sets a greater one where it reads a difference.

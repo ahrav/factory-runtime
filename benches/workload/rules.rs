@@ -249,3 +249,13 @@ pub fn judge_runs(head: &[Option<f64>], base: &[Option<f64>], worse: Worse) -> R
         _ => Reading::Inconclusive,
     }
 }
+
+/// The figures that read `inconclusive` where [`open_differs`]: a latest result among more
+/// updates open at the kill comes later by a recovery no slower.
+pub const HELD_TO_OPEN: [&str; 2] = ["recovery_first_task_s", "recovery_last_result_s"];
+
+/// Whether the arms' medians by nearest rank of the count `open_at_kill`, `head` and `base` each
+/// its arm's runs that hold it, differ.
+pub fn open_differs(head: &[f64], base: &[f64]) -> bool {
+    nearest_rank(head, 50) != nearest_rank(base, 50)
+}
