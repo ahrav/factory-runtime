@@ -609,6 +609,9 @@ pub struct Record {
     /// record names, with their last error: the task that reads that bound's deadline lists the
     /// laying with it.
     tried: Option<(String, u64, String)>,
+    /// The entries of `actions` at the end of the last task, whose step started each of them: one
+    /// behind them is of the task under way, and no driver has started it.
+    driven: usize,
     /// The moment of the task whose step named the present holder's laying: the acceptance for a
     /// request's pair, the resolution's return for an address, or the return of the present
     /// version's install; a version under install names none, so a moving duty keeps the one
@@ -650,6 +653,7 @@ impl Record {
             answered_by: None,
             unnamed: None,
             tried: None,
+            driven: 0,
             named_since: accepted_at,
             ends: Vec::new(),
             instructions: Vec::new(),
@@ -1339,7 +1343,13 @@ impl Record {
                 .filter(|a| a.outcome == "completed")
                 .map(|a| a.ended_at)
                 .collect();
-            let opened = n == 0 || actions.iter().any(|a| of(&a));
+            // A cancel request in the task that took the version ended or closed the duty ahead of
+            // the step that starts its install, so it has no entry.
+            let ended = matches!(opened, None | Some(Opened::Closing(_)));
+            let unstarted = v.cause != "close"
+                && ended
+                && record.versions[n..].iter().all(|later| later.at == v.at);
+            let opened = n == 0 || unstarted || actions.iter().any(|a| of(&a));
             opened
                 && match done.as_slice() {
                     [] => v.installed_at.is_none(),
@@ -1429,6 +1439,7 @@ impl Record {
         record.duty_read = duty_read;
         record.instructions = instructions;
         record.answers = answers;
+        record.driven = actions.len();
         record.actions = actions;
         // The engine's end of the named laying's tries at their bound, which its entry of `open`
         // carries as its reason until a task stops naming it.
@@ -2354,7 +2365,16 @@ struct Opening {
 /// does not wait for leaves it equal: the end of a laying of another name or version than the
 /// one to lay, or one laid while the duty moves, the end of an entry that is not open, a timer,
 /// a second reply's end.
-pub fn transition(mut record: Record, event: &Event, at: SystemTime) -> Record {
+pub fn transition(record: Record, event: &Event, at: SystemTime) -> Record {
+    let mut record = step(record, event, at);
+    record.reckon(at);
+    record
+}
+
+/// [`transition`] ahead of its last reading of the deadlines, which [`task`] makes behind all the
+/// task's events: so a cancel request in the task of a laying that stands meets no handoff between
+/// the two.
+fn step(mut record: Record, event: &Event, at: SystemTime) -> Record {
     if !matches!(
         event,
         Event::Laid {
@@ -2433,6 +2453,8 @@ pub fn transition(mut record: Record, event: &Event, at: SystemTime) -> Record {
         (_, Event::Applied { number, ended }) => record.applied(*number, ended, at),
         (_, Event::Verified { number, ended }) => record.verified(*number, ended, at),
         (_, Event::Cancelled) => {
+            // What this task's messages opened, no driver started: the target has seen none of it.
+            record.actions.truncate(record.driven);
             let laying = record.laying();
             record.fail(at);
             if let Some((name, version, _)) = laying {
@@ -2451,7 +2473,6 @@ pub fn transition(mut record: Record, event: &Event, at: SystemTime) -> Record {
             record.unnamed = None;
         }
     }
-    record.reckon(at);
     record
 }
 
@@ -2574,7 +2595,7 @@ pub fn safe_pause(record: &Record) -> Result<(), String> {
 /// finds no entry of it (panel finding C21).
 pub fn task(record: Record, mut events: Vec<Event>, at: SystemTime) -> Record {
     events.sort_by_key(Event::place);
-    let mut record = (events.iter()).fold(record, |record, event| transition(record, event, at));
+    let mut record = (events.iter()).fold(record, |record, event| step(record, event, at));
     record.reckon(at);
     let ended = |u: &Unnamed| u.at == at && (u.overtaken.is_some() || u.tried.is_some());
     if let Some(unnamed) = record.unnamed.take_if(|u| ended(u)) {
@@ -2584,5 +2605,6 @@ pub fn task(record: Record, mut events: Vec<Event>, at: SystemTime) -> Record {
         record.list(&unnamed.name, unnamed.version, Some(&reason), at);
     }
     record.advance(at);
+    record.driven = record.actions.len();
     record
 }

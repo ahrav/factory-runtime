@@ -116,7 +116,8 @@ holds each entry to the others, and refuses a text by the field where one does n
 - `actions`: each entry's `number` is its place, and one entry is open at a time, so each opens
   at or behind the end of the one before (`each_counted_answer_has_an_application_of_its_own`);
   each action stands under a version that stood at its start, in that version's holder's name,
-  in none under the close's. Each later version has its install at its step, and a retry at
+  in none under the close's. Each later version has its install at its step, but for one that the
+  task which took it ended or closed by a cancel request, and a retry at
   the end of an install of unknown end, or, behind a failed one, in the first task at or behind
   its due moment, 1 second behind the first failed end of an install under the version and 2
   seconds behind the second (issue 135), so that no entry of a later millisecond than the due

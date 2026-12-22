@@ -312,9 +312,14 @@ impl<'a> Duty<'a> {
 /// becomes `unknown` by its own end, by a version the step takes or by the fix ("left open at a
 /// transfer or a close"); an install's return stands on its version; behind a refused
 /// application no action starts under
-/// its version.
+/// its version. A cancel request in the task of a move takes out the installs that the
+/// move opened, which no driver started (issue 185).
 fn ends_once(b: &Duty, (event, t): (&Event, SystemTime), a: &Duty) -> Result<(), &'static str> {
-    let (was, now) = (b.actions(), a.actions());
+    let (mut was, now) = (b.actions(), a.actions());
+    let opened = |e: &Value| e["kind"] == "install" && e["started_at"] == rfc3339(t);
+    while *event == Event::Cancelled && now.len() < was.len() && was.last().is_some_and(opened) {
+        was = &was[..was.len() - 1];
+    }
     let kept = |(w, n): (&Value, &Value)| {
         let brought: &[&str] = match w["kind"].as_str() {
             Some("verify") => &["outcome", "evidence", "found", "revision"],
