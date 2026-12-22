@@ -1,8 +1,8 @@
 //! The request file: one dashboard update, as the requester wrote it.
 
-use super::format::{check_id, holds_string, refuse, Fields, FormatError};
+use super::format::{check_id, excerpt, holds_string, refuse, Fields, FormatError};
 use super::holders::Holding;
-use super::result::{holds_result, STAGING};
+use super::result::{holds_result, names_a_file, STAGING};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
@@ -33,7 +33,7 @@ const ALLOCATION: &str = "allocation";
 /// Measured on a quote-dense request, the record's read-out as a query's encoded answer already
 /// exceeded 1 MiB, the cap on that answer, at 256 KiB at acceptance; at 192 KiB it
 /// was 786,757 bytes, leaving 261,819 bytes of that 1 MiB for other record data.
-const MAX_TEXT_BYTES: usize = 192 * 1024;
+pub(crate) const MAX_TEXT_BYTES: usize = 192 * 1024;
 /// The reader refuses a carried path of more than 4,096 bytes: a path the system opened is at
 /// most 4,095, and with no bound a client that starts the workflow itself could carry a path that
 /// makes a payload larger than its limit whatever the text holds.
@@ -43,9 +43,9 @@ const MAX_PATH_BYTES: usize = 4096;
 /// staging prefix.
 fn result_rule() -> String {
     format!(
-        "expected the path of a file whose name does not begin with `{STAGING}`, the prefix of \
-         the names the runtime stages a result under; a path that ends with `/` or `/.` names a \
-         directory"
+        "expected the path of a file whose name does not begin with `{STAGING}` in any letter \
+         case, the prefix of the names the runtime stages a result under; a path that ends with \
+         `/` or `/.` names a directory"
     )
 }
 
@@ -82,7 +82,15 @@ pub struct Request {
 
 impl Request {
     /// Reads the request file at `path` by [`read_text`], and its text by [`Request::parse`].
+    /// Ahead of any read it refuses a path that, as spelled, ends with `/` or `/.`, which names a
+    /// directory, with [`FormatError::Io`], which names the path as spelled.
     pub fn read(path: &Path) -> Result<Self, FormatError> {
+        if !names_a_file(path) {
+            let problem = "expected the path of a file; a path that ends with `/` or `/.` names a \
+                           directory";
+            let source = io::Error::new(io::ErrorKind::InvalidInput, problem);
+            return Err(FormatError::io(path, source));
+        }
         let (path, text) = read_text(path)?;
         Request::parse(RequestFile { path, text })
     }
@@ -152,7 +160,7 @@ impl Request {
             None => false,
             Some(ALLOCATION) => true,
             Some(other) => {
-                let problem = format!("expected `{ALLOCATION}` or no such field, found `{other}`");
+                let problem = format!("expected {ALLOCATION}, found \"{}\"", excerpt(other));
                 return Err(refuse("tell", problem));
             }
         };

@@ -17,7 +17,7 @@ mod runner;
 #[cfg(test)]
 pub(crate) use durable::recorder;
 pub(crate) use durable::{deepest_standing, sync, Durable};
-pub use format::{check_id, parse_rfc3339, rfc3339, FormatError, MOMENT_FORM};
+pub use format::{check_id, parse_rfc3339, rfc3339, shown, FormatError, MOMENT_FORM};
 pub(crate) use format::{holds_string, refuse, Fields, VERSION};
 pub use holders::{Holders, Holding};
 pub(crate) use instruction::stated_authority;
@@ -28,5 +28,5 @@ pub use request::{modes, read_text, Request, RequestFile};
 pub(crate) use request::{usable, APPLY, INSTALL, MAX_DEADLINE_SECONDS, VERIFY};
 pub use result::staging_name;
 pub(crate) use result::{publish_once, replace, sync_directory};
-pub use result::{Effect, Outcome, Stage, UpdateResult};
+pub use result::{Effect, Outcome, Stage, UpdateResult, RESULT_BYTES};
 pub use runner::{run, Failure, RunError};

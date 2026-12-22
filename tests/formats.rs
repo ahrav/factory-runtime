@@ -142,6 +142,56 @@ fn a_request_in_a_directory_whose_path_is_not_utf_8_is_refused_with_its_path_nam
     );
 }
 
+/// A request's path that, as spelled, ends with `/` or `/.` names a directory: beside a valid
+/// file at `request.json`, each spelling is refused with the path named as spelled, ahead of
+/// any read, where the spelling is absolute and, in a child run of this test whose working
+/// directory holds the file, where it is relative; the file's own name reads in both, also
+/// behind a `./`. Rejects a reader that makes the path absolute first, which drops a final `.`
+/// and reads the file, and a refusal that names a relative spelling by another path, such as
+/// the one made absolute (issue #17, round 2's C33).
+#[test]
+fn a_request_path_spelled_as_a_directory_is_refused_as_spelled() {
+    const CHILD: &str = "FACTORY_RUNTIME_TEST_SPELLED_REQUEST";
+    let spelled = |beside: &str| {
+        for name in ["request.json", "./request.json"] {
+            Request::read(Path::new(&format!("{beside}{name}"))).expect(name);
+        }
+        for spelling in ["request.json/", "request.json/.", "request.json/./."] {
+            let path = PathBuf::from(format!("{beside}{spelling}"));
+            let error = Request::read(&path).expect_err(spelling);
+            assert!(
+                matches!(&error, FormatError::Io { path: named, source }
+                    if named.as_os_str() == path.as_os_str()
+                        && source.kind() == ErrorKind::InvalidInput),
+                "{spelling}: {error:?}"
+            );
+            let shown = error.to_string();
+            assert!(
+                shown.starts_with(&format!("{}:", path.display())),
+                "{shown}"
+            );
+        }
+    };
+    if std::env::var_os(CHILD).is_some() {
+        return spelled("");
+    }
+    let dir = TempDir::new();
+    dir.write("request.json", REQUEST);
+    spelled(&format!("{}/", dir.path().display()));
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "a_request_path_spelled_as_a_directory_is_refused_as_spelled",
+        ])
+        .current_dir(dir.path())
+        .env(CHILD, "1")
+        .output()
+        .expect("run this test again as a child");
+    assert!(child.status.success(), "the relative spellings: {child:?}");
+    let ran = String::from_utf8_lossy(&child.stdout).contains("1 passed");
+    assert!(ran, "the child ran this one test: {child:?}");
+}
+
 #[test]
 fn a_request_with_any_one_field_missing_is_refused_by_its_name() {
     let fields = [
@@ -389,6 +439,16 @@ fn a_request_outside_the_rules_is_refused_by_the_field_name() {
             "result",
         ),
         (
+            "a result named as the writer's staging file in another letter case",
+            edited(REQUEST, "out/result.json", "out/.Result-STAGING-1-0"),
+            "result",
+        ),
+        (
+            "a result named as the writer's staging prefix with nothing behind it",
+            edited(REQUEST, "out/result.json", "out/.RESULT-staging-"),
+            "result",
+        ),
+        (
             "a result that names no file",
             edited(REQUEST, "out/result.json", "out/.."),
             "result",
@@ -430,8 +490,12 @@ fn a_request_outside_the_rules_is_refused_by_the_field_name() {
         ),
     ];
     let dir = TempDir::new();
+    // The refusal of a staging name states the prefix, and that it holds in any letter case.
+    let staging = "does not begin with `.result-staging-` in any letter case";
     for (case, text, field) in cases {
         let error = Request::read(&dir.write("request.json", &text)).expect_err(case);
+        let told = !case.contains("staging") || error.to_string().contains(staging);
+        assert!(told, "{case}: {error}");
         assert_refused(error, field, case);
     }
 }
@@ -472,6 +536,19 @@ fn a_repeated_field_is_refused_by_its_name_and_version_first() {
                 &edited(REQUEST, r#""version": 0"#, r#""version": 1"#),
                 r#""id": "update-7","#,
                 "\"id\": \"update-7\",\n  \"id\": \"update-7\",",
+            ),
+            "version",
+        ),
+        (
+            "a repeated version behind a repeated id",
+            edited(
+                &edited(
+                    REQUEST,
+                    r#""id": "update-7","#,
+                    "\"id\": \"update-7\",\n  \"id\": \"update-7\",",
+                ),
+                r#""scope": "reports","#,
+                "\"scope\": \"reports\",\n  \"version\": 0,",
             ),
             "version",
         ),
@@ -533,6 +610,163 @@ fn a_refusal_shows_a_field_name_with_its_control_characters_escaped() {
     );
 }
 
+/// A refusal shows a refused value by its first 64 characters, its control characters escaped:
+/// a long value that holds line feeds and a control character, whether a string the reader
+/// decoded or a value's raw text over several lines, gives a refusal of one line under 200
+/// bytes, at each place where a reader of the request, the result, the holders file or the
+/// limits' file shows a value: a version, a string, a count of seconds, an id, a result's
+/// outcome, stage, effect and adoption, a list of entries and a limit's count. Rejects a refusal
+/// that prints the value's raw text, which breaks the line, and one that prints it whole, at any
+/// one of those places (issue #17, the second read by a reviewer of another model family).
+#[test]
+fn a_refused_values_text_is_shown_on_one_line_by_its_first_64_characters() {
+    let dir = TempDir::new();
+    let id = format!("\"up\\ndate\\u0007-7\\n{}\"", "line\\n".repeat(200));
+    let raw = format!("[\n{}  1\n  ]", "  1,\n\t".repeat(200));
+    let failed = failed_at("application", true, Some("absent"), true);
+    let holders = format!("{{\n  \"version\": 0,\n  \"holders\": {{\n    \"a\": {raw}\n  }}\n}}\n");
+    let limits_file = fixtures("limits", "accepted").join("two-keys.json");
+    let limits_text = fs::read_to_string(limits_file).expect("the fixture of two keys");
+    let cases = [
+        ("request.json", edited(REQUEST, r#""update-7""#, &id), "id"),
+        (
+            "request.json",
+            edited(REQUEST, "30", &raw),
+            "deadline_seconds",
+        ),
+        ("request.json", edited(REQUEST, r#""mira""#, &raw), "owner"),
+        (
+            "request.json",
+            edited(REQUEST, r#""version": 0"#, &format!("\"version\": {raw}")),
+            "version",
+        ),
+        (
+            "result.json",
+            edited(RESULT, r#""completed""#, &id),
+            "outcome",
+        ),
+        (
+            "result.json",
+            edited(RESULT, r#""pending""#, &id),
+            "live_adoption",
+        ),
+        (
+            "result.json",
+            edited(&failed, r#""application""#, &id),
+            "failed_stage",
+        ),
+        ("result.json", edited(&failed, r#""absent""#, &id), "effect"),
+        ("holders.json", holders, "holders"),
+        (
+            "limits.json",
+            edited(
+                &limits_text,
+                "\"leads_at_most\": 3",
+                &format!("\"leads_at_most\": {raw}"),
+            ),
+            "limits[0].leads_at_most",
+        ),
+    ];
+    for (name, text, field) in cases {
+        let path = dir.write(name, &text);
+        let error = match name {
+            "request.json" => Request::read(&path).map(drop),
+            "result.json" => UpdateResult::read(&path).map(drop),
+            "holders.json" => Holders::read(&path).map(drop),
+            _ => limits(&path).map(drop),
+        }
+        .expect_err(field);
+        assert_eq!(error.field(), Some(field), "{error}");
+        let shown = error.to_string();
+        assert!(
+            !shown.contains(['\n', '\r', '\t', '\u{7}']),
+            "{field}: {shown}"
+        );
+        assert!(shown.len() < 200, "{field}: {} bytes: {shown}", shown.len());
+    }
+}
+
+/// The text a refusal shows of a refused value, worked by hand from the ticket's rule (issue
+/// #149): its first 64 characters, counted as characters and not as bytes, escaped as a field's
+/// name is, which writes a line feed as `\n` and leaves a letter outside ASCII as it is, with
+/// `...` behind them where the value runs on. A value of 64 characters is shown whole, with no
+/// `...`. Rejects a cut at 65 characters, a cut at 64 bytes, a cut value with no mark behind it,
+/// and an escape that writes a letter outside ASCII as its code, which a field's name is not.
+#[test]
+fn a_refused_value_is_shown_by_its_first_64_characters_with_a_mark_where_it_runs_on() {
+    let dir = TempDir::new();
+    let refusal = |id: &str| {
+        let value = serde_json::to_string(id).expect("a string");
+        let text = edited(REQUEST, r#""update-7""#, &value);
+        let error = Request::read(&dir.write("request.json", &text)).expect_err(id);
+        error.to_string()
+    };
+    let rule = "field `id`: expected ASCII letters, digits, - and _ alone, found";
+    // 68 characters: `é`, a line feed, 62 of `a`, and `tail`; the first 64 end with the last `a`.
+    let long = format!("é\n{}tail", "a".repeat(62));
+    let shown = format!("{rule} \"é\\n{}...\"", "a".repeat(62));
+    assert_eq!(refusal(&long), shown);
+    // 64 characters, 65 bytes.
+    let whole = format!("é{}", "a".repeat(63));
+    assert_eq!(refusal(&whole), format!("{rule} \"{whole}\""));
+}
+
+/// A refused value that is shown as the file's JSON text stands as the file spells it: a string
+/// with its own two quotes, an empty one too, and an escape that the file wrote with its one
+/// backslash. Rejects a text escaped again, as `\"30\"` and `a\\u0007b`, which the file does not
+/// hold (issue #149, the review of its pull request).
+#[test]
+fn a_refused_values_json_text_is_shown_as_the_file_spells_it() {
+    let dir = TempDir::new();
+    let seconds = "field `deadline_seconds`: expected whole seconds, found";
+    let string = "field `change`: expected a non-empty string free of NUL, found";
+    let cases = [
+        ("30", r#""30""#, format!(r#"{seconds} "30""#)),
+        (
+            r#""Add a row for the nightly run""#,
+            r#""""#,
+            format!(r#"{string} """#),
+        ),
+        ("30", r#""a\u0007b""#, format!(r#"{seconds} "a\u0007b""#)),
+    ];
+    for (held, value, refusal) in cases {
+        let text = edited(REQUEST, held, value);
+        let error = Request::read(&dir.write("request.json", &text)).expect_err(value);
+        assert_eq!(error.to_string(), refusal);
+    }
+}
+
+/// A field under the JSON library's reserved key for a raw value is a field like any other, also
+/// as the object's first field: the request and the result refuse it as unknown, by its name.
+/// Rejects a reader that reads the file as one value tree of the library, which takes an object
+/// whose first key is that one for a raw value and refuses the file as no JSON object (issue #17,
+/// round 2's C16).
+#[test]
+fn a_field_under_the_json_librarys_reserved_key_is_refused_as_unknown() {
+    let dir = TempDir::new();
+    let key = "$serde_json::private::RawValue";
+    let field = format!("{{\n  \"{key}\": 1,\n  \"version\": 0,");
+    let request = edited(REQUEST, "{\n  \"version\": 0,", &field);
+    let error = Request::read(&dir.write("request.json", &request)).expect_err("the request");
+    assert_eq!(error.to_string(), format!("field `{key}`: unknown field"));
+    let result = edited(RESULT, "{\n  \"version\": 0,", &field);
+    let error = UpdateResult::read(&dir.write("result.json", &result)).expect_err("the result");
+    assert_eq!(error.to_string(), format!("field `{key}`: unknown field"));
+}
+
+/// A value nested 50,000 lists deep is refused by its field, as a value of another type, and
+/// the reader keeps its stack. Rejects a reader that builds the value's tree under the JSON
+/// library's nesting limit, which refuses the file as no JSON object with no field named (issue
+/// #17, round 2's C19).
+#[test]
+fn a_value_nested_50000_deep_is_refused_by_its_field() {
+    let dir = TempDir::new();
+    let deep = format!("{}1{}", "[".repeat(50_000), "]".repeat(50_000));
+    let text = edited(REQUEST, "30", &deep);
+    let error = Request::read(&dir.write("request.json", &text)).expect_err("a deep value");
+    assert_refused(error, "deadline_seconds", "a value nested 50,000 deep");
+}
+
 /// A request file is read as UTF-8 text ahead of the reader, so its bytes outside UTF-8 are a
 /// failed read that names the file; a result file's are refused as JSON.
 #[test]
@@ -566,6 +800,27 @@ fn an_id_of_every_allowed_class_reads_unchanged() {
     let text = edited(REQUEST, r#""update-7""#, r#""Up_date-7""#);
     let request = Request::read(&dir.write("request.json", &text)).expect("the request reads");
     assert_eq!(request.id(), "Up_date-7");
+}
+
+/// The wide end of the rules, by the contract's part 2: an id that starts with a digit, and a
+/// change and a target in text outside ASCII, read unchanged, in a request and, for the id, in
+/// a result. Rejects an id rule that asks for a letter first, and a reader that folds or drops
+/// text outside ASCII (issue #17, the first read by a reviewer of another model family).
+#[test]
+fn an_id_that_starts_with_a_digit_and_text_outside_ascii_read_unchanged() {
+    let dir = TempDir::new();
+    let (change, target) = ("Zeile für den nächtlichen Lauf — ✓ 夜間", "tableau-été");
+    let text = edited(REQUEST, r#""update-7""#, r#""7-update""#);
+    let text = edited(&text, "Add a row for the nightly run", change);
+    let text = edited(&text, r#""board""#, &format!("{target:?}"));
+    let path = dir.write("request.json", &text);
+    let request = Request::read(&path).expect("the request reads");
+    assert_eq!(request.id(), "7-update");
+    assert_eq!(request.change(), change);
+    assert_eq!(request.target(), dir.path().join(target));
+    let text = edited(RESULT, r#""update-7""#, r#""7-update""#);
+    let result = UpdateResult::read(&dir.write("result.json", &text)).expect("it reads");
+    assert_eq!(result.id, "7-update");
 }
 
 /// The id rule lists what an id may hold, not what it may not: every other ASCII character is
@@ -1297,10 +1552,12 @@ fn a_different_result_leaves_the_first_in_place() {
 /// to write its result.
 const LIMITED_WRITE: &str = "FACTORY_RUNTIME_TEST_LIMITED_WRITE";
 
-/// A result whose text runs far past the limit of the child's write.
+/// A result whose text runs past the limit of the child's write, 8 blocks of at most 1 KiB, and
+/// stays under the bound of a result's text, 65,536 bytes: its evidence path holds 14,356 bytes,
+/// and its text some 14.5 KB.
 fn long_result() -> UpdateResult {
     UpdateResult {
-        evidence: Some(format!("/results/{}evidence.md", "verify/".repeat(16 * 1024)).into()),
+        evidence: Some(format!("/results/{}evidence.md", "verify/".repeat(2 * 1024)).into()),
         ..completed()
     }
 }
@@ -1422,6 +1679,45 @@ fn an_entry_other_than_a_regular_file_stays_in_place() {
     assert_eq!(names(dir.path()), ["equal.json", "result.json"]);
 }
 
+/// A result that the writer is handed by a relative path stands at that path read against the
+/// working directory, which the test sets in a child run of itself. Rejects a writer that reads
+/// the relative path against another directory (issue #17, round 2's C34).
+#[test]
+fn a_result_is_written_through_a_relative_path() {
+    const CHILD: &str = "FACTORY_RUNTIME_TEST_RELATIVE_WRITE";
+    if std::env::var_os(CHILD).is_some() {
+        let written = completed().write(Path::new("out/result.json"));
+        std::process::exit(if written.is_ok() { 0 } else { 4 });
+    }
+    let dir = TempDir::new();
+    fs::create_dir(dir.path().join("out")).unwrap();
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "a_result_is_written_through_a_relative_path"])
+        .current_dir(dir.path())
+        .env(CHILD, "1")
+        .output()
+        .expect("run this test again as a child");
+    assert!(child.status.success(), "{child:?}");
+    let path = dir.path().join("out/result.json");
+    assert_eq!(UpdateResult::read(&path).expect("it reads"), completed());
+    assert_eq!(names(&dir.path().join("out")), ["result.json"]);
+    assert_eq!(names(dir.path()), ["out"]);
+}
+
+/// A result is written and read under a file name of 200 bytes, the most that a request's
+/// `result` may name. Rejects a writer or a reader that holds the name to a bound below the
+/// request's (issue #17, round 2's C38).
+#[test]
+fn a_result_is_written_under_a_name_of_200_bytes() {
+    let dir = TempDir::new();
+    let name = format!("{}.json", "r".repeat(195));
+    assert_eq!(name.len(), 200);
+    let path = dir.path().join(&name);
+    completed().write(&path).expect("the result is written");
+    assert_eq!(UpdateResult::read(&path).expect("it reads"), completed());
+    assert_eq!(names(dir.path()), [name]);
+}
+
 /// A result whose directory does not exist is an error, and the writer makes no directory. A
 /// writer that tried its staging name again behind any error would never return.
 #[test]
@@ -1441,17 +1737,28 @@ fn a_result_in_a_missing_directory_is_an_error_and_makes_none() {
     assert_eq!(names(dir.path()), Vec::<String>::new(), "nothing is made");
 }
 
+/// A staging name in any ASCII letter case, which a directory that folds case joins to the
+/// writer's own, is written not at all, the prefix with nothing behind it among them. Rejects
+/// a prefix compared as bytes, which writes the second spelling, and a rule that asks for a
+/// character behind the prefix (issue #17, round 2's C27).
 #[test]
 fn a_path_with_the_staging_prefix_is_written_not_at_all() {
     let dir = TempDir::new();
-    let path = dir.path().join(".result-staging-1-0");
-    let error = completed().write(&path).expect_err("a staging name");
-    assert!(matches!(error, FormatError::Io { .. }), "{error}");
-    assert_eq!(
-        names(dir.path()),
-        Vec::<String>::new(),
-        "nothing is written"
-    );
+    let staged = [
+        ".result-staging-1-0",
+        ".RESULT-Staging-1-0",
+        ".result-staging-",
+    ];
+    for name in staged {
+        let path = dir.path().join(name);
+        let error = completed().write(&path).expect_err(name);
+        assert!(matches!(error, FormatError::Io { .. }), "{name}: {error}");
+        assert_eq!(
+            names(dir.path()),
+            Vec::<String>::new(),
+            "{name}: nothing is written"
+        );
+    }
 }
 
 /// A path spelled as a directory names no result: `std::path::absolute` drops a final `.`, so a
@@ -1475,12 +1782,184 @@ fn a_path_spelled_as_a_directory_is_written_not_at_all() {
     }
 }
 
+/// A staging file reads as no result, under the writer's prefix in any ASCII letter case, the
+/// prefix with nothing behind it among them. Rejects a prefix compared as bytes, which reads the
+/// second spelling, and a rule that asks for a character behind the prefix.
 #[test]
 fn a_staging_file_is_read_as_no_result() {
     let dir = TempDir::new();
-    let path = dir.write(".result-staging-1-0", RESULT);
-    let error = UpdateResult::read(&path).expect_err("a staging file is no result");
-    assert!(matches!(error, FormatError::Io { .. }), "{error}");
+    let staged = [
+        ".result-staging-1-0",
+        ".Result-Staging-1-0",
+        ".RESULT-staging-",
+    ];
+    for name in staged {
+        let path = dir.write(name, RESULT);
+        let error = UpdateResult::read(&path).expect_err(name);
+        assert!(matches!(error, FormatError::Io { .. }), "{name}: {error}");
+    }
+}
+
+/// The staging prefix is `.result-staging-` whole, by the contract's parts 2 and 3: a name one
+/// byte short of it, with no `-` behind `staging`, in either letter case, is a result's name,
+/// which the writer writes, the reader reads and a request's `result` may name. Rejects a
+/// prefix held one byte short, which takes such a name for a staging name.
+#[test]
+fn a_name_one_byte_short_of_the_staging_prefix_holds_a_result() {
+    let dir = TempDir::new();
+    for name in [".result-staging.json", ".Result-Staging.json"] {
+        let path = dir.path().join(name);
+        completed().write(&path).expect(name);
+        assert_eq!(UpdateResult::read(&path).expect(name), completed());
+        fs::remove_file(&path).unwrap();
+        let text = edited(REQUEST, "out/result.json", &format!("out/{name}"));
+        let request = Request::read(&dir.write("request.json", &text)).expect(name);
+        assert_eq!(request.result(), dir.path().join("out").join(name));
+    }
+    assert_eq!(names(dir.path()), ["request.json"]);
+}
+
+/// `RESULT` grown with blank space ahead of its closing brace to `len` bytes.
+fn result_of(len: usize) -> String {
+    let open = RESULT
+        .strip_suffix("}\n")
+        .expect("the hand-written result's end");
+    format!("{open}{}}}\n", " ".repeat(len - RESULT.len()))
+}
+
+/// The bound of a result's text, 65,536 bytes, by the ticket (issue #149): a text at it reads,
+/// and one byte above it is refused by `text` with both sizes, from a file and from bytes. A
+/// sparse file of 1 TiB is refused with its whole size and is not read: the refusal comes inside
+/// 10 seconds, with memory for the bound alone. Rejects a reader with no bound, which reads the
+/// 65,537 bytes as a result and tries to read the sparse file whole (issue #17, round 1's C6 and
+/// C8, round 2's C23; issue #33, round 1's C23 and C60, round 2's C61 and C36).
+#[test]
+fn a_result_at_the_bound_reads_and_one_byte_above_it_is_refused_unread() {
+    let dir = TempDir::new();
+    let at = dir.write("at.json", &result_of(65_536));
+    assert_eq!(UpdateResult::read(&at).expect("at the bound"), completed());
+    let above = dir.write("above.json", &result_of(65_537));
+    let refusal = "field `text`: expected at most 65536 bytes, found 65537";
+    let error = UpdateResult::read(&above).expect_err("one byte above the bound");
+    assert_eq!(error.to_string(), refusal);
+    let error = UpdateResult::parse(result_of(65_537).as_bytes()).expect_err("the bytes");
+    assert_eq!(error.to_string(), refusal);
+    let sparse = dir.path().join("sparse.json");
+    let laid = fs::File::create(&sparse).and_then(|file| file.set_len(1 << 40));
+    laid.expect("lay a sparse file");
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || sender.send(UpdateResult::read(&sparse).map(drop)));
+    let error = receiver
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("the reader returns inside 10 seconds")
+        .expect_err("a sparse file of 1 TiB");
+    let refusal = "field `text`: expected at most 65536 bytes, found 1099511627776";
+    assert_eq!(error.to_string(), refusal);
+}
+
+/// A result whose text runs above 65,536 bytes is refused by `text` ahead of any write, and
+/// nothing stands behind it, so the writer lays no result that the reader, and the look of
+/// `request` at a result that stands, refuse. Rejects a writer that publishes a text the reader
+/// refuses.
+#[test]
+fn a_write_above_the_bound_writes_nothing() {
+    let dir = TempDir::new();
+    let path = dir.path().join("result.json");
+    let long = UpdateResult {
+        evidence: Some(format!("/results/{}evidence.md", "verify/".repeat(10 * 1024)).into()),
+        ..completed()
+    };
+    let error = long.write(&path).expect_err("a text above the bound");
+    assert_refused(error, "text", "a text above the bound");
+    assert_eq!(
+        names(dir.path()),
+        Vec::<String>::new(),
+        "nothing is written"
+    );
+}
+
+/// The writer's check of a file that stands reads at most 262,144 bytes: a sparse file of 1 TiB
+/// at the result's path stands as another's inside 10 seconds and stays. Rejects a check that
+/// reads the file to its end, which ends in an error of the read, or in none, where the
+/// system grants the memory (issue #17, round 1's C7).
+#[test]
+fn a_sparse_standing_file_of_a_tebibyte_stands_as_anothers() {
+    let dir = TempDir::new();
+    let path = dir.path().join("result.json");
+    let laid = fs::File::create(&path).and_then(|file| file.set_len(1 << 40));
+    laid.expect("lay a sparse file");
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let at = path.clone();
+    std::thread::spawn(move || sender.send(completed().write(&at)));
+    let error = receiver
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("the writer returns inside 10 seconds")
+        .expect_err("a sparse file of 1 TiB");
+    assert!(matches!(error, FormatError::Stands { .. }), "{error}");
+    assert_eq!(fs::metadata(&path).unwrap().len(), 1 << 40, "it stays");
+    assert_eq!(names(dir.path()), ["result.json"]);
+}
+
+/// `UpdateResult::read` at `path`, in a thread of its own, awaited for 10 seconds.
+fn read_inside_ten_seconds(path: &Path) -> Result<UpdateResult, FormatError> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let at = path.to_path_buf();
+    std::thread::spawn(move || sender.send(UpdateResult::read(&at)));
+    receiver
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap_or_else(|_| panic!("{}: the reader returns inside 10 seconds", path.display()))
+}
+
+/// Lays a FIFO at `path`.
+fn fifo(path: &Path) {
+    let made = std::process::Command::new("mkfifo").arg(path).status();
+    assert!(made.expect("run mkfifo").success(), "{}", path.display());
+}
+
+/// The refusal of an entry that is no regular file: an I/O error that names `path` as the caller
+/// named it.
+fn assert_refused_by_name(read: Result<UpdateResult, FormatError>, path: &Path) {
+    match read {
+        Err(FormatError::Io { path: named, .. }) => assert_eq!(named, path),
+        other => panic!("{}: {other:?}", path.display()),
+    }
+}
+
+/// A FIFO with no writer, refused inside 10 seconds, and a directory at a result's path are
+/// refused by name. Rejects a reader with no check of the type, which waits on the FIFO for a
+/// writer that never comes (issue #17, round 1's C6).
+#[test]
+fn a_fifo_and_a_directory_at_a_results_path_are_refused_by_name() {
+    let dir = TempDir::new();
+    let pipe = dir.path().join("pipe.json");
+    fifo(&pipe);
+    assert_refused_by_name(read_inside_ten_seconds(&pipe), &pipe);
+    let directory = dir.path().join("directory.json");
+    fs::create_dir(&directory).unwrap();
+    assert_refused_by_name(read_inside_ten_seconds(&directory), &directory);
+}
+
+/// The reader follows a link to a regular file, as its doc says, and refuses a link to a
+/// directory and one to a FIFO, the latter inside 10 seconds, each by the link's name. Rejects
+/// a reader that checks the type of the link alone, and one that waits on the FIFO.
+#[test]
+fn a_link_to_a_regular_file_reads_and_a_link_to_another_entry_is_refused() {
+    let dir = TempDir::new();
+    let link = |name: &str, to: &Path| {
+        let path = dir.path().join(name);
+        std::os::unix::fs::symlink(to, &path).expect("lay the link");
+        path
+    };
+    let to_file = link("to-file.json", &dir.write("file.json", RESULT));
+    assert_eq!(read_inside_ten_seconds(&to_file).unwrap(), completed());
+    let directory = dir.path().join("directory");
+    fs::create_dir(&directory).unwrap();
+    let to_directory = link("to-directory.json", &directory);
+    assert_refused_by_name(read_inside_ten_seconds(&to_directory), &to_directory);
+    let pipe = dir.path().join("pipe");
+    fifo(&pipe);
+    let to_pipe = link("to-pipe.json", &pipe);
+    assert_refused_by_name(read_inside_ten_seconds(&to_pipe), &to_pipe);
 }
 
 #[test]
