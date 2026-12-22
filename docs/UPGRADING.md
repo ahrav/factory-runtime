@@ -156,7 +156,14 @@ From the present build to the next one:
    build with them, and so do each other client that step 1 held back and each reader of the
    factory's result files: those files carry `version` 0, which
    promises nothing from one release to the next (README, "Releases"), so a client of one build
-   can refuse a result that a worker of the other writes.
+   can refuse a result that a worker of the other writes. Between v0.1.0 and a later build a
+   `completed` result and one that failed at `assignment` read alike; one that failed at
+   `application` or `verification` does not. v0.1.0's reader refuses the later build's at its
+   `evidence` or its `effect`, and its `request` ends at status 1 with a line that names that
+   field and no outcome. A later build's reader refuses v0.1.0's, which states no `effect`, and
+   its `request` ends at status 3 and says that the update ended with no result of its own. So
+   the factory reads a failed result of the build it leaves by the `request` of that build that
+   started the update, or as a file.
 
 6. Behind it read the first update that the next build carries: its result and its record,
    whose `versions` and `actions` say who held the duty and what ran at the target.
