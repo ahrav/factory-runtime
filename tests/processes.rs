@@ -286,7 +286,7 @@ fn the_instructions_give_the_request_the_target_and_the_change() {
         "`- found: absent`",
         "passes with `present`",
         "fails with `absent`",
-        "a complete read of the target finds no line",
+        "a complete read of the target finds the change of this request nowhere",
         "a read that would show a change which an applier of this request handed to the target",
         "a side of the target that can lag behind an applier's write",
         "for every other reading state no finding",
@@ -295,6 +295,64 @@ fn the_instructions_give_the_request_the_target_and_the_change() {
     ] {
         assert!(verify.contains(item), "{item} is not stated: {verify}");
     }
+}
+
+/// The verifier's instruction asks for no kind of target and no mark that every target leaves
+/// (issue 133): it holds the two ruled sentences whole and ends with its list, and it says
+/// "dashboard" nowhere. The other three instructions are, byte for byte, what `c50101ca`
+/// rendered for the same request, copied from its output: a duty is resumed from the files an
+/// earlier run left, counted by their exact bytes. Rejects the text at that commit, under which
+/// a complete read of a target that marks no line states the change absent, an item added to the
+/// verifier's list, and the word "dashboard" taken out of the assignment or the applier's
+/// instruction with the verifier's.
+#[test]
+fn the_verifiers_instruction_fits_a_target_that_marks_no_line_and_the_other_three_stand() {
+    let dir = TempDir::new();
+    dir.write(
+        "request.json",
+        r#"{"version": 0, "id": "board-7", "scope": "reports", "responsibility": "board",
+            "target": "/srv/board", "change": "Show the count of builds", "owner": "ada",
+            "successor": "lin", "duty_deadline_seconds": 5, "deadline_seconds": 30,
+            "result": "/srv/out/result.json"}"#,
+    );
+    let request = Request::read(&dir.path().join("request.json")).expect("the request reads");
+    let verify = verifier_instruction(&request);
+    for ruled in [
+        "# Verify the change\n\nRead the target yourself and check that it holds the change once. ",
+        " or `- found: absent` only on a read that would show a change which an applier of this \
+         request handed to the target, where a complete read of the target finds the change of \
+         this request nowhere: in a target that marks a change's line as the example's does, no \
+         line that ends with `(request <id>)`, the request's id in it; where the target's applier \
+         marks nothing that your read can find, state no finding and end above status 0; over a \
+         side of the target that can lag behind ",
+    ] {
+        assert!(verify.contains(ruled), "{ruled} is not stated: {verify}");
+    }
+    assert!(!verify.contains("dashboard"), "{verify}");
+    let list = "no later line takes its place.\n\n- request: board-7\n- target: /srv/board\n\
+                - change: Show the count of builds\n";
+    assert!(verify.ends_with(list), "{verify}");
+    assert_eq!(
+        assignment_instruction(&request, "ada", 1),
+        "# Assignment\n\nYou own the dashboard update of request board-7. Answer once you take \
+         the duty; the update goes on behind your answer.\n\n- request: board-7\n- change: Show \
+         the count of builds\n- authority: 1\n- result: /srv/out/result.json\n\nThe answer:\n\n    \
+         factory-runtime answer --request board-7 --as ada --authority 1\n"
+    );
+    assert_eq!(
+        applier_instruction(&request, 1),
+        "# Apply the change\n\nApply the change to the dashboard target once. Your own look for \
+         the change's line, where you make one, is a look at the side of the target you write to. \
+         Write as evidence what you changed, or that the target held the change already.\n\n\
+         - request: board-7\n- target: /srv/board\n- change: Show the count of builds\n\
+         - authority: 1\n"
+    );
+    assert_eq!(
+        install_instruction(&request, 2),
+        "# Install the version\n\nStore the authority version for the request at the target, and \
+         change nothing else. Write as evidence the version stored.\n\n- request: board-7\n\
+         - target: /srv/board\n- authority: 2\n"
+    );
 }
 
 #[test]

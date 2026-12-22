@@ -237,8 +237,10 @@ The example's verifier reads the dashboard once and ends its evidence with the l
 dashboard behind `> `. Over a dashboard that it may not read it writes its evidence, which states
 no finding, and ends at status 1. The worker's instruction to the
 verifier asks any `--verify` command for the same two items: `- found: absent` only where a
-complete read of the target finds no line that ends with `(request <id>)`, on a side of the
-target that would show a change which an applier of this request handed to it; over a side that
+complete read of the target finds the change of the request nowhere, on a side of the target that
+would show a change which an applier of this request handed to it: in a target that marks a
+change's line as the example's does, no line that ends with `(request <id>)`; where the target's
+applier marks nothing that the read can find, no finding and a status above 0; over a side that
 can lag behind an applier's write, no finding and a status above 0 while the read does not show
 the line; for every other
 reading no finding at all and a status above 0, and a revision only where the read gave one;
@@ -1216,6 +1218,8 @@ The cases of the uncertain effect:
 - a worker killed behind the effect and ahead of its acknowledgement;
 - the request's deadline over an applier that writes behind it;
 - an application that runs past the heartbeat timeout;
+- a failed application over a target that marks no line, whose reads state no finding or find the
+  change;
 - a transfer taken while the verifier runs.
 
 The cases of the address:
