@@ -1086,7 +1086,7 @@ fn a_resume_refuses_by_the_callers_files_ahead_of_any_connection() {
 }
 
 /// Lays `text` at `file` of `place`, last written at 150 s, behind the acceptance.
-fn lay_at(place: &TempDir, file: &str, text: &str) {
+pub(super) fn lay_at(place: &TempDir, file: &str, text: &str) {
     let path = place.path().join(file);
     fs::create_dir_all(path.parent().expect("a directory")).expect("lay the directories");
     fs::write(&path, text).expect("write the file");

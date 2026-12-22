@@ -3364,9 +3364,10 @@ fn a_checkpoint_written_ahead_of_the_wait_whose_record_holds_a_retry_is_refused(
 /// installs under version 3 fail in actions 4, 5 and 6, is named with those alone and with the
 /// request's deadline, 120 s behind the acceptance, since a task at the duty's deadline raises
 /// no version where the successor holds the duty; at that deadline its timer alone leaves the
-/// lines. Rejects an export that refuses such a duty, a `next` that refuses the set or prints
-/// `none`, a line that names another version's installs, and one that names the duty's deadline
-/// wherever its timer stands.
+/// lines. With `--trees` the line of an instruction beside the result that states version 3
+/// stands behind `kai`'s. Rejects an export that refuses such a duty, a `next` that refuses the
+/// set or prints `none`, with `--trees` as without, a line that names another version's installs,
+/// and one that names the duty's deadline wherever its timer stands.
 #[tokio::test]
 async fn a_duty_whose_installs_are_spent_is_exported_and_next_says_what_moves_it_on() {
     let work = TempDir::new();
@@ -3382,6 +3383,17 @@ async fn a_duty_whose_installs_are_spent_is_exported_and_next_says_what_moves_it
         open: timer request 2026-01-01T00:02:00.000Z\n\
         open: timer duty 2026-01-01T00:00:20.000Z\n";
     printed(&next(&set, &at("2026-01-01T00:00:10.000Z")), kai);
+    // Behind those lines, `--trees` names an instruction that states a version above the set's.
+    let lin = "assignments/lin/form-1.md";
+    resume::lay_at(&work, lin, "- authority: 3\n");
+    let above = format!(
+        "{kai}{}/{lin}: it states authority version 3, for the holder lin, above the set's 2; it \
+         was last written at 2026-01-01T00:02:30.000Z, and the set's accepted_at is \
+         2026-01-01T00:00:00.000Z\n",
+        work.path().display()
+    );
+    let trees = ["--at", "2026-01-01T00:00:10.000Z", "--trees"];
+    printed(&next(&set, &trees), &above);
     let to_lin = Event::Transfer {
         to: "lin".to_owned(),
         expect: 2,
