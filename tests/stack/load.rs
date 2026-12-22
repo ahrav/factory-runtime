@@ -13,7 +13,7 @@ use super::*;
 use factory_runtime::update::record::{self, Event, Record};
 
 /// How long the read-out's query is given to reach the server ahead of the worker's start.
-const QUERY_WAIT: Duration = Duration::from_secs(2);
+pub(super) const QUERY_WAIT: Duration = Duration::from_secs(2);
 
 /// Sends `count` answers by the `answer` command, each in a name of `quotes` quote characters,
 /// and returns them as the record reads them. A quote of a name stands as two bytes in the

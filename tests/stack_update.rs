@@ -708,7 +708,7 @@ async fn a_command_in_a_namespace_the_server_does_not_hold_ends_with_the_namespa
          TEMPORAL_NAMESPACE\n",
         address()
     );
-    let commands: [(&str, &[&str]); 4] = [
+    let commands: [(&str, &[&str]); 5] = [
         ("request", &["request", "request.json"]),
         (
             "answer",
@@ -722,6 +722,18 @@ async fn a_command_in_a_namespace_the_server_does_not_hold_ends_with_the_namespa
                 "dashboard-update-1",
                 "--out",
                 "r.json",
+            ],
+        ),
+        (
+            "transfer",
+            &[
+                "transfer",
+                "--request",
+                "dashboard-update-1",
+                "--to",
+                "kai",
+                "--expect",
+                "1",
             ],
         ),
         ("worker", &["worker", "--apply", "true", "--verify", "true"]),

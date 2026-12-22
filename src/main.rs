@@ -79,8 +79,9 @@ transfer: ends at 0 where the record took the next version and its holder, at 1 
 update or the server refused it or no open update of the id stands, and at 3 where no outcome
 came in 15 seconds, which the same command again returns.
 record: writes the update's record as a worker returns it, to standard output where --out is -,
-and waits up to 15 seconds for one and for the engine's word of the update; it ends at 1 where
-the engine ended the update with no reply, and at 3 where no record or no such word came.
+and waits up to 15 seconds for one and then up to 15 for the engine's word of the update; it
+ends at 1 where the engine ended the update with no reply, and at 3 where no record or no such
+word came.
 next: reads the checkpoint directory --from names with no server and prints the next safe
 action at --at, a time of the form YYYY-MM-DDTHH:MM:SS.mmmZ, the present moment by default.";
 
@@ -559,9 +560,10 @@ async fn answer(id: &str, name: &str, authority: Option<u64>) -> Result<ExitCode
 /// it was judged at; where the namespace holds no open update of the id, saying by one question
 /// to the engine whether the update ended by its reply, the engine ended it, or the namespace
 /// holds none of the id; where the server holds no namespace of that name; and where the server
-/// refuses the call's arguments, or refuses it as a failed precondition, as it refuses each
-/// update of one duty behind its bound of updates. It ends at 3 where no outcome came: the
-/// address does not answer, the server's rate limit held the call back, none came in
+/// refuses the call's arguments, or refuses it as a failed precondition whose message starts with
+/// `BOUND_OF_UPDATES`, its bound of updates. It ends at 3 where no outcome came: the
+/// address does not answer, the server's rate limit held the call back, another failed
+/// precondition, none came in
 /// `TRANSFER_TIMEOUT`, another error, or an outcome of another holder or version than this
 /// transfer's.
 ///
@@ -700,12 +702,11 @@ fn tell(told: Told) -> ExitCode {
 }
 
 /// Why a sent transfer brought no outcome of the update's own: the namespace holds no open update
-/// of the id, the update or the server refused it, with the reason, the server answered it with
-/// no outcome, or none came, with why.
+/// of the id, the call failed with an error that [`failed_transfer`] reads, or none came, with
+/// why.
 enum Unsettled {
     NotFound,
-    Refused(String),
-    Unanswered(tonic::Status),
+    Failed(WorkflowUpdateError),
     NoOutcome(String),
 }
 
@@ -728,14 +729,7 @@ async fn send(
     match tokio::time::timeout(TRANSFER_TIMEOUT, sent).await {
         Ok(Ok(outcome)) => Ok(outcome),
         Ok(Err(WorkflowUpdateError::NotFound(_))) => Err(Unsettled::NotFound),
-        Ok(Err(e)) => Err(match refusal(e) {
-            Ok(reason) => Unsettled::Refused(reason),
-            Err(WorkflowUpdateError::Rpc(status)) => Unsettled::Unanswered(status),
-            Err(e) => Unsettled::NoOutcome(format!(
-                "the transfer has no outcome: {}; {AGAIN}",
-                e.to_string().escape_debug()
-            )),
-        }),
+        Ok(Err(e)) => Err(Unsettled::Failed(e)),
         Err(_) => Err(Unsettled::NoOutcome(format!(
             "the transfer is neither taken nor refused yet: no outcome came in \
              {TRANSFER_TIMEOUT:?}; {AGAIN}"
@@ -751,8 +745,10 @@ async fn unsettle(client: &Client, target: &Target, id: &str, unsettled: Unsettl
             let standing = ask_standing(client, id, TRANSFER_TIMEOUT).await;
             Told::refused(id, unmoved(&target.namespace, &standing))
         }
-        Unsettled::Refused(reason) => Told::refused(id, reason),
-        Unsettled::Unanswered(status) => Told::unknown(id, unanswered(&target.address, &status)),
+        Unsettled::Failed(e) => match failed_transfer(&target.address, e) {
+            (1, reason) => Told::refused(id, reason),
+            (_, why) => Told::unknown(id, why),
+        },
         Unsettled::NoOutcome(why) => Told::unknown(id, why),
     }
 }
@@ -835,6 +831,10 @@ const SPENT: &str = "what remains is the record, and a move at the version that 
 /// The next step of a call that the update or the server refused as it stands.
 const REFUSED_ALIKE: &str = "the same command again is refused alike";
 
+/// The pinned server uses this message prefix when an execution reaches its distinct-update
+/// limit.
+const BOUND_OF_UPDATES: &str = "The limit on the total number of distinct updates";
+
 /// The next step of a transfer that has no outcome.
 const AGAIN: &str =
     "the same command again returns its outcome, and record shows the version only where it was \
@@ -893,9 +893,23 @@ fn unmoved(namespace: &str, standing: &Standing) -> String {
     }
 }
 
-/// The refusal of a transfer that the update or the server gave: the update's reason, or the
-/// server's message escaped where it refuses the call's arguments or refuses the call as a failed
-/// precondition, which it gives behind its bound of updates of one duty. Another error stays.
+/// `failed_transfer` returns a status and reason: 1 where [`refusal`] gives a reason, and 3 for
+/// a call with no outcome.
+fn failed_transfer(address: &str, e: WorkflowUpdateError) -> (u8, String) {
+    match refusal(e) {
+        Ok(reason) => (1, reason),
+        Err(WorkflowUpdateError::Rpc(status)) => (3, unanswered(address, &status)),
+        Err(e) => {
+            let e = e.to_string();
+            let why = format!("the transfer has no outcome: {}; {AGAIN}", e.escape_debug());
+            (3, why)
+        }
+    }
+}
+
+/// `refusal` returns the update's refusal reason or the server message formatted by [`told`]: for
+/// an invalid argument, and for a failed precondition whose message starts with
+/// [`BOUND_OF_UPDATES`]. `refusal` returns `Err(e)` for all other errors.
 fn refusal(e: WorkflowUpdateError) -> Result<String, WorkflowUpdateError> {
     match &e {
         WorkflowUpdateError::Failed(failure) => Ok(failure.message.escape_debug().to_string()),
@@ -903,12 +917,18 @@ fn refusal(e: WorkflowUpdateError) -> Result<String, WorkflowUpdateError> {
             "the server refused the call's arguments ({}); {REFUSED_ALIKE}",
             told(s)
         )),
-        WorkflowUpdateError::Rpc(s) if s.code() == Code::FailedPrecondition => Ok(format!(
-            "the server refused the transfer ahead of the record ({}), as it refuses each update \
-             of one duty behind its bound of updates, 2000 by its default; the duty stands as the \
-             record shows it, and its holder's answer and its deadlines still move it",
-            told(s)
-        )),
+        WorkflowUpdateError::Rpc(s)
+            if s.code() == Code::FailedPrecondition
+                && s.message().starts_with(BOUND_OF_UPDATES) =>
+        {
+            Ok(format!(
+                "the server refused the transfer ahead of the record ({}), as it refuses each \
+                 update of one duty behind its bound of updates, 2000 by its default; the duty \
+                 stands as the record shows it, and its holder's answer and its deadlines still \
+                 move it",
+                told(s)
+            ))
+        }
         _ => Err(e),
     }
 }
@@ -990,7 +1010,12 @@ fn standing_of(reply: &DescribeWorkflowExecutionResponse) -> Standing {
         Status::Canceled => "cancelled",
         Status::TimedOut => "timed out",
         Status::Failed => "its reply's attempts failed",
-        _ => return Standing::Replied,
+        Status::Completed => return Standing::Replied,
+        _ => {
+            return Standing::NoWord(
+                "the engine holds the update closed by none of its ends".into(),
+            )
+        }
     };
     let at = info.close_time.as_ref().and_then(|at| {
         let since = Duration::new(u64::try_from(at.seconds).ok()?, at.nanos.try_into().ok()?);
@@ -1038,8 +1063,9 @@ fn came(answer: Option<Result<String, WorkflowQueryError>>) -> Result<String, Un
 /// Writes the record of the request `id`, as a query of its workflow returns it, whole at `out`:
 /// to a new file beside `out`, which is linked at `out` where nothing stood there, and renamed
 /// over the file that stood there otherwise; where `out` is `-`, to standard output, with no file.
-/// Beside the query it asks the engine once how the update stands, whatever the query gives, each
-/// within `RECORD_TIMEOUT`; both questions name the update by its id alone.
+/// After the record query finishes, `record` asks the engine for the update's status once, even if
+/// the query fails or times out. Each call has its own `RECORD_TIMEOUT` and identifies the update
+/// by `id` alone.
 ///
 /// Behind the written record it ends at 0 where the update is open or ended by its reply; at 1,
 /// by [`ended_by_engine`], where the engine ended it with no reply, since the record names as open
@@ -1061,10 +1087,8 @@ async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
     let (target, client) = connect().await?;
     let handle = client.get_workflow_handle::<DashboardUpdate>(id);
     let query = handle.query(DashboardUpdate::record, (), WorkflowQueryOptions::default());
-    let (answer, standing) = tokio::join!(
-        tokio::time::timeout(RECORD_TIMEOUT, query),
-        ask_standing(&client, id, RECORD_TIMEOUT)
-    );
+    let answer = tokio::time::timeout(RECORD_TIMEOUT, query).await;
+    let standing = ask_standing(&client, id, RECORD_TIMEOUT).await;
     let text = match came(answer.ok()) {
         Ok(text) => text,
         Err(unread) => return Ok(finish(no_record(id, &target.namespace, unread, &standing))),
@@ -1151,17 +1175,26 @@ fn no_record(
 ) -> (u8, Option<String>) {
     let absent =
         format!("no record of request {id}: the namespace {namespace} holds no update of this id");
+    let ended = match standing {
+        Standing::Ended { how, at } => format!("; {}", engine_ended(how, *at)),
+        _ => String::new(),
+    };
     match (unread, standing) {
         (Unread::Refused(why), _) => {
             let line = format!("no record of request {id}: {why}; {REFUSED_ALIKE}");
             (1, Some(line))
         }
-        (Unread::Absent, _) | (_, Standing::Absent) => (1, Some(absent)),
-        (Unread::Nothing(why), standing) => {
-            let ended = match standing {
-                Standing::Ended { how, at } => format!("; {}", engine_ended(how, *at)),
-                _ => String::new(),
-            };
+        (Unread::Absent, Standing::Absent | Standing::NoWord(_)) | (_, Standing::Absent) => {
+            (1, Some(absent))
+        }
+        (Unread::Absent, _) => {
+            let line = format!(
+                "request {id}: the query found no update of this id, and the engine's question \
+                 behind it found one; the same command again reads its record{ended}"
+            );
+            (3, Some(line))
+        }
+        (Unread::Nothing(why), _) => {
             let line = format!(
                 "request {id}: {why}; a running worker of the namespace {namespace} returns the \
                  record, of an ended update as well{ended}"
@@ -1386,11 +1419,13 @@ mod tests {
 
     /// A transfer that the update or the server refuses names the reason with its line break and
     /// escape escaped, on one line: the update's reason, the server's refusal of the arguments
-    /// and its failed precondition, which it gives at its bound of updates, each with the
+    /// and a `Code::FailedPrecondition` whose message starts with `BOUND_OF_UPDATES`, each with the
     /// runtime's words behind the server's message and no word of a repeat on the bound. A rate
     /// limit and an address that does not answer are no outcome, each with its own words. Rejects
     /// a message printed as it came (the merge's read, finding 4), a refusal at the bound read as
     /// no outcome (issue 127, point 1), and a rate limit told as a lost server.
+    /// For a `Code::FailedPrecondition` RPC error, `refusal` recognizes an update-limit refusal
+    /// when the server message starts with `BOUND_OF_UPDATES`; otherwise, `refusal` returns `Err`.
     #[test]
     fn a_refused_transfer_names_the_servers_message_with_no_control_character() {
         let forged = r"busy\nfactory-runtime: \u{1b}[2J";
@@ -1407,18 +1442,27 @@ mod tests {
              refused alike"
         );
         assert_eq!(told, Some(arguments));
-        let told = refusal(WorkflowUpdateError::Rpc(status(Code::FailedPrecondition))).ok();
-        let bound = format!(
-            "the server refused the transfer ahead of the record ({forged}), as it refuses each \
-             update of one duty behind its bound of updates, 2000 by its default; the duty \
-             stands as the record shows it, and its holder's answer and its deadlines still move \
-             it"
+        let bound = tonic::Status::new(
+            Code::FailedPrecondition,
+            "The limit on the total number of distinct updates in this workflow has been reached \
+             (3).\nfactory-runtime: \x1b[2J",
         );
-        assert_eq!(told, Some(bound));
+        let told = refusal(WorkflowUpdateError::Rpc(bound)).ok();
+        let bound = "the server refused the transfer ahead of the record (The limit on the total \
+                     number of distinct updates in this workflow has been reached \
+                     (3).\\nfactory-runtime: \\u{1b}[2J), as it refuses each update of one duty \
+                     behind its bound of updates, 2000 by its default; the duty stands as the \
+                     record shows it, and its holder's answer and its deadlines still move it";
+        assert_eq!(told.as_deref(), Some(bound));
+        let blocked = |message| tonic::Status::new(Code::FailedPrecondition, message);
         for error in [
             WorkflowUpdateError::Rpc(status(Code::Unavailable)),
             WorkflowUpdateError::Rpc(status(Code::ResourceExhausted)),
             WorkflowUpdateError::NotFound(status(Code::NotFound)),
+            WorkflowUpdateError::Rpc(blocked("Workflow is paused. Cannot update the workflow.")),
+            WorkflowUpdateError::Rpc(blocked(
+                "Unable to perform workflow execution update due to Workflow Task in failed state.",
+            )),
         ] {
             assert!(refusal(error).is_err());
         }
@@ -1433,6 +1477,39 @@ mod tests {
                       outcome once it answers";
         let gone = tonic::Status::new(Code::Unavailable, "");
         assert_eq!(unanswered(address, &gone), silent);
+    }
+
+    #[test]
+    fn a_failed_precondition_ends_a_transfer_at_1_at_the_bound_and_at_3_otherwise() {
+        let address = "127.0.0.1:7233";
+        let blocked = |message| {
+            let status = tonic::Status::new(Code::FailedPrecondition, message);
+            failed_transfer(address, WorkflowUpdateError::Rpc(status))
+        };
+        let bound = "the server refused the transfer ahead of the record (The limit on the total \
+                     number of distinct updates in this workflow has been reached (2000).), as it \
+                     refuses each update of one duty behind its bound of updates, 2000 by its \
+                     default; the duty stands as the record shows it, and its holder's answer and \
+                     its deadlines still move it";
+        let told = blocked(
+            "The limit on the total number of distinct updates in this workflow has been reached \
+             (2000).",
+        );
+        assert_eq!(told, (1, bound.to_owned()));
+        let paused =
+            "the transfer has no outcome: the server at 127.0.0.1:7233 answered: Workflow \
+                      is paused. Cannot update the workflow.; the same command again returns its \
+                      outcome, and record shows the version only where it was taken";
+        let told = blocked("Workflow is paused. Cannot update the workflow.");
+        assert_eq!(told, (3, paused.to_owned()));
+        let failing = "the transfer has no outcome: the server at 127.0.0.1:7233 answered: Unable \
+                       to perform workflow execution update due to Workflow Task in failed \
+                       state.; the same command again returns its outcome, and record shows the \
+                       version only where it was taken";
+        let told = blocked(
+            "Unable to perform workflow execution update due to Workflow Task in failed state.",
+        );
+        assert_eq!(told, (3, failing.to_owned()));
     }
 
     /// A describe reply of an update with the server's number `status` and the close time
@@ -1465,6 +1542,10 @@ mod tests {
             (4, ended("cancelled")),
             (5, ended("terminated")),
             (7, ended("timed out")),
+            (
+                6,
+                Standing::NoWord("the engine holds the update closed by none of its ends".into()),
+            ),
         ];
         for (status, standing) in told {
             assert_eq!(standing_of(&closed(status)), standing, "status {status}");
@@ -1538,6 +1619,12 @@ mod tests {
         let line = "no record of request u-1: the namespace ns holds no update of this id";
         let told = no_record("u-1", "ns", absent, &Standing::Absent);
         assert_eq!(told, (1, Some(line.to_owned())));
+        let silent = Standing::NoWord("no answer in 15s".to_owned());
+        assert_eq!(no_record("u-1", "ns", Unread::Absent, &silent).0, 1);
+        let line = "request u-1: the query found no update of this id, and the engine's question \
+                    behind it found one; the same command again reads its record";
+        let told = no_record("u-1", "ns", Unread::Absent, &Standing::Open);
+        assert_eq!(told, (3, Some(line.to_owned())));
         let failed = tonic::Status::new(Code::InvalidArgument, "field `id`:\n\x1b[2J");
         let refused = came(Some(Err(WorkflowQueryError::Rpc(failed)))).unwrap_err();
         let line = r"no record of request u-1: field `id`:\n\u{1b}[2J; the same command again is refused alike";
