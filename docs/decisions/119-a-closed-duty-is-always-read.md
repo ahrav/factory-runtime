@@ -21,3 +21,8 @@ record holds it.
 
 **What would change it:** an act that a closed duty's reader has to take over an earlier attempt,
 which the record would then keep open.
+
+**Beside it, on the export's directory:** one that stands at the export's entry and does not resolve
+is refused there, and one that does not stand keeps its path as given for the one comparison with
+the duty's own paths and is always refused behind it, so that a destination below `holds` or `runs`
+is named as such and no step writes under an unresolved path.
