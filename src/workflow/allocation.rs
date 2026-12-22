@@ -79,11 +79,10 @@ pub struct Change {
 
 #[workflow_methods]
 impl Allocation {
-    /// Reads the run's input: none, a first run's, is the empty record, and any other is the
-    /// record that the turn ahead of this run carried. One that does not read, as of a form that
-    /// a later build writes, panics, which fails the task and leaves the run open with its input
-    /// whole, for a worker whose build reads it; it is read here and in no `init`, a panic of
-    /// which the library leaves uncaught, so that it ends the worker.
+    /// Starts from the record that [`begun`] gives for the run's input. Where it gives none, as for
+    /// a form that a later build writes, the run panics, which fails the task and leaves the run
+    /// open with its input whole, for a worker whose build reads it; it is read here and in no
+    /// `init`, a panic of which the library leaves uncaught, so that it ends the worker.
     ///
     /// Then applies each task's changes and tells, once its signals are in, by `task` at the task's
     /// time, and turns the history where the engine suggests it and [`carried`] gives the record.
@@ -93,12 +92,9 @@ impl Allocation {
     #[run]
     pub async fn run(ctx: &mut WorkflowContext<Self>, input: RawValue) -> WorkflowResult<()> {
         let ctx = &*ctx;
-        if !input.payloads.is_empty() {
-            let data = json_data(&input).ok_or("it is not one JSON payload".to_owned());
-            let record = data.and_then(|data| Record::carried(&data));
-            let record = record.unwrap_or_else(|e| panic!("the carried record does not read: {e}"));
-            ctx.state_mut(|s| s.record = record);
-        }
+        let begun = begun(&input, ctx.info().continued_from_run_id().is_some());
+        let record = begun.unwrap_or_else(|e| panic!("the carried record does not read: {e}"));
+        ctx.state_mut(|s| s.record = record);
         loop {
             let changed = |s: &Self| !s.events.is_empty();
             let _ = ctx.wait_condition_with_options(changed, detached()).await;
@@ -151,6 +147,21 @@ impl Allocation {
     ) -> Result<String, Box<dyn Error + Send + Sync>> {
         Ok(capped(self.record.read_out())?)
     }
+}
+
+/// The record that a run starts from: the empty one for a first run, which has no input, and for
+/// any other input the record that the turn ahead of the run carried. A run that `continues`
+/// another with no input has lost its record, and gets none: an empty one would stand at version 0
+/// in its place.
+fn begun(input: &RawValue, continues: bool) -> Result<Record, String> {
+    if input.payloads.is_empty() {
+        return match continues {
+            true => Err("the run continues another and its input is empty".to_owned()),
+            false => Ok(Record::default()),
+        };
+    }
+    let data = json_data(input).ok_or("it is not one JSON payload")?;
+    Record::carried(&data)
 }
 
 /// The input of the run that a turn starts, `record` in its carried form as one JSON payload, or
@@ -266,6 +277,33 @@ fn standing(queried: Result<String, WorkflowQueryError>) -> Standing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// How a run starts, by hand: a first run with no input from the empty record; one that
+    /// continues another from the record it carried, here at version 1; and one that continues
+    /// another with no input, or with a payload of another encoding, from none. Rejects a
+    /// continued run that lost its input and starts at version 0, whose limits, duties and leads
+    /// are gone with no failed task.
+    #[test]
+    fn a_continued_run_with_no_input_does_not_start_empty() {
+        let none = RawValue::new(Vec::new());
+        assert_eq!(begun(&none, false), Ok(Record::default()));
+        let lost = "the run continues another and its input is empty";
+        assert_eq!(begun(&none, true), Err(lost.to_owned()));
+
+        let text = r#"{"version": 0, "instructions": "leads", "limits": []}"#.to_owned();
+        let path = "/factory/limits.json".to_owned();
+        let change = Event::Change {
+            path,
+            text,
+            expect: 0,
+        };
+        let held = task(Record::default(), vec![change], std::time::UNIX_EPOCH);
+        let mut input = carried(&held).expect("the record is carried");
+        let read = begun(&input, true).expect("the carried record reads");
+        assert_eq!((read.allocation_version(), &read), (1, &held));
+        input.payloads[0].metadata.clear();
+        assert!(begun(&input, true).is_err());
+    }
 
     /// The input of a turn, by the bytes of its one payload: the empty record's stands, with the
     /// record the next run's reader takes, and none stands for a record whose one summary names a

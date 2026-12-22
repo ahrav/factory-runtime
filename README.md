@@ -962,7 +962,9 @@ no other value, and a duty whose request lacks it tells nothing and is not count
 on nothing for it: its deadlines, its transitions and its result are those of the same request
 without the field, also where no allocation stands, where the allocation has ended and where the
 engine refuses the tell, and the only trace is the signal in the duty's own history with the task
-that its outcome brings. A tell starts
+that its outcome brings. Both count toward the server's limits of that history, 51,200 events and
+50 MiB, and a tell on its way toward the 2,000 signals that one workflow may have undelivered; a
+duty tells once a changed summary, four times in a course of one answer. A tell starts
 no allocation, grants nothing and authorizes nothing, so the first change comes ahead of the
 requests it is to count: a duty that told no allocation is counted from its next change of its
 summary on.
