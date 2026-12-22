@@ -1158,7 +1158,8 @@ The prerequisites of `./check.sh`:
 - The PostgreSQL server programs `initdb`, `pg_ctl` and `postgres` of the pinned major on the
   `PATH`, with the contributed module `btree_gin` (on Amazon Linux 2023, the packages
   `postgresql17-server` and `postgresql17-contrib`).
-- `git`, for the test that the tree holds no Python, the test of the commit hook and the
+- `git`, for the test that the tree holds no Python, the test of a release's status, the test of
+  the commit hook and the
   two-build runs.
 - The programs and the access below:
   - `bash`;

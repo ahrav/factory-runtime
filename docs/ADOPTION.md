@@ -63,6 +63,10 @@ states. A kind has a record only where the version's `records.tsv` holds its row
 document's row of that kind names that record's path; where one is missing or the two name
 different paths, a reader takes the kind as having no record.
 
+A record and its row state a run at a commit, and nothing of a later day. What the project states
+of a release today, `current` or `withdrawn`, stands on `main` in `release/status.tsv`, and is read
+there behind a fetch by the check that `docs/RELEASING.md` gives under "The status".
+
 ## Steps a factory can remove
 
 Each row is a step that a factory does by hand today, the capability of the runtime that takes
