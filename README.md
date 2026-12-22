@@ -23,6 +23,8 @@ owner, the lead of this update, loses context or stops responding: the duty's de
 duty to the successor, and the request's deadline fails the update, each in a task of a running
 worker.
 
+### The example's run
+
 The binary `factory-runtime` runs it by three commands on a Temporal server that serves the
 namespace, here on a copy of the shipped example in a fresh directory, whose dashboard target is
 the file `dashboard/dashboard.md` beside its request, which the request names by its directory
@@ -34,8 +36,10 @@ root,
 
     ./check.sh stack
 
-starts the stack of the checks, registers the namespace `default` and serves until an interrupt,
-which stops and removes the stack. Its one line on the standard output names the server and the
+starts the stack of the checks, registers the namespace `default` and serves until a TERM, a HUP
+or an interrupt of its terminal, which stops and removes the stack however it was started; a
+command started with `&` from a script takes no INT, as `request` in the script below takes none,
+so such a script stops it with a TERM. Its one line on the standard output names the server and the
 namespace to a second shell; with `FACTORY_RUNTIME_PORT_BASE` unset it reads
 
     export TEMPORAL_ADDRESS=127.0.0.1:17231 TEMPORAL_NAMESPACE=default
@@ -46,10 +50,12 @@ stop at the first one that fails and stop the worker and `request` on exit, an i
 them:
 
     set -e
+    id=dashboard-update-1
     cargo build
     export PATH="$PWD/target/debug:$PATH"
     demo=$(mktemp -d)
     cp -R examples/dashboard-update/. "$demo"
+    sed "s/dashboard-update-1/$id/" examples/dashboard-update/request.json > "$demo/request.json"
     cd "$demo"
     mkdir dashboard
     printf '# Dashboard\n' > dashboard/dashboard.md
@@ -58,10 +64,12 @@ them:
     factory-runtime request request.json & request=$!
     trap 'kill $worker $request 2>/dev/null || true' EXIT
     trap 'exit 1' HUP INT TERM
-    until [ -f assignments/ada/dashboard-update-1.md ]; do kill -0 $worker; kill -0 $request; sleep 1; done
-    factory-runtime answer --request dashboard-update-1 --as ada
+    until [ -f "assignments/ada/$id.md" ]; do kill -0 $worker; kill -0 $request; sleep 1; done
+    factory-runtime answer --request "$id" --as ada
     while kill -0 $request 2>/dev/null; do kill -0 $worker; sleep 1; done
     wait $request
+
+### The worker and its stop
 
 The worker runs the workflow and its activities until it is stopped; it creates no namespace, and
 it starts the scripts in its own working directory. It splits each command into words at blank
@@ -69,7 +77,19 @@ space, so a script is named by a path free of blanks. It keeps no run of a workf
 each workflow task replays the update's history whole, at the tasks' own times, so an answer, a
 timer's end or an activity's end is judged in the task that reads it also where a read of the
 record reached a worker ahead of that task. The price is time on a long history, and the worker
-holds one update's run at a time, so its updates' tasks and reads take turns. On SIGTERM, SIGINT or
+holds one update's run at a time, so its updates' tasks and reads take turns. A turn costs the
+update's whole history, which the worker replays for each task, and the history grows with each
+move of the duty and with the request's text, which the input of each step carries. One task's
+time grows faster than the history's events do; inside the engine's bound of 2,000 transfers of
+one duty an update still completes and no task is handed out twice. An answer waits for its turn
+inside the duty's deadline, so on a worker that many long updates share an answer given in time
+can be read behind the deadline, where it counts for nothing; an operator who moves many duties
+under large requests starts more workers. A read of an update costs the worker a replay of the
+whole history, as a task does, so each `record` of a long update costs what one of its tasks
+costs, and a server with its default matcher serves waiting reads ahead of queued tasks: many
+loops of `record` on long updates can hold a worker's tasks back past a duty's deadline, so a
+monitor reads one record at a time. One host's runs of these costs stand on issue 122.
+On SIGTERM, SIGINT or
 SIGHUP it takes no new task, waits for the scripts it runs, reports them and ends at status 0, also
 where it was started with that signal ignored, as `nohup` starts it with SIGHUP, and it takes
 SIGCHLD from an inherited ignore, so that each script's process is left to its wait: a worker that
@@ -109,6 +129,8 @@ server's default, which the runtime does not set, and a worker's next poll behin
 answer sent inside a duty can be read behind the duty's deadline, where it counts for nothing and
 the duty goes to the successor.
 
+### `request`, the answer and the result
+
 `request` starts the update and waits for its end, no longer than the request's deadline and 12
 seconds more; an update whose history the engine's limit ended has no reply (issue 127).
 It refuses, ahead of any start, a request file whose text is larger than
@@ -122,7 +144,10 @@ writing meets an end that no further try changes, as another request's result at
 `request` that waited ends then at status 3, no outcome of this run, with a line that says what
 stands there, and a result of its own need not stand at the path. The owner `ada` finds an
 instruction in `assignments/ada/dashboard-update-1.md` and answers with the third command once it
-stands. While it waits for the instruction and while it waits for the reply, the script ends where
+stands. By hand, the owner answers inside the request's `duty_deadline_seconds`, 20 in the
+shipped request, or answers as the successor from `assignments/lin/<id>.md` with its
+`--authority 2`. While it waits for the instruction and while it waits for the reply, the script
+ends where
 the worker or `request` ends first: it asks for each of the two by a `kill -0` of its own, since a
 shell's `kill` of two processes can succeed while one of them lives. Its second trap turns a HUP,
 an INT or a TERM into an exit, since a shell such as dash ends on such a signal without its EXIT
@@ -145,51 +170,15 @@ or the server gave no answer to the wait, and then it says where the result stan
 stand, and where it started no update or its start got no answer. The same
 file asks again: a later `request` of it starts nothing, ends at status 3, and says whether the
 update of its id is open or how it ended; `record` shows how it stands. A request of a new `id`,
-once the server admits it, starts the change a second time. The result names the failed stage,
+once the server admits it and its result's path is free, starts the change a second time. The
+result names the failed stage,
 and the stages
 leave their files: a failed application or verification leaves each run's instruction and output,
 and the evidence where the run wrote one, under `runs/<id>/` beside the result, and a failed
 assignment, at which no application started, leaves the laid instructions under `assignments/`
 and, where a transfer or the handoff took a version, under `runs/<id>/` that version's install.
 
-`./check.sh` runs these commands as its whole-run case, beside cases of a stopped lead, of a
-reported success over an unchanged target, of no answer at all, of a failed application, of a
-request that waits for its worker, of a worker that starts behind the request's deadline, of a
-linked `assignments` directory, of a worker stopped over an open application, of a request file
-that the reader refuses, which fails the update ahead of every activity, of a result named as the
-runtime's directory `runs`, which the activities refuse, of an answer that waits with the start,
-of the record read out at three moments, and of a read of it under way behind a killed worker,
-across an answer and across the duty's timer, of directories that the file system closes for some
-seconds or to a deadline, of entries that stand at a publication's name, and of a `request` that
-ends over an open update, and of a checkpoint exported at each safe pause and
-refused over the running application, and beside the cases of the authority version: two
-competing transfers, one answer delivered twice, a worker killed and started again behind the
-duty's deadline, one workflow task that holds a transfer with an answer and timers in four ways, a
-transfer in one task with an application's end, a transfer behind the handoff, a transfer that no
-worker takes within its call timeout, a message that is no answer of the present form, a failed
-laying in the task of the duty's timer, a former holder's late application, which the target
-refuses behind a transfer, and an install that fails at each attempt, which fails the update at
-the request's deadline; the case of the stopped lead also runs the shipped applier under the
-former version behind the handoff, which the target refuses; and beside the cases of the
-uncertain effect: a reply that comes late behind a missed heartbeat, a worker killed behind the
-effect and ahead of its acknowledgement, the request's deadline over an applier that writes
-behind it, an application that runs past the heartbeat timeout, and a transfer taken while the
-verifier runs. Beside them stand the cases of the
-address: a request with no pair, resolved from a holders file and scanned for the engine's names,
-a pair that the file contradicts, and an address that the file lacks, and the cases of the stop:
-a hangup over an open application, an applier whose leader a signal ends while its child works,
-and an activity task in the worker's hands at the stop; each case runs in
-namespaces of its own, and the cases run side by side. One more case
-runs the script above as its text stands, but for the line that names the server and the
-namespace: its first run completes the example, a second run of the same id ends at status 1
-where `request` ends first, a run whose worker the case ends behind the assignment ends above
-status 0, a run that the case sends a TERM behind the assignment ends at status 1, and a run
-whose worker ends ahead of the assignment ends above status 0; behind each run the worker and
-`request` have ended. One case more runs alone behind them,
-since it stops the stack's database once a made applier has started and starts it again 18
-seconds later, a working value, while the applier changes the target and ends: the target is
-read, and the update completes with the change once. It shows one outage of the database at one
-moment, on one host, with the server and the worker alive, and no other outage.
+### The verifier's two items
 
 The example's verifier reads the dashboard once and ends its evidence with the list item
 `- revision: <value>`, the SHA-256 of the dashboard's bytes as it read them, and with
@@ -208,6 +197,8 @@ and any other is inconclusive; a verification behind a completed application com
 update on any pass. The first line that begins with each item's name counts, up to 256 bytes
 with the name and the line's end; a first line longer than that states nothing, and no later
 line takes its place.
+
+### Attempts, the close and a rerun
 
 Each run of the applier or the verifier is one attempt of up to 60 seconds, with a heartbeat
 each second and a heartbeat timeout of 3 seconds, and the engine retries none of them: the
@@ -263,16 +254,70 @@ refuses it once a later version is installed. Where the request's deadline takes
 open install, application or verification, the attempt's script runs on until it ends or reaches
 its 60 seconds: where no application started, the reply names `assignment` at once, and behind
 an application the update closes, as above, ahead of its reply. A rerun of the example in the same
-namespace takes a new id in `request.json`, in the instruction's path that the script waits for
-and in the `answer` command. A rerun meets
-three refusals: the server refuses an id that the namespace has seen, for as long as the
+namespace takes a new id in the script's line `id=`, which the script writes into its own copy
+of the request and names in the instruction's path it waits for and in the `answer` command; the
+tree's example stays as shipped. A rerun meets
+four refusals: the server refuses an id that the namespace has seen, for as long as the
 namespace keeps the closed update, and `request` refuses a result that stands at the request's
-`result` path and an id whose `runs/<id>` its lookup finds beside the result, and ends at
+`result` path, an id whose `runs/<id>` its lookup finds beside the result and an id whose
+instruction stands under `assignments/` beside the result, and ends at
 status 3 where that lookup fails other than on a missing entry, so `runs` must be searchable by
 the user that runs `request`. So a rerun in the directory of an earlier run takes, beside the
 new id, another `result`, or the earlier result moved away. A second `request` of the file starts
 nothing and says how the update of its id stands, while the server's namespace still holds that
 update or its result or its `runs/<id>` still stands.
+
+A result's path is held by one update at a time. An update takes the path's hold, the file
+`holds/<the result's file name>` beside the result, whose one line is the request's id, ahead of
+its laying, its application and its reply, each by the writer's once-only publication, so that of
+two takers one links and the other reads the line that stands; an equal line counts as taken.
+A laying or an application that reads another's line, or that finds an entry at the result's path
+behind its take, ends at once; one that finds such an entry first syncs the result's directory
+and removes the hold where its own take linked it or where that entry is its request's own
+result, and leaves any other equal hold to its update's reply. A laying that
+ends so fails the
+update at `assignment` with nothing laid, or at `application` where an answer counted ahead of its
+end, and an application that ends so starts no command, and the update goes on behind it as
+behind any failed application. A reply
+under another's hold writes nothing and ends at once, unless its own equal result stands at the
+path, which it settles. `request` writes no hold. At its start, behind its look at the result's
+path, it reads the hold, and where the hold of another id stands there it asks the server, in its
+own namespace and inside one wait of 12 seconds for the connection and the question, whether that
+id's update is open, starts nothing and ends at status 3 with one
+line: that the holder holds the path and its update is open; that the holder's update ended, with
+the hold's file to remove once no update writes at the path; that the server does not know the
+holder's id, with the same step; or, where no connection or answer came inside that wait or the
+server gave a status this build does not name, that it gave no word of the
+holder's update. An entry at the hold's path that reads as no hold, which can be another
+request's result, is named as such, with the step to remove it only where the operator knows it
+as the hold of an update that ended.
+Its own id's hold refuses it as a
+later `request` of the file. It also refuses an id whose instruction stands under `assignments/`
+beside the result, under any name, as one whose runs stand, since an earlier update's instruction
+of that id would else have an owner answer for another change, and, as for `assignments` and
+`runs`, a result named `holds` or a target under `holds/`, and a result in a directory named
+`holds`, whose path is the hold of a result in the directory above. Of two requests that pass these
+looks at one moment the link decides: the other's activities end at once, its update fails, and
+its `request` says that the update ended with no result and who holds the path, read from the
+hold's file where it still stands.
+
+What frees a path is its own update, by what stands on disk and with no memory across attempts:
+a reply, behind its result's publication and behind an end at once at another entry at the
+result's path, and a laying or an application that ends at an entry at that path, behind the
+sync of the result's directory, where its own take linked the hold in that attempt or where that
+entry is its request's own result, each removes the hold where the line is its own. An equal
+hold beside another entry, as one that an attempt linked ahead of a failed sync, stays for the
+update's reply, which frees it. An update that
+was ended from outside, or that failed ahead of its reply, leaves the hold it took; that file is
+the operator's to remove once no update writes at the path, and `request` names it. One result
+directory is served by one namespace: a hold of another namespace is read by what this one knows
+of its id. Read from the design and not run, one window stays open: a request file started in a
+second namespace that serves the same result directory, ahead of the first start's laying, is not
+told apart from the first at the hold, which holds the same id, and nothing orders the two
+starts' applications, so the change can be applied by both, or by one with a result that reads
+`failed` at `application` beside a change that stands. A portable checkpoint passes holds over:
+a hold is an installation's claim for an open update, and a resumed duty takes its hold where it
+next lays, applies or replies.
 
 Laying an instruction, resolving an address and replying are the runtime's own writes. Each runs
 in an activity that the engine tries again with no count of attempts, in attempts of 60 seconds,
@@ -319,19 +364,47 @@ name for longer than an action's attempts fails the update at its stage, with th
 the read states, and a command that cannot start is counted as an attempt. An install or a read
 that the record no longer names is left to run: while the update waits for its reply,
 such an attempt can still make its files and start its command once a refused directory opens,
-inside its bound.
+inside its bound. A write that hangs has these limits at the hold, read and not run: an attempt
+of a reply that hangs past its attempt's timeout, between its read of the hold and its removal,
+can remove the hold of a later request once its own result was moved away, and so can an
+attempt of a laying or an application that hangs between those two steps, behind its update's
+reply; an attempt of a reply that hangs between
+its take and its result's link can link its result at the path of a later holder; an attempt of
+a laying or an application that hangs ahead of its take until behind its update's reply can,
+once the path is free again, take the hold, lay its instruction or start its applier behind an
+update that ended, and leave that hold. A reply whose completion did not reach the engine, as
+where its worker died behind its release, runs again behind that release: once its result was
+moved away, it can publish that result again at a path where `request` has since admitted
+another id, whose laying then ends at that entry, or end at once under that id's hold and fail
+its update behind the result it delivered. A laying whose end the engine did not record runs
+again behind that end: ahead of its update's reply it takes its equal hold and goes on as
+before; behind that reply, while the result stands, it ends at once at it and frees a hold of
+its own id, and once the result was moved away it takes the freed hold, lays its instruction
+and leaves that hold, or ends at once under the hold of an id that `request` has
+since admitted. An update that this build did not start, open across the change of build, and a
+duty resumed past its application hold nothing until their next laying, application or reply,
+so a second request can be admitted beside them; where an earlier build laid its instruction,
+which names no result, that next laying reads it as another entry and fails the update at
+`assignment`.
+
+### Two updates of one dashboard
 
 The example's applier holds an exclusive `flock` of `dashboard.lock` beside the dashboard over
 its check and its write, as "The authority version and the transfer" says, so two updates of one
 dashboard at once each add their line.
 
+### Who may act and who may read
+
 Each worker of a namespace runs updates that any client of the namespace starts, with the
 worker's own
 permissions and at the paths the request names, so its Temporal server admits trusted clients
 alone. The local stack that `./check.sh` starts authenticates no client. The worker and the
-example's scripts act in the directories a request names with the worker's own permissions, so
+example's scripts act in the directories a request names, the runtime's three trees beside the
+result (`assignments`, `runs` and `holds`) among them, with the worker's own permissions, so
 those directories are writable by the worker's user and by parties it trusts alone; a
 shared-writable directory is no place for a request, as [docs/TRUST.md](docs/TRUST.md) states.
+The hold of a result's path is held to the runtime's own second request, and to no party that swaps a
+name in `holds`.
 
 The mode of the request file decides who else on the host reads what the runtime writes for the
 request, and only while that file holds the accepted request's bytes: a new file takes the
@@ -341,6 +414,8 @@ process's umask masks; a file that a command writes keeps the command's mode. Wh
 file's path names no regular file when an entry is created, or the file there cannot be read or
 holds other bytes than the accepted text, the entry is its owner's alone: 600 or 700, less the
 umask's bits.
+
+### What a killed process and a loss of power leave
 
 An update's files are written to survive a killed process. Behind a loss of power the runtime
 holds to the least that `fsync(2)` promises: a file's content is durable once the file was synced,
@@ -386,6 +461,8 @@ update of the runtime syncs the name of a directory that stood ahead of it, so a
 there does not stand in for that sync, and the name of a directory that stood ahead of the update
 is the caller's.
 
+### The live step
+
 The live step stays outstanding. A live update needs a dashboard of a running factory as its
 target, an applier and a verifier for that dashboard, and the adopting factory's grant of one live
 target for a pinned release. In this release every result reads `live_adoption` as `pending`,
@@ -396,7 +473,13 @@ request, option or variable changes it, and it says nothing of the update it sta
 ## The authority version and the transfer
 
     factory-runtime transfer --request dashboard-update-1 --to kai --expect 1
+    until grep -qx -- '- authority: 2' assignments/kai/dashboard-update-1.md 2>/dev/null; do sleep 1; done
     factory-runtime answer --request dashboard-update-1 --as kai --authority 2
+
+The wait between the transfer and kai's answer reads the line `- authority: 2` of kai's
+instruction and not the file's presence, since an instruction of an earlier version can stand at
+that path: the instruction is laid behind the version's install at the target, and an answer
+ahead of it counts for nothing; a script bounds the wait by the request's deadline.
 
 A duty has an authority version, 1 at the acceptance, with one holder. `transfer` hands the duty
 to `--to` where it stands at the version `--expect` names: the record raises the version by one
@@ -427,7 +510,8 @@ that name. `transfer` checks the
 expected version and the name alone and grants no use of the runtime: who may call it is the
 adopting factory's to decide.
 
-Each instruction states its version in the list item `- authority: <n>` and an answer command
+Each instruction states its version in the list item `- authority: <n>`, its result's path in
+`- result: <path>`, and an answer command
 that repeats it in `--authority <n>`. An answer counts while the assignment is open and the
 target holds the present version, in the holder's name, under the present version, once a
 version; an answer with no `--authority`
@@ -572,10 +656,19 @@ that is no regular file is refused. Where the server knows no update of that id 
 status 0 at once; where the update refused its request's file, as an update started under
 another id than the request's does, it ends above status 0 with that refusal; where no worker
 answers the query within its call timeout of 15 seconds it ends above status 0 then; in each case
-it writes nothing. The read-out of a closed update replays the
-update's whole history, so its time grows with the answers the update kept. A record whose answer,
+it writes nothing. A read of an update, open or closed, costs
+the worker a replay of the update's whole history, as a task does, so its time grows with the
+history, and it takes its turn with the worker's tasks within the call timeout of 15 seconds ("The
+worker and its stop"). An operator whose many reads hold a worker's tasks back can set the server's
+dynamic configuration key `matching.useNewMatcher` to `false`, at the cost of the server's
+priority and fairness matching, which no command of the runtime uses; the runtime does not
+require the key, and the local stack does not set it. A record whose answer,
 the record as one JSON string, holds more than 1,048,576 bytes cannot be read out: where the refusal
-reaches `record`, it ends at status 1 with that size and the cap and writes nothing. A read that
+reaches `record`, it ends at status 1 with that size and the cap and writes nothing. Each transfer
+adds an entry to three of the record's lists, so the read-out of a duty moved many hundreds of
+times passes that cap, and `record` then ends at status 1 while the update itself goes on and
+completes, a limit of this build that a later change lifts; one host's runs stand on issue 127.
+A read that
 meets an open task travels, answer or refusal, in that task's message, and the update goes on where
 its own commands and the transfers that task takes leave that room in the pinned stack's 4 MiB a
 message, with one query buffered for an update; `docs/DECISIONS.md` gives the measured sizes. If
@@ -614,7 +707,7 @@ every time is RFC 3339 in UTC to the millisecond, and every list keeps the order
   `close`), when the record took it and, for each version but the first, when its install
   returned.
 - `successor`: whom the duty's deadline hands the duty to.
-- `target_revision`: the target's revision as the latest verification read it.
+- `target_revision`: the target's revision as the latest read of the verifier that stated one read it.
 - `open`: what the update waits for: its timers with their due moments, the resolution of the
   address, the laying of an instruction with its file, and its `reason` once the engine ended
   its tries ahead of their bound, the answer with the holder's name, the install, the
@@ -708,6 +801,35 @@ small adapter, pinned to a runtime release, connects a factory to the runtime.
 - Mandatory infrastructure carries OSI-approved licenses. Each release documents its pinned versions
   and their licenses.
 
+## Limits
+
+Each limit of this release stands where its value is stated; this index names that place and
+states no value.
+
+- The bytes of a request file and of a request's `id`: part 2 of
+  [docs/contract/v0.md](docs/contract/v0.md), its first paragraph and its table.
+- The seconds of the two deadlines: part 2, the table's `duty_deadline_seconds` and
+  `deadline_seconds`.
+- The bytes of a verifier's item `- revision: ` or `- found: `: part 4, the verifier's
+  instruction.
+- A command's seconds, its heartbeat, the attempts of an install, an application and a read, and
+  the seconds and the spacing of the tries of a laying, a reply and a resolution, which have no
+  count: part 5, "The time and the attempts".
+- The bound of the close's install and read: part 5, "The close".
+- How many activities a worker runs at once: part 5, "How many at once".
+- The seconds of one dial of the server: part 6, "The two environment variables".
+- A workflow task's timeout behind a worker's stop: part 6, "`worker`", and "The worker and its
+  stop" above.
+- The bytes of a result that `request` reads at the result's path: part 6, "`request`".
+- A limits' file's `spare_seconds`: part 10.
+- The call timeout of `transfer` and the count of transfers of one duty: "The authority version
+  and the transfer" above, which part 7 puts outside the contract.
+- The call timeout of `record`: "The record" above, which part 7 puts outside the contract.
+- The bytes of the record's read-out: part 11.
+- The platforms: "Checks" below and [docs/VERSIONS.md](docs/VERSIONS.md).
+- The ports of the local stack and the characters of its scratch directory's path: "Checks"
+  below.
+
 ## Checks
 
 One command runs the checks and the tests on a local stack, from the top directory:
@@ -730,7 +852,8 @@ and of every build, it checks the toolchain's version, the programs of the last 
 prerequisites below, the PostgreSQL major and `btree_gin`, and that its ports are free, so a
 missing one or a taken port is named first. With the word `stack` it runs none of the three
 plain checks, no earlier build and no test, and serves the stack of the example above until a
-HUP, an INT or a TERM. The three plain checks run alone with no stack:
+HUP, an INT or a TERM, whichever way it was started; started with `&` from a script it takes no
+INT, so such a script stops it with a TERM. The three plain checks run alone with no stack:
 
     cargo fmt --all --check
     cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
@@ -750,6 +873,81 @@ Among its tests, `cargo test` runs `check.sh` itself on stand-ins of `cargo`, of
 `flock`, of `rustc`, of the PostgreSQL programs, of `strace` and of the server. For these it
 needs the programs of the last two of the prerequisites below, `mkfifo` and `setpriv`
 (util-linux), and neither PostgreSQL, Temporal nor `strace`.
+
+`./check.sh` runs the commands of "First outcome" as its whole-run case, beside cases of:
+
+- a stopped lead;
+- a reported success over an unchanged target;
+- no answer at all;
+- a failed application;
+- a request that waits for its worker;
+- a worker that starts behind the request's deadline;
+- a linked `assignments` directory;
+- a worker stopped over an open application;
+- a request file that the reader refuses, which fails the update ahead of every activity;
+- a result named as the runtime's directory `runs`, which the activities refuse;
+- an answer that waits with the start;
+- the record read out at three moments;
+- a read of it under way behind a killed worker, across an answer and across the duty's timer;
+- directories that the file system closes for some seconds or to a deadline;
+- entries that stand at a publication's name;
+- a `request` that ends over an open update;
+- a second request on the result's path of an open one;
+- two requests on one path at one moment;
+- holds that an ended update or an unknown id left;
+- a checkpoint exported at each safe pause and refused over the running application.
+
+The cases of the authority version:
+
+- two competing transfers;
+- one answer delivered twice;
+- a worker killed and started again behind the duty's deadline;
+- one workflow task that holds a transfer with an answer and timers in four ways;
+- a transfer in one task with an application's end;
+- a transfer behind the handoff;
+- a transfer that no worker takes within its call timeout;
+- a message that is no answer of the present form;
+- a failed laying in the task of the duty's timer;
+- a former holder's late application, which the target refuses behind a transfer;
+- an install that fails at each attempt, which fails the update at the request's deadline.
+
+The case of the stopped lead also runs the shipped applier under the former version behind the
+handoff, which the target refuses.
+
+The cases of the uncertain effect:
+
+- a reply that comes late behind a missed heartbeat;
+- a worker killed behind the effect and ahead of its acknowledgement;
+- the request's deadline over an applier that writes behind it;
+- an application that runs past the heartbeat timeout;
+- a transfer taken while the verifier runs.
+
+The cases of the address:
+
+- a request with no pair, resolved from a holders file and scanned for the engine's names;
+- a pair that the file contradicts;
+- an address that the file lacks.
+
+The cases of the stop:
+
+- a hangup over an open application;
+- an applier whose leader a signal ends while its child works;
+- an activity task in the worker's hands at the stop.
+
+Each case runs in namespaces of its own, and the cases run side by side.
+
+One more case runs the script above as its text stands, but for the line that names the server
+and the namespace: its first run completes the example, a second run of the same id ends at
+status 1 where `request` ends first, a rerun in the same namespace under another id in the
+script's line `id=` completes and leaves the tree's example as shipped, a run whose worker the
+case ends behind the assignment ends above status 0, a run that the case sends a TERM behind the
+assignment ends at status 1, and a
+run whose worker ends ahead of the assignment ends above status 0; behind each run the worker
+and `request` have ended. One case more runs alone behind them, since it stops the stack's
+database once a made applier has started and starts it again 18 seconds later, a working value,
+while the applier changes the target and ends: the target is read, and the update completes
+with the change once. It shows one outage of the database at one moment, on one host, with the
+server and the worker alive, and no other outage.
 
 One stack case checks what a loss of power leaves of an update: it records the file system calls
 of one dashboard update under `strace`, builds the states that the least `fsync(2)` promises
@@ -774,17 +972,31 @@ The prerequisites of `./check.sh`:
   `postgresql17-server` and `postgresql17-contrib`).
 - `git`, for the test that the tree holds no Python, the test of the commit hook and the
   two-build runs.
-- `bash`, `curl`, `tar`, `gzip`, `sha256sum`, `jq`, `sync` (GNU coreutils 8.24 or later, the first
-  release whose `sync FILE` syncs the named file and reports its failure; the example's verifier
-  runs it; an older `sync` ignores its operand: a run of a distribution's build of 8.22 on Linux
-  arm64 printed `ignoring all arguments`, called `sync(2)`, a sync of every file system, and no
-  `fsync(2)`, and ended at status 0 for an operand that does not exist as well), `awk`, `sed`,
-  `grep`, `head`, `readlink`, and `setsid` and `flock` (util-linux), `find` (findutils; the
-  command finds the server's listener by it), `cmp` (diffutils; the example's applier and verifier
-  find a NUL byte in the dashboard by it), `env` (GNU coreutils 8.28 or later, the first release
-  whose `env -C` runs a program in another directory; the plain tests use it), the other programs
-  of GNU coreutils that the command and the example call, and network access to crates.io and to
-  the server's release archive on github.com.
+- The programs and the access below:
+  - `bash`;
+  - `curl`;
+  - `tar`;
+  - `gzip`;
+  - `sha256sum`;
+  - `jq`;
+  - `sync` (GNU coreutils 8.24 or later, the first release whose `sync FILE` syncs the named file
+    and reports its failure; the example's verifier runs it; an older `sync` ignores its operand:
+    a run of a distribution's build of 8.22 on Linux arm64 printed `ignoring all arguments`,
+    called `sync(2)`, a sync of every file system, and no `fsync(2)`, and ended at status 0 for
+    an operand that does not exist as well);
+  - `awk`;
+  - `sed`;
+  - `grep`;
+  - `head`;
+  - `readlink`;
+  - `setsid` (util-linux);
+  - `flock` (util-linux);
+  - `find` (findutils; the command finds the server's listener by it);
+  - `cmp` (diffutils; the example's applier and verifier find a NUL byte in the dashboard by it);
+  - `env` (GNU coreutils 8.28 or later, the first release whose `env -C` runs a program in
+    another directory; the plain tests use it);
+  - the other programs of GNU coreutils that the command and the example call;
+  - network access to crates.io and to the server's release archive on github.com.
 
 It runs as a user other than root, since `initdb` and `pg_ctl` refuse root, and needs no container
 runtime and no system service. It reads `TMPDIR` for its scratch directory, a path that, with its
