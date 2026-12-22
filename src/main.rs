@@ -1987,6 +1987,9 @@ fn judged(
 /// so no line names the namespace: one that the server does not hold has no allocation.
 async fn allocation(out: &Path) -> Result<ExitCode, String> {
     let name = out_name(out)?;
+    if factory_runtime::update::staging_name(out) {
+        return Err(format!("{}: {RESERVED}", out.display()));
+    }
     let target = Target::from_env().map_err(|e| e.to_string())?;
     let client = target.connect().await.map_err(|e| e.to_string())?;
     let read = tokio::time::timeout(ALLOCATION_TIMEOUT, workflow::read_allocation(&client));
