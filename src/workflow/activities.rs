@@ -19,9 +19,9 @@ use crate::update::hold::{self, Hold};
 use crate::update::record::{Acted, Ended, Reading};
 use crate::update::{
     applier_instruction, assignment_instruction, deepest_standing, install_instruction,
-    publish_once, replace, run, stated_authority, sync, sync_directory, verifier_instruction,
-    Durable, FormatError, Holders, Holding, Request, RequestFile, RunError, UpdateResult, APPLY,
-    INSTALL, VERIFY,
+    publish_once, replace, run, standing, stated_authority, sync, sync_directory,
+    verifier_instruction, Durable, FormatError, Holders, Holding, Request, RequestFile, RunError,
+    UpdateResult, APPLY, INSTALL, VERIFY,
 };
 
 /// The applier's status for a refusal at the target (the parent's D4).
@@ -383,7 +383,8 @@ fn curable(error: &std::io::Error) -> bool {
     error.kind() != std::io::ErrorKind::InvalidFilename
 }
 
-/// Lays the instruction of `name` for `request`. Ahead of the publication it syncs each
+/// Lays the instruction of `name` for `request`. An entry that stands at the instruction's name
+/// and that [`lay`] would refuse ends it ahead of every sync. Ahead of the publication it syncs each
 /// directory from `assignments` up to the result's directory, whether or not this call created
 /// it; where the result's directory did not stand at the start, it syncs on up to the deepest
 /// directory that did. The publication then syncs the instruction's content and its directory.
@@ -395,6 +396,10 @@ fn curable(error: &std::io::Error) -> bool {
 fn lay_instruction(request: &Request, name: &str, version: u64) -> Result<(), FormatError> {
     let stood = deepest_standing(request.beside());
     let path = request.instruction(name);
+    let own = |version| assignment_instruction(request, name, version);
+    standing(&path, &|b| {
+        b == own(version).as_bytes() || earlier(b, &own, version)
+    })?;
     let owner = path.parent().unwrap_or(Path::new("/"));
     request.make(owner)?;
     let assignments = owner.parent().unwrap_or(owner);
@@ -402,7 +407,6 @@ fn lay_instruction(request: &Request, name: &str, version: u64) -> Result<(), Fo
         from: assignments,
         upto: &stood,
     })?;
-    let own = |version| assignment_instruction(request, name, version);
     lay(&path, &own, version, &|| request.modes().0)
 }
 
@@ -817,18 +821,20 @@ fn lay(
     let _turn = turn.map_err(|e| FormatError::io(parent, e))?;
     let mode = mode();
     let text = own(version);
-    // The earlier instruction of this request for this holder: its exact bytes at the version it
-    // states, a lower one. Another request's file of the same id, or any other file, is not.
-    let earlier = |bytes: &[u8]| {
-        let stated = stated_authority(&String::from_utf8_lossy(bytes));
-        stated.is_some_and(|n| n < version && bytes == own(n).as_bytes())
-    };
+    let earlier = |bytes: &[u8]| earlier(bytes, own, version);
     match publish_once(path, &text, mode, &|bytes| bytes == text.as_bytes()) {
         Err(FormatError::Stands { .. }) if earlier_stands(path, &earlier)? => {
             replace(path, &text, mode)
         }
         laid => laid.map(drop),
     }
+}
+
+/// Whether `bytes` are the earlier instruction of this request for this holder: its exact bytes at
+/// the version it states, one lower than `version`. Another request's file of the same id is not.
+fn earlier(bytes: &[u8], own: &dyn Fn(u64) -> String, version: u64) -> bool {
+    let stated = stated_authority(&String::from_utf8_lossy(bytes));
+    stated.is_some_and(|n| n < version && bytes == own(n).as_bytes())
 }
 
 /// Whether the entry at `path`, which the publication found standing, is a regular file whose
