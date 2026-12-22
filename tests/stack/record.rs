@@ -346,18 +346,21 @@ async fn reading_a_duty_does_not_displace_its_pending_result() {
     );
 }
 
-/// `record` writes in neither tree that the runtime lays beside the result. With the owner's
-/// instruction standing for the open duty, `record` at its path, at that path through a link to
-/// `assignments`, at a new name in `runs/<id>/` through a `..` while `runs` does not stand, and
+/// `record` writes in none of the three trees that the runtime lays beside the result. With the
+/// owner's instruction standing for the open duty, `record` at its path, at that path through a
+/// link to `assignments`, at a new name in `runs/<id>/` through a `..` while `runs` does not
+/// stand, and
 /// at that name given bare from beside the result while `runs` does not stand, ends at status 1
 /// with the line that names the directory, and the instruction stands byte for byte with its
-/// mode; behind the reply, `record` at a new name in the standing `runs/<id>/` ends so as well and
-/// creates nothing there, and two calls that need only a record that reads follow it: `record` at a
+/// mode; behind the reply, `record` at a new name in the standing `runs/<id>/`, and at one in the
+/// standing `holds/`, ends so as well and creates nothing there, and two calls that need only a
+/// record that reads follow them: `record` at a
 /// name in a directory that stands nowhere, outside the trees, ends at status 1 with the line that
 /// it compared nothing, and creates nothing, and `record` at `.result-staging-1-0` beside the
 /// result, a name the writer reserves for its staging files, ends at status 1 with the line that
 /// names it so, and creates nothing. Rejects a `record` that replaces the instruction or lays a
-/// file in `runs`, a refusal that compares the names alone, which the link passes, one that
+/// file in `runs` or in `holds`, where it would stand as the hold of a result of its name, a
+/// refusal that compares the names alone, which the link passes, one that
 /// compares a relative path unanchored, which the bare name passes, one that takes a directory
 /// that does not resolve for one outside, and a `record` that writes at a staging name, which the
 /// worker would link at its result.
@@ -429,6 +432,16 @@ async fn record_writes_nothing_in_the_trees_beside_the_result() {
         before,
         "an entry came to stand in runs/{id}"
     );
+    let hold = format!("holds/{id}.json");
+    let before = names("holds");
+    let (read, laid) = case.record(id, &hold, until).await;
+    assert_eq!(
+        (read.code(), laid),
+        (Some(1), None),
+        "status; a record in holds"
+    );
+    refused(&case, &format!("{hold}: {conflict}"));
+    assert_eq!(names("holds"), before, "an entry came to stand in holds");
     // A first directory that stands nowhere, outside the trees, does not resolve: no comparison.
     let gone = format!("gone/{id}.json");
     let (read, _) = case.record(id, &gone, until).await;
