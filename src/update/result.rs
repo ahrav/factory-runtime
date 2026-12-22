@@ -141,11 +141,7 @@ static NEXT_STAGE: AtomicU64 = AtomicU64::new(0);
 /// a staging name of the writer's. Not told: a name that a file system's own folding joins to the
 /// prefix through a letter outside ASCII, such as `ſ` for `s`.
 pub(crate) fn holds_result(path: &Path) -> bool {
-    names_a_file(path)
-        && path.file_name().is_some_and(|name| {
-            let head = name.as_encoded_bytes().get(..STAGING.len());
-            !head.is_some_and(|head| head.eq_ignore_ascii_case(STAGING.as_bytes()))
-        })
+    names_a_file(path) && !staging_name(path)
 }
 
 /// Whether `path`, as spelled, ends with a file name: not with `/` or `/.`, which name a
