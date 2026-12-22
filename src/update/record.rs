@@ -1635,6 +1635,11 @@ impl Record {
             .map(|kind| self.actions.iter().filter(|a| a.kind == kind).count())
     }
 
+    /// Whether the present version's install spent its attempts, so that no answer counts.
+    pub fn install_spent(&self) -> bool {
+        self.next() == Some("install") && self.count("install") >= ATTEMPTS
+    }
+
     /// Whether the present version waits for its install: a transfer, the handoff or the close
     /// took it, and its install has not returned.
     fn moving(&self) -> bool {

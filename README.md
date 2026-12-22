@@ -653,7 +653,9 @@ text that the history carries in 16 KiB, 119 at 192 KiB, and 55 under a text of 
 reader's bound, whose carried form is twice its bytes; a move is refused where twice the installs
 that the record opened, each further try among them, plus its applications and its reads reach
 twice that count, so a holder that answers ahead of each move leaves about half as many. The
-duty's deadline still hands such a duty to the successor, and the holder's answer completes it.
+duty's deadline still hands such a duty to the successor, and the holder's answer completes it,
+but for a version whose install spent its attempts: no answer counts and no transfer moves it on,
+and the refusal names the deadlines alone.
 Under a small request the count is the server's bound of 2,000 updates, compared with the
 installs alone.
 **The bound of updates.** The pinned server takes at most 2,000 transfers of one duty, the
@@ -729,7 +731,7 @@ application the next holder is assigned anew and answers under the new version, 
 install's return the verifier reads the target ahead of any application under that version;
 over a verification the target is read again once the install returned, with no second
 application. An install whose attempts are spent leaves the duty `moving`, with nothing started
-under its version, until the request's deadline fails the update, unless a transfer or the
+under its version, until the request's deadline fails the update, unless a transfer, below the count of the duty's moves, or the
 handoff takes a further version first. A refusal at the target ends its entry `refused` and is
 never retried; one under the present version fails its stage.
 
@@ -992,7 +994,7 @@ reply where
 the request's deadline is due, or `none` and how a closed duty ended, with the target's revision
 or that none was read, and each item the record keeps open. For a duty that moves to a version
 whose install spent its attempts it names the holder, the version and the failed installs, and
-what moves the duty on: a transfer to another name, or the deadline that moves it with its due
+what moves the duty on: a transfer to another name, below the count of the duty's moves, or the deadline that moves it with its due
 moment. It refuses a set with a file missing or
 changed with that file named, and a record outside a safe pause with the open item named, a
 closing duty, an action of unknown end that no read behind

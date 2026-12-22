@@ -248,6 +248,28 @@ fn at_the_count_the_answer_still_counts_and_the_deadline_still_hands_the_duty_on
     assert_eq!((handed.version(), handed.holder()), (57, Some("lin")));
 }
 
+/// At the count a version whose install spent its three tries takes no answer, and over a
+/// verification reads nothing, so the refusal names the deadlines alone. Rejects one that names
+/// an answer the record refuses, or a verification that cannot end.
+#[test]
+fn at_the_count_a_spent_install_leaves_the_deadlines_alone() {
+    let accepted = Record::accept(quote_dense(), at(0));
+    let verifying = returned(answered(accepted.clone()));
+    for mut record in [accepted, verifying] {
+        for _ in 0..54 {
+            record = moved(record);
+        }
+        for seconds in [2, 4, 6] {
+            record = record::task(end(record, Acted::Failed(None)), Vec::new(), at(seconds));
+        }
+        let refused = room(&record).expect_err("56 installs reach the count");
+        let words = "what remains is the deadline of the request alone, as the install of that \
+                     version failed";
+        assert!(refused.ends_with(words), "{refused}");
+        assert_eq!(answered(record.clone()).stage(), record.stage());
+    }
+}
+
 /// A move whose install was tried again counts for each try: 53 moves with the last install's
 /// second try, 1 second behind its failure, are 54, and one move more reaches the count at
 /// version 55. Rejects a count of the versions.

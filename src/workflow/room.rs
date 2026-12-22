@@ -70,7 +70,7 @@ pub fn door(record: &Record, to: &str, expect: u64) -> Result<(), String> {
 /// the history holds: a holder that answers ahead of each move opens an application and a read
 /// beside each install. The refusal names the limit that refused it, the cap of updates where both
 /// did, with what the record opened, the version the duty stays at, what still moves it and what
-/// remains, the holder's answer or the stage that an answer has opened, and asks for no repeat.
+/// remains, the answer, the stage it opened or the request's deadline alone, and asks for no repeat.
 /// The command escapes an apostrophe, so its words hold none.
 pub fn room(record: &Record) -> Result<(), String> {
     let file = serde_json::to_string(record.request().file()).expect("two strings encode");
@@ -99,11 +99,14 @@ pub fn room(record: &Record) -> Result<(), String> {
         }
         _ => format!("the answer of {}", record.holder().unwrap_or_default()),
     };
+    let remains = match record.install_spent() {
+        true => "the deadline of the request alone, as the install of that version failed".into(),
+        false => format!("{remains} or the deadline of the request"),
+    };
     Err(format!(
         "no further move: {limit}, and the record opened {installs} installs, {applications} \
          applications and {reads} reads; \
-         the duty stays at version {}, {onward}, and what remains is {remains} or the \
-         deadline of the request",
+         the duty stays at version {}, {onward}, and what remains is {remains}",
         record.version(),
     ))
 }
