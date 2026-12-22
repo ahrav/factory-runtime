@@ -678,9 +678,11 @@ impl Record {
     }
 }
 
-/// The record behind `event`, which reached it in a task at the workflow's time `at`, read as
-/// [`Record`] states behind it: each duty whose `closes_by` `at` reaches dropped, the moves that
-/// settle settled and the leads the factory named entered or taken off, whatever the event. A
+/// The record behind `event`, which reached it in a task at the workflow's time `at`: [`settle`]
+/// over that one event. The record is read at `at` as [`Record`] states, behind a change or a tell,
+/// and both ahead of an answer or an end and behind it: each duty whose `closes_by` `at` reaches
+/// dropped, the moves that settle settled and the leads the factory named entered or taken off,
+/// whatever the event. So an answer or an end is judged by the record as it reads at `at`. A
 /// change that expects the standing version and whose text the limits' reader takes sets the next
 /// version, at `at`, with the file's limits, and touches no duty and no lead; another change
 /// changes nothing. A tell whose summary is closed (it names no work state, as a closed record's
@@ -697,7 +699,8 @@ pub fn transition(record: Record, event: &Event, at: SystemTime) -> Record {
 }
 
 impl Record {
-    /// The step of `event` at `at`, ahead of the reading of the record that [`transition`] makes.
+    /// The step of `event` alone at `at`. [`settle`] reads the record at `at` behind a task's
+    /// changes and tells, so ahead of the step of an answer or an end, and again behind those.
     fn apply(&mut self, event: &Event, at: SystemTime) {
         let record = self;
         match event {
