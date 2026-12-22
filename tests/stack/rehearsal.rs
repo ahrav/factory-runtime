@@ -51,6 +51,10 @@ const WORKER: [&str; 5] = [
 /// The made delay: the transfer reaches the server this long ahead of the second build's worker.
 const AHEAD: Duration = Duration::from_secs(2);
 
+/// How far ahead of its deadline step 6 gives up on `request`, so that its last read of the history
+/// has time to be answered and the failure states the rows.
+const LAST_READ: Duration = Duration::from_secs(1);
+
 /// Whether `event` ends the activity that the event `scheduled` scheduled.
 fn ends(event: &HistoryEvent, scheduled: i64) -> bool {
     match &event.attributes {
@@ -173,7 +177,7 @@ async fn run(id: &str, first: &Path, second: &Path) {
         }
         let rows = list::rows(&events);
         assert!(
-            Instant::now() < until,
+            Instant::now() + LAST_READ < until,
             "{id}, step 6: request did not end in time; the rows:\n{rows:#?}"
         );
         tokio::time::sleep(POLL).await;
