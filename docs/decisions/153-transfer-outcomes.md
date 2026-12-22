@@ -11,8 +11,11 @@ none of this transfer's, at status 3. Behind a replayed refusal judged at a
 version below `--expect`, the command reads the record's
 `authority_version` once, within `record`'s bound; only where it shows
 `--expect` does it send the transfer once more, under the further id
-`transfer-again-<n>-<name>`, the one for that `--expect` and name, which
-every caller and repeat reuses, and end with that outcome. A call sends
+`transfer-again-<n>-<name>`, the one for that `--expect` and name, and end
+with that outcome; where it shows a later version, the command asks once for
+the outcome that stands under the further id, by a poll that starts no
+update, and ends with it behind `replayed`, or with the first refusal where
+none stands. A call sends
 again at most once. The change is a declared break of replay: the update's
 input and its outcomes change form, with no path for the earlier form, and
 an update that an earlier build began is not carried across.
