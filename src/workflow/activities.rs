@@ -3,9 +3,8 @@
 //! runs, make their attempt's files again where a refusal that time can cure met them ahead of
 //! the start, and sync the data of the evidence file they name ahead of their end.
 
-use std::fs::{self, DirBuilder};
+use std::fs;
 use std::io::{BufRead, BufReader, Read};
-use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
@@ -16,11 +15,13 @@ use temporalio_sdk::activities::{ActivityContext, ActivityError};
 use temporalio_sdk::ApplicationFailure;
 
 use super::{ACTIVITY_TIMEOUT, HEARTBEAT_INTERVAL};
+use crate::update::hold::{self, Hold};
 use crate::update::record::{Acted, Ended, Reading};
 use crate::update::{
     applier_instruction, assignment_instruction, deepest_standing, install_instruction,
-    publish_once, replace, run, stated_authority, sync, verifier_instruction, Durable, FormatError,
-    Holders, Holding, Request, RequestFile, RunError, UpdateResult, APPLY, INSTALL, VERIFY,
+    publish_once, replace, run, stated_authority, sync, sync_directory, verifier_instruction,
+    Durable, FormatError, Holders, Holding, Request, RequestFile, RunError, UpdateResult, APPLY,
+    INSTALL, VERIFY,
 };
 
 /// The applier's status for a refusal at the target (the parent's D4).
@@ -168,9 +169,7 @@ impl Activities {
     #[activity]
     pub fn assign(_ctx: ActivityContext, input: Assignment) -> Result<(), ActivityError> {
         let request = &admit(input.file).map_err(classified)?;
-        let path = request.instruction(&input.name);
-        holder_directory(&path)?;
-        lay_instruction(request, &input.name, input.version).map_err(classified)
+        assigned(request, &input.name, input.version)
     }
 
     /// Installs the version at the target by the applier's command, on an instruction with no
@@ -197,6 +196,8 @@ impl Activities {
         })
     }
 
+    /// Applies the change by the applier's command. Ahead of it the attempt takes the hold and
+    /// looks at the result's path by [`take_path`], as the laying does.
     #[activity]
     pub fn apply(
         self: Arc<Self>,
@@ -208,6 +209,7 @@ impl Activities {
         let gone = || ctx.is_cancelled();
         let bound = deadline(&ctx).map(|until| Bound { until, gone: &gone });
         heartbeating(&ctx, || {
+            take_path(&request)?;
             run_applier(
                 &self.apply,
                 &request,
@@ -245,13 +247,99 @@ impl Activities {
         })
     }
 
-    /// Retries with the same `Reply` write the same result to the same path.
+    /// Retries with the same `Reply` write the same result to the same path, by [`replied`].
     #[activity]
     pub fn reply(_ctx: ActivityContext, reply: Reply) -> Result<(), ActivityError> {
         let request = &admit(reply.file).map_err(classified)?;
         let result = UpdateResult::of(request.id(), reply.answered_by, reply.ended);
-        write_result(request, &result).map_err(classified)
+        replied(request, &result)
     }
+}
+
+/// The laying's steps for `name` at `version`: a link at the instructions' directories ends it
+/// at once; then it takes the hold and looks at the result's path by [`take_path`], and lays the
+/// instruction.
+fn assigned(request: &Request, name: &str, version: u64) -> Result<(), ActivityError> {
+    holder_directory(&request.instruction(name))?;
+    take_path(request)?;
+    lay_instruction(request, name, version).map_err(classified)
+}
+
+/// The reply's steps: it takes the hold by [`hold::take`], as the laying does, since an update
+/// laid under an earlier build, one whose deadline was spent at its first task and one whose hold
+/// an operator removed hold nothing until then; it does not end at an entry at the result's path
+/// the way the laying does, since its own equal result there settles. Under another's hold it
+/// writes nothing and ends at once, unless an equal result of its request stands at the path,
+/// which it settles. Behind its result's publication, and behind an end at once at another entry
+/// at the result's path, it removes its own hold; a write that is tried again leaves the hold
+/// standing.
+fn replied(request: &Request, result: &UpdateResult) -> Result<(), ActivityError> {
+    holds_directory(request)?;
+    match hold::take(request) {
+        Ok(_) => {}
+        Err(FormatError::Stands { .. }) => {
+            return match result.settle_standing(request.result()) {
+                Ok(true) => Ok(()),
+                Ok(false) => Err(held_by(request)),
+                Err(error) => Err(classified(error)),
+            };
+        }
+        Err(error) => return Err(classified(error)),
+    }
+    let written = write_result(request, result);
+    if matches!(written, Ok(()) | Err(FormatError::Stands { .. })) {
+        hold::release(request).map_err(classified)?;
+    }
+    written.map_err(classified)
+}
+
+/// Takes the hold of the request's result path, then looks at that path behind every take,
+/// linked or equal: another's hold ends the activity at once with the holder named, and an entry
+/// at the path ends it at once as well, since a holder that replied and released has left its
+/// result there. Behind that entry it first syncs the result's directory, so that the entry's
+/// name is durable, then releases the hold where this take linked it or where the entry is this
+/// request's own result, read as [`UpdateResult::read`] reads it, with no memory of an earlier
+/// attempt; an equal hold beside another entry stays for the update's reply, which frees it.
+fn take_path(request: &Request) -> Result<(), ActivityError> {
+    holds_directory(request)?;
+    let linked = hold::take(request).map_err(|error| match error {
+        FormatError::Stands { .. } => held_by(request),
+        error => classified(error),
+    })?;
+    let path = request.result();
+    match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(classified(FormatError::io(path, error))),
+        Ok(_) => {
+            sync_directory(path).map_err(classified)?;
+            if linked || UpdateResult::read(path).is_ok_and(|result| result.id == request.id()) {
+                hold::release(request).map_err(classified)?;
+            }
+            let ended = format!(
+                "{}: an entry stands at the result's path, so this update lays, applies and \
+                 writes nothing there",
+                path.display()
+            );
+            Err(ActivityError::application(
+                ApplicationFailure::non_retryable(ended),
+            ))
+        }
+    }
+}
+
+/// The end at once of an activity under a hold that is not its request's, with its holder named.
+fn held_by(request: &Request) -> ActivityError {
+    let path = request.hold();
+    let by = match Hold::read(&path) {
+        Hold::Of(holder) => format!("request {holder} holds the result's path"),
+        Hold::Free => "the hold of another request stood there".to_owned(),
+        Hold::Unread => "an entry that is no hold of this request stands there".to_owned(),
+    };
+    let ended = format!(
+        "{}: {by}, so this update lays, applies and writes nothing at that path",
+        path.display()
+    );
+    ActivityError::application(ApplicationFailure::non_retryable(ended))
 }
 
 /// `heartbeating` runs `work` while a thread of its own records a heartbeat of the activity
@@ -307,9 +395,7 @@ fn lay_instruction(request: &Request, name: &str, version: u64) -> Result<(), Fo
     let stood = deepest_standing(request.beside());
     let path = request.instruction(name);
     let owner = path.parent().unwrap_or(Path::new("/"));
-    let (_, dirs) = request.modes();
-    let made = DirBuilder::new().mode(dirs).recursive(true).create(owner);
-    made.map_err(|e| FormatError::io(owner, e))?;
+    request.make(owner)?;
     let assignments = owner.parent().unwrap_or(owner);
     sync(Durable::Directories {
         from: assignments,
@@ -327,9 +413,7 @@ fn lay_instruction(request: &Request, name: &str, version: u64) -> Result<(), Fo
 fn write_result(request: &Request, result: &UpdateResult) -> Result<(), FormatError> {
     let beside = request.beside();
     let stood = deepest_standing(beside);
-    let (_, dirs) = request.modes();
-    let made = DirBuilder::new().mode(dirs).recursive(true).create(beside);
-    made.map_err(|e| FormatError::io(beside, e))?;
+    request.make(beside)?;
     if let Some(above) = beside.parent().filter(|_| stood != beside) {
         sync(Durable::Directories {
             from: above,
@@ -680,11 +764,21 @@ fn refuse_link(dir: &Path) -> Result<(), ActivityError> {
     Ok(())
 }
 
-/// The activity reports a non-retryable failure if `runs` beside the result is a link.
+/// The activity reports a non-retryable failure if `runs` beside the result, `runs/<id>` or the
+/// stage's directory `runs/<id>/<stage>` is a link.
 fn stage_directory(request: &Request, stage: &str) -> Result<PathBuf, ActivityError> {
     let runs = request.runs();
-    refuse_link(runs.parent().unwrap_or(&runs))?;
-    Ok(runs.join(stage))
+    let dir = runs.join(stage);
+    for each in [runs.parent().unwrap_or(&runs), &runs, &dir] {
+        refuse_link(each)?;
+    }
+    Ok(dir)
+}
+
+/// The activity reports a non-retryable failure if `holds` beside the result is a link.
+fn holds_directory(request: &Request) -> Result<(), ActivityError> {
+    let hold = request.hold();
+    refuse_link(hold.parent().unwrap_or(&hold))
 }
 
 /// `lay` publishes `own(version)`, this request's instruction for this holder, once, by the
@@ -695,8 +789,8 @@ fn stage_directory(request: &Request, stage: &str) -> Result<PathBuf, ActivityEr
 /// file and its directory are synced before `Ok(())`. The layings of one name take turns under a
 /// lock of its directory, so a late laying of a lower version that read a lower one cannot
 /// rename its file over a later version's. The directory of `path` must stand. The file this
-/// call creates, at `path` or in the place of a lower version's, is created at the mode that
-/// `mode` gives once the laying holds its turn.
+/// call creates is created at the mode that `mode` gives once the laying holds its turn, and in
+/// the place of a lower version's at the bits that both it and that file hold.
 fn lay(
     path: &Path,
     own: &dyn Fn(u64) -> String,
@@ -718,7 +812,7 @@ fn lay(
         Err(FormatError::Stands { .. }) if earlier_stands(path, &earlier)? => {
             replace(path, &text, mode)
         }
-        laid => laid,
+        laid => laid.map(drop),
     }
 }
 
@@ -738,6 +832,7 @@ mod order;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::update::{recorder, Stage};
     use std::convert::identity;
 
     /// [`super::lay`] at the mode of a file for no request.
@@ -1129,6 +1224,57 @@ mod tests {
         let refused = stage_directory(&request, APPLY).expect_err("a link at runs");
         assert!(format!("{refused:?}").contains("is a link"), "{refused:?}");
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A link at `holds` beside the result ends the take of a laying or an application and the
+    /// reply at once, and nothing is laid through it. Rejects an activity that follows the link.
+    #[test]
+    fn a_holds_directory_that_is_a_link_ends_the_take_and_the_reply() {
+        let dir = hold_dir("holds-link");
+        fs::create_dir(dir.join("elsewhere")).unwrap();
+        let request = request_in(&dir, "result.json");
+        std::os::unix::fs::symlink(dir.join("elsewhere"), dir.join("holds")).unwrap();
+        let ends = [take_path(&request), replied(&request, &completed())];
+        let laid = fs::read_dir(dir.join("elsewhere")).unwrap().count();
+        fs::remove_dir_all(&dir).unwrap();
+        for end in ends {
+            let refused = format!("{:?}", end.expect_err("a link at holds"));
+            assert!(refused.contains("is a link"), "{refused}");
+        }
+        assert_eq!(laid, 0, "an activity laid a file through the link");
+    }
+
+    /// A link at `runs/<id>`, and again one at the stage's directory `runs/<id>/apply`, each to
+    /// an empty directory, fails the stage with the one line that names the link, written by
+    /// hand, and the run's recursive create makes nothing behind it: no attempt, instruction or
+    /// log stands there (the later round's C16). Rejects a refusal of the link at `runs` alone,
+    /// whose run lays its attempt through either link.
+    #[test]
+    fn a_link_at_the_runs_of_the_request_or_of_the_stage_fails_the_stage_with_nothing_behind_it() {
+        let base = std::path::absolute(std::env::temp_dir()).unwrap();
+        let dir = base.join(format!("factory-runtime-stage-link-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let request = request_in(&dir, "result.json");
+        let command = ["sh", "-c", "echo evidence >\"$1\""].map(String::from);
+        let places = ["runs/update-7", "runs/update-7/apply"];
+        let ends = places.map(|place| {
+            let (link, elsewhere) = (dir.join(place), dir.join("elsewhere"));
+            fs::create_dir_all(link.parent().unwrap()).unwrap();
+            fs::create_dir(&elsewhere).unwrap();
+            std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
+            let (text, limit) = ("# Stage\n", ACTIVITY_TIMEOUT);
+            let end = match run_stage(&command, &request, APPLY, None, text, limit, identity) {
+                Err(ActivityError::Application(failure)) => failure.source_error().to_string(),
+                other => format!("{other:?}"),
+            };
+            let behind = fs::read_dir(&elsewhere).unwrap().count();
+            fs::remove_dir_all(dir.join("runs")).unwrap();
+            fs::remove_dir_all(&elsewhere).unwrap();
+            (end, behind)
+        });
+        fs::remove_dir_all(&dir).unwrap();
+        let expected = places.map(|place| (format!("{} is a link", dir.join(place).display()), 0));
+        assert_eq!(ends, expected);
     }
 
     /// The message of a failed run, which the engine keeps in the update's history, holds the
@@ -1575,6 +1721,279 @@ mod tests {
         }
     }
 
+    /// The instruction names its result's path (the judges' repair of pull request 48's C15): of
+    /// two requests of one id, change and holder at two results of one directory, the second's
+    /// instruction stands, and the first's laying behind a transfer away and back is refused and
+    /// leaves it. Rejects an instruction that names no result, which the first's laying replaces.
+    #[test]
+    fn a_laying_behind_a_transfer_back_leaves_another_results_instruction() {
+        let dir = hold_dir("two-results");
+        let first = request_in(&dir, "first.json");
+        let second = request_in(&dir, "second.json");
+        lay_instruction(&second, "ada", 1).unwrap();
+        let laid = fs::read_to_string(second.instruction("ada")).unwrap();
+        lay_instruction(&first, "lin", 2).unwrap();
+        let back = lay_instruction(&first, "ada", 3);
+        let stands = fs::read_to_string(first.instruction("ada")).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(matches!(back, Err(FormatError::Stands { .. })), "{back:?}");
+        assert_eq!(stands, laid, "the second's instruction went");
+    }
+
+    /// The output of this test binary run again for the case `name` alone, in a child at
+    /// `umask`, with `dir` in the variable `FACTORY_RUNTIME_CHILD`: a case that sets a umask sets
+    /// it there, never in the process the other cases share.
+    fn in_child(name: &str, umask: &str, dir: &Path) -> std::process::Output {
+        std::process::Command::new("sh")
+            .args(["-c", &format!(r#"umask {umask} && exec "$@""#), "sh"])
+            .arg(std::env::current_exe().unwrap())
+            .args(["--exact", &format!("workflow::activities::tests::{name}")])
+            .env("FACTORY_RUNTIME_CHILD", dir)
+            .output()
+            .unwrap()
+    }
+
+    /// Whether `child`, a run of [`in_child`], passed and ran one case: a name that matches no
+    /// case runs none and passes.
+    fn ran_once(child: &std::process::Output) -> bool {
+        let report = String::from_utf8_lossy(&child.stdout);
+        child.status.success() && report.contains("test result: ok. 1 passed")
+    }
+
+    /// A laying that replaces a lower version's instruction gives the new one the bits that
+    /// both the standing instruction and the handed mode hold, at umask 022 in a child, each row
+    /// by hand (issue #124, decision 6): 600 under 644 is 600, which fails where the handed mode
+    /// alone counts; 644 under 600 is 600, which rejects a repair that carries the standing
+    /// file's mode over; and the crossed 640 under 604 is 600, which rejects the smaller of the
+    /// two numbers, 604. A fourth row, 444 under 640, is 440: it keeps the group read bit that
+    /// both hold and asks no owner write, which rejects a replacement that keeps owner bits alone.
+    /// Each row holds the higher version's bytes at the path as well, so a
+    /// standing file left as it was is no replacement.
+    #[test]
+    fn a_replaced_instruction_takes_the_bits_the_standing_one_and_the_handed_mode_both_hold() {
+        use std::os::unix::fs::PermissionsExt;
+        let rows = [
+            (0o600, 0o644, 0o600),
+            (0o644, 0o600, 0o600),
+            (0o640, 0o604, 0o600),
+            (0o444, 0o640, 0o440),
+        ];
+        if let Some(dir) = std::env::var_os("FACTORY_RUNTIME_CHILD") {
+            let request = request_in(Path::new(&dir), "result.json");
+            let own = |version| assignment_instruction(&request, "ada", version);
+            let path = request.instruction("ada");
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let found: Vec<String> = rows
+                .iter()
+                .map(|&(standing, handed, _)| {
+                    fs::write(&path, own(1)).unwrap();
+                    fs::set_permissions(&path, fs::Permissions::from_mode(standing)).unwrap();
+                    super::lay(&path, &own, 2, &|| handed).unwrap();
+                    let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o7777;
+                    let laid = fs::read_to_string(&path).unwrap() == own(2);
+                    fs::remove_file(&path).unwrap();
+                    format!("{standing:o} under {handed:o}: {mode:o}, version 2: {laid}")
+                })
+                .collect();
+            fs::write(Path::new(&dir).join("found"), found.join("\n")).unwrap();
+            return;
+        }
+        let base = std::path::absolute(std::env::temp_dir()).unwrap();
+        let dir = base.join(format!("factory-runtime-replaced-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let name =
+            "a_replaced_instruction_takes_the_bits_the_standing_one_and_the_handed_mode_both_hold";
+        let child = in_child(name, "022", &dir);
+        let found = fs::read_to_string(dir.join("found"));
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(ran_once(&child), "{child:?}");
+        let expected = rows.map(|(standing, handed, mode)| {
+            format!("{standing:o} under {handed:o}: {mode:o}, version 2: true")
+        });
+        assert_eq!(found.unwrap(), expected.join("\n"));
+    }
+
+    /// Under umasks 0200, 0100 and 0400, each in a child, the reply, the laying and a stage each
+    /// refuse the directory mode that the request at 600 gives, 500, 600 and 300, ahead of their
+    /// first directory: the diagnostic names the directory, the mode, the owner bit it lacks and
+    /// the thread's umask, each written by hand, and `x`, the first directory that is missing,
+    /// does not stand (issue #124, decision 8). Beside it, where the directories stand, the
+    /// laying and the reply create their files at the file mode, 400 and 600 by hand, with no
+    /// refusal for the directory mode they leave unused; at 0400 that file mode, 200, lacks owner
+    /// read and each is refused at its file's path. The reply's and the laying's steps as their
+    /// activities run them, [`replied`] and [`assigned`], take the hold of the result's path
+    /// first, and are refused at `x/y/holds`, the first directory that they would make. Rejects a
+    /// refusal behind the first creation,
+    /// which leaves `x` for the retry, as the bare `PermissionDenied` of a recursive creation
+    /// does, a hold's among them; a check of the owner write bit alone, which passes 0100 and
+    /// 0400; and a directory check that also runs where the directories stand.
+    #[test]
+    fn a_directory_mode_short_of_an_owner_bit_is_refused_ahead_of_the_first_directory() {
+        use std::os::unix::fs::PermissionsExt;
+        if let Some(root) = std::env::var_os("FACTORY_RUNTIME_CHILD") {
+            let root = Path::new(&root);
+            let [missing, standing] = ["missing", "standing"].map(|side| {
+                let request = request_in(&root.join(side), "x/y/result.json");
+                fs::set_permissions(
+                    root.join(side).join("request.json"),
+                    fs::Permissions::from_mode(0o600),
+                )
+                .unwrap();
+                request
+            });
+            let result = UpdateResult::of("update-7", Some("ada".into()), Ok("/e.md".into()));
+            let command = ["sh", "-c", "echo evidence >\"$1\""].map(String::from);
+            let (text, limit) = ("# Stage\n", ACTIVITY_TIMEOUT);
+            let stage = run_stage(&command, &missing, APPLY, None, text, limit, identity);
+            let step = |end: Result<(), ActivityError>| {
+                end.map_err(|e| match e {
+                    ActivityError::Application(failure) => failure.source_error().to_string(),
+                    other => format!("{other:?}"),
+                })
+            };
+            let mut found = vec![
+                write_result(&missing, &result).map_err(|e| e.to_string()),
+                lay_instruction(&missing, "ada", 1).map_err(|e| e.to_string()),
+                step(stage.map(drop)),
+                step(replied(&missing, &result)),
+                step(assigned(&missing, "ada", 1)),
+            ]
+            .into_iter()
+            .map(|end| end.err().unwrap_or_else(|| "no refusal".into()))
+            .collect::<Vec<_>>();
+            found.push(format!("x stands: {}", root.join("missing/x").exists()));
+            let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+            let laid = lay_instruction(&standing, "ada", 1).map(|()| {
+                let path = standing.instruction("ada");
+                let own = fs::read(&path).unwrap()
+                    == assignment_instruction(&standing, "ada", 1).as_bytes();
+                format!("laid at {:o}, its own: {own}", mode(&path))
+            });
+            let replied = write_result(&standing, &result)
+                .map(|()| format!("replied at {:o}", mode(standing.result())));
+            found.extend([laid, replied].map(|end| end.unwrap_or_else(|e| e.to_string())));
+            fs::write(root.join("found"), found.join("\n")).unwrap();
+            // Its owner reads it: umask 0400 leaves a new file at 266.
+            fs::set_permissions(root.join("found"), fs::Permissions::from_mode(0o600)).unwrap();
+            return;
+        }
+        let name = "a_directory_mode_short_of_an_owner_bit_is_refused_ahead_of_the_first_directory";
+        let rows = [
+            ("0200", 0o500, 0o200),
+            ("0100", 0o600, 0o100),
+            ("0400", 0o300, 0o400),
+        ];
+        for (umask, dirs, lacks) in rows {
+            let base = std::path::absolute(std::env::temp_dir()).unwrap();
+            let root = base.join(format!(
+                "factory-runtime-owner-bits-{}-{umask}",
+                std::process::id()
+            ));
+            // The root is this case's own, made here; the request files stand ahead of the
+            // child, which at umask 0400 could not read a file it made.
+            fs::create_dir(&root).unwrap();
+            for side in ["missing", "standing"] {
+                fs::create_dir(root.join(side)).unwrap();
+                fs::write(root.join(side).join("request.json"), "").unwrap();
+            }
+            fs::create_dir_all(root.join("standing/x/y/assignments/ada")).unwrap();
+            let child = in_child(name, umask, &root);
+            let found = fs::read_to_string(root.join("found"));
+            fs::remove_dir_all(&root).unwrap();
+            assert!(ran_once(&child), "{umask}: {child:?}");
+            let refused = |place: &str, mode: u32, lacks: u32| {
+                format!(
+                    "{}: refused ahead of its creation: the mode {mode:04o} lacks the owner bits \
+                     {lacks:04o} under the creating thread's umask {umask}",
+                    root.join(place).display()
+                )
+            };
+            let file = 0o600 & !u32::from_str_radix(umask, 8).unwrap();
+            let standing = if file & 0o400 == 0 {
+                [
+                    refused("standing/x/y/assignments/ada/update-7.md", file, 0o400),
+                    refused("standing/x/y/result.json", file, 0o400),
+                ]
+            } else {
+                [
+                    format!("laid at {file:o}, its own: true"),
+                    format!("replied at {file:o}"),
+                ]
+            };
+            let expected = [
+                refused("missing/x/y", dirs, lacks),
+                refused("missing/x/y/assignments/ada", dirs, lacks),
+                format!(
+                    "the run failed: {}",
+                    refused("missing/x/y/runs/update-7/apply", dirs, lacks)
+                ),
+                refused("missing/x/y/holds", dirs, lacks),
+                refused("missing/x/y/holds", dirs, lacks),
+                "x stands: false".into(),
+            ]
+            .into_iter()
+            .chain(standing)
+            .collect::<Vec<_>>();
+            assert_eq!(found.unwrap(), expected.join("\n"), "{umask}");
+        }
+    }
+
+    /// Under umask 0400, in a child, with the result's directories standing and usable, a reply
+    /// refuses the file mode 200 that the request at 600 gives ahead of its staging file: the
+    /// diagnostic names the result's path, the mode, the owner read bit it lacks and the umask,
+    /// written by hand, and no result and no staging entry stands; where an equal result that
+    /// its owner reads stands already, the same reply settles it (issue #124, decision 8).
+    /// Rejects a reply that publishes a result its owner cannot read, and a refusal of a file-only
+    /// operation for its unused directory mode, 300, or of a settlement that creates nothing.
+    #[test]
+    fn a_file_mode_short_of_owner_read_is_refused_ahead_of_its_staging_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let result = UpdateResult::of("update-7", Some("ada".into()), Ok("/e.md".into()));
+        if let Some(dir) = std::env::var_os("FACTORY_RUNTIME_CHILD") {
+            let dir = Path::new(&dir);
+            let fresh = request_in(&dir.join("fresh"), "x/y/result.json");
+            let equal = request_in(&dir.join("equal"), "x/y/result.json");
+            let ends = [&fresh, &equal].map(|request| {
+                let end = write_result(request, &result)
+                    .map_or_else(|e| e.to_string(), |()| "written".into());
+                let beside = request.result().parent().unwrap();
+                let left = fs::read_dir(beside).unwrap().count();
+                format!("{end}; entries: {left}")
+            });
+            fs::write(dir.join("found"), ends.join("\n")).unwrap();
+            // Its owner reads it: umask 0400 leaves a new file at 266.
+            fs::set_permissions(dir.join("found"), fs::Permissions::from_mode(0o600)).unwrap();
+            return;
+        }
+        let base = std::path::absolute(std::env::temp_dir()).unwrap();
+        let dir = base.join(format!("factory-runtime-owner-read-{}", std::process::id()));
+        // The root is this case's own, made here, and no tree that stood at its name.
+        fs::create_dir(&dir).unwrap();
+        for side in ["fresh", "equal"] {
+            fs::create_dir_all(dir.join(side).join("x/y")).unwrap();
+            let file = dir.join(side).join("request.json");
+            fs::write(&file, "").unwrap();
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        result.write(&dir.join("equal/x/y/result.json")).unwrap();
+        let name = "a_file_mode_short_of_owner_read_is_refused_ahead_of_its_staging_file";
+        let child = in_child(name, "0400", &dir);
+        let found = fs::read_to_string(dir.join("found"));
+        let path = dir.join("fresh/x/y/result.json");
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(ran_once(&child), "{child:?}");
+        let refused = format!(
+            "{}: refused ahead of its creation: the mode 0200 lacks the owner bits 0400 \
+             under the creating thread's umask 0400",
+            path.display()
+        );
+        let expected = [
+            format!("{refused}; entries: 0"),
+            "written; entries: 1".into(),
+        ];
+        assert_eq!(found.unwrap(), expected.join("\n"));
+    }
+
     /// The layings of one name take turns: while another holds the lock of the instruction's
     /// directory a laying waits and lays nothing, and it lays once that lock is released. Rejects
     /// a laying with no turn, whose late lower version can rename its file over a higher one
@@ -1631,6 +2050,386 @@ mod tests {
             matches!(&refused, FormatError::Io { path: at, .. } if *at == path),
             "{refused:?}"
         );
+    }
+
+    use super::order::completed;
+
+    /// A directory of its own for a case of the hold, under the system's temporary directory.
+    fn hold_dir(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("factory-runtime-{name}-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        dir
+    }
+
+    /// The reply under another's hold, group 4: with nothing at the result's path it writes
+    /// nothing and ends at once with the holder named; with another entry standing there it ends
+    /// at once and leaves the entry; with its own equal result standing there it settles it; the
+    /// other's hold stays each time. A reply that held nothing, as that of an update that never
+    /// laid and failed at its assignment, takes the hold, writes its result and frees the path.
+    /// Rejects a reply that writes under another's hold, one that settles any file at the path as
+    /// its own result, behind which an update ends as replied over another's result, one that
+    /// checks the hold and does not take it, under which an update that never laid loses its
+    /// result, and one that frees the path behind a completed result alone, under which a failed
+    /// update's reply leaves it held.
+    #[test]
+    fn a_reply_writes_under_its_own_hold_alone_and_frees_it() {
+        let dir = hold_dir("reply-held");
+        let request = request_in(&dir, "result.json");
+        let (hold, result) = (request.hold(), request.result().to_path_buf());
+        fs::create_dir(hold.parent().unwrap()).unwrap();
+        fs::write(&hold, "update-9\n").unwrap();
+        let refused = replied(&request, &completed()).expect_err("another's hold");
+        let (message, again) = (format!("{refused:?}"), handed(refused));
+        let unwritten = result.exists();
+        fs::write(&result, "a result of another update\n").unwrap();
+        let other = replied(&request, &completed()).map_err(handed);
+        let stayed = fs::read_to_string(&result).unwrap();
+        fs::remove_file(&result).unwrap();
+        completed().write(&result).unwrap();
+        let settled = replied(&request, &completed()).map_err(|e| format!("{e:?}"));
+        let kept = fs::read_to_string(&hold).unwrap();
+        fs::remove_file(&hold).unwrap();
+        fs::remove_file(&result).unwrap();
+        let failed = UpdateResult::of("update-7", None, Err((Stage::Assignment, None)));
+        let unheld = replied(&request, &failed).map_err(|e| format!("{e:?}"));
+        let written = UpdateResult::read(&result).map_err(|e| e.to_string());
+        let standing = hold.exists();
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(!again, "a reply under another's hold is tried again");
+        assert!(
+            message.contains("request update-9 holds the result's path"),
+            "{message}"
+        );
+        assert!(!unwritten, "a result was written under another's hold");
+        assert_eq!(
+            other,
+            Err(false),
+            "another entry at the path under another's hold did not end the reply at once"
+        );
+        assert_eq!(stayed, "a result of another update\n");
+        assert_eq!(settled, Ok(()), "its own equal result did not settle");
+        assert_eq!(kept, "update-9\n");
+        assert_eq!(unheld, Ok(()), "a reply that held nothing wrote no result");
+        assert_eq!(written, Ok(failed));
+        assert!(!standing, "the reply left its hold");
+    }
+
+    /// The order of the result's link and the release: a reply's attempt whose write fails, at
+    /// the sync of the result's content ahead of its link, which the recorder fails for every
+    /// user, leaves its hold and no result, and the attempt behind it writes the result and
+    /// removes the hold; behind a reply that ends at once at another entry at the result's path,
+    /// no hold of its own stands. Rejects a release ahead of the result's link.
+    #[test]
+    fn a_reply_frees_its_hold_behind_its_result_and_keeps_it_while_the_write_is_tried_again() {
+        let dir = hold_dir("reply-order");
+        let request = request_in(&dir, "result.json");
+        hold::take(&request).unwrap();
+        recorder::start(None, None);
+        replied(&request, &completed()).unwrap();
+        let beside = Some(request.beside());
+        let staged = recorder::take()
+            .iter()
+            .position(|c| c.held && c.path.parent() == beside);
+        fs::remove_file(request.result()).unwrap();
+        hold::take(&request).unwrap();
+        recorder::start(Some(staged.expect("no sync of the result's content")), None);
+        let refused = replied(&request, &completed());
+        recorder::take();
+        let (held, unlinked) = (Hold::read(&request.hold()), !request.result().exists());
+        let opened = replied(&request, &completed()).map_err(|e| format!("{e:?}"));
+        let (written, standing) = (request.result().is_file(), request.hold().exists());
+        fs::write(request.result(), "another entry\n").unwrap();
+        let other = replied(&request, &completed()).expect_err("another entry stands");
+        let left = request.hold().exists();
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(
+            !handed(other),
+            "an entry at the result's path is tried again"
+        );
+        assert!(
+            !left,
+            "a hold of its own stands behind an end at another entry"
+        );
+        assert!(
+            handed(refused.expect_err("a failed sync of the result")),
+            "not tried again"
+        );
+        assert!(unlinked, "a result stands behind its failed sync");
+        assert_eq!(
+            held,
+            Hold::Of("update-7".into()),
+            "the hold went ahead of the result"
+        );
+        assert_eq!(opened, Ok(()));
+        assert!(
+            written && !standing,
+            "result {written}, hold standing {standing}"
+        );
+    }
+
+    /// A laying under another's hold, and one that finds an entry at the result's path behind
+    /// its take, end at once and lay nothing, and the second leaves no hold that it took. Rejects
+    /// a laying with no take, one with no look at the result's path, under which a request whose
+    /// holder replied lays its instruction, and one that keeps a hold it linked behind its own
+    /// update's reply, which no later reply removes.
+    /// When the result path exists, `take_path` releases only the hold it created.
+    #[test]
+    fn a_laying_under_another_hold_or_behind_a_result_lays_nothing() {
+        let dir = hold_dir("laying-held");
+        let request = request_in(&dir, "result.json");
+        fs::create_dir(dir.join("holds")).unwrap();
+        fs::write(request.hold(), "update-9\n").unwrap();
+        let held_again = handed(assigned(&request, "ada", 1).expect_err("another's hold"));
+        let laid_held = dir.join("assignments").exists();
+        fs::remove_file(request.hold()).unwrap();
+        fs::write(request.result(), "a result of another update\n").unwrap();
+        let behind_again = handed(assigned(&request, "ada", 1).expect_err("a result stands"));
+        let laid_behind = dir.join("assignments").exists();
+        let left = request.hold().exists();
+        fs::write(request.hold(), "update-7\n").unwrap();
+        let found_again = handed(assigned(&request, "ada", 1).expect_err("a result stands"));
+        let found = Hold::read(&request.hold());
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(
+            (held_again, behind_again, found_again),
+            (false, false, false),
+            "a laying is tried again"
+        );
+        assert!(!laid_held, "an instruction was laid under another's hold");
+        assert!(!laid_behind, "an instruction was laid behind a result");
+        assert!(!left, "the laying left the hold it took behind a result");
+        assert_eq!(
+            found,
+            Hold::Of("update-7".into()),
+            "the laying released a hold that its take found"
+        );
+    }
+
+    /// A laying that finds an entry at the result's path syncs the result's directory ahead of
+    /// its release of the hold: where that sync fails, the laying is tried again and the hold
+    /// stands, and the next attempt, handed nothing, finds the request's own result at the path
+    /// and frees the hold (the check's new finding). Rejects a release ahead of the sync, under
+    /// which a loss of power can keep the hold's removal and lose the result's name, and a next
+    /// attempt that keeps an equal hold beside its own request's result, which nothing frees.
+    #[test]
+    fn a_laying_behind_a_result_keeps_its_hold_where_the_sync_fails_and_its_next_try_frees_it() {
+        let dir = hold_dir("laying-sync");
+        let request = request_in(&dir, "result.json");
+        completed().write(request.result()).unwrap();
+        recorder::start(None, Some(&request.hold()));
+        assigned(&request, "ada", 1).expect_err("a result stands");
+        let behind = recorder::take()
+            .iter()
+            .position(|call| call.path == request.beside() && call.stands);
+        let index = behind.expect("a sync of the result's directory behind the link");
+        recorder::start(Some(index), Some(&request.hold()));
+        let again = handed(assigned(&request, "ada", 1).expect_err("a fault"));
+        recorder::take();
+        let held = Hold::read(&request.hold());
+        assigned(&request, "ada", 1).expect_err("a result stands");
+        let freed = Hold::read(&request.hold());
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(
+            again,
+            "a failed sync of the result's directory ends the laying"
+        );
+        assert_eq!(
+            held,
+            Hold::Of("update-7".into()),
+            "the hold went ahead of the sync"
+        );
+        assert_eq!(freed, Hold::Free, "the next attempt kept the hold");
+    }
+
+    /// A take whose link stands and whose sync of `holds` behind it fails ends its attempt, which
+    /// is tried again, and leaves its hold; a take that fails ahead of its link leaves none. The
+    /// next attempt, handed nothing, finds the request's own result at the path and frees the
+    /// hold (the hosted reviewer's thread, the lane's review's finding 2). Rejects a next attempt
+    /// that frees only a hold its own take linked, under which the hold stays for good.
+    #[test]
+    fn a_take_whose_sync_behind_its_link_fails_leaves_its_hold_to_the_next_attempt() {
+        let dir = hold_dir("take-sync");
+        let request = request_in(&dir, "result.json");
+        let (hold, holds) = (request.hold(), dir.join("holds"));
+        recorder::start(None, Some(&hold));
+        hold::take(&request).unwrap();
+        let calls = recorder::take();
+        let behind = calls.iter().position(|c| c.path == holds && c.stands);
+        let ahead = calls.iter().position(|c| c.held);
+        hold::release(&request).unwrap();
+        let ends = [ahead, behind].map(|at| {
+            recorder::start(Some(at.expect("a sync of the take")), None);
+            let again = take_path(&request).map_err(handed);
+            recorder::take();
+            (again, Hold::read(&hold))
+        });
+        completed().write(request.result()).unwrap();
+        take_path(&request).expect_err("a result stands");
+        let freed = Hold::read(&hold);
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(ends[0], (Err(true), Hold::Free), "ahead of the link");
+        let linked = (Err(true), Hold::Of("update-7".into()));
+        assert_eq!(ends[1], linked, "a failed sync behind the link");
+        assert_eq!(freed, Hold::Free, "the next attempt kept the hold");
+    }
+
+    /// The steps of an application's attempt, as [`Activities::apply`] runs them: the take and
+    /// the look at the result's path, then the applier, with no bound of the engine's.
+    fn application(command: &[String], request: &Request) -> Result<PathBuf, ActivityError> {
+        take_path(request)?;
+        let instruction = applier_instruction(request, 1);
+        run_applier(
+            command,
+            request,
+            APPLY,
+            None,
+            &instruction,
+            ACTIVITY_TIMEOUT,
+        )
+    }
+
+    /// An application whose take linked the hold and failed at the sync of `holds` behind it
+    /// starts no applier and leaves its hold; the application that the record opens behind it, a
+    /// new activity handed nothing, finds the request's own result at the path, ends at once with
+    /// no applier started and frees the hold. Rejects an application that frees only a hold its
+    /// own take linked, under which the hold stays behind the update for good.
+    #[test]
+    fn an_application_behind_a_failed_take_leaves_the_hold_to_the_next_application() {
+        let dir = hold_dir("apply-take");
+        let request = request_in(&dir, "result.json");
+        let command = noted(&dir, 0);
+        recorder::start(None, Some(&request.hold()));
+        hold::take(&request).unwrap();
+        let behind = recorder::take()
+            .iter()
+            .position(|c| c.path == dir.join("holds") && c.stands);
+        hold::release(&request).unwrap();
+        recorder::start(Some(behind.expect("a sync behind the link")), None);
+        let first = application(&command, &request).map(drop).map_err(handed);
+        recorder::take();
+        let held = Hold::read(&request.hold());
+        completed().write(request.result()).unwrap();
+        let next = application(&command, &request).map(drop).map_err(handed);
+        let (freed, started) = (Hold::read(&request.hold()), starts(&dir));
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(first, Err(true), "the failed take");
+        assert_eq!(
+            held,
+            Hold::Of("update-7".into()),
+            "the first application's hold"
+        );
+        assert_eq!(next, Err(false), "the next application did not end at once");
+        assert_eq!(started, 0, "an applier started");
+        assert_eq!(freed, Hold::Free, "the next application kept the hold");
+    }
+
+    /// An equal hold beside another request's result at the path stays where a take finds it,
+    /// a laying's and an application's alike, for the update's reply, which ends at once at that
+    /// result and frees it. Rejects a take that frees an equal hold beside any result that reads,
+    /// another request's among them.
+    #[test]
+    fn an_equal_hold_beside_another_requests_result_stays_for_the_reply() {
+        let dir = hold_dir("beside-another");
+        let request = request_in(&dir, "result.json");
+        hold::take(&request).unwrap();
+        let other = UpdateResult {
+            id: "update-8".into(),
+            ..completed()
+        };
+        other.write(request.result()).unwrap();
+        let ends = [assigned(&request, "ada", 1), take_path(&request)].map(|end| {
+            let end = end.map_err(handed);
+            (end, Hold::read(&request.hold()))
+        });
+        let replied = replied(&request, &completed()).map_err(handed);
+        let (freed, stayed) = (
+            Hold::read(&request.hold()),
+            UpdateResult::read(request.result()),
+        );
+        fs::remove_dir_all(&dir).unwrap();
+        for end in ends {
+            assert_eq!(
+                end,
+                (Err(false), Hold::Of("update-7".into())),
+                "a take freed it"
+            );
+        }
+        assert_eq!(replied, Err(false), "the reply did not end at once");
+        assert_eq!(freed, Hold::Free, "the reply kept the hold");
+        assert_eq!(
+            stayed.map(|result| result.id).ok(),
+            Some("update-8".to_owned())
+        );
+    }
+
+    /// A request of `id` from a file of its own in `dir`, with the text of `dir/request.json`,
+    /// which [`request_in`] wrote: its result is the same path.
+    fn request_of(dir: &Path, id: &str) -> Request {
+        let file = dir.join(format!("{id}.json"));
+        let text = fs::read_to_string(dir.join("request.json")).unwrap();
+        fs::write(&file, text.replace("update-7", id)).unwrap();
+        Request::read(&file).unwrap()
+    }
+
+    /// Another request's hold behind A's late stages (the check's line on C4): behind A's reply,
+    /// A's laying runs late and links a fresh hold; at its sync behind its look, held by the
+    /// recorder, A's reply runs again as behind a lost completion and releases it, the result
+    /// moves away, and B takes the path. Then A's application runs late and A's reply again. Each
+    /// ends at once, B's hold stands behind each, and C's take is refused. Rejects a release of a
+    /// hold that names another id, and a take that counts another id's line as its own.
+    #[test]
+    fn a_late_stage_and_a_reply_run_again_leave_a_later_requests_hold() {
+        let dir = hold_dir("late-stages");
+        let a = request_in(&dir, "result.json");
+        let (b, c) = (request_of(&dir, "update-8"), request_of(&dir, "update-9"));
+        replied(&a, &completed()).unwrap();
+        recorder::start(None, Some(&a.hold()));
+        assigned(&a, "ada", 1).expect_err("a result stands");
+        let behind = recorder::take()
+            .iter()
+            .position(|c| c.path == a.beside() && c.stands);
+        let (again, moved, later) = (a.clone(), dir.join("moved.json"), b.clone());
+        recorder::start(None, None);
+        recorder::on(behind.expect("a sync behind the look"), move || {
+            replied(&again, &completed()).unwrap();
+            fs::rename(again.result(), moved).unwrap();
+            assigned(&later, "ada", 1).unwrap();
+        });
+        let late: [&dyn Fn() -> Result<(), ActivityError>; 3] =
+            [&|| assigned(&a, "ada", 1), &|| take_path(&a), &|| {
+                replied(&a, &completed())
+            }];
+        let ends = late.map(|stage| {
+            let ended = stage().map_err(handed);
+            let third = take_path(&c).map_err(handed);
+            (ended, Hold::read(&b.hold()), third)
+        });
+        recorder::take();
+        fs::remove_dir_all(&dir).unwrap();
+        for (ended, stands, third) in ends {
+            assert_eq!(ended, Err(false), "a late stage of A did not end at once");
+            assert_eq!(stands, Hold::Of("update-8".into()), "B's hold went");
+            assert_eq!(third, Err(false), "C's take passed beside B's hold");
+        }
+    }
+
+    /// A's late laying with no later request: behind A's reply and the move of its result, it
+    /// takes a fresh hold, finds the path free and lays its instruction, and its hold stands:
+    /// the README's limit of a laying that runs behind its update's reply. `request` names such
+    /// a file with the step that removes it: `held_path`'s group 3 case on the stack.
+    #[test]
+    fn a_late_laying_behind_a_moved_result_leaves_its_own_hold() {
+        let dir = hold_dir("late-laying");
+        let a = request_in(&dir, "result.json");
+        replied(&a, &completed()).unwrap();
+        fs::rename(a.result(), dir.join("moved.json")).unwrap();
+        let late = assigned(&a, "ada", 1).map_err(|e| format!("{e:?}"));
+        let (stands, laid) = (Hold::read(&a.hold()), a.instruction("ada").is_file());
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(late, Ok(()));
+        assert_eq!(stands, Hold::Of("update-7".into()));
+        assert!(laid, "the late laying laid no instruction");
     }
 
     /// A second read of a valid lower-version instruction that fails, where the duty came back
