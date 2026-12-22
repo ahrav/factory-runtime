@@ -2836,11 +2836,12 @@ fn an_install_and_its_return_are_held_to_the_versions_and_to_what_they_admit() {
             ),
             "actions",
         ),
+        // The last install, behind which no retry stands, so the missing reason alone refuses it.
         (
             edited(
                 &failed,
-                "\"outcome\": \"failed\"",
-                "\"outcome\": \"unknown\"",
+                "\"outcome\": \"failed\"\n    }\n  ]",
+                "\"outcome\": \"unknown\"\n    }\n  ]",
             ),
             "actions",
         ),
