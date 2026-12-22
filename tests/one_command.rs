@@ -142,22 +142,26 @@ case "$name $*" in
     fi
     ;;
 "pg_ctl "*" stop")
-    # In the case teardown the stop fails and its postmaster runs on.
+    # In the case teardown the stop fails and its postmaster runs on. A stop that cannot end the
+    # record's process fails as well, as pg_ctl fails on a record it cannot read, and one that
+    # ends it says so on its standard output, as pg_ctl does.
     [ "$STAND_IN_CASE" != teardown ] || exit 1
-    pid=$(head -n 1 "$2/postmaster.pid") && kill "$pid" && rm "$2/postmaster.pid"
+    pid=$(head -n 1 "$2/postmaster.pid") && kill "$pid" && rm "$2/postmaster.pid" || exit 1
     # A postmaster that has ended and that no process has reaped works in no directory, where
     # kill -0 finds it for as long as it stands unreaped.
     while [ -d "/proc/$pid/cwd" ]; do sleep 0.05; done
+    echo "waiting for server to shut down.... done"
+    echo "server stopped"
     ;;
 "cargo "*--list*) echo "a_stack_test: test" ;;
 "strace -V") echo "strace -- version 6.$([ "$STAND_IN_CASE" != older ] && echo 12 || echo 5)" ;;
 "strace "*) [ "$STAND_IN_CASE" != refused ] || exit 1 ;;
 "cargo clippy"*) [ "$STAND_IN_CASE" != check ] || exit 101 ;;
 "cargo "*--exact*)
-    # The outage's case stops and starts the cluster by what its stage hands it, and marks the
-    # TMPDIR it runs in.
+    # The outage's case stops and starts the cluster by what its stage hands it, with the stop's
+    # lines kept as a test keeps them, and marks the TMPDIR it runs in.
     echo "the outage's TMPDIR $TMPDIR" >>"$STAND_IN_WORLD/calls"
-    pg_ctl -D "$STACK_CLUSTER" -m fast -w stop &&
+    pg_ctl -D "$STACK_CLUSTER" -m fast -w stop >/dev/null &&
         pg_ctl -D "$STACK_CLUSTER" -l "$STACK_CLUSTER_LOG" -w -t 60 start
     [ "$STAND_IN_CASE" != outage ] || exit 101
     ;;
@@ -261,11 +265,24 @@ case "$name $*" in
     ;;
 "awk "*)
     # The case's awk fails the stop's scan, the one call that sets at, once the ignored tests
-    # have run.
+    # have run: each such scan in the case scan, and in the case scan-once the first alone, which
+    # it marks in the calls.
     case $* in
-    *" at="*) ! grep -q -- "--ignored --show-output" "$STAND_IN_WORLD/calls" || exit 2 ;;
+    *" at="*)
+        if grep -q -- "--ignored --show-output" "$STAND_IN_WORLD/calls" &&
+            ! grep -q "^a scan failed" "$STAND_IN_WORLD/calls"; then
+            [ "$STAND_IN_CASE" != scan-once ] || echo "a scan failed" >>"$STAND_IN_WORLD/calls"
+            exit 2
+        fi
+        ;;
     esac
     PATH=${PATH#*:} exec awk "$@"
+    ;;
+"sync -"*)
+    # The case's sync takes no option, as a sync older than GNU coreutils 8.24 takes none but
+    # those of its help and its version; an operand matches no arm, and it ends at 0 for it.
+    echo "sync: invalid option" >&2
+    exit 1
     ;;
 esac
 "#;
@@ -464,9 +481,9 @@ fn world(case: &str) -> World {
         mktemp if mktemp.starts_with("mktemp-") => &["mktemp"],
         "race" | "race-other" | "unhashed" => &["sha256sum"],
         "find-lname" | "find-quit" => &["find"],
-        "scan" => &["awk"],
-        // The case's sync matches no arm of the stand-in, which then ends at 0 for every
-        // operand, as a sync older than GNU coreutils 8.24 does.
+        "scan" | "scan-once" => &["awk"],
+        // The case's sync ends at 0 for every operand, which matches no arm of the stand-in, as
+        // a sync older than GNU coreutils 8.24 does.
         "sync" => &["sync"],
         _ => &[],
     };
@@ -505,15 +522,15 @@ fn world(case: &str) -> World {
     output(tar.args(["temporal-server", "temporal-sql-tool"]));
     let stand_in_sum = output(Command::new("sha256sum").arg(&archive));
     // The copy's waits are replaced at the script's own lines of those names, which pin finds or
-    // fails the world's set-up on, so no replace passes a changed line in silence. In the case
-    // late the frontend's wait is 2 s.
+    // fails the world's set-up on, so no replace passes a changed line in silence. In the cases
+    // late and clock the frontend's wait is 2 s.
     let [stop_line, kill_line, frontend_line] = [
         "STOP_WAIT_SECONDS=",
         "KILL_WAIT_SECONDS=",
         "FRONTEND_WAIT_SECONDS=",
     ]
     .map(|name| format!("{name}{}", pin(name)));
-    let frontend = if case == "late" {
+    let frontend = if matches!(case, "late" | "clock") {
         "FRONTEND_WAIT_SECONDS=2"
     } else {
         &frontend_line
@@ -836,6 +853,26 @@ fn lay(world: &mut World, case: &str) {
             fs::write(&shadow, read).expect("the world's read");
             world.vars.push(("BASH_ENV", shadow.into()));
         }
+        "clock" => {
+            // The world's read answers the clock of the readiness wait, the reads of now at the
+            // script's top level: the first, which sets the deadline, as the kernel gives it, and
+            // each later one 1.99 s behind the first, marked in the calls.
+            let read = r#"read() {
+    builtin read "$@" || return
+    [ "${FUNCNAME[1]-}" = now ] && [ "${FUNCNAME[2]-}" = main ] || return 0
+    if [ -e "$STAND_IN_WORLD/clock" ]; then
+        builtin read -r uptime <"$STAND_IN_WORLD/clock"
+        echo "the clock stands 1.99 s into the wait" >>"$STAND_IN_WORLD/calls"
+    else
+        local at=$((10#${uptime/./} + 199))
+        printf '%d.%02d\n' $((at / 100)) $((at % 100)) >"$STAND_IN_WORLD/clock"
+    fi
+}
+"#;
+            let shadow = world.dir.join("read.sh");
+            fs::write(&shadow, read).expect("the world's read");
+            world.vars.push(("BASH_ENV", shadow.into()));
+        }
         "high-base" => world.base = 32759,
         "top-base" => world.base = 32758,
         "fifo" => {
@@ -931,6 +968,7 @@ fn the_stand_in_of_pg_ctl_stops_a_postmaster_that_no_process_reaps() {
         .arg(&cluster)
         .args(["-m", "fast", "-w", "stop"])
         .env("STAND_IN_WORLD", &dir)
+        .stdout(Stdio::null())
         .spawn()
         .expect("the stand-in runs");
     let stopped = ends_within(&mut stop, Duration::from_secs(10));
@@ -946,6 +984,11 @@ fn the_stand_in_of_pg_ctl_stops_a_postmaster_that_no_process_reaps() {
     assert_eq!(ended.signal(), Some(15), "the stop ended the postmaster");
 }
 
+/// A passing run ends at status 0 on the line `check.sh: passed`, with the ignored tests run on
+/// the stack, and prints the lines of its steps and no other: the pins, the prerequisites, the
+/// tracer, the ports, the three checks, the stack, the schema, the server, the ignored tests and
+/// the outage's case, as the steps of `check.sh` name them, and nothing on the standard output.
+/// Rejects a command whose probe or whose stop prints a line of its own on a run that passes.
 #[test]
 fn a_passing_run_ends_at_0_with_the_ignored_tests_run_and_leaves_nothing() {
     let run = run("pass", false);
@@ -957,6 +1000,28 @@ fn a_passing_run_ends_at_0_with_the_ignored_tests_run_and_leaves_nothing() {
         run.base + 1
     );
     assert!(run.calls.contains(&tests), "{}", run.calls);
+    // The scratch directory's name is the run's own; each other word is the script's.
+    let stack = "check.sh: the stack in ";
+    let scratch = run.output.lines().find_map(|line| line.strip_prefix(stack));
+    let scratch = scratch.expect("the run names its scratch directory");
+    assert!(scratch.contains("/factory-runtime-check."), "{scratch}");
+    let printed = format!(
+        "check.sh: the pins against docs/VERSIONS.md\n\
+         check.sh: the prerequisites\n\
+         check.sh: the tracer\n\
+         check.sh: the ports from {}\n\
+         check.sh: the three checks\n\
+         {stack}{scratch}\n\
+         check.sh: the schema\n\
+         check.sh: the server\n\
+         check.sh: the ignored tests on 127.0.0.1:{}, namespace factory-runtime-check\n\
+         check.sh: the outage's case alone on the stack\n\
+         check.sh: passed\n",
+        run.base,
+        run.base + 1
+    );
+    assert_eq!(run.output, printed);
+    assert_eq!(run.stdout, "");
     left_nothing("pass", &run, 1);
 }
 
@@ -2091,40 +2156,138 @@ kill -KILL -- "-$other" 2>/dev/null || true
 /// the caller may still signal, such as a set-user-id program it started, was taken for no
 /// process at the id, and the stop then signalled the group of the process that held it.
 /// Here the id names a group's leader whose start is not the job's, and the world's read fails
-/// each read of a process's record: a signal 0 finds a process at the id, and the stop sends it
-/// nothing. Rejects an ownership check that takes a record it cannot read for no process.
+/// each read of a process's record, and marks that it did: a signal 0 finds a process at the id,
+/// and the stop sends it nothing. Rejects an ownership check that takes a record it cannot read
+/// for no process, and a world whose read hides no record, on which the case would judge nothing.
 #[test]
 fn a_process_whose_record_is_hidden_and_whose_start_is_another_s_runs_on_behind_a_stop() {
     const HIDDEN: &str = r#"
 start_of "$other" start
 read() {
-    [ "${*: -1}" != stat ] || { stat=; return 1; }
+    [ "${*: -1}" != stat ] || { hidden=1; stat=; return 1; }
     builtin read "$@"
 }
 stop "$other" "-$other" "$((start + 1))"
+[ -z "${hidden:-}" ] || echo "a record was hidden"
 ! kill -0 "$other" 2>/dev/null || echo "the process runs on"
 kill -KILL -- "-$other" 2>/dev/null || true
 "#;
     let (_, output, _) = behind_the_head("hidden", &format!("{OTHER}{HIDDEN}"));
-    assert_eq!(output, "the process runs on\n");
+    assert_eq!(output, "a record was hidden\nthe process runs on\n");
+}
+
+/// A record that cannot be read at the spawn leaves the job's start empty, not the `-` of a
+/// process that is no child, and an empty start takes a running child: the world's read fails
+/// the spawn's read of the record alone, and the stop ends the job. Rejects a spawn that records
+/// `-` for a start it could not read, with which the stop sends the job nothing.
+#[test]
+fn a_job_whose_start_could_not_be_read_at_its_spawn_is_stopped_as_a_running_child() {
+    const UNREAD: &str = r#"
+STOP_WAIT_SECONDS=1
+read() {
+    if [ -n "${unread:-}" ] && [ "${*: -1}" = stat ]; then
+        unread=
+        stat=
+        return 1
+    fi
+    builtin read "$@"
+}
+unread=1
+spawn job setsid sleep 600
+[ -n "$unread$job_start" ] || echo "the start is empty"
+stop "$job" "-$job" "$job_start"
+kill -0 "$job" 2>/dev/null || echo "the stop ended the job"
+kill -KILL "$job" 2>/dev/null || true
+"#;
+    let (_, output, _) = behind_the_head("unread", UNREAD);
+    assert_eq!(output, "the start is empty\nthe stop ended the job\n");
 }
 
 /// The stand-in of `pg_ctl start` writes a record whose first line is no process id: the cleanup
-/// cannot tell the cluster stopped, so it tries its stops, keeps the scratch directory with its
-/// line and ends the command at status 1. Rejects a cleanup that reads such a record as a stopped
-/// cluster and removes the directory under the postmaster.
+/// cannot tell the cluster stopped, so it tries its stops, the fast one and behind its failure
+/// the immediate one, keeps the scratch directory with its line and ends the command at status 1.
+/// Rejects a cleanup that reads such a record as a stopped cluster and removes the directory
+/// under the postmaster, and one that tries no second stop behind a first that failed.
 #[test]
 fn a_postmaster_pid_whose_first_line_is_no_process_id_keeps_the_scratch_directory() {
     let run = run("pidword", false);
     assert_eq!(run.status.code(), Some(1), "{}", run.output);
     ends_with_line("pidword", &run, "did not stop; its directory stays");
-    // The cleanup's stop is the last call of pg_ctl, behind the outage's stop and start.
+    // The cleanup's two stops are the last calls of pg_ctl, behind the outage's stop.
     let pg_ctl = |line: &&str| line.starts_with("pg_ctl -D ");
-    let last = run.calls.lines().rfind(pg_ctl);
-    let stopped = last.is_some_and(|line| line.ends_with(" -m fast -w stop"));
-    assert!(stopped, "{}", run.calls);
+    let mut last = run.calls.lines().filter(pg_ctl).rev();
+    let (second, first) = (last.next(), last.next());
+    let fast = first.is_some_and(|line| line.ends_with(" -m fast -w stop"));
+    let immediate = second.is_some_and(|line| line.ends_with(" -m immediate -w stop"));
+    assert!(fast && immediate, "{}", run.calls);
     let scratch = |left: &String| left.contains("/factory-runtime-check.");
     assert!(run.left.iter().any(scratch), "{:?}", run.left);
+}
+
+/// The cleanup's reading of a postmaster's record, the function `postmaster_running` as it stands
+/// in the script, over records laid by hand in a directory that stands for the cluster's. A
+/// record that holds bytes and whose first line is no process id, or cannot be read, is a cluster
+/// that runs; an empty or absent record is a stopped one; and an id names the cluster's
+/// postmaster where its process works in that directory. A postmaster writes its id on the first
+/// of several lines, and the rows with an id hold such lines behind it. Rejects a reading that
+/// takes an empty first line, a 0, digits with a tail or a line that cannot be read for a stopped
+/// cluster; one that takes an empty record for a cluster that runs; one that reads the record
+/// whole; and one that takes an id whose holder works elsewhere for the cluster's.
+#[test]
+fn the_cleanup_reads_a_postmaster_s_record_by_its_first_line_and_its_process_s_directory() {
+    let script = fs::read_to_string(common::tree().join("check.sh")).expect("check.sh");
+    let start = script
+        .find("\npostmaster_running() {\n")
+        .expect("the function");
+    let end = start + script[start..].find("\n}\n").expect("its end") + 3;
+    let dir = common::TempDir::new();
+    let cluster = fs::canonicalize(dir.path()).expect("the cluster's directory");
+    let mut inside = Command::new("sleep");
+    inside
+        .arg("600")
+        .current_dir(&cluster)
+        .stdout(Stdio::null());
+    let mut inside = inside
+        .spawn()
+        .expect("a process in the cluster's directory");
+    let mut ended = Command::new("true").spawn().expect("a process");
+    ended.wait().expect("the process ends");
+    let (inside_id, gone, own) = (inside.id(), ended.id(), std::process::id());
+    let rest = "/the/data/directory\n1766361600\n5432\n/tmp\n127.0.0.1\n  1234567  0\nready   \n";
+    let record = |first: String| Some(format!("{first}\n{rest}"));
+    // The record's bytes, where one stands; whether the read of its first line fails; and the
+    // function's status, 0 for a cluster that runs.
+    #[rustfmt::skip]
+    let rows = [
+        ("no record", None, false, 1),
+        ("an empty record", Some(String::new()), false, 1),
+        ("a word", record(format!("x{inside_id}")), false, 0),
+        ("an empty first line", record(String::new()), false, 0),
+        ("a 0", record("0".into()), false, 0),
+        ("digits with a tail", record(format!("{inside_id}x")), false, 0),
+        ("a line that cannot be read", record(inside_id.to_string()), true, 0),
+        ("the id of a process in the directory", record(inside_id.to_string()), false, 0),
+        ("the id of a process elsewhere", record(own.to_string()), false, 1),
+        ("an id that no process holds", record(gone.to_string()), false, 1),
+    ];
+    let read = rows.map(|(row, record, unread, expected)| {
+        let path = cluster.join("postmaster.pid");
+        let _ = fs::remove_file(&path);
+        if let Some(record) = record {
+            fs::write(&path, record).expect("the record");
+        }
+        // The row's head stands in for a read that fails, as on an error of the disk.
+        let head = if unread { "head() { return 1; }" } else { "" };
+        let reading = format!("{head}{}postmaster_running", &script[start..end]);
+        let mut shell = Command::new("bash");
+        shell.args(["-c", &reading]).env("cluster", &cluster);
+        (row, shell.status().expect("bash runs").code(), expected)
+    });
+    let _ = inside.kill();
+    let _ = inside.wait();
+    for (row, status, expected) in read {
+        assert_eq!(status, Some(expected), "{row}");
+    }
 }
 
 /// `now` counted whole seconds, so two reads inside one second were one, and a wait could end up
@@ -2148,8 +2311,13 @@ sleep 0.3
 /// The stop of a job that ignores its TERM sends the KILL once `STOP_WAIT_SECONDS`, here 1 s,
 /// have passed, by the kernel's clock of `/proc/uptime`, read around the stop by a world's kill
 /// that marks the KILL. The stop starts past the middle of a second, where whole seconds would
-/// end its wait at the next second's edge. Rejects a stop's deadline of whole seconds, and one
-/// that counts the wait in hundredths without its factor of 100.
+/// end its wait at the next second's edge. The stop probes each half second, so the KILL comes
+/// within that of the wait's end, and the case takes it within a second. The stop's own clock is
+/// the kernel's set ahead by the world's read, so that its count gains a digit half a second into
+/// the wait, beside a second field that runs sixteen times as fast, as the idle time of sixteen
+/// processors does. Rejects a stop's deadline of whole seconds, one that counts the wait in
+/// hundredths without its factor of 100, one that stands a second or more behind the wait, one
+/// that is compared with the clock as text, and a clock read from the idle time.
 #[test]
 fn a_stop_sends_the_kill_once_its_whole_wait_has_passed() {
     const WAITS: &str = r#"
@@ -2164,13 +2332,27 @@ kill() {
 until builtin read -r up _ </proc/uptime && hundredths=${up#*.} &&
     [ "${hundredths#0}" -ge 55 ] && [ "${hundredths#0}" -lt 90 ]; do :; done
 started=${up/./}
+ahead=$((10 ** ${#started} - 50 - 10#$started))
+read() {
+    [ "${FUNCNAME[1]-}" = now ] || { builtin read "$@"; return; }
+    local at
+    builtin read -r at _ || return
+    at=$((10#${at/./} + ahead))
+    : >set-ahead
+    builtin read "$@" <<<"$((at / 100)).$((at % 100 / 10))$((at % 10)) $((at * 16 / 100)).00"
+}
 # The shell's word on the job that the KILL ends goes where the output does not.
 exec 2>/dev/null
 stop "$job" "-$job" "$job_start"
+[ -e set-ahead ] || echo "the stop read no clock of the world's"
 [ $((10#$killed - 10#$started)) -lt 100 ] || echo "the KILL came behind the whole wait"
+[ $((10#$killed - 10#$started)) -ge 200 ] || echo "and within a second of its end"
 "#;
     let (_, output, _) = behind_the_head("waits", WAITS);
-    assert_eq!(output, "the KILL came behind the whole wait\n");
+    assert_eq!(
+        output,
+        "the KILL came behind the whole wait\nand within a second of its end\n"
+    );
 }
 
 /// Under a wait of 2 s the server's stand-in opens its ports 0.6 s late and answers 1.6 s late,
@@ -2187,6 +2369,26 @@ fn a_frontend_that_answers_behind_the_deadline_did_not_serve() {
     ends_with_line("late", &run, "the frontend did not serve in 2s");
     assert!(took >= Duration::from_secs(2), "it gave up after {took:?}");
     left_nothing("late", &run, 1);
+}
+
+/// The passing sibling of the case above, by the world's clock: under the same wait of 2 s the
+/// world's read answers each read of the clock behind the wait's first with 1.99 s more than the
+/// first, so the probe that succeeds is read 1.99 s into the wait, inside it by a hundredth: the
+/// frontend serves, and the command passes and leaves nothing. Rejects a clock of whole seconds,
+/// which reads 1.99 s into the wait as the wait's end behind a probe that failed, and a deadline
+/// that stands a hundredth of a second or more short of the wait: one that counts the wait in
+/// hundredths without its factor of 100, and one that gives the frontend up a second or half a
+/// second early.
+#[test]
+fn a_frontend_that_serves_1_99_seconds_into_a_wait_of_2_seconds_is_served() {
+    let run = run("clock", false);
+    assert_eq!(run.status.code(), Some(0), "{}", run.output);
+    assert_eq!(last_line(&run), "check.sh: passed");
+    let read = run
+        .calls
+        .contains("the clock stands 1.99 s into the wait\n");
+    assert!(read, "the wait read no clock of the world's: {}", run.calls);
+    left_nothing("clock", &run, 1);
 }
 
 /// The stand-in of `awk` fails the stop's scan of the host's records once the ignored tests have
@@ -2208,14 +2410,64 @@ fn a_stop_whose_scan_keeps_failing_names_the_job_and_keeps_both_directories() {
     assert_eq!(run.left.len(), 2, "{:?}", run.left);
 }
 
-/// The stand-in of `sync` ends at 0 for every operand, as a `sync` older than GNU coreutils 8.24
-/// does with its operand unread: the command ends at status 1 at the prerequisites, ahead of
-/// every build. Rejects a step 2 that asks for a `sync` on the `PATH` alone.
+/// The passing sibling of the case above: the stand-in of `awk` fails the first scan behind the
+/// ignored tests alone, and marks it in the calls. The stop's next probe scans again and finds
+/// no member, so the command passes and leaves nothing. Rejects a stop that a first failed scan
+/// ends above 0, with no second scan.
+#[test]
+fn a_stop_whose_scan_fails_once_scans_again_and_the_command_passes() {
+    let run = run("scan-once", false);
+    assert_eq!(run.status.code(), Some(0), "{}", run.output);
+    assert_eq!(last_line(&run), "check.sh: passed");
+    let failed = run.calls.contains("\na scan failed\n");
+    assert!(failed, "no scan failed: {}", run.calls);
+    left_nothing("scan-once", &run, 1);
+}
+
+/// The scan itself, the function `members_of` behind the head of `check.sh`, on a process that
+/// leads a session of its own. A `grep` that ends at 2 behind its lines, as where a process's
+/// record goes during the scan, leaves the scan whole: the member is read, here from a list that
+/// holds its record alone. An `awk` that prints the member and fails tells that a member stands
+/// and leaves none to signal. Rejects a scan that a `grep` above 0 fails, with which a healthy
+/// stop ends as a job that did not stop, and a failed scan that hands the stop members to signal:
+/// those of the scan before it, or what its `awk` printed.
+#[test]
+fn a_scan_reads_past_grep_s_status_and_a_failed_one_leaves_no_member_to_signal() {
+    const SCANS: &str = r#"
+setsid sleep 600 >/dev/null 2>&1 &
+holder=$!
+until kill -0 -- "-$holder" 2>/dev/null; do sleep 0.05; done
+grep() { command grep -aH '' "/proc/$holder/stat"; return 2; }
+members_of "$holder" && [ "${members[*]}" = "$holder" ] &&
+    echo "behind grep's 2 the member is read"
+awk() { echo "$holder"; return 2; }
+members_of "$holder" && [ "${#members[@]}" -eq 0 ] &&
+    echo "behind awk's failure a member stands"
+kill "$holder"
+"#;
+    let (_, output, _) = behind_the_head("scans", SCANS);
+    assert_eq!(
+        output,
+        "behind grep's 2 the member is read\nbehind awk's failure a member stands\n"
+    );
+}
+
+/// The stand-in of `sync` ends at 0 for every operand and takes no option, as a `sync` older than
+/// GNU coreutils 8.24 does with its operand unread: the command ends at status 1 at the
+/// prerequisites, ahead of every build, with no argument and with the word `stack`. Rejects a
+/// step 2 that asks for a `sync` on the `PATH` alone, one that passes the probe over with the
+/// word `stack`, and a probe by an option, which such a `sync` refuses whatever its operand.
 #[test]
 fn a_sync_that_passes_a_file_that_does_not_stand_is_refused_at_the_prerequisites() {
     let line = "sync ends at 0 for a file that does not stand; sync FILE asks for GNU coreutils \
                 8.24 or later";
-    let run = run("sync", false);
-    ends_on("sync", &run, 1, line, false, 1);
-    assert!(!run.calls.contains("cargo "), "{}", run.calls);
+    // With no argument, and with the word `stack`, which serves the stack of the example.
+    let given: [&[&str]; 2] = [&[], &["stack"]];
+    for given in given {
+        let world = world("sync");
+        let command = world.start("sync", false, given);
+        let run = world.end(command);
+        ends_on("sync", &run, 1, line, false, 1);
+        assert!(!run.calls.contains("cargo "), "{}", run.calls);
+    }
 }
