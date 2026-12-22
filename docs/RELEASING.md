@@ -181,7 +181,9 @@ One pull request cuts a release, on `main`:
 4. The notes, `release/notes/v<version>.md`, as the section below has them, and the README's
    section "Releases", which names the release's version, its tag and its notes. The notes' list
    of open issues is read against the tracker as the last act ahead of the tag, and a pull
-   request that closes an issue the notes name changes the notes in the same change.
+   request that closes an issue the notes name changes the notes in the same change, ahead of the
+   tag: a tagged release's notes stay as released, and a later release's notes take a later
+   change.
 5. The author's run at the pull request's head ahead of the records: the commit, the platform,
    the three plain checks and `./check.sh`, each with its status and its counts (tests passed and
    ignored, stack cases run), in the pull request's body.
@@ -276,12 +278,17 @@ tag and no release.
 
        test "$(git remote get-url origin)" = https://github.com/ahrav/factory-runtime &&
            test "$(git rev-parse --verify '<commit>^{commit}')" = <record> &&
+           test "$(git show '<commit>:Cargo.toml' | sed -n 's/^version = "\(.*\)"$/\1/p' | head -n 1)" = <version> &&
            git tag -a v<version> <commit> -m "factory-runtime v<version>" &&
            git push origin refs/tags/v<version>
 
    where `<commit>` is the commit the maintainer types and `<record>` the full commit id that the
    clean checkout's record that passed names, copied from it. The comparison comes first, so a
-   run whose `<commit>` names no commit or another than the record's leaves no local tag;
+   run whose `<commit>` names no commit or another than the record's leaves no local tag; the
+   third `test` holds `<version>` to the package's version at `<commit>`, the first line
+   `version = "<number>"` of its `Cargo.toml` as `package_version` of `tests/release.rs` reads
+   it, so the tag's name and the test that holds the notes to the version read one number, the
+   `[package]` table's while it stands first in the file, as it does in this tree;
    where `git tag -a` refuses, as it does where a tag of that name stands already, nothing is
    pushed. A local tag that was never pushed is removed with `git tag -d v<version>` ahead of a
    retry, and "never moved" binds the pushed tag. The first `test` holds `origin` to the release's

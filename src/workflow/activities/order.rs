@@ -396,7 +396,7 @@ fn status_3_is_a_refusal_only_with_evidence() {
 }
 
 /// A result of `update-7` with evidence; the reply does not read the evidence.
-fn completed() -> UpdateResult {
+pub(super) fn completed() -> UpdateResult {
     UpdateResult {
         id: "update-7".into(),
         outcome: Outcome::Completed,
