@@ -615,6 +615,34 @@ mod tests {
     use super::super::durable::recorder;
     use super::*;
 
+    /// The look of `request` at a result reads at most 65,537 bytes, the bound written by hand
+    /// and one more, of an entry of 1 MiB, and refuses it: the kernel's count of the bytes this
+    /// thread read, less its own read ahead of the look. Rejects a look that reads the file whole
+    /// and then refuses its length (issue 144, C21 of the later round). Passed over where the
+    /// kernel keeps no such count.
+    #[test]
+    fn a_result_past_its_bound_is_read_no_further_than_one_byte_above_it() {
+        let dir = unit_dir("read-bound");
+        let path = dir.join("result.json");
+        fs::write(&path, "x".repeat(1 << 20)).unwrap();
+        let counted = || {
+            let io = fs::read_to_string("/proc/thread-self/io").ok()?;
+            let read = io.lines().find_map(|line| line.strip_prefix("rchar: "))?;
+            Some((read.parse::<usize>().unwrap(), io.len()))
+        };
+        let ahead = counted();
+        let read = UpdateResult::read(&path);
+        let behind = counted();
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(read.is_err(), "{read:?}");
+        let Some(((ahead, own), (behind, _))) = ahead.zip(behind) else {
+            eprintln!("no count of a thread's read bytes here: case passed over");
+            return;
+        };
+        let bytes = behind - ahead - own;
+        assert!((65_536..=65_537).contains(&bytes), "{bytes} bytes read");
+    }
+
     /// The standing check's bound reads the longest text it is to check whole (the panel's C5,
     /// the ticket's Risk): a text of the request's text bound and the room of an instruction's
     /// lines, published once and then again, counts as published the second time and stays one
