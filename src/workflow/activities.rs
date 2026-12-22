@@ -1805,16 +1805,12 @@ mod tests {
         let request = request_in(&dir, "result.json");
         let (path, assignments) = (request.instruction("ada"), request.assignments());
         assigned(&request, "ada", 1).unwrap();
-        // The second laying finds the hold standing, as each laying below does.
-        recorder::start(None, None);
-        assigned(&request, "ada", 1).unwrap();
-        let calls = recorder::take();
-        let at = calls.iter().position(|call| call.path == assignments);
         let other = assignment_instruction(&request, "ada", 1).replace("Add a row", "Remove it");
         let lower = assignment_instruction(&request, "ada", 1);
         let ends = [(&other, 1), (&lower, 2)].map(|(standing, version)| {
             fs::write(&path, standing).unwrap();
-            recorder::start(at, None);
+            // Behind the two syncs of the take, which finds its hold standing.
+            recorder::start(Some(2), None);
             let end = assigned(&request, "ada", version).expect_err("no laying");
             let synced = recorder::take().iter().any(|c| c.path == assignments);
             let said = format!("{end:?}").contains("another file stands there already");
@@ -2255,45 +2251,29 @@ mod tests {
     }
 
     /// A reply whose release cannot read its own hold: the process may open no file, its soft
-    /// `RLIMIT_NOFILE` at 0 as `tests/stack/refused_writes.rs` sets a worker's, from the sync of
-    /// the result's directory behind the result's link on, which holds its handle already, so the
-    /// result stands and the release's read of the hold fails with `EMFILE`. Such a reply ends as
-    /// a failure that is tried again, with its hold standing, and the try behind it, with the
-    /// limit given back, ends `Ok` with the hold gone: no hold stays behind a reply that reported
-    /// its end (decision 77). The limit is the process's, so the reply runs in a child. Rejects a
-    /// release that takes a failed read of the hold for another's entry and ends `Ok`, behind
-    /// which the hold of an update that completed stands, and `request` starts no update at that
-    /// path until an operator removes the file (an outside reader's case).
+    /// `RLIMIT_NOFILE` at 0, from the sync of the result's directory behind the result's link on,
+    /// so the read of the hold fails with `EMFILE`. Such a reply is tried again, with its hold
+    /// standing, and the try behind it, with the limit given back, ends `Ok` with the hold gone.
+    /// The limit is the process's, so the reply runs in a child. Rejects a release that takes a
+    /// failed read of the hold for another's entry and ends `Ok`, behind which `request` starts no
+    /// update at that path until an operator removes the file (an outside reader's case).
     #[test]
     fn a_reply_that_cannot_read_its_hold_at_the_release_is_tried_again_and_frees_it() {
         use rustix::process::{getrlimit, setrlimit, Resource, Rlimit};
         if let Some(dir) = std::env::var_os("FACTORY_RUNTIME_CHILD") {
             let dir = Path::new(&dir);
             let request = request_in(dir, "result.json");
-            let beside = request.beside().to_path_buf();
-            hold::take(&request).unwrap();
-            recorder::start(None, None);
-            replied(&request, &completed()).unwrap();
-            let linked = recorder::take()
-                .iter()
-                .position(|c| !c.held && c.path == beside);
-            fs::remove_file(request.result()).unwrap();
             hold::take(&request).unwrap();
             let held = getrlimit(Resource::Nofile);
             recorder::start(None, None);
-            recorder::on(
-                linked.expect("no sync of the result's directory"),
-                move || {
-                    let none = Rlimit {
-                        current: Some(0),
-                        maximum: held.maximum,
-                    };
-                    setrlimit(Resource::Nofile, none).unwrap();
-                },
-            );
+            // Behind the two syncs of the equal take and the one of the staged result.
+            recorder::on(3, move || {
+                let (current, maximum) = (Some(0), held.maximum);
+                setrlimit(Resource::Nofile, Rlimit { current, maximum }).unwrap();
+            });
             let ended = replied(&request, &completed());
             setrlimit(Resource::Nofile, held).unwrap();
-            recorder::take();
+            assert_eq!(recorder::take()[3].path, request.beside());
             let first = match ended {
                 Ok(()) => "ended".to_owned(),
                 Err(error) => format!("failed, tried again: {}", handed(error)),
@@ -2481,21 +2461,18 @@ mod tests {
             let dir = hold_dir(&format!("take-ridden-{standing}"));
             let request = request_in(&dir, "result.json");
             let holds = dir.join("holds");
+            // The take's last sync, of `holds`: behind the standing file's, or behind those of
+            // the result's directory and of the staged line.
+            let at = if standing { 1 } else { 2 };
             if standing {
                 hold::take(&request).unwrap();
-            }
-            recorder::start(None, None);
-            hold::take(&request).unwrap();
-            let calls = recorder::take();
-            let at = calls.iter().rposition(|call| call.path == holds);
-            let at = at.expect("a sync of holds");
-            if !standing {
-                hold::release(&request).unwrap();
             }
             let command = noted(&dir, 0);
             recorder::start(Some(at), None);
             let applied = application_in(&command, &request, held(10_000));
-            let again = recorder::take().split_off(at + 1);
+            let mut calls = recorder::take();
+            let again = calls.split_off(at + 1);
+            assert_eq!(calls[at].path, holds);
             let staged = |call: &recorder::Call| {
                 let name = call.path.file_name().unwrap_or_default().to_string_lossy();
                 call.path.parent() == Some(&holds) && name.starts_with(".result-staging-")
