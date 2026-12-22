@@ -5,20 +5,24 @@ value and one constant of the result's module: the reader opens the path
 with no wait on a writer, follows a link to a regular file, refuses any other
 entry by its path, and reads one byte above the bound; the parser refuses a
 longer text by `text` with both sizes; the writer lays no longer text, since
-it publishes only what the parser accepts; and the look of `request` at a
-result that stands reads it through `UpdateResult::read`, the library's
-public reader, which adds no public name. The writer's check of a file that
+it publishes only what the parser accepts; and each look of `request` at a
+result, at one that stands ahead of its start and at one behind an update's
+end, reads it through `UpdateResult::read`, the library's public reader. The
+look behind an end prints the bound in its line, so the constant is the one
+public name this adds. The writer's check of a file that
 stands at its path reads at most 262,144 bytes (256 KiB), a second working
 value, and a longer file stands as another's. A constant assertion holds that
-bound above the request's text bound, 196,608 bytes, by a room of 1,024 bytes
-for an instruction's own lines, and above the result's bound. Measured at the
-head: a request at its text's bound, with an id of 200 bytes and the largest
-authority version, lays an owner's instruction of 197,344 bytes for a
-holder's name of 200 bytes and of 197,399 bytes for one of 255 bytes, which
-a holders file may name; the bound stands 64,800 and 64,745 bytes above
-them, and the instruction 791 bytes above the text's bound. A result the
-runtime lays stays under 26 KiB once a holder's name is held to 200 bytes,
-as pull request 89 holds it.
+bound above the request's text bound, 196,608 bytes, by a room of 5,120 bytes,
+4,096 for the directory of the result's path, which an instruction states
+whole, and 1,024 for its own lines, and above the result's bound. Measured at
+the head: a request at its text's bound, with an id of 200 bytes, the result
+`r` and the largest authority version, lays an owner's instruction of 197,355
+bytes and the result's whole path for a holder's name of 200 bytes, the
+longest that a holders file or a request may name, and of 197,410 bytes and
+that path for one of 255 bytes, which both refuse. The longest directory whose
+instruction the system still opens makes each 201,035 bytes, 4,427 above the
+text's bound and 61,109 below the check's. A result the runtime lays stays
+under 26 KiB, since a holder's name holds at most 200 bytes.
 
 A name is a staging name where it begins with `.result-staging-` in any ASCII
 letter case, in every directory; the reader, the writer and a request's
@@ -89,7 +93,8 @@ check reads the instructions as well as the results, and an instruction
 holds the request's `change`, so its bound follows the request's text and
 not the result's. The laying's own second read of a standing instruction,
 behind the check's refusal, is another read, which this change does not
-bound; it waits for the change behind pull request 103. A directory that
+bound; it waits for this issue's second change, behind pull requests 89 and
+103. A directory that
 folds case would join a staging name in
 another letter case to the writer's own, and a request's path spelled as a
 directory read the file under it once made absolute. A refusal that printed

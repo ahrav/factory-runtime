@@ -109,11 +109,11 @@ pub(crate) const STAGING: &str = ".result-staging-";
 
 /// A working value: a result's text holds at most 64 KiB. The reader reads one byte above it and
 /// the parser refuses a longer text by `text`, so the writer, which lays only what the parser
-/// accepts, lays no longer text, and the look of `request` at a result that stands, which reads it
-/// by [`UpdateResult::read`], refuses none that the runtime laid. A result the runtime lays stays
-/// under 26 KiB once a holder's name is held to 200 bytes, as pull request 89 holds it: its
-/// evidence path is one the system opened, of at most 4,096 bytes, each escaped at most six times
-/// over, and its id and the name it gives hold letters, digits, `-` and `_` alone.
+/// accepts, lays no longer text, and each look of `request` at a result, which reads it by
+/// [`UpdateResult::read`], refuses none that the runtime laid. A result the runtime lays stays
+/// under 26 KiB: its evidence path is one the system opened, of at most 4,096 bytes, each escaped
+/// at most six times over, and its id and the name it gives hold letters, digits, `-` and `_`
+/// alone, at most 200 bytes each. It is public for the line in which `request` prints it.
 pub const RESULT_BYTES: usize = 64 * 1024;
 
 /// A working value: the writer's check of a file that stands at its path reads at most 256 KiB,
@@ -123,8 +123,9 @@ pub const RESULT_BYTES: usize = 64 * 1024;
 const STANDING_BYTES: usize = 256 * 1024;
 
 /// The room above the request's text bound that the longest instruction may take, beside the
-/// request's text.
-const INSTRUCTION_ROOM: usize = 1024;
+/// request's text: 4,096 bytes, the system's bound on a path, for the directory that makes the
+/// path in its item `- result: ` absolute, and 1,024 for the instruction's own lines.
+const INSTRUCTION_ROOM: usize = 4096 + 1024;
 
 const _: () = assert!(STANDING_BYTES >= MAX_TEXT_BYTES + INSTRUCTION_ROOM);
 const _: () = assert!(STANDING_BYTES >= RESULT_BYTES);
