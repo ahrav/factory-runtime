@@ -42,7 +42,10 @@ shift 2
 case $version in '' | *[!0-9.]*) usage ;; esac
 is_id() { case $1 in *[!0-9a-f]*) false ;; *) [ ${#1} -eq 40 ] ;; esac; }
 is_id "$commit" || usage
-view=$(git rev-parse --verify --quiet "$ref^{commit}" 2>/dev/null) || {
+# Where no ref has a full name, git takes the name for the end of another ref's.
+standing() { git show-ref --verify --quiet "$1" 2>/dev/null; }
+case $ref in refs/*) standing "$ref" ;; esac &&
+    view=$(git rev-parse --verify --quiet "$ref^{commit}" 2>/dev/null) || {
     printf '%s\n' "status.sh: no commit stands at $ref in this directory's repository" >&2
     exit 2
 }
@@ -124,7 +127,8 @@ formed() {
 printf '%s\n' "view: $view, the commit at $ref, committed $(committed "$view")"
 
 # Is this the release I pinned.
-if tagged=$(git rev-parse --verify --quiet "refs/tags/v$version^{tag}^{commit}" 2>/dev/null); then
+if standing "refs/tags/v$version" &&
+    tagged=$(git rev-parse --verify --quiet "refs/tags/v$version^{tag}^{commit}" 2>/dev/null); then
     if [ "$tagged" = "$commit" ]; then
         echo "release: the tag v$version names the pinned commit $commit"
     else

@@ -111,7 +111,8 @@ at one view, the commit at `refs/remotes/origin/main` or at `--ref`, the table, 
 the reader's target, spelled as "The records" gives a row's `platform`, and is compared byte for
 byte with the `platform` of the row of each kind asked for;
 with no kind it is compared with nothing. The check reads the repository that git names for the
-reader's directory, as the reader's git is configured, and takes no replacement object.
+reader's directory, as the reader's git is configured, and takes no replacement object. A full ref
+name, one that begins with `refs/`, is read exactly, and a short one by git's rules.
 The check prints, each instant as the committer's date
 in UTC with the committer:
 

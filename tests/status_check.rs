@@ -280,6 +280,9 @@ fn a_release_cut_with_its_record_prints_each_line_whole() {
     for (output, _) in world.runs("", &call, 0) {
         assert_eq!(output, due);
     }
+    // Git would take a tag that ends in the full name of the `main` that does not stand.
+    world.git(ANYONE, &["tag", main]);
+    world.runs("", &call[2..], 2);
 }
 
 /// By hand: 23:59:59 on 6 December one hour behind UTC is 00:59:59 on 7 December. The view is a
@@ -409,7 +412,7 @@ fn a_withdrawal_that_breaks_the_tables_form_reads_missing() {
 #[test]
 fn what_does_not_stand_reads_missing() {
     type Plant = fn(&World);
-    let cases: [(&str, &[&str], Plant); 20] = [
+    let cases: [(&str, &[&str], Plant); 21] = [
         ("no table", &[], |world| {
             let table = world.dir.path().join("release/status.tsv");
             fs::remove_file(table).expect("the table is removed");
@@ -496,6 +499,11 @@ fn what_does_not_stand_reads_missing() {
         ("a tag that is not annotated", &[], |world| {
             world.git(ANYONE, &["tag", "-d", "v0.1.0"]);
             world.git(ANYONE, &["tag", "v0.1.0", &world.pin]);
+        }),
+        ("a tag that ends in the tag's full name", &[], |world| {
+            world.git(ANYONE, &["tag", "-d", "v0.1.0"]);
+            let tag = ["tag", "-a", "refs/tags/v0.1.0", "-m", "v0.1.0", &world.pin];
+            world.git(ANYONE, &tag);
         }),
     ];
     for (case, kinds, plant) in cases {
