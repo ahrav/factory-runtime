@@ -113,23 +113,31 @@ impl Case {
     }
 
     /// Starts `allocate` on the file `name`, named as it stands in the case's directory, where the
-    /// command runs, that expects `expect`; its lines go to `<log>.log`.
+    /// command runs, that expects `expect`; its lines go to `<log>.out.log` and `<log>.log`.
     fn allocate(&self, log: &str, name: &str, expect: u64) -> Process {
         let expect = expect.to_string();
         self.start(log, &["allocate", "--file", name, "--expect", &expect])
     }
 
-    /// Runs `allocate` to its end, and returns its status and its printed lines.
+    /// Runs `allocate` to its end, and returns its status and its printed lines, its standard
+    /// output's ahead of its standard error's.
     async fn allocated(&self, log: &str, name: &str, expect: u64, until: Instant) -> (i32, String) {
         let status = self.allocate(log, name, expect).wait(until).await;
-        (status.code().expect("a status"), self.log(log))
+        (status.code().expect("a status"), self.printed(log))
     }
 
-    /// Runs `allocation --out out.json` to its end, and returns its status and its printed lines.
+    /// Runs `allocation --out out.json` to its end, and returns its status and its printed lines,
+    /// its standard output's ahead of its standard error's.
     async fn allocation(&self, log: &str, until: Instant) -> (i32, String) {
         let args = ["allocation", "--out", "out.json"];
         let status = self.start(log, &args).wait(until).await;
-        (status.code().expect("a status"), self.log(log))
+        (status.code().expect("a status"), self.printed(log))
+    }
+
+    /// The lines that the case's process `name` printed, its standard output's ahead of its
+    /// standard error's.
+    fn printed(&self, name: &str) -> String {
+        self.out(name) + &self.log(name)
     }
 
     /// Runs `allocation --out out.json`, which the case fails where it does not end at 0, and
@@ -165,13 +173,17 @@ impl Case {
         rfc3339(time_of(last))
     }
 
-    /// Holds that no printed line of the case and no file at the top of its directory, where the
-    /// allocation's commands write, holds the allocation's id, the namespace or the task queue's
-    /// name.
+    /// Holds that no line that the allocation's commands printed and no other file at the top of
+    /// the case's directory, where those commands write, holds the allocation's id, the namespace
+    /// or the task queue's name. The lines of the worker and of `request` are left out: each says
+    /// at its start which namespace it serves or waits in.
     fn names_none(&self) {
+        let others =
+            ["worker", "request"].map(|name| [format!("{name}.log"), format!("{name}.out.log")]);
         for entry in fs::read_dir(self.dir.path()).expect("list the case's directory") {
             let path = entry.expect("an entry").path();
-            if path.is_dir() {
+            let name = path.file_name().and_then(|name| name.to_str());
+            if path.is_dir() || others.iter().flatten().any(|other| name == Some(other)) {
                 continue;
             }
             let text = fs::read_to_string(&path).expect("read a file of the case");
@@ -227,7 +239,7 @@ async fn of_two_changes_that_expect_version_0_one_stands_and_the_other_is_refuse
     for (process, (name, _)) in sent.iter_mut().zip(numbers) {
         let status = process.wait(until).await.code();
         assert_eq!(
-            (status, case.log(&format!("{name}-0"))),
+            (status, case.printed(&format!("{name}-0"))),
             (Some(3), NO_OUTCOME.into())
         );
     }
