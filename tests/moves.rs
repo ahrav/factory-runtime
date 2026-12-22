@@ -170,6 +170,32 @@ fn the_refusal_behind_the_handoff_names_no_deadline_that_moves_the_duty() {
     assert!(refused.contains(words), "{refused}");
 }
 
+/// What the refusal promises is so. At the count the answer of the one who holds the duty still
+/// counts and opens its application, and the deadline of the duty still hands the duty to the
+/// successor: the record's own step reads no count. Over the open application the refusal names
+/// that stage as what remains, where the answer has counted, and gives what the record opened
+/// by its kind, one application and no read. Rejects a count that the record's step reads for
+/// an answer or for the handoff, applications given as reads, and a refusal that names as what
+/// remains an answer that has counted.
+#[test]
+fn at_the_count_the_answer_still_counts_and_the_deadline_still_hands_the_duty_on() {
+    let mut record = Record::accept(quote_dense(), at(0));
+    for _ in 0..55 {
+        record = moved(record);
+    }
+    let record = returned(record);
+    assert!(room(&record).is_err());
+    let answered = answered(record.clone());
+    assert_eq!(answered.opened_actions(), [55, 1, 0]);
+    let refused = room(&answered).expect_err("the count stands over the application");
+    let words = "and the record opened 55 installs, 1 applications and 0 reads; the duty stays at \
+                 version 56, no deadline moves it on, and what remains is the application that \
+                 is open or the deadline of the request";
+    assert!(refused.ends_with(words), "{refused}");
+    let handed = record::task(record, Vec::new(), at(20));
+    assert_eq!((handed.version(), handed.holder()), (57, Some("lin")));
+}
+
 /// A move whose install was tried again counts for each try: 53 moves with the last install's
 /// second try, 1 second behind its failure, are 54, and one move more reaches the count at
 /// version 55. Rejects a count of the versions.
