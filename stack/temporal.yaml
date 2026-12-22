@@ -6,7 +6,7 @@
 # no pprof and no metrics block, whose listeners would stand outside check.sh's ten ports, no
 # archival, and one path: that of the dynamic configuration stack/dynamic.yaml, which check.sh
 # names in STACK_DYNAMIC_CONFIG. check.sh creates the two databases and their schemas in its
-# step 7.
+# step 8.
 log:
   stdout: true
   level: info
