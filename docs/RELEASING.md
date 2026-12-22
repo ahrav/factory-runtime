@@ -132,14 +132,15 @@ One pull request cuts a release, on `main`:
 8. The landing, by a merge commit, so that the commit the records name stands in `main`'s history
    below the landing; a squash or a rebase leaves it out of that history.
 
-**The notes** hold what the release holds by path; what was not run; its performance, or "not
+**The notes** hold what the release holds by path; what was not run; where the figures of its
+performance stand, a pull request's body or the release's text on the review host, or "not
 measured at this revision" with the pull request that brings the first baseline; each condition
 of a release that its capability does not meet, with what brings it; what else is no part of
 it; the issues that stand open and concern the released code; the versions and licenses, by
-`docs/VERSIONS.md`; the license; and that a release grants no use. They hold no count and no
-commit id: no file can state a run at the commit that holds it. The runs stand in the release's
-records, which name the commit below their own, in the record of the clean checkout and in the
-release's text on the review host.
+`docs/VERSIONS.md`; the license; and that a release grants no use. They hold no count, no
+measured figure and no commit id: no file can state a run at the commit that holds it. The runs
+stand in the release's records, which name the commit below their own, in the record of the clean
+checkout and in the release's text on the review host.
 
 ## Behind the landing
 
