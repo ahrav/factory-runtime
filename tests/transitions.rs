@@ -2586,39 +2586,52 @@ fn an_end_of_an_entry_that_its_own_batch_opened_is_passed_over() {
     assert_eq!(later.result(), Some(&Ok(evidence("present"))));
 }
 
-/// Group 2: an acceptance whose request's deadline is no moment that the system's time holds is
-/// refused by that field, and the last one that fits is taken, with both timers named at their
-/// due moments; an attempt that fails in the last second of that time is followed at once, since
-/// no moment stands a second behind it. An acceptance at the SDK's default start, 1970, finds the
-/// deadline spent in its first task and fails the assignment with its reply open. Rejects a
-/// record that takes the first acceptance and panics as it names what it keeps open.
+/// Group 2: an acceptance is refused by `deadline_seconds` where 2 seconds, the longest wait for
+/// a next attempt, behind its request's deadline is no moment that the system's time holds. The
+/// last one that fits is taken, with both timers named at their due moments, and an install that
+/// fails twice inside the last two seconds of its deadline waits for the last moments that stand.
+/// An acceptance at the SDK's default start, 1970, finds the deadline spent in its first task
+/// and fails the assignment with its reply open. Rejects a record that takes the first
+/// acceptance and panics as it names what it keeps open, and a check of the deadline alone, under
+/// which the second wait panics.
 #[test]
 fn an_acceptance_whose_deadline_is_no_moment_is_refused() {
     let last = UNIX_EPOCH + Duration::new(i64::MAX as u64, 999_999_999);
     let before = |seconds| last - Duration::from_secs(seconds);
     assert_eq!(last.checked_add(Duration::from_nanos(1)), None);
-    for seconds in [10, DEADLINE_SECONDS - 1] {
+    let longest = 2;
+    for seconds in [10, DEADLINE_SECONDS + longest - 1] {
         let refused =
             Record::accept(request(), before(seconds)).map(|record| record::open(&record));
         let refused = refused.expect_err("the deadline is no moment");
         assert_eq!(refused.field(), Some("deadline_seconds"), "{refused}");
     }
-    let fits = Record::accept(request(), before(DEADLINE_SECONDS)).expect("the deadline fits");
+    let accepted_at = before(DEADLINE_SECONDS + longest);
+    let fits = Record::accept(request(), accepted_at).expect("the deadline and a wait fit");
     let timer = |deadline, due| Open::Timer { deadline, due };
+    let (deadline, duty) = (
+        before(longest),
+        accepted_at + Duration::from_secs(DUTY_SECONDS),
+    );
     let timers = [
-        timer(Deadline::Request, last),
-        timer(Deadline::Duty, before(DEADLINE_SECONDS - DUTY_SECONDS)),
+        timer(Deadline::Request, deadline),
+        timer(Deadline::Duty, duty),
     ];
     assert_eq!(record::open(&fits)[..2], timers);
-    let nearly = last - Duration::from_nanos(1);
-    let moving = record::task(fits, Vec::new(), nearly);
-    let install = record::open(&moving)[1].clone();
-    let Open::Install { number, .. } = install else {
-        panic!("no install is open: {install:?}");
-    };
-    let failed = record::task(moving, vec![installed(number, Acted::Failed(None))], nearly);
-    let retried = matches!(record::open(&failed)[1], Open::Install { .. });
-    assert!(retried, "{:?}", record::open(&failed));
+    // The handoff at the duty's deadline opens the install that fails.
+    let failed = |number| vec![installed(number, Acted::Failed(None))];
+    let (once, retried, twice) = (
+        deadline - Duration::from_millis(1500),
+        deadline - Duration::from_millis(500),
+        deadline - Duration::from_nanos(1),
+    );
+    let moving = record::task(fits, Vec::new(), duty);
+    let waiting = record::task(moving, failed(1), once);
+    assert_eq!(record::open(&waiting)[1..], [attempt(retried)]);
+    let again = record::task(waiting, Vec::new(), retried);
+    let waiting = record::task(again, failed(2), twice);
+    let end = last - Duration::from_nanos(1);
+    assert_eq!(record::open(&waiting)[1..], [attempt(end)]);
 
     let default = Record::accept(request(), UNIX_EPOCH).expect("the deadline fits");
     let spent = record::task(default, vec![answer(OWNER)], at(0));

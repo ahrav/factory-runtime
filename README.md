@@ -467,7 +467,9 @@ tried to within one second of it. A refusal that names the path itself, as a dir
 name, is tried until its holder's deadline and no further. A reply's system error that time does
 not cure keeps the update open until it is ended from outside. While a result waits for its
 disk the duty is outside a safe pause. An update that v0.1.0 resolved from a holders file to a
-name of over 200 bytes replays on this build, as one run between the two showed; this build's
+name of over 200 bytes does not replay on this build: the record holds a resolved pair to the
+holders' rules, and fails the assignment where v0.1.0 laid an instruction, so a worker of v0.1.0
+carries that update on; this build's
 worker refuses such a holders file at its start. An update that v0.1.0 moved by a transfer over
 an open application or an open verification, its install returned, does not replay on this build:
 [docs/UPGRADING.md](docs/UPGRADING.md) gives its signs and the way back. The record's timers are

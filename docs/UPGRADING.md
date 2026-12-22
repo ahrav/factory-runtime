@@ -38,6 +38,12 @@ to the successor, and the request's fails the update at its open stage, which a 
 `application` for an assignment behind one. An answer sent meanwhile counts from that task, where
 the duty still waits for it.
 
+Two further updates that a worker of an earlier build carried on do not replay on this one. One
+whose address v0.1.0 resolved from a holders file to a name of over 200 bytes: this build holds
+the resolved pair to the holders' rules and fails the assignment, where the earlier build laid an
+instruction. And one that counted an answer that gives its name or its version twice, which
+`answer` never sends: this build refuses it. The signs and the way back are those above.
+
 An install whose attempts are spent leaves its duty `moving`; under the rule the update fails at
 its request's deadline under the build that started it, unless the duty moves on first. Against
 the rule, a later build counts the three failed runs of v0.1.0's install as one attempt spent: at
