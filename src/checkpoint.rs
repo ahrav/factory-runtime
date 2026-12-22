@@ -269,7 +269,9 @@ pub fn check(dir: &Path) -> Result<Record, String> {
 /// what moves the duty on, where an open duty keeps nothing but timers open; and `none` with how
 /// the duty ended and the result's path where nothing stays open. `none`
 /// speaks of the read-out: where the reply ended with no result,
-/// the read-out holds none, and the line says so, with no cause and nothing of the disk. The line
+/// the read-out holds none, and the line says so, with no cause and nothing of the disk. Where the
+/// duty failed with its effect unread, the line says so and that the target is read ahead of any
+/// further request. The line
 /// `revision:` gives the target's revision, or that none was read, and one line `open:` follows
 /// for each item the record keeps open, in the order of [`record::open`]. The record's texts in
 /// these lines show each control character escaped, so a revision or a path opens no line.
@@ -317,6 +319,13 @@ pub fn next(
         Some(Err((stage, _))) => format!("failed at {}", stage.name()),
         _ => "completed".to_owned(),
     };
+    let unread = match record.result() {
+        Some(Err((_, Some(record::Stated::Unread)))) => {
+            "; the effect is unread, which says nothing of the target: read the target ahead of \
+             any further request"
+        }
+        _ => "",
+    };
     let action = match open.iter().find(|item| !matches!(item, Open::Timer { .. })) {
         Some(item @ (Open::Answer | Open::Lay { .. })) => {
             let version = record.version();
@@ -346,9 +355,10 @@ pub fn next(
         // An open duty that keeps nothing but its timers open moves to a version whose installs
         // spent their attempts, and `none` would read as closed.
         None if record.stage().is_some() => record.stalled(),
-        None if record.replied() == Some(true) => format!("none {ended} {result}"),
+        None if record.replied() == Some(true) => format!("none {ended} {result}{unread}"),
         None => format!(
-            "none {ended} {result}; the record holds no result, since the reply ended without one"
+            "none {ended} {result}; the record holds no result, since the reply ended without \
+             one{unread}"
         ),
     };
     let revision = shown(record.target_revision().unwrap_or("none read"));

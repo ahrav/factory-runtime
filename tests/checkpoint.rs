@@ -945,7 +945,9 @@ fn a_closed_duty_whose_reply_ended_prints_none_with_the_result_and_the_revision(
     let dir = checkpoint(&failed_verification(), &copies);
     printed(
         &next(dir.path(), &[]),
-        "request: form-1\nnext: none failed at verification /updates/result.json\nrevision: 4f2c\n",
+        "request: form-1\nnext: none failed at verification /updates/result.json; the effect is \
+         unread, which says nothing of the target: read the target ahead of any further request\n\
+         revision: 4f2c\n",
     );
     // A duty whose laying failed names no file: its checkpoint holds no copy, and reads the same
     // with no `files/` directory.
@@ -994,6 +996,49 @@ fn a_closed_duty_whose_reply_ended_prints_none_with_the_result_and_the_revision(
         .collect();
     let dir = checkpoint(&moved(&closed_in_the_assignment(None)), &copies);
     printed(&next(dir.path(), &[]), &moved(spent));
+}
+
+/// Group 3: a duty that the request's deadline closed over its open application. Where the close's
+/// Group 3: a duty closed over its open application. Where the close's install did not return, the
+/// line says that the effect is unread and that the target is read first, whether the reply wrote
+/// the result or ended without one; where the close's read found the change absent, it does not.
+/// Rejects a line that reads as leave to ask for the change again, one that says it for a written
+/// result alone, and one that says it for every failed duty.
+#[test]
+fn none_over_an_unread_effect_says_that_the_target_is_read_first() {
+    let at = moment("2026-01-01T00:02:00.000Z");
+    let installed = |ended| Event::Installed { number: 2, ended };
+    let lost = || installed(Acted::Unknown("it missed its heartbeat".to_owned()));
+    let absent = Read::Failed(Some(Reading {
+        evidence: VERIFIED_MD.0.into(),
+        revision: None,
+        found: Some("absent".to_owned()),
+    }));
+    let returned = installed(Acted::Completed(INSTALLED_MD.0.into()));
+    let read = Event::Verified {
+        number: 3,
+        ended: absent,
+    };
+    let unread = "; the effect is unread, which says nothing of the target: read the target \
+                  ahead of any further request";
+    let unwritten = "; the record holds no result, since the reply ended without one";
+    for (close, ok, words) in [
+        (vec![lost()], true, unread.to_owned()),
+        (vec![lost()], false, format!("{unwritten}{unread}")),
+        (vec![returned, read], true, String::new()),
+    ] {
+        let start = Record::read_in(&awaiting()).expect("the awaited answer reads in");
+        let answered = Event::answer_of(br#"{"name": "ada"}"#);
+        let start = record::task(start, vec![answered], moment("2026-01-01T00:00:02.000Z"));
+        let deadline = [Event::Due(record::Deadline::Request)].into_iter();
+        let events = deadline.chain(close).chain([Event::Replied { ok }]);
+        let built = events.fold(start, |record, event| record::task(record, vec![event], at));
+        let copies = [ADA_MD, INSTALLED_MD, VERIFIED_MD];
+        let dir = checkpoint(&built.read_out(), &copies[..built.files().len()]);
+        let line = format!("next: none failed at application /updates/result.json{words}");
+        let lines = format!("request: form-1\n{line}\nrevision: none read\n");
+        printed(&next(dir.path(), &[]), &lines);
+    }
 }
 
 /// Group 3: a record outside a safe pause is refused with the open item named: the resolution
@@ -4632,8 +4677,9 @@ async fn a_failed_duty_over_an_application_of_unknown_end_is_read_and_exported()
             (built.result(), built.replied()),
             (Some(&unread), Some(true))
         );
-        let lines = "request: form-1\nnext: none failed at application /updates/result.json\n\
-            revision: none read\n";
+        let lines = "request: form-1\nnext: none failed at application /updates/result.json; the \
+            effect is unread, which says nothing of the target: read the target ahead of any \
+            further request\nrevision: none read\n";
         read_and_exported(&built.read_out(), copies, lines).await;
     }
 }

@@ -385,7 +385,10 @@ read-out of a closed duty holds no `result`, the line says that the record holds
 reply ended without one, and names no cause. It says so also where a file stands at the result's
 path, since a reply can publish its file and end with no acknowledgement of it; the operator
 reads the result's path
-(`a_closed_duty_whose_reply_ended_prints_none_with_the_result_and_the_revision`).
+(`a_closed_duty_whose_reply_ended_prints_none_with_the_result_and_the_revision`). Where the duty
+failed with its effect `unread`, the line says so, and that the target is read ahead of any
+further request: such a result says nothing of the target, which can still change while an
+applier runs (`none_over_an_unread_effect_says_that_the_target_is_read_first`).
 
 `next` ends at status 0 where it printed, at status 1 with one line on the error stream and
 nothing on the output where it refuses, at status 1 with one line where its lines cannot be
