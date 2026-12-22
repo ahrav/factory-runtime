@@ -95,13 +95,17 @@ The rollback is the same order with the two builds' parts exchanged: no update t
 build started stands open ahead of the earlier build's first poll, and behind it the first
 update that the earlier build carries is read the same way. A worker that was killed, or that
 ended by another cause, leaves its updates open until a worker of the namespace runs: a worker of
-the build that started them starts again and carries them to their end ahead of the move.
+the build that started them starts again and carries them to their end ahead of the move. Each
+script a worker starts is the leader of a process group of its own, which that worker kills at
+the script's end or at its 60 seconds; behind a killed worker nothing ends a script it started,
+so ahead of the move the factory sees that no script which that worker started still runs.
 
 ## A factory's own acts
 
 The runtime runs none of these: holding back the assignments of a target and its requests
 across the move; ending each open update, by an answer or its deadline; reading at its engine
 that no update stands open on the workflow's queue and that no worker of the build it leaves
-polls it; stopping and starting the workers on its hosts, and moving its clients and the readers
+polls it; seeing behind a killed worker that no script it started still runs; stopping and
+starting the workers on its hosts, and moving its clients and the readers
 of its result files with them; reversing a handoff to its existing path; and the export of a
 duty at a safe pause, whose checkpoint [docs/MIGRATION.md](MIGRATION.md) states.
