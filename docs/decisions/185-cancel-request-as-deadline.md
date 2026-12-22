@@ -4,8 +4,10 @@
 one event, once. Where a stage runs, the event fails that stage as a task at the request's deadline
 does, and it changes nothing else: an assignment with no application behind it replies at once,
 and over an action that is open or of uncertain end the update closes, by the next version's
-install, the read and the reply. Every activity takes a cancellation token of its own, beside the
-timers and the waits that have one, so the request reaches nothing but the record. In its task the
+install, the read and the reply. Every activity takes a cancellation token that is not the run's, as the
+timers and the waits do, so the request reaches nothing but the record. This changes the entry on the token of a dropped run's
+activities (issue 176), whose one token was a child of the run's: it has no parent now, which frees
+a dropped run as well. In its task the
 event stands behind the answers and the transfers, which the engine hands over first, and ahead of
 the ends; with no message in its task it stands ahead of a handoff that is due. Where an answer of
 its own task counted and no application started, the failed stage is the assignment. In a first task

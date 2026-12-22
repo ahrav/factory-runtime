@@ -3,7 +3,8 @@
 //! stands against the sentence of `docs/contract/v0.md`, part 2, on the task that reads an
 //! answer and the README's that reading a record changes nothing in the record; the second, with
 //! no answer at all, against the README's first outcome: the update finishes also where nobody
-//! responds.
+//! responds. The third holds the first's condition with more reads under way than the worker has
+//! rooms for a run (issue #155).
 
 use super::transfer::{answers, owned, versions};
 use super::*;
@@ -152,4 +153,71 @@ async fn a_read_under_way_at_the_duty_timer_leaves_the_update_to_end_at_its_dead
     assert_eq!(out["result"], written);
     let handoff = owned(&[(1, "ada", "accepted"), (2, "lin", "deadline")]);
     assert_eq!(versions(&out), handoff);
+}
+
+/// How many reads the third case leaves under way: more than the worker's rooms for a run.
+const READS: usize = 8;
+
+/// The first case with eight reads of the record under way in place of one. The worker is
+/// killed behind the owner's instruction; eight `record` commands are started and wait for a
+/// worker; the owner answers, 2 seconds later and ahead of the duty's deadline; the duty's timer
+/// fires; and a second worker starts, whose rooms for a run take the reads and the task by turns.
+/// By the contract's part 2 the owner's answer counts for nothing, since the task that reads it
+/// comes behind the duty's deadline, and by the README no read changes the record: the duty
+/// stands at version 2 with the successor by the cause `deadline`, and the owner's answer is
+/// `refused`. Rejects a worker that keeps a run between tasks in its rooms, where a room that
+/// served a read takes the task behind it: the read's pass hands that room's run the answer and
+/// the timer's end at the time of the task before, and the task counts the owner's answer. With
+/// several rooms the first case rejects such a worker only where its one read and the task reach
+/// one room.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn reads_under_way_in_every_room_leave_the_owners_answer_behind_the_duty_deadline_refused() {
+    let id = "reads-under-way";
+    let mut case = Case::new(Some(&request(id, 8, 60)), None).await;
+    let (duty, deadline) = case.deadlines();
+    let (_request, started, _) = case.request();
+    let far = started + deadline;
+    case.instruction(id, "ada", far).await;
+    case.reached(id, EventType::WorkflowTaskCompleted, 2, far)
+        .await;
+    drop(case.worker.take().expect("the case's worker"));
+
+    let read = |k: usize| {
+        let out = format!("read-{k}.json");
+        case.start(
+            &format!("read-{k}"),
+            &["record", "--request", id, "--out", &out],
+        )
+    };
+    let mut reads: Vec<Process> = (0..READS).map(read).collect();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(case.answer(id, "ada", far).await.success());
+    assert!(
+        started.elapsed() < duty,
+        "the answer went out behind the deadline"
+    );
+    case.reached(id, EventType::TimerFired, 1, far).await;
+    for read in &mut reads {
+        let waits = read.child.try_wait().expect("look at a read").is_none();
+        assert!(waits, "a read ended ahead of the second worker's start");
+    }
+    case.start_worker();
+    for read in &mut reads {
+        let status = read.wait(far).await;
+        assert!(status.success(), "a read under way ended with {status}");
+    }
+    case.reached(id, EventType::WorkflowTaskCompleted, 3, far)
+        .await;
+
+    let (status, bytes) = case.record(id, "record.json", far).await;
+    assert!(
+        status.success(),
+        "record ended with {status} behind the task"
+    );
+    let out: Value = serde_json::from_slice(&bytes.expect("the record's file stands"))
+        .expect("the record is one JSON object");
+    let handoff = owned(&[(1, "ada", "accepted"), (2, "lin", "deadline")]);
+    assert_eq!(versions(&out), handoff);
+    assert_eq!(answers(&out), [("ada".to_owned(), "refused".to_owned())]);
 }

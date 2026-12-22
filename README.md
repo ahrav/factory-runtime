@@ -80,20 +80,25 @@ it starts the scripts in its own working directory. It splits each command into 
 space, so a script is named by a path free of blanks. It keeps no run of a workflow between tasks:
 each workflow task replays the update's history whole, at the tasks' own times, so an answer, a
 timer's end or an activity's end is judged in the task that reads it also where a read of the
-record reached a worker ahead of that task. The price is time on a long history, and the worker
-holds one update's run at a time, so its updates' tasks and reads take turns. A turn costs the
-update's whole history, which the worker replays for each task, and the history grows with each
-move of the duty and holds the request's text once, in its first event, which each step reads back
-from the engine. One task's
-time grows faster than the history's events do; inside the engine's bound of 2,000 transfers of
-one duty an update still completes and no task is handed out twice. An answer waits for its turn
-inside the duty's deadline, so on a worker that many long updates share an answer given in time
-can be read behind the deadline, where it counts for nothing; an operator who moves many duties
-under large requests starts more workers. A read of an update costs the worker a replay of the
-whole history, as a task does, so each `record` of a long update costs what one of its tasks
-costs, and a server with its default matcher serves waiting reads ahead of queued tasks: many
-loops of `record` on long updates can hold a worker's tasks back past a duty's deadline, so a
-monitor reads one record at a time. One host's runs of these costs stand on issue 122.
+record reached a worker ahead of that task. The price is time on a long history. The worker serves
+up to 4 runs at once, each in a room of its own that takes one workflow task or read at a time
+and keeps its run only for that task or read. A room takes its next task as it reports the last,
+so a task taken in that moment waits in the room for the last run's eviction alone, and the
+others wait on the server for a free room, where no start-to-close timeout of theirs runs: reads
+of one update no longer hold the other updates' tasks in the worker's hands. A task or a read
+costs the update's whole history, which its room replays for each, and the history grows with
+each move of the duty and holds the request's text once, in its first event, which each step reads
+back from the engine. One task's time grows faster than the history's events do; inside the
+engine's bound of 2,000
+transfers of one duty an update still completes and no task is handed out twice. An answer's task
+waits for a free room inside the duty's deadline, so on a worker whose rooms long updates fill an
+answer given in time can be read behind the deadline, where it counts for nothing; an operator
+who moves many duties under large requests starts more workers. A read of an update costs its
+room a replay of the whole history, as a task does, so each `record` of a long update costs what
+one of its tasks costs, and a server with its default matcher serves waiting reads ahead of
+queued tasks: more loops of `record` on long updates than the worker has rooms can hold its tasks
+back past a duty's deadline, so a monitor reads one record at a time. One host's runs of these
+costs, on a worker of one room, stand on issue 122.
 The worker installs its
 handlers of SIGTERM, SIGINT and SIGHUP behind its connection, one by one, as part 6 of
 `docs/contract/v0.md` states: once its own handler stands, each of these signals asks it to drain,
@@ -139,8 +144,13 @@ inside the duty can be read behind the duty's deadline, where it counts for noth
 goes to the successor. Behind an outage of the engine's server the worker takes its next task up
 to 10 seconds late, the client library's pause between two polls.
 
+Behind each task the worker frees the run that it built for the task, with the request that the run
+carries, so its memory does not grow with the tasks it handles; a stack case holds it so while an
+application is open.
+
 The stop relies on the server's dynamic configuration key
-`frontend.enableCancelWorkerPollsOnShutdown`, which the local stack sets. A worker reads it once,
+`frontend.enableCancelWorkerPollsOnShutdown`, which the local stack sets. Each of the worker's
+rooms reads it once,
 at its start, as a capability of its namespace, so the key stands ahead of the workers' start.
 Without the key the worker ends its polls at the signal, and an activity task that the engine
 handed to one of them in that moment can be lost: the worker ends at status 0 with the task
@@ -149,13 +159,15 @@ seconds for a script; behind it a verification takes its next attempt where one 
 application, which has one attempt, fails the update with no applier run. With the key the
 server ends the worker's polls, and the worker runs and reports a task that reached it through
 one of them. A task handed out in the moment in which the server ends the polls can still be
-lost, since the SDK takes the first poll that the server ended as the end of them all. With the
-key the worker ends once the server has ended its polls, which the worker asks for in one call
-that the SDK does not repeat: where the server does not take that call, the polls stand until
-they end by themselves, and the SDK takes the first of them that ends with no task, by its expiry
-as by a cancellation, as the end of its stream of activity tasks. A task that reached the worker
-ahead of that end is run, also one that the engine handed out behind the signal, and a task that
-the engine hands to another standing poll behind it is neither run nor given back. A poll that
+lost, since the SDK takes the first poll of a room that the server ended as the end of that room's
+polls; the worker lets each other room go on to its own end and waits for them all. With the
+key the worker ends once the server has ended the polls of every room, which each room asks for
+in one call that the SDK does not repeat: where the server does not take a room's call, that
+room's polls stand until they end by themselves, and the SDK takes the first of them that ends
+with no task, by its expiry as by a cancellation, as the end of that room's stream of activity
+tasks. A task that reached the worker ahead of that end is run, also one that the engine handed
+out behind the signal, and a task that the engine hands to another standing poll of that room
+behind it is neither run nor given back. A poll that
 ends with an error that the SDK retries is sent again, with no bound, also to a server that
 answers: a stopped worker whose server answers each poll with such an error does not end by
 itself, and such a poll can take a task handed out behind the signal. While the server does not
@@ -476,8 +488,9 @@ each from the completion of the
 task that starts it, as it counts an activity's timeout, so a timer carries the same lag as an
 attempt's bound above, and a task that completes late can put the duty's wake behind the
 request's deadline, which then closes the assignment with no turn of the successor. An attempt
-blocked in a file call that never returns keeps its activity slot, and a worker whose 100 slots
-are held starts no activity until it is started again. A directory under `runs` that takes no
+blocked in a file call that never returns keeps the activity slot of the room that runs it, and a
+room whose 25 slots are held starts no activity until the worker is started again, while a room
+with a free slot still does. A directory under `runs` that takes no
 name for longer than an action's attempts fails the update at its stage, with the effect that
 the read states, and a command that cannot start is counted as an attempt. An install or a read
 that the record no longer names is left to run: while the update waits for its reply,
@@ -840,8 +853,13 @@ how and when the engine ended it and that nothing the record names open is waite
 at status 1, and where no record came its line at status 3 says that the engine ended it; where
 the engine gives no word, it ends at status 3. A read of an update, open or closed, costs
 the worker a replay of the update's whole history, as a task does, so its time grows with the
-history, and it takes its turn with the worker's tasks within the call timeout of 15 seconds ("The
-worker and its stop"). An operator whose many reads hold a worker's tasks back can set the server's
+history, and it waits for one of the worker's rooms and holds it within the call timeout of 15
+seconds ("The worker and its stop"). Reads that overlap take one of the worker's rooms each, and
+the tasks of other updates wait on the server for a free room: the reads of one update no longer
+hold them in the worker's hands. While more reads overlap than the worker has rooms, the server
+can hand a room that frees another read ahead of such a task, whose duty's and request's deadlines
+run on; a monitor that waits for each read to end before it sends the next takes one room. An
+operator whose many reads hold a worker's tasks back can set the server's
 dynamic configuration key `matching.useNewMatcher` to `false`, at the cost of the server's
 priority and fairness matching, which no command of the runtime uses; the runtime does not
 require the key, and the local stack does not set it. A record whose answer,
@@ -853,7 +871,7 @@ times passes that cap, and `record` then ends at status 1 while the update itsel
 completes, a limit of this build that a later change lifts; one host's runs stand on issue 127.
 A read that
 meets an open task travels, answer or refusal, in that task's message, and the update goes on where
-its own commands and the transfers that task takes leave that room in the pinned stack's 4 MiB a
+its own commands and the transfers that task takes leave space for it in the pinned stack's 4 MiB a
 message, with one query buffered for an update; `docs/DECISIONS.md` gives the measured sizes.
 Ahead of any staging `record` checks `--out` in this order: against the result, against the three
 directories the runtime writes beside it, and for a reserved staging name. An `--out` gets the
@@ -1114,6 +1132,7 @@ states no value.
   reply and a resolution, which have no count: part 5, "The time and the attempts".
 - The bound of the close's install and read: part 5, "The close".
 - How many activities a worker runs at once: part 5, "How many at once".
+- How many runs a worker serves at once: "The worker and its stop" above.
 - The seconds of one dial of the server: part 6, "The two environment variables".
 - A workflow task's timeout behind a worker's stop: part 6, "`worker`", and "The worker and its
   stop" above.
@@ -1186,6 +1205,9 @@ needs the programs of the last two of the prerequisites below, `mkfifo` and `set
 - an answer that waits with the start;
 - the record read out at three moments;
 - a read of it under way behind a killed worker, across an answer and across the duty's timer;
+- eight such reads across an answer;
+- ten readers of a long update in a loop beside the shipped example, none of whose tasks times
+  out, and three such readers, beside which it completes as well;
 - directories that the file system closes for some seconds or to a deadline;
 - entries that stand at a publication's name;
 - a `request` that ends over an open update;
