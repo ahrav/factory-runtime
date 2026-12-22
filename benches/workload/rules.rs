@@ -37,7 +37,7 @@ pub const THRESHOLD: f64 = 0.1;
 /// two, one behind the other, before a run is invalid.
 pub const CLOCK_MS: u64 = 5;
 
-/// The most a file's change time stands behind the wall clock at the change: the kernel stamps a
+/// The most a file's change time stands ahead of the wall clock at the change: the kernel stamps a
 /// file on its coarse clock, which moves once a tick, and a kernel of 100 ticks a second, the
 /// slowest that Linux offers on arm64 and amd64, ticks each 10 ms.
 pub const TICK_MS: u64 = 10;
@@ -196,7 +196,8 @@ pub fn worse(name: &str) -> Option<Worse> {
 /// identifier and the scenario are text and the parameters an object; each count is a whole number
 /// of 0 or more, the four that every line holds among them; each figure is empty or a number of 0
 /// or more, finite as every number the parser takes; and the counts and the figures have the
-/// names of the command's first line, `first`, so every row of a report stands over the same runs.
+/// names of the command's first line, `first`, so every run holds each row's name, with a value or
+/// an empty one.
 pub fn whole(line: &Value, first: Option<&Value>) -> Result<(), String> {
     for key in ["workload", "scenario"] {
         if !line[key].is_string() {

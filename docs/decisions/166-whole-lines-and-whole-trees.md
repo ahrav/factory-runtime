@@ -10,7 +10,8 @@ ends with the run and the reason named and no figure. The check reads the
 line as it stands; no typed record of it is made. A figure's row says how
 many of an arm's runs hold a value where a run holds none. A recovery in
 which the result of an update open at the kill appeared ahead of the kill by
-more than a tick of the files' clock, 10 ms, is invalid. `./bench.sh
+more than a tick of the files' clock, 10 ms, is invalid; one ahead by no
+more reads as at the kill. `./bench.sh
 --against` compares a cached tree with its commit's archive ahead of every
 build and behind every laying, by the files' content and by the names, and
 passes over modes, owners and times; a tree that differs goes with its build
@@ -25,12 +26,14 @@ union of every line's names would print a row over fewer runs than it seems
 to stand on. No figure is negative, for each is a time, a rate or a size, and
 the parser refuses a number out of a float's range. The kill is read on the
 clock itself and a file's change time on the kernel's coarse clock, which can
-stand a tick behind, so a check with no allowance could refuse a result of
+stand a tick ahead of it, so a check with no allowance could refuse a result of
 the kill's own moment. A laid file takes its owner from the user who lays it
 and its mode through that user's umask, so either can differ from the
 archive's in a tree that nobody changed. Each of the repairs refuses a line,
-a run or a tree, or states a count, and none moves a figure of a valid run,
-so arms on both sides of this change compare.
+a run or a tree, or states a count, and none moves a figure of a run that the
+earlier harness took, so arms on both sides of this change compare; a run
+whose latest open result stands inside the tick ahead of the kill, which that
+harness refused as reversed times, now reads 0 s to its last result.
 
 **What would change it:** a scenario whose figure can be negative, or whose
 runs hold different figures by design; a kernel whose tick is longer than

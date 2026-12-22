@@ -66,7 +66,7 @@ or sets another.
 - The bound on the clocks' drift: 5 ms between two readings of the watch, 100 ms apart.
 - The grace of the wait for results: 60 seconds behind a request's deadline, counted from its
   acceptance.
-- The files' tick: 10 ms, the most a file's change time stands behind the wall clock at the
+- The files' tick: 10 ms, the most a file's change time stands ahead of the wall clock at the
   change, on a kernel of 100 ticks a second, the slowest that Linux offers on arm64 and amd64.
 - The idle window, `--seconds` of `idle`: 60 seconds from the instruction's appearance.
 - The recovery's rate, `--rate` of `recovery`: 8 updates a second.
