@@ -498,6 +498,23 @@ fn the_version_names_the_commit_that_the_builds_environment_named() {
     assert!(output.stderr.is_empty());
 }
 
+/// `TOKIO_WORKER_THREADS=0` makes Tokio panic during runtime startup.
+#[test]
+fn the_version_is_told_ahead_of_the_runtimes_start() {
+    let run = |args: &[&str]| {
+        let mut command = command(args);
+        command.env("TOKIO_WORKER_THREADS", "0");
+        command.output().expect("run the binary")
+    };
+    let told = run(&["--version"]);
+    assert_eq!(told.status.code(), Some(0));
+    let package = concat!("factory-runtime ", env!("CARGO_PKG_VERSION"));
+    assert!(told.stdout.starts_with(package.as_bytes()), "{told:?}");
+    let misuse = run(&["--version", "extra"]);
+    assert_eq!(misuse.status.code(), Some(2));
+    assert!(misuse.stderr.starts_with(b"usage:"), "{misuse:?}");
+}
+
 /// The two options of `worker` and of `answer` are taken in either order: each command goes on
 /// to the connection, which the unset address ends at status 1. Rejects a command that takes
 /// the options in the usage's order alone, which ends at status 2.
