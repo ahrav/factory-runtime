@@ -166,11 +166,12 @@ impl Activities {
     }
 
     /// Lays the instruction of the holder the record names: the owner, the successor, or another
-    /// name a transfer took. It heartbeats until its write ends.
+    /// name a transfer took, by [`written`].
     #[activity]
     pub fn assign(ctx: ActivityContext, input: Assignment) -> Result<(), ActivityError> {
-        let request = &admit(input.file).map_err(classified)?;
-        heartbeating(&ctx, || assigned(request, &input.name, input.version))
+        written(&ctx, input.file, |request| {
+            assigned(request, &input.name, input.version)
+        })
     }
 
     /// Installs the version at the target by the applier's command, on an instruction with no
@@ -248,14 +249,25 @@ impl Activities {
         })
     }
 
-    /// Retries with the same `Reply` write the same result to the same path, by [`replied`]. It
-    /// heartbeats until its write ends.
+    /// Retries with the same `Reply` write the same result to the same path, by [`replied`] inside
+    /// [`written`].
     #[activity]
     pub fn reply(ctx: ActivityContext, reply: Reply) -> Result<(), ActivityError> {
-        let request = &admit(reply.file).map_err(classified)?;
-        let result = UpdateResult::of(request.id(), reply.answered_by, reply.ended);
-        heartbeating(&ctx, || replied(request, &result))
+        written(&ctx, reply.file, |request| {
+            let result = UpdateResult::of(request.id(), reply.answered_by, reply.ended);
+            replied(request, &result)
+        })
     }
+}
+
+/// Admits `file` and runs `write`, a laying's or a reply's steps, on its request, with a heartbeat
+/// from ahead of the look-ups of its paths, which a slow file system can hold past the timeout.
+fn written(
+    ctx: &ActivityContext,
+    file: RequestFile,
+    write: impl FnOnce(&Request) -> Result<(), ActivityError>,
+) -> Result<(), ActivityError> {
+    heartbeating(ctx, || write(&admit(file).map_err(classified)?))
 }
 
 /// The laying's steps for `name` at `version`: a link at the instructions' directories ends it

@@ -911,6 +911,7 @@ needs the programs of the last two of the prerequisites below, `mkfifo` and `set
 - a worker stopped over an open application;
 - a worker killed over the owner's laying, the successor's and the reply, a second worker beside
   it;
+- a laying whose paths take longer to look up than the heartbeat timeout;
 - a request file that the reader refuses, which fails the update ahead of every activity;
 - a result named as the runtime's directory `runs`, which the activities refuse;
 - an answer that waits with the start;
@@ -987,9 +988,10 @@ The prerequisites of `./check.sh`:
 - The Rust toolchain that `rust-toolchain.toml` names, with rustfmt and clippy; rustup installs
   it on first use. A C compiler and linker for the build of the dependencies; no `protoc`.
 - `strace` 6.6 or later (LGPL-2.1-or-later) on the `PATH`, with a kernel that lets a process
-  trace its children, for the stack case of a loss of power: where it is absent, older or cannot
-  trace a child, `./check.sh` fails at its step "the tracer", naming it; where it traces a
-  child and refuses the case's filter of calls alone, the case fails.
+  trace its children, for the stack cases of a loss of power, of a worker killed over the reply
+  and of a slow look-up: where it is absent, older or cannot trace a child, `./check.sh` fails
+  at its step "the tracer", naming it; where it traces a child and refuses a case's filter of
+  calls alone, the case fails.
 - `setpriv` (util-linux), for the two-build runs, which fail ahead of the earlier build on a
   host with no `flock` or no `setpriv`; and for those runs the earlier commit in the clone: a
   clone of depth 1 or a tree with no repository passes over them with one line. The stage checks
