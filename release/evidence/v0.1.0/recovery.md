@@ -21,13 +21,19 @@ The run that `checks.md` beside this file states, read here for its cases of rec
 ## Commands
 
 The clean checkout's line ran once, as `checks.md` states it under `Commands`: the clone first,
-with no credential, then the rest in one shell, with `./check.sh` behind `timeout 40m`:
+with no credential, then the rest in one shell, with `./check.sh` behind `timeout 40m` and its
+last line `check.sh: passed`:
 
-- the detached checkout and the three `export`s: status 0 each.
-- `cargo build --locked`: status 0.
-- `./check.sh`: status 0, with the last line `check.sh: passed`; plain tests: 247 passed, 0
-  failed, 52 ignored; stack cases: 52 passed, 0 failed.
-- `objcopy` and `sha256sum`, as the line has them: status 0 each.
+| Command | Status | Counts |
+|---|---|---|
+| `git checkout --detach`, by the commit's id | 0 | |
+| `export CARGO_TARGET_DIR` | 0 | |
+| `export RUSTFLAGS` | 0 | |
+| `export CFLAGS` | 0 | |
+| `cargo build --locked` | 0 | |
+| `./check.sh` | 0 | plain tests: 247 passed, 0 failed, 52 ignored; stack cases: 52 passed, 0 failed |
+| `objcopy`, as the line has it | 0 | |
+| `sha256sum`, as the line has it | 0 | |
 
 The kind rests on three of the 52 stack cases, each a test of `tests/stack_update.rs` that the
 run's output reads as `ok`. Each case's end is what its source at the commit asserts:

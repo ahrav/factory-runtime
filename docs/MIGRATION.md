@@ -328,9 +328,11 @@ prints:
 
 `none` speaks of the read-out, which is what a checkpoint holds, and never of the disk. A closed
 record with no `result` has two meanings, which its entries tell apart, and the line says which.
-Where the target refused the version that a resume raised, the duty ended with no reply: the line
-says that, that the record holds no result, and that none follows from that installation
-(`resume::a_refused_install_of_the_raised_version_closes_with_no_reply_and_next_says_which`).
+Where the target refused an install of a resumed duty before any install behind that resume had
+returned, the duty ended with no reply: the line names the refused version, and says that the
+record holds no result and that none follows from that installation
+(`resume::a_refused_install_of_the_raised_version_closes_with_no_reply_and_next_says_which`,
+`resume::a_refusal_ahead_of_any_return_ends_a_resumed_duty_whichever_version_it_carries`).
 Else the reply ended with no result written, and the line says so
 also where a file stands at the result's path, since the writer publishes ahead of the
 acknowledgement that failed; the operator reads the result's path
@@ -372,9 +374,10 @@ base two states pass it:
   behind it, by `next`);
 - the duty is closed, its reply has ended and no entry reads `open`
   (`an_export_at_each_safe_pause_holds_the_list_and_none_is_written_over_an_application`), or the
-  target refused the version that its resume raised, over whose entry of unknown end nothing is
-  owed any more
-  (`resume::a_refused_install_of_the_raised_version_closes_with_no_reply_and_next_says_which`).
+  target refused an install behind its resume before any had returned, over whose entry of
+  unknown end nothing is owed any more
+  (`resume::a_refused_install_of_the_raised_version_closes_with_no_reply_and_next_says_which`,
+  `resume::a_refusal_ahead_of_any_return_ends_a_resumed_duty_whichever_version_it_carries`).
 
 An export in the middle of an action is refused: the set would name the action as open with its
 effect unread, and no reader could state a safe next action from it, since the record cannot
@@ -580,8 +583,10 @@ read it and another than the successor holds the duty, the handoff's; else its o
 holder kept and the cause `resume` (`resume::each_record_a_resume_builds_is_the_one_written_by_hand`).
 The install of that version runs ahead of anything else, and the read of the target behind it;
 until that read states the change present or absent nothing is applied, no instruction is laid and
-no answer counts, and an answer then counts only where it names the raised version
-(`a_resume_from_every_safe_pause_installs_then_reads_ahead_of_all_else`).
+no answer counts. An answer then counts only where it names the raised version, or names none
+where that version is the first its name holds, as behind the handoff
+(`a_resume_from_every_safe_pause_installs_then_reads_ahead_of_all_else`,
+`resume::the_successor_of_a_resumed_handoff_answers_with_no_version_named`).
 
 `resume` refuses by the caller's own files first, at status 1 with one line and nothing started:
 a set that is not whole, a record outside a safe pause or one that waits for its timers alone, a
@@ -675,7 +680,11 @@ Behind the resume's install the target refuses an action under the checkpoint's 
 as it was, and a change made under it ahead of the install is found by the read
 (`three_duties_move_between_two_installations`). A target that stores a higher version refuses the
 install: the set is behind, the resumed duty ends with a closed record and no result, and nothing
-is tried again (`three_duties_move_between_two_installations`).
+is tried again (`three_duties_move_between_two_installations`). The same end follows where a
+transfer or a deadline takes a further version before any install behind the resume has returned,
+and the target refuses that version's install. Once one install has returned, a refusal closes the
+duty as it closes any other
+(`resume::a_refusal_ahead_of_any_return_ends_a_resumed_duty_whichever_version_it_carries`).
 
 Two ways are not fenced, since a target admits a version equal to the one it stores: a raise that
 the installation that was left makes itself behind the export, by its handoff, a transfer or a
