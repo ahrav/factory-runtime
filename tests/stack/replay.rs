@@ -151,7 +151,7 @@ fn a_completed_task_with_no_attributes_fails_the_reading() {
 /// Resets the update's sticky task queue through the client, so that the server hands the next
 /// task to the workflow's own queue with the whole history, at once and not behind the timeout
 /// of a task on the killed worker's queue.
-async fn reset(case: &Case, id: &str) {
+pub(super) async fn reset(case: &Case, id: &str) {
     let request = ResetStickyTaskQueueRequest {
         namespace: case.namespace.clone(),
         execution: Some(WorkflowExecution {

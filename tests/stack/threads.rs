@@ -151,13 +151,13 @@ async fn an_application_that_no_thread_started_starts_no_applier_behind_its_fail
 }
 
 /// The same fault held for longer: the application fails with nothing started, each read behind
-/// it as well, the reply's three attempts fail too, and the update ends with no reply and no
-/// result. The fault is
-/// lifted, and a second request of another id starts on the same worker. Its instruction
-/// stands; the first update ended with nothing applied, so the target holds no line of the
-/// first request and no result of it stands. Rejects a worker that keeps the ended update's
-/// application and replies queued: the second update's first activity gives the pool a thread,
-/// which starts the first update's applier and writes its result.
+/// it as well, and the update comes to its reply, which this build tries with no count while
+/// the fault holds. The fault is lifted once the reply is the one action the record keeps open,
+/// the reply writes the result, which reads `failed` at `application`, and a second request of
+/// another id starts on the same worker. Its instruction stands; the first update ended with
+/// nothing applied, so the target holds no line of the first request. Rejects a worker that
+/// keeps the ended update's application queued: the reply's or the second update's first
+/// activity gives the pool a thread, which starts the first update's applier.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn an_ended_updates_application_does_not_start_with_the_next_updates_first_activity() {
@@ -172,26 +172,38 @@ async fn an_ended_updates_application_does_not_start_with_the_next_updates_first
     case.worker_may_start(Some(1));
     let answered = case.answer(id, "ada", until).await;
     assert!(answered.success(), "answer ended with {answered}");
-    let ended = case.closed(id, until).await;
+    // The reply is the one action open, or the application completed where the fault bound
+    // nothing.
+    let kinds = |out: &Value| -> Vec<String> {
+        let open = out["open"].as_array().into_iter().flatten();
+        let kind = |open: &Value| open["kind"].as_str().unwrap_or("-").to_owned();
+        open.map(kind).filter(|kind| kind != "timer").collect()
+    };
+    let applied = |out: &Value| outcomes(out, "apply", 1).iter().any(|o| o == "completed");
+    let replying = |out: &Value| kinds(out) == ["reply"] || applied(out);
+    let out = read_out(&case, id, replying, until).await;
     let ran = !absent(&case, &format!("runs/{id}"));
     case.worker_may_start(None);
+    let ended = case.closed(id, until).await;
     let status = first_request.wait(until).await;
-    if ended == WorkflowExecutionStatus::Completed {
+    if applied(&out) {
         eprintln!("the worker's limit bound nothing here: case passed over");
         return;
     }
-    assert_eq!(ended, WorkflowExecutionStatus::Failed);
+    assert_eq!(ended, WorkflowExecutionStatus::Completed);
     assert!(!status.success(), "request ended with {status}");
     assert!(
         !ran,
         "the application made its runs' directory under the fault"
     );
-    let failed = first(&case, id, EventType::WorkflowExecutionFailed).await;
+    let failed = first(&case, id, EventType::WorkflowExecutionCompleted).await;
+    let result = case.result(id);
+    assert_eq!(result.outcome, Outcome::Failed(Stage::Application));
     // Nothing of the ended update starts by itself: three seconds on, the target is as it was.
     tokio::time::sleep(Duration::from_secs(3)).await;
     assert_eq!(
-        (case.dashboard().as_str(), case.path("result.json").exists()),
-        (DASHBOARD, false),
+        case.dashboard().as_str(),
+        DASHBOARD,
         "ahead of the second request"
     );
 
@@ -209,12 +221,11 @@ async fn an_ended_updates_application_does_not_start_with_the_next_updates_first
         (
             case.dashboard().as_str(),
             case.applier_starts().as_str(),
-            case.path("result.json").exists()
+            case.result(id).outcome
         ),
-        (DASHBOARD, "", false),
-        "the engine ended the first update as failed at {failed}, with no reply; behind the \
-         second request's start its applier started, the target holds its line, and its result \
-         stands"
+        (DASHBOARD, "", Outcome::Failed(Stage::Application)),
+        "the engine ended the first update at {failed}, its reply over a failed application; \
+         behind the second request's start its applier started, or the target holds its line"
     );
 }
 
