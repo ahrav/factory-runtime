@@ -593,14 +593,16 @@ mod tests {
     }
 
     /// `staging_name` tells the writer's prefix in any ASCII case and at the start of the final
-    /// name alone: `.result-staging-1-0` and `.Result-STAGING-1-0` are reserved, and
-    /// `record.result-staging-1-0`, which holds the prefix further in, and `record.json` under a
-    /// directory of a staging name are free. Rejects a comparison that heeds case, one that finds
-    /// the prefix anywhere in the name, and one that reads the whole path.
+    /// name alone: `.result-staging-1-0`, `.Result-STAGING-1-0` and `.result-staging-notes`, whose
+    /// suffix is no number, are reserved, and `record.result-staging-1-0`, which holds the prefix
+    /// further in, and `record.json` under a directory of a staging name are free. Rejects a
+    /// comparison that heeds case, one that asks the writer's numbers behind the prefix, one that
+    /// finds the prefix anywhere in the name, and one that reads the whole path.
     #[test]
     fn a_staging_name_is_told_in_any_letter_case_and_at_the_names_start_alone() {
         let told = |path: &str| staging_name(Path::new(path));
         assert!(told(".result-staging-1-0") && told("out/.Result-STAGING-1-0"));
+        assert!(told(".result-staging-notes"), "a suffix that is no number");
         assert!(
             !told("out/record.result-staging-1-0"),
             "the prefix further in"
