@@ -473,7 +473,9 @@ fn verified() -> String {
 }
 
 /// The verifications failed three times, at 4.25 s with evidence that states the revision
-/// `4f2c` and no finding, and at 5.25 s and 6.25 s with none, so the application's version
+/// `4f2c` and no finding, and at 6.25 s and 9.25 s with none, the second opened 1 second behind
+/// the first's end and the third 2 seconds behind the second's (issue 135), so the application's
+/// version
 /// spent its reads (issue 30's D5): the reply wrote the result, failed at `verification` with the
 /// effect `unread`, since no read stated the change present or absent.
 fn failed_verification() -> String {
@@ -489,8 +491,8 @@ fn failed_verification() -> String {
     };
     let reads = format!(
         "{verify},\n{},\n{}",
-        again(3, "4.250", "5.250"),
-        again(4, "5.250", "6.250")
+        again(3, "5.250", "6.250"),
+        again(4, "8.250", "9.250")
     );
     let unread = ",\n    \"effect\": \"unread\",\n    \"live_adoption\"";
     let result = COMPLETED
@@ -629,14 +631,15 @@ fn checkpoint(record: &str, copies: &[(&str, &str, &str)]) -> TempDir {
 
 /// Runs `next` on `dir` with the arguments `at`, with both connection variables unset.
 fn next(dir: &Path, at: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_factory-runtime"))
-        .args(["next", "--from"])
+    let bin = env!("CARGO_BIN_EXE_factory-runtime");
+    Command::new("timeout")
+        .args(["10", bin, "next", "--from"])
         .arg(dir)
         .args(at)
         .env_remove("TEMPORAL_ADDRESS")
         .env_remove("TEMPORAL_NAMESPACE")
         .output()
-        .expect("run the binary")
+        .expect("run the binary under timeout")
 }
 
 /// `next` printed `lines` at status 0, with nothing on the error stream.
@@ -1335,14 +1338,8 @@ fn a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named() {
 fn refused_at_once(damage: impl FnOnce(&Path), line: &str) {
     let dir = checkpoint(&verified(), &[ADA_MD, APPLIED_MD, VERIFIED_MD]);
     damage(dir.path());
-    let bin = env!("CARGO_BIN_EXE_factory-runtime");
-    let output = Command::new("timeout")
-        .args(["10", bin, "next", "--from"])
-        .arg(dir.path())
-        .output()
-        .expect("run the binary under timeout");
     let line = line.replace("{dir}", &dir.path().display().to_string());
-    refused(&output, &line);
+    refused(&next(dir.path(), &[]), &line);
 }
 
 /// Group 2: an entry that is no plain file is refused by name ahead of its open. A named pipe at
@@ -1753,6 +1750,22 @@ async fn run_export(
     checkpoint::export(&to, staging, scripted(texts), |point| Some(point) == at).await
 }
 
+/// The awaited answer's record behind a transfer to `kai` at 5 s and `kai`'s install failed at
+/// 5.25 s, by the driver's steps: it waits for the second install, due at 6.25 s (issue 135).
+fn waiting_for_an_install() -> Record {
+    let transfer = Event::Transfer {
+        to: "kai".to_owned(),
+        expect: 1,
+    };
+    let failed = Event::Installed {
+        number: 1,
+        ended: Acted::Failed(None),
+    };
+    let start = Record::read_in(&awaiting()).expect("the awaited answer reads in");
+    let moved = record::task(start, vec![transfer], moment("2026-01-01T00:00:05.000Z"));
+    record::task(moved, vec![failed], moment("2026-01-01T00:00:05.250Z"))
+}
+
 /// An answer in `lin`'s name ahead of the handoff, refused, added to the awaited answer's record
 /// behind its instruction.
 fn awaiting_with_a_refused_answer() -> String {
@@ -1772,7 +1785,8 @@ fn awaiting_with_a_refused_answer() -> String {
 /// it. Two read-outs that differ, both at a safe pause, the second taken behind the manifest:
 /// once by one refused answer, and once by that answer's moment alone, at an equal length. A
 /// second read that fails, with the set whole. A record that keeps open a laying, an
-/// application, a verification or a reply, and a duty that the request's deadline closed over an
+/// application, a verification or a reply, one that waits for its next install behind a failed
+/// one, and a duty that the request's deadline closed over an
 /// application whose entry reads `open`. An instruction file that is missing, and a directory at
 /// its path, which opens and does not read. A copy changed
 /// behind its write, which the reader's check refuses ahead of the second read. Rejects a set
@@ -1843,6 +1857,12 @@ async fn an_export_across_a_change_outside_a_safe_pause_or_of_a_missing_file_lea
             closed_in_the_assignment(Some("open")),
             vec![ADA_MD, LIN_MD],
             "no safe pause: the record keeps open: reply {dir}/result.json",
+        ),
+        (
+            waiting_for_an_install().read_out(),
+            vec![ADA_MD],
+            "no safe pause: the record keeps open: timer attempt 2026-01-01T00:00:06.250Z, the \
+             wait for its next install",
         ),
         (
             closing_over_the_application(),
@@ -2834,7 +2854,8 @@ fn the_read_in_takes_four_kinds_of_text_that_no_history_writes() {
 }
 
 /// The duty that a transfer gave to `kai` at 5 s, whose install failed three times with no
-/// evidence, at 5.25 s, 5.5 s and 5.75 s, each retried at the end of the one before: the duty
+/// evidence, at 5.25 s, 6.5 s and 8.75 s, the second opened 1 second behind the first's end
+/// and the third 2 seconds behind the second's (issue 135): the duty
 /// moves to version 2 with its installs spent (issue 30's D5), nothing of `kai`'s is laid, and
 /// nothing but the timers stays open (issue 29).
 fn install_failed() -> String {
@@ -2848,8 +2869,8 @@ fn install_failed() -> String {
         let moved = failed.replace("05.250Z", to).replace("05.000Z", from);
         moved.replace("\"number\": 1", n)
     };
-    let second = again("\"number\": 2", "05.250Z", "05.500Z");
-    let third = again("\"number\": 3", "05.500Z", "05.750Z");
+    let second = again("\"number\": 2", "06.250Z", "06.500Z");
+    let third = again("\"number\": 3", "08.500Z", "08.750Z");
     let actions = list("actions", &[&failed, &second, &third]);
     text(
         "moving",
@@ -2939,11 +2960,12 @@ fn an_install_and_its_return_are_held_to_the_versions_and_to_what_they_admit() {
             ),
             "actions",
         ),
+        // The last install, behind which no retry stands, so the missing reason alone refuses it.
         (
             edited(
                 &failed,
-                "\"outcome\": \"failed\"",
-                "\"outcome\": \"unknown\"",
+                "\"outcome\": \"failed\"\n    }\n  ]",
+                "\"outcome\": \"unknown\"\n    }\n  ]",
             ),
             "actions",
         ),
@@ -2959,6 +2981,373 @@ fn an_install_and_its_return_are_held_to_the_versions_and_to_what_they_admit() {
     for (text, field) in cases {
         let refusal = Record::read_in(&text).expect_err(&text);
         assert_eq!(refusal.field(), Some(field), "{refusal}\n{text}");
+    }
+}
+
+/// Group 1, issue 135's wait in the read-in and at the pause, on histories built by the
+/// driver's steps and on texts edited from them by hand. A transfer gives the duty to `kai` at
+/// 5 s, and `kai`'s install fails at 5.25 s: the record waits for the second attempt with the
+/// attempt's timer due at 6.25 s, 1 second behind that end, and no action open; that text reads
+/// in as itself, and `next`, bounded at 10 seconds, refuses it with the wait, its kind and its due
+/// moment named, behind the due moment, where a `next` that took the wait for a safe pause loops
+/// over a due timer that no transition takes away, and ahead of it, since a record between two
+/// attempts stands at no safe pause. The timer's task at 6.25 s
+/// opens the second install, which fails at 6.5 s, and the timer's task at 8.5 s, 2 seconds
+/// behind, the third; that text reads in. Refused at `actions`: the second install stated at
+/// the first's end, where a retry stood ahead of issue 135; the third stated 1 second behind
+/// the second's end; and the second stated at 7 s with a refused answer of 6.5 s ahead of it, a
+/// task behind the due moment's millisecond that opened no attempt. Rejects a read-in that takes
+/// a retry at any moment at or behind the failed end, one that counts every wait as the first,
+/// and a pause between two attempts.
+#[test]
+fn a_retry_behind_a_failed_install_stands_at_its_due_moment_and_its_wait_is_no_safe_pause() {
+    let failed = |number| Event::Installed {
+        number,
+        ended: Acted::Failed(None),
+    };
+    let timer = || Event::Due(record::Deadline::Attempt);
+    let task = |r, (event, t): &(Event, &str)| record::task(r, vec![event.clone()], moment(t));
+    let reads_in = |text: &str| {
+        let read = Record::read_in(text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+        assert_eq!(read.read_out(), text);
+    };
+    let refused_at_actions = |text: &str| {
+        let refusal = Record::read_in(text).expect_err(text);
+        assert_eq!(refusal.field(), Some("actions"), "{refusal}\n{text}");
+    };
+    let waiting = waiting_for_an_install();
+    let text = waiting.read_out();
+    let wait = DUTY_TIMER
+        .replace("duty", "attempt")
+        .replace("00:00:20.000Z", "00:00:06.250Z");
+    let open = list("open", &[REQUEST_TIMER, DUTY_TIMER, &wait]);
+    assert!(text.contains(&open), "{text}");
+    reads_in(&text);
+    let dir = checkpoint(&text, &[ADA_MD]);
+    let line = format!(
+        "{}/record.json: the record keeps open: timer attempt 2026-01-01T00:00:06.250Z, the wait \
+         for its next install",
+        dir.path().display()
+    );
+    for at in ["2026-01-01T00:00:07.000Z", "2026-01-01T00:00:06.000Z"] {
+        refused(&next(dir.path(), &["--at", at]), &line);
+    }
+    let twice = [
+        (timer(), "2026-01-01T00:00:06.250Z"),
+        (failed(2), "2026-01-01T00:00:06.500Z"),
+        (timer(), "2026-01-01T00:00:08.500Z"),
+    ];
+    let text = twice.iter().fold(waiting.clone(), task).read_out();
+    let started = |moment: &str| format!("\"started_at\": \"2026-01-01T00:00:{moment}Z\"");
+    for moment in ["06.250", "08.500"] {
+        assert!(text.contains(&started(moment)), "{moment}\n{text}");
+    }
+    reads_in(&text);
+    refused_at_actions(&edited(&text, &started("06.250"), &started("05.250")));
+    refused_at_actions(&edited(&text, &started("08.500"), &started("07.500")));
+    // A refused answer's task at 6.5 s, behind the due moment, opens the second install.
+    let answered = [(
+        Event::answer_of(br#"{"name": "lin"}"#),
+        "2026-01-01T00:00:06.500Z",
+    )];
+    let text = answered.iter().fold(waiting, task).read_out();
+    reads_in(&text);
+    refused_at_actions(&edited(&text, &started("06.500"), &started("07.000")));
+}
+
+/// Group 1, issue 135's wait of a read and of an application in the read-in. The failed
+/// verification, whose second read opened 1 second behind the first's end, is refused at
+/// `actions` with that read stated at the first's end. Built by the driver's steps: the owner's
+/// application fails at 3 s and the read behind it, opened at once, finds the change absent at
+/// 3.25 s, so the record waits for the second application with the attempt's timer due at 4 s,
+/// 1 second behind the application's end, as the stage's one open item beside the request's
+/// timer; that text reads in, and so does the one behind the timer's task at 4 s, which opens
+/// the application, refused where it is stated at the read's end. Where the read ends at 4.5 s,
+/// behind the due moment, its task opens the application, and that text is refused with the
+/// application stated at 5 s. A laying that ends at 4.25 s, while that read runs, lists nothing
+/// behind the counted answer, so nothing stands between, and that text reads in. An application
+/// that failed at 3.0005 s is due at 4.0005 s: its read ends at 4.0002 s, ahead of that moment
+/// inside one millisecond, the timer's task opens the application at 4.5 s, and that text reads
+/// in. A read behind a completed application fails at 4.25 s, and a refused answer's task at 5.5 s,
+/// behind the due moment, opens the next, refused where it is stated at 6 s. Rejects a read-in
+/// that holds a stage to an open entry alone, one that counts an application's wait from the read
+/// behind it, one that takes an entry at any moment behind its due moment where the end before it
+/// stands later, one that takes an end of the due moment's own millisecond for a later one, and
+/// one that takes a read's retry behind a task that would have opened it.
+#[test]
+fn a_read_and_an_application_behind_a_failed_one_stand_at_their_due_moments() {
+    let refused_at_actions = |text: &str| {
+        let refusal = Record::read_in(text).expect_err(text);
+        assert_eq!(refusal.field(), Some("actions"), "{refusal}\n{text}");
+    };
+    let reads_in = |text: &str| {
+        let read = Record::read_in(text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+        assert_eq!(read.read_out(), text);
+    };
+    let started = |moment: &str| format!("\"started_at\": \"2026-01-01T00:00:{moment}Z\"");
+    let spent = failed_verification();
+    reads_in(&spent);
+    refused_at_actions(&edited(&spent, &started("05.250"), &started("04.250")));
+    let start = Record::read_in(&awaiting()).expect("the awaited answer reads in");
+    let task = |r, (event, t): &(Event, &str)| record::task(r, vec![event.clone()], moment(t));
+    let absent = Event::Verified {
+        number: 2,
+        ended: Read::Failed(Some(Reading {
+            evidence: VERIFIED_MD.0.into(),
+            revision: None,
+            found: Some("absent".to_owned()),
+        })),
+    };
+    let failed = [
+        (
+            Event::answer_of(br#"{"name": "ada"}"#),
+            "2026-01-01T00:00:02.000Z",
+        ),
+        (
+            Event::Applied {
+                number: 1,
+                ended: Acted::Failed(None),
+            },
+            "2026-01-01T00:00:03.000Z",
+        ),
+    ];
+    let read = failed.iter().fold(start, task);
+    let waiting = task(read.clone(), &(absent.clone(), "2026-01-01T00:00:03.250Z"));
+    let text = waiting.read_out();
+    let wait = DUTY_TIMER
+        .replace("duty", "attempt")
+        .replace("00:00:20.000Z", "00:00:04.000Z");
+    let open = list("open", &[REQUEST_TIMER, &wait]);
+    assert!(text.contains(&open), "{text}");
+    reads_in(&text);
+    let timer = (
+        Event::Due(record::Deadline::Attempt),
+        "2026-01-01T00:00:04.000Z",
+    );
+    let text = task(waiting, &timer).read_out();
+    reads_in(&text);
+    refused_at_actions(&edited(&text, &started("04.000"), &started("03.250")));
+    let text = task(read, &(absent.clone(), "2026-01-01T00:00:04.500Z")).read_out();
+    reads_in(&text);
+    refused_at_actions(&edited(&text, &started("04.500"), &started("05.000")));
+    let laid = Event::Laid {
+        name: "ada".to_owned(),
+        version: 1,
+        ok: true,
+    };
+    let start = Record::read_in(&unlaid()).expect("the owed laying reads in");
+    let read = failed.iter().fold(start, task);
+    let read = task(read, &(laid, "2026-01-01T00:00:04.250Z"));
+    let text = task(read, &(absent.clone(), "2026-01-01T00:00:04.500Z")).read_out();
+    assert!(!text.contains("\"instructions\"") && text.contains(&started("04.500")));
+    reads_in(&text);
+    let start = Record::read_in(&awaiting()).expect("the awaited answer reads in");
+    let finer = |r, (event, t, micros): (&Event, &str, u64)| {
+        let at = moment(t) + std::time::Duration::from_micros(micros);
+        record::task(r, vec![event.clone()], at)
+    };
+    let read = task(start.clone(), &failed[0]);
+    let read = finer(read, (&failed[1].0, failed[1].1, 500));
+    let waiting = finer(read, (&absent, "2026-01-01T00:00:04.000Z", 200));
+    let text = task(waiting, &(timer.0, "2026-01-01T00:00:04.500Z")).read_out();
+    assert!(text.contains(&started("04.500")), "{text}");
+    reads_in(&text);
+    let verifying = [
+        failed[0].clone(),
+        (
+            Event::Applied {
+                number: 1,
+                ended: Acted::Completed(APPLIED_MD.0.into()),
+            },
+            "2026-01-01T00:00:03.000Z",
+        ),
+        (
+            Event::Verified {
+                number: 2,
+                ended: Read::Failed(None),
+            },
+            "2026-01-01T00:00:04.250Z",
+        ),
+        (failed[0].0.clone(), "2026-01-01T00:00:05.500Z"),
+    ];
+    let text = verifying.iter().fold(start, task).read_out();
+    reads_in(&text);
+    refused_at_actions(&edited(&text, &started("05.500"), &started("06.000")));
+}
+
+/// Group 1, issue 135's wait of an application whose due moment has passed when the read that
+/// finds the change absent ends, on histories built by the driver's steps. The owner's application
+/// fails at 3 s, so the next one is due at 4 s. The read that finds the change absent ends at 7 s
+/// behind a read with no finding of 5 s; at 10 s as the third read, the last that an application
+/// takes, behind two with no finding of 5 s and 7 s; at 7 s behind a read of unknown end at 5 s;
+/// and at 7 s with the owner's second answer refused at 5 s, while that one read ran. In each the
+/// task that reads that end opens the application, behind entries of later moments than 4 s, and
+/// the text reads in as itself. Rejects a read-in that holds the application to the first task
+/// behind its own due moment, where the read ahead of it was still open.
+#[test]
+fn an_application_due_ahead_of_the_end_of_its_absent_read_opens_at_that_end() {
+    let answer = || Event::answer_of(br#"{"name": "ada"}"#);
+    let timer = || Event::Due(record::Deadline::Attempt);
+    let read = |number, ended| Event::Verified { number, ended };
+    let absent = |number| {
+        let reading = Reading {
+            evidence: VERIFIED_MD.0.into(),
+            revision: None,
+            found: Some("absent".to_owned()),
+        };
+        read(number, Read::Failed(Some(reading)))
+    };
+    let failed = Event::Applied {
+        number: 1,
+        ended: Acted::Failed(None),
+    };
+    let lost = Read::Unknown("it missed its heartbeat".to_owned());
+    let courses = [
+        vec![
+            (read(2, Read::Failed(None)), "05"),
+            (timer(), "06"),
+            (absent(3), "07"),
+        ],
+        vec![
+            (read(2, Read::Failed(None)), "05"),
+            (timer(), "06"),
+            (read(3, Read::Failed(None)), "07"),
+            (timer(), "09"),
+            (absent(4), "10"),
+        ],
+        vec![(read(2, lost), "05"), (absent(3), "07")],
+        vec![(answer(), "05"), (absent(2), "07")],
+    ];
+    let mut refused = Vec::new();
+    for course in courses {
+        let start = Record::read_in(&awaiting()).expect("the awaited answer reads in");
+        let events = [(answer(), "02"), (failed.clone(), "03")];
+        let last = course.last().expect("an event").1;
+        let built = (events.into_iter().chain(course.clone())).fold(start, |r, (event, at)| {
+            let at = moment(&format!("2026-01-01T00:00:{at}.000Z"));
+            record::task(r, vec![event], at)
+        });
+        let text = built.read_out();
+        let opened = format!(
+            "\"started_at\": \"2026-01-01T00:00:{last}.000Z\",\n      \"outcome\": \"open\""
+        );
+        assert!(text.contains(&opened), "{text}");
+        assert!(matches!(record::open(&built)[1], Open::Apply { .. }));
+        match Record::read_in(&text) {
+            Ok(read) => assert_eq!(read.read_out(), text),
+            Err(refusal) => refused.push((course, refusal.field().map(str::to_owned))),
+        }
+    }
+    assert!(refused.is_empty(), "refused: {refused:?}");
+}
+
+/// Group 1, the break that issue 135's wait makes in the read-in: a checkpoint written ahead of
+/// the wait, whose record holds a retry, is refused. Three records that such a build wrote at a
+/// safe pause, each with its retries in the task that read the end before them: `kai`'s install
+/// failed at 5.25 s, 5.5 s and 5.75 s, each retry at the failed end; the read failed at 4.25 s,
+/// 5.25 s and 6.25 s, likewise; and the application failed at 3 s, the read behind it found the
+/// change absent at 3.25 s, and the second application started at that read's end and completed
+/// the update. `next` refuses each with one line, held whole, and each reads in once its retries
+/// stand at their due moments. Rejects a read-in that takes the earlier form beside its own for
+/// any of the three kinds.
+#[test]
+fn a_checkpoint_written_ahead_of_the_wait_whose_record_holds_a_retry_is_refused() {
+    let absent = (VERIFIED_MD.0, VERIFIED_MD.1, "- found: absent\n");
+    let applied = (
+        "/updates/runs/form-1/apply/attempt-2/evidence.md",
+        "apply-2.md",
+        "Added the row.\n",
+    );
+    let present = (
+        "/updates/runs/form-1/verify/attempt-2/evidence.md",
+        "verify-2.md",
+        "- revision: 4f2c\n- found: present\n",
+    );
+    let read = |copy: (&str, &str, &str), revision: Option<&str>, found: &str| Reading {
+        evidence: copy.0.into(),
+        revision: revision.map(str::to_owned),
+        found: Some(found.to_owned()),
+    };
+    let ends = [
+        (Event::answer_of(br#"{"name": "ada"}"#), "02.000"),
+        (
+            Event::Applied {
+                number: 1,
+                ended: Acted::Failed(None),
+            },
+            "03.000",
+        ),
+        (
+            Event::Verified {
+                number: 2,
+                ended: Read::Failed(Some(read(absent, None, "absent"))),
+            },
+            "03.250",
+        ),
+        (Event::Due(record::Deadline::Attempt), "04.000"),
+        (
+            Event::Applied {
+                number: 3,
+                ended: Acted::Completed(applied.0.into()),
+            },
+            "04.250",
+        ),
+        (
+            Event::Verified {
+                number: 4,
+                ended: Read::Passed(read(present, Some("4f2c"), "present")),
+            },
+            "04.500",
+        ),
+        (Event::Replied { ok: true }, "04.500"),
+    ];
+    let start = Record::read_in(&awaiting()).expect("the awaited answer reads in");
+    let applied_again = ends.into_iter().fold(start, |record, (event, at)| {
+        let at = moment(&format!("2026-01-01T00:00:{at}Z"));
+        record::task(record, vec![event], at)
+    });
+    let installs = [
+        ("06.250", "05.250"),
+        ("06.500", "05.500"),
+        ("08.500", "05.500"),
+        ("08.750", "05.750"),
+    ];
+    let reads = [
+        ("05.250", "04.250"),
+        ("06.250", "05.250"),
+        ("08.250", "05.250"),
+        ("09.250", "06.250"),
+    ];
+    let records = [
+        (install_failed(), &installs[..], vec![ADA_MD]),
+        (
+            applied_again.read_out(),
+            &[("04.000", "03.250")],
+            vec![ADA_MD, absent, applied, present],
+        ),
+        (
+            failed_verification(),
+            &reads,
+            vec![ADA_MD, APPLIED_MD, VERIFIED_MD],
+        ),
+    ];
+    for (text, moves, copies) in records {
+        Record::read_in(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+        let earlier = moves.iter().fold(text, |text, (from, to)| {
+            edited(&text, &format!(":{from}Z"), &format!(":{to}Z"))
+        });
+        let dir = checkpoint(&earlier, &copies);
+        let line = format!(
+            "{}/record.json: field `actions`: expected one action open at a time, an install at \
+             each later version's step and its retries behind it, an application under each \
+             counted answer, behind a read that found the change absent where one came before, a \
+             read behind an application, each behind a failed one of its kind in the first task \
+             at or behind its due moment, each in the holder's name under a version that stood at \
+             its start, no more attempts than a version allows, the stage's entry open or its \
+             next attempt awaited, and what each wrote and found as its end gives it",
+            dir.path().display()
+        );
+        refused(&next(dir.path(), &[]), &line);
     }
 }
 
@@ -3000,9 +3389,10 @@ async fn a_moving_duty_and_an_unknown_end_print_what_the_record_keeps_open() {
     let start = Record::read_in(&awaiting()).expect("the awaited answer reads in");
     let task = |r, (event, t): &(Event, &str)| record::task(r, vec![event.clone()], moment(t));
     // The successor `lin` takes the duty by a transfer at 5 s, and its installs fail at 5.25 s,
-    // 5.5 s and 5.75 s. A task at the duty's deadline raises no version where the successor
-    // holds the duty, so the line names the request's deadline, 120 s behind the acceptance.
-    // Rejects a line that names the duty's deadline wherever its timer stands.
+    // 6.5 s and 8.75 s, each next one opened by its wait's timer 1 second and 2 seconds behind
+    // the end ahead of it (issue 135). A task at the duty's deadline raises no version where the
+    // successor holds the duty, so the line names the request's deadline, 120 s behind the
+    // acceptance. Rejects a line that names the duty's deadline wherever its timer stands.
     let to_lin = Event::Transfer {
         to: "lin".to_owned(),
         expect: 1,
@@ -3011,11 +3401,14 @@ async fn a_moving_duty_and_an_unknown_end_print_what_the_record_keeps_open() {
         let ended = Acted::Failed(None);
         Event::Installed { number, ended }
     };
+    let timer = || Event::Due(record::Deadline::Attempt);
     let history = [
         (to_lin, "2026-01-01T00:00:05.000Z"),
         (failed(1), "2026-01-01T00:00:05.250Z"),
-        (failed(2), "2026-01-01T00:00:05.500Z"),
-        (failed(3), "2026-01-01T00:00:05.750Z"),
+        (timer(), "2026-01-01T00:00:06.250Z"),
+        (failed(2), "2026-01-01T00:00:06.500Z"),
+        (timer(), "2026-01-01T00:00:08.500Z"),
+        (failed(3), "2026-01-01T00:00:08.750Z"),
     ];
     let held = history.iter().fold(start.clone(), task);
     let dir = checkpoint(&held.read_out(), &[ADA_MD]);
@@ -3432,8 +3825,8 @@ fn each_kind_of_issue_30s_entries_reads_in_as_its_history_writes_it() {
             "\"failed\"",
         )
         .replace("\"number\": 1", "\"number\": 4")
-        .replace("05.000Z", "05.750Z")
-        .replace("05.250Z", "06.000Z");
+        .replace("05.000Z", "10.750Z")
+        .replace("05.250Z", "11.000Z");
     let spent = install_failed();
     let tail = "\"outcome\": \"failed\"\n    }\n  ]";
     let over = format!("\"outcome\": \"failed\"\n    }},\n{fourth}\n  ]");

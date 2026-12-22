@@ -10,11 +10,11 @@
 //! Ends that leave the target uncertain and the record waiting for another action of its own, a
 //! failed or unreported install or application and a read that states no presence, are the
 //! close's alone in this walk; a second walk delivers every end from the counted answer but a
-//! read's that state no presence and carry a report, with no message, ahead of the request's
-//! deadline and at it, so the counted attempts run out; two walks more deliver those ends from a
-//! transfer over the owner's open application, where they reach the install of a version, and
-//! from the successor's counted answer under version 2; and one more walks from a task at the
-//! request's deadline that fixed the result with the owner's laying still out. Beside
+//! read's that state no presence and carry a report, with no message, at 10 and 15 seconds, ahead
+//! of the request's deadline and at it, so the counted attempts run out; two walks more deliver
+//! those ends from a transfer over the owner's open application, where they reach the install of
+//! a version, and from the successor's counted answer under version 2; and one more walks from a
+//! task at the request's deadline that fixed the result with the owner's laying still out. Beside
 //! each record it keeps [`Rules`], what the parent specification's D2 to D6 make of the events so
 //! far, read from the events alone and never from the two functions, and it holds the rules
 //! behind every delivery. Each other event leaves the record equal. An answer that does not count
@@ -32,7 +32,9 @@
 //! request's deadline, a holder that stays the owner's behind the handoff, a read-out that states
 //! a result ahead of its file or drops what a failed end brought, an instruction, an answer or an
 //! action under a version whose install has not returned, a late end of an action left open that
-//! counts, a retry with no read, and a reply with no install. At every delivery, ahead of the
+//! counts, a retry with no read, a reply with no install, and of issue 135's wait an attempt
+//! opened at once behind a failed one, a wait kept across a transfer, and one opened as an action.
+//! At every delivery, ahead of the
 //! rules, the model of the two transitions (`transitions/model.rs`) judges the step by the
 //! read-outs ahead of it and behind it, and the walk of every order of events fails where the
 //! model counts one of its states or kinds of step 0 times. At every record it reaches each
@@ -47,12 +49,13 @@
 //! install or a close's read read as no action on the target, and `may_move` behind a read
 //! deadline, over an open application, while the duty is `moving` or while it is `closing`.
 //!
-//! Group 1 also holds the read-in and the safe pause at every record each walk reaches: the
+//! Group 1 also holds the read-in and the safe pause at every node of each walk, and in a walk
+//! with no message at each record that merges into a node as well: the
 //! read-in of its read-out reads out equal byte for byte, keeps open what the record kept open
 //! and holds the same holder, version and due handoff, and the same counted answer, result and
 //! reply, and [`record::safe_pause`] passes it exactly where the rule read from the read-out's
-//! own JSON does, where `open` holds timers and the answer alone, an open stage keeps more than
-//! its timers, and no `outcome` reads `open`.
+//! own JSON does, where `open` holds the deadlines' timers and the answer alone, no timer of a
+//! next attempt, an open stage keeps more than its timers, and no `outcome` reads `open`.
 //! This relation is between two outputs of the code under test. Rejects a read-in that drops an
 //! entry or takes a derived field on trust, one that refuses a record a transfer or a handoff
 //! made, and a predicate that passes a closed duty with an entry that reads `open`. Group 3
@@ -414,6 +417,7 @@ fn alphabet(entries: usize) -> Vec<Event> {
     });
     let actions = [timer(Deadline::Duty), timer(Deadline::Request)]
         .into_iter()
+        .chain([timer(Deadline::Attempt)])
         .chain(lays)
         .chain([Open::Resolve])
         .chain([reply]);
@@ -466,11 +470,10 @@ fn deliveries_of(
     expected: &dyn Fn(u64) -> bool,
     unnamed: &Option<(String, u64, SystemTime)>,
 ) -> Vec<(Event, SystemTime)> {
-    let from = |start: SystemTime| {
-        walk.moments
-            .clone()
-            .into_iter()
-            .filter(move |t| *t >= start)
+    let from = |start: SystemTime, own: Option<SystemTime>| {
+        let fixed = walk.moments.clone().into_iter();
+        let fixed = fixed.filter(move |t| *t >= start && Some(*t) != own);
+        own.into_iter().chain(fixed)
     };
     let mut delivered: Vec<(Event, SystemTime)> = Vec::new();
     let transfer = |event: &Event| match event {
@@ -481,16 +484,20 @@ fn deliveries_of(
         .into_iter()
         .chain(transfers().into_iter().filter(transfer))
         .filter(|_| walk.messages);
-    let spans = from(now).filter(|t| *t != ahead(DEADLINE_SECONDS));
+    let spans = from(now, None).filter(|t| *t != ahead(DEADLINE_SECONDS));
     for event in messages {
         delivered.extend(spans.clone().map(|t| (event.clone(), t)));
     }
     let verifying = record.stage() == Some(Stage::Verification);
     for action in record::open(record) {
-        let (start, closing) = match action {
-            Open::Timer { due, .. } => (now.max(due), false),
-            Open::Install { closing, .. } | Open::Verify { closing, .. } => (now, closing),
-            _ => (now, false),
+        // The timer of the next attempt is delivered at its own due moment as well.
+        let (start, closing, own) = match action {
+            Open::Timer { deadline, due } => {
+                let own = deadline == Deadline::Attempt && due >= now;
+                (now.max(due), false, own.then_some(due))
+            }
+            Open::Install { closing, .. } | Open::Verify { closing, .. } => (now, closing, None),
+            _ => (now, false, None),
         };
         for event in ends_of(&action) {
             let (passed, reported) = match &event {
@@ -505,7 +512,7 @@ fn deliveries_of(
                 false => true,
             };
             if delivers {
-                delivered.extend(from(start).map(|t| (event.clone(), t)));
+                delivered.extend(from(start, own).map(|t| (event.clone(), t)));
             }
         }
     }
@@ -544,6 +551,8 @@ impl Rules {
     /// Opens an entry of `kind` under the present version and its holder, none under the
     /// close's.
     fn opening(&mut self, kind: &'static str) {
+        let taken = |k: &str| k == kind || kind == "apply" && k == "verify";
+        self.waits.retain(|(k, _)| !taken(k));
         self.actions.push(Entry {
             kind,
             version: self.version(),
@@ -607,6 +616,11 @@ struct Rules {
     /// An answer counted in a task whose driver's step has not come: what it makes due has no
     /// entry, since an attempt's entry stands for an attempt the driver starts (D5).
     due: bool,
+    /// The wait of issue 135's rule, from its four sentences: behind an entry that ended `failed`
+    /// outside a close, the due moment of the next of its kind, 1 second behind the first such end
+    /// of the kind under the version, a read's behind the latest application, and 2 behind the
+    /// second. An entry of the kind, an application for a read's, a version or the result ends it.
+    waits: Vec<(&'static str, SystemTime)>,
 }
 
 impl Rules {
@@ -628,6 +642,7 @@ impl Rules {
             since: at(0),
             fixed: None,
             due: false,
+            waits: Vec::new(),
         }
     }
 
@@ -709,12 +724,16 @@ impl Rules {
     }
 
     /// Whether a read is owed (E1): the latest application ended `failed` or `unknown`, and no
-    /// read behind it stated the change.
+    /// read behind it stated the change behind the install of the version that stands or of a
+    /// later version than the application's (the contract's part 5, the install).
     fn owed(&self) -> bool {
-        let uncertain = self
-            .applied()
-            .is_some_and(|at| matches!(self.actions[at].outcome, "failed" | "unknown"));
-        uncertain && self.statement().is_none()
+        let uncertain = |at: &usize| matches!(self.actions[*at].outcome, "failed" | "unknown");
+        let Some(applied) = self.applied().filter(uncertain) else {
+            return false;
+        };
+        let behind =
+            |e: &&Entry| e.version == self.version() || e.version > self.actions[applied].version;
+        self.statement().filter(behind).is_none()
     }
 
     /// The attempts of `kind` under the present version, a read's behind the latest application.
@@ -748,6 +767,7 @@ impl Rules {
     /// application gives way to the assignment of the holder.
     fn raise(&mut self, holder: Option<&str>, cause: &'static str) {
         self.leave(if cause == "close" { ENDED } else { MOVED });
+        self.waits.clear();
         self.versions.push((holder.map(str::to_owned), cause));
         self.laid = false;
         if self.phase == Some(Phase::Application) {
@@ -769,6 +789,7 @@ impl Rules {
     /// Fixes the result, and every open entry ends `unknown`.
     fn fix(&mut self, ended: Ended) {
         self.leave(ENDED);
+        self.waits.clear();
         self.phase = None;
         self.ended = Some(ended);
     }
@@ -815,34 +836,72 @@ impl Rules {
 
     /// Opens the next action on the target where none is open and the duty runs (D4, D5): the
     /// install while the version waits for one, else an owed read, else in the application an
-    /// application and in the verification a read, while its attempts under the version allow.
-    /// A spent install leaves the duty moving, and a spent application or read ends it.
-    fn next(&mut self) {
-        let Some(stage) = self.running() else {
+    /// application and in the verification a read, while its attempts under the version allow,
+    /// at its wait's due moment where one stands for its kind and `t` has not reached it. A
+    /// spent install leaves the duty moving, and a spent application or read ends it.
+    fn next(&mut self, t: SystemTime) {
+        let Some(kind) = self.kind() else {
             return;
         };
-        if self.actions.iter().any(|e| e.outcome == "open") {
-            return;
-        }
-        let kind = match stage {
-            _ if !self.held() => "install",
-            _ if self.owed() => "verify",
-            Stage::Application if self.unfenced() => return self.fail(),
-            Stage::Application => "apply",
-            Stage::Verification => "verify",
-            Stage::Assignment => return,
-        };
-        if self.attempts(kind) < ATTEMPTS {
-            self.opening(kind);
-        } else if kind != "install" {
+        if kind == "apply" && self.unfenced() {
             self.fail();
+        } else if self.attempts(kind) >= ATTEMPTS {
+            if kind != "install" {
+                self.fail();
+            }
+        } else if self.wait_of(kind).is_none_or(|due| due <= t) {
+            self.opening(kind);
         }
     }
 
-    /// The driver's step behind a task's messages: it starts what is due, and so opens its entry.
-    fn drive(&mut self) {
+    /// The kind of the next action on the target where none is open and the duty runs.
+    fn kind(&self) -> Option<&'static str> {
+        let stage = self.running()?;
+        if self.actions.iter().any(|e| e.outcome == "open") {
+            return None;
+        }
+        Some(match stage {
+            _ if !self.held() => "install",
+            _ if self.owed() => "verify",
+            Stage::Application => "apply",
+            Stage::Verification => "verify",
+            Stage::Assignment => return None,
+        })
+    }
+
+    /// The due moment of the wait that stands for `kind`.
+    fn wait_of(&self, kind: &str) -> Option<SystemTime> {
+        self.waits
+            .iter()
+            .find(|(k, _)| *k == kind)
+            .map(|(_, due)| *due)
+    }
+
+    /// The due moment the rules wait for: the wait of the next action's kind while its attempts
+    /// allow it.
+    fn waiting(&self) -> Option<SystemTime> {
+        let kind = self.kind().filter(|kind| self.attempts(kind) < ATTEMPTS)?;
+        self.wait_of(kind)
+    }
+
+    /// Enters the wait behind the entry of `kind` that ended `failed` at `t` outside a close.
+    fn failed(&mut self, kind: &'static str, t: SystemTime) {
+        let from = match kind {
+            "verify" => self.applied().map_or(0, |at| at + 1),
+            _ => 0,
+        };
+        let version = self.version();
+        let failed = |e: &&Entry| (e.kind, e.version, e.outcome) == (kind, version, "failed");
+        let first = self.actions[from..].iter().filter(failed).count() == 1;
+        let seconds = if first { 1 } else { 2 };
+        self.waits.push((kind, t + Duration::from_secs(seconds)));
+    }
+
+    /// The driver's step behind a task's messages at `t`: it starts what is due, and so opens
+    /// its entry.
+    fn drive(&mut self, t: SystemTime) {
         self.due = false;
-        self.next();
+        self.next(t);
     }
 
     /// Enters at `t` the end of the stage `before`, where it no longer runs.
@@ -880,7 +939,9 @@ impl Rules {
     /// the stage, whether the present instruction stands, whether a task read the duty's
     /// deadline and whether an install, an application or a read is open, the present version's
     /// install among them: a duty that keeps one open is `active`, a close's install and read
-    /// among them; a moving duty whose install's attempts are spent is `blocked`, and so is an
+    /// among them; a moving duty whose install's attempts are spent is `blocked`, and so are a
+    /// duty that waits for its next attempt behind a failed one (issue 135), which keeps timers
+    /// alone, and an
     /// application or a verification due behind the driver's step of its task, which keep the
     /// request's timer alone; an open assignment is `queued` while its laying is owed and `idle`
     /// once the instruction stands; a closed duty has none. The duty may move in the
@@ -921,6 +982,14 @@ impl Rules {
                 "the answer is no object with a string name and an optional whole-number authority"
                     .to_owned(),
             ),
+            (Some(Stage::Assignment), Some(_), _)
+                if self.kind() == Some("install") && self.attempts("install") >= ATTEMPTS =>
+            {
+                Some(format!(
+                    "the install of version {version} failed; a transfer, the handoff or the \
+                     request's deadline moves the duty on"
+                ))
+            }
             (Some(Stage::Assignment), Some(_), _) if !self.held() => Some(format!(
                 "the duty moves to version {version}, whose install has not returned"
             )),
@@ -1031,9 +1100,10 @@ impl Rules {
                         Acted::Completed(_) if closing => self.opening("verify"),
                         _ if closing => self.closed(Stated::Unread),
                         Acted::Refused(_) => self.fail(),
+                        Acted::Failed(_) => self.failed("install", t),
                         _ => {}
                     }
-                    self.next();
+                    self.next(t);
                 }
             }
             Event::Applied { number, ended } => {
@@ -1042,12 +1112,13 @@ impl Rules {
                     match ended {
                         Acted::Completed(_) => self.phase = Some(Phase::Verification),
                         Acted::Refused(_) => self.fail(),
+                        Acted::Failed(_) => self.failed("apply", t),
                         _ => {}
                     }
-                    self.next();
+                    self.next(t);
                 }
             }
-            Event::Verified { number, ended } => self.verified(*number, ended),
+            Event::Verified { number, ended } => self.verified(*number, ended, t),
             _ => {}
         }
         self.ended_at(before, t);
@@ -1056,8 +1127,8 @@ impl Rules {
     /// Reads the end of the read `number`: what it states stands on it and on the latest
     /// application. A close's read fixes the result; a passed verification, or a read that
     /// states the change present, completes the update; any other read lets the next action
-    /// start.
-    fn verified(&mut self, number: usize, ended: &Read) {
+    /// start, at its wait's end behind a failed read.
+    fn verified(&mut self, number: usize, ended: &Read, t: SystemTime) {
         let found = states(ended);
         let closing = matches!(self.phase, Some(Phase::Closing(_)));
         let Some(entry) = self.open("verify", number) else {
@@ -1091,7 +1162,11 @@ impl Rules {
             {
                 self.fix(Ok(read.evidence.clone()))
             }
-            _ => self.next(),
+            Read::Failed(_) => {
+                self.failed("verify", t);
+                self.next(t)
+            }
+            _ => self.next(t),
         }
     }
 }
@@ -1109,10 +1184,11 @@ fn states(ended: &Read) -> Option<&'static str> {
     }
 }
 
+/// The timer of `deadline`; the next attempt's due moment is the rules', not this one.
 fn timer(deadline: Deadline) -> Open {
     let seconds = match deadline {
         Deadline::Duty => DUTY_SECONDS,
-        Deadline::Request => DEADLINE_SECONDS,
+        Deadline::Request | Deadline::Attempt => DEADLINE_SECONDS,
     };
     Open::Timer {
         deadline,
@@ -1133,7 +1209,8 @@ fn act(ended: &Acted) -> (&'static str, Option<PathBuf>, Option<String>) {
 
 /// A measure that every event that changes a record must raise: the version, the stage or the
 /// close, whether the duty is held, the reading of the duty's deadline, the laying, the count of
-/// the listed instructions, then the count of the ended actions.
+/// the listed instructions, then the count of the ended actions and of all actions, which an entry
+/// that opens at its wait's end, in a task of its own, raises.
 fn rank(record: &Record, out: &Value) -> (u64, u8, bool, bool, bool, usize, usize) {
     let open = record::open(record);
     let phase = match (out["state"] == "closing", record.stage(), record.replied()) {
@@ -1149,7 +1226,7 @@ fn rank(record: &Record, out: &Value) -> (u64, u8, bool, bool, bool, usize, usiz
     let laid = phase == 0 && !open.iter().any(|action| matches!(action, Open::Lay { .. }));
     let listed = out["instructions"].as_array().map_or(0, Vec::len);
     let actions = out["actions"].as_array().cloned().unwrap_or_default();
-    let ended = actions.iter().filter(|a| a["outcome"] != "open").count();
+    let ended = actions.iter().filter(|a| a["outcome"] != "open").count() + actions.len();
     (record.version(), phase, held, read, laid, listed, ended)
 }
 
@@ -1229,7 +1306,24 @@ fn close_fences_then_reads(out: &Value, ended: Option<&Ended>) -> Result<(), &'s
 fn read_in_holds(record: &Record, out: &Value) -> Result<(), String> {
     let text = record.read_out();
     let read = Record::read_in(&text).map_err(|e| format!("P1: a read-out was refused: {e}"))?;
-    if read.read_out() != text || record::open(&read) != record::open(record) {
+    // The attempt's due moment reads back to the millisecond, the form's own: it counts from an
+    // entry's end, which a task may hold finer. A deadline's reads back whole.
+    let kept = |record: &Record| -> Vec<Open> {
+        let whole = |open| match open {
+            Open::Timer {
+                deadline: Deadline::Attempt,
+                due,
+            } => {
+                let finer = due
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(0, |d| d.subsec_nanos());
+                attempt(due - Duration::from_nanos(u64::from(finer % 1_000_000)))
+            }
+            open => open,
+        };
+        record::open(record).into_iter().map(whole).collect()
+    };
+    if read.read_out() != text || kept(&read) != kept(record) {
         return Err("P1: the record read in reads out or keeps open otherwise".to_owned());
     }
     let derived = |r: &Record| {
@@ -1250,9 +1344,12 @@ fn read_in_holds(record: &Record, out: &Value) -> Result<(), String> {
         return Err(format!("P1: summary read in {told:?}, written {written:?}"));
     }
     let kinds = out["open"].as_array().cloned().unwrap_or_default();
-    let waits = kinds
-        .iter()
-        .all(|item| item["kind"] == "timer" || item["kind"] == "answer");
+    // A deadline's timer or the answer; the timer of a next attempt stands between two
+    // attempts on the target, and is none (issue 135).
+    let rests = |item: &Value| {
+        item["kind"] == "answer" || item["kind"] == "timer" && item["deadline"] != "attempt"
+    };
+    let waits = kinds.iter().all(rests);
     let actions = out["actions"].as_array().cloned().unwrap_or_default();
     let versions = out["versions"].as_array().cloned().unwrap_or_default();
     // An entry of unknown end owes nothing where a later read found the change present or
@@ -1304,6 +1401,7 @@ fn read_out_holds(out: &Value, open: &[Open], rules: &Rules) -> Result<(), &'sta
                 let deadline = match deadline {
                     Deadline::Duty => "duty",
                     Deadline::Request => "request",
+                    Deadline::Attempt => "attempt",
                 };
                 json!({ "kind": "timer", "deadline": deadline, "due": rfc3339(*due) })
             }
@@ -1555,8 +1653,19 @@ fn hold(
         return Err("D5: the action open on the target is not the one entry the rules open");
     }
     let staged = matches!(rules.phase, Some(Phase::Application | Phase::Verification));
-    if staged && rules.held() && !rules.due && on_target.is_empty() {
+    let wait = rules.waiting();
+    if staged && rules.held() && !rules.due && on_target.is_empty() && wait.is_none() {
         return Err("D5: the application or the verification waits with nothing on the target");
+    }
+    // The issue's rule, sentences 1 to 3: the next attempt's timer is named exactly where the
+    // rules wait, at the moment they give, and at a moment the task has not reached where its
+    // driver's step came; the check of the action on the target above keeps it beside none.
+    let timed =
+        |a: &&Open| matches!(a, Open::Timer { deadline, .. } if *deadline == Deadline::Attempt);
+    let reached = wait.is_some_and(|due| due <= t && !rules.due);
+    let named: Vec<Open> = open.iter().filter(timed).cloned().collect();
+    if named != Vec::from_iter(wait.map(attempt)) || reached {
+        return Err("the wait's timer is open other than where the rules wait, or at another time");
     }
     read_before_retry(out_after)?;
     close_fences_then_reads(out_after, after.result())?;
@@ -1576,7 +1685,7 @@ fn hold(
     }
     for action in &open {
         if let Open::Timer { deadline, .. } = action {
-            if *action != timer(*deadline) {
+            if *deadline != Deadline::Attempt && *action != timer(*deadline) {
                 return Err("A4: an event moved a due moment");
             }
         }
@@ -1697,6 +1806,8 @@ impl Seen {
         // `t` named the first, and the second only where `t` unnamed it.
         rules.since = if rules.since < t { at(0) } else { t };
         rules.unnamed = rules.unnamed.filter(|(.., at)| *at == t);
+        // A wait whose due moment `t` reached opens its entry at once, as no wait does.
+        rules.waits.retain(|(_, due)| *due > t);
         rules.fixed = rules.fixed.filter(|at| *at == t);
         let mut state = DefaultHasher::new();
         digest(out, true, &mut state);
@@ -1718,8 +1829,9 @@ impl Seen {
 
 /// What a walk that held every rule covered: its nodes, its deliveries, the nodes at a safe
 /// pause, each result it fixed, the most applications and the most installs one record holds
-/// under one version, W1's count of the open nodes by their work state and whether they may
-/// move, and the model with what it counted.
+/// under one version, how a wait the rules held ended: its entry `opened`, the cause of a
+/// further version, or `fixed`, W1's count of the open nodes by their work state and whether
+/// they may move, and the model with what it counted.
 struct Report {
     nodes: usize,
     deliveries: usize,
@@ -1728,6 +1840,7 @@ struct Report {
     applications: usize,
     model: model::Model,
     installs: usize,
+    waits: Vec<&'static str>,
     worked: HashMap<(WorkState, bool), usize>,
 }
 
@@ -1758,7 +1871,7 @@ fn walk(walk: &Walk, course: &[(Event, SystemTime)]) -> Result<Report, String> {
         first = record::task(first, vec![event.clone()], *t);
         let open = rules.ended.is_none();
         rules.read(event, *t);
-        rules.drive();
+        rules.drive(*t);
         if open && rules.ended.is_some() {
             rules.fixed = Some(*t);
         }
@@ -1779,6 +1892,7 @@ fn walk(walk: &Walk, course: &[(Event, SystemTime)]) -> Result<Report, String> {
         return Err(W1.to_owned());
     }
     let (mut deliveries, mut next) = (0, 0);
+    let mut waits = Vec::new();
     while next < nodes.len() {
         let (record, now, was, _) = nodes[next].clone();
         let out = seen.keys[next].0.clone();
@@ -1800,7 +1914,7 @@ fn walk(walk: &Walk, course: &[(Event, SystemTime)]) -> Result<Report, String> {
                 .collect();
         let driven = was.due.then(|| {
             let (record, mut rules) = (record::task(record.clone(), Vec::new(), now), was.clone());
-            rules.drive();
+            rules.drive(now);
             if rules.ended.is_some() && was.ended.is_none() {
                 rules.fixed = Some(now);
             }
@@ -1853,7 +1967,7 @@ fn walk(walk: &Walk, course: &[(Event, SystemTime)]) -> Result<Report, String> {
             let after = if message(&event) && rules.due {
                 handled
             } else {
-                rules.drive();
+                rules.drive(t);
                 record::task(handled, Vec::new(), t)
             };
             if rules.ended.is_some() && was.ended.is_none() {
@@ -1903,8 +2017,24 @@ fn walk(walk: &Walk, course: &[(Event, SystemTime)]) -> Result<Report, String> {
                 let last = format!("{event:?} at {behind:?}: {rule}");
                 return Err(trace(&nodes, next, last));
             }
+            let cause = match rules.versions.last() {
+                _ if was.waiting().is_none() || rules.waiting().is_some() => None,
+                Some((_, cause)) if rules.version() > was.version() => Some(*cause),
+                _ if rules.ended.is_some() => Some("fixed"),
+                _ => Some("opened"),
+            };
+            waits.extend(cause.filter(|cause| !waits.contains(cause)));
             if seen.insert(out_after, t, &rules) {
                 nodes.push((after, t, rules, Some((next, event, t))));
+            } else if !walk.messages {
+                // The key leaves out the moments of past events, which the read-in reads: a retry
+                // behind a read of unknown end at 15 s, itself behind the retry's due moment,
+                // merges into the node of that course with the read's end at 10 s. A walk that
+                // sends messages merges far more, and holds the read-in at its nodes alone.
+                read_in_holds(&after, out_after).map_err(|rule| {
+                    let behind = t.duration_since(at(0)).unwrap_or_default();
+                    trace(&nodes, next, format!("{event:?} at {behind:?}: {rule}"))
+                })?;
             }
         }
         next += 1;
@@ -1952,6 +2082,7 @@ fn walk(walk: &Walk, course: &[(Event, SystemTime)]) -> Result<Report, String> {
         applications,
         model,
         installs,
+        waits,
         worked,
     })
 }
@@ -1990,9 +2121,14 @@ fn every_order_of_events_holds_the_rules() {
     };
     let report = self::walk(&walk, &[]).unwrap_or_else(|broken| panic!("{broken}"));
     eprintln!(
-        "the walk: {} nodes, {} deliveries, {} nodes at a safe pause",
-        report.nodes, report.deliveries, report.paused
+        "the walk: {} nodes, {} deliveries, {} nodes at a safe pause, waits ended by {:?}",
+        report.nodes, report.deliveries, report.paused, report.waits
     );
+    // A wait behind a read of absent in the verification ends by its entry, by a transfer, and
+    // by the result that the request's deadline fixes over it.
+    for cause in ["opened", "transfer", "fixed"] {
+        assert!(report.waits.contains(&cause), "no wait ended by {cause}");
+    }
     let counted = report
         .model
         .counted()
@@ -2001,7 +2137,7 @@ fn every_order_of_events_holds_the_rules() {
     // W1: each count fails at 0, so the walk reaches every word that a record at this base
     // reaches, open records that may move and that may not, an assignment whose own deadline
     // a task read, and a moving duty whose install's attempts are spent, which keeps timers
-    // alone open.
+    // alone open, as a duty does that waits for its next attempt.
     let count = |kept: &dyn Fn(WorkState, bool) -> bool| -> usize {
         let kept = |((word, may_move), _): &(&(WorkState, bool), &usize)| kept(*word, *may_move);
         report.worked.iter().filter(kept).map(|(_, n)| n).sum()
@@ -2029,13 +2165,19 @@ fn every_order_of_events_holds_the_rules() {
     assert!(report.paused > 0, "the walk reaches a safe pause");
 }
 
-/// Walks every order of the ends behind `course`, with no message, ahead of the request's
-/// deadline and at it, the ends that leave the target uncertain among them, a read's that state
+/// Walks every order of the ends behind `course`, with no message, at 10 and 15 seconds, where
+/// the next attempt behind a failed one opens, ahead of the request's deadline and at it, and at
+/// each wait's due moment, the ends that leave the target uncertain among them, a read's that state
 /// no presence by its one with no report, and holds the rules at each delivery.
 fn ends_behind(course: &[(Event, SystemTime)]) -> Report {
     let walk = Walk {
         messages: false,
-        moments: vec![ahead(DEADLINE_SECONDS), at(DEADLINE_SECONDS)],
+        moments: vec![
+            at(10),
+            at(15),
+            ahead(DEADLINE_SECONDS),
+            at(DEADLINE_SECONDS),
+        ],
         retries: true,
     };
     self::walk(&walk, course).unwrap_or_else(|broken| panic!("{broken}"))
@@ -2052,9 +2194,12 @@ fn every_order_of_the_ends_behind_the_counted_answer_holds_the_rules() {
     let course = [(laid(OWNER, 1, true), at(0)), (answer(OWNER), at(0))];
     let report = ends_behind(&course);
     eprintln!(
-        "the walk of the attempts: {} nodes, {} deliveries",
-        report.nodes, report.deliveries
+        "the walk of the attempts: {} nodes, {} deliveries, waits ended by {:?}",
+        report.nodes, report.deliveries, report.waits
     );
+    for cause in ["opened", "fixed"] {
+        assert!(report.waits.contains(&cause), "no wait ended by {cause}");
+    }
     assert_eq!(report.applications, ATTEMPTS);
     let mut reached = report.results;
     reached.sort_by_key(|ended| format!("{ended:?}"));
@@ -2106,9 +2251,14 @@ fn every_order_of_the_ends_behind_a_transfer_over_the_application_holds_the_rule
     ];
     let report = ends_behind(&course);
     eprintln!(
-        "the walk of the installs: {} nodes, {} deliveries",
-        report.nodes, report.deliveries
+        "the walk of the installs: {} nodes, {} deliveries, waits ended by {:?}",
+        report.nodes, report.deliveries, report.waits
     );
+    // A wait behind a failed install ends by its entry, and by the close that the request's
+    // deadline takes over the application of unknown end.
+    for cause in ["opened", "close"] {
+        assert!(report.waits.contains(&cause), "no wait ended by {cause}");
+    }
     assert_eq!(report.installs, ATTEMPTS);
     let mut reached = report.results;
     reached.sort_by_key(|ended| format!("{ended:?}"));
@@ -2144,8 +2294,8 @@ fn every_order_of_the_ends_behind_the_successors_counted_answer_holds_the_rules(
     ];
     let report = ends_behind(&course);
     eprintln!(
-        "the walk of the attempts under version 2: {} nodes, {} deliveries",
-        report.nodes, report.deliveries
+        "the walk of the attempts under version 2: {} nodes, {} deliveries, waits ended by {:?}",
+        report.nodes, report.deliveries, report.waits
     );
     assert_eq!(report.applications, ATTEMPTS);
     let mut reached = report.results;
@@ -2707,9 +2857,15 @@ fn the_effect_of_each_end_that_no_stack_case_forces() {
         Read::Passed(reading("passed", Some("absent"))),
     ];
     let inconclusive = [reads()[1].clone(), Read::Failed(None), reads()[4].clone()];
+    // A read that ended `failed` leaves the next one 1 second behind its end; a pass with no
+    // finding, or no report, opens it at once (the issue's rule, sentences 1 and 2).
     for read_again in inconclusive.into_iter().chain(mispaired) {
+        let next = match read_again {
+            Read::Failed(_) => attempt(at(3)),
+            _ => read(3),
+        };
         let again = record::transition(failed.clone(), &verified(2, read_again), at(2));
-        assert_eq!(record::open(&again)[1..], [read(3)]);
+        assert_eq!(record::open(&again)[1..], [next]);
     }
     // The read-out keeps the revision a read recorded while a later read is open (W3).
     let again = record::transition(failed.clone(), &verified(2, reads()[1].clone()), at(2));
@@ -2773,8 +2929,11 @@ fn causes(out: &Value) -> Vec<Value> {
 
 /// Group 1, a place no walk delivers: behind an application of unknown end, three reads that
 /// failed with evidence and no finding spend the reads ahead of the request's deadline, and the
-/// third closes the duty. The record stores each read as its end reports it (D5), the third in
-/// the step that takes the close, and the model holds each step. Rejects a record that stores
+/// third closes the duty. Each read behind a failed one opens in the task its wait's timer
+/// brings, a second behind the first and two behind the second (issue 135). The record stores
+/// each read as its end reports it (D5), the third in
+/// the step that takes the close, and the model holds each step, a timer's among them. Rejects
+/// a record that stores
 /// the read that causes the close as `unknown`, and a model that refuses the report there.
 #[test]
 fn a_reads_reported_failure_that_closes_the_duty_stands_as_reported() {
@@ -2784,12 +2943,20 @@ fn a_reads_reported_failure_that_closes_the_duty_stands_as_reported() {
     };
     let mut record = course(&[(lost, 1)]);
     let mut model = model::Model::default();
-    for (number, seconds) in [(2, 2), (3, 3), (4, 4)] {
-        let event = verified(number, Read::Failed(Some(reading("failed", None))));
+    let failed = |number| verified(number, Read::Failed(Some(reading("failed", None))));
+    let timer = Event::Due(Deadline::Attempt);
+    let steps = [
+        (failed(2), 2),
+        (timer.clone(), 3),
+        (failed(3), 4),
+        (timer, 6),
+        (failed(4), 7),
+    ];
+    for (event, seconds) in steps {
         let before = read_out(&record);
         record = record::task(record, vec![event.clone()], at(seconds));
         let step = model.step((&before, None), (&event, at(seconds)), &read_out(&record));
-        step.unwrap_or_else(|broken| panic!("the read {number}: {broken}"));
+        step.unwrap_or_else(|broken| panic!("{event:?} at {seconds}: {broken}"));
     }
     let out = read_out(&record);
     assert_eq!(out["state"], "closing", "{out}");
@@ -2830,8 +2997,9 @@ fn a_refusal_behind_a_fenced_unknown_application_fails_with_no_close() {
 
 /// Group 1: behind the same fenced application of unknown end, a failed latest application and
 /// reads behind it that each end with no statement until the reads are spent fail the duty at
-/// `application` with the effect `unread` and no close (E2, D6). Rejects a close that reads any
-/// earlier application of unknown end (a finding of a second reviewer, W2).
+/// `application` with the effect `unread` and no close (E2, D6); each read behind a failed one
+/// opens in the task its timer brings. Rejects a close that reads any earlier application of
+/// unknown end (a finding of a second reviewer, W2).
 #[test]
 fn spent_reads_behind_a_fenced_unknown_application_fail_with_no_close() {
     let failed = Event::Applied {
@@ -2839,8 +3007,9 @@ fn spent_reads_behind_a_fenced_unknown_application_fail_with_no_close() {
         ended: Acted::Failed(None),
     };
     let mut record = record::transition(answered_behind_a_fenced_unknown(), &failed, at(5));
-    for (number, seconds) in [(5, 6), (6, 7), (7, 8)] {
-        record = record::transition(record, &verified(number, Read::Failed(None)), at(seconds));
+    for (number, opens, ends) in [(5, 5, 6), (6, 7, 8), (7, 10, 11)] {
+        record = record::task(record, vec![Event::Due(Deadline::Attempt)], at(opens));
+        record = record::transition(record, &verified(number, Read::Failed(None)), at(ends));
     }
     let unread = Some(Err((Stage::Application, Some(Stated::Unread))));
     assert_eq!(record.result().cloned(), unread);
@@ -2874,6 +3043,159 @@ fn reads_of_unknown_end_behind_a_failed_application_close_the_duty() {
         closing: true,
     };
     assert_eq!(record::open(&record), [close]);
+}
+
+/// The timer of the next attempt, due at `due`.
+fn attempt(due: SystemTime) -> Open {
+    Open::Timer {
+        deadline: Deadline::Attempt,
+        due,
+    }
+}
+
+/// Group 1, issue 135's sentence 3 (the review's C1): behind a failed application and a read of
+/// absent, a transfer inside the application's wait takes version 2. Behind its install the
+/// target is read under version 2 ahead of any application, and a read of present there
+/// completes the update with no second application. Rejects a read under version 1 that stands
+/// for the read behind the new version's install.
+#[test]
+fn a_transfer_inside_the_application_wait_reads_behind_the_install() {
+    let failed = Event::Applied {
+        number: 1,
+        ended: Acted::Failed(None),
+    };
+    let absent = course(&[(failed, 1), (verified(2, reads()[2].clone()), 1)]);
+    assert_eq!(record::open(&absent)[1..], [attempt(at(2))]);
+    let moved = record::task(absent, vec![transfer(SUCCESSOR, 1)], at(1));
+    let returned = installed(3, Acted::Completed(application()));
+    let held = record::task(moved, vec![returned], at(2));
+    let read = Open::Verify {
+        number: 4,
+        version: 2,
+        closing: false,
+    };
+    assert!(
+        record::open(&held).contains(&read),
+        "{:?}",
+        record::open(&held)
+    );
+    let done = record::task(held, vec![verified(4, reads()[0].clone())], at(3));
+    assert_eq!(done.result(), Some(&Ok(evidence("present"))));
+}
+
+/// Group 1, issue 135's sentence 4: behind a transfer to a third name the install of version 2
+/// ends `failed` three times. While it waits for its next attempt the read-out states `moving`,
+/// the failed entries and the timer of the next attempt, 1 second and then 2 behind the failed
+/// end, with no install open, and a refused answer says that the install has not returned; once
+/// the three are spent the duty stays `moving` with no such timer, and a refused answer says
+/// that the install failed and what moves the duty on. Rejects an install opened at once behind
+/// a failed one, a wait read out as an open install, and the former reason behind a spent
+/// install.
+#[test]
+fn a_failed_install_waits_and_a_spent_one_names_what_moves_the_duty() {
+    let failed = |number| vec![installed(number, Acted::Failed(None))];
+    let reason = |record: &Record| {
+        let answered = record::transition(record.clone(), &answer(STRANGER), at(8));
+        answers_of(&read_out(&answered))[0]["reason"].clone()
+    };
+    let outcomes = |out: &Value| -> Vec<Value> {
+        let actions = out["actions"].as_array().expect("the actions");
+        actions.iter().map(|a| a["outcome"].clone()).collect()
+    };
+    let moved = record::task(accepted(), vec![transfer(STRANGER, 1)], at(1));
+    let mut record = record::task(moved, failed(1), at(2));
+    for (number, opens, ends) in [(2, 3, 4), (3, 6, 7)] {
+        let out = read_out(&record);
+        let wait = json!({ "kind": "timer", "deadline": "attempt", "due": rfc3339(at(opens)) });
+        assert_eq!(
+            (&out["state"], &out["open"][2]),
+            (&json!("moving"), &wait),
+            "{out}"
+        );
+        assert_eq!(outcomes(&out), vec![json!("failed"); number - 1], "{out}");
+        assert_eq!(out["open"].as_array().map(Vec::len), Some(3), "{out}");
+        let returned = "the duty moves to version 2, whose install has not returned";
+        assert_eq!(reason(&record), returned);
+        record = record::task(record, vec![Event::Due(Deadline::Attempt)], at(opens));
+        assert_eq!(reason(&record), returned, "while install {number} is open");
+        record = record::task(record, failed(number), at(ends));
+    }
+    let out = read_out(&record);
+    assert_eq!(out["state"], "moving", "{out}");
+    assert_eq!(outcomes(&out), vec![json!("failed"); 3], "{out}");
+    let spent = [timer(Deadline::Request), timer(Deadline::Duty)];
+    assert_eq!(record::open(&record), spent);
+    let moves_on = "the install of version 2 failed; a transfer, the handoff or the request's \
+                    deadline moves the duty on";
+    assert_eq!(reason(&record), moves_on);
+}
+
+/// Group 1, the ruling that a wait between two attempts is no safe pause (issue 135): behind one
+/// failed install and behind two, behind a failed application whose read found the change absent,
+/// and behind a failed read, [`record::safe_pause`] refuses the record with the wait, the kind it
+/// waits for and the due moment named, each due moment counted by hand; behind the third failed
+/// install, which waits for nothing, it refuses the record by the line of a spent install (issue
+/// 165): the three failed installs of version 2 and, a third name holding the duty, the duty's
+/// deadline as the one that moves it on. Rejects a pause between two attempts, a refusal that
+/// leaves out what the record waits for, and one that takes a spent install for a wait or for a
+/// pause.
+#[test]
+fn a_wait_for_the_next_attempt_and_a_spent_install_are_each_no_safe_pause() {
+    let failed = |number| vec![installed(number, Acted::Failed(None))];
+    let timer = || vec![Event::Due(Deadline::Attempt)];
+    let applied = |ended| Event::Applied { number: 1, ended };
+    let moved = record::task(accepted(), vec![transfer(STRANGER, 1)], at(1));
+    let once = record::task(moved, failed(1), at(2));
+    let twice = record::task(record::task(once.clone(), timer(), at(3)), failed(2), at(4));
+    let spent = record::task(
+        record::task(twice.clone(), timer(), at(6)),
+        failed(3),
+        at(7),
+    );
+    let absent = (verified(2, reads()[2].clone()), 1);
+    let application = course(&[(applied(Acted::Failed(None)), 1), absent]);
+    let passed = applied(Acted::Completed(evidence("applied")));
+    let read = course(&[(passed, 1), (verified(2, Read::Failed(None)), 5)]);
+    for (record, due, kind) in [
+        (&once, 3, "install"),
+        (&twice, 6, "install"),
+        (&application, 2, "apply"),
+        (&read, 6, "verify"),
+    ] {
+        let due = rfc3339(at(due));
+        let refusal =
+            format!("the record keeps open: timer attempt {due}, the wait for its next {kind}");
+        assert_eq!(record::safe_pause(record), Err(refusal));
+    }
+    let due = rfc3339(at(DUTY_SECONDS));
+    let stalled = format!(
+        "the duty moves to version 2, whose install failed in actions 1, 2, 3, and keeps open \
+         nothing but its timers; a transfer to another name or the duty's deadline at {due} \
+         moves it on"
+    );
+    assert_eq!(record::safe_pause(&spent), Err(stalled));
+}
+
+/// Group 1, issue 135's sentence 3: the install of version 2, which a transfer to a third name
+/// took, ends `failed` a second ahead of the duty's deadline, so its next attempt is due at that
+/// deadline. The task the timer brings reads the deadline ahead of the wait and hands the duty
+/// to the successor, whose version's install opens at once. Rejects a wait kept across the
+/// handoff, and an attempt opened ahead of the deadline's reading.
+#[test]
+fn the_handoff_drops_the_wait_of_an_install() {
+    let moved = record::task(accepted(), vec![transfer(STRANGER, 1)], at(1));
+    let failed = vec![installed(1, Acted::Failed(None))];
+    let waiting = record::task(moved, failed, at(DUTY_SECONDS - 1));
+    assert_eq!(record::open(&waiting)[2..], [attempt(at(DUTY_SECONDS))]);
+    let due = vec![Event::Due(Deadline::Attempt)];
+    let handed = record::task(waiting, due, at(DUTY_SECONDS));
+    let install = Open::Install {
+        number: 2,
+        version: 3,
+        closing: false,
+    };
+    assert_eq!(record::open(&handed), [timer(Deadline::Request), install]);
+    assert_eq!((handed.holder(), handed.version()), (Some(SUCCESSOR), 3));
 }
 
 /// The walk's request with its address alone, accepted at the walk's acceptance.
@@ -3129,7 +3451,9 @@ fn told(
 /// of its own and each field written by hand from the case's request and events: the cause
 /// reads `accepted`, `deadline`, `transfer` and `close` in turn. A duty moving to a version whose
 /// install has not returned reads `moving`, is `active` while an attempt of that install is open
-/// and `blocked` once its attempts are spent, and may not move. A duty whose own deadline a task
+/// and `blocked` while it waits for its next attempt behind a failed one (issue 135), which keeps
+/// timers alone as well, and once its attempts are spent, and may not move. A duty whose own
+/// deadline a task
 /// read while the successor held it keeps its version and may not move, and nor may one that a
 /// transfer moves over an open application, which issue 29 assigns anew: behind its install's
 /// return it is held, `active` while the read behind the application of unknown end is open and
@@ -3142,7 +3466,8 @@ fn told(
 /// word taken from the stage alone, a word on a closed record or on one whose reply is open, a
 /// `may_move` that holds behind a read deadline, over an open application, while the duty moves
 /// or while it closes, or that the answer counted ahead of a transfer holds back, an install or a
-/// read read as no action on the target, one failed install read as spent, a spent install read
+/// read read as no action on the target, one failed install read as spent, a wait for the next
+/// attempt read as an action on the target, a spent install read
 /// as anything but timers alone, a cause of an earlier version, a holder or successor read from
 /// the request rather than the record, and a summary that carries a field of the record beyond
 /// its table.
@@ -3186,13 +3511,24 @@ fn a_summary_states_the_duty_as_its_record_holds_it() {
         moving.summary(1),
         told(1, to_successor, "moving", active, false)
     );
-    // Each failed install opens the next attempt until the version's attempts are spent.
+    // Behind each failed install the duty waits for its next attempt, timers alone open, 1 second
+    // and then 2 (issue 135); the wait's timer opens the attempt until the version's are spent.
     let mut spent = moving.clone();
-    for number in 1..=ATTEMPTS {
-        spent = step(spent, installed(number, Acted::Failed(None)), 1);
-        let word = if number < ATTEMPTS { active } else { blocked };
-        let told = told(number as u64 + 1, to_successor, "moving", word, false);
-        assert_eq!(spent.summary(number as u64 + 1), told, "install {number}");
+    let mut tell = 1;
+    for (number, fails, opens) in [(1, 1, Some(2)), (2, 2, Some(4)), (ATTEMPTS, 4, None)] {
+        spent = step(spent, installed(number, Acted::Failed(None)), fails);
+        tell += 1;
+        let waits = told(tell, to_successor, "moving", blocked, false);
+        assert_eq!(spent.summary(tell), waits, "behind install {number}");
+        let Some(opens) = opens else { continue };
+        spent = step(spent, Event::Due(Deadline::Attempt), opens);
+        tell += 1;
+        let runs = told(tell, to_successor, "moving", active, false);
+        assert_eq!(
+            spent.summary(tell),
+            runs,
+            "behind the wait of install {number}"
+        );
     }
     let moved = step(moving, returned(1), 1);
     assert_eq!(
