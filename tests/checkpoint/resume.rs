@@ -281,8 +281,11 @@ fn step(record: Record, (event, at): &(Event, &str)) -> Record {
 }
 
 fn laid(name: &str, version: u64) -> Event {
+    ending(name, version, Laying::Laid)
+}
+
+fn ending(name: &str, version: u64, ended: Laying) -> Event {
     let name = name.to_owned();
-    let ended = Laying::Laid;
     Event::Laid {
         name,
         version,
@@ -985,6 +988,253 @@ fn the_transfer_that_a_resumes_first_task_rejects_is_taken_behind_the_installs_r
     stands(&back, 4, Some("kai"), &[install(5, 4, false)]);
 }
 
+/// The error of a laying in a directory that refuses writes, as [`ADA_FAILED`] states it.
+const DENIED: &str = "/updates/assignments/ada: Permission denied (os error 13)";
+
+/// The entry of `instructions` to `to` under `version`, which ended at `at` as `outcome`, a
+/// failed one with [`DENIED`].
+fn instruction(to: &str, version: &str, at: &str, outcome: &str) -> String {
+    let (file, at) = (format!("/updates/assignments/{to}/form-1.md"), t(at));
+    let mut members = vec![("to", to), ("version", version), ("file", &file)];
+    members.extend([("at", at.as_str()), ("outcome", outcome)]);
+    members.extend((outcome == "failed").then_some(("reason", DENIED)));
+    object(&members)
+}
+
+/// The entries of `actions` of the resumed awaited answer behind its read at 11 s, which stated
+/// the change `stated`: the mark, the returned install and the read.
+fn settled(stated: &str) -> [String; 3] {
+    let returned = [("evidence", INSTALLED_MD.0)];
+    let read = [
+        ("evidence", VERIFIED_MD.0),
+        ("found", stated),
+        ("revision", "4f2c"),
+    ];
+    let outcome = if stated == "present" {
+        "completed"
+    } else {
+        "failed"
+    };
+    let (install, verify) = (["2", "install", "ada", "2"], ["3", "verify", "ada", "2"]);
+    [
+        left("10", Some(stated)),
+        action(install, ["10.500", "10.750"], "completed", &returned),
+        action(verify, ["10.750", "11"], outcome, &read),
+    ]
+}
+
+/// The awaited answer resumed, behind its settling read of `stated` at 11 s: the owner's laying
+/// under version 2 is named.
+fn laying(stated: &str) -> Record {
+    let history = [
+        (None, "10.500"),
+        (Some(installed(2, returned())), "10.750"),
+        (Some(found(3, stated)), "11"),
+    ];
+    resumed(&awaiting(), "10", &history)
+}
+
+/// The laying behind a resume fails for good. With no answer counted the entry is listed under
+/// the raised version with its reason, and the update fails at the assignment with nothing said
+/// of the target, whether the read found the change or not; the reply opens, and its end writes
+/// the result. Where an answer had counted, the update fails at the application with what the
+/// read stated. The same end ahead of the install's return leaves the record equal, since the
+/// duty moves and names no laying. Rejects a laying's end that is taken while the duty moves, a
+/// failed laying behind a resume that leaves no entry, and an effect beside a failed assignment.
+#[test]
+fn a_laying_that_fails_for_good_behind_a_resume_lists_its_entry_and_fails_the_update() {
+    let denied = |name| ending(name, 2, Laying::Failed(DENIED.to_owned()));
+    let own = version("2", "ada", "resume", "10.500", "10.750");
+    let entries = [ADA_LAID, &instruction("ada", "2", "11.500", "failed")];
+    for stated in ["absent", "present"] {
+        let failed = step(laying(stated), &(denied("ada"), "11.500"));
+        assert_eq!(failed.result(), Some(&Err((Stage::Assignment, None))));
+        let actions = settled(stated);
+        let revision = "  \"target_revision\": \"4f2c\"".to_owned();
+        let ended = [
+            list("instructions", &entries),
+            list("actions", &actions.each_ref().map(String::as_str)),
+        ];
+        let pending = [&[revision.clone(), list("open", &[REPLY])], &ended[..]].concat();
+        holds(&failed, &built("closed", "ada", &own, &pending));
+        let replied = step(failed, &(Event::Replied { ok: true }, "12"));
+        let written = [&[revision], &ended[..], &[FAILED_ASSIGNMENT.to_owned()]].concat();
+        holds(&replied, &built("closed", "ada", &own, &written));
+    }
+
+    let moving = resumed(&awaiting(), "10", &[(None, "10.500")]);
+    let early = step(moving.clone(), &(denied("ada"), "10.600"));
+    assert_eq!(early, moving);
+
+    let history = [
+        (None, "10.500"),
+        (Some(installed(5, returned())), "10.750"),
+        (Some(found(6, "absent")), "11"),
+        (
+            Some(ending("kai", 3, Laying::Failed(DENIED.to_owned()))),
+            "11.500",
+        ),
+    ];
+    let failed = resumed(&counted(), "10", &history);
+    let absent = Stated::Absent(VERIFIED_MD.0.into());
+    let ended = Err((Stage::Application, Some(absent)));
+    assert_eq!(failed.result(), Some(&ended));
+    assert_eq!(failed.answered_by(), Some("ada"));
+    let kai = [
+        instruction("kai", "2", "6.500", "laid"),
+        instruction("kai", "3", "11.500", "failed"),
+    ];
+    let entries = list("instructions", &[ADA_LAID, &kai[0], &kai[1]]);
+    assert!(failed.read_out().contains(&entries), "{failed:?}");
+    holds(&failed, &failed.read_out());
+}
+
+/// The awaited answer resumed, its owner's laying under version 2 ended by the engine at 19 s,
+/// at the bound of its tries, ahead of the duty's deadline at 20 s.
+fn outlasted() -> Record {
+    let ended = ending("ada", 2, Laying::Outlasted(DENIED.to_owned()));
+    step(laying("absent"), &(ended, "19"))
+}
+
+/// The text of [`outlasted`]: the duty is held, and the laying stays named with its last error.
+fn outlasted_text() -> String {
+    let file = "/updates/assignments/ada/form-1.md";
+    let lay = [
+        ("kind", "lay"),
+        ("name", "ada"),
+        ("evidence", file),
+        ("reason", DENIED),
+    ];
+    let actions = settled("absent");
+    let rest = [
+        "  \"target_revision\": \"4f2c\"".to_owned(),
+        list("open", &[REQUEST_TIMER, DUTY_TIMER, &object(&lay), AWAITED]),
+        list("instructions", &[ADA_LAID]),
+        list("actions", &actions.each_ref().map(String::as_str)),
+    ];
+    let own = version("2", "ada", "resume", "10.500", "10.750");
+    built("held", "ada", &own, &rest)
+}
+
+/// The laying behind a resume outlasts the bound of its tries: the duty stays held with the
+/// laying named and its last error beside it, at no safe pause, and the task at the duty's
+/// deadline hands the duty to the successor and lists the laying as failed with that error.
+/// Rejects an end at the bound that fails the update at once, a laying that is dropped there with
+/// no entry, and a handoff that loses the kept error.
+#[test]
+fn a_laying_that_outlasts_its_bound_behind_a_resume_stays_named_to_the_duty_deadline() {
+    let held = outlasted();
+    holds(&held, &outlasted_text());
+    let named = "the record keeps open: lay ada /updates/assignments/ada/form-1.md";
+    assert_eq!(record::safe_pause(&held), Err(named.to_owned()));
+
+    let handed = record::task(held, Vec::new(), moment(&t("20")));
+    let runs = [
+        ("kind", "install"),
+        ("evidence", "/updates/runs/form-1/install"),
+    ];
+    let [mark, install, read] = settled("absent");
+    let next = action(["4", "install", "lin", "3"], ["20", ""], "open", &[]);
+    let versions = [
+        version("1", "ada", "accepted", "0", ""),
+        version("2", "ada", "resume", "10.500", "10.750"),
+        version("3", "lin", "deadline", "20", ""),
+    ];
+    let entry = instruction("ada", "2", "20", "failed");
+    let members = [
+        "  \"holder\": \"lin\"".to_owned(),
+        "  \"authority_version\": 3".to_owned(),
+        list("versions", &versions.each_ref().map(String::as_str)),
+        "  \"successor\": \"lin\"".to_owned(),
+        "  \"target_revision\": \"4f2c\"".to_owned(),
+        list("open", &[REQUEST_TIMER, &object(&runs)]),
+        list("instructions", &[ADA_LAID, &entry]),
+        list("actions", &[&mark, &install, &read, &next]),
+    ];
+    holds(&handed, &whole(REQUEST, "moving", &members));
+}
+
+/// A set that names a laying whose tries ended at their bound is not resumed: its duty stands at
+/// no safe pause until the deadline that bounds the laying. The command's refusal is a row of
+/// `a_resume_refuses_by_the_callers_files_ahead_of_any_connection`. Rejects a safe pause that
+/// rests on such a laying.
+#[test]
+fn a_set_that_names_a_laying_at_its_bound_is_not_resumed() {
+    let set = Record::read_in(&outlasted_text()).expect("the text reads in");
+    let taken = set.resume(moment(&t("19.500"))).map(|_| ());
+    let named = "the record keeps open: lay ada /updates/assignments/ada/form-1.md";
+    assert_eq!(taken, Err(named.to_owned()));
+}
+
+/// A set whose owner's laying failed to the duty's deadline, the successor's answer awaited, is
+/// resumed: the command's check takes it with no copy of the file that no laying laid, the first
+/// task raises version 3 for the successor by `resume`, and the set's two entries stand ahead of
+/// the one that the laying behind the read adds. Rejects a check that asks a copy of a failed
+/// entry's file, and a read-in that refuses what a resume writes behind such an entry.
+#[test]
+fn a_set_with_a_failed_laying_is_resumed_and_its_entries_stand_first() {
+    let set = handed().replace(ADA_LAID, ADA_FAILED);
+    let place = TempDir::new();
+    let dir = placed(&place, &set, &[LIN_MD, INSTALLED_MD]);
+    let taken = checkpoint::resumable(dir.path()).map(|record| record.version());
+    assert_eq!(taken, Ok(2));
+
+    let history = [
+        (None, "30.500"),
+        (Some(installed(3, returned())), "30.750"),
+        (Some(found(4, "absent")), "31"),
+        (Some(laid("lin", 3)), "31.500"),
+    ];
+    for tasks in 1..=2 {
+        let behind = resumed(&set, "30", &history[..tasks]);
+        let kept = list("instructions", &[ADA_FAILED, LIN_LAID]);
+        assert!(behind.read_out().contains(&kept), "{behind:?}");
+        holds(&behind, &behind.read_out());
+    }
+    let versions = [
+        version("1", "ada", "accepted", "0", ""),
+        version("2", "lin", "deadline", "20", "20.250"),
+        version("3", "lin", "resume", "30.500", "30.750"),
+    ];
+    let mark = [("reason", LEFT), ("found", "absent")];
+    let read = [
+        ("evidence", VERIFIED_MD.0),
+        ("found", "absent"),
+        ("revision", "4f2c"),
+    ];
+    let evidence = [("evidence", INSTALLED_MD.0)];
+    let actions = [
+        LIN_INSTALLED,
+        &action(["2", "apply", "lin", "2"], ["30", "30"], "unknown", &mark),
+        &action(
+            ["3", "install", "lin", "3"],
+            ["30.500", "30.750"],
+            "completed",
+            &evidence,
+        ),
+        &action(
+            ["4", "verify", "lin", "3"],
+            ["30.750", "31"],
+            "failed",
+            &read,
+        ),
+    ];
+    let awaited = AWAITED.replace("ada", "lin");
+    let laid = instruction("lin", "3", "31.500", "laid");
+    let members = [
+        "  \"holder\": \"lin\"".to_owned(),
+        "  \"authority_version\": 3".to_owned(),
+        list("versions", &versions.each_ref().map(String::as_str)),
+        "  \"successor\": \"lin\"".to_owned(),
+        "  \"target_revision\": \"4f2c\"".to_owned(),
+        list("open", &[REQUEST_TIMER, &awaited]),
+        list("instructions", &[ADA_FAILED, LIN_LAID, &laid]),
+        list("actions", &actions),
+    ];
+    let text = whole(REQUEST, "held", &members);
+    holds(&resumed(&set, "30", &history), &text);
+}
+
 /// A deadline that comes while the read that settles the resume's mark is owed, open or in the
 /// wait between two reads: no laying was named ahead of it, so `instructions` holds the set's
 /// entries and no other. The duty's deadline hands the duty on, and the request's closes it.
@@ -1083,7 +1333,9 @@ fn placed(place: &TempDir, text: &str, copies: &[(&str, &str, &str)]) -> TempDir
 
 /// The refusals that the caller's own files show, each in the order the usage gives, at status 1
 /// with one line and with no server named, so nothing is started: a set that is not whole, a
-/// record outside a safe pause, a request whose target leads through a link into the runtime's
+/// record outside a safe pause, by an open application and by a laying whose tries outlasted their
+/// bound, a record of a build ahead of issue 154, whose instruction states no `outcome`, a
+/// request whose target leads through a link into the runtime's
 /// runs, by the laying's own check, which a corrected tree passes, a result that stands and that
 /// the set lacks, over an open record and a closed one, and a host whose clock is behind the set.
 /// A closed record ends at status 0 with how it ended, also where its own result stands. An open
@@ -1114,6 +1366,15 @@ fn a_resume_refuses_by_the_callers_files_ahead_of_any_connection() {
         &format!("record.json: the record keeps open: apply {apply}"),
     );
     refused(&resume(dir.path()), &open);
+    let kept = [ADA_MD, INSTALLED_MD, VERIFIED_MD];
+    let dir = set(&outlasted_text(), &kept);
+    let file = format!("{}/assignments/ada/form-1.md", place.path().display());
+    let named = format!("record.json: the record keeps open: lay ada {file}");
+    refused(&resume(dir.path()), &at(&dir, &named));
+    let earlier = edited(&awaiting(), ",\n      \"outcome\": \"laid\"", "");
+    let dir = set(&earlier, &copies);
+    let missing = "record.json: field `instructions`: missing field `outcome` at line 7 column 5";
+    refused(&resume(dir.path()), &at(&dir, missing));
     let dir = set(&awaiting(), &copies);
     let spent = set(&install_failed(), &copies);
     for dir in [&spent, &dir] {
