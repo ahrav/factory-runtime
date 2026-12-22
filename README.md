@@ -125,7 +125,10 @@ refuses a payload above its limit: measured on a quote-dense request, at 256 KiB
 encoded read-out at acceptance already exceeded 1 MiB, the cap on it, and at 192 KiB it
 was 786,757 bytes, leaving 261,819 bytes of that 1 MiB for other record data. An update goes on
 where its `request` ends ahead of the reply, and its result
-stands at the request's `result` path once a worker has replied. The owner `ada` finds an
+stands at the request's `result` path once a worker has replied, save where the reply's own
+writing failed in each of its 3 attempts: a `request` that waited ends then at status 1 with a
+line that begins `factory-runtime: request <id> ended with no reply`, and a result need not
+stand at the path. The owner `ada` finds an
 instruction in `assignments/ada/dashboard-update-1.md` and answers with the third command once it
 stands. While it waits for the instruction and while it waits for the reply, the script ends where
 the worker or `request` ends first: it asks for each of the two by a `kill -0` of its own, since a
@@ -246,9 +249,11 @@ and in the `answer` command. A rerun meets
 three refusals: the server refuses an id that the namespace has seen, for as long as the
 namespace keeps the closed update, and `request` refuses a result that stands at the request's
 `result` path and an id whose `runs/<id>` its lookup finds beside the result; a lookup that fails
-other than on a missing entry does not refuse, so `runs` must be searchable by the user that runs
+other than on a missing entry refuses as well, so `runs` must be searchable by the user that runs
 `request`. So a rerun in the directory of an earlier run takes, beside the new id, another
-`result`, or the earlier result moved away.
+`result`, or the earlier result moved away. A second `request` of the file starts nothing and
+says how the update of its id stands, while the server's namespace still holds that update or its
+result or its `runs/<id>` still stands.
 
 The example's applier holds an exclusive `flock` of `dashboard.lock` beside the dashboard over
 its check and its write, as "The authority version and the transfer" says, so two updates of one
@@ -482,9 +487,11 @@ namespace's retention, which the party that makes the namespace sets. The record
 workflow's own state in Temporal, which a query of the workflow returns as it stands: the command
 keeps no copy, and
 reading a record changes nothing in the record and grants no use of the runtime. It writes a new
-file beside `--out` and renames it into place, so it replaces a file that stands there and keeps
-that file's access bits and, where the caller may give it, its group; a group it cannot give has
-no more access than others, and neither set-ID bits nor an ACL are carried. It ends at status 0
+file beside `--out`. Where no file stands at `--out` it links the new file there, and looks up
+again where an entry came to stand there meanwhile, 3 lookups at most. Where a file stands there
+it renames the new file over it and keeps that file's access bits and, where the caller may give
+it, its group; a group it cannot give has no more access than others, and neither set-ID bits,
+nor the sticky bit, nor an ACL are carried. It ends at status 0
 once the file stands. A link at `--out` to a file is replaced by a file with its target's bits; a
 link that points to nothing is not replaced, since the writer's link meets its name on each of
 three tries, and `record` ends at status 1 with nothing written; an entry

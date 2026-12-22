@@ -159,6 +159,12 @@ fn a_request_reads_its_relative_paths_against_its_directory() {
     let request = Request::read(&dir.write("request.json", REQUEST)).expect("the request reads");
     assert_eq!(request.target(), dir.path().join("board"));
     assert_eq!(request.result(), dir.path().join("out/result.json"));
+    // The runtime's own directories stand beside the result, which here is not beside the
+    // request file. Rejects a directory of instructions taken beside the request file.
+    assert_eq!(request.assignments(), dir.path().join("out/assignments"));
+    let instruction = dir.path().join("out/assignments/mira/update-7.md");
+    assert_eq!(request.instruction("mira"), instruction);
+    assert_eq!(request.runs(), dir.path().join("out/runs/update-7"));
     let elsewhere = dir.path().join("elsewhere");
     let absolute = edited(
         REQUEST,

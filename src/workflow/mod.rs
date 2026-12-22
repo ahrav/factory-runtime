@@ -132,8 +132,8 @@ pub async fn answer(
 
 /// A working value: how long one attempt of an activity may run. `Activities::install`,
 /// `Activities::apply` and `Activities::verify` stop their command at it, counted from the
-/// command's start.
-const ACTIVITY_TIMEOUT: Duration = Duration::from_secs(60);
+/// command's start; the command line names it to its caller.
+pub const ACTIVITY_TIMEOUT: Duration = Duration::from_secs(60);
 /// A working value: how long an install, an application or a read may go with no heartbeat.
 const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(3);
 /// A working value: how often an activity heartbeats while its process runs, and the longest
