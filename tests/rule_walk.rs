@@ -25,7 +25,8 @@
 //! and marks, gives the ask, spare, the leaving leads,
 //! `waiting`, the placement and the retirements, and they equal the ruling's; and P1 to P12 of
 //! the parent hold: P11 against every input listed in reverse, P12 as no transfer of a duty with
-//! an unsettled move, P9 over each stretch with no outside event (a lead's joining ends none), and
+//! an unsettled move, P9 in each key over each stretch with no outside event in that key (a lead's
+//! joining ends none), and
 //! P7 against the whole world's duties and moves. Each key's names here are its own, so the gate's
 //! reading of another key's names stands in the stated worlds of `tests/rule.rs` alone. No duty's
 //! own record reads a lead past `held_at_most` by the rule's moves alone. The walk fails where
@@ -161,7 +162,7 @@ struct World {
     sent: Vec<Sent>,
     record: [Memory; 2],
     checker: [Memory; 2],
-    /// For each key, whether an ask or a retirement stands since the last outside event.
+    /// For each key, whether an ask or a retirement stands since that key's last outside event.
     asked_since: [bool; 2],
     retired_since: [bool; 2],
     changes: u8,
@@ -805,8 +806,14 @@ impl World {
         true
     }
 
-    /// Delivers `event`, and tells whether it is an outside event, which ends P9's stretch.
-    fn deliver(&mut self, event: Event, floors: &mut Floors) -> bool {
+    /// Delivers `event`, and names the key an outside event came in, which ends P9's stretch in
+    /// that key alone.
+    fn deliver(&mut self, event: Event, floors: &mut Floors) -> Option<u8> {
+        let key = match event {
+            Event::Accept(key) | Event::Change(key, ..) | Event::Remove(key) => Some(key),
+            Event::Stop(id) | Event::Close(id) | Event::Tell(id) => Some(self.key_of(id)),
+            _ => None,
+        };
         match event {
             Event::Accept(key) => {
                 let id = self.accepted.iter().sum::<u8>() + 1;
@@ -835,7 +842,7 @@ impl World {
                 let outside = std::mem::take(&mut duty.unread);
                 duty.told = duty.own.clone();
                 self.duties.retain(|d| !d.told.closed);
-                return outside;
+                return key.filter(|_| outside);
             }
             Event::Land(i) | Event::LandTold(i) => {
                 let taken = self.land(i);
@@ -844,18 +851,18 @@ impl World {
                 if let Event::LandTold(_) = event {
                     return self.deliver(Event::Tell(self.sent[i].duty), floors);
                 }
-                return false;
+                return None;
             }
             Event::Withhold => {
                 floors.unknown += 1;
-                return false;
+                return None;
             }
             Event::Join(number) => {
                 let lead = self.asked.iter_mut().find(|a| a.number == number);
                 lead.expect("an asked lead").joined = true;
                 // A lead's joining answers an ask from within: P10's stretch holds it, so it ends
                 // no stretch of P9 either.
-                return false;
+                return None;
             }
             Event::Change(key, place, value) => {
                 let entry = self.limits[key as usize]
@@ -870,10 +877,17 @@ impl World {
             }
             Event::Time => {
                 self.now += 2;
-                return false;
+                return None;
             }
         }
-        true
+        key
+    }
+
+    /// Ends P9's stretch in the key an outside event came in, and in no other key.
+    fn end_stretch(&mut self, key: Option<u8>) {
+        if let Some(k) = key.map(usize::from) {
+            (self.asked_since[k], self.retired_since[k]) = (false, false);
+        }
     }
 
     /// One workflow task behind its events: the record settles the moves its summaries pass and
@@ -1106,9 +1120,8 @@ fn walk() -> &'static Walk {
             for w in &worlds[frontier.clone()] {
                 for event in w.events(BOUNDS) {
                     let mut next = w.clone();
-                    if next.deliver(event, &mut floors) {
-                        (next.asked_since, next.retired_since) = ([false; 2], [false; 2]);
-                    }
+                    let key = next.deliver(event, &mut floors);
+                    next.end_stretch(key);
                     let mut next = next.canonical();
                     if !tasked.insert(next.clone()) {
                         continue;
@@ -1170,7 +1183,6 @@ fn the_rule_holds_p1_to_p12_and_the_checker_s_rulings_over_every_order_of_the_wo
 /// its transfers name and whether it was quiet.
 fn settle(w: &World, floors: &mut Floors, read: &mut Readings) -> (World, Vec<String>, bool) {
     let mut w = w.clone();
-    let mut outside = false;
     for i in 0..w.sent.len() {
         if !w.sent[i].done {
             w.deliver(Event::Land(i), floors);
@@ -1178,16 +1190,14 @@ fn settle(w: &World, floors: &mut Floors, read: &mut Readings) -> (World, Vec<St
     }
     let ids: Vec<u8> = w.duties.iter().map(|d| d.id).collect();
     for id in ids {
-        outside |= w.deliver(Event::Tell(id), floors);
+        let key = w.deliver(Event::Tell(id), floors);
+        w.end_stretch(key);
     }
     let unjoined = w.asked.iter().filter(|a| !a.joined).map(|a| a.number);
     for number in unjoined.collect::<Vec<_>>() {
         w.deliver(Event::Join(number), floors);
     }
     w.now += 3;
-    if outside {
-        (w.asked_since, w.retired_since) = ([false; 2], [false; 2]);
-    }
     let rulings = w.task(floors, read);
     let moved = rulings
         .iter()

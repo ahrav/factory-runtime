@@ -8,6 +8,7 @@ license = "MIT"
 publish = false
 
 [dependencies]
+aws-lc-rs = { version = "1.20.0", default-features = false, features = ["aws-lc-sys"] }
 futures = "0.3.34"
 rustix = { version = "1.1.6", default-features = false, features = ["fs", "process", "std"] }
 serde = { version = "1.0.230", features = ["derive"] }
@@ -20,7 +21,8 @@ temporalio-workflow = "1.4.0"
 tokio = { version = "1.54.2", features = ["macros", "rt-multi-thread", "signal"] }
 
 [dev-dependencies]
-tokio = { version = "1.54.2", features = ["time"] }
+rustix = { version = "1.1.6", default-features = false, features = ["pipe"] }
+tokio = { version = "1.54.2", features = ["sync", "time"] }
 
 # A panic and a backtrace keep file and line; the debugger's variables and types go, which shrinks
 # the test binaries and their links.

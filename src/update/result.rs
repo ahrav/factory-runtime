@@ -102,8 +102,9 @@ struct Repr<'a> {
     live_adoption: &'static str,
 }
 
-/// The writer reserves this prefix for staging files in the result's directory.
-const STAGING: &str = ".result-staging-";
+/// The writer reserves this prefix for staging files in the result's directory; the request's
+/// reader names it in its refusal of a `result` that holds no file name.
+pub(crate) const STAGING: &str = ".result-staging-";
 
 /// The writer's staging names count up across every write of the process, so no two writes of
 /// one process stage under one name, also in two directories that stood at one path in turn.
@@ -147,7 +148,9 @@ impl UpdateResult {
         Self::parse(&bytes)
     }
 
-    fn parse(bytes: &[u8]) -> Result<Self, FormatError> {
+    /// Reads a result from the `bytes` of a file by the rules that [`read`](Self::read) states
+    /// for its text.
+    pub fn parse(bytes: &[u8]) -> Result<Self, FormatError> {
         let mut fields = Fields::parse(bytes)?;
         let id = fields.string("id")?;
         check_id("id", &id)?;

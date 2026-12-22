@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 
 use super::rule::{rule, Kept, Lead as Ranked, Move, Ruling};
 use super::Limits;
-use crate::update::record::{target_refusal, Summary, WorkState};
+use crate::update::record::{unnameable, Summary, WorkState};
 use crate::update::rfc3339;
 
 /// The version of the read-out's form.
@@ -461,8 +461,9 @@ impl Record {
         let refused = match &lead.name {
             _ if lead.retired_at.is_some() => Some(format!("lead {number} is retired")),
             Some(serving) => Some(format!("lead {number} serves as {serving}")),
-            None => target_refusal(name)
-                .or_else(|| other.then(|| format!("another lead serves as {name}"))),
+            None => {
+                unnameable(name).or_else(|| other.then(|| format!("another lead serves as {name}")))
+            }
         };
         match refused {
             None => (lead.name, lead.answered_at) = (Some(name.to_owned()), Some(at)),
