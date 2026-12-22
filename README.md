@@ -277,8 +277,9 @@ and any other until the request's; the resolution until the request's; the reply
 retry counts as written, with no bound. The engine counts a deadline's timeout from the worker's
 completion of the task that schedules the activity: a few milliseconds behind the task's start,
 up to the workflow task's timeout of 10 seconds on a delayed worker, so an attempt can start that
-much behind the deadline; the deadline's timer ends the stage at its own moment. Tried again: a
-system error on the runtime's own files, as a directory that takes no name for a while, and a
+much behind the deadline; the deadline's timer ends the stage, at the deadline or behind it by
+the lag that a timer carries (below). Tried again: a system error on the runtime's own files, as a
+directory that takes no name for a while, and a
 file that stands with its sync unconfirmed. Ended at once, the same at every attempt: a request
 that the reader refuses; an entry at a publication's name other than its own (at the result's
 path anything readable but its own equal result, another request's result among it; at an
@@ -290,7 +291,8 @@ hands the duty to the successor.
 
 The limits of the retries. An activity that the record bounds is tried at a spacing of 1 second
 that doubles up to 30 seconds, so the engine ends its tries where the next would fall behind the
-bound, up to 30 seconds ahead of it, and the record's timer ends the stage at the bound; the
+bound, up to 30 seconds ahead of it, and the record's timer ends the stage, at the bound or
+behind it by the lag that the timer carries (below); the
 resolution of an address, spaced 1 second with no growth since the repair of issue 120, is
 tried to within one second of it. A refusal that names the path itself, as a directory that takes no
 name, is tried until its holder's deadline and no further. A reply's system error that time does
