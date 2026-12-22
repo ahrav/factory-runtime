@@ -121,6 +121,12 @@ pub(crate) fn holds_result(path: &Path) -> bool {
     })
 }
 
+/// Whether the final name of `path` begins, in any ASCII case, with the reserved `STAGING`.
+pub fn staging_name(path: &Path) -> bool {
+    let name = path.file_name().unwrap_or_default().to_ascii_lowercase();
+    name.as_encoded_bytes().starts_with(STAGING.as_bytes())
+}
+
 /// The refusal of a path that [`holds_result`] refuses.
 fn no_result_name(path: &Path) -> FormatError {
     let problem = "expected a path that ends with a file name outside the writer's staging prefix";
@@ -584,6 +590,25 @@ mod tests {
             count,
             synced,
         }
+    }
+
+    /// `staging_name` tells the writer's prefix in any ASCII case and at the start of the final
+    /// name alone: `.result-staging-1-0` and `.Result-STAGING-1-0` are reserved, and
+    /// `record.result-staging-1-0`, which holds the prefix further in, and `record.json` under a
+    /// directory of a staging name are free. Rejects a comparison that heeds case, one that finds
+    /// the prefix anywhere in the name, and one that reads the whole path.
+    #[test]
+    fn a_staging_name_is_told_in_any_letter_case_and_at_the_names_start_alone() {
+        let told = |path: &str| staging_name(Path::new(path));
+        assert!(told(".result-staging-1-0") && told("out/.Result-STAGING-1-0"));
+        assert!(
+            !told("out/record.result-staging-1-0"),
+            "the prefix further in"
+        );
+        assert!(
+            !told(".result-staging-1-0/record.json"),
+            "a directory's name"
+        );
     }
 
     #[test]

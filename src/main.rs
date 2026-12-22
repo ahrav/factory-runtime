@@ -661,6 +661,11 @@ async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
             out.display()
         ));
     }
+    if factory_runtime::update::staging_name(out) {
+        let reserved = "a name the runtime reserves for its staging files; no record was written; \
+                        choose a separate output file";
+        return Err(format!("{}: {reserved}", out.display()));
+    }
     replace(out, name, request.result(), &text).map(|()| ExitCode::SUCCESS)
 }
 
