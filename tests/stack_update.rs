@@ -61,6 +61,9 @@ mod threads;
 #[path = "stack/transfer.rs"]
 mod transfer;
 
+#[path = "stack/killed_writes.rs"]
+mod killed_writes;
+
 #[path = "stack/list.rs"]
 mod list;
 

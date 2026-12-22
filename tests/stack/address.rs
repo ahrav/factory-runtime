@@ -111,7 +111,8 @@ async fn a_request_with_no_pair_completes_under_the_holder_its_file_names() {
     let taken = owned(&[(1, "noor", "accepted"), (2, "kai", "transfer")]);
     assert_eq!(versions(&closed), taken);
 
-    // The resolution's options, one place's: an attempt of 5 seconds, no count of attempts, a
+    // The resolution's options, one place's: an attempt of 5 seconds with no heartbeat timeout, no
+    // count of attempts, a
     // spacing of 1 second that does not grow, and tries that end at the request's due moment,
     // counted from the task that started it.
     let accepted = case.accepted(id, until).await;
@@ -126,8 +127,9 @@ async fn a_request_with_no_pair_completes_under_the_holder_its_file_names() {
         1.0,
         Some(Duration::from_secs(30)),
     );
-    let options = (resolution.attempt, resolution.attempts, resolution.spacing);
-    let asked = (Some(Duration::from_secs(5)), 0, spacing);
+    let waits = (resolution.attempt, resolution.heartbeat);
+    let options = (waits, resolution.attempts, resolution.spacing);
+    let asked = ((Some(Duration::from_secs(5)), None), 0, spacing);
     assert_eq!(options, asked, "{resolution:?}");
     let ends = resolution.bound.map(|bound| resolution.task_at + bound);
     assert_eq!(ends, Some(since(accepted + deadline)), "{resolution:?}");
