@@ -79,7 +79,7 @@ pub struct Failure {
 impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "the process ended with {}", self.status)?;
-        if !self.evidence_written {
+        if !self.evidence_written && !(self.status.success() && self.unkilled.is_some()) {
             f.write_str(" and wrote no evidence")?;
         }
         if let Some(error) = &self.unkilled {

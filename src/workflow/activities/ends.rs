@@ -514,7 +514,8 @@ fn a_look_that_finds_no_child_signals_no_group() {
 /// fails its sync; status 3 with no evidence is no refusal. A read
 /// fails, and names the evidence of a command that ended above 0 and none of one that ended at 0.
 /// Rejects a refused signal read as a sent one, a refusal that loses its outcome or the signal's
-/// error, and a read at 0 that names its evidence.
+/// error, a read at 0 that names its evidence, and a failure at 0 whose message says that the
+/// command wrote no evidence, which the runner did not read.
 #[test]
 fn a_refused_signal_at_the_leaders_end_fails_the_run() {
     let refused = [(calls::KILL, EPERM)];
@@ -528,6 +529,9 @@ fn a_refused_signal_at_the_leaders_end_fails_the_run() {
     };
     assert!(failure.status.success(), "{failure:?}");
     assert!(!failure.evidence_written, "an exit at 0 named its evidence");
+    // The round's finding C2: the runner did not read the evidence, which the command wrote.
+    let shown = failure.to_string();
+    assert!(!shown.contains("wrote no evidence"), "{shown}");
     let error = failure.unkilled.expect("the run names the signal's error");
     assert_eq!(
         error.kind(),
