@@ -1023,6 +1023,17 @@ fn late(duties: &BTreeMap<String, Duty>, until: u64) -> Vec<String> {
     late.map(|(id, _)| id.clone()).collect()
 }
 
+/// No duty's own record holds a version under the cause `deadline`, for a scenario whose limits
+/// allow every duty's deadline to be met: a duty that moved behind a counted answer waits for its
+/// new holder's, which its own deadline bounds too.
+fn none_handed_at_a_deadline(name: &str, duties: &BTreeMap<String, Duty>) {
+    for (id, d) in duties {
+        let read: Value = serde_json::from_str(&d.record.read_out()).expect("JSON");
+        let handed = list(&read, "versions").any(|v| v["cause"] == "deadline");
+        assert!(!handed, "{name}: {id} handed on at its own deadline");
+    }
+}
+
 /// The five scenarios, with `held_at_most` 2, as scopes, duties and `leads_at_most`, each as the
 /// ticket states its end. One campaign (1, 2, 3) and 20 more (21, 2 each, 3 each): no ask and no
 /// move over twice the spare span. 5 times the demand (1, 10, 5): 4 leads asked for, 8 duties
@@ -1078,7 +1089,8 @@ fn the_five_scenarios_end_as_the_ticket_states() {
     let mut all = Vec::new();
     for script in quiet {
         let name = script.name;
-        let (counts, ..) = Walk::new(script).run();
+        let (counts, _, duties) = Walk::new(script).run();
+        none_handed_at_a_deadline(name, &duties);
         assert_eq!((counts.asked, counts.ruled), (0, 0), "{name}");
         assert_eq!(counts.quiet, 2 * SPAN / TICK + 1, "{name}");
         all.push(counts);
@@ -1086,6 +1098,7 @@ fn the_five_scenarios_end_as_the_ticket_states() {
 
     let (counts, alloc, duties) = Walk::new(five).run();
     ended("5 times", &alloc, &duties);
+    none_handed_at_a_deadline("5 times", &duties);
     assert_eq!(
         late(&duties, DEADLINE),
         [""; 0],
@@ -1117,6 +1130,7 @@ fn the_five_scenarios_end_as_the_ticket_states() {
 
     let (counts, alloc, duties) = Walk::new(back).run();
     ended("back to one", &alloc, &duties);
+    none_handed_at_a_deadline("back to one", &duties);
     assert_eq!(
         late(&duties, 2 * DEADLINE),
         [""; 0],
