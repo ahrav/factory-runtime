@@ -551,7 +551,7 @@ shown escaped, as the refusals show it, and so does its line where that one cann
 ends at status 1 with one line on the error stream where `<dir>` stands (in `tests/command.rs`,
 `an_export_to_a_directory_that_stands_is_refused_ahead_of_any_connection`), and with one line
 where the record is outside a safe pause, where the server knows no update of that id, and
-where no worker answers the query within the call timeout, as `record` does
+where no worker answers the query within the call timeout
 (`an_export_at_each_safe_pause_holds_the_list_and_none_is_written_over_an_application`, which
 reads the export's two streams from their own logs). The line of a record outside a safe pause shows each control character
 of the open item's path escaped, as `next` shows it
@@ -734,7 +734,12 @@ resumes from, so a transfer of a duty that was just resumed is sent again once t
 returned: the same command is then judged anew, since such a transfer is rejected ahead of the
 update's acceptance (`resume::a_transfer_waits_for_the_return_of_an_install_behind_the_resume`,
 `resume::a_transfer_in_a_resumes_first_task_is_rejected_at_the_door`,
-`a_transfer_that_a_resumes_first_task_rejects_is_taken_when_it_is_sent_again`). The handoff that the
+`a_transfer_that_a_resumes_first_task_rejects_is_taken_when_it_is_sent_again`). A refusal by value,
+as of a transfer that expects the version a due handoff would take, stays its update id's outcome
+on a resumed duty as on any: the same command again prints it behind `replayed`, and where it was
+judged at a version below the one `--expect` names and the record now shows that version, the
+command sends the transfer once more under one further id and ends with the second outcome
+([contract](contract/v0.md), part 6, "The second sending"). The handoff that the
 duty's deadline makes is held to the task that reads that return
 (`resume::the_duty_deadlines_handoff_waits_for_the_return_of_an_install_behind_the_resume`,
 `a_resumes_install_outlasts_the_duty_deadline_and_the_driver_does_not_spin`). At

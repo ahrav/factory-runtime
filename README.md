@@ -31,7 +31,9 @@ namespace, here on a copy of the shipped example in a fresh directory, whose das
 the file `dashboard/dashboard.md` beside its request, which the request names by its directory
 `dashboard`. The commands need a server that listens at
 the address `TEMPORAL_ADDRESS` names and holds the namespace `TEMPORAL_NAMESPACE` names, and no
-command of the runtime starts a server or registers a namespace. The prerequisites of
+command of the runtime starts a server or registers a namespace. A worker's stop relies on one key
+of that server's dynamic configuration, which "The worker and its stop" below names. The
+prerequisites of
 `./check.sh` under "Checks" below are the example's as well. In one shell, from the repository's
 root,
 
@@ -123,7 +125,17 @@ ships no unit file. A worker that ends by another cause than SIGTERM, SIGINT or 
 nothing again by itself: until a worker of the namespace runs, the update stays open. A worker that
 waits outlives a restart of the server and polls again by itself, but an application that ends while
 the server is away is lost to it; a `request` whose wait meets the server's absence ends at status 3,
-the outcome not known, with the line that names `record`.
+the outcome not known, with the line that names `record`. The engine counts a pause of
+its own, of its database or of the worker's link to it as the silence of each command that runs
+then: a working application outlasted a pause of 4 seconds of the database in the stack's case,
+a pause past its 30 seconds ends its attempt `unknown` and the read behind it decides, and an
+install or a read that a pause past its 3 seconds ends takes its next attempt, where one is left.
+A workflow task that the engine
+handed out and that never reached the worker, as a cut link or a pause of the database at the
+wrong moment can leave it, waits out the engine's 10 seconds, so an answer that the engine took
+inside the duty can be read behind the duty's deadline, where it counts for nothing and the duty
+goes to the successor. Behind an outage of the engine's server the worker takes its next task up
+to 10 seconds late, the client library's pause between two polls.
 
 The stop relies on the server's dynamic configuration key
 `frontend.enableCancelWorkerPollsOnShutdown`, which the local stack sets. A worker reads it once,
@@ -224,9 +236,14 @@ line takes its place.
 ### Attempts, the close and a rerun
 
 Each run of the applier or the verifier is one attempt of up to 60 seconds, with a heartbeat
-each second and a heartbeat timeout of 3 seconds, and the engine retries none of them: the
+each second and a heartbeat timeout, 30 seconds for an application and 3 for an install and a
+read, and the engine retries none of them: the
 update counts up to 3 attempts of an install, of an application and of a read under each
-authority version, a read's behind the latest application; these are working values. Behind an
+authority version, a read's behind the latest application; these are working values. A
+heartbeat timeout counts the silence since the last heartbeat that the engine recorded, so the
+engine ends the application of a worker that died once 30 seconds have passed since then, and a
+pause of the engine counts as that silence: the runtime promises no pause that an attempt rides
+out, and no wait counted from a worker's death. Behind an
 install, an application or a read that ended `failed` by the runner's report, the next attempt
 of its kind starts 1 second behind that end, and 2 seconds behind the second such end, working
 values, at a timer the record names, `attempt` in its `open`; an attempt that ended `unknown` is
@@ -323,7 +340,13 @@ evidence of the read that found it so, or `unread` with no evidence where the cl
 read did not end inside its bound or no read found either; a result that reads `unread` says
 nothing of the target. A change found behind the deadline leaves the result `failed`, with
 `applied`. A run that outlives its attempt runs on until it ends or the signal at its limit
-ends it, and the target refuses it once a later version is installed. Where the request's deadline
+ends it, and the target
+refuses it once a later version is installed. A worker killed just behind a heartbeat leaves its
+applier running. While no later version is installed, a write that the applier makes then, as
+inside the application's 30 seconds, can land as that attempt's own, and a read behind the
+attempt's end that states it present ahead of the request's deadline completes the update with no
+second application; the heartbeat timeout puts off neither that deadline, nor a transfer, nor the
+attempt's 60 seconds. Where the request's deadline
 takes effect over an open install, application or verification, the attempt's script runs on until
 it ends or the signal at its limit ends it: where no application started, the reply names
 `assignment` at once, and behind
@@ -422,9 +445,12 @@ resolution of an address, spaced 1 second with no growth since the repair of iss
 tried to within one second of it. A refusal that names the path itself, as a directory that takes no
 name, is tried until its holder's deadline and no further. A reply's system error that time does
 not cure keeps the update open until it is ended from outside. While a result waits for its
-disk the duty is outside a safe pause. Read in the engine's source and not run: an update that
-an earlier build started with an owner's or a successor's name of over 200 bytes does not replay
-on this build, whose reader refuses it. The record's timers are relative: the server counts
+disk the duty is outside a safe pause. An update that v0.1.0 resolved from a holders file to a
+name of over 200 bytes replays on this build, as one run between the two showed; this build's
+worker refuses such a holders file at its start. An update that v0.1.0 moved by a transfer over
+an open application or an open verification, its install returned, does not replay on this build:
+[docs/UPGRADING.md](docs/UPGRADING.md) gives its signs and the way back. The record's timers are
+relative: the server counts
 each from the completion of the
 task that starts it, as it counts an activity's timeout, so a timer carries the same lag as an
 attempt's bound above, and a task that completes late can put the duty's wake behind the
@@ -454,9 +480,12 @@ its own id, and once the result was moved away it takes the freed hold, lays its
 and leaves that hold, or ends at once under the hold of an id that `request` has
 since admitted. An update that this build did not start, open across the change of build, and a
 duty resumed past its application hold nothing until their next laying, application or reply,
-so a second request can be admitted beside them; where an earlier build laid its instruction,
-which names no result, that next laying reads it as another entry and fails the update at
-`assignment`.
+so a second request can be admitted beside them. Where an earlier build laid the instruction of
+a name, which names no result, a later laying for that name reads it as another entry and fails
+the update at `assignment`, or at `application` where one had started, so a holder who returns
+behind the change of build ends the update; a laying for a name with no such instruction takes
+the hold and goes on. A second request that is admitted beside such an update takes the hold,
+and the earlier build's update then fails each application at that hold and ends with no result.
 
 ### Two updates of one dashboard
 
@@ -574,15 +603,30 @@ ahead of it counts for nothing; a script bounds the wait by the request's deadli
 A duty has an authority version, 1 at the acceptance, with one holder. `transfer` hands the duty
 to `--to` where it stands at the version `--expect` names: the record raises the version by one
 and names the holder in one step, so of two transfers that expect the same version exactly one is
-taken. It ends at status 0 once the record took the version and its holder, and the same command
-again returns that outcome; at status 1 with the reason in one line where the update refused it:
-another version stands, the duty is closed, the duty is unassigned, `--to` holds the duty already or is no name of a
+taken. It ends at status 0 once the record took the version and its holder, with a line that
+says that the record reads `moving` until that version's install has returned and whether an
+instruction is then laid for the new holder, at `assignments/<holder>/<id>.md` beside the result,
+or the holder is asked nothing, as behind a transfer over an open verification. Each call sends a
+token of its own, which the outcome carries back, so the same command again returns the first
+outcome behind the mark `replayed`, in the past tense; an outcome under the transfer's id that
+moves the duty to another holder or version is none of this transfer's and ends it at status 3.
+It ends at status 1 with the reason in one line where the update refused it, with the version it
+was judged at where the handler refused it by value: another version stands, the duty is closed, the duty is unassigned, `--to` holds the duty already or is no name of a
 request's form, or a resume took the duty up and no install behind that resume has returned, also
-while a failed one waits for its retry; and at status 3 where no outcome came: no connection to the
-server was made, its call timeout of 15 seconds, a working value, passed, or the call ended with another error. A sent
-update is then taken when a worker returns, unless the server lost it, and the same command
-again or `record` settles it; behind 2,000 transfers of one duty the server refuses each further
-one, and the command still ends at status 3 (issue 127). A read of the record of an open update
+while a failed one waits for its retry; at status 1 as well where no open update of the id stands, saying whether it
+ended by its reply, the engine ended it, or the namespace holds none of the id; and at status 3
+where no outcome came: no connection to the server was made, the server's rate limit held the
+call back, its call timeout of 15 seconds, a working value, passed, or the call ended with
+another error. A sent update is then taken when a worker returns, unless the server lost it,
+and the same command again returns its outcome; `record` shows the version only where it was
+taken. **The bound of updates.** The pinned server takes at most 2,000 transfers of one duty, the
+default of its setting `history.maxTotalUpdates` for the engine's updates of one execution;
+behind them it refuses each further transfer, and `transfer` ends at status 1 with the server's
+message and no word of a repeat, while the duty goes on: its holder's answer and its deadlines
+still move it (issue 127). `transfer` tells that refusal by the server's message, which opens
+with `The limit on the total number of distinct updates`; the server's other failed
+preconditions of an update, of a paused execution or of one whose workflow task failed three
+times, end at status 3, since a repeat can cure them. A read of the record of an open update
 that is under way while no
 worker serves the update is answered in a pass of its own, at an earlier task's time, and can
 show an answer or a deadline that arrived meanwhile as no task judges it, such as the owner's
@@ -594,10 +638,17 @@ deadline hands the duty to the successor by the same step, once, at the first wo
 behind that deadline, where the assignment is open, no answer has counted under the present
 version and the successor does not hold it already;
 both deadlines stay as the acceptance set them through every transfer. A transfer that expects
-the version the handoff would take, in a task ahead of the duty's deadline, is refused, and that
-refusal stays its outcome: once the handoff made that version stand, the same command returns it
-again, so the way round is a transfer to another name under the standing version, then one from
-that name. `transfer` checks the
+the version the handoff would take, in a task ahead of the duty's deadline, passes the door and is
+refused by value, and that refusal stays its update id's outcome. Once that version stands, by the
+handoff or by another transfer, the same command again reads the record's version once. Where it
+shows the version `--expect` names, the command says so, sends the transfer again under one
+further id for that `--expect` and name, and ends with the second outcome. Where it shows a later
+version, the command asks once for the outcome that stands under the further id, which starts no
+update, and prints it behind `replayed`; where none stands, it prints the first refusal. So a
+transfer spends at most two of the server's ids for an `--expect` and a name, and a refusal by
+value is one of the 2,000 updates while a refusal at the door is none. Behind a refusal of the
+further id what remains is the record and a move at the version that stands, or the way round: a
+transfer to another name under the standing version, then one from that name. `transfer` checks the
 expected version and the name alone and grants no use of the runtime: who may call it is the
 adopting factory's to decide.
 
@@ -743,17 +794,26 @@ of its entries. It ends at status 0
 once the file stands. A link at `--out` to a file is replaced by a file with its target's bits; a
 link that points to nothing is not replaced, since the writer's link meets its name on each of
 three tries, and `record` ends at status 1 with nothing written; an entry
-that is no regular file is refused. Where the server knows no update of that id it ends above
-status 0 at once; where no worker answers the query within its call timeout of 15 seconds it ends
-above status 0 then; in both cases it writes nothing. A read of an update, open or closed, costs
+that is no regular file is refused. `--out -` writes the record to standard output and no file,
+with the same lines and statuses. Where the namespace holds no update of that id it ends at status
+1 at once; where no worker answers the query within its call timeout of 15 seconds it ends at
+status 3 behind the engine's question below, and says that a running worker returns the record, of an ended update as well; in
+both cases it writes nothing. Behind the query, whatever it gave, it asks the engine once, within
+a bound of 15 seconds of its own, how the update stands, so that a word of an open update holds
+for the record that came, and the command waits up to 30 seconds in all: where the engine ended it with no reply, terminated, cancelled, timed out
+or with its reply's attempts failed, `record` writes the record as the last task left it, says
+how and when the engine ended it and that nothing the record names open is waited for, and ends
+at status 1, and where no record came its line at status 3 says that the engine ended it; where
+the engine gives no word, it ends at status 3. A read of an update, open or closed, costs
 the worker a replay of the update's whole history, as a task does, so its time grows with the
 history, and it takes its turn with the worker's tasks within the call timeout of 15 seconds ("The
 worker and its stop"). An operator whose many reads hold a worker's tasks back can set the server's
 dynamic configuration key `matching.useNewMatcher` to `false`, at the cost of the server's
 priority and fairness matching, which no command of the runtime uses; the runtime does not
 require the key, and the local stack does not set it. A record whose answer,
-the record as one JSON string, holds more than 1,048,576 bytes cannot be read out: where the refusal
-reaches `record`, it ends at status 1 with that size and the cap and writes nothing. Each transfer
+the record as one JSON string, holds more than 1,048,576 bytes cannot be read out: where the
+refusal reaches `record`, or a worker of an earlier build returns such an answer, it ends at
+status 1 with that size and the cap and writes nothing. Each transfer
 adds an entry to three of the record's lists, so the read-out of a duty moved many hundreds of
 times passes that cap, and `record` then ends at status 1 while the update itself goes on and
 completes, a limit of this build that a later change lifts; one host's runs stand on issue 127.
@@ -1030,10 +1090,10 @@ states no value.
   stop" above.
 - The bytes of a result that `request` reads at the result's path: part 6, "`request`".
 - A limits' file's `spare_seconds`: part 10.
-- The call timeout of `transfer` and the count of transfers of one duty: "The authority version
-  and the transfer" above, which part 7 puts outside the contract.
-- The call timeout of `record` and the bytes of its read-out: "The record" above, which part 7
-  puts outside the contract.
+- The call timeout of `transfer` and the count of transfers of one duty: part 6, "`transfer`",
+  and "The authority version and the transfer" above.
+- The call timeout of `record` and the bytes of its read-out: part 6, "`record`", and "The
+  record" above.
 - The platforms: "Checks" below and [docs/VERSIONS.md](docs/VERSIONS.md).
 - The ports of the local stack and the characters of its scratch directory's path: "Checks"
   below.
@@ -1239,16 +1299,18 @@ The platforms: Linux on arm64 or amd64; no run of the checks stands on amd64, as
 
 The package's version, `0.1.0`, names the release `v0.1.0`, whose tag a maintainer makes behind
 its landing and whose notes stand in [release/notes/v0.1.0.md](release/notes/v0.1.0.md);
-[docs/RELEASING.md](docs/RELEASING.md) says how a release is cut and checked. A release's
+[docs/RELEASING.md](docs/RELEASING.md) says how a release is cut and checked, and
+[docs/UPGRADING.md](docs/UPGRADING.md) how an installation moves its workers and its clients
+between two pinned releases and back, and what must finish ahead of each move. A release's
 evidence is written as records under `release/evidence/v<version>/`, which `cargo test` holds to
 their table where they stand, and [docs/ADOPTION.md](docs/ADOPTION.md) says which kinds of
 evidence each use rests on, which record stands for each kind, and which steps a factory can
 remove. The request and
 result files carry `version` 0, which [docs/contract/v0.md](docs/contract/v0.md) states and which
 promises nothing from one release to the next, so a party pins a release. Of the binary's
-commands that contract holds three, `worker`, `request` and `answer`; `transfer`, `record`,
-`export`, `next`, the checkpoint's layout and the worker's holders file stand in this release,
-`resume` stands at this head and in no release,
+commands that contract holds five, `worker`, `request`, `answer`, `transfer` and `record`;
+`export`, `next`, the checkpoint's layout, the record's read-out and the worker's holders file
+stand in this release, `resume` stands at this head and in no release,
 and a caller relies on none of their forms,
 statuses or fields until a release of the duty contract states them (part 7 of the contract).
 The pinned stack and its licenses stand in [docs/VERSIONS.md](docs/VERSIONS.md); the code is
