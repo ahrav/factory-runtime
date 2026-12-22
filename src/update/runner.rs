@@ -76,8 +76,9 @@ pub struct Failure {
     pub log: PathBuf,
     /// The error of the runner's signal to the group at the process's own end, where the host
     /// refused it: the group can run on, and an exit at 0 then names no evidence.
-    /// A signal reads as sent where at least one process of the group took it, so a refusal by a
-    /// part of the group is not reported.
+    /// The signal is one call for the whole group, read as sent where the host accepted that call
+    /// for at least one process of the group, the ended command among them, which is no word on
+    /// its delivery to each; so a refusal by a part of the group is not reported.
     pub unkilled: Option<io::Error>,
 }
 
