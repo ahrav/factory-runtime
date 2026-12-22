@@ -779,7 +779,12 @@ fn standing_of(reply: &DescribeWorkflowExecutionResponse) -> Standing {
         Status::Canceled => "cancelled",
         Status::TimedOut => "timed out",
         Status::Failed => "its reply's attempts failed",
-        _ => return Standing::Replied,
+        Status::Completed => return Standing::Replied,
+        _ => {
+            return Standing::NoWord(
+                "the engine holds the update closed by none of its ends".into(),
+            )
+        }
     };
     let at = info.close_time.as_ref().and_then(|at| {
         let since = Duration::new(u64::try_from(at.seconds).ok()?, at.nanos.try_into().ok()?);
@@ -1273,6 +1278,10 @@ mod tests {
             (4, ended("cancelled")),
             (5, ended("terminated")),
             (7, ended("timed out")),
+            (
+                6,
+                Standing::NoWord("the engine holds the update closed by none of its ends".into()),
+            ),
         ];
         for (status, standing) in told {
             assert_eq!(standing_of(&closed(status)), standing, "status {status}");
