@@ -28,6 +28,7 @@ fn a_command_receives_not_the_engines_connection() {
         "# An instruction\n",
         &dir.join("apply"),
         Duration::from_secs(60),
+        (0o600, 0o700),
     );
     let received = ran.map(|evidence| fs::read_to_string(evidence).expect("read the evidence"));
     let _ = fs::remove_dir_all(&dir);

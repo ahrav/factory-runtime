@@ -4,6 +4,7 @@
 mod common;
 
 use common::{example, TempDir};
+use factory_runtime::allocation::{Limit, Limits};
 use factory_runtime::update::{
     Effect, FormatError, Holders, Holding, Outcome, Request, RequestFile, Stage, UpdateResult,
 };
@@ -159,6 +160,12 @@ fn a_request_reads_its_relative_paths_against_its_directory() {
     let request = Request::read(&dir.write("request.json", REQUEST)).expect("the request reads");
     assert_eq!(request.target(), dir.path().join("board"));
     assert_eq!(request.result(), dir.path().join("out/result.json"));
+    // The runtime's own directories stand beside the result, which here is not beside the
+    // request file. Rejects a directory of instructions taken beside the request file.
+    assert_eq!(request.assignments(), dir.path().join("out/assignments"));
+    let instruction = dir.path().join("out/assignments/mira/update-7.md");
+    assert_eq!(request.instruction("mira"), instruction);
+    assert_eq!(request.runs(), dir.path().join("out/runs/update-7"));
     let elsewhere = dir.path().join("elsewhere");
     let absolute = edited(
         REQUEST,
@@ -2140,4 +2147,105 @@ fn a_holders_file_outside_the_rules_is_refused_by_the_field_name() {
         let error = Holders::read(&dir.write("holders.json", &text)).expect_err(case);
         assert_refused(error, field, case);
     }
+}
+
+/// A key of a limits' file with its limits.
+type Keyed = ((&'static str, &'static str), Limit);
+
+/// The limits' file of `path` read by its one reader, from the fixture's path and its text.
+fn limits(path: &Path) -> Result<Limits, FormatError> {
+    let text = fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    Limits::parse(
+        path.to_str().expect("a fixture's path is UTF-8 text"),
+        &text,
+    )
+}
+
+/// Each limits' fixture of the contract reads as its place says: a file under `accepted` reads
+/// to the values written by hand here, with `instructions` read against the fixture's directory;
+/// a file under `refused/<field>` is refused by that field's name, an entry's field named as
+/// `limits[<n>].<field>`; a file under `not-an-object` is refused as no JSON object, with no
+/// field named.
+#[test]
+fn each_limits_fixture_of_the_contract_reads_as_its_place_says() {
+    let accepted = fixtures("limits", "accepted");
+    let leads = accepted.join("leads");
+    let dashboards = Limit {
+        leads_at_most: 3,
+        held_at_most: 2,
+        spare_seconds: 600,
+    };
+    let audits = Limit {
+        leads_at_most: 1,
+        held_at_most: 1,
+        spare_seconds: 0,
+    };
+    let two = [
+        (("audits", "build-report"), audits),
+        (("dashboards", "build-report"), dashboards),
+    ];
+    let most = Limit {
+        leads_at_most: 1,
+        held_at_most: 1,
+        spare_seconds: 3_153_600_000,
+    };
+    let values: [(&str, PathBuf, &[Keyed]); 4] = [
+        ("an-empty-list", PathBuf::from("/srv/factory/leads"), &[]),
+        (
+            "at-the-bounds",
+            leads.clone(),
+            &[(("dashboards", "build-report"), most)],
+        ),
+        ("fields-in-another-order", leads.clone(), &two),
+        ("two-keys", leads.clone(), &two),
+    ];
+    assert_eq!(
+        entries(&accepted).len(),
+        values.len(),
+        "each accepted limits' file has its values here"
+    );
+    for (case, instructions, expected) in values {
+        let read = limits(&accepted.join(format!("{case}.json"))).expect(case);
+        assert_eq!(
+            read.instructions().as_os_str(),
+            instructions.as_os_str(),
+            "{case}"
+        );
+        let found: Vec<((&str, &str), Limit)> = read.entries().map(|(k, l)| (k, *l)).collect();
+        assert_eq!(found, expected, "{case}");
+    }
+    for field in entries(&fixtures("limits", "refused")) {
+        for path in entries(&field) {
+            let error = limits(&path).expect_err(&path.display().to_string());
+            assert_refused(error, name(&field), &path.display().to_string());
+        }
+    }
+    for path in entries(&fixtures("limits", "not-an-object")) {
+        let error = limits(&path).expect_err(&path.display().to_string());
+        assert!(
+            matches!(error, FormatError::Json(_)),
+            "{}: {error}",
+            path.display()
+        );
+    }
+}
+
+/// The limits' reader reads the path and the text alone, so a link that stands, in the file's
+/// own path or where `instructions` names one, stays as it is written. Rejects a reader that
+/// resolves `instructions` in the file system.
+#[test]
+fn a_limits_files_instructions_keep_each_link_as_written() {
+    let dir = TempDir::new();
+    fs::create_dir(dir.path().join("elsewhere")).unwrap();
+    let link = dir.path().join("link");
+    std::os::unix::fs::symlink(dir.path(), &link).expect("link the directory");
+    std::os::unix::fs::symlink(dir.path().join("elsewhere"), dir.path().join("leads"))
+        .expect("link the instructions");
+    let path = link.join("limits.json");
+    let text = r#"{"version": 0, "instructions": "leads", "limits": []}"#;
+    let read = Limits::parse(path.to_str().expect("UTF-8 text"), text).expect("it reads");
+    assert_eq!(
+        read.instructions().as_os_str(),
+        link.join("leads").as_os_str()
+    );
 }

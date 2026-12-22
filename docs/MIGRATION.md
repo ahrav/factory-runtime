@@ -135,9 +135,15 @@ holds each entry to the others, and refuses a text by the field where one does n
   (`a_records_actions_are_held_to_the_counted_answer_and_to_each_other`). A moment of that
   deadline's own millisecond reads in, since the form cannot tell it from one just ahead of a
   deadline inside that millisecond
-  (`a_history_inside_the_deadlines_millisecond_reads_back_in`). A duty that the request's
-  deadline came over while an entry was open, or an entry of unknown end stood with no read
-  behind it that stated the change, is `closing` and reads in, and so does its close
+  (`a_history_inside_the_deadlines_millisecond_reads_back_in`). The writer's `fail` takes the
+  stage first: where no application started under an open assignment, `stage == Assignment`
+  wins over an entry open at the request's deadline, so a transfer before any application that
+  leaves its install open through the request's deadline ends that install `unknown` and fails
+  the assignment, with no close; at any other stage a duty that the request's deadline came over
+  is `closing` and reads in, and so does its close, where an entry was open, where an install,
+  an application or a read ended `unknown` with no read behind it that stated the change present
+  or absent, or where an application ended `unknown` that no later version's install fences,
+  which requires the close even behind a read that stated the change absent
   (`a_records_actions_are_held_to_the_counted_answer_and_to_each_other`,
   `each_kind_of_issue_30s_entries_reads_in_as_its_history_writes_it`). A transfer during an
   application ends its entry `unknown` and gives the stage back to the assignment, and an
@@ -160,7 +166,9 @@ history that wrote it: four known kinds of text that no history of the record wr
 a counted answer that states a `reason`, a refused
 answer that the record would have counted at its moment, an instruction listed twice under one
 version, and an instruction whose laying ended behind the counted answer
-(`the_read_in_takes_four_kinds_of_text_that_no_history_writes`). Each stands at a safe pause
+(`the_read_in_takes_four_kinds_of_text_that_no_history_writes`), and a reading of the rules for
+the merged record found further kinds of such text that read in, which issue 119 lists. Each
+stands at a safe pause
 and makes `next` print the lines it prints for the text it was edited from, and what holds a
 record against such an edit is the manifest's digest
 (`a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named`). Every moment reads
