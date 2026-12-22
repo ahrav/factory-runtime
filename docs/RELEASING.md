@@ -75,6 +75,11 @@ error kept together, in the form of a row's cell, by:
 Its one line is the cell of a run that passed as the record's did, so `grep -c -F` of that line
 in the record ends at status 0 where the counts are the record's.
 
+A reader's own run of a record's command shows the kind where the lines of the cases that the
+record names end in `ok`. A run that ends above status 0 ahead of those lines, or by another
+case, shows nothing of the kind: the reader reads which case failed, and runs the command again.
+A run in which a case that the record names fails is the kind's failure for that reader.
+
 ## The status
 
 A tag's tree states what was run at its commit and never what became of the release later. What
