@@ -377,12 +377,14 @@ impl Request {
         [ASSIGNMENTS, RUNS].into_iter().find(tree)
     }
 
-    /// Whether `out`, its directory made absolute and resolved, its name as given, is in a tree.
-    pub fn in_trees(&self, out: &Path) -> bool {
+    /// Whether `out`, its directory made absolute and resolved, its name as given, is in a tree;
+    /// an error where its directory has no absolute path, or, outside the trees, does not resolve.
+    pub fn in_trees(&self, out: &Path) -> io::Result<bool> {
         let dir = out.parent().filter(|dir| !dir.as_os_str().is_empty());
-        let dir = std::path::absolute(dir.unwrap_or(Path::new("."))).unwrap_or_default();
+        let dir = std::path::absolute(dir.unwrap_or(Path::new(".")))?;
         let at = resolved(&dir).join(out.file_name().unwrap_or_default());
-        self.tree_of(&at).is_some()
+        self.tree_of(&at)
+            .map_or_else(|| dir.canonicalize().map(|_| false), |_| Ok(true))
     }
 
     /// `runs/<id>` beside the result file groups attempts by stage.

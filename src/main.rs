@@ -620,7 +620,7 @@ fn refusal(e: WorkflowUpdateError) -> Result<String, WorkflowUpdateError> {
 /// handler's refusal where the query failed, is printed as it stands.
 /// Where the record carries no request that reads, or `Request::is_result` tells `out` as that
 /// request's result, which the reply lays once, it ends at status 1 ahead of any staging.
-/// So it does where `Request::in_trees` places `out` in the runtime's trees beside that result.
+/// So it does where `Request::in_trees` places `out` in the runtime's trees, or cannot tell.
 async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
     let name = out.file_name().ok_or("the --out path names no file")?;
     let (_, client) = connect().await?;
@@ -647,7 +647,14 @@ async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
             out.display()
         ));
     }
-    if request.in_trees(out) {
+    let inside = request.in_trees(out).map_err(|e| {
+        format!(
+            "{}: not compared with the directories the runtime writes beside the result of \
+             request {id}: {e}; no record was written",
+            out.display()
+        )
+    })?;
+    if inside {
         return Err(format!(
             "{}: --out lies in a directory the runtime writes beside the result of request \
              {id}; no record was written; choose a separate output file",

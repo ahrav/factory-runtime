@@ -351,10 +351,12 @@ async fn reading_a_duty_does_not_displace_its_pending_result() {
 /// `assignments`, at a new name in `runs/<id>/` through a `..` while `runs` does not stand, and
 /// at that name given bare from beside the result while `runs` does not stand, ends at status 1
 /// with the line that names the directory, and the instruction stands byte for byte with its
-/// mode; behind the reply, `record` at a new name in the standing `runs/<id>/` ends so as well
-/// and creates nothing there. Rejects a `record` that replaces the instruction or lays a file in
-/// `runs`, a refusal that compares the names alone, which the link passes, and one that compares
-/// a relative path unanchored, which the bare name passes.
+/// mode; `record` at a name in a directory that stands nowhere, outside the trees, ends at status
+/// 1 with the line that it compared nothing, and creates nothing; behind the reply, `record` at a
+/// new name in the standing `runs/<id>/` ends so as well and creates nothing there. Rejects a
+/// `record` that replaces the instruction or lays a file in `runs`, a refusal that compares the
+/// names alone, which the link passes, one that compares a relative path unanchored, which the
+/// bare name passes, and one that takes a directory that does not resolve for one outside.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn record_writes_nothing_in_the_trees_beside_the_result() {
@@ -401,6 +403,24 @@ async fn record_writes_nothing_in_the_trees_beside_the_result() {
             "runs came to stand behind record at {out}"
         );
     }
+    // A first directory that stands nowhere, outside the trees, does not resolve: no comparison.
+    let gone = format!("gone/{id}.json");
+    let (read, _) = case.record(id, &gone, until).await;
+    let log = fs::read_to_string(case.path("record.log")).expect("read the record's log");
+    let said = log.lines().last().unwrap_or_default();
+    let uncompared = format!(
+        "{gone}: not compared with the directories the runtime writes \
+         beside the result of request {id}: "
+    );
+    assert_eq!(read.code(), Some(1), "record at {gone}");
+    assert!(
+        said.contains(&uncompared) && said.ends_with("; no record was written"),
+        "{log}"
+    );
+    assert!(
+        !case.path("gone").exists(),
+        "gone came to stand behind record at {gone}"
+    );
     assert!(case.answer(id, "ada", until).await.success());
     let reply = requester.wait(until).await;
     assert!(reply.success(), "request ended with {reply}");
