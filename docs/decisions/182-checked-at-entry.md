@@ -14,16 +14,23 @@ relied on for these four:
 - A resolved pair that the holders' own check refuses is a resolution that found no holder: the
   update fails at `assignment` at once, and the failed entry gives the check's reason.
 
-An answer in another name than the holder's, read while the duty moves, is refused by its name
+An answer in another name than the holder's, read in an open assignment while the duty moves, is
+refused by its name
 and not by the install, also once the install's attempts are spent. The holder's own answer keeps
 the install's reason. Which answers count stays as it was.
+
+Two earlier entries change by this. "The record names the wait between two attempts of one kind on
+the target": behind a spent install the holder's own answer alone is told that the install failed.
+"A transfer is one update, and one task reads in one order": an object that repeats `name` or
+`authority` is no answer.
 
 The worker reads a holders file no further than one byte above 1,048,576 bytes, a working value,
 and refuses a longer one by `text`, as the other files' readers refuse theirs.
 
-Three rows of the review stay as they are, each by a sentence that stands: the record tells one
+Four kinds of row of the review stay as they are, each by a sentence that stands: a laying that
+fails behind a counted answer changes nothing (the contract's part 4); the record tells one
 task from the next by its time (the entry "A transfer is one update, and one task reads in one
-order"), the contract promises no cutoff at an attempt's bound (part 5), and what only another
+order"); the contract promises no cutoff at an attempt's bound (part 5); and what only another
 client of the server can send is outside the trust boundary (`docs/TRUST.md`, on a server that
 authenticates no client).
 
@@ -35,10 +42,12 @@ unread. The former holder who read the install's reason waited for the install a
 again for nothing. The bound of the holders file is the size of over a thousand entries, and ends
 the start of a worker that was given another file by mistake ahead of its memory.
 
-Two breaks of replay follow, and no path is kept for either. A stored answer that repeats a field
+Two breaks of replay follow, and no path is kept for either. A stored answer that repeats `name`
+or `authority`
 is judged anew as refused, where the build that took it can have counted it: the `answer` command
 sends each field once. A stored resolution whose pair fails the check fails the assignment, where
-the build that took it laid an instruction: the first release's reader of a holders file took a
+the build that took it laid an instruction or installed the successor's version: the first
+release's reader of a holders file took a
 name of over 200 bytes, and `docs/UPGRADING.md` says who carries such an update on.
 
 **What would change it:** a holders file of more addresses than the bound holds, or a promise of

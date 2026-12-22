@@ -8,8 +8,12 @@ decides each one.
 ## Two builds serve one queue
 
 Every worker of a namespace polls the one task queue of the workflow, and the worker names its
-build to the engine by the package's version with no worker versioning, so the engine hands a
-task to whichever worker polls first, of either build. A worker of one build can then take a task
+build to the engine by the package's version, with the commit behind a `+` where the build was
+given one, and with no worker versioning, so the engine hands a
+task to whichever worker polls first, of either build. A worker of a build that holds the
+allocation polls a second task queue for it alone; a worker of a build that holds none, as
+v0.1.0's, takes no task of an allocation on that queue and serves its duties on. A worker of one build can
+then take a task
 of an update that a worker of the other build started, and it replays that update's history
 written by the other build. An update crosses between two builds only where each build replays
 the other's histories, and the commands and the payloads that an open update has met decide that.
@@ -20,16 +24,21 @@ build starts only once no update that a worker of the present build started stan
 rollback starts a worker of the earlier build only once every update that the next build's
 workers started has ended.
 
-An update that one of v0.1.0 and a later build moved by a transfer over an open application or an
-open verification, and that then crossed against the rule, does not replay on the other: behind
-that transfer's install v0.1.0 lays the new holder's instruction, and a later build reads the
-target first. One whose install had not ended at the crossing can still cross. Each workflow
-task of the update fails on the worker that took it, which prints nothing of it, and the update
+An update that v0.1.0 moved by a transfer, at its assignment as over an open application or an
+open verification, and that then crossed against the rule, does not replay on a later build: a
+later build reads the token of the call in a transfer's input, which v0.1.0's `transfer` does not
+send. An update that a later build moved by a transfer over an open application or an open
+verification does not replay on v0.1.0, which lays the new holder's instruction behind that
+transfer's install where the later build reads the target first; one that a later build moved at
+its assignment does, and one that it moved over such an open stage and whose install had not
+ended at the crossing can still cross. Where the update does not replay, each workflow
+task of it fails on the worker that took it, which prints nothing of it, and the update
 stays open with no result, also past its request's deadline. The signs: `answer` ends at status
 0, since the server takes the answer; a later build's `request` of the update's file ends at
 status 3 and says that the update is open and that its result will stand, and v0.1.0's ends at
-status 1 and says neither; `record` ends at status 1, with the engine's line or with the line
-that no worker gave the record in 15 seconds; `transfer` ends at status 3 with no outcome. The
+status 1 and says neither; `record` ends at status 1 with the engine's line, or ends with the
+line that no worker gave the record in 15 seconds, a later build's at status 3 and v0.1.0's at
+status 1; `transfer` ends at status 3 with no outcome. The
 way back: stop each worker of the build that cannot replay the update, and start a worker of the
 build that moved it, which is the one that started it unless it had crossed before. That worker
 takes the update at the engine's next try of the failed task and carries it on by that task's
@@ -38,11 +47,15 @@ to the successor, and the request's fails the update at its open stage, which a 
 `application` for an assignment behind one. An answer sent meanwhile counts from that task, where
 the duty still waits for it.
 
-Two further updates that a worker of an earlier build carried on do not replay on this one. One
-whose address v0.1.0 resolved from a holders file to a name of over 200 bytes: this build holds
-the resolved pair to the holders' rules and fails the assignment, where the earlier build laid an
-instruction. And one that counted an answer that gives its name or its version twice, which
-`answer` never sends: this build refuses it. The signs and the way back are those above.
+Two further updates of an earlier build do not replay on this one. One whose address v0.1.0
+resolved from a holders file to a name of over 200 bytes: this build holds the resolved pair to
+the holders' rules and fails the assignment, where the earlier build laid the owner's instruction
+or, at or behind the duty's deadline, installed the successor's version. And one whose application
+the earlier build started on an answer that gives its name or its version twice, which `answer`
+never sends: this build refuses that answer. The signs and the way back are those above, by a
+worker of the build that read the resolution or counted the answer. Where this build is the first
+to read such a resolution's return, no task fails: the update fails at `assignment` with its
+result, and no worker brings it back.
 
 An install whose attempts are spent leaves its duty `moving`; under the rule the update fails at
 its request's deadline under the build that started it, unless the duty moves on first. Against
@@ -59,6 +72,11 @@ verification with evidence names it as a bare path, which the reply's decoder in
 refuses at each attempt. One for a failed application, or for a failed verification with no
 evidence, decodes, and the result's writer refuses it at once for want of `effect`.
 
+A worker of a build ahead of the heartbeat of a laying and a reply, v0.1.0 among them, sends none
+over either, so where it takes one that a build with that heartbeat scheduled, the engine ends each
+attempt that takes longer than the heartbeat timeout of 3 seconds and tries it again, inside the
+deadline that bounds it, until an attempt ends sooner or a worker of the later build takes it.
+
 An update that a later build started or moved holds its result's path by a file under `holds/`
 beside the result; where a worker of v0.1.0 ends that update, the file stays, and the later
 build's `request` on that path starts nothing until the file is removed, as its line says. An
@@ -74,10 +92,12 @@ of an action that ended `unknown`, and v0.1.0 writes neither.
 
 A worker reads a closed duty out by a replay of its history, so the rule leaves the closed duties
 of v0.1.0 readable only in part: a later build's worker reads out and exports those that
-completed or failed at the assignment, one that v0.1.0 moved at its assignment among them, and
-none of these: one that v0.1.0 moved over an open application or an open verification, completed
-or failed; one moved whose install failed at each of its attempts; one closed at a failed
-application or verification; and one whose request the later build's reader refuses, as it
+completed or failed at the assignment, one that the duty's deadline handed to the successor at its
+assignment among them, and none of these: one that v0.1.0 moved by a transfer, at whichever stage,
+completed or failed; one moved whose install failed at each of its attempts; one closed at a failed
+application or verification; one whose address v0.1.0 resolved from a holders file to a name of
+over 200 bytes; one whose application an earlier build started on an answer that gives its name or
+its version twice; and one whose request the later build's reader refuses, as it
 refuses a result's path of more than one line. For these `record` and `export` end
 at status 1 with the engine's line on a history that does not replay. A worker of v0.1.0 reads
 those out, so the factory takes its read-outs under the build that ran the duties, ahead of the
@@ -161,7 +181,8 @@ From the present build to the next one:
    the move waits for it.
 
 3. Ahead of this stop the factory takes each read-out of a closed duty that it needs under the
-   present build, by `record`, or by `export` where that build has it, which v0.1.0 has not.
+   present build, by `record`, or by `export` where that build has it, which v0.1.0 has not. Where
+   the present build is v0.1.0, this holds for every duty that a transfer moved.
    Each worker of the present build is stopped by SIGTERM, with the wait the README states
    ahead of a kill, and ends at status 0 behind the scripts it runs, and the factory keeps each
    worker it stopped from starting again and starts no further worker of the present build

@@ -536,8 +536,8 @@ impl Laying {
     }
 }
 
-/// An answer the record read: its name and the version it named where it names them, when, and
-/// `counted`, or `refused` with the reason.
+/// An answer the record read: its name and the version it named where it is in a name and named
+/// one, when, and `counted`, or `refused` with the reason.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Answer {
@@ -730,7 +730,7 @@ impl Record {
         self.result.as_ref()
     }
 
-    /// How the reply ended, once it did: whether the result is written. A reply that failed does
+    /// How the reply ended, once it did: whether it succeeded. A reply that failed does
     /// not say that no result stands: a try whose sync failed behind the result's link leaves the
     /// whole file at its path.
     pub fn replied(&self) -> Option<bool> {
@@ -2354,7 +2354,7 @@ struct Opening {
 /// one changes nothing else. A transfer that [`Record::refusal`] takes raises the version for its
 /// holder, and a refused one changes nothing. The resolution's return takes its holding under
 /// the first version, or fails the assignment where it found none; a pair that
-/// [`Holding::check`] refuses is a resolution that found none. Any other event the record
+/// `Holding::check` refuses is a resolution that found none. Any other event the record
 /// does not wait for leaves it equal: the end of a laying of another name or version than the
 /// one to lay, or one laid while the duty moves, the end of an entry that is not open, a timer,
 /// a second reply's end.

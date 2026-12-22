@@ -210,7 +210,7 @@ async fn the_record_reads_out_the_acting_state_during_the_update_and_behind_its_
     assert!(owner.get("actions").is_none() && owner.get("result").is_none());
 
     // Behind the handoff, whose version carries a moment at or behind the due one, both by the
-    // record's own clock, and not by the holder that the read waits for.
+    // record's own clock.
     let handed = |out: &Value| laid(out, "lin");
     let successor = read_out(&case, id, handed, until).await;
     let due = rfc3339(case.accepted(id, until).await + duty);
