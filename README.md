@@ -83,21 +83,19 @@ application loses its outcome. Under systemd that is `KillMode=mixed` with `Time
 container runtime's default of 10 seconds ahead of its kill is too short. The tree ships no unit
 file. A worker that ends by another cause than SIGTERM, SIGINT or SIGHUP starts nothing again by
 itself: until a worker of the namespace runs, the update stays open.
-Behind a worker's end, by a stop
-or a kill, the engine gives an update's next workflow task to the shared task queue at most 1
-second behind the worker's end where the task stood on the ended worker's own queue, counted from
-the task's scheduling, where that worker was of this build; a task scheduled behind a kill, which
-the server still routes to the killed worker's own queue for a while behind its last poll, moves
-1 second behind its own scheduling. The engine gives the task out at most 2 seconds behind the
-end where the ended worker had taken the task, counted from its start, where this build started
-the update. A worker that runs takes the task up a poll behind that, about 1 or 2 seconds behind
-the end: the worker's options set the first bound and the update's start the second. A worker that
-holds a task longer than 2 seconds sees the task timed out and given out again, and the replay of
-a long history behind a restart can take that long. The engine keeps the 2 seconds for a task's
-first three attempts in a row and lengthens the later ones, so a longer replay can still go on
-behind discarded attempts; an answer that reaches the engine during an attempt starts that count
-again, so where every replay outlasts the 2 seconds and answers keep arriving, every attempt
-times out and the update stands. The engine takes at most 10,000 answers for one update.
+Behind a worker's end, by a stop or a kill, a workflow task of an update that the engine had not
+handed to the ended worker stands on the shared task queue, since a worker of this build keeps no
+run and polls no queue of its own, and a worker that runs takes it up at its next poll. The engine
+gives a task that it had handed to the ended worker out again at most 2 seconds behind the end,
+counted from its start, where this build started the update, and a worker that runs takes it up a
+poll behind that, about 2 seconds behind the end. A worker that holds a task longer than 2 seconds
+sees the task timed out and given out again: each task replays the update's history whole, and a
+task that the worker has taken waits its turn behind the one run it holds while those 2 seconds
+run, so a long history, or many tasks at once, can take that long. The engine keeps the 2 seconds
+for a task's first three attempts in a row and lengthens the later ones, so a longer replay can
+still go on behind discarded attempts; an answer that reaches the engine during an attempt starts
+that count again, so where every replay outlasts the 2 seconds and answers keep arriving, every
+attempt times out and the update stands. The engine takes at most 10,000 answers for one update.
 
 The stop relies on the server's dynamic configuration key
 `frontend.enableCancelWorkerPollsOnShutdown`, which the local stack sets. A worker reads it once,
@@ -156,8 +154,8 @@ and, where a transfer or the handoff took a version, under `runs/<id>/` that ver
 reported success over an unchanged target, of no answer at all, of a failed application, of a
 request that waits for its worker, of a worker that starts behind the request's deadline, of a
 linked `assignments` directory, of a worker stopped over an open application, of an answer
-inside its duty across a stop of the worker over the answer's task, and across a kill of the idle
-worker, of a worker stopped with a workflow task in its hands, registered as a known failure that
+inside its duty across a stop of the worker over the answer's task, of a worker stopped with a
+workflow task in its hands, registered as a known failure that
 issue 145 holds and expected to fail, of a request file
 that the reader refuses, which fails the update ahead of every activity, of a result named as the
 runtime's directory `runs`, which the activities refuse, of an answer that waits with the start,

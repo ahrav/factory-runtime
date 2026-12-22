@@ -40,24 +40,14 @@ const RECORD_TIMEOUT: Duration = Duration::from_secs(15);
 /// build keeps no run between tasks, so no task waits on a sticky queue of its own.
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// A working value: how long a workflow task waits on the worker's own queue, from its
-/// scheduling, before the engine gives it to the task queue, where any worker's poll takes it.
-/// Behind a killed worker, the engine gives an update's next task to the task queue at most this
-/// long behind the kill, and another worker takes it up about this long behind it; a task
-/// scheduled behind the kill, which the server still routes to the killed worker's own queue for
-/// a while behind its last poll, moves this long behind its own scheduling. The SDK's default is
-/// 10 seconds. The engine's timer does not ask whether the worker lives, so a task that waits this
-/// long on a busy worker's own queue moves as well. The server also gives a query that it sends
-/// to the worker's own queue, as `record`'s, this long there before it asks the task queue.
-const STICKY_TIMEOUT: Duration = Duration::from_secs(1);
-
-/// A working value: how many polls for workflow tasks the worker holds open at most. The SDK's
-/// default holds 5, 4 of them on the worker's own queue and 1 on the task queue, or enrolls the
+/// A working value: how many polls for workflow tasks the worker asks the SDK for at most. A
+/// worker that keeps no run polls no queue of its own, and the SDK holds a fifth of this value,
+/// at least 1, open on the task queue: 4 polls, where its default of 5 holds 1 or enrolls the
 /// worker in poller autoscaling where the namespace offers it; a set value takes the worker out of
-/// that enrollment. Where thousands of deadlines fall due together, a task that waits
-/// [`STICKY_TIMEOUT`] on the worker's own queue moves to the task queue, which 1 poll would serve
-/// alone; with 20, 4 serve it. The worker holds its 20 at rest as well, each against the server's
-/// limit of a namespace's concurrent polls.
+/// that enrollment. Each poll takes a task while the worker replays another update's run, and
+/// the task waits its turn behind that run, its 2 seconds running; where thousands of deadlines
+/// fall due together, 4 polls take their tasks from the task queue sooner than 1. The worker holds
+/// its polls at rest as well, each against the server's limit of a namespace's concurrent polls.
 const WORKFLOW_TASK_POLLS: usize = 20;
 
 /// `RESULT_BYTES` limits the size of an existing result that `request` reads to report an
@@ -228,7 +218,6 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
         .register_workflow::<DashboardUpdate>()
         .map_err(|e| format!("the workflow did not register: {e}"))?
         .register_activities(Activities::new(apply, verify, holders))
-        .sticky_queue_schedule_to_start_timeout(STICKY_TIMEOUT)
         .workflow_task_poller_behavior(PollerBehavior::SimpleMaximum(WORKFLOW_TASK_POLLS))
         // An activity heartbeats each interval, and the worker sends each heartbeat in that time.
         .max_heartbeat_throttle_interval(HEARTBEAT_INTERVAL)
