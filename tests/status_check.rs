@@ -238,6 +238,15 @@ fn a_release_with_nothing_against_it_reads_current() {
     let record = format!("0.1.0\t{}\trecovery\twithdrawn\tissue 9", world.pin);
     world.table(&[world.release("current", "-"), record], ANYONE);
     world.holds("a kind not asked for", &[], &kinds, 0, &current);
+    // The release's test takes a table of records whose lines end by CR and LF.
+    let row = format!(
+        "local checks\t0.1.0\t{}\tLinux aarch64\tchecks.md",
+        world.pin
+    );
+    let records = format!("{RECORDS}\r\n{row}\r\n");
+    world.write("release/evidence/v0.1.0/records.tsv", &records);
+    world.land(ANYONE);
+    world.holds("records in lines of CR and LF", &[], &kinds, 0, &current);
     let mut world = World::new();
     world.cut("");
     let current = world.current();

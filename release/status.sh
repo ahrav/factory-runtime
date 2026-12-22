@@ -80,9 +80,11 @@ at_pin() { # <commit>
 }
 # Prints the one row of the table on the input whose cells <a> and <b> are <the two cells>, a tab
 # between. It ends at 1 where no row is, at 2 where several are, and at 3 where the row has not
-# five cells that each hold something, which a read by the shell would shift.
+# five cells that each hold something, which a read by the shell would shift. A line's end may be
+# CR and LF, as the release's test reads the table of records.
 row() { # <a> <b> <the two cells>
     CELLS=$3 awk -F "$TAB" -v a="$1" -v b="$2" '
+        { sub(/\r$/, "") }
         NR > 1 && $a "\t" $b == ENVIRON["CELLS"] {
             rows++
             line = $0
