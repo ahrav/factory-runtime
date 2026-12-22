@@ -16,8 +16,9 @@ declare a break of replay.
 **Reason:** the requirement asks for replay across an upgrade and a rollback,
 and at a landing the head's pair is the base branch and the combined commit:
 the upgrade one way and the rollback the other. At a landing the default
-gives `HEAD^1` only where the local `refs/remotes/origin/main` is the
-landing's first parent or holds the landing, and
+gives `HEAD^1` only where the merge base of the landing and the local
+`refs/remotes/origin/main` is the landing or its first parent, or the ref
+does not resolve, and
 `FACTORY_RUNTIME_REPLAY_BASE=HEAD^1` names the landing's exact pair. The case reads "replayed"
 from the history, its first task behind the stop on the workflow's own queue
 and no failed task, and not from a passing result. The price: a second build

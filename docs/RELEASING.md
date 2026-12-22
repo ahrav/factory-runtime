@@ -37,8 +37,9 @@ Neither number promises anything of the library's Rust items.
 - `contract_version`: the contract's version as a string, `"0"`; it equals the `version` of each
   request under `request/accepted` of the directory that `fixtures` names.
 - `contract`: the contract's document, `docs/contract/v0.md`.
-- `fixtures`: `docs/contract/v0`, the request and result files that the format tests hold to the
-  readers and the writer, each read as its place says.
+- `fixtures`: `docs/contract/v0`, the request, result and limits' files that the format tests
+  hold to the readers and the writer, each read as its place says, and the `README.md` that says
+  how a reader of another party is held to them.
 - `reference_client`: `examples/dashboard-update`, the applier and the verifier that the three
   commands drive in the README's script and in the whole-run stack case.
 - `conformance_tests`: `tests/formats.rs`, which holds the request and the result files.
@@ -48,8 +49,9 @@ Neither number promises anything of the library's Rust items.
 Each of the four paths `contract`, `fixtures`, `reference_client` and `conformance_tests` is
 relative to the tree's top directory and made of plain parts: it has no leading `/`, no empty
 part, and no part `.` or `..`, at its start or anywhere else. It names a regular file, or a
-directory that holds a regular file, inside the tree. The sum is of `Cargo.lock`, whose pins and
-`rust-toolchain.toml` beside it are the pinned build. `Cargo.toml` ends with an empty `[workspace]`
+directory that holds a regular file, inside the tree. The sum is the lock file's, an input of the
+build and no sum of a binary: `Cargo.lock`'s pins and `rust-toolchain.toml` beside it are the
+pinned Rust build. `Cargo.toml` ends with an empty `[workspace]`
 table, which makes the package its own workspace root, so that a `--locked` command reads the
 tree's own `Cargo.lock` also in a checkout that stands inside another Cargo workspace.
 
@@ -78,7 +80,9 @@ One pull request cuts a release, on `main`:
    shows in its output the sum to write in `build.sha256`; behind the edit it passes, and
    `cargo test --locked --test release -- --show-output` shows the sum on a passing run.
 4. The notes, `release/notes/v<version>.md`, as the section below has them, and the README's
-   section "Releases", which names the release's version, its tag and its notes.
+   section "Releases", which names the release's version, its tag and its notes. The notes' list
+   of open issues is read against the tracker as the last act ahead of the tag, and a pull
+   request that closes an issue the notes name changes the notes in the same change.
 5. The author's run at the pull request's head: the commit, the platform, the three plain checks
    and `./check.sh`, each with its status and its counts (tests passed and ignored, stack cases
    run), in the pull request's body.
@@ -101,13 +105,29 @@ tag and no release.
 1. **The clean checkout.** A party that wrote none of the release clones the repository with no
    credential, checks the landed commit out by its id, and runs the README's prerequisites, the
    documented build as `cargo build --locked`, and `./check.sh`. Its record, on the release's
-   issue, states the commit, the platform, each command, its status and its counts: tests passed
-   and ignored, and stack cases run, the whole-run stack case
-   `the_whole_run_completes_behind_the_owners_one_answer` among them. Its build and its check:
+   issue, states the commit, the platform, the first line of `rustc --version` and of
+   `cc --version`, each command, its status and its counts: tests passed and ignored, and stack
+   cases run, the whole-run stack case
+   `the_whole_run_completes_behind_the_owners_one_answer` among them, and the binary's sha256, the
+   64 hex digits that the line's last command prints. Its build and its check:
 
        git clone https://github.com/ahrav/factory-runtime <dir> && cd <dir> &&
            git checkout --detach <commit> && export CARGO_TARGET_DIR="$(mktemp -d)" &&
-           cargo build --locked && ./check.sh
+           export RUSTFLAGS="--remap-path-prefix=$PWD=/factory-runtime --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=$CARGO_TARGET_DIR=/factory-runtime/target" &&
+           export CFLAGS="-ffile-prefix-map=$PWD=/factory-runtime -ffile-prefix-map=${CARGO_HOME:-$HOME/.cargo}=/cargo -ffile-prefix-map=$CARGO_TARGET_DIR=/factory-runtime/target" &&
+           cargo build --locked && ./check.sh &&
+           objcopy --strip-debug --remove-section=.note.gnu.build-id "$CARGO_TARGET_DIR/debug/factory-runtime" "$CARGO_TARGET_DIR/factory-runtime.stripped" &&
+           sha256sum <"$CARGO_TARGET_DIR/factory-runtime.stripped"
+
+   The line needs `objcopy` of GNU binutils, and a path of the clone, of the cargo home and of the
+   target directory with no white space, since Cargo splits `RUSTFLAGS` and the C build splits
+   `CFLAGS` at it.
+
+   The binary holds the paths of its tree, of the cargo home and of the target directory, and
+   `mktemp -d` names the third anew at every run: `RUSTFLAGS` maps the three to fixed names for
+   the Rust compiler and `CFLAGS` for the C compiler. The sum is of the binary without its debug
+   sections, where the assembly of one dependency keeps the cargo home's path, and without its
+   build id, which the linker computes over them.
 
    Each build and test of this section names a new, empty target directory, so that Cargo runs
    binaries built from the cloned source. A run that fails is repaired
@@ -169,5 +189,7 @@ tag and no release.
 
       CARGO_TARGET_DIR="$(mktemp -d)" cargo test --locked --test release
 
+- A reader's build by the line of step 1 of "Behind the landing", on the record's platform and
+  with its two compilers, the `rustc` and the `cc` that the record names, has the record's sum.
 - A tag is made once and never moved. A release that needs a change is a new release, with its
   own number, notes and tag.

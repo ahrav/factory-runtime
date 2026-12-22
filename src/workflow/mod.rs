@@ -34,10 +34,12 @@
 //! The resolution tries to the request's deadline, and a miss takes no second attempt. An
 //! action that the record no longer names is left to run, and its end counts for nothing.
 //!
-//! The worker kills the process group of an applier or a verifier that runs for 60 seconds, so a
-//! command that hangs holds its activity slot no longer than that, also behind a close's step
-//! that ended at its bound; an application stopped there ends `unknown`, since it can have
-//! changed the target in part.
+//! The worker kills the process group of an applier or a verifier at the command's end and
+//! where it runs for 60 seconds, so a command that hangs holds its activity slot no longer than
+//! that, also behind a close's step that ended at its bound; an application stopped there ends
+//! `unknown`, since it can have changed the target in part. A process of a command's group takes
+//! no step of its own behind the report of the command's end, and the worker waits for the
+//! command's own process alone.
 
 mod activities;
 
@@ -52,10 +54,14 @@ use std::time::{Duration, SystemTime};
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use temporalio_client::errors::{WorkflowInteractionError, WorkflowStartError};
+use temporalio_client::{
+    Client, WorkflowHandle, WorkflowIdReusePolicy, WorkflowSignalOptions, WorkflowStartOptions,
+};
 use temporalio_common::data_converters::RawValue;
 use temporalio_common::error::IncomingError;
 use temporalio_common::protos::temporal::api::common::v1::Payload;
-use temporalio_common::RetryPolicy;
+use temporalio_common::{HasWorkflowDefinition, RetryPolicy};
 use temporalio_macros::{workflow, workflow_methods};
 use temporalio_sdk::{
     ActivityCloseTimeouts, ActivityExecutionError, ActivityOptions, ApplicationFailure,
@@ -70,10 +76,53 @@ use activities::{Act, Assignment, Reply};
 /// The task queue on which the worker polls and the command starts the workflow.
 pub const TASK_QUEUE: &str = "factory-runtime-dashboard-update";
 
+/// The handle of an update that [`start`] started.
+pub type Started = WorkflowHandle<Client, <DashboardUpdate as HasWorkflowDefinition>::Run>;
+
+/// Starts the update of `request` on [`TASK_QUEUE`], under the request's id, refusing an id that
+/// ran before. It is the one start of an update: the binary's `request` and the workload of
+/// `./bench.sh` both call it, so the workload measures the start the runtime makes.
+pub async fn start(client: &Client, request: Request) -> Result<Started, WorkflowStartError> {
+    let options = WorkflowStartOptions::new(TASK_QUEUE, request.id())
+        .id_reuse_policy(WorkflowIdReusePolicy::RejectDuplicate)
+        .build();
+    client
+        .start_workflow(DashboardUpdate::run, request.file().clone(), options)
+        .await
+}
+
+/// Sends one answer in the name `name`, naming the authority version `authority` where given, to
+/// the update of the request `id`. It is the one answer: the binary's `answer` and the workload's
+/// scripted owner both call it.
+pub async fn answer(
+    client: &Client,
+    id: &str,
+    name: String,
+    authority: Option<u64>,
+) -> Result<(), WorkflowInteractionError> {
+    let mut input = serde_json::json!({ "name": name });
+    if let Some(n) = authority {
+        input["authority"] = n.into();
+    }
+    let payload = Payload {
+        metadata: [("encoding".to_owned(), b"json/plain".to_vec())].into(),
+        data: input.to_string().into_bytes(),
+        ..Default::default()
+    };
+    client
+        .get_workflow_handle::<DashboardUpdate>(id)
+        .signal(
+            DashboardUpdate::answer,
+            RawValue::new(vec![payload]),
+            WorkflowSignalOptions::default(),
+        )
+        .await
+}
+
 /// A working value: how long one attempt of an activity may run. `Activities::install`,
 /// `Activities::apply` and `Activities::verify` stop their command at it, counted from the
-/// command's start.
-const ACTIVITY_TIMEOUT: Duration = Duration::from_secs(60);
+/// command's start; the command line names it to its caller.
+pub const ACTIVITY_TIMEOUT: Duration = Duration::from_secs(60);
 /// A working value: how long an install, an application or a read may go with no heartbeat.
 const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(3);
 /// A working value: how often an activity heartbeats while its process runs, and the longest
@@ -198,7 +247,7 @@ impl DashboardUpdate {
             if let Some(error) = unreplied {
                 return Err(error);
             }
-            let Some(named) = start(ctx, &mut started, &mut waiting, at) else {
+            let Some(named) = start_named(ctx, &mut started, &mut waiting, at) else {
                 return Ok(());
             };
             for end in next_task(ctx, &mut waiting, named).await {
@@ -224,9 +273,13 @@ impl DashboardUpdate {
             [payload] => json(payload),
             _ => None,
         };
-        if let (Ok(record), Some(at)) = (&self.record, ctx.workflow_time()) {
-            let event = Event::answer_of(&data.unwrap_or_default());
-            self.record = Ok(record::transition(record.clone(), &event, at));
+        if let Some(at) = ctx.workflow_time() {
+            // Judges the record itself, moved as `update` moves it; a refusal stays as it stood.
+            let judged = |record| {
+                let event = Event::answer_of(&data.unwrap_or_default());
+                record::transition(record, &event, at)
+            };
+            self.record = std::mem::replace(&mut self.record, Err(String::new())).map(judged);
         }
     }
 
@@ -291,12 +344,15 @@ fn now(ctx: &WorkflowContext<DashboardUpdate>) -> WorkflowResult<SystemTime> {
         .ok_or_else(|| ApplicationFailure::new("the engine gave the task no time").into())
 }
 
-/// Changes the record by `change`, which the transition function makes.
+/// Changes the record itself by `change`, which the transition function makes: the state holds a
+/// placeholder only while `change` runs, and a refusal stays as it stood. Where `change` panics,
+/// the SDK fails the task and drops the worker's copy of the run, placeholder and all; a query
+/// that drove that replay can still be answered from the same copy ahead of its eviction, and
+/// would get the placeholder's empty refusal and no replayed answer. What keeps the placeholder
+/// from every reader is that no input makes the transition function panic.
 fn update(ctx: &WorkflowContext<DashboardUpdate>, change: impl FnOnce(Record) -> Record) {
     ctx.state_mut(|s| {
-        if let Ok(record) = &s.record {
-            s.record = Ok(change(record.clone()));
-        }
+        s.record = std::mem::replace(&mut s.record, Err(String::new())).map(change);
     });
 }
 
@@ -304,7 +360,7 @@ fn update(ctx: &WorkflowContext<DashboardUpdate>, change: impl FnOnce(Record) ->
 /// it, at the task's time `at`, stops waiting for what the record no longer names, and returns
 /// what the record names, or none where it keeps nothing open. Every timer it names is due
 /// behind `at`, since the task read the deadlines `at` reaches.
-fn start<'a>(
+fn start_named<'a>(
     ctx: &'a WorkflowContext<DashboardUpdate>,
     started: &mut Vec<Open>,
     waiting: &mut Vec<(Open, Pending<'a>)>,

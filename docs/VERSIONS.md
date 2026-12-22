@@ -18,6 +18,11 @@ The sums are those that the release's `checksums.txt` names. `./check.sh` ran on
 archive, and holds it to its sum on every run; the Linux amd64 archive rests on its sum alone,
 with no run on that platform.
 
+The build also takes the host's C compiler, assembler and linker, for the crate `aws-lc-sys`
+that the SDK's client brings; no pin holds them. An outside reader measured on Linux arm64 that
+GCC 11.5.0 and GCC 14.2.1 gave one build two sums, so a stated sum of the binary holds for the
+record's Rust toolchain and C compiler together.
+
 ## The PostgreSQL major
 
 The major is 17. Temporal's self-hosted guide, on the page of the PostgreSQL visibility store
@@ -29,8 +34,8 @@ of its test pipelines: "PostgreSQL 13.18, 14.15, 15.10 and 16.6". No page read n
 for v1.32.4, and none names 17 as tested upstream. The evidence for 17 is this project's own:
 `./check.sh` sets up both schemas and passes its stack tests on PostgreSQL 17.12. The pin on 17 is
 the project's decision, recorded in `docs/DECISIONS.md` under "The pinned stack, and the local
-stack as processes of the caller": it rests on those stack tests, and a support statement of
-Temporal that excludes the major would change it.
+stack as processes of the caller", which names a support statement of Temporal that excludes the
+major as what would change it.
 
 The schema of the visibility store creates the extension `btree_gin`; the README's prerequisites
 name the package that holds it.

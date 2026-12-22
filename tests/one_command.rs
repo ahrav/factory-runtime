@@ -3,37 +3,41 @@
 //! processes and the files that remain, and the processes it did not start.
 //!
 //! A case's world holds a copy of the tree's files; stand-ins of `cargo`, of `git`, which names
-//! no repository unless the world holds a file of commits, of `flock`, of the PostgreSQL programs
-//! and, for a case each, of `curl` and `uname`, ahead on the `PATH`; and a cache whose
-//! archive holds stand-ins of the server's two programs, with the archive's sum in the place of
-//! the platform's pinned sum in the copy.
+//! no repository unless the world holds a file of commits, of `flock`, of `rustc`, of `strace`,
+//! of the PostgreSQL programs, of `curl` and of `uname`, ahead on the `PATH`, where the last two pass a
+//! call that no case names to the host's program; for a case each, stand-ins of `setsid`,
+//! `mktemp`, `sha256sum` and `find`; and a cache whose archive holds stand-ins of the server's two
+//! programs, with the archive's sum in the place of the platform's pinned sum in the copy.
 
+use std::ffi::OsString;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{Read, Write};
 use std::net::TcpListener;
+use std::os::fd::AsFd;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{symlink, DirBuilderExt, PermissionsExt};
-use std::os::unix::process::ExitStatusExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::{Duration, Instant};
-
-#[allow(dead_code)]
 mod common;
 
-const FILES: [&str; 5] = [
+const FILES: [&str; 6] = [
     "check.sh",
     "rust-toolchain.toml",
     "Cargo.lock",
     "docs/VERSIONS.md",
     "stack/temporal.yaml",
+    "stack/dynamic.yaml",
 ];
 
 /// The README's count of the command's ports; the frontend's is the second of them.
 const PORTS: u16 = 10;
 
 /// A working value: how long a run of the command on the stand-ins may take, where it takes
-/// about a second on a quiet host. One that holds past this is killed and fails its test.
+/// about a second on a quiet host, and the cases of `QUICK` take about 2 s more of the stop's
+/// waits. One that holds past this is killed and fails its test.
 const RUN_WAIT: Duration = Duration::from_secs(120);
 
 /// The commits of a world that is a repository: the first parent of its HEAD, a commit that the
@@ -42,77 +46,195 @@ const FIRST_PARENT: &str = "1111111111111111111111111111111111111111";
 const OTHER: &str = "2222222222222222222222222222222222222222";
 const NO_WORKER: &str = "0000000000000000000000000000000000000000";
 
+/// The worlds' copies of check.sh wait this long for a stopped job ahead of its KILL, under the
+/// 30 s of the command itself, so that a `./check.sh` that runs these tests and is interrupted
+/// sees each world's cleanup end ahead of its own KILL.
+const STOP_WAIT: &str = "STOP_WAIT_SECONDS=10";
+
+/// The cases whose job leaves what outwaits a TERM or a KILL; their copies wait 1 s ahead of the
+/// KILL and 1 s behind it, where the cases of setsid and pidlate rest on the 10 s.
+const QUICK: [&str; 4] = ["stands", "ended", "orphan-term", "orphan-101"];
+
+/// The triple that the stand-in of `rustc` names as its host: no machine's, and not the caller's.
+const HOST: &str = "stand-in-host";
+
 /// One script stands in for each program that check.sh starts, under that program's name, and
 /// for `curl` where it fetches. It records each call, and `STAND_IN_CASE` names the one thing
-/// that goes wrong in a case.
-const STAND_IN: &str = r#"#!/bin/sh
+/// that goes wrong in a case. The arms are read in order, so a narrower pattern stands above a
+/// wider one of the same program.
+const STAND_IN: &str = r#"#!/usr/bin/env bash
 name=$(basename "$0")
 echo "$name $*" >>"$STAND_IN_WORLD/calls"
 # Each program but flock records it where it holds the cache's lock open.
 [ "$name" = flock ] || ! ls -l "/proc/$$/fd" | grep -q 'replay\.lock$' ||
     echo "$name holds the lock" >>"$STAND_IN_WORLD/calls"
-case "$name $*" in
-*" --version") echo "$name (PostgreSQL) $STAND_IN_MAJOR.0" ;;
-"initdb --show"*) echo "share_path=$STAND_IN_WORLD/share" >&2 ;;
-"initdb "*)
-    mkdir "$2" && : >"$2/postgresql.conf"
-    for arg; do
-        case $arg in --pwfile=*) cat "${arg#--pwfile=}" >>"$STAND_IN_WORLD/passwords" ;; esac
-    done
-    ;;
-"pg_ctl "*" start")
-    # The postmaster's stand-in works in the cluster's directory and outlives pg_ctl.
-    cd "$2" && { sleep 600 >/dev/null 2>&1 & echo $! >postmaster.pid; }
-    ;;
-"pg_ctl "*" stop")
-    pid=$(head -n 1 "$2/postmaster.pid") && kill "$pid" && rm "$2/postmaster.pid"
-    # A postmaster that has ended and that no process has reaped works in no directory, where
-    # kill -0 finds it for as long as it stands unreaped.
-    while [ -d "/proc/$pid/cwd" ]; do sleep 0.05; done
-    ;;
-"cargo "*--list*) echo "a_stack_test: test" ;;
-"cargo clippy"*) [ "$STAND_IN_CASE" != check ] || exit 101 ;;
-"cargo clean "* | "cargo build "*)
-    # In the case orphan the build writes its process id and waits, as one that a kill cuts.
-    [ "$1 $STAND_IN_CASE" != "build orphan" ] || { echo $$ >"$STAND_IN_WORLD/cargo.pid"; exec sleep 600; }
-    # The earlier build, as cargo keeps it: the package's artifact holds the names of the files of
-    # the tree it was built from, and is built anew where it is missing or a file of the tree is
-    # newer than it; clean removes it, and the program is a copy of it. A commit of zeros has no
-    # worker's program.
-    command=$1
-    while [ $# -gt 1 ]; do
-        case $1 in
-        --manifest-path) tree=$(dirname "$2") ;;
-        --target-dir) target=$2/debug ;;
-        esac
-        shift
-    done
-    [ "$command" = build ] || { rm -f "$target/deps/factory-runtime"; exit; }
-    case $(cat "$tree/commit") in 0000*) exit 101 ;; esac
-    [ -e "$target/deps/factory-runtime" ] &&
-        [ -z "$(find "$tree" -type f -newer "$target/deps/factory-runtime" | head -n 1)" ] ||
-        { mkdir -p "$target/deps" && ls "$tree" >"$target/deps/factory-runtime"; }
-    cp "$target/deps/factory-runtime" "$target/factory-runtime"
-    ;;
-"cargo "*--exact*)
-    # The outage's case stops and starts the cluster by what its stage hands it.
-    pg_ctl -D "$STACK_CLUSTER" -m fast -w stop &&
-        pg_ctl -D "$STACK_CLUSTER" -l "$STACK_CLUSTER_LOG" -w -t 60 start
-    [ "$STAND_IN_CASE" != outage ] || exit 101
-    ;;
-"cargo "*--ignored*)
+# What a case makes go wrong on the stack, for the ignored tests and for a command in their place.
+on_the_stack() {
     echo "on $TEMPORAL_ADDRESS $TEMPORAL_NAMESPACE" >>"$STAND_IN_WORLD/calls"
     # The program that the command hands the tests: its path, and the words it holds.
+    [ ! -e "${FACTORY_RUNTIME_REPLAY_PROGRAM-}" ] || [ -x "$FACTORY_RUNTIME_REPLAY_PROGRAM" ] ||
+        echo "the earlier program is not executable" >>"$STAND_IN_WORLD/calls"
     [ -z "${FACTORY_RUNTIME_REPLAY_PROGRAM+set}" ] || echo "earlier $FACTORY_RUNTIME_REPLAY_PROGRAM:" \
         $(cat "$FACTORY_RUNTIME_REPLAY_PROGRAM") >>"$STAND_IN_WORLD/calls"
     case $STAND_IN_CASE in
     test) exit 101 ;;
     interrupt) sleep 600 & wait ;;
+    testdir-ignored)
+        # An ignored test lays a directory in its TMPDIR and waits until the TERM ends it.
+        mkdir "$TMPDIR/a-test-s-directory" &&
+            echo "an ignored test's directory" >>"$STAND_IN_WORLD/calls"
+        sleep 600 & wait
+        ;;
+    group | named) exec "$STAND_IN_TEST" --exact "stand_in_$STAND_IN_CASE" ;;
+    orphan-term | orphan-101)
+        # A child that ignores TERM outlives this process, which the TERM or its own end at 101
+        # ends. The child marks its start once it ignores TERM.
+        (
+            trap '' TERM
+            echo "an orphan" >>"$STAND_IN_WORLD/calls"
+            exec sleep 600
+        ) >/dev/null 2>&1 &
+        until grep -q "^an orphan" "$STAND_IN_WORLD/calls"; do sleep 0.05; done
+        [ "$STAND_IN_CASE" != orphan-101 ] || exit 101
+        sleep 600 & wait
+        ;;
     server)
         pid=$(cat "$STAND_IN_WORLD/server.pid") && kill "$pid"
         while kill -0 "$pid" 2>/dev/null; do sleep 0.05; done
         ;;
+    stands)
+        # A member of this group outlives the stop's TERM and KILL, which the world's kill
+        # swallows for this group; this process leads it.
+        echo $$ >"$STAND_IN_WORLD/stands"
+        sleep 600 >/dev/null 2>&1 &
+        exit 101
+        ;;
+    ended)
+        # A member of this group that has ended and that its parent never reaps: the parent goes
+        # to a session of its own and runs sleep, which waits on no child.
+        sh -c 'sleep 1 & exec setsid sleep 600' >/dev/null 2>&1 &
+        echo "the parent $!" >>"$STAND_IN_WORLD/calls"
+        until read -r comm <"/proc/$!/comm" && [ "$comm" = sleep ]; do sleep 0.05; done
+        ;;
     esac
+}
+case "$name $*" in
+"rustc --version")
+    # The pin's channel, and in the case compiler another build of it.
+    [ "$STAND_IN_CASE" != compiler ] || build=" 2"
+    echo "rustc $(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml) (stand-in${build-})"
+    ;;
+"rustc -vV")
+    # The long version as rustc prints it; in the case hostless it names no host.
+    echo "rustc 0.0.0 (stand-in)"
+    echo "binary: rustc"
+    [ "$STAND_IN_CASE" = hostless ] || echo "host: stand-in-host"
+    echo "release: 0.0.0"
+    ;;
+*" --version") echo "$name (PostgreSQL) $STAND_IN_MAJOR.0" ;;
+"initdb --show"*) echo "share_path=$STAND_IN_WORLD/share" >&2 ;;
+"initdb "*)
+    for arg; do
+        case $arg in --pwfile=*) password=$(cat "${arg#--pwfile=}") ;; esac
+    done
+    printf '%s\n' "$password" >>"$STAND_IN_WORLD/passwords"
+    if [ "$STAND_IN_CASE" = log ]; then
+        # A line of 1 MiB, then the password with 16,360 bytes behind it, and a failure: masked
+        # ahead of the cut, the second line is printed whole.
+        head -c 1048576 /dev/zero | tr '\0' x
+        echo
+        printf %s "$password"
+        head -c 16360 /dev/zero | tr '\0' x
+        echo
+        exit 1
+    fi
+    mkdir "$2" && : >"$2/postgresql.conf"
+    ;;
+"pg_ctl "*" start")
+    # The postmaster's stand-in works in the cluster's directory, leads a session of its own as
+    # the real one does, and outlives pg_ctl.
+    cd "$2" || exit
+    if [ "$STAND_IN_CASE" = pidlate ]; then
+        # It lays an empty record in its own session and writes its id there 2 s later, inside
+        # the cleanup's 5 s; the TERM, marked in the calls, reaches the command in between.
+        setsid sh -c ': >postmaster.pid; sleep 2; echo $$ >postmaster.pid; exec sleep 600' \
+            >/dev/null 2>&1 &
+        until [ -e postmaster.pid ]; do :; done
+        echo "the late record's TERM" >>"$STAND_IN_WORLD/calls"
+        kill -TERM "$PPID"
+    else
+        setsid sleep 600 >/dev/null 2>&1 &
+        echo $! >postmaster.pid
+    fi
+    ;;
+"pg_ctl "*" stop")
+    # In the case teardown the stop fails and its postmaster runs on.
+    [ "$STAND_IN_CASE" != teardown ] || exit 1
+    pid=$(head -n 1 "$2/postmaster.pid") && kill "$pid" && rm "$2/postmaster.pid"
+    # A postmaster that has ended and that no process has reaped works in no directory, where
+    # kill -0 finds it for as long as it stands unreaped.
+    while [ -d "/proc/$pid/cwd" ]; do sleep 0.05; done
+    ;;
+"cargo "*" --list") echo "a_stack_test: test" ;;
+"strace -V") echo "strace -- version 6.$([ "$STAND_IN_CASE" != older ] && echo 12 || echo 5)" ;;
+"strace "*) [ "$STAND_IN_CASE" != refused ] || exit 1 ;;
+"cargo clippy"*) [ "$STAND_IN_CASE" != check ] || exit 101 ;;
+"cargo clean "* | "cargo build "*)
+    # In the case orphan the build writes its process id and waits, as one that a kill cuts.
+    [ "$1 $STAND_IN_CASE" != "build orphan" ] || { echo $$ >"$STAND_IN_WORLD/pid" &&
+        mv "$STAND_IN_WORLD/pid" "$STAND_IN_WORLD/cargo.pid"; exec sleep 600; }
+    # The earlier build, as cargo keeps it: the package's artifact holds the names of the files of
+    # the tree it was built from, and is built anew where it is missing or a file of the tree is
+    # newer than it; clean removes it, and the program is a copy of it. A commit of zeros has no
+    # worker's program.
+    # Cargo lays its output in debug/ of the target directory, and under the triple's directory
+    # there where a build target is named: --target stands ahead of CARGO_BUILD_TARGET, and that
+    # ahead of build.target in .cargo/config.toml of the working directory.
+    command=$1
+    triple=${CARGO_BUILD_TARGET-$(sed -n 's/^target = "\(.*\)"$/\1/p' .cargo/config.toml 2>/dev/null)}
+    while [ $# -gt 1 ]; do
+        case $1 in
+        --manifest-path) tree=$(dirname "$2") ;;
+        --target-dir) target=$2 ;;
+        --target) triple=$2 ;;
+        esac
+        shift
+    done
+    target=$target${triple:+/$triple}/debug
+    [ "$command" = build ] || { rm -f "$target/deps/factory-runtime"; exit; }
+    case $(cat "$tree/commit") in 0000*) exit 101 ;; esac
+    [ -e "$target/deps/factory-runtime" ] &&
+        [ -z "$(find "$tree" -type f -newer "$target/deps/factory-runtime" | head -n 1)" ] ||
+        { mkdir -p "$target/deps" && ls "$tree" >"$target/deps/factory-runtime"; }
+    cp "$target/deps/factory-runtime" "$target/factory-runtime" && chmod +x "$target/factory-runtime"
+    ;;
+"cargo "*--exact*)
+    # The outage's case stops and starts the cluster by what its stage hands it, and marks the
+    # TMPDIR it runs in.
+    echo "the outage's TMPDIR $TMPDIR" >>"$STAND_IN_WORLD/calls"
+    pg_ctl -D "$STACK_CLUSTER" -m fast -w stop &&
+        pg_ctl -D "$STACK_CLUSTER" -l "$STACK_CLUSTER_LOG" -w -t 60 start
+    [ "$STAND_IN_CASE" != outage ] || exit 101
+    ;;
+"cargo "*--ignored*) on_the_stack ;;
+"cargo bench"*)
+    # A command in the place of the ignored tests records what the script handed it, and leaves
+    # a file of its own in its temporary directory.
+    echo "handed $FACTORY_RUNTIME_SERVER_PID $FACTORY_RUNTIME_CLUSTER $TMPDIR, where the server" \
+        "is $(cat "$STAND_IN_WORLD/server.pid")" >>"$STAND_IN_WORLD/calls"
+    : >"$TMPDIR/a-file-of-the-command"
+    # In the case mount it leaves a file system mounted below that directory, with a file in it.
+    [ "$STAND_IN_CASE" != mount ] ||
+        { mkdir "$TMPDIR/m" && mount -t tmpfs t "$TMPDIR/m" && : >"$TMPDIR/m/f"; }
+    on_the_stack
+    ;;
+"cargo test"*)
+    if [ "$STAND_IN_CASE" = testdir ]; then
+        # A test lays a directory in its TMPDIR and waits until the TERM ends it.
+        mkdir "$TMPDIR/a-test-s-directory" &&
+            echo "a test's directory" >>"$STAND_IN_WORLD/calls"
+        sleep 600 & wait
+    fi
     ;;
 "temporal-server "*)
     echo $$ >"$STAND_IN_WORLD/server.pid"
@@ -122,9 +244,17 @@ case "$name $*" in
 "curl "*" https://"*)
     # The fetch writes the world's archive to the file that the word ahead of the URL names.
     for arg; do
+        [ "$last" != --max-filesize ] || limit=$arg
         file=$last last=$arg
     done
-    cp "$STAND_IN_WORLD/fetched" "$file"
+    if [ "$STAND_IN_CASE" = large ]; then
+        # It stands for a download of 268435457 bytes: curl ends at 63 where --max-filesize is
+        # under that size, and otherwise writes bytes past the archive's.
+        [ "${limit:-268435457}" -ge 268435457 ] || exit 63
+        cp "$STAND_IN_WORLD/fetched" "$file" && echo x >>"$file"
+    else
+        cp "$STAND_IN_WORLD/fetched" "$file"
+    fi
     ;;
 "curl "*) PATH=${PATH#*:} exec curl "$@" ;;
 "uname "*)
@@ -133,31 +263,42 @@ case "$name $*" in
     [ "$STAND_IN_CASE" != platform ] || kill -TERM "$PPID"
     PATH=${PATH#*:} exec uname "$@"
     ;;
-"flock "*) STAND_IN_FLOCK="$*" exec "$STAND_IN_TEST" --exact stand_in_flock ;;
+"flock "*)
+    # The descriptor, the last word, is the stand-in's input, and its variable holds the mode.
+    for fd; do :; done
+    [ "$1" = -n ] && mode=-n || mode=wait
+    STAND_IN_FLOCK=$mode exec "$STAND_IN_TEST" --exact stand_in_flock <&"$fd"
+    ;;
 "git "*)
     # The world names another repository by GIT_DIR and GIT_WORK_TREE, as a git hook's caller has
     # them, and a shallow file and a graft file; the call records each of them that reaches git.
     [ -z "${GIT_DIR+set}${GIT_WORK_TREE+set}${GIT_SHALLOW_FILE+set}${GIT_GRAFT_FILE+set}" ] ||
         echo "git reads GIT_DIR=${GIT_DIR-} GIT_WORK_TREE=${GIT_WORK_TREE-}" >>"$STAND_IN_WORLD/calls"
+    # A call that would read replacement refs records it.
+    [ "${GIT_NO_REPLACE_OBJECTS-}" = 1 ] || echo "git reads replacement refs" >>"$STAND_IN_WORLD/calls"
     # Where the world holds the file commits, git names the tree as a repository's top level and
     # each revision of the file as the commit beside it, and archives a commit as a tree of two
     # files, of which one is named for the commit, with a time of the year 2000, as a commit's
     # time lies ahead of a build's. Its line merge-base names HEAD's merge base with the ref
-    # refs/remotes/origin/main, asked for by that word, and a line equal names a commit whose
-    # source diff finds equal to HEAD's. A line whose third
+    # refs/remotes/origin/main, which show-ref finds by that word, and a line equal names a commit whose
+    # source diff finds equal to HEAD's; merge-fails fails the merge base. A line whose third
     # word is tree names a tree, also behind ^{commit}, as git reads it behind a colon as the
-    # path's; git peels an id of a commit's line, and of no tree's, to a commit.
+    # path's; git peels an id of a commit's line, and of no tree's, to a commit. A line link names
+    # a commit and the symbolic link its tree tracks.
     [ -f "$STAND_IN_WORLD/commits" ] || exit 0
     case "$1 $2" in
+    "ls-tree -r") awk -v c="$3" '$1 == "link" && $2 == c { print "120000 blob 0\t" $3 }' "$STAND_IN_WORLD/commits" ;;
     "rev-parse --show-toplevel") pwd ;;
-    "merge-base HEAD") [ "$3" = refs/remotes/origin/main ] &&
-        awk '$1 == "merge-base" { print $2; f = 1 } END { exit !f }' "$STAND_IN_WORLD/commits" ;;
+    "show-ref --verify") awk -v r="$4" '$1 == r { print $2; f = 1 } END { exit !f }' "$STAND_IN_WORLD/commits" ;;
+    "merge-base HEAD") awk 'BEGIN { s = 1 }
+        $1 == "merge-base" { print $2; s = 0 }
+        $1 == "merge-fails" { print "fatal: a bad object" >"/dev/stderr"; s = 1 }
+        END { exit s }' "$STAND_IN_WORLD/commits" ;;
     "diff --quiet") grep -qx "equal $3" "$STAND_IN_WORLD/commits" ;;
     "rev-parse --verify")
-        revision=${4%"^{commit}"} awk '
-            $1 == ENVIRON["revision"] { print $2; found = 1 } END { exit !found }
-            "^" $1 == ENVIRON["revision"] { print "^" $2; found = 1 }
-            $2 == ENVIRON["revision"] && $3 != "tree" { print $2; found = 1; exit }
+        revision=${4%"^{commit}"} && not=${revision%%[!^]*} revision=${revision#^} awk '
+            $1 == ENVIRON["revision"] { print ENVIRON["not"] $2; found = 1 } END { exit !found }
+            $2 == ENVIRON["revision"] && $3 != "tree" { print ENVIRON["not"] $2; found = 1; exit }
         ' "$STAND_IN_WORLD/commits"
         ;;
     "archive "*)
@@ -168,12 +309,64 @@ case "$name $*" in
         ;;
     esac
     ;;
+"setsid "*)
+    # The case's first call sends the TERM to the command ahead of the job's own setsid, and 10 s
+    # or more later the real one starts the step's program. The wait starts no process, since one
+    # would outlive the TERM that ends this one and stand in the world.
+    if [ "$STAND_IN_CASE" = setsid ] && [ ! -e "$STAND_IN_WORLD/signalled" ]; then
+        : >"$STAND_IN_WORLD/signalled"
+        kill -TERM "$PPID"
+        read -r up _ </proc/uptime
+        end=$((${up%.*} + 11))
+        while read -r up _ </proc/uptime && [ "${up%.*}" -lt "$end" ]; do :; done
+    fi
+    # The real setsid starts the program on the case's PATH.
+    setsid=$(PATH=${PATH#*:} command -v setsid) && exec "$setsid" "$@"
+    ;;
+"mktemp "*)
+    # The case's call creates its entry, sends the signal to the command and to itself together,
+    # as an interrupt at a terminal reaches the command's group, and then prints the entry's name:
+    # the tests' directory's, the scratch directory's, or the staging file's of a fetch.
+    entry=$(PATH=${PATH#*:} mktemp "$@") || exit
+    case "$STAND_IN_CASE $*" in
+    "mktemp-scratch-hup "*factory-runtime-check.*) signal=HUP ;;
+    "mktemp-scratch-int "*factory-runtime-check.*) signal=INT ;;
+    "mktemp-tests "*factory-runtime-tests.* | "mktemp-scratch "*factory-runtime-check.* | \
+        "mktemp-partial "*.tar.gz.*) signal=TERM ;;
+    *) signal= ;;
+    esac
+    if [ -n "$signal" ]; then
+        kill -"$signal" "$(cat "$STAND_IN_WORLD/command.pid")" $$
+    fi
+    echo "$entry"
+    ;;
+"sha256sum "*)
+    # The case's first call lays other bytes at the cache's entry, as a second run's publication
+    # does, ahead of its answer; in the case unhashed each call fails, as on an error of a read.
+    [ "$STAND_IN_CASE" != unhashed ] || exit 1
+    if [ "${STAND_IN_CASE%-other}" = race ] && [ ! -e "$STAND_IN_WORLD/published" ]; then
+        : >"$STAND_IN_WORLD/published"
+        for entry in "$FACTORY_RUNTIME_CACHE"/*; do
+            cp "$STAND_IN_WORLD/laid" "$entry.new" && mv -f "$entry.new" "$entry"
+        done
+    fi
+    PATH=${PATH#*:} exec sha256sum "$@"
+    ;;
+"find "*)
+    # The case's find refuses the one word of the probe that the case names, as a find of
+    # another make refuses a test or an action it does not hold.
+    for arg; do
+        [ "$STAND_IN_CASE" != "find$arg" ] || { echo "find: unknown predicate $arg" >&2; exit 1; }
+    done
+    PATH=${PATH#*:} exec find "$@"
+    ;;
 esac
 "#;
 
 /// The server's stand-in: the archive's script starts this test binary on this one test, which
 /// listens on the frontend's two ports and answers each HTTP request. Under `cargo test` the
-/// ports are unset and it returns at once.
+/// ports are unset and it returns at once. The registration is the one POST: the case
+/// `namespace` refuses it, `redirect` redirects it, and in `ended` the server ends behind it.
 #[test]
 fn stand_in_server() {
     let port = |name| std::env::var(name).ok().and_then(|port| port.parse().ok());
@@ -183,34 +376,80 @@ fn stand_in_server() {
     ) else {
         return;
     };
+    let case = std::env::var("STAND_IN_CASE").unwrap_or_default();
     let listen = |port: u16| TcpListener::bind(("127.0.0.1", port)).expect("a free port");
     let _frontend = listen(grpc);
     for stream in listen(http).incoming() {
         let mut stream = stream.expect("a connection");
-        let _ = stream.read(&mut [0; 1024]);
-        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n");
+        let mut request = [0; 1024];
+        let _ = stream.read(&mut request);
+        let registration = request.starts_with(b"POST");
+        let answer: &[u8] = if registration && case == "namespace" {
+            b"HTTP/1.1 500 Internal Server Error\r\ncontent-length: 2\r\n\r\n{}"
+        } else if registration && case == "redirect" {
+            b"HTTP/1.1 302 Found\r\nlocation: /\r\ncontent-length: 0\r\n\r\n"
+        } else {
+            b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}"
+        };
+        let _ = stream.write_all(answer);
+        if registration && case == "ended" {
+            return;
+        }
     }
 }
 
-/// The stand-in of `flock`: the script starts this test binary on this one test, which takes
-/// flock(2) on the descriptor that the last word names, as `flock` does, at once under `-n`,
-/// ending at 1 where it is held, and else waiting. Under `cargo test` it returns at once.
+/// The stand-in of `flock`: the script starts this test binary on this one test, with the
+/// command's descriptor as its input, which takes flock(2) on it, as `flock` does, at once where
+/// the mode is `-n`, ending at 1 where it is held, and else waiting. Under `cargo test` it returns
+/// at once.
 #[test]
 fn stand_in_flock() {
-    let Ok(words) = std::env::var("STAND_IN_FLOCK") else {
+    let Ok(mode) = std::env::var("STAND_IN_FLOCK") else {
         return;
     };
-    let fd = words.rsplit(' ').next().and_then(|fd| fd.parse().ok());
-    // SAFETY: the descriptor is the command's, open and owned by nothing else of this process;
-    // it is never closed here, so the command's shell goes on holding the lock.
-    let lock = std::mem::ManuallyDrop::new(unsafe {
-        <File as std::os::fd::FromRawFd>::from_raw_fd(fd.expect("a descriptor"))
-    });
-    if !words.starts_with("-n ") {
+    // A copy of the input's descriptor shares the command's open file and its lock, which the
+    // command's shell goes on holding behind this process's end.
+    let input = std::io::stdin().as_fd().try_clone_to_owned();
+    let lock = File::from(input.expect("the descriptor"));
+    if mode != "-n" {
         lock.lock().expect("the lock");
     } else if lock.try_lock().is_err() {
         std::process::exit(1);
     }
+}
+
+/// The stand-in of a test binary whose runner starts a command in a process group of its own, as
+/// the runner starts each applier and verifier: in the case group it starts `sleep`, marks that in
+/// the calls and waits. Under `cargo test` it returns at once.
+#[test]
+fn stand_in_group() {
+    if std::env::var_os("STAND_IN_CASE").is_none_or(|case| case != "group") {
+        return;
+    }
+    let mut sleep = Command::new("sleep");
+    let mut sleep = sleep.arg("600").process_group(0).spawn().expect("a sleep");
+    let world = PathBuf::from(std::env::var_os("STAND_IN_WORLD").expect("the world"));
+    let calls = OpenOptions::new().append(true).open(world.join("calls"));
+    writeln!(calls.expect("the calls"), "a group of its own").expect("the mark");
+    let _ = sleep.wait();
+}
+
+/// The stand-in of a process whose name holds a line break: in the case named it writes that name
+/// into its own record in one write, and then, as a world's job, marks it in the calls and waits,
+/// and beside the worlds waits for the end of its input. Under `cargo test` it returns at once.
+#[test]
+fn stand_in_named() {
+    if std::env::var_os("STAND_IN_CASE").is_none_or(|case| case != "named") {
+        return;
+    }
+    fs::write("/proc/self/comm", "two\nlines").expect("a name with a line break");
+    let Some(world) = std::env::var_os("STAND_IN_WORLD").map(PathBuf::from) else {
+        let _ = std::io::stdin().read(&mut [0]);
+        return;
+    };
+    let calls = OpenOptions::new().append(true).open(world.join("calls"));
+    writeln!(calls.expect("the calls"), "a name with a line break").expect("the mark");
+    std::thread::sleep(Duration::from_secs(600));
 }
 
 struct World {
@@ -221,14 +460,24 @@ struct World {
     /// The address of the pinned archive in the server's release.
     url: String,
     base: u16,
+    /// The listener that holds the world's block of ports against a second run of these tests.
+    _block: TcpListener,
     /// Processes under the names of the stack's two programs, which the command did not start.
     bystanders: Vec<Child>,
+    /// Variables that the case sets for the command, over the world's own.
+    vars: Vec<(&'static str, OsString)>,
+    /// The directory that the command starts in, where the case names one.
+    from: Option<PathBuf>,
+    /// The case's own entries under `tmp`, which the scan for the command's entries reads past.
+    kept: Vec<PathBuf>,
 }
 
 /// What a run of the command gave and what it left.
 struct Run {
     status: ExitStatus,
     output: String,
+    /// The standard output alone; `output` is the error stream.
+    stdout: String,
     calls: String,
     passwords: String,
     /// Each process and scratch entry of the command's that remains, and each bystander it ended.
@@ -238,6 +487,8 @@ struct Run {
     /// The file `keep` under the cache's `replay/tree`, as it stands behind the command's end.
     kept: String,
     url: String,
+    /// The path of the cache's entry.
+    archive: String,
     /// The directory of the world's PostgreSQL extensions.
     share: String,
     base: u16,
@@ -267,14 +518,22 @@ fn ends_within(child: &mut Child, limit: Duration) -> Option<ExitStatus> {
 }
 
 /// A block of ports that are free on the loopback address, below the range that the kernel gives
-/// to outgoing connections. Each case of each test process takes a block of its own.
-fn free_base() -> u16 {
+/// to outgoing connections, and the listener that holds the block: it listens on the port
+/// behind the block's ten, which the command does not read, so a second process of these tests
+/// finds the block held and takes another. Each process starts at a block of its own count.
+fn free_base() -> (u16, TcpListener) {
+    /// The blocks, of ten ports and the holder's each, end under the README's last base.
+    const BLOCKS: u32 = 1000;
     static NEXT: AtomicU16 = AtomicU16::new(0);
     loop {
-        let block = NEXT.fetch_add(1, Ordering::Relaxed);
-        let base = 20000 + (std::process::id() % 100) as u16 * 100 + block * PORTS;
+        let next = u32::from(NEXT.fetch_add(1, Ordering::Relaxed));
+        let block = (std::process::id().wrapping_mul(37).wrapping_add(next) % BLOCKS) as u16;
+        let base = 20000 + block * (PORTS + 1);
+        let Ok(held) = TcpListener::bind(("127.0.0.1", base + PORTS)) else {
+            continue;
+        };
         if (base..base + PORTS).all(|port| TcpListener::bind(("127.0.0.1", port)).is_ok()) {
-            return base;
+            return (base, held);
         }
     }
 }
@@ -303,15 +562,25 @@ fn world(case: &str) -> World {
     fs::write(&stand_in, STAND_IN).expect("the stand-in");
     fs::set_permissions(&stand_in, fs::Permissions::from_mode(0o755)).expect("its mode");
     for name in [
-        "cargo", "curl", "flock", "git", "initdb", "pg_ctl", "postgres", "uname",
+        "cargo", "curl", "flock", "git", "initdb", "pg_ctl", "postgres", "rustc", "strace", "uname",
     ] {
         symlink(&stand_in, dir.join("bin").join(name)).expect("a stand-in on the PATH");
+    }
+    let own: &[&str] = match case {
+        "setsid" => &["setsid"],
+        mktemp if mktemp.starts_with("mktemp-") => &["mktemp"],
+        "race" | "race-other" | "unhashed" => &["sha256sum"],
+        "find-lname" | "find-quit" => &["find"],
+        _ => &[],
+    };
+    for name in own {
+        symlink(&stand_in, dir.join("bin").join(name)).expect("the case's stand-in");
     }
     for name in ["temporal-server", "temporal-sql-tool"] {
         symlink(&stand_in, dir.join("pack").join(name)).expect("a stand-in for the archive");
     }
 
-    let tree = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let tree = common::tree();
     let script = fs::read_to_string(tree.join("check.sh")).expect("check.sh");
     let pin = |name: &str| {
         let line = script.lines().find_map(|line| line.strip_prefix(name));
@@ -323,6 +592,11 @@ fn world(case: &str) -> World {
         other => panic!("check.sh pins no archive for {other}"),
     };
     let version = pin("TEMPORAL_VERSION=");
+    let (stop, kill) = if QUICK.contains(&case) {
+        ("STOP_WAIT_SECONDS=1", "KILL_WAIT_SECONDS=1")
+    } else {
+        (STOP_WAIT, "KILL_WAIT_SECONDS=5")
+    };
     let name = format!("temporal_{version}_linux_{arch}.tar.gz");
     let url = format!("https://github.com/temporalio/temporal/releases/download/v{version}/{name}");
     let archive = dir.join("cache").join(name);
@@ -333,11 +607,17 @@ fn world(case: &str) -> World {
         .arg(dir.join("pack"));
     output(tar.args(["temporal-server", "temporal-sql-tool"]));
     let stand_in_sum = output(Command::new("sha256sum").arg(&archive));
+    // The copy's two waits are replaced at the script's own lines of those names, which pin
+    // finds or fails the world's set-up on, so no replace passes a changed line in silence.
+    let [stop_line, kill_line] =
+        ["STOP_WAIT_SECONDS=", "KILL_WAIT_SECONDS="].map(|name| format!("{name}{}", pin(name)));
     for file in FILES {
         let text = fs::read_to_string(tree.join(file)).expect("a file of the tree");
         fs::write(
             dir.join("tree").join(file),
-            text.replace(sum, &stand_in_sum[..64]),
+            text.replace(sum, &stand_in_sum[..64])
+                .replace(&stop_line, stop)
+                .replace(&kill_line, kill),
         )
         .expect("the copy of a file");
     }
@@ -351,25 +631,35 @@ fn world(case: &str) -> World {
             .spawn()
             .expect("a bystander")
     });
+    let (base, block) = free_base();
     World {
         dir,
         tmp,
         archive,
         url,
-        base: free_base(),
+        base,
+        _block: block,
         bystanders: bystanders.into(),
+        vars: Vec::new(),
+        from: None,
+        kept: Vec::new(),
     }
 }
 
 /// Finds and ends the processes that work in one of the world's directories: those that the
 /// command started, and theirs.
 fn remaining(world: &World) -> Vec<String> {
+    left_in(&[&world.dir, &world.tmp])
+}
+
+/// Finds and ends the processes that work in one of `dirs`.
+fn left_in(dirs: &[&Path]) -> Vec<String> {
     let mut found = Vec::new();
     for process in fs::read_dir("/proc").expect("/proc").flatten() {
         let Ok(directory) = fs::read_link(process.path().join("cwd")) else {
             continue;
         };
-        if directory.starts_with(&world.dir) || directory.starts_with(&world.tmp) {
+        if dirs.iter().any(|dir| directory.starts_with(dir)) {
             let pid = process.file_name().to_string_lossy().into_owned();
             let line = fs::read_to_string(process.path().join("cmdline")).unwrap_or_default();
             let _ = Command::new("kill").args(["-KILL", &pid]).status();
@@ -379,18 +669,77 @@ fn remaining(world: &World) -> Vec<String> {
     found
 }
 
+/// Lists in `left` each entry under `dir` that is none of the case's `kept` entries, and reads
+/// into each kept directory.
+fn scratch_entries(dir: &Path, kept: &[PathBuf], left: &mut Vec<String>) {
+    for entry in fs::read_dir(dir)
+        .expect("a directory of the scratch's parent")
+        .flatten()
+    {
+        let path = entry.path();
+        if !kept.contains(&path) {
+            left.push(format!("the scratch entry {path:?}"));
+        } else if entry.file_type().expect("an entry's type").is_dir() {
+            scratch_entries(&path, kept, left);
+        }
+    }
+}
+
 impl World {
-    /// Starts the command where `case` names what goes wrong, with its output in a file, so that
-    /// a process it leaves holds no pipe of the test's.
-    fn start(&self, case: &str, trace: bool) -> Child {
-        let output = File::create(self.dir.join("output")).expect("the output's file");
+    /// The host's `PATH`, where `case` is `absent` with each directory that holds a `strace`
+    /// replaced by one of the world's that links every other program of that directory.
+    fn path(&self, case: &str) -> String {
         let path = std::env::var("PATH").expect("a PATH");
-        let mut command = Command::new("bash");
+        if case != "absent" {
+            return path;
+        }
+        let dirs = path.split(':').enumerate().map(|(i, dir)| {
+            if !Path::new(dir).join("strace").exists() {
+                return dir.to_string();
+            }
+            let host = self.dir.join(format!("host/{i}"));
+            fs::create_dir_all(&host).expect("the host's programs");
+            let programs = fs::read_dir(dir).expect("a directory of the PATH");
+            for program in programs.flatten() {
+                if program.file_name() != "strace" {
+                    let _ = symlink(program.path(), host.join(program.file_name()));
+                }
+            }
+            host.display().to_string()
+        });
+        dirs.collect::<Vec<_>>().join(":")
+    }
+
+    /// Starts the command where `case` names what goes wrong, with its standard output and its
+    /// error stream in files of their own, so that a process it leaves holds no pipe of the
+    /// test's, and its process id in `command.pid`, which the command's own shell writes ahead
+    /// of its exec of bash: the id stands from the command's first step, and a failed write
+    /// starts no command. The command stays in the test's process group, so that a
+    /// `./check.sh` that runs these tests and is interrupted stops this command with its own
+    /// jobs. The words of `given` are the command's arguments: none for the gate, `stack` for
+    /// the stack alone, else the command it runs in the place of the ignored tests.
+    fn start(&self, case: &str, trace: bool, given: &[&str]) -> Child {
+        let stdout = File::create(self.dir.join("stdout")).expect("the standard output's file");
+        let output = File::create(self.dir.join("output")).expect("the output's file");
+        let path = self.path(case);
+        // In a case `no-<program>`, the caller's PATH less that program, and no stand-in of it.
+        let path = match case.strip_prefix("no-") {
+            Some(program) => {
+                let _ = fs::remove_file(self.dir.join("bin").join(program));
+                self.without(program, &path)
+            }
+            None => path,
+        };
+        let mut command = Command::new(if case == "mount" { "unshare" } else { "sh" });
+        command.args(IN_A_NAMESPACE.iter().filter(|_| case == "mount"));
+        let exec = r#"echo $$ >"$STAND_IN_WORLD/command.pid" && exec bash "$@""#;
+        command.args(["-c", exec, "sh"]);
         if trace {
             command.arg("-x");
         }
         command
             .arg(self.dir.join("tree/check.sh"))
+            .args(given)
             .env_remove("RUSTC")
             .env("PATH", format!("{}:{path}", self.dir.join("bin").display()))
             .env("TMPDIR", &self.tmp)
@@ -418,23 +767,54 @@ impl World {
             .env(
                 "STAND_IN_TEST",
                 std::env::current_exe().expect("this binary"),
-            )
+            );
+        if let Some(from) = &self.from {
+            command.current_dir(from);
+        }
+        command
             .stdin(Stdio::null())
-            .stdout(output.try_clone().expect("the output's file"))
+            .stdout(stdout)
             .stderr(output)
+            .envs(self.vars.iter().map(|(name, value)| (name, value)))
             .spawn()
             .expect("bash runs")
     }
 
-    /// Sends the command a TERM once the tests run on the stack, and tells whether it did. A
-    /// command that ends ahead of the tests gets none, and one that runs 60 s without them is
-    /// killed, so that the world's end follows in each case.
-    fn term_at_the_tests(&self, command: &mut Child) -> bool {
+    /// A directory of links to the programs of the directories of `path`, the first of each name
+    /// as a search of `path` finds it, save `name`, and returns it as a PATH.
+    fn without(&self, name: &str, path: &str) -> String {
+        let links = self.dir.join("path");
+        fs::create_dir(&links).expect("the directory of the links");
+        // The absolute directories alone, and their executable entries, as bash searches them.
+        for dir in path.split(':').filter(|dir| dir.starts_with('/')) {
+            for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+                let link = links.join(entry.file_name());
+                let executable = fs::metadata(entry.path())
+                    .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0);
+                if executable && entry.file_name() != name && fs::symlink_metadata(&link).is_err() {
+                    symlink(entry.path(), link).expect("a link to a program");
+                }
+            }
+        }
+        links.display().to_string()
+    }
+
+    /// Sends the command a TERM once the calls of the stand-ins hold `mark`, and tells whether it
+    /// did, as `signal_when` does.
+    fn term_at(&self, command: &mut Child, mark: &str) -> bool {
+        self.signal_when(command, "TERM", "calls", mark)
+    }
+
+    /// Sends the command the signal `signal` once the world's file `file` holds `text`, and
+    /// tells whether it did. A command that ends ahead of the text gets none, and one that runs
+    /// 60 s without it is killed, so that the world's end follows in each case.
+    fn signal_when(&self, command: &mut Child, signal: &str, file: &str, text: &str) -> bool {
         let deadline = Instant::now() + Duration::from_secs(60);
         while command.try_wait().expect("the command's state").is_none() {
-            let calls = fs::read_to_string(self.dir.join("calls")).unwrap_or_default();
-            if calls.contains("\non ") {
-                output(Command::new("kill").args(["-TERM", &command.id().to_string()]));
+            let held = fs::read_to_string(self.dir.join(file)).unwrap_or_default();
+            if held.contains(text) {
+                let signal = format!("-{signal}");
+                output(Command::new("kill").args([&signal, &command.id().to_string()]));
                 return true;
             }
             if Instant::now() > deadline {
@@ -448,7 +828,7 @@ impl World {
     /// Runs the command to its end in a world that goes on, where `case` names the variable's
     /// commit, and returns its status, its output and its calls, which it clears.
     fn next(&self, case: &str) -> (Option<i32>, String, String) {
-        let status = ends_within(&mut self.start(case, false), RUN_WAIT);
+        let status = ends_within(&mut self.start(case, false, &[]), RUN_WAIT);
         let output = fs::read_to_string(self.dir.join("output")).expect("the output");
         let calls = fs::read_to_string(self.dir.join("calls")).expect("the calls");
         fs::remove_file(self.dir.join("calls")).expect("clear the calls");
@@ -461,9 +841,7 @@ impl World {
     fn end(mut self, mut command: Child) -> Run {
         let ended = ends_within(&mut command, RUN_WAIT);
         let mut left = remaining(&self);
-        for entry in fs::read_dir(&self.tmp).expect("the parent").flatten() {
-            left.push(format!("the scratch entry {:?}", entry.file_name()));
-        }
+        scratch_entries(&self.tmp, &self.kept, &mut left);
         for bystander in &mut self.bystanders {
             if bystander.try_wait().expect("a bystander's state").is_some() {
                 left.push("a process that the command did not start has ended".into());
@@ -473,11 +851,13 @@ impl World {
         }
         let read = |name| fs::read_to_string(self.dir.join(name)).unwrap_or_default();
         let (output, calls, passwords) = (read("output"), read("calls"), read("passwords"));
+        let stdout = read("stdout");
         let cached = fs::read_dir(self.dir.join("cache"))
             .expect("the cache")
             .count();
         let share = self.dir.join("share/extension").display().to_string();
         let kept = read("cache/replay/tree/keep");
+        let archive = self.archive.display().to_string();
         let _ = fs::remove_dir_all(&self.dir);
         let _ = fs::remove_dir_all(&self.tmp);
         let Some(status) = ended else {
@@ -486,31 +866,130 @@ impl World {
         Run {
             status,
             output,
+            stdout,
             calls,
             passwords,
             left,
             cached,
             kept,
             url: self.url,
+            archive,
             share,
             base: self.base,
         }
     }
 }
 
+/// The record of a build of `commit` in `world`: the commit, the machine, and the version line of
+/// the stand-in compiler, which names the pin's channel.
+fn record(world: &World, commit: &str) -> String {
+    let pin = fs::read_to_string(world.dir.join("tree/rust-toolchain.toml")).expect("the pin");
+    let channel = pin
+        .split("channel = \"")
+        .nth(1)
+        .and_then(|s| s.split('"').next());
+    let (channel, arch) = (channel.expect("a channel"), std::env::consts::ARCH);
+    format!("{commit} {arch} rustc {channel} (stand-in)\n")
+}
+
+/// Takes `port` on the loopback address for a case. Another run of these tests can hold the one
+/// port of the case top-base for its own case, and lets go within seconds; a holder that stays
+/// holds the port for this case as well.
+fn taken(port: u16) -> Option<TcpListener> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        match TcpListener::bind(("127.0.0.1", port)) {
+            Ok(listener) => return Some(listener),
+            Err(_) if Instant::now() > deadline => return None,
+            Err(_) => std::thread::sleep(Duration::from_millis(50)),
+        }
+    }
+}
+
 /// Runs the command to its end in a new world where `case` names what goes wrong.
 fn run(case: &str, trace: bool) -> Run {
-    let world = world(case);
-    let _taken = (case == "port").then(|| {
-        TcpListener::bind(("127.0.0.1", world.base + 5)).expect("the port that the case takes")
-    });
+    let mut world = world(case);
+    lay(&mut world, case);
+    let _taken = matches!(case, "port" | "top-base").then(|| taken(world.base + 5));
+    let command = world.start(case, trace, &[]);
+    world.end(command)
+}
+
+/// Lays the fixture of `case` in its world, ahead of the command's start.
+fn lay(world: &mut World, case: &str) {
     let fetched = world.dir.join("fetched");
+    // One byte more on an archive makes its sum another.
+    let grown = |path: &Path| {
+        let mut archive = OpenOptions::new().append(true).open(path);
+        archive
+            .as_mut()
+            .expect("the archive")
+            .write_all(b"x")
+            .expect("one more byte");
+    };
     match case {
         "extension" => {
             fs::remove_file(world.dir.join("share/extension/btree_gin.control")).expect("no file");
         }
-        "fetch" | "fetched" => fs::rename(&world.archive, &fetched).expect("an empty cache"),
+        "absent" => fs::remove_file(world.dir.join("bin/strace")).expect("no stand-in"),
+        "fetch" | "large" | "mktemp-partial" => {
+            fs::rename(&world.archive, &fetched).expect("an empty cache")
+        }
+        "fetched" => {
+            fs::rename(&world.archive, &fetched).expect("an empty cache");
+            grown(&fetched);
+        }
+        "archive" => grown(&world.archive),
+        "stands" => {
+            // The world's kill, a function that the command's shell takes ahead of its builtin,
+            // swallows each signal but 0 to the group that the stand-in names.
+            let kill = r#"kill() {
+    local group=
+    { read -r group <"$STAND_IN_WORLD/stands"; } 2>/dev/null || true
+    [ -z "$group" ] || [ "$1" = -0 ] || [ "${*: -1}" != "-$group" ] || return 0
+    builtin kill "$@"
+}
+"#;
+            let shadow = world.dir.join("kill.sh");
+            fs::write(&shadow, kill).expect("the world's kill");
+            world.vars.push(("BASH_ENV", shadow.into()));
+        }
+        "high-base" => world.base = 32759,
+        "top-base" => world.base = 32758,
+        "fifo" => {
+            let versions = world.dir.join("tree/docs/VERSIONS.md");
+            fs::remove_file(&versions).expect("the copy of docs/VERSIONS.md");
+            output(Command::new("mkfifo").arg(&versions));
+        }
+        "race" => {
+            fs::copy(&world.archive, world.dir.join("laid")).expect("the bytes to lay");
+            grown(&world.archive);
+        }
+        "race-other" => {
+            // The laid bytes are neither the failed copy's nor of the pinned sum.
+            grown(&world.archive);
+            fs::copy(&world.archive, world.dir.join("laid")).expect("the bytes to lay");
+            grown(&world.dir.join("laid"));
+        }
+        "linked" => {
+            let elsewhere = world.dir.join("elsewhere.tar.gz");
+            fs::rename(&world.archive, &elsewhere).expect("the archive moved");
+            symlink(&elsewhere, &world.archive).expect("a link at the cache's entry");
+        }
+        "dangling" => {
+            fs::rename(&world.archive, &fetched).expect("an empty cache");
+            let nowhere = world.dir.join("nowhere");
+            symlink(nowhere, &world.archive).expect("a dangling link at the cache's entry");
+        }
+        "directory" => {
+            fs::rename(&world.archive, &fetched).expect("an empty cache");
+            fs::create_dir(&world.archive).expect("a directory at the cache's entry");
+        }
         "dot-git" => fs::create_dir(world.dir.join("tree/.git")).expect("a .git"),
+        "hostless" => {
+            let commits = format!("HEAD^1 {FIRST_PARENT}\n");
+            fs::write(world.dir.join("commits"), commits).expect("the commits");
+        }
         "unmarked" => {
             let caller = world.dir.join("cache/replay/tree");
             fs::create_dir_all(&caller).expect("a replay directory of the caller's");
@@ -523,21 +1002,38 @@ fn run(case: &str, trace: bool) -> Run {
         }
         _ => {}
     }
-    if case == "archive" || case == "fetched" {
-        let path = if case == "archive" {
-            &world.archive
-        } else {
-            &fetched
-        };
-        let mut archive = OpenOptions::new().append(true).open(path);
-        archive
-            .as_mut()
-            .expect("the archive")
-            .write_all(b"x")
-            .expect("one more byte");
+    // The stage's entries where they are links or no plain files, with its mark where it stands.
+    let entry = match case {
+        "id-link" => Some("id".to_owned()),
+        "target-link" => Some("target".to_owned()),
+        "debug-link" => Some("target/debug".to_owned()),
+        "host-link" => Some(format!("target/{HOST}")),
+        "host-debug-link" => Some(format!("target/{HOST}/debug")),
+        _ => None,
+    };
+    if entry.is_some() || matches!(case, "replay-link" | "lock-fifo" | "mark-fifo") {
+        let (theirs, replay) = (world.dir.join("theirs"), world.dir.join("cache/replay"));
+        fs::create_dir(&theirs).expect("a directory of the caller's");
+        let fifo = |at: PathBuf| drop(output(Command::new("mkfifo").arg(at)));
+        let mark = "factory-runtime check.sh: the earlier build's directory\n";
+        match case {
+            "mark-fifo" => fifo(theirs.join("mark")),
+            _ => fs::write(theirs.join("mark"), mark).expect("the stage's mark"),
+        }
+        match case {
+            "replay-link" => symlink(&theirs, &replay).expect("a link at replay"),
+            "lock-fifo" => fifo(world.dir.join("cache/replay.lock")),
+            _ => fs::rename(&theirs, &replay).expect("the stage's directory"),
+        }
+        if let Some(entry) = entry {
+            let at = replay.join(entry);
+            let parent = at.parent().expect("an entry of replay");
+            fs::create_dir_all(parent).expect("the entry's directory");
+            symlink(&theirs, at).expect("a link in replay");
+        }
+        let commits = format!("HEAD^1 {FIRST_PARENT}\n");
+        fs::write(world.dir.join("commits"), commits).expect("the commits");
     }
-    let command = world.start(case, trace);
-    world.end(command)
 }
 
 /// Asserts P2 of a run: 0 processes and scratch entries of its own remain, the processes it did
@@ -552,6 +1048,19 @@ fn left_nothing(case: &str, run: &Run, cached: usize) {
     assert_eq!(
         run.cached, cached,
         "{case}, the cache's entries: {}",
+        run.output
+    );
+}
+
+/// Asserts that the last of the command's own lines on its error stream ends with `line`.
+fn ends_with_line(case: &str, run: &Run, line: &str) {
+    let last = run
+        .output
+        .lines()
+        .rfind(|line| line.starts_with("check.sh: "));
+    assert!(
+        last.is_some_and(|last| last.ends_with(line)),
+        "{case} does not end on {line:?}: {}",
         run.output
     );
 }
@@ -639,8 +1148,10 @@ fn a_passing_run_ends_at_0_with_the_ignored_tests_run_and_leaves_nothing() {
 /// its exact name, which a test of `tests/stack/outage.rs` bears, and hands it the cluster's
 /// directory and the log of its start. The case's stand-in stops the cluster and starts it by
 /// them, in the words of the command's own start, and the cleanup stops the cluster that the
-/// case started. Rejects a stage that names no case of the tree, which passes with no test run,
-/// and one that hands on nothing or another cluster.
+/// case started. It runs in the tests' own TMPDIR, the command's `factory-runtime-tests.` entry
+/// under the caller's, which the cleanup removes. Rejects a stage that names no case of the
+/// tree, which passes with no test run, one that hands on nothing or another cluster, and one
+/// that runs in the caller's TMPDIR.
 #[test]
 fn the_outage_stage_runs_its_one_case_behind_the_ignored_tests_on_the_commands_cluster() {
     let run = run("stage", false);
@@ -655,6 +1166,15 @@ fn the_outage_stage_runs_its_one_case_behind_the_ignored_tests_on_the_commands_c
         run.base + 1
     );
     assert!(run.calls.contains(&stage), "{}", run.calls);
+    let mark = "the outage's TMPDIR ";
+    let marked = run.calls.lines().find_map(|l| l.strip_prefix(mark));
+    let tmpdir = Path::new(marked.expect("the case marks its TMPDIR"));
+    let world = format!("factory-runtime-one_command-{}-stage", std::process::id());
+    let parent = tmpdir.parent().and_then(Path::file_name);
+    assert_eq!(parent, Some(world.as_ref()), "{}", run.calls);
+    let name = tmpdir.file_name().map(|n| n.to_string_lossy());
+    let ours = name.is_some_and(|n| n.starts_with("factory-runtime-tests."));
+    assert!(ours, "{}", run.calls);
     let ending = |end: &'static str| {
         let ends = move |line: &&str| line.starts_with("pg_ctl -D ") && line.ends_with(end);
         run.calls.lines().filter(ends).collect::<Vec<_>>()
@@ -719,6 +1239,8 @@ fn the_tests_get_a_copy_of_the_program_built_from_the_named_commit() {
     let commits = format!("HEAD^1 {FIRST_PARENT}\nother {OTHER}\nno-worker {NO_WORKER}\n");
     // A revision behind a colon that names a tree.
     let commits = format!("{commits}HEAD:sample 3333333333333333333333333333333333333333 tree\n");
+    let linked = "4".repeat(40);
+    let commits = format!("{commits}linked {linked}\nlink {linked} sample\n");
     fs::write(world.dir.join("commits"), commits).expect("the commits");
     // The variable's commit by the case's name, the status, the start of the step's line, the
     // commit whose program the tests get, and the commit whose id and program the cache holds.
@@ -732,6 +1254,7 @@ fn the_tests_get_a_copy_of_the_program_built_from_the_named_commit() {
         ("base-missing", 1, "FACTORY_RUNTIME_REPLAY_BASE names no commit: missing".to_owned(), None, Some(FIRST_PARENT)),
         ("base-^other", 1, "FACTORY_RUNTIME_REPLAY_BASE names no commit: ^other".to_owned(), None, Some(FIRST_PARENT)),
         ("base-HEAD:sample", 1, "FACTORY_RUNTIME_REPLAY_BASE names no commit: HEAD:sample".to_owned(), None, Some(FIRST_PARENT)),
+        ("base-linked", 1, format!("the earlier commit {linked} tracks the symbolic link sample"), None, Some(FIRST_PARENT)),
     ];
     for (case, code, start, program, kept) in steps {
         let (status, output, calls) = world.next(case);
@@ -742,9 +1265,11 @@ fn the_tests_get_a_copy_of_the_program_built_from_the_named_commit() {
         let words = program.map(|commit| format!("commit of-{commit}"));
         assert_eq!(handed(&calls), words, "{case}: {calls}");
         assert!(!calls.contains("holds the lock"), "{case}: {calls}");
+        assert!(!calls.contains("git reads"), "{case}: {calls}");
+        assert!(!calls.contains("not executable"), "{case}: {calls}");
         let id = fs::read_to_string(replay.join("id")).ok();
-        assert_eq!(id, kept.map(|commit| format!("{commit}\n")), "{case}");
-        let built = replay.join("target/debug/factory-runtime").exists();
+        assert_eq!(id, kept.map(|commit| record(&world, commit)), "{case}");
+        let built = replay.join("factory-runtime").exists();
         assert_eq!(built, kept.is_some(), "{case}: the cache's program");
         // A rebuild lays its tree in the scratch directory, and `replay` holds no tree.
         for build in calls.lines().filter_map(|l| l.strip_prefix("cargo build ")) {
@@ -756,9 +1281,37 @@ fn the_tests_get_a_copy_of_the_program_built_from_the_named_commit() {
         let laid = ["tree", "tree.tar"].map(|name| replay.join(name).exists());
         assert_eq!(laid, [false; 2], "{case}: replay holds a tree or tree.tar");
     }
+    // The tests get a copy of the stage's own copy: another program at cargo's output path behind
+    // a kept build reaches no test, and a record with no copy is rebuilt.
+    let other = replay.join(format!("target/{HOST}/debug/factory-runtime"));
+    fs::write(other, "another").expect("cargo's output");
+    let ours = format!("commit of-{FIRST_PARENT}");
+    let (_, output, calls) = world.next("built");
+    assert_eq!(handed(&calls).as_deref(), Some(ours.as_str()), "{output}");
+    fs::remove_file(replay.join("factory-runtime")).expect("the stage's copy");
+    let (_, output, calls) = world.next("built");
+    let took = format!("the earlier build of {FIRST_PARENT} took ");
+    let rebuilt = line(&output).is_some_and(|l| l.starts_with(&took));
+    assert!(rebuilt, "{output}");
+    assert_eq!(handed(&calls), Some(ours), "{output}");
+    // A copy that cannot be started is no kept build.
+    let mode = fs::Permissions::from_mode(0o644);
+    fs::set_permissions(replay.join("factory-runtime"), mode).expect("the copy's mode");
+    let (_, output, _) = world.next("built");
+    let rebuilt = line(&output).is_some_and(|l| l.starts_with(&took));
+    assert!(rebuilt, "{output}");
+    // The record is compared whole, and names the compiler: a record with one more line's end,
+    // and a build by another compiler, are built anew.
+    fs::write(replay.join("id"), record(&world, FIRST_PARENT) + "\n").expect("a padded record");
+    for case in ["built", "compiler"] {
+        let (_, output, _) = world.next(case);
+        let rebuilt = line(&output).is_some_and(|l| l.starts_with(&took));
+        assert!(rebuilt, "{case}: {output}");
+    }
     // Where refs/remotes/origin/main resolves, the default is HEAD's merge base with it, unless
     // that is HEAD; the stage names a pair of equal source.
     let commits = format!("HEAD^1 {FIRST_PARENT}\nmerge-base {OTHER}\nequal {OTHER}\n");
+    let commits = format!("{commits}refs/remotes/origin/main {OTHER}\n");
     for (head, built) in [(FIRST_PARENT, OTHER), (OTHER, FIRST_PARENT)] {
         fs::write(world.dir.join("commits"), format!("{commits}HEAD {head}\n")).expect("commits");
         let (status, output, calls) = world.next("built");
@@ -766,10 +1319,65 @@ fn the_tests_get_a_copy_of_the_program_built_from_the_named_commit() {
         assert_eq!((status, handed(&calls)), (Some(0), Some(words)), "{output}");
         assert_eq!(output.contains("are equal"), built == OTHER, "{output}");
     }
-    let last = world.start("pass", false);
+    // Where git fails to compute the merge base for another reason than no common commit, the
+    // command ends with git's own line.
+    let commits = format!("{commits}merge-fails\nHEAD {FIRST_PARENT}\n");
+    fs::write(world.dir.join("commits"), commits).expect("commits");
+    let (status, output, _) = world.next("built");
+    let failed = line(&output).is_some_and(|l| l.ends_with("failed: fatal: a bad object"));
+    assert!(status == Some(1) && failed, "{output}");
+    fs::remove_file(world.dir.join("commits")).expect("no repository");
+    let last = world.start("pass", false, &[]);
     let run = world.end(last);
     assert_eq!(run.status.code(), Some(0), "{}", run.output);
     left_nothing("built", &run, 3);
+}
+
+/// D1 under a caller's build target. Cargo lays a build's output under the triple's directory
+/// where `--target`, else `CARGO_BUILD_TARGET`, else `build.target` of a configuration file names
+/// one (the Cargo Book, "Build cache"; shown on cargo 1.99.0), and the stand-in lays it there.
+/// Rejects a stage that reads the program at `debug/` of the target directory whatever the
+/// caller's cargo builds for; one that clears the variable and reads no file, or follows the
+/// caller's triple; one that takes the host from the machine's name; and one that names the
+/// target to the build and not to the clean.
+#[test]
+fn the_earlier_build_stands_under_a_caller_s_build_target() {
+    for case in ["target-variable", "target-file"] {
+        let mut world = world(case);
+        let commits = format!("HEAD^1 {FIRST_PARENT}\n");
+        fs::write(world.dir.join("commits"), commits).expect("the commits");
+        if case == "target-variable" {
+            let triple = "the-caller-s-triple".into();
+            world.vars.push(("CARGO_BUILD_TARGET", triple));
+        } else {
+            let config = world.dir.join("tree/.cargo");
+            fs::create_dir(&config).expect("the tree's .cargo");
+            let target = "[build]\ntarget = \"the-caller-s-triple\"\n";
+            fs::write(config.join("config.toml"), target).expect("the caller's file");
+        }
+        let mut command = world.start(case, false, &[]);
+        let _ = ends_within(&mut command, RUN_WAIT);
+        // Cargo's output, read ahead of the world's end: under the host's triple, none under the
+        // caller's.
+        let target = world.dir.join("cache/replay/target");
+        let program = target.join(HOST).join("debug/factory-runtime");
+        let laid = [program, target.join("the-caller-s-triple")].map(|at| at.exists());
+        let run = world.end(command);
+        assert_eq!(run.status.code(), Some(0), "{case}: {}", run.output);
+        let handed = format!(": commit of-{FIRST_PARENT}");
+        let earlier = run.calls.lines().find(|l| l.starts_with("earlier "));
+        let got = earlier.is_some_and(|l| l.ends_with(&handed));
+        assert!(got, "{case}: {}", run.calls);
+        assert_eq!(laid, [true, false], "{case}: cargo's output");
+        let named = format!(" --target {HOST} ");
+        for call in ["cargo clean ", "cargo build "] {
+            let mut calls = run.calls.lines().filter(|l| l.starts_with(call));
+            let all = calls.next().is_some_and(|l| l.contains(&named))
+                && calls.all(|l| l.contains(&named));
+            assert!(all, "{case}: {call}names no target: {}", run.calls);
+        }
+        left_nothing(case, &run, 3);
+    }
 }
 
 /// D1: the stage works in the cache's directory under a lock. The test holds that lock by
@@ -785,7 +1393,7 @@ fn the_earlier_build_waits_for_the_lock_of_the_caches_directory() {
     .expect("the commits");
     let lock = File::create(world.dir.join("cache/replay.lock")).expect("the lock's file");
     lock.lock().expect("the lock");
-    let mut command = world.start("locked", false);
+    let mut command = world.start("locked", false, &[]);
     let read = |name| fs::read_to_string(world.dir.join(name)).unwrap_or_default();
     // The command ends, or is killed, where it does not wait: the world's end follows either way.
     let deadline = Instant::now() + Duration::from_secs(60);
@@ -820,7 +1428,7 @@ fn a_build_ends_with_the_commands_shell_and_the_next_run_keeps_its_own_build() {
     let world = world("orphan");
     let commits = format!("HEAD^1 {FIRST_PARENT}\nother {OTHER}\n");
     fs::write(world.dir.join("commits"), commits).expect("the commits");
-    let mut command = world.start("orphan", false);
+    let mut command = world.start("orphan", false, &[]);
     let pid = world.dir.join("cargo.pid");
     let deadline = Instant::now() + Duration::from_secs(60);
     while !pid.exists() && Instant::now() < deadline {
@@ -849,8 +1457,9 @@ fn a_build_ends_with_the_commands_shell_and_the_next_run_keeps_its_own_build() {
     let (status, output, _) = world.next("base-other");
     let replay = world.dir.join("cache/replay");
     let read = |name: &str| fs::read_to_string(replay.join(name)).unwrap_or_default();
-    let kept = (read("id"), read("target/debug/factory-runtime"));
-    let last = world.start("pass", false);
+    let kept = (read("id"), read("factory-runtime"));
+    let other = (record(&world, OTHER), format!("commit\nof-{OTHER}\n"));
+    let last = world.start("pass", false, &[]);
     let run = world.end(last);
     assert!(
         !pid.is_empty() && !outlived,
@@ -858,7 +1467,6 @@ fn a_build_ends_with_the_commands_shell_and_the_next_run_keeps_its_own_build() {
     );
     let built = format!("check.sh: the earlier build of {OTHER} took ");
     assert!(status == Some(0) && output.contains(&built), "{output}");
-    let other = (format!("{OTHER}\n"), format!("commit\nof-{OTHER}\n"));
     assert_eq!(kept, other, "the id and the program behind the next run");
     left_nothing("orphan", &run, 3);
 }
@@ -881,10 +1489,12 @@ fn a_rebuild_removes_nothing_where_a_mount_stands_at_the_caches_target() {
     let mount = format!("36 22 0:40 / {}/target rw - tmpfs t rw\n", replay.display());
     fs::write(&list, mount).expect("the list");
     let read = |name: &str| fs::read_to_string(replay.join(name)).unwrap_or_default();
-    let before = (read("id"), read("target/debug/factory-runtime"));
+    let before = (read("id"), read("factory-runtime"));
     let (status, output, _) = world.next("base-other");
-    let after = (read("id"), read("target/debug/factory-runtime"));
-    let last = world.start("pass", false);
+    let after = (read("id"), read("factory-runtime"));
+    let program = format!("commit\nof-{FIRST_PARENT}\n");
+    let kept = (record(&world, FIRST_PARENT), program);
+    let last = world.start("pass", false, &[]);
     let run = world.end(last);
     let line = format!(
         "check.sh: {}: nothing was removed, since a file system",
@@ -893,60 +1503,52 @@ fn a_rebuild_removes_nothing_where_a_mount_stands_at_the_caches_target() {
     let last = output.lines().rfind(|l| l.starts_with("check.sh: "));
     let failed = last.is_some_and(|last| last.starts_with(&line));
     assert!(first == Some(0) && status == Some(1) && failed, "{output}");
-    let first = (
-        format!("{FIRST_PARENT}\n"),
-        format!("commit\nof-{FIRST_PARENT}\n"),
-    );
-    assert_eq!(
-        (&before, &after),
-        (&first, &first),
-        "the id and the program"
-    );
+    assert_eq!((&before, &after), (&kept, &kept), "the id and the program");
     left_nothing("mounted", &run, 3);
 }
 
 #[test]
 fn each_failing_step_ends_above_0_with_its_line_last_and_leaves_nothing() {
-    // The case, its status, the end of its line (PORT stands for the taken port and SHARE for the
-    // world's extension directory), whether the stack started, and the cache's entries behind it.
+    // The case, its status, the end of its line as `ends_on` reads it, whether the stack started,
+    // and the cache's entries behind it.
     #[rustfmt::skip]
     let cases = [
         ("check", 101, "the three checks", false, 1),
+        ("absent", 1, "the program strace is absent from the PATH", false, 1),
+        ("older", 1, "strace is of version 6.5, older than 6.6", false, 1),
+        ("refused", 1, "strace refused the trace of a child with the recorder's options", false, 1),
         ("test", 101, "the ignored tests failed", true, 1),
         ("server", 1, "the server ended during the tests", true, 1),
         ("outage", 101, "the outage's case failed", true, 1),
         ("major", 1, "initdb is of PostgreSQL 16, where the pin is 17", false, 1),
         ("extension", 1, "btree_gin is not installed under SHARE", false, 1),
-        ("port", 1, "the port PORT is taken", false, 1),
+        ("port", 1, "the port PORT is taken; name the first of 10 free ports in FACTORY_RUNTIME_PORT_BASE", false, 1),
         ("fetched", 1, "is not at its pinned sha256", false, 0),
         ("archive", 1, "is not at its pinned sha256; it is removed", false, 0),
         ("replay-base", 1, "FACTORY_RUNTIME_REPLAY_BASE is set, and the tree is the top level of no repository", false, 1),
         ("dot-git", 1, "the tree holds .git, and git reads it as the top level of no repository (git: )", false, 1),
         ("unmarked", 1, "/cache/replay stands without the mark of the earlier build's directory; it is left as it stands", false, 3),
+        ("replay-link", 1, "/cache/replay is a symbolic link or no plain directory; it is left as it stands", false, 3),
+        ("lock-fifo", 1, "/cache/replay.lock is a symbolic link or no plain file; it is left as it stands", false, 2),
+        ("mark-fifo", 1, "/cache/replay/mark is a symbolic link or no plain file; it is left as it stands", false, 3),
+        ("id-link", 1, "/cache/replay/id is a symbolic link or no plain file; it is left as it stands", false, 3),
+        ("target-link", 1, "/cache/replay/target is a symbolic link or no plain directory; it is left as it stands", false, 3),
+        ("debug-link", 1, "/cache/replay/target/debug is a symbolic link or no plain directory; it is left as it stands", false, 3),
+        ("host-link", 1, "/cache/replay/target/HOST is a symbolic link or no plain directory; it is left as it stands", false, 3),
+        ("host-debug-link", 1, "/cache/replay/target/HOST/debug is a symbolic link or no plain directory; it is left as it stands", false, 3),
+        ("hostless", 1, "the compiler names no host in the output of rustc -vV", false, 1),
     ];
     for (case, status, line, started, cached) in cases {
         let run = run(case, false);
-        assert_eq!(run.status.code(), Some(status), "{case}: {}", run.output);
-        let line = line.replace("PORT", &(run.base + 5).to_string());
-        let line = line.replace("SHARE", &run.share);
-        let last = run
-            .output
-            .lines()
-            .rfind(|line| line.starts_with("check.sh: "));
-        assert!(
-            last.is_some_and(|last| last.ends_with(&line)),
-            "{case} does not end on {line:?}: {}",
-            run.output
-        );
-        assert_eq!(
-            run.calls.contains("initdb -D"),
-            started,
-            "{case}: {}",
-            run.calls
-        );
-        let tested = run.calls.contains("--ignored --show-output");
-        assert_eq!(tested, started, "{case}: {}", run.calls);
-        left_nothing(case, &run, cached);
+        ends_on(case, &run, status, line, started, cached);
+        // The tracer's step comes ahead of every build.
+        let tracer = ["absent", "older", "refused"].contains(&case);
+        let built = run.calls.contains("cargo ");
+        assert!(!(tracer && built), "{case}: {}", run.calls);
+        // A refused entry and a compiler with no host end the stage ahead of its clean and build.
+        let refused = case.ends_with("-link") || case == "hostless";
+        let worked = ["cargo clean", "cargo build"].map(|call| run.calls.contains(call));
+        assert!(!refused || worked == [false; 2], "{case}: {}", run.calls);
         // An unmarked `replay` keeps the caller's file whole.
         let kept = if case == "unmarked" {
             "the caller's"
@@ -954,7 +1556,99 @@ fn each_failing_step_ends_above_0_with_its_line_last_and_leaves_nothing() {
             ""
         };
         assert_eq!(run.kept, kept, "{case}: {}", run.output);
+        // A wrong prerequisite and a taken port are named ahead of the three checks and every build.
+        // Rejects a command that runs the checks ahead of the prerequisites or the ports.
+        if matches!(case, "major" | "extension" | "port") {
+            assert!(!run.calls.contains("cargo "), "{case}: {}", run.calls);
+        }
     }
+}
+
+/// The programs that the last three of the README's prerequisites name: each word between
+/// backquotes that is made of small letters, digits and `_` alone, less `bash`, the shell that
+/// runs the command, and `btree_gin`, the module.
+fn listed_programs(readme: &str) -> Vec<&str> {
+    let (_, list) = readme
+        .split_once("\nThe prerequisites of `./check.sh`:\n\n")
+        .expect("the README lists the prerequisites");
+    let (list, _) = list.split_once("\n\n").expect("a blank line ends the list");
+    let items: Vec<&str> = list.split("\n- ").collect();
+    let last = &items[items.len().saturating_sub(3)..];
+    let words = last
+        .iter()
+        .flat_map(|item| item.split('`').skip(1).step_by(2));
+    let program = |word: &&str| {
+        let plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_';
+        !word.is_empty() && word.chars().all(plain) && !["bash", "btree_gin"].contains(word)
+    };
+    let mut programs: Vec<&str> = words.filter(program).collect();
+    programs.sort_unstable();
+    programs.dedup();
+    programs
+}
+
+/// Each program of the README's list: on a PATH without it the command names it and the next
+/// step, ahead of the three checks and every build. Rejects a command whose two first steps
+/// leave a program of the list unchecked, and one that runs the checks first.
+#[test]
+fn each_missing_program_of_the_readmes_list_is_named_ahead_of_every_build() {
+    let readme = fs::read_to_string(common::tree().join("README.md")).expect("read the README");
+    let programs = listed_programs(&readme);
+    // The list of the ticket that moved the step named 12, and C17 added `find` and `cmp`; a
+    // later one names no fewer.
+    assert!(
+        programs.len() >= 14 && programs.contains(&"cmp"),
+        "the README names {programs:?}"
+    );
+    for program in programs {
+        let case = format!("no-{program}");
+        let run = run(&case, false);
+        let line =
+            format!("the program {program} is not on the PATH; the README lists the prerequisites");
+        ends_on(&case, &run, 1, &line, false, 1);
+        assert!(!run.calls.contains("cargo "), "{case}: {}", run.calls);
+    }
+}
+
+/// A binary that Cargo reuses from another copy of the tree reads the tree named to the run: the
+/// test of the README's list, run with an empty tree named, fails on reading the README.
+#[test]
+fn the_tests_read_the_tree_that_cargo_names_to_the_run() {
+    let empty = common::TempDir::new();
+    let name = "each_missing_program_of_the_readmes_list_is_named_ahead_of_every_build";
+    let ran = Command::new(std::env::current_exe().expect("the test binary's path"))
+        .args(["--exact", name])
+        .env("CARGO_MANIFEST_DIR", empty.path())
+        .output()
+        .expect("the test binary runs");
+    let printed = String::from_utf8_lossy(&ran.stdout);
+    assert!(printed.contains("read the README"), "{printed}");
+}
+
+/// Asserts that a run of `case` ended at `status` with its last line of the command ending on
+/// `line`, where PORT stands for the taken port, SHARE for the world's extension directory,
+/// ENTRY for the cache's entry, ARCHIVE for its name and HOST for the stand-in compiler's host;
+/// that the stack started where `started`
+/// says; and P2 with `cached` entries in the cache.
+fn ends_on(case: &str, run: &Run, status: i32, line: &str, started: bool, cached: usize) {
+    assert_eq!(run.status.code(), Some(status), "{case}: {}", run.output);
+    let name = run.url.rsplit('/').next().expect("the archive's name");
+    // The first PORT alone: the port's line names a variable with the word in it as well.
+    let line = line.replacen("PORT", &(run.base + 5).to_string(), 1);
+    let line = line.replace("HOST", HOST);
+    let line = line.replace("SHARE", &run.share);
+    let line = line.replace("ENTRY", &run.archive);
+    let line = line.replace("ARCHIVE", name);
+    ends_with_line(case, run, &line);
+    assert_eq!(
+        run.calls.contains("initdb -D"),
+        started,
+        "{case}: {}",
+        run.calls
+    );
+    let tested = run.calls.contains("--ignored --show-output");
+    assert_eq!(tested, started, "{case}: {}", run.calls);
+    left_nothing(case, run, cached);
 }
 
 #[test]
@@ -972,7 +1666,7 @@ fn the_password_is_made_for_each_run_and_stands_in_no_line_of_the_output() {
         );
         assert!(run.output.contains("password=<password>"), "{}", run.output);
         assert!(
-            !run.output.contains(password),
+            !run.output.contains(password) && !run.stdout.contains(password),
             "the output holds the password"
         );
         assert!(
@@ -993,8 +1687,8 @@ fn a_term_ends_the_command_by_it_and_leaves_nothing() {
     // sends it while the command reads the platform, ahead of the stack (platform).
     for case in ["interrupt", "platform"] {
         let world = world(case);
-        let mut command = world.start(case, false);
-        let sent = case == "platform" || world.term_at_the_tests(&mut command);
+        let mut command = world.start(case, false, &[]);
+        let sent = case == "platform" || world.term_at(&mut command, "\non ");
         let run = world.end(command);
         assert!(sent, "{case}: the tests did not start: {}", run.output);
         assert_eq!(run.status.signal(), Some(15), "{case}: {}", run.output);
@@ -1008,9 +1702,776 @@ fn a_term_ends_the_command_by_it_and_leaves_nothing() {
     }
 }
 
+/// Whether this process ignores the signal of number `signal`. The command it starts then
+/// ignores the signal as well, since a shell cannot trap a signal that it was started to
+/// ignore: `./check.sh` starts `cargo test` in the background, where an INT is ignored.
+fn ignored(signal: i32) -> bool {
+    let status = fs::read_to_string("/proc/self/status").expect("this process's status");
+    let mask = status
+        .lines()
+        .find_map(|line| line.strip_prefix("SigIgn:"))
+        .expect("the status names the ignored signals");
+    let mask = u64::from_str_radix(mask.trim(), 16).expect("a mask of signals");
+    mask >> (signal - 1) & 1 == 1
+}
+
+/// With the first word `stack` the command checks the prerequisites, starts the stack, registers
+/// the namespace `default` by one call on the frontend's HTTP port, prints the README's line for
+/// another shell as its one line on the standard output, and serves: it calls no cargo, and a
+/// HUP, an INT or a TERM ends it by the signal with nothing left. The line is the one that the
+/// README shows and that the README's script holds. Rejects a command that ends behind the
+/// line, one that prints anything else on the standard output, one that runs the checks or the
+/// tests, one that skips the prerequisites or registers no namespace, one that leaves the stack
+/// behind a signal, one that ignores one of the three while it serves, a README whose script names
+/// another server than the line, and a line whose port is not the frontend's at the command's
+/// default port base.
+#[test]
+fn the_word_stack_serves_the_stack_alone_until_a_signal_and_leaves_nothing() {
+    let readme = fs::read_to_string(common::tree().join("README.md")).expect("read the README");
+    let lines = readme
+        .lines()
+        .filter_map(|line| line.strip_prefix("    export TEMPORAL_ADDRESS="));
+    let [shown, scripts] = lines.collect::<Vec<_>>()[..] else {
+        panic!("the README holds the line once where it shows it and once in its script");
+    };
+    assert_eq!(shown, scripts, "the script's line is the line shown");
+    // The frontend's port at the default port base of check.sh, which the README's line names.
+    let script = fs::read_to_string(common::tree().join("check.sh")).expect("read check.sh");
+    let default = script
+        .lines()
+        .find_map(|line| line.strip_prefix("PORT_BASE=${FACTORY_RUNTIME_PORT_BASE:-"))
+        .and_then(|base| base.strip_suffix('}')?.parse::<u16>().ok())
+        .expect("check.sh has a default port base");
+    let frontend = (default + 1).to_string();
+    for (signal, number) in [("HUP", 1), ("INT", 2), ("TERM", 15)] {
+        if ignored(number) {
+            println!("this process ignores {signal}, and so would the command: left out");
+            continue;
+        }
+        let world = world(&format!("stack-{signal}"));
+        // A repository with an earlier commit, which the word builds no program of.
+        let commits = format!("HEAD^1 {FIRST_PARENT}\n");
+        fs::write(world.dir.join("commits"), commits).expect("the commits");
+        // The README's line, at the world's port base for the command's default.
+        let port = (world.base + 1).to_string();
+        let line = format!(
+            "export TEMPORAL_ADDRESS={}\n",
+            shown.replace(&frontend, &port)
+        );
+        let registered = format!("http://127.0.0.1:{}/api/v1/namespaces\n", world.base + 3);
+        let mut command = world.start("stack", false, &["stack"]);
+        let served = world.signal_when(&mut command, signal, "stdout", &line);
+        let run = world.end(command);
+        assert!(
+            served,
+            "{signal}: the command did not serve: {}",
+            run.output
+        );
+        assert_eq!(run.status.signal(), Some(number), "{}", run.output);
+        assert_eq!(run.stdout, line, "{}", run.output);
+        assert!(run.calls.contains("initdb --show"), "{}", run.calls);
+        assert!(run.calls.contains("initdb -D"), "{}", run.calls);
+        assert!(run.calls.contains(&registered), "{}", run.calls);
+        let body = r#"{"namespace":"default","workflowExecutionRetentionPeriod":"86400s"}"#;
+        assert!(run.calls.contains(body), "{}", run.calls);
+        assert!(!run.calls.contains("cargo "), "{}", run.calls);
+        assert!(!run.output.contains("two-build"), "{}", run.output);
+        left_nothing(signal, &run, 1);
+    }
+}
+
+/// With the first word `stack` a step that fails ends the command above 0 with its line last and
+/// nothing left, and the line for another shell is printed behind the registration alone. The
+/// pins are held: a moved pin ends the command ahead of the stack. A registration that the
+/// server refuses or redirects ends it at 1 with the status named, and nothing on the standard
+/// output. A server that ends by itself behind the line, here at status 0, ends the command at
+/// status 1. Rejects a command that holds no pin with the word, one that passes over a failed
+/// registration, one that prints the line ahead of the registration, and one that ends at
+/// status 0 where its server ended.
+#[test]
+fn the_word_stack_ends_above_0_where_a_step_fails_and_leaves_nothing() {
+    // The case, its status, the end of its line, and whether the stack started and the line for
+    // another shell stands on the standard output.
+    let cases = [
+        (
+            "pin",
+            1,
+            "the pin `postgresql 17` is not in docs/VERSIONS.md",
+            false,
+            false,
+        ),
+        ("redirect", 1, "the frontend answered 302", true, false),
+        (
+            "namespace",
+            1,
+            "the namespace default was not registered: the frontend answered 500",
+            true,
+            false,
+        ),
+        ("ended", 1, "the server ended", true, true),
+    ];
+    for (case, status, line, started, printed) in cases {
+        // The world's name differs from the gate's cases of the same word, such as `ended`.
+        let world = world(&format!("stack-{case}"));
+        if case == "pin" {
+            let versions = world.dir.join("tree/docs/VERSIONS.md");
+            let text = fs::read_to_string(&versions).expect("the copy's pins");
+            assert!(text.contains("`postgresql 17`"), "the pin stands: {text}");
+            fs::write(versions, text.replace("`postgresql 17`", "`postgresql 16`"))
+                .expect("a moved pin");
+        }
+        let command = world.start(case, false, &["stack"]);
+        let run = world.end(command);
+        assert_eq!(run.status.code(), Some(status), "{case}: {}", run.output);
+        ends_with_line(case, &run, line);
+        assert_eq!(
+            run.calls.contains("initdb -D"),
+            started,
+            "{case}: {}",
+            run.calls
+        );
+        let shown = run.stdout.starts_with("export TEMPORAL_ADDRESS=");
+        assert_eq!(shown, printed, "{case}: {}", run.stdout);
+        assert_eq!(
+            run.stdout.lines().count(),
+            usize::from(printed),
+            "{case}: {}",
+            run.stdout
+        );
+        assert!(!run.calls.contains("cargo "), "{case}: {}", run.calls);
+        left_nothing(case, &run, 1);
+    }
+}
+
+// The cases of the repairs of issue 24's rows. Each expects the observable failure that its
+// repair ends, and each repair's cases run in a test of their own, so that one can be run alone.
+
+/// The server keeps each membership port in a column of PostgreSQL's smallint, so without the
+/// limit a base whose tenth port is 32768 would pass on the stand-ins and fail at the server on
+/// the real stack; the port check refuses it. The base below it, the last of the README's range,
+/// passes the limit and reaches the listeners, where the test holds one of its ports.
+#[test]
+fn a_port_base_whose_last_port_is_above_32767_is_refused_at_the_port_check() {
+    ends_on(
+        "high-base",
+        &run("high-base", false),
+        1,
+        "its 10 ports outside 1024 to 32767, the limit of the server's membership ports: 32759",
+        false,
+        1,
+    );
+    let top = run("top-base", false);
+    let line =
+        "the port PORT is taken; name the first of 10 free ports in FACTORY_RUNTIME_PORT_BASE";
+    ends_on("top-base", &top, 1, line, false, 1);
+}
+
+/// grep would wait on a FIFO for a writer that never comes.
+#[test]
+fn a_versions_file_that_is_no_regular_file_is_refused_by_name() {
+    let line = "docs/VERSIONS.md is no regular file";
+    ends_on("fifo", &run("fifo", false), 1, line, false, 1);
+}
+
+/// curl's stand-in stands for a download larger than the limit: under the limit it ends at 63
+/// and writes nothing, and with no limit it writes bytes that the sum would refuse, at status 1.
+#[test]
+fn a_download_above_the_limit_ends_the_fetch_ahead_of_the_sum() {
+    ends_on(
+        "large",
+        &run("large", false),
+        63,
+        "fetching ARCHIVE",
+        false,
+        0,
+    );
+}
+
+/// The copy of a damaged entry fails its sum, and ahead of that answer the stand-in of
+/// sha256sum lays other bytes at the entry: the archive's own, as a second run's publication
+/// does (race), and bytes of neither sum (race-other). An entry whose copy's sum cannot be read
+/// stays as well (unhashed).
+#[test]
+fn a_failed_sum_keeps_an_entry_that_another_run_laid_ahead_of_the_compare() {
+    let line = "is not at its pinned sha256; the cache's entry changed or went since its copy, \
+                and check.sh leaves it";
+    for case in ["race", "race-other", "unhashed"] {
+        ends_on(case, &run(case, false), 1, line, false, 1);
+    }
+}
+
+/// A link at the cache's entry is refused, whether it leads to a file of the pinned sum or to
+/// nothing, and so is a directory there; each stays where it stands.
+#[test]
+fn a_link_at_the_cache_s_entry_is_refused_with_the_entry_named() {
+    let line =
+        "the cache's entry ENTRY is a link or no regular file; check.sh takes a regular file";
+    for case in ["linked", "dangling", "directory"] {
+        ends_on(case, &run(case, false), 1, line, false, 1);
+    }
+}
+
+/// TMPDIR leads through a link and `..` into a directory whose name holds a space: its words
+/// name no such directory, and the kernel resolves the path there.
+#[test]
+fn a_tmpdir_is_checked_where_it_resolves() {
+    let mut world = world("tmpdir");
+    let spaced = world.tmp.join("a b");
+    let inner = spaced.join("inner");
+    let link = world.tmp.join("link");
+    fs::create_dir_all(&inner).expect("a directory whose name holds a space");
+    symlink(&inner, &link).expect("a link into it");
+    world.vars.push(("TMPDIR", link.join("..").into()));
+    world.kept = vec![spaced.clone(), inner, link];
+    let command = world.start("tmpdir", false, &[]);
+    let run = world.end(command);
+    let line = format!("A-Z a-z 0-9 / . _ + - alone: {}", spaced.display());
+    ends_on("tmpdir", &run, 1, &line, false, 1);
+    let checked = run.calls.lines().any(|line| line.starts_with("cargo "));
+    assert!(!checked, "the three checks ran: {}", run.calls);
+}
+
+/// A TMPDIR that names no directory ends the command at its start, with the caller's words for
+/// it in the line.
+#[test]
+fn a_tmpdir_that_names_no_directory_is_refused_by_the_caller_s_words() {
+    let mut world = world("absent");
+    let absent = world.tmp.join("absent");
+    world.vars.push(("TMPDIR", absent.clone().into()));
+    let command = world.start("absent", false, &[]);
+    let run = world.end(command);
+    let line = format!("TMPDIR names no directory: {}", absent.display());
+    ends_on("absent", &run, 1, &line, false, 1);
+}
+
+/// A relative TMPDIR is the caller's: it resolves against the directory the command starts in,
+/// ahead of the command's own cd, and a name that cd reads as a word of its own, `-`, names the
+/// directory of that name. The stack works under it.
+#[test]
+fn a_relative_tmpdir_resolves_against_the_directory_the_command_starts_in() {
+    let mut world = world("relative");
+    let named = world.tmp.join("-");
+    fs::create_dir(&named).expect("a directory named -");
+    world.vars.push(("TMPDIR", "-".into()));
+    world.from = Some(world.tmp.clone());
+    world.kept = vec![named.clone()];
+    let command = world.start("relative", false, &[]);
+    let run = world.end(command);
+    assert_eq!(run.status.code(), Some(0), "{}", run.output);
+    let used = format!("initdb -D {}/factory-runtime-check.", named.display());
+    assert!(run.calls.contains(&used), "{}", run.calls);
+    left_nothing("relative", &run, 1);
+}
+
+/// A `/proc` of another pid namespace can make `find` probe a different process's file
+/// descriptors, and `running` read another process's parent. The check of `/proc` stands at the
+/// head of the command, ahead of its first job and of the probe of `find`. The test reads
+/// `check.sh` as text because the host can refuse unprivileged pid namespaces.
+#[test]
+fn the_check_of_proc_s_namespace_stands_ahead_of_the_probe_of_find() {
+    let tree = common::tree();
+    let script = fs::read_to_string(tree.join("check.sh")).expect("check.sh");
+    let at = |text| script.find(text).expect("check.sh holds the text");
+    let (check, probe) = (at("</proc/self/stat"), at("find \"/proc/$$/fd\""));
+    assert!(check < probe, "the probe of find stands first");
+    assert!(
+        check < at("    run cargo fmt"),
+        "a job stands ahead of the check"
+    );
+}
+
+/// The stop holds every signal to the job's start, since a job's id can pass to another process
+/// once the job is reaped. No stand-in can give a job's id away, so this case runs the head of
+/// `check.sh` on a process that leads a group: a stop that names another start sends it nothing,
+/// and a stop that names its own start ends it.
+#[test]
+fn the_stop_signals_no_process_whose_start_is_not_the_job_s() {
+    const STOPS: &str = r#"
+STOP_WAIT_SECONDS=1
+setsid sleep 600 >/dev/null 2>&1 &
+holder=$!
+until kill -0 -- "-$holder" 2>/dev/null; do sleep 0.05; done
+start_of "$holder" start
+stop "$holder" "-$holder" "$((start + 1))"
+! kill -0 "$holder" 2>/dev/null || echo "another start: the process runs on"
+stop "$holder" "-$holder" "$start"
+kill -0 "$holder" 2>/dev/null || echo "its own start: the process has ended"
+kill -KILL "$holder" 2>/dev/null || true
+"#;
+    let (_, output, _) = behind_the_head("stop", STOPS);
+    assert_eq!(
+        output,
+        "another start: the process runs on\nits own start: the process has ended\n"
+    );
+}
+
+/// Runs `script` behind the head of `check.sh`, what stands ahead of step 1, as `tests/pins.rs`
+/// runs step 1, in a directory of its own and in a process group of its own, with its output in
+/// a file. It returns the status, the output and each process left in the directory.
+fn behind_the_head(case: &str, script: &str) -> (Option<ExitStatus>, String, Vec<String>) {
+    let tree = common::tree();
+    let text = fs::read_to_string(tree.join("check.sh")).expect("check.sh");
+    let step_1 = text.find("\n# 1. ").expect("check.sh has its step 1");
+    let name = format!("one_command-{}-{case}", std::process::id());
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    fs::create_dir(&dir).expect("a new directory for the case");
+    let dir = dir.canonicalize().expect("the case's path");
+    let head = format!("{}{script}", &text[..step_1]);
+    fs::write(dir.join("check.sh"), head).expect("the head of check.sh");
+    let output = File::create(dir.join("output")).expect("the output's file");
+    let mut bash = Command::new("bash");
+    bash.arg(dir.join("check.sh")).process_group(0);
+    bash.stdout(output.try_clone().expect("the output's file"));
+    let mut child = bash.stderr(output).spawn().expect("bash runs");
+    let status = ends_within(&mut child, RUN_WAIT);
+    let left = left_in(&[&dir]);
+    let output = fs::read_to_string(dir.join("output")).unwrap_or_default();
+    let _ = fs::remove_dir_all(&dir);
+    (status, output, left)
+}
+
+/// A start read in a command substitution was lost to a TERM sent to the command's group: the
+/// substitution's shell ended by it, the start stood empty and the stop skipped the live job.
+/// The stand-in of `read` holds the read of the start open: once the job runs `sleep` it sends
+/// the TERM to the command's group, and then reads. The job leads a session of its own, and the
+/// server's stand-in, in the command's group, ignores the TERM until the stop's KILL.
+#[test]
+fn a_term_to_the_command_s_group_while_a_job_s_start_is_read_leaves_nothing() {
+    const HELD: &str = r#"
+STOP_WAIT_SECONDS=1
+read() {
+    if [ -n "${holding:-}" ]; then
+        holding=
+        until builtin read -r comm </proc/"$!"/comm && [ "$comm" = sleep ]; do sleep 0.05; done
+        kill -TERM -- "-$$"
+    fi
+    builtin read "$@"
+}
+holding=1
+"#;
+    for spawn in [
+        "spawn job setsid sleep 600",
+        "spawn server_pid sh -c 'trap \"\" TERM; exec sleep 600'",
+    ] {
+        let (status, output, left) = behind_the_head("held", &format!("{HELD}{spawn}\n"));
+        let status = status.and_then(|status| status.signal());
+        assert_eq!(status, Some(15), "{spawn}: {output}");
+        assert!(left.is_empty(), "{spawn} left {left:?}: {output}");
+    }
+}
+
+/// Step 8 reads the server's sockets by find, and the cleanup reads the postmaster's record and
+/// directory by head and readlink. The case's PATH holds the stand-ins and a link to each
+/// program of the host's PATH, the first of each name, save one.
+#[test]
+fn a_missing_program_of_the_probe_or_the_cleanup_is_named_at_the_prerequisites() {
+    let path = std::env::var_os("PATH").expect("a PATH");
+    for missing in ["find", "head", "readlink"] {
+        let case = format!("no-{missing}");
+        let mut world = world(&case);
+        let host = world.dir.join("host");
+        fs::create_dir(&host).expect("the directory of the host's programs");
+        for dir in std::env::split_paths(&path) {
+            for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+                // A name that stands already keeps its first link, as a lookup takes the first.
+                if entry.file_name() != missing {
+                    let _ = symlink(entry.path(), host.join(entry.file_name()));
+                }
+            }
+        }
+        let bin = world.dir.join("bin");
+        world
+            .vars
+            .push(("PATH", std::env::join_paths([bin, host]).expect("a PATH")));
+        let command = world.start(&case, false, &[]);
+        let run = world.end(command);
+        let line =
+            format!("the program {missing} is not on the PATH; the README lists the prerequisites");
+        ends_on(&case, &run, 1, &line, false, 1);
+    }
+}
+
+/// find's stand-in refuses one word of the probe, the test `-lname` or the action `-quit`,
+/// with which step 9 would never see the server listen.
+#[test]
+fn a_find_without_a_word_of_the_probe_is_refused_at_the_prerequisites() {
+    let line = "find does not take the test -lname and the actions -print and -quit";
+    for case in ["find-lname", "find-quit"] {
+        ends_on(case, &run(case, false), 1, line, false, 1);
+    }
+}
+
+/// initdb's stand-in writes a line of 1 MiB to its log, then the password with 16,360 bytes
+/// behind it, and fails. Masked ahead of the cut, the second line is printed whole; cut ahead of
+/// the mask, the cut takes the password's start and its end stands unmasked.
+#[test]
+fn a_failure_prints_at_most_16384_bytes_of_a_log_cut_behind_the_mask() {
+    let run = run("log", false);
+    let start = run.output.get(..400).unwrap_or(&run.output);
+    assert_eq!(run.status.code(), Some(1), "{start}");
+    let printed = run
+        .output
+        .lines()
+        .filter(|line| !line.starts_with("check.sh: "));
+    let bytes: usize = printed.map(|line| line.len() + 1).sum();
+    assert!(
+        bytes <= 16384,
+        "the failure printed {bytes} bytes of the log"
+    );
+    let password = run.passwords.trim_end();
+    let masked = format!("<password>{}\n", "x".repeat(16360));
+    assert!(run.output.contains(&masked), "{start}");
+    assert!(
+        !run.output.contains(&password[password.len() - 16..]),
+        "the output holds the password's end"
+    );
+    assert!(run.output.ends_with("check.sh: initdb failed\n"), "{start}");
+    left_nothing("log", &run, 1);
+}
+
+/// Runs the command in a new world where `case` names what goes wrong, sends it a TERM once the
+/// calls of the stand-ins hold `mark` (with no mark, a stand-in sends it), and asserts that it
+/// ended by the TERM and left nothing, with `cached` entries in the cache.
+fn ends_by_term(case: &str, mark: Option<&str>, cached: usize) -> Run {
+    ends_by(case, 15, mark, cached)
+}
+
+/// As `ends_by_term`, for a run that ends by the signal of the number `signal`.
+fn ends_by(case: &str, signal: i32, mark: Option<&str>, cached: usize) -> Run {
+    let mut world = world(case);
+    lay(&mut world, case);
+    let mut command = world.start(case, false, &[]);
+    let sent = mark.is_none_or(|mark| world.term_at(&mut command, mark));
+    let run = world.end(command);
+    assert!(sent, "{case}: no TERM was sent: {}", run.output);
+    assert_eq!(run.status.signal(), Some(signal), "{case}: {}", run.output);
+    left_nothing(case, &run, cached);
+    run
+}
+
+/// The stand-in of cargo's ignored tests leaves a child that ignores TERM, and the test sends
+/// the command a TERM during the tests.
+#[test]
+fn a_child_of_a_job_that_ignores_term_is_stopped_behind_a_term() {
+    ends_by_term("orphan-term", Some("an orphan"), 1);
+}
+
+/// The stand-in of cargo's ignored tests leaves a child that ignores TERM, and ends at 101.
+#[test]
+fn a_child_of_a_job_that_ignores_term_is_stopped_behind_the_job_s_end() {
+    let run = run("orphan-101", false);
+    ends_on("orphan-101", &run, 101, "the ignored tests failed", true, 1);
+}
+
+/// The stand-in of cargo's ignored tests starts a command in a process group of its own, inside
+/// the job's session, and the test sends the command a TERM once that command sleeps. Beside the
+/// run, a process whose name holds a line break stands through the stop's scan of the host.
+#[test]
+fn a_command_in_a_group_of_its_own_inside_a_job_is_stopped_behind_a_term() {
+    let mut named = Command::new(std::env::current_exe().expect("this binary"));
+    named
+        .args(["--exact", "stand_in_named"])
+        .stdin(Stdio::piped());
+    named
+        .env("STAND_IN_CASE", "named")
+        .env_remove("STAND_IN_WORLD");
+    let mut named = named.stdout(Stdio::null()).spawn().expect("a process");
+    let comm = format!("/proc/{}/comm", named.id());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while fs::read_to_string(&comm).ok().as_deref() != Some("two\nlines\n") {
+        assert!(Instant::now() < deadline, "no name: {comm}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    ends_by_term("group", Some("a group of its own"), 1);
+    let ran_on = named.try_wait().expect("its state").is_none();
+    drop(named.stdin.take());
+    let _ = named.wait();
+    assert!(ran_on, "the process whose name holds a line break ended");
+}
+
+/// The stand-in of cargo's ignored tests writes a name with a line break into its own record, as
+/// the job's leader, and the test sends the command a TERM once it has.
+#[test]
+fn a_job_whose_name_holds_a_line_break_is_stopped_behind_a_term() {
+    ends_by_term("named", Some("a name with a line break"), 1);
+}
+
+/// The stand-in of cargo's ignored tests ends at 101 and leaves a member of its group that runs
+/// on through the stop's KILL, which the world's kill swallows. The command names the job, keeps
+/// its two directories and ends above 0; the member is listed as left.
+#[test]
+fn a_job_that_stands_behind_its_kill_is_named_and_its_directories_stay() {
+    let run = run("stands", false);
+    assert_eq!(run.status.code(), Some(101), "{}", run.output);
+    let ours = |line: &&str| line.starts_with("check.sh: ");
+    let last = run.output.lines().rfind(ours).unwrap_or_default();
+    assert!(last.starts_with("check.sh: the job "), "{}", run.output);
+    assert!(last.contains(" did not stop; "), "{}", run.output);
+    for kept in ["/factory-runtime-check.", "/factory-runtime-tests."] {
+        assert!(last.contains(kept), "{kept}: {}", run.output);
+        let stays = run.left.iter().any(|left| left.contains(kept));
+        assert!(stays, "{kept} went: {:?}", run.left);
+    }
+    assert_eq!(run.left.len(), 3, "{:?}", run.left);
+}
+
+/// The stand-in of cargo's ignored tests ends at 0 and leaves a member of its group that has
+/// ended and that its parent, gone to a session of its own, never reaps. The step passes and the
+/// command leaves nothing of its own; the parent, outside the job's session, is listed as left.
+#[test]
+fn a_job_that_leaves_an_ended_member_in_its_group_passes_its_step() {
+    let mut run = run("ended", false);
+    assert_eq!(run.status.code(), Some(0), "{}", run.output);
+    let mut lines = run.calls.lines();
+    let called = lines.find_map(|line| line.strip_prefix("the parent "));
+    let parent = format!("the process {}: ", called.expect("the parent's id"));
+    let left = run.left.len();
+    run.left.retain(|left| !left.starts_with(&parent));
+    assert_eq!(run.left.len() + 1, left, "the parent: {:?}", run.left);
+    left_nothing("ended", &run, 1);
+}
+
+/// setsid's stand-in sends the TERM to the command, then 10 s or more later starts the real
+/// setsid, which would start the step's program.
+#[test]
+fn a_term_ahead_of_a_job_s_setsid_ends_the_job_ahead_of_its_program() {
+    let run = ends_by_term("setsid", None, 1);
+    let started = run.calls.lines().any(|line| line.starts_with("cargo "));
+    assert!(!started, "the step's program started: {}", run.calls);
+}
+
+/// pg_ctl's stand-in starts a postmaster that lays an empty record and writes its id there
+/// 2 s later, and sends the command a TERM in between, marked in the calls. The bound runs from
+/// the mark to the command's end, 8 s: above the cleanup's wait for the record, at most 5 s and
+/// here 2 s, and the postmaster's stop behind it; under the world's `STOP_WAIT_SECONDS`, 10 s
+/// ahead of the KILL, with `KILL_WAIT_SECONDS`, 5 s, behind it, that a stop would wait for a job
+/// which the job table lists after the shell has reaped it, behind which the late record would
+/// stand and be read.
+#[test]
+fn a_postmaster_that_writes_its_record_late_is_stopped() {
+    let world = world("pidlate");
+    let mut command = world.start("pidlate", false, &[]);
+    let (calls, mark) = (world.dir.join("calls"), "the late record's TERM");
+    let deadline = Instant::now() + RUN_WAIT;
+    while !fs::read_to_string(&calls)
+        .unwrap_or_default()
+        .contains(mark)
+        && command.try_wait().expect("the command's state").is_none()
+        && Instant::now() < deadline
+    {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let signalled = Instant::now();
+    let _ = ends_within(&mut command, RUN_WAIT);
+    let took = signalled.elapsed();
+    let run = world.end(command);
+    assert!(run.calls.contains(mark), "no TERM was sent: {}", run.output);
+    assert_eq!(run.status.signal(), Some(15), "{}", run.output);
+    left_nothing("pidlate", &run, 1);
+    assert!(took < Duration::from_secs(8), "the stop took {took:?}");
+}
+
+/// mktemp's stand-in creates the entry, sends the TERM to the command and to itself together,
+/// with the command's id that the command's own shell wrote ahead of its exec, and then prints
+/// the name: for the tests' directory, for the scratch directory, and for the cache's staging
+/// file of a fetch.
+#[test]
+fn a_term_between_mktemp_s_entry_and_its_name_leaves_no_entry() {
+    ends_by_term("mktemp-tests", None, 1);
+    ends_by_term("mktemp-scratch", None, 1);
+    ends_by_term("mktemp-partial", None, 0);
+}
+
+/// The same at the scratch directory for the other two signals that the command's mktemp
+/// ignores: a HUP, and an INT, which an interrupt at a terminal sends. A process that ignores a
+/// signal hands that on to each process it starts, and a shell cannot trap a signal it was
+/// started ignoring: so runs each job of a shell without job control for INT, the one command's
+/// own tests among them, and each process under nohup for HUP. There no command under this test
+/// could end by the signal, and its case is left out.
+#[test]
+fn a_hup_or_an_int_between_mktemp_s_entry_and_its_name_leaves_no_entry() {
+    let status = fs::read_to_string("/proc/self/status").expect("this process's status");
+    let ignored = status.lines().find_map(|line| line.strip_prefix("SigIgn:"));
+    let ignored = ignored.expect("the signals this process ignores").trim();
+    let ignored = u64::from_str_radix(ignored, 16).expect("a mask in hexadecimal");
+    for (case, signal) in [("mktemp-scratch-hup", 1), ("mktemp-scratch-int", 2)] {
+        if ignored & (1 << (signal - 1)) == 0 {
+            ends_by(case, signal, None, 1);
+        }
+    }
+}
+
+/// Both test stand-ins leave a directory in their assigned `TMPDIR` to exercise cleanup on `TERM`.
+#[test]
+fn a_test_s_directory_goes_with_the_cleanup_behind_an_interrupt() {
+    ends_by_term("testdir", Some("a test's directory"), 1);
+    ends_by_term("testdir-ignored", Some("an ignored test's directory"), 1);
+}
+
+/// The command that `./bench.sh` hands the script, which the stand-in of `cargo` runs.
+const GIVEN: [&str; 5] = ["cargo", "bench", "--locked", "--bench", "workload"];
+
+/// Runs the script with the command [`GIVEN`] to its end in a new world, where `case` names
+/// what goes wrong.
+fn run_given(case: &str) -> Run {
+    let world = world(&format!("given-{case}"));
+    let command = world.start(case, false, &GIVEN);
+    world.end(command)
+}
+
+/// A first word that starts with `-` is refused as no command's name, behind the stack's
+/// start and ahead of `setsid`, which would take it as an option of its own: the script ends at
+/// status 1 on the refusal and leaves nothing. Rejects a seam that hands `setsid` the word,
+/// whose `--version` ends the script at status 0 with no command run.
+#[test]
+fn a_command_given_whose_first_word_starts_with_a_dash_is_refused() {
+    let world = world("given-option");
+    let command = world.start("pass", false, &["--version"]);
+    let run = world.end(command);
+    assert_eq!(run.status.code(), Some(1), "{}", run.output);
+    let refusal = "check.sh: the command --version starts with -, which no command's name does";
+    assert_eq!(last_line(&run), refusal);
+    left_nothing("an option given", &run, 1);
+}
+
+/// The last line of the script's own in the output of `run`.
+fn last_line(run: &Run) -> &str {
+    let own = |line: &&str| line.starts_with("check.sh: ");
+    let last = run.output.lines().rfind(own);
+    last.unwrap_or_else(|| panic!("the script printed no line: {}", run.output))
+}
+
+/// Given a command, the script runs it on the stack in the place of the ignored tests, with
+/// the address and the namespace they get, the server's process id, the cluster's directory and
+/// the scratch directory as its temporary directory, and its status is the script's. Rejects a
+/// seam that runs the ignored tests as well, one that hands the command another process id or
+/// directory, one that leaves the command the caller's temporary directory, where the file
+/// it leaves would stay, and one that builds the earlier commit, which the ignored tests alone
+/// read.
+#[test]
+fn a_command_given_runs_on_the_stack_in_the_place_of_the_ignored_tests_and_leaves_nothing() {
+    // A repository with an earlier commit, of which a command given builds no program.
+    let world = world("given-pass");
+    let commits = format!("HEAD^1 {FIRST_PARENT}\n");
+    fs::write(world.dir.join("commits"), commits).expect("the commits");
+    let command = world.start("pass", false, &GIVEN);
+    let run = world.end(command);
+    assert_eq!(run.status.code(), Some(0), "{}", run.output);
+    assert_eq!(last_line(&run), "check.sh: passed");
+    let earlier = ["cargo build", "earlier "].map(|call| run.calls.contains(call));
+    assert_eq!(earlier, [false; 2], "{}", run.calls);
+    assert!(!run.output.contains("two-build"), "{}", run.output);
+    let tests = "--ignored --show-output";
+    assert!(!run.calls.contains(tests), "{}", run.calls);
+    let address = format!("\non 127.0.0.1:{} factory-runtime-check\n", run.base + 1);
+    assert!(run.calls.contains(&address), "{}", run.calls);
+    let line = |start: &str| {
+        let line = run.calls.lines().find(|line| line.starts_with(start));
+        line.unwrap_or_else(|| panic!("no call {start}: {}", run.calls))
+    };
+    // The cluster is the directory that pg_ctl started, and the scratch directory its parent.
+    let cluster = line("pg_ctl -D ").split(' ').nth(2).expect("the cluster");
+    let scratch = cluster.strip_suffix("/cluster").expect("the scratch");
+    let handed: Vec<&str> = line("handed ").split(' ').collect();
+    let server = handed.last().expect("the server's process id");
+    let expected = format!("handed {server} {cluster} {scratch}, where the server is {server}");
+    assert_eq!(line("handed "), expected);
+    left_nothing("a command given", &run, 1);
+}
+
+/// Given a command, the script runs it in the place of the outage's case as well: no call of the
+/// case's exact name stands behind the command, the case's stand-in marks no TMPDIR, and the
+/// cluster is started once. Rejects a seam that runs the outage's step behind a command given,
+/// whose stand-in stops and starts the cluster a second time.
+#[test]
+fn a_command_given_runs_in_the_place_of_the_outage_s_case_as_well() {
+    let world = world("given-outage");
+    let command = world.start("pass", false, &GIVEN);
+    let run = world.end(command);
+    assert_eq!(run.status.code(), Some(0), "{}", run.output);
+    assert_eq!(last_line(&run), "check.sh: passed");
+    assert!(
+        !run.calls.contains("--exact --show-output"),
+        "{}",
+        run.calls
+    );
+    assert!(!run.calls.contains("the outage's TMPDIR "), "{}", run.calls);
+    let starts = run
+        .calls
+        .lines()
+        .filter(|l| l.starts_with("pg_ctl -D ") && l.ends_with(" start"));
+    assert_eq!(starts.count(), 1, "{}", run.calls);
+    assert!(
+        !run.output.contains("the outage's case alone"),
+        "{}",
+        run.output
+    );
+}
+
+/// Behind a command given the script ends with the first that failed of the command's status,
+/// the server's end and the teardown. Rejects a seam that passes behind a command that
+/// failed, one that passes where the server ended behind a command that passed, and a teardown
+/// whose failure behind both leaves the script at status 0.
+#[test]
+fn behind_a_command_given_the_script_ends_with_the_first_failure_of_command_server_and_teardown() {
+    // The case, its status and the end of the script's last line.
+    #[rustfmt::skip]
+    let cases = [
+        ("test", 101, "the command cargo bench failed"),
+        ("server", 1, "the server ended during the command cargo bench"),
+        ("teardown", 1, "did not stop; its directory stays"),
+    ];
+    for (case, status, line) in cases {
+        let run = run_given(case);
+        assert_eq!(run.status.code(), Some(status), "{case}: {}", run.output);
+        let last = last_line(&run);
+        assert!(
+            last.ends_with(line),
+            "{case} ends on {last:?}: {}",
+            run.output
+        );
+        if case == "teardown" {
+            // The command passed and the server ran on; the cluster that did not stop stays.
+            assert!(run.output.contains("check.sh: passed"), "{}", run.output);
+            let stays = |left: &String| left.starts_with("the scratch entry");
+            assert!(run.left.iter().any(stays), "{case} left {:?}", run.left);
+        } else {
+            left_nothing(case, &run, 1);
+        }
+    }
+}
+
+/// The script in a user namespace with a mount namespace of its own, where a shell behind it says
+/// on the error stream, the case's output, whether the file under the case's mount stands, and
+/// unmounts it ahead of the namespace's end.
+#[rustfmt::skip]
+const IN_A_NAMESPACE: [&str; 7] = ["--user", "--map-root-user", "--mount", "bash", "-c", r#"
+bash "$@"; status=$? mount=$(echo "$TMPDIR"/*/m)
+[ ! -f "$mount/f" ] || echo "the file under the mount stands" >&2
+umount "$mount"; exit $status"#, "bash"];
+
+/// Where the command given leaves a file system mounted below the scratch directory, the
+/// teardown removes nothing of the directory, names it, and ends the script at 1, and the file
+/// under the mount stands behind it; passed over where the host refuses the namespace. Rejects a
+/// teardown that removes the directory across the mount, deleting the file.
+#[test]
+fn a_scratch_directory_with_a_mount_below_it_is_left_and_named() {
+    let run = run_given("mount");
+    if run.output.starts_with("unshare: ") {
+        return eprintln!("passed over, the host refuses it: {}", run.output);
+    }
+    assert_eq!(run.status.code(), Some(1), "{}", run.output);
+    let named = "was not removed, since a file system is mounted at it or below it";
+    assert!(last_line(&run).ends_with(named), "{}", run.output);
+    let stands = run.output.contains("the file under the mount stands");
+    assert!(stands, "{}", run.output);
+}
+
 /// The teardown's reading of the list of mounts, the function `unmounted` as it stands in the
-/// script, over the lists of `common::mount_lists` on its input, for directories it makes; on
-/// every host. Rejects the readings that the drop's case of `tests/workload.rs` names.
+/// script, over the lists of `common::mount_lists` on its input, for directories it makes, and over
+/// a mount below a directory spelled with two leading slashes; on every host. Rejects the readings
+/// that the drop's case of `tests/workload.rs` names, and one that compares the directory as bash
+/// spells it, with the two slashes the kernel's list never writes.
 #[test]
 fn the_teardown_reads_a_list_of_mounts_as_naming_one_at_the_directory_or_below_it() {
     let script = fs::read_to_string("check.sh").expect("the script");
@@ -1018,13 +2479,71 @@ fn the_teardown_reads_a_list_of_mounts_as_naming_one_at_the_directory_or_below_i
     let end = start + script[start..].find("\n}\n").expect("its end") + 3;
     let dir = common::TempDir::new();
     let base = fs::canonicalize(dir.path()).expect("the case's directory");
-    for (at, list, named) in common::mount_lists(base.to_str().expect("a path in UTF-8")) {
-        fs::create_dir_all(&at).expect("the directory");
-        let list_file = File::open(dir.write("list", &list)).expect("the list");
+    let named_as = |at: &str, list: &str| {
+        let list_file = File::open(dir.write("list", list)).expect("the list");
         let read = format!("{}unmounted \"$1\"", &script[start..end]);
         let mut shell = Command::new("bash");
-        shell.args(["-c", &read, "bash", &at]).stdin(list_file);
-        let named_as = shell.status().expect("bash runs").code();
-        assert_eq!(named_as, Some(named as i32), "{at} in\n{list}");
+        shell.args(["-c", &read, "bash", at]).stdin(list_file);
+        shell.status().expect("bash runs").code()
+    };
+    let lists = common::mount_lists(base.to_str().expect("a path in UTF-8"));
+    for (at, list, named) in &lists {
+        fs::create_dir_all(at).expect("the directory");
+        assert_eq!(named_as(at, list), Some(*named as i32), "{at} in\n{list}");
     }
+    let (at, list) = (format!("/{}", lists[1].0), &lists[1].1);
+    assert_eq!(named_as(&at, list), Some(1), "{at} in\n{list}");
+}
+
+/// The same function under a locale of UTF-8, which the script hands it from its caller, over a
+/// list that names a mount at a directory whose name holds the byte E9, no character of UTF-8,
+/// beside the character `é` of two bytes: it reads the directory as mounted, since the kernel's
+/// list writes those bytes as they stand; passed over where the host holds no locale of UTF-8.
+/// Rejects a reading that builds the kernel's spelling of the name one character of the caller's
+/// locale at a time.
+#[test]
+fn the_teardown_reads_a_name_outside_the_callers_locale_as_mounted() {
+    let locales = Command::new("locale").arg("-a").output();
+    let locales = locales.map(|out| String::from_utf8_lossy(&out.stdout).into_owned());
+    let utf8 = |name: &&str| {
+        let name = name.to_ascii_lowercase();
+        name.ends_with(".utf8") || name.ends_with(".utf-8")
+    };
+    let Some(locale) = locales
+        .as_deref()
+        .unwrap_or("")
+        .lines()
+        .find(utf8)
+        .map(str::to_owned)
+    else {
+        return eprintln!("passed over, the host holds no locale of UTF-8");
+    };
+    let script = fs::read_to_string("check.sh").expect("the script");
+    let start = script.find("\nunmounted() {\n").expect("the function");
+    let end = start + script[start..].find("\n}\n").expect("its end") + 3;
+    let dir = common::TempDir::new();
+    let base = fs::canonicalize(dir.path()).expect("the case's directory");
+    let at = base.join(std::ffi::OsStr::from_bytes(b"x\xe9\xc3\xa9y"));
+    fs::create_dir(&at).expect("the directory");
+    let mut list =
+        b"22 1 259:1 / / rw,relatime shared:1 - ext4 /dev/root rw\n36 22 0:40 / ".to_vec();
+    list.extend_from_slice(at.as_os_str().as_bytes());
+    list.extend_from_slice(b" rw - tmpfs t rw\n");
+    let list_path = dir.path().join("list");
+    fs::write(&list_path, &list).expect("the list");
+    let read = format!("{}unmounted \"$1\"", &script[start..end]);
+    let mut shell = Command::new("bash");
+    shell
+        .args(["-c", &read, "bash"])
+        .arg(&at)
+        .env("LC_ALL", &locale);
+    let status = shell
+        .stdin(File::open(&list_path).expect("the list"))
+        .status();
+    let shown = String::from_utf8_lossy(&list);
+    assert_eq!(
+        status.expect("bash runs").code(),
+        Some(1),
+        "{locale}: {shown}"
+    );
 }

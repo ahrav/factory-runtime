@@ -1,0 +1,121 @@
+#!/usr/bin/env bash
+# ./bench.sh [--against REVISION] [ARGUMENT...]: runs the workload of docs/PERFORMANCE.md on the
+# stack that ./check.sh starts, by `cargo bench --locked --bench workload` with the arguments,
+# and prints its report. With --against it lays the commit REVISION resolves to under
+# bench/<commit>/ of the cache directory of ./check.sh, once, builds that tree's own workload
+# there, and the program runs the two arms by turns. A revision with no workload is refused.
+# The trees of TREES_KEPT base arms stay there with their builds, the ones used last. A tree
+# stands under its commit's name only whole: it is laid aside, marked and moved into place, and it
+# goes by a move aside ahead of its removal; one with no mark is laid again.
+set -euo pipefail
+
+# A working value: how many trees of base arms stay in the cache, this run's among them.
+TREES_KEPT=3
+
+# The file of a tree that marks it laid whole, holding its commit.
+MARK=.bench-laid
+
+fail() {
+    echo "bench.sh: $*" >&2
+    exit 1
+}
+
+# remove_tree moves the entry $1 of bench/ in the cache aside, to a name that is no commit's, and
+# removes it there without crossing a file system, so a removal cut short leaves no part of a tree
+# under a commit's name. An entry that is gone already is no fault.
+remove_tree() {
+    local aside=$CACHE/bench/.gone.$1.$$.$RANDOM
+    mv -T -- "$CACHE/bench/$1" "$aside" 2>/dev/null || [ ! -e "$CACHE/bench/$1" ] || return 1
+    [ ! -e "$aside" ] || rm -rf --one-file-system -- "$aside"
+}
+
+# keep_trees marks the tree of the commit $1 as used now, and removes each other commit's tree
+# under bench/ of the cache but the TREES_KEPT - 1 used last, with its build and without crossing
+# a file system, and what a removal cut short left aside. A directory there whose name is no
+# commit's stays; a tree that does not go is named, and the run goes on. The listing is read by
+# whole names, and where it fails no tree is pruned.
+keep_trees() {
+    local entry name kept=1 list entries=()
+    touch -- "$CACHE/bench/$1"
+    list=$(mktemp) && find "$CACHE/bench" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %f\0' |
+        sort -zrn >"$list" && mapfile -t -d '' entries <"$list" || {
+        rm -f -- "$list"
+        echo "bench.sh: the trees in $CACHE/bench were not pruned" >&2
+        return 0
+    }
+    rm -f -- "$list"
+    for entry in "${entries[@]}"; do
+        name=${entry#* }
+        if [[ $name == .gone.* ]]; then
+            rm -rf --one-file-system -- "$CACHE/bench/$name" 2>/dev/null || true
+            continue
+        fi
+        [[ $name =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ && $name != "$1" ]] || continue
+        if [ "$kept" -lt "$TREES_KEPT" ]; then
+            kept=$((kept + 1))
+        else
+            remove_tree "$name" ||
+                echo "bench.sh: the tree of $name in $CACHE/bench was not removed" >&2
+        fi
+    done
+}
+
+# The caller's relative paths are read against the caller's directory, before the cd, and
+# ./check.sh gets them absolute.
+CACHE=${FACTORY_RUNTIME_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/factory-runtime}
+case $CACHE in /*) ;; *) CACHE=$PWD/$CACHE ;; esac
+export FACTORY_RUNTIME_CACHE=$CACHE
+case ${TMPDIR:-} in /* | '') ;; *) export TMPDIR=$PWD/$TMPDIR ;; esac
+case ${RUSTC:-} in /* | '') ;; */*) export RUSTC=$PWD/$RUSTC ;; esac
+args=("$@")
+for ((at = 0; at < ${#args[@]}; at++)); do
+    [ "${args[at]}" != --against ] || [ "$at" -eq 0 ] || fail "--against goes first"
+    if [ "$at" -gt 0 ] && [ "${args[at - 1]}" = --example ]; then
+        case ${args[at]} in /*) ;; *) args[at]=$PWD/${args[at]} ;; esac
+    fi
+done
+set -- ${args[@]+"${args[@]}"}
+cd "$(dirname "$0")"
+
+base=()
+if [ "${1:-}" = --against ]; then
+    [ $# -ge 2 ] || fail "--against takes a revision"
+    revision=$2
+    shift 2
+    commit=$(git rev-parse --verify --quiet "$revision^{commit}") ||
+        fail "the revision $revision names no commit"
+    git cat-file -e "$commit:benches/workload" 2>/dev/null ||
+        fail "the revision $revision ($commit) holds no workload"
+    tree=$CACHE/bench/$commit
+    # A tree that holds no mark of its commit is no whole tree of it: it goes, and is laid again.
+    if [ -e "$tree" ] && [ "$(cat -- "$tree/$MARK" 2>/dev/null)" != "$commit" ]; then
+        remove_tree "$commit" || fail "the tree of $commit stands with no mark and was not removed"
+    fi
+    if [ ! -d "$tree" ]; then
+        mkdir -p -- "$CACHE/bench"
+        partial=$(mktemp -d "$tree.XXXXXX")
+        trap 'rm -rf -- "$partial"' EXIT
+        git archive "$commit" | tar -x -C "$partial"
+        # A path of the revision's own where the mark goes would be overwritten, or followed.
+        [ ! -e "$partial/$MARK" ] && [ ! -L "$partial/$MARK" ] ||
+            fail "the revision $revision ($commit) holds the path $MARK"
+        printf '%s\n' "$commit" >"$partial/$MARK"
+        # A run beside this one may have laid the tree first; its tree stands.
+        mv -T -- "$partial" "$tree" 2>/dev/null || [ -d "$tree" ] ||
+            fail "the tree of $commit was not laid"
+        rm -rf -- "$partial"
+        trap - EXIT
+    fi
+    keep_trees "$commit"
+    # The base arm's harness, built in its own tree, where its build stays while the tree does; a
+    # target directory of the caller's would hold one binary for both arms. The diagnostics go
+    # to the error stream.
+    program=$(cd "$tree" && CARGO_TARGET_DIR=$tree/target cargo bench --locked --bench workload \
+        --no-run --message-format=json-render-diagnostics |
+        grep -F '"kind":["bench"]' | sed -n 's/.*"executable":"\([^"]*\)".*/\1/p' | tail -n 1) ||
+        fail "the workload of $commit did not build"
+    [ -n "$program" ] || fail "the workload of $commit did not build"
+    base=(--base "$commit" --base-run "$program")
+fi
+
+exec ./check.sh cargo bench --locked --bench workload -- ${base[@]+"${base[@]}"} "$@"

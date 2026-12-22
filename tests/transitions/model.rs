@@ -678,7 +678,7 @@ fn may_start(b: &Duty, (event, t): (&Event, SystemTime), a: &Duty) -> Result<(),
     }
     Ok(())
 }
-/// Group 4, the model's own steps, on read-outs written by hand from the parent's table: an
+/// Group 5, the model's own steps, on read-outs written by hand from the parent's table: an
 /// allowed step of each kind is accepted and counted, and a step against each statement is
 /// refused by that statement's name, as is a state outside the four and a count of 0. Rejects a
 /// model that allows everything, and one that counts what it never judged.

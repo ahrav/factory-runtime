@@ -1,8 +1,9 @@
 //! The connection to a Temporal server that the caller names.
 //!
 //! A [`Target`] holds an address and a namespace. [`Target::from_env`] reads them from
-//! `TEMPORAL_ADDRESS` and `TEMPORAL_NAMESPACE` and fails by name where one is unset: it reads no
-//! configuration file and has no default address, so a caller reaches no server it did not name.
+//! `TEMPORAL_ADDRESS` and `TEMPORAL_NAMESPACE` and fails by name where one is unset, empty or not
+//! Unicode: it reads no configuration file and has no default address, so a caller reaches no
+//! server it did not name.
 
 use std::{fmt, time::Duration};
 
@@ -12,6 +13,8 @@ use temporalio_client::{
 
 pub(crate) const ADDRESS_VAR: &str = "TEMPORAL_ADDRESS";
 pub(crate) const NAMESPACE_VAR: &str = "TEMPORAL_NAMESPACE";
+/// A working value: how long each try of a TCP connection to the server may take, behind the
+/// resolution of its host's name; a host with addresses of two families can take a try of each.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// A server's address and a namespace on it.
@@ -31,7 +34,9 @@ pub enum Error {
     /// `TEMPORAL_ADDRESS` is not `host:port`. The refused value can hold a user name and a
     /// password, so the error neither carries nor prints it.
     Address,
-    /// The server at the address did not accept the connection.
+    /// No connection was made to the server at the address within the 10 seconds of
+    /// `CONNECT_TIMEOUT` a try, its host's name did not resolve, or the server refused the client's
+    /// first call or did not begin its answer within the SDK's default deadline of 30 seconds.
     Connect(String, ClientConnectError),
 }
 
@@ -41,13 +46,38 @@ impl fmt::Display for Error {
             Error::Unset(var) => write!(f, "{var} is unset, empty or not Unicode"),
             Error::Address => write!(f, "{ADDRESS_VAR} is not an address of the form host:port"),
             Error::Connect(address, e) => {
-                write!(f, "no connection to the Temporal server at {address}: {e}")
+                write!(
+                    f,
+                    "no connection to the Temporal server at {address}: {}; the commands need a \
+                     server that listens at the address {ADDRESS_VAR} names",
+                    plain(e)
+                )
             }
         }
     }
 }
 
 impl std::error::Error for Error {}
+
+/// Why no connection stands, in plain words: the library prints its cause as one error inside
+/// another, so this reads the innermost cause, and the message of a server's answer that holds
+/// none, with each control character of the message escaped.
+fn plain(e: &ClientConnectError) -> String {
+    let mut cause: &dyn std::error::Error = e;
+    if let ClientConnectError::SystemInfoCallError(status) = e {
+        if std::error::Error::source(status).is_none() {
+            return match status.message() {
+                "" => status.code().description().to_owned(),
+                message => message.escape_debug().to_string(),
+            };
+        }
+        cause = status;
+    }
+    while let Some(inner) = cause.source() {
+        cause = inner;
+    }
+    cause.to_string()
+}
 
 impl Target {
     /// Reads the target from `TEMPORAL_ADDRESS` and `TEMPORAL_NAMESPACE`.
@@ -102,7 +132,15 @@ impl Target {
             .build())
     }
 
-    /// Connects a client to the address, bound to the namespace.
+    /// Connects a client to the address, bound to the namespace. The connection is plain, with no
+    /// TLS, and to the one address given, with no balancing over the addresses its host resolves
+    /// to. The 10 seconds of `CONNECT_TIMEOUT` bound each try of the TCP connection alone, behind
+    /// the name's resolution; the SDK's default deadline of 30 seconds bounds the client's first
+    /// call until the server's answer begins, so a server that takes the connection and does not
+    /// answer ends the future with [`Error::Connect`], and one that begins its answer and stalls
+    /// its body holds the future. The caller polls the future under a Tokio runtime with its I/O
+    /// and time drivers enabled (`Builder::enable_all`, as `#[tokio::main]` does), as the SDK's
+    /// client requires: without them the transport panics.
     pub async fn connect(&self) -> Result<Client, Error> {
         let options = ClientOptions::new(self.namespace.clone()).build();
         Client::connect(self.connection_options()?, options)
@@ -134,12 +172,16 @@ mod tests {
 
     #[test]
     fn refuses_by_name_a_variable_that_is_unset_or_empty() {
-        let cases: [(Vars, &[&str]); 4] = [
+        let cases: [(Vars, &[&str]); 5] = [
             (&[], &["TEMPORAL_ADDRESS", "TEMPORAL_NAMESPACE"]),
             (&[("TEMPORAL_NAMESPACE", "ns")], &["TEMPORAL_ADDRESS"]),
             (
                 &[("TEMPORAL_ADDRESS", "127.0.0.1:7233")],
                 &["TEMPORAL_NAMESPACE"],
+            ),
+            (
+                &[("TEMPORAL_ADDRESS", ""), ("TEMPORAL_NAMESPACE", "ns")],
+                &["TEMPORAL_ADDRESS"],
             ),
             (
                 &[
@@ -234,7 +276,40 @@ mod tests {
         assert_eq!(options.target.as_str(), "http://h.example:7233/");
         assert!(options.tls_options.is_none());
         assert!(options.dns_load_balancing.is_none());
-        assert_eq!(options.connect_timeout, Some(CONNECT_TIMEOUT));
+        // The 10 seconds are those of connect's documentation.
+        assert_eq!(options.connect_timeout, Some(Duration::from_secs(10)));
+    }
+
+    /// A server's answer to the connection's first call that holds no cause of its own is named
+    /// by its message, and by the code's description, the client library's, where the message
+    /// is empty. Rejects the answer printed in its debug form, which names the library's types,
+    /// a line with nothing as its cause, and a server's line break or escape that reaches the
+    /// terminal.
+    #[test]
+    fn a_servers_answer_with_no_cause_of_its_own_is_named_in_plain_words() {
+        use temporalio_client::tonic::{Code, Status};
+        let refused = |message| {
+            let answer =
+                ClientConnectError::SystemInfoCallError(Status::new(Code::Unavailable, message));
+            Error::Connect("h.example:7233".to_owned(), answer).to_string()
+        };
+        assert_eq!(
+            refused("the frontend starts"),
+            "no connection to the Temporal server at h.example:7233: the frontend starts; the \
+             commands need a server that listens at the address TEMPORAL_ADDRESS names"
+        );
+        assert_eq!(
+            refused(""),
+            "no connection to the Temporal server at h.example:7233: The service is currently \
+             unavailable; the commands need a server that listens at the address \
+             TEMPORAL_ADDRESS names"
+        );
+        assert_eq!(
+            refused("busy\nfactory-runtime: \x1b[2J"),
+            "no connection to the Temporal server at h.example:7233: busy\\nfactory-runtime: \
+             \\u{1b}[2J; the commands need a server that listens at the address TEMPORAL_ADDRESS \
+             names"
+        );
     }
 
     #[tokio::test]

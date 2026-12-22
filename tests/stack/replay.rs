@@ -117,15 +117,35 @@ fn taken(events: &[HistoryEvent]) -> bool {
 }
 
 /// The process id of the worker that completed each workflow task of `events`, in their order. A
-/// worker names itself to the engine as its process id, `@` and its host.
+/// worker names itself to the engine as its process id, `@` and its host. A completed task with no
+/// attributes fails the reading.
 fn completed_by(events: &[HistoryEvent]) -> Vec<&str> {
     let tasks = events.iter().filter_map(|event| match &event.attributes {
         Some(Attributes::WorkflowTaskCompletedEventAttributes(completed)) => {
             completed.identity.split('@').next()
         }
+        None if event.event_type() == EventType::WorkflowTaskCompleted => {
+            panic!(
+                "the completed task of event {} has no attributes",
+                event.event_id
+            )
+        }
         _ => None,
     });
     tasks.collect()
+}
+
+/// Rejects a reading that passes over a completed workflow task with no attributes, under which
+/// such a task reads as no task, and the tasks behind it as their neighbours'.
+#[test]
+#[should_panic(expected = "the completed task of event 4 has no attributes")]
+fn a_completed_task_with_no_attributes_fails_the_reading() {
+    let event = HistoryEvent {
+        event_id: 4,
+        event_type: EventType::WorkflowTaskCompleted as i32,
+        ..Default::default()
+    };
+    completed_by(&[event]);
 }
 
 /// Resets the update's sticky task queue through the client, so that the server hands the next
@@ -240,6 +260,14 @@ async fn run(id: &'static str, first: &Path, second: &Path) -> Ran {
     let result = case.result(id);
     assert_eq!(result.outcome, Outcome::Completed, "{id}");
     assert_eq!(result.answered_by.as_deref(), Some(OWNER), "{id}");
+    // The evidence stands in the run's own directory, held ahead of the replacement below.
+    let own = case.path(&format!("runs/{id}"));
+    let evidence = result.evidence.as_deref();
+    let held = evidence.is_some_and(|evidence| evidence.starts_with(&own));
+    assert!(
+        held,
+        "{id}: the evidence {evidence:?} stands outside its run"
+    );
     let text = fs::read_to_string(case.path("result.json")).expect("read the result");
     let directory = case.dir.path().to_str().expect("a UTF-8 path");
     let result = text.replace(directory, "<directory>").replace(id, "<id>");
@@ -304,7 +332,7 @@ async fn an_update_ends_under_the_other_build_with_its_history_replayed() {
 /// the case reads, or under none: the case would run the head alone and pass.
 #[test]
 fn the_command_hands_the_program_on_in_the_variable_the_case_reads() {
-    let command = Path::new(env!("CARGO_MANIFEST_DIR")).join("check.sh");
+    let command = common::tree().join("check.sh");
     let command = fs::read_to_string(command).expect("read check.sh");
     let handed = format!("export {EARLIER}=$scratch/earlier-factory-runtime\n");
     assert!(

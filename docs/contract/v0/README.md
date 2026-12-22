@@ -1,9 +1,10 @@
 # The fixtures of the contract at `version` 0
 
-Request and result files that read as [the contract's document](../v0.md) states, for a party that
-writes a client of its own. `tests/formats.rs` holds each file to the runtime's own readers, in
-`each_fixture_of_the_contract_reads_as_its_place_says`, so a reader in another language can be
-held to the same files.
+Request, result and limits' files that read as [the contract's document](../v0.md) states, for a
+party that writes a client of its own. `tests/formats.rs` holds each file to the runtime's own
+readers, in `each_fixture_of_the_contract_reads_as_its_place_says` and
+`each_limits_fixture_of_the_contract_reads_as_its_place_says`, so a reader in another language
+can be held to the same files.
 
 A file's place says how it reads:
 
@@ -12,6 +13,9 @@ A file's place says how it reads:
   field `<field>`, as parts 2 and 3 of the document state.
 - `request/not-an-object/` and `result/not-an-object/`: the reader refuses the file as no JSON
   object, with no field named.
+- `limits/accepted/`, `limits/refused/<field>/` and `limits/not-an-object/`: the same for the
+  limits' file of part 10, held by `each_limits_fixture_of_the_contract_reads_as_its_place_says`;
+  a field of an entry is named as `limits[<n>].<field>`, the first entry's `n` being 0.
 
 `request/accepted/` holds a request with its `owner` and `successor` and one with neither, whose
 address a holders file resolves.
@@ -36,7 +40,8 @@ one, is held to the results from this directory by:
         your-reader "$file" && echo "taken, where the contract refuses it: $file"
     done
 
-The files hold no repeated field: many JSON parsers keep one value of a repeated name, and a
-reader built on one cannot refuse it as the runtime's does. They hold none of the rules that need
-a file system or a server either: the paths against the runtime's directories (part 2), the files
-beside the result (part 4) and the commands (part 6).
+Four files, each named `repeated.json`, hold a repeated field. Many JSON parsers keep one value of
+a repeated name, and a reader built on one takes these four where the runtime's refuses them; a
+parser that reports each occurrence, as `jq --stream` does, can refuse them. The files hold none
+of the rules that need a file system or a server: the paths against the runtime's directories
+(part 2), the files beside the result (part 4) and the commands (part 6).
