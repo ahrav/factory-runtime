@@ -10,7 +10,7 @@
 
 use super::*;
 use crate::update::record::Read;
-use crate::workflow::{acted, read};
+use crate::workflow::{acted, read, why};
 use temporalio_common::data_converters::{
     ActivityExecutionDecodeHint, DataConverter, SerializationContextData,
 };
@@ -18,7 +18,7 @@ use temporalio_common::error::{OutgoingActivityError, OutgoingError};
 use temporalio_common::protos::temporal::api::enums::v1::TimeoutType;
 use temporalio_common::protos::temporal::api::failure::v1::failure::FailureInfo;
 use temporalio_common::protos::temporal::api::failure::v1::{
-    ActivityFailureInfo, CanceledFailureInfo, Failure, TimeoutFailureInfo,
+    ActivityFailureInfo, ApplicationFailureInfo, CanceledFailureInfo, Failure, TimeoutFailureInfo,
 };
 use temporalio_sdk::ActivityExecutionError;
 
@@ -177,4 +177,30 @@ fn a_run_the_runner_lost_ends_unknown() {
         read(Err(reported_by(read_by))),
         Read::Unknown(reason.to_owned())
     );
+}
+
+/// At the bound, a laying's reason is the application failure's message under the timeout, or the
+/// timeout's message when the application failure's message is empty.
+#[test]
+fn a_laying_ended_at_its_bound_gives_the_reason_of_its_last_try() {
+    let refused = "/updates/assignments/ada: Permission denied (os error 13)";
+    for (own, expected) in [(refused, refused), ("", "activity ScheduleToClose timeout")] {
+        let application = Failure {
+            message: own.to_owned(),
+            failure_info: Some(FailureInfo::ApplicationFailureInfo(
+                ApplicationFailureInfo::default(),
+            )),
+            ..Default::default()
+        };
+        let timeout = Failure {
+            message: "activity ScheduleToClose timeout".to_owned(),
+            cause: Some(Box::new(application)),
+            failure_info: Some(FailureInfo::TimeoutFailureInfo(TimeoutFailureInfo {
+                timeout_type: TimeoutType::ScheduleToClose as i32,
+                last_heartbeat_details: None,
+            })),
+            ..Default::default()
+        };
+        assert_eq!(why(&attempt(timeout, false)), expected, "{own:?}");
+    }
 }

@@ -608,17 +608,17 @@ async fn handed<T>(
     }
 }
 
-/// Why an activity of the workflow's own ended with no success, in the words its last failure
-/// carries: the innermost cause's message, which is the activity's own error behind a timeout
-/// that ended its tries, else the failure's.
+/// The activity's reason: the deepest nonempty message in the failure chain.
 fn why(error: &ActivityExecutionError) -> String {
-    let mut message = error.failure().map(|failure| failure.message.clone());
+    let mut message = error.failure().map(|failure| failure.message.as_str());
     let mut cause = error.cause();
     while let Some(inner) = cause {
-        message = Some(inner.failure().message.clone());
+        let said = Some(inner.failure().message.as_str()).filter(|m| !m.is_empty());
+        message = said.or(message);
         cause = inner.cause();
     }
-    message.unwrap_or_else(|| error.to_string())
+    let said = message.filter(|m| !m.is_empty());
+    said.map_or_else(|| error.to_string(), str::to_owned)
 }
 
 /// `acted` reads how an install or an application ended: its evidence where the activity
