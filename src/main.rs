@@ -76,7 +76,8 @@ that fails for a while, as where the file system refuses its write, is tried aga
 deadline that bounds it, the reply's with no bound. On SIGTERM, SIGINT or SIGHUP the worker
 takes no new task, waits for the commands it runs and ends at status 0. The worker reads the
 holders file once, at its start, and resolves from it the address of a request that names no
-owner and successor.
+owner and successor. A mode handed to a create call short of an owner bit the worker needs, by
+the umask its thread reports, fails the operation ahead of the entry.
 request: waits for the update's end up to the request's deadline and 12 seconds more and prints
 its outcome with the result's path: it ends at 0 where the result reads completed, at 1 where it
 reads failed, and at 3, no outcome of this run, where it started nothing, its start got no
@@ -946,6 +947,7 @@ fn refusal(e: WorkflowUpdateError) -> Result<String, WorkflowUpdateError> {
 /// handler's refusal where the query failed, is printed as it stands.
 /// Where the record carries no request that reads, or `Request::is_result` tells `out` as that
 /// request's result, which the reply lays once, it ends at status 1 ahead of any staging.
+/// So it does where `Request::in_trees` places `out` in the runtime's trees, or cannot tell.
 async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
     let name = out.file_name().ok_or("the --out path names no file")?;
     let (_, client) = connect().await?;
@@ -959,6 +961,25 @@ async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
              choose a separate output file",
             out.display()
         ));
+    }
+    let inside = request.in_trees(out).map_err(|e| {
+        format!(
+            "{}: not compared with the directories the runtime writes beside the result of \
+             request {id}: {e}; no record was written",
+            out.display()
+        )
+    })?;
+    if inside {
+        return Err(format!(
+            "{}: --out lies in a directory the runtime writes beside the result of request \
+             {id}; no record was written; choose a separate output file",
+            out.display()
+        ));
+    }
+    if factory_runtime::update::staging_name(out) {
+        let reserved = "a name the runtime reserves for its staging files; no record was written; \
+                        choose a separate output file";
+        return Err(format!("{}: {reserved}", out.display()));
     }
     replace(out, name, request.result(), &text).map(|()| ExitCode::SUCCESS)
 }
