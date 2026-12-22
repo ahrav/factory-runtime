@@ -162,8 +162,9 @@ and the package's own artifacts; it lays the commit's tree by `git archive` in t
 scratch directory, which the command's teardown removes, so that an archive or an extraction
 that a killed command leaves behind writes nothing a later run reads, and builds
 `cargo build --locked --bin factory-runtime` by the head's pinned toolchain, with the target and
-the build directory both set to that directory and the build's target named as the compiler's
-host, the `host` of `rustc -vV`. So the earlier build is one for the machine the command runs
+the build directory both set to that directory, the build's target named as the compiler's
+host, the `host` of `rustc -vV`, and the commit's id in `FACTORY_RUNTIME_COMMIT`, which a build
+of the program names as its own. So the earlier build is one for the machine the command runs
 on, and cargo lays it in the same place, whatever build target the caller's `CARGO_BUILD_TARGET`
 or a configuration file names for the head's; under a named target cargo gives a caller's
 `RUSTFLAGS` to the program's own units and to no build script. The kernel ends each of the

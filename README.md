@@ -226,9 +226,11 @@ nothing. A start of an attempt that the host refuses, for want of a thread, is a
 and runs nothing later, and an attempt whose work begins once the time the engine allowed it
 has passed, counted on the worker's monotonic clock from the work's arrival, starts no command.
 What an applier or a verifier prints stays in `output.log` in its attempt's directory,
-`runs/<id>/apply/attempt-<n>` or `runs/<id>/verify/attempt-<n>` beside the result. Where a
+`runs/<id>/apply/attempt-<n>` or `runs/<id>/verify/attempt-<n>` beside the result, behind one line
+of the runner's. Where a
 command ends above status 0 or writes no evidence, its stage's failure in the engine's history
-holds the command's end and that file's path, and no line of the output.
+and the worker's line on its standard error hold the command's end and that file's path, and no
+line of the output ("Operating a worker").
 The worker kills the process group of an applier or a verifier that reaches its 60
 seconds, so a hung script holds the worker no longer; an applier stopped there can leave the
 target changed in part, and a process that left the script's group runs on. A script's work ends
@@ -653,6 +655,46 @@ changed with that file named, and a record outside a safe pause with the open it
 closing duty and an action of unknown end that no read behind it settled among them. It
 starts nothing and changes no file. [docs/MIGRATION.md](docs/MIGRATION.md) gives the layout,
 what a checkpoint carries, each line, and what a safe pause is.
+
+## Operating a worker
+
+1. **What to read for a failed update.** The result names the failed stage and, behind an
+   application, its effect. For each attempt that failed, the worker that ran it wrote one line on
+   its standard error, `factory-runtime: request <id>: <what> failed at attempt <n>: <why>`:
+   `lay`, `resolve` and `reply` are the runtime's own writes, numbered by the engine's attempt, and
+   `tried no more` marks one that no try cures; `install`, `apply` and `verify` are the scripts',
+   numbered by the attempt's directory `runs/<id>/<what>/attempt-<n>` beside the result, whose
+   `output.log` holds what the script printed behind one line with the worker's process id and
+   working directory. `record` shows each action's outcome and each refused answer's reason.
+2. **A worker's restart.** Stop it by SIGTERM, SIGINT or SIGHUP and wait longer than 60 seconds
+   ahead of any kill: it takes no new task, reports the scripts it runs and ends at status 0. An
+   open update waits for the next worker of the namespace, which replays its history: its
+   instructions and the answers the server took stand, and a deadline that passed meanwhile takes
+   effect in that worker's first task on it. A worker that is killed loses the outcome of the
+   scripts it ran: the open application ends `unknown`, and the target is read ahead of anything
+   else.
+3. **The server's restart.** A worker that waits polls again by itself and needs no restart. An
+   application that ends while the server is away is lost to it, as at a kill, and a `request`
+   that waits ends at status 3 with the outcome not known.
+4. **Several workers of one namespace.** Any of them takes any task of any update, so each is
+   started with the same two commands and the same holders file, and reaches the requests'
+   directories at the same paths. An update's lines spread over the workers that ran its attempts,
+   and the first line of an attempt's `output.log` names the worker's process.
+5. **Another build.** `factory-runtime --version`, the worker's line at its start and the build id
+   at the engine name the build: the version, and behind a `+` the commit where the build was
+   given one. The runtime promises to replay an update's history only on the build that wrote it,
+   and the build id keeps no update to one build: the engine hands a task to whichever worker
+   polls. So let the open updates end, then stop every worker of the namespace, and start the
+   other build's.
+6. **Ending an update.** An update ends by its reply or by its deadlines; no command withdraws it.
+   A termination or a cancel request that a client of the server sends ends it with no reply and
+   stops no script that runs, so the target can still change behind it, and `request` ends at
+   status 3.
+7. **The engine's own view.** An update is the workflow of type `DashboardUpdate` whose id is the
+   request's, on the task queue `factory-runtime-dashboard-update`; a worker's identity there is
+   `<process id>@<host name>`, and its build id is the one above. The engine ends an update with
+   no reply in four ways: terminated, cancelled, timed out, and failed, where its reply's attempts
+   failed. These names stand outside the contract (its part 7).
 
 ## What the runtime owns
 
