@@ -637,6 +637,57 @@ fn a_resume_whose_installs_all_failed_takes_no_further_version_and_ends_with_no_
     ends_with_no_reply(&resumed(&awaiting(), "10", &course), 2, NO_RETURN);
 }
 
+/// A duty that was resumed once, whose install returned and whose answer is awaited, is read out
+/// and in as an export does and resumed again. The first resume's returned install says nothing
+/// of the installation the duty goes to now: a transfer, the duty's deadline's handoff and a
+/// result wait until an install behind the second resume has returned, and each follows that
+/// return. Rejects a wait that reads the entries from the first resume's application, which
+/// finds the first one's return and holds nothing.
+#[test]
+fn a_second_resume_waits_for_the_return_of_an_install_of_its_own() {
+    let first = [
+        (None, "10.500"),
+        (Some(installed(2, returned())), "10.750"),
+        (Some(found(3, "absent")), "11"),
+        (Some(laid("ada", 2)), "11.500"),
+    ];
+    let paused = resumed(&awaiting(), "10", &first);
+    record::safe_pause(&paused).expect("the answer is awaited");
+    let set = paused.read_out();
+    let back = |at| (Some(installed(5, returned())), at);
+    let open = install(5, 3, false);
+
+    let transfer = |history: &[_]| {
+        let mut record = resumed(&set, "12", history);
+        let judged = record.transfer("kai", 3, moment(&t("13")));
+        (record, judged)
+    };
+    let (held, judged) = transfer(&[(None, "12.500")]);
+    let line = "the duty resumes at version 3 and takes no other until its install returns: \
+        action 5 (install) reads open";
+    assert_eq!(judged, Err(line.to_owned()));
+    stands(&held, 3, Some("ada"), std::slice::from_ref(&open));
+    let (moved, judged) = transfer(&[(None, "12.500"), back("12.750")]);
+    assert_eq!(judged, Ok(()));
+    stands(&moved, 4, Some("kai"), &[install(7, 4, false)]);
+
+    let duty = [(None, "19.500"), (None, "20"), back("21")];
+    let held = resumed(&set, "19", &duty[..2]);
+    stands(&held, 3, Some("ada"), std::slice::from_ref(&open));
+    let handed = resumed(&set, "19", &duty);
+    stands(&handed, 4, Some("lin"), &[install(6, 4, false)]);
+
+    let request = |end| [(None, "119.500"), (None, "120"), end];
+    let held = resumed(&set, "119", &request(back("121"))[..2]);
+    stands(&held, 3, Some("lin"), &[open]);
+    for (end, why) in [(refusal(5), REFUSED), (failure(5), NO_RETURN)] {
+        let ended = resumed(&set, "119", &request((end, "121")));
+        ends_with_no_reply(&ended, 3, why);
+    }
+    let closing = resumed(&set, "119", &request(back("121")));
+    stands(&closing, 4, None, &[install(6, 4, true)]);
+}
+
 /// The duty that moved to `kai` under version 2 and whose three installs there ended `failed`
 /// keeps its timers alone. A resume takes it as it takes every open duty: it enters its
 /// application of unknown end for `kai` under version 2, raises version 3 for him, and opens that
