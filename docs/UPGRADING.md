@@ -79,7 +79,9 @@ From the present build to the next one:
    worker of the present build polls it: steps 1 and 2 cover the requests the factory sent, and
    an update that another client of the namespace started stands open beside them. The
    runtime has no command that lists either; where the factory cannot read both, the move
-   waits.
+   waits. Where the read finds an update open, the move goes back to step 2: a worker of the
+   present build starts once more, the one exception to the hold above, and carries the update
+   to its end, and this step is taken anew.
 4. The workers of the next build start, as the README starts one:
 
        factory-runtime worker --apply "sh apply.sh" --verify "sh verify.sh"
