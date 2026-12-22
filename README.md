@@ -584,6 +584,34 @@ small adapter, pinned to a runtime release, connects a factory to the runtime.
 - Mandatory infrastructure carries OSI-approved licenses. Each release documents its pinned versions
   and their licenses.
 
+## Limits
+
+Each limit of this release stands where its value is stated; this index names that place and
+states no value.
+
+- The bytes of a request file and of a request's `id`: part 2 of
+  [docs/contract/v0.md](docs/contract/v0.md), its first paragraph and its table.
+- The seconds of the two deadlines: part 2, the table's `duty_deadline_seconds` and
+  `deadline_seconds`.
+- The bytes of a verifier's item `- revision: ` or `- found: `: part 4, the verifier's
+  instruction.
+- A command's seconds, its heartbeat, and the attempts of an install, an application, a read, a
+  laying, a reply and a resolution: part 5, "The time and the attempts".
+- The bound of the close's install and read: part 5, "The close".
+- How many activities a worker runs at once: part 5, "How many at once".
+- The seconds of one dial of the server: part 6, "The two environment variables".
+- A workflow task's timeout behind a worker's stop: part 6, "`worker`", and "The worker and its
+  stop" above.
+- The bytes of a result that `request` reads at the result's path: part 6, "`request`".
+- A limits' file's `spare_seconds`: part 10.
+- The call timeout of `transfer` and the count of transfers of one duty: "The authority version
+  and the transfer" above, which part 7 puts outside the contract.
+- The call timeout of `record` and the bytes of its read-out: "The record" above, which part 7
+  puts outside the contract.
+- The platforms: "Checks" below and [docs/VERSIONS.md](docs/VERSIONS.md).
+- The ports of the local stack and the characters of its scratch directory's path: "Checks"
+  below.
+
 ## Checks
 
 One command runs the checks and the tests on a local stack, from the top directory:
