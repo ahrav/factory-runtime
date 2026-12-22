@@ -170,6 +170,22 @@ async fn completes_behind(id: &str, dir: &str, closed: Closed) {
         .collect();
     let once = [["apply", "completed"], ["verify", "completed"]];
     assert_eq!(ended, once.map(|e| e.map(str::to_owned)), "{closed}");
+    // One line an attempt, not one a making (issue #156): behind its start's line the worker
+    // says a failed try of the laying or of the reply, which the engine makes again, and nothing
+    // of an action whose refused makings were ridden out inside its one attempt. Rejects a
+    // worker that writes a line for each refused making.
+    let lines = case.worker_log(1, until).await;
+    let behind = lines.strip_prefix(&serves(&case));
+    let behind = behind.unwrap_or_else(|| panic!("the start's line: {lines}"));
+    let tried_again = |line: &&str| {
+        ["lay", "reply"].iter().any(|write| {
+            line.starts_with(&format!(
+                "factory-runtime: request {id}: {write} failed at attempt "
+            ))
+        })
+    };
+    let other: Vec<&str> = behind.lines().filter(|line| !tried_again(line)).collect();
+    assert!(other.is_empty(), "{other:?}");
 }
 
 /// Group 1, the reply, critical: the result's directory takes no name from the answer on, for 5

@@ -1571,6 +1571,48 @@ fn an_attempts_log_begins_with_the_runners_line_and_a_failure_carries_the_comman
     );
 }
 
+/// Tells this test binary, run again as a child, the stage's directory of a run that it makes
+/// from the working directory it was started in.
+const MADE_CWD: &str = "FACTORY_RUNTIME_TEST_MADE_CWD";
+
+/// The runner's line names its working directory with each control character escaped, so it
+/// stays the log's first line: a child that works in a directory whose name holds a line feed
+/// and an escape runs a silent command, and its log is that one line, written here by hand with
+/// the child's process id. Rejects a line that names the directory as it stands, whose line
+/// feed ends the runner's line early and opens a second one in the log.
+#[test]
+fn the_runners_line_names_a_working_directory_with_its_control_characters_escaped() {
+    if let Some(stage) = std::env::var_os(MADE_CWD) {
+        let _ = run(&words("exit 3"), "# Fail\n", Path::new(&stage));
+        std::process::exit(3);
+    }
+    let dir = TempDir::new();
+    // The kernel names a working directory by its resolved path.
+    let root = fs::canonicalize(dir.path()).expect("resolve the case's directory");
+    let cwd = root.join("a\nb\u{1b}c");
+    fs::create_dir(&cwd).expect("make the working directory");
+    let stage = root.join("stage");
+    let mut child = std::process::Command::new(std::env::current_exe().expect("this test binary"))
+        .args([
+            "--exact",
+            "the_runners_line_names_a_working_directory_with_its_control_characters_escaped",
+        ])
+        .env(MADE_CWD, &stage)
+        .current_dir(&cwd)
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .expect("run this test again as a child");
+    let pid = child.id();
+    let status = child.wait().expect("wait for the child");
+    assert_eq!(status.code(), Some(3), "the child ended with {status}");
+    let log = fs::read_to_string(stage.join("attempt-1/output.log")).expect("read the log");
+    let first = format!(
+        "the runner: the worker's process {pid}, in the working directory {}/a\\nb\\u{{1b}}c\n",
+        root.display()
+    );
+    assert_eq!(log, first);
+}
+
 /// A command that cannot start ends with its reason: one with no word reaches no start and lays
 /// nothing, and a program that does not stand leaves in the attempt's output log, behind the
 /// runner's first line, one with the program and the cause, and no argument. A directory that
