@@ -55,12 +55,14 @@
 //! stage or the holder's turn. An action that the record no longer names is left to run, and its
 //! end counts for nothing.
 //!
-//! The worker kills the process group of an applier or a verifier at the command's end and
-//! where its command runs for 60 seconds, so a command that hangs runs no longer than that, also
-//! behind a close's step that ended at its bound; an application stopped there ends `unknown`,
-//! since it can have changed the target in part. A process of a command's group takes no step of
-//! its own behind the report of the command's end, and the worker waits for the command's own
-//! process alone. The syncs behind a command have no bound of their own.
+//! The worker sends SIGKILL to the process group of an applier or a verifier at the command's
+//! end and where the command's limit ends, also behind a close's step that ended at its bound: the
+//! limit is what is left of the attempt's 60 seconds when the making that starts the command
+//! begins, counted on the runner's own timer from behind the command's start; the time of an
+//! application's take of its hold, ahead of its first making, is not taken off. An application so
+//! stopped ends `unknown`, since it can have changed the target in part. A process of a command's
+//! group takes no step of its own once the signal reaches it, and the worker waits for the
+//! command's own process alone. The syncs behind a command have no bound of their own.
 
 mod activities;
 mod allocation;
@@ -157,11 +159,19 @@ fn json_data(input: &RawValue) -> Option<Vec<u8>> {
 }
 
 /// A working value: how long one attempt of an activity may run. `Activities::install`,
-/// `Activities::apply` and `Activities::verify` stop their command at it, counted from the
-/// command's start; the command line names it to its caller.
+/// `Activities::apply` and `Activities::verify` have the runner signal their command's group at
+/// what is left of it when the making that starts the command begins, the time of an application's
+/// take of its hold not taken off, counted from behind the command's start; the command line names
+/// it to its caller.
 pub const ACTIVITY_TIMEOUT: Duration = Duration::from_secs(60);
-/// A working value: how long an install, an application or a read may go with no heartbeat.
+/// A working value: how long an install or a read may go with no heartbeat that the engine
+/// records.
 const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(3);
+/// A working value: how long an application may go with no heartbeat that the engine records.
+/// The engine counts a pause of its own, of its database or of the worker's link to it, as that
+/// silence, so a shorter pause leaves a working application open, and the engine ends the
+/// application of a worker that died this long behind the last heartbeat it recorded.
+const APPLY_HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(30);
 /// A working value: how often an activity heartbeats while its process runs, and the longest
 /// the worker holds a heartbeat back; the worker takes it as its heartbeats' throttle.
 pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(1);
@@ -536,7 +546,8 @@ fn begin<'a>(
             closing,
         } => {
             let input = Act { file, version };
-            let installed = ctx.execute_activity(Activities::install, input, acts(closing));
+            let installed =
+                ctx.execute_activity(Activities::install, input, acts(closing, HEARTBEAT_TIMEOUT));
             Box::pin(async move {
                 let ended = acted(installed.await);
                 Ok(Event::Installed { number, ended })
@@ -544,7 +555,11 @@ fn begin<'a>(
         }
         Open::Apply { number, version } => {
             let input = Act { file, version };
-            let applied = ctx.execute_activity(Activities::apply, input, acts(false));
+            let applied = ctx.execute_activity(
+                Activities::apply,
+                input,
+                acts(false, APPLY_HEARTBEAT_TIMEOUT),
+            );
             Box::pin(async move {
                 let ended = acted(applied.await);
                 Ok(Event::Applied { number, ended })
@@ -553,7 +568,8 @@ fn begin<'a>(
         Open::Verify {
             number, closing, ..
         } => {
-            let verified = ctx.execute_activity(Activities::verify, file, acts(closing));
+            let verified =
+                ctx.execute_activity(Activities::verify, file, acts(closing, HEARTBEAT_TIMEOUT));
             Box::pin(async move {
                 let ended = read(verified.await);
                 Ok(Event::Verified { number, ended })
@@ -696,16 +712,17 @@ fn options(
         .build()
 }
 
-/// The options of an action on the target: one engine attempt under the heartbeat timeout,
-/// inside the close's bound from its schedule in a close, else inside the start-to-close bound.
-fn acts(closing: bool) -> ActivityOptions {
+/// The options of an action on the target: one engine attempt under the heartbeat timeout
+/// `heartbeat`, inside the close's bound from its schedule in a close, else inside the
+/// start-to-close bound.
+fn acts(closing: bool, heartbeat: Duration) -> ActivityOptions {
     let bound = if closing {
         ActivityCloseTimeouts::ScheduleToClose(CLOSE_STEP)
     } else {
         ActivityCloseTimeouts::StartToClose(ACTIVITY_TIMEOUT)
     };
     ActivityOptions::with_close_timeouts(bound)
-        .heartbeat_timeout(HEARTBEAT_TIMEOUT)
+        .heartbeat_timeout(heartbeat)
         .retry_policy(RetryPolicy::builder().maximum_attempts(1).build())
         .build()
 }

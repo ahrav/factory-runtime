@@ -1,9 +1,9 @@
 //! The result file: the one reply to a request, written once.
 
 use super::durable::{sync, Durable};
-use super::format::{check_id, refuse, Fields, FormatError, VERSION};
+use super::format::{check_id, excerpt, refuse, Fields, FormatError, VERSION};
 use super::record::Ended;
-use super::request::usable;
+use super::request::{usable, MAX_TEXT_BYTES};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read, Write};
@@ -103,9 +103,32 @@ struct Repr<'a> {
     live_adoption: &'static str,
 }
 
-/// The writer reserves this prefix for staging files in the result's directory; the request's
-/// reader names it in its refusal of a `result` that holds no file name.
+/// The writer reserves this prefix, in any ASCII letter case, for staging files in the result's
+/// directory; the request's reader names it in its refusal of a `result` that holds no file name.
 pub(crate) const STAGING: &str = ".result-staging-";
+
+/// A working value: a result's text holds at most 64 KiB. The reader reads one byte above it and
+/// the parser refuses a longer text by `text`, so the writer, which lays only what the parser
+/// accepts, lays no longer text, and each look of `request` at a result, which reads it by
+/// [`UpdateResult::read`], refuses none that the runtime laid. A result the runtime lays stays
+/// under 26 KiB: its evidence path is one the system opened, of at most 4,096 bytes, each escaped
+/// at most six times over, and its id and the name it gives hold letters, digits, `-` and `_`
+/// alone, at most 200 bytes each. It is public for the line in which `request` prints it.
+pub const RESULT_BYTES: usize = 64 * 1024;
+
+/// A working value: the writer's check of a file that stands at its path reads at most 256 KiB,
+/// and a longer file stands as another's. The longest text it checks is a holder's instruction
+/// under `assignments`, which holds the request's `change`, so the bound stands above the
+/// request's text by the room of the instruction's own lines.
+const STANDING_BYTES: usize = 256 * 1024;
+
+/// The room above the request's text bound that the longest instruction may take, beside the
+/// request's text: 4,096 bytes, the system's bound on a path, for the directory that makes the
+/// path in its item `- result: ` absolute, and 1,024 for the instruction's own lines.
+const INSTRUCTION_ROOM: usize = 4096 + 1024;
+
+const _: () = assert!(STANDING_BYTES >= MAX_TEXT_BYTES + INSTRUCTION_ROOM);
+const _: () = assert!(STANDING_BYTES >= RESULT_BYTES);
 
 /// The writer's staging names count up across every write of the process, so no two writes of
 /// one process stage under one name, also in two directories that stood at one path in turn.
@@ -113,11 +136,20 @@ static NEXT_STAGE: AtomicU64 = AtomicU64::new(0);
 
 /// Whether `path`, as spelled, ends with a file name outside the writer's staging names. A
 /// spelling that ends with `/` or `/.` names a directory and holds no result, though
-/// [`Path::file_name`] reads a name there.
+/// [`Path::file_name`] reads a name there. A name is a staging name where it begins with
+/// [`STAGING`] in any ASCII letter case, so a directory that folds case joins no result's name to
+/// a staging name of the writer's. Not told: a name that a file system's own folding joins to the
+/// prefix through a letter outside ASCII, such as `ſ` for `s`.
 pub(crate) fn holds_result(path: &Path) -> bool {
+    names_a_file(path) && !staging_name(path)
+}
+
+/// Whether `path`, as spelled, ends with a file name: not with `/` or `/.`, which name a
+/// directory.
+pub(crate) fn names_a_file(path: &Path) -> bool {
     path.file_name().is_some_and(|name| {
         let name = name.as_encoded_bytes();
-        !name.starts_with(STAGING.as_bytes()) && path.as_os_str().as_encoded_bytes().ends_with(name)
+        path.as_os_str().as_encoded_bytes().ends_with(name)
     })
 }
 
@@ -133,6 +165,28 @@ fn no_result_name(path: &Path) -> FormatError {
     FormatError::io(path, io::Error::new(ErrorKind::InvalidInput, problem))
 }
 
+/// Opens `path` for a read, a link followed, with no wait on a writer where it is a FIFO, and
+/// refuses a handle that is no regular file.
+fn open_regular(path: &Path) -> io::Result<File> {
+    use rustix::fs::{Mode, OFlags};
+    let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let file = File::from(rustix::fs::open(path, flags, Mode::empty())?);
+    if file.metadata()?.is_file() {
+        Ok(file)
+    } else {
+        let problem = "expected a regular file, or a link to one";
+        Err(io::Error::new(ErrorKind::InvalidInput, problem))
+    }
+}
+
+/// The refusal of a result's text of `found` bytes, above [`RESULT_BYTES`].
+fn too_long(found: impl std::fmt::Display) -> FormatError {
+    refuse(
+        "text",
+        format!("expected at most {RESULT_BYTES} bytes, found {found}"),
+    )
+}
+
 impl UpdateResult {
     /// Reads the result file at `path` by the request's rules, a repeated field and a string
     /// with a NUL in it refused among them. It also refuses a `failed` outcome
@@ -141,23 +195,35 @@ impl UpdateResult {
     /// outcome is `completed` or the assignment failed, and none where the application or the
     /// verification failed; evidence where the assignment failed or the effect is `unread`, and
     /// none where it is `applied` or `absent`; and an evidence path that is not absolute. A path
-    /// that ends with `/` or `/.`, or whose file name has the writer's staging prefix, gets
-    /// [`FormatError::Io`]: a staging file is no result.
+    /// that ends with `/` or `/.`, or whose file name has the writer's staging prefix in any ASCII
+    /// letter case, gets [`FormatError::Io`]: a staging file is no result.
     ///
-    /// The reader opens `path` as the caller names it and reads it whole, with no bound on its
-    /// size and no check of its type: a FIFO there blocks the read until a writer opens it, and
-    /// a symbolic link is followed. The file is the caller's to name.
+    /// The reader opens `path` as the caller names it and follows a link to a regular file; an
+    /// entry of another type, a link to one among them, gets [`FormatError::Io`] that names the
+    /// path, and a FIFO there is refused with no wait on a writer. It reads no further than one
+    /// byte above the bound of a result's text, 65,536 bytes: a longer file is refused as its text
+    /// is, by `text`, with the bound and the file's whole size. The file is the caller's to name.
     pub fn read(path: &Path) -> Result<Self, FormatError> {
         if !holds_result(path) {
             return Err(no_result_name(path));
         }
-        let bytes = fs::read(path).map_err(|source| FormatError::io(path, source))?;
+        let fail = |source| FormatError::io(path, source);
+        let file = open_regular(path).map_err(fail)?;
+        let mut bytes = Vec::new();
+        let mut head = Read::take(&file, RESULT_BYTES as u64 + 1);
+        head.read_to_end(&mut bytes).map_err(fail)?;
+        if bytes.len() > RESULT_BYTES {
+            return Err(too_long(file.metadata().map_err(fail)?.len()));
+        }
         Self::parse(&bytes)
     }
 
     /// Reads a result from the `bytes` of a file by the rules that [`read`](Self::read) states
-    /// for its text.
+    /// for its text, a text of more than 65,536 bytes refused among them, by `text`.
     pub fn parse(bytes: &[u8]) -> Result<Self, FormatError> {
+        if bytes.len() > RESULT_BYTES {
+            return Err(too_long(bytes.len()));
+        }
         let mut fields = Fields::parse(bytes)?;
         let id = fields.string("id")?;
         check_id("id", &id)?;
@@ -174,12 +240,15 @@ impl UpdateResult {
             ("failed", None) => return Err(refuse("failed_stage", "missing")),
             ("failed", Some(stage)) => match Stage::ALL.into_iter().find(|s| s.name() == stage) {
                 Some(stage) => Outcome::Failed(stage),
-                None => return Err(refuse("failed_stage", format!("unknown stage {stage:?}"))),
+                None => {
+                    let problem = format!("unknown stage \"{}\"", excerpt(&stage));
+                    return Err(refuse("failed_stage", problem));
+                }
             },
             (other, _) => {
                 return Err(refuse(
                     "outcome",
-                    format!("expected completed or failed, found {other:?}"),
+                    format!("expected completed or failed, found \"{}\"", excerpt(other)),
                 ))
             }
         };
@@ -188,7 +257,10 @@ impl UpdateResult {
             None => None,
             Some(effect) => match Effect::ALL.into_iter().find(|e| e.name() == effect) {
                 Some(effect) => Some(effect),
-                None => return Err(refuse("effect", format!("unknown effect {effect:?}"))),
+                None => {
+                    let problem = format!("unknown effect \"{}\"", excerpt(&effect));
+                    return Err(refuse("effect", problem));
+                }
             },
         };
         let evidence = fields.optional_string("evidence")?.map(PathBuf::from);
@@ -234,7 +306,7 @@ impl UpdateResult {
             other => {
                 return Err(refuse(
                     "live_adoption",
-                    format!("expected pending, found {other:?}"),
+                    format!("expected pending, found \"{}\"", excerpt(other)),
                 ))
             }
         }
@@ -256,9 +328,11 @@ impl UpdateResult {
     /// first result in place.
     ///
     /// An equal result at `path` counts as written. A different result, a file that fails to
-    /// parse as a result, and an entry other than a regular file get [`FormatError::Stands`].
-    /// A path that ends with `/` or `/.`, or a file name with the staging prefix
-    /// `.result-staging-`, gets [`FormatError::Io`] and nothing is written.
+    /// parse as a result, a file of more than 262,144 bytes, which the writer reads no further,
+    /// and an entry other than a regular file get [`FormatError::Stands`]. A result whose text
+    /// holds more than 65,536 bytes, a path that ends with `/` or `/.`, or a file name with the
+    /// staging prefix `.result-staging-` in any ASCII letter case, get their refusal, and nothing
+    /// is written.
     ///
     /// Before `Ok`, the writer syncs the result's file and then its directory. `Ok` means that
     /// the result was visible at `path` and that the syncs of its file and of its directory
@@ -276,11 +350,10 @@ impl UpdateResult {
     ///
     /// The check of the entry at `path` and its open are two steps. A party that writes in the
     /// result's directory can swap a regular file there for a FIFO or a symbolic link between
-    /// them; the open can then block on the FIFO or follow the link, and the writer reads the
-    /// file whole, with no bound on its size. The directory is the caller's, and the writer does
-    /// not defend it against such a party. It hands 600, its owner's alone, to [`Self::write_as`],
-    /// since it has no request: the kernel masks that by the umask, but not under a default ACL of
-    /// the directory, under which no final mode is stated here.
+    /// them; the open can then block on the FIFO or follow the link. The directory is the
+    /// caller's, and the writer does not defend it against such a party. It hands 600, its owner's
+    /// alone, to [`Self::write_as`], since it has no request: the kernel masks that by the umask,
+    /// but not under a default ACL of the directory, under which no final mode is stated here.
     pub fn write(&self, path: &Path) -> Result<(), FormatError> {
         self.write_as(path, 0o600)
     }
@@ -448,10 +521,11 @@ fn publish(staged: &Path, path: &Path, same: &dyn Fn(&[u8]) -> bool) -> Result<b
 
 /// Returns the handle that read a file at `path` whose bytes `same` takes as equal, or `None`
 /// where `path` is missing at lookup or open. It returns [`FormatError::Stands`], and leaves the
-/// entry in place, for bytes that `same` refuses, or an entry other than a regular file, a
-/// symbolic link among them, since the writer lays regular files alone. It returns an I/O
-/// error for any read failure and for lookup or open failures other than `NotFound`.
-/// `standing` checks the file type first by path and again on the opened handle.
+/// entry in place, for bytes that `same` refuses, a file of more than [`STANDING_BYTES`], of which
+/// it reads one byte more and no further, or an entry other than a regular file, a symbolic link
+/// among them, since the writer lays regular files alone. It returns an I/O error for any read
+/// failure and for lookup or open failures other than `NotFound`. `standing` checks the file type
+/// first by path and again on the opened handle.
 fn standing(path: &Path, same: &dyn Fn(&[u8]) -> bool) -> Result<Option<File>, FormatError> {
     match fs::symlink_metadata(path) {
         Ok(entry) if entry.is_file() => {}
@@ -459,7 +533,7 @@ fn standing(path: &Path, same: &dyn Fn(&[u8]) -> bool) -> Result<Option<File>, F
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(FormatError::io(path, error)),
     }
-    let mut file = match File::open(path) {
+    let file = match File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(FormatError::io(path, error)),
@@ -471,9 +545,10 @@ fn standing(path: &Path, same: &dyn Fn(&[u8]) -> bool) -> Result<Option<File>, F
         return Err(FormatError::stands(path));
     }
     let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)
+    let mut head = Read::take(&file, STANDING_BYTES as u64 + 1);
+    head.read_to_end(&mut bytes)
         .map_err(|error| FormatError::io(path, error))?;
-    if same(&bytes) {
+    if bytes.len() <= STANDING_BYTES && same(&bytes) {
         Ok(Some(file))
     } else {
         Err(FormatError::stands(path))
@@ -536,6 +611,50 @@ pub(crate) fn sync_directory(path: &Path) -> Result<(), FormatError> {
 mod tests {
     use super::super::durable::recorder;
     use super::*;
+
+    /// The standing check's bound reads the longest text it is to check whole (the panel's C5,
+    /// the ticket's Risk): a text of the request's text bound and the room of an instruction's
+    /// lines, published once and then again, counts as published the second time and stays one
+    /// file. The bound is the ticket's figure, 262,144 bytes, written here by hand: a text of
+    /// that length, published again, counts as published; a text one byte above it, published
+    /// again, stands as another's; and so does a file one byte longer than a text of that length,
+    /// whose first 262,144 bytes are the text. Rejects a standing bound below the longest
+    /// instruction, such as the result's bound in its place, which takes an instruction that
+    /// stands for another's; a bound of another figure; a bound that takes a file at it for
+    /// another's; and a check that reads to the bound alone, which takes the head of a longer
+    /// file for the text.
+    #[test]
+    fn the_longest_instruction_stands_as_published_and_one_byte_above_the_bound_as_anothers() {
+        let dir = unit_dir("standing-bound");
+        let again = |path: &Path, text: &str| {
+            publish_once(path, text, 0o600, &|bytes| bytes == text.as_bytes())
+        };
+        let publish_twice = |name: &str, len: usize| {
+            let (path, text) = (dir.join(name), "i".repeat(len));
+            again(&path, &text).expect("the first publication");
+            again(&path, &text)
+        };
+        let longest = publish_twice("longest.md", MAX_TEXT_BYTES + INSTRUCTION_ROOM);
+        let at = publish_twice("at.md", 262_144);
+        let above = publish_twice("above.md", 262_145);
+        let longer = dir.join("longer.md");
+        fs::write(&longer, "i".repeat(262_145)).unwrap();
+        let longer = again(&longer, &"i".repeat(262_144));
+        let count = fs::read_dir(&dir).unwrap().count();
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(longest.is_ok(), "{longest:?}");
+        assert!(at.is_ok(), "a text of 262,144 bytes: {at:?}");
+        for (case, stands) in [
+            ("one byte above the bound", above),
+            ("a longer file", longer),
+        ] {
+            assert!(
+                matches!(stands, Err(FormatError::Stands { .. })),
+                "{case}: {stands:?}"
+            );
+        }
+        assert_eq!(count, 4, "one file each, and no staging file");
+    }
 
     /// `STANDING` represents `completed()` and supplies the exact bytes `publish` must preserve.
     const STANDING: &str = r#"{"version": 0, "id": "update-7", "outcome": "completed", "answered_by": "tomas", "evidence": "/results/update-7/verify/evidence.md", "live_adoption": "pending"}"#;
