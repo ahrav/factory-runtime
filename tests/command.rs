@@ -702,6 +702,7 @@ fn request_refuses_a_file_far_above_the_texts_bound_with_no_read_of_it_whole() {
         let output = Command::new("sh")
             .args(["-c", r#"ulimit -v 4194304 && exec timeout 60 "$@""#, "sh"])
             .args([env!("CARGO_BIN_EXE_factory-runtime"), "request", file])
+            .env("TOKIO_WORKER_THREADS", "2")
             .env_remove("TEMPORAL_ADDRESS")
             .env_remove("TEMPORAL_NAMESPACE")
             .output()

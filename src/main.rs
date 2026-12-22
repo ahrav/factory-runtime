@@ -3103,9 +3103,15 @@ mod tests {
     /// (issue 65, round 2's C8).
     #[test]
     fn replace_keeps_the_permission_bits_of_the_file_it_replaces() {
-        let dir = std::env::temp_dir().join(format!("factory-runtime-mode-{}", std::process::id()));
-        fs::create_dir(&dir).unwrap();
-        let out = dir.join("record.json");
+        let name = "replace_keeps_the_permission_bits_of_the_file_it_replaces";
+        let Some(dir) = child::body(module_path!(), name) else {
+            return;
+        };
+        let (out, request) = (dir.join("record.json"), dir.join("request.json"));
+        let said = "{\"id\": \"update-7\"}\n";
+        fs::write(&request, said).unwrap();
+        fs::set_permissions(&request, fs::Permissions::from_mode(0o644)).unwrap();
+        let text = serde_json::json!({ "request": { "path": request, "text": said } }).to_string();
         fs::write(&out, "an earlier record\n").unwrap();
         fs::set_permissions(&out, fs::Permissions::from_mode(0o400)).unwrap();
         let staging = dir.join(format!("record.json.{}-0.tmp", std::process::id()));
@@ -3113,11 +3119,10 @@ mod tests {
             let mode = fs::metadata(&staging).unwrap().mode() & 0o7777;
             assert_eq!(mode, 0o600, "the staging file's mode at its creation");
         })));
-        replace(&out, OsStr::new("record.json"), Path::new(""), "{}\n").unwrap();
+        replace(&out, OsStr::new("record.json"), Path::new(""), &text).unwrap();
         let mode = fs::metadata(&out).unwrap().permissions().mode() & 0o7777;
         let written = fs::read_to_string(&out).unwrap();
-        fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(written, "{}\n");
+        assert_eq!(written, text);
         assert_eq!(mode, 0o400);
     }
 
@@ -3143,7 +3148,10 @@ mod tests {
         let kept = out.join("kept").exists();
         fs::remove_dir_all(&dir).unwrap();
         let refused = refused.unwrap_err();
-        assert!(refused.starts_with(out.to_str().unwrap()), "{refused}");
+        assert!(
+            refused.starts_with(&format!("{}: ", out.display())),
+            "{refused}"
+        );
         assert_eq!((count, kept), (1, true));
     }
 
