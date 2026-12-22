@@ -18,7 +18,7 @@
 
 use std::time::{Duration, SystemTime};
 
-use factory_runtime::update::record::{Acted, Event, Read};
+use factory_runtime::update::record::{Acted, Event, Laying, Read};
 use factory_runtime::update::rfc3339;
 use serde_json::Value;
 
@@ -479,7 +479,7 @@ fn guards(b: &Duty, (event, t): (&Event, SystemTime), a: &Duty) -> Result<(), &'
             (Some("close"), _) => {
                 let passed = |ended: &Acted| matches!(ended, Acted::Completed(_));
                 let ends = match event {
-                    Event::Laid { ok, .. } => !ok,
+                    Event::Laid { ended, .. } => matches!(ended, Laying::Failed(_)),
                     Event::Installed { ended, .. } | Event::Applied { ended, .. } => !passed(ended),
                     Event::Verified { .. } | Event::Cancelled => true,
                     _ => false,
@@ -654,9 +654,35 @@ fn may_start(b: &Duty, (event, t): (&Event, SystemTime), a: &Duty) -> Result<(),
     for instruction in a.added(b, "instructions") {
         let version = instruction["version"].as_u64().unwrap_or_default();
         let to = &instruction["to"];
-        let own = matches!(event, Event::Laid { name, version: v, ok: true }
-            if to == name.as_str() && *v == version);
+        // A laying ends once, and so does the resolution: no entry repeats one that stands.
+        let same = |e: &Value| e["to"] == *to && e["version"] == instruction["version"];
+        if list(b.out, "instructions").iter().any(same) {
+            return Err("an instruction the step adds repeats a laying's end that stands");
+        }
+        // A resolution that found no holder leaves an entry of version 1 with no holder and no
+        // file, by its own end, where no name holds the duty (issue 154).
+        if to.is_null() {
+            let resolved = matches!(event, Event::Resolved(Err(_))) && b.out["holder"].is_null();
+            if !(resolved && version == 1 && instruction["outcome"] == "failed") {
+                return Err("an entry with no holder is no resolution's end that found none");
+            }
+            continue;
+        }
+        let ended = |laid: bool| {
+            matches!(event, Event::Laid { name, version: v, ended }
+                if to == name.as_str() && *v == version && (*ended == Laying::Laid) == laid)
+        };
         let named = |open: &Value| open["kind"] == "lay" && open["name"] == *to;
+        // A failed entry is the laying's own end with no file laid, or the end of a laying that
+        // a task stopped naming: by the deadline bounding its tries, or behind the engine's end
+        // of its tries ahead of that deadline, also in that task's driver's step; the task it
+        // stands in is held below (issue 154).
+        let failed = instruction["outcome"] == "failed";
+        let stopped = !list(a.out, "open").iter().any(named) && b.version <= version;
+        let own = match failed {
+            true => ended(false) || stopped,
+            false => ended(true),
+        };
         let in_its_task = match b.state {
             State::Closed => b.fixed == Some(t),
             _ => {
@@ -675,6 +701,21 @@ fn may_start(b: &Duty, (event, t): (&Event, SystemTime), a: &Duty) -> Result<(),
             return Err(
                 "an instruction the step adds is no laying's end under a version its name held",
             );
+        }
+    }
+    // A laying's entry of `open` carries a reason once the engine ended its tries, which the
+    // step's own end brings or the record already shows, and the reason leaves with the laying
+    // (issue 154).
+    for lay in list(a.out, "open").iter().filter(|o| o["kind"] == "lay") {
+        let Some(reason) = lay["reason"].as_str() else {
+            continue;
+        };
+        let kept =
+            |o: &Value| o["kind"] == "lay" && o["name"] == lay["name"] && o["reason"] == reason;
+        let ended = matches!(event, Event::Laid { name, ended: Laying::Outlasted(_), .. }
+            if lay["name"] == name.as_str());
+        if !(ended || list(b.out, "open").iter().any(kept)) {
+            return Err("a laying's reason in open stands with no end of its tries");
         }
     }
     Ok(())
@@ -831,7 +872,7 @@ mod steps {
         let lay = Event::Laid {
             name: "ada".to_owned(),
             version: 1,
-            ok: true,
+            ended: Laying::Laid,
         };
         let installed = |number| Event::Installed {
             number,
@@ -1008,7 +1049,7 @@ mod steps {
         let lay = Event::Laid {
             name: "ada".to_owned(),
             version: 1,
-            ok: true,
+            ended: Laying::Laid,
         };
         let fixed = Some(at(120));
         let step = model.step((&failed, fixed), (&lay, at(120)), &listed);
@@ -1050,6 +1091,9 @@ mod steps {
     const S5: &str = "statement 5";
     const NO_LAYING: &str =
         "an instruction the step adds is no laying's end under a version its name held";
+    const TWICE: &str = "an instruction the step adds repeats a laying's end that stands";
+    const NO_RESOLUTION: &str = "an entry with no holder is no resolution's end that found none";
+    const NO_TRIES: &str = "a laying's reason in open stands with no end of its tries";
     const NOT_REPORTED: &str = "an entry ends other than its own end reports";
     const NOT_KEPT: &str = "an entry's end changed, or an entry left the record";
     const NOT_MOVED: &str =
@@ -1059,7 +1103,7 @@ mod steps {
         Event::Laid {
             name: name.to_owned(),
             version: 1,
-            ok: true,
+            ended: Laying::Laid,
         }
     }
 
@@ -1333,6 +1377,7 @@ mod steps {
         ]);
         rows.extend(actions_against_statement_1());
         rows.extend(layings_against_statement_1());
+        rows.extend(failed_entries_against_statement_1());
         rows
     }
 
@@ -1364,10 +1409,13 @@ mod steps {
             after["instructions"] = to;
             refused(label, before, step, after, (S1, NO_LAYING))
         };
-        let lay = |name: &str, version, ok| Event::Laid {
+        let lay = |name: &str, version, ok: bool| Event::Laid {
             name: name.to_owned(),
             version,
-            ok,
+            ended: match ok {
+                true => Laying::Laid,
+                false => Laying::Failed("refused".to_owned()),
+            },
         };
         let answered = put(
             held(),
@@ -1500,6 +1548,60 @@ mod steps {
                 (lay("ada", 1, true), 4),
                 answer("ada", "refused", 4),
                 listed("ada", 1, 4),
+            ),
+        ]
+    }
+
+    /// Steps against statement 1 for the entries of issue 154: a failed entry for a laying the
+    /// record never named under a version its name held, a second entry for one laying's end,
+    /// a resolution's entry beside a holder, and a laying's reason in `open` with no end of its
+    /// tries.
+    fn failed_entries_against_statement_1() -> Vec<Refused> {
+        let failed = |to: Value, seconds: u64| {
+            json!([{ "to": to, "version": 1, "at": when(seconds), "outcome": "failed",
+                "reason": "refused" }])
+        };
+        let unlaid = |name: &str| Event::Laid {
+            name: name.to_owned(),
+            version: 1,
+            ended: Laying::Failed("refused".to_owned()),
+        };
+        let listed = put(held(), "/instructions", failed("ada".into(), 3));
+        let twice = put(
+            listed.clone(),
+            "/instructions/1",
+            failed("ada".into(), 3)[0].clone(),
+        );
+        let unheld = put(held(), "/instructions", failed(Value::Null, 3));
+        let reason = put(held(), "/open/1/reason", "refused".into());
+        vec![
+            refused(
+                "a failed entry for a laying the record never named",
+                applying(),
+                (unlaid("kai"), 3),
+                put(applying(), "/instructions", failed("kai".into(), 3)),
+                (S1, NO_LAYING),
+            ),
+            refused(
+                "a second entry for one laying's end",
+                listed,
+                (unlaid("ada"), 3),
+                twice,
+                (S1, TWICE),
+            ),
+            refused(
+                "a resolution's entry beside a holder",
+                held(),
+                (Event::Resolved(Err("none".to_owned())), 3),
+                unheld,
+                (S1, NO_RESOLUTION),
+            ),
+            refused(
+                "a laying's reason with no end of its tries",
+                held(),
+                (Event::Due(Deadline::Duty), 3),
+                reason,
+                (S1, NO_TRIES),
             ),
         ]
     }
