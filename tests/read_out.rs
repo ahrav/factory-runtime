@@ -4,11 +4,16 @@
 //!
 //! Group 1, the file is whole: the read-out at the acceptance, with the application open, with
 //! the reply open and closed, against a text written by hand, byte for byte. Rejects a field left
-//! out, a field written as `null` or as an empty list, and fields in another order.
+//! out, a field written as `null` or as an empty list, and fields in another order. Each
+//! hand-written text of the application open and of the reply closed reads in as the record the
+//! course built, equal in every field, the name whose answer counted behind a refused one and the
+//! stages' ends among them. Rejects a read-in that takes the first answer for the counted one.
 //!
 //! Group 2, the times: the formatter against instants worked by hand, leap days, a century that
 //! is no leap year, the first and the last day of each month, the last millisecond of a year and
-//! a moment ahead of 1970 among them. Rejects wrong calendar arithmetic.
+//! a moment ahead of 1970 among them, and the reader of that form, which gives each whole
+//! millisecond back and refuses another form or a date outside the calendar. Rejects wrong
+//! calendar arithmetic either way.
 //!
 //! Group 3, the cap on the query's answer, counted in the bytes of the read-out as it travels.
 //!
@@ -19,7 +24,7 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use factory_runtime::update::record::{self, Acted, Event, Read, Reading, Record};
-use factory_runtime::update::{rfc3339, Request, RequestFile};
+use factory_runtime::update::{parse_rfc3339, rfc3339, Request, RequestFile};
 use factory_runtime::workflow::capped;
 
 /// The request's text, one line, as its file holds it.
@@ -237,6 +242,8 @@ fn the_read_out_holds_every_field_that_holds_something_in_the_tables_order() {
     assert_eq!(accepted.read_out(), format!("{head}{ACCEPTED_OPEN}"));
     let applying = course.iter().fold(accepted, step);
     assert_eq!(applying.read_out(), APPLYING);
+    let read = Record::read_in(APPLYING).expect("the read-out reads in");
+    assert_eq!(read, applying, "the read-in rebuilds the record whole");
 
     let read = Reading {
         evidence: "/updates/runs/form-1/verify/attempt-1/evidence.md".into(),
@@ -270,6 +277,8 @@ fn the_read_out_holds_every_field_that_holds_something_in_the_tables_order() {
     assert_eq!(replying.read_out(), format!("{head}\n}}\n"));
     let closed = step(replying, &course[2]);
     assert_eq!(closed.read_out(), CLOSED);
+    let read = Record::read_in(CLOSED).expect("the read-out reads in");
+    assert_eq!(read, closed, "the read-in rebuilds the record whole");
     // The request a read-out carries reads to the result beside the carried path, with no file
     // and no working directory read; a read-out that carries no such request is refused.
     let carried = record::request_of(CLOSED).expect("the read-out carries its request");
@@ -331,6 +340,23 @@ fn a_moment_reads_as_rfc_3339_in_utc_to_the_millisecond() {
     ];
     for (moment, text) in moments {
         assert_eq!(rfc3339(moment), text);
+        let sub_milli = moment
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.subsec_nanos() % 1_000_000);
+        if sub_milli == 0 {
+            assert_eq!(parse_rfc3339(text), Some(moment), "{text}");
+        }
+    }
+    let other = [
+        "2027-01-01T00:00:00Z",
+        "2027-01-01T00:00:00.000+00:00",
+        "2027-01-01 00:00:00.000Z",
+        "2100-02-29T00:00:00.000Z",
+        "2027-13-01T00:00:00.000Z",
+        "2027-01-01T24:00:00.000Z",
+    ];
+    for text in other {
+        assert_eq!(parse_rfc3339(text), None, "{text}");
     }
     // Each month of 2027, which is no leap year, by the count of days ahead of it in the year
     // and by its length: its first day's first second and its last day's last.

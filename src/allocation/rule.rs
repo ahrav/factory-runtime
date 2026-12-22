@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, SystemTime};
 
 use super::Limit;
-use crate::update::record::{target_refusal, Summary};
+use crate::update::record::{unnameable, Summary};
 
 /// A lead of the key on the allocation's record.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -222,7 +222,7 @@ pub fn rule(
         let within = |name: &str| load(name) <= h || load(name) == staying(name);
         let serving = |l: &&&Lead| l.number().is_none_or(|n| !leaving.contains(&n));
         let fit = (ahead.iter().filter(serving).filter_map(|l| l.name()))
-            .filter(|name| target_refusal(name).is_none())
+            .filter(|name| unnameable(name).is_none())
             .map(|name| h.saturating_sub(load(name)))
             .fold(0, u64::saturating_add);
         ahead.iter().filter_map(|l| l.name()).all(within)
@@ -256,7 +256,7 @@ pub fn rule(
         .sort_by(|(_, a), (_, b)| (a.accepted_at, &a.request).cmp(&(b.accepted_at, &b.request)));
     let targets: Vec<&str> = (order.iter().filter(|l| !is_leaving(l)))
         .filter_map(|l| l.name())
-        .filter(|name| target_refusal(name).is_none())
+        .filter(|name| unnameable(name).is_none())
         .collect();
     // Each target's room, counted once; placement sets the transfers sent to it against it.
     let rooms: BTreeMap<&str, u64> = targets.iter().map(|&to| (to, room(to))).collect();
