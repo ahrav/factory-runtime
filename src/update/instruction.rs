@@ -59,15 +59,18 @@ pub fn install_instruction(request: &Request, version: u64) -> String {
 pub fn verifier_instruction(request: &Request) -> String {
     render(
         request,
-        "# Verify the change\n\nRead the dashboard target yourself and check that it holds the \
-         change once. Write as evidence the line you read, and end above status 0 where the \
+        "# Verify the change\n\nRead the target yourself and check that it holds the change \
+         once. Write as evidence the line you read, and end above status 0 where the \
          check fails. State in the evidence the target's revision as a list item that begins \
          `- revision: `, only where your read gave one, and whether the target holds the change \
          as a list item: `- found: present` where the check passes, or `- found: absent` only \
          on a read that would show a change which an applier of this request handed to the \
-         target, where a complete read of the target finds no line that ends with \
-         `(request <id>)`, the request's id in it; over a side of the target that can lag behind \
-         an applier's write, a read that does not show the line states no finding and ends \
+         target, where a complete read of the target finds the change of this request \
+         nowhere: in a target that marks a change's line as the example's does, no line that \
+         ends with `(request <id>)`, the request's id in it; where the target's applier marks \
+         nothing that your read can find, state no finding and end above status 0; over a side of \
+         the target that can lag behind an applier's write, a read that does not show the \
+         line states no finding and ends \
          above status 0, and passes once it shows the line; for every other reading state no \
          finding, and end above status 0. \
          Behind an application that ended `failed` or `unknown`, and in the update's close, a \

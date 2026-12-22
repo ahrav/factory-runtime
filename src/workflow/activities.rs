@@ -1,7 +1,8 @@
 //! The activities of the dashboard update: each touches files or runs a process, outside the
 //! replayed workflow code. An install, an application and a read heartbeat while their process
 //! runs, make their attempt's files again where a refusal that time can cure met them ahead of
-//! the start, and sync the data of the evidence file they name ahead of their end.
+//! the start, and sync the data of the evidence file they name ahead of their end. A laying and a
+//! reply heartbeat while they write.
 
 use std::fs;
 use std::io::{BufRead, BufReader, Read};
@@ -169,12 +170,13 @@ impl Activities {
     }
 
     /// Lays the instruction of the holder the record names: the owner, the successor, or another
-    /// name a transfer took.
+    /// name a transfer took, by [`written`].
     #[activity]
     pub fn assign(ctx: ActivityContext, input: Assignment) -> Result<(), ActivityError> {
         own_write(&ctx, "lay", || {
-            let request = &admit(input.file).map_err(classified)?;
-            assigned(request, &input.name, input.version)
+            written(&ctx, input.file, |request| {
+                assigned(request, &input.name, input.version)
+            })
         })
     }
 
@@ -254,15 +256,27 @@ impl Activities {
         })
     }
 
-    /// Retries with the same `Reply` write the same result to the same path, by [`replied`].
+    /// Retries with the same `Reply` write the same result to the same path, by [`replied`] inside
+    /// [`written`].
     #[activity]
     pub fn reply(ctx: ActivityContext, reply: Reply) -> Result<(), ActivityError> {
         own_write(&ctx, "reply", || {
-            let request = &admit(reply.file).map_err(classified)?;
-            let result = UpdateResult::of(request.id(), reply.answered_by, reply.ended);
-            replied(request, &result)
+            written(&ctx, reply.file, |request| {
+                let result = UpdateResult::of(request.id(), reply.answered_by, reply.ended);
+                replied(request, &result)
+            })
         })
     }
+}
+
+/// Admits `file` and runs `write`, a laying's or a reply's steps, on its request, with a heartbeat
+/// from ahead of the look-ups of its paths, which a slow file system can hold past the timeout.
+fn written(
+    ctx: &ActivityContext,
+    file: RequestFile,
+    write: impl FnOnce(&Request) -> Result<(), ActivityError>,
+) -> Result<(), ActivityError> {
+    heartbeating(ctx, || write(&admit(file).map_err(classified)?))
 }
 
 /// What an attempt that an activity's own code failed is numbered by in the worker's line.
@@ -421,7 +435,8 @@ fn held_by(request: &Request) -> ActivityError {
 
 /// `heartbeating` runs `work` while a thread of its own records a heartbeat of the activity
 /// every [`HEARTBEAT_INTERVAL`], from the start until `work` returns, so the engine sees the
-/// attempt alive while its process runs and ends it where the worker stops or dies.
+/// attempt alive while its process runs or its write is under way and ends it where the worker
+/// stops or dies.
 fn heartbeating<T>(ctx: &ActivityContext, work: impl FnOnce() -> T) -> T {
     let runtime = ::tokio::runtime::Handle::current();
     let (done, stop) = mpsc::channel::<()>();
@@ -933,11 +948,14 @@ fn lay(
 }
 
 /// Whether the entry at `path`, which the publication found standing, is a regular file whose
-/// bytes `earlier` takes as this request's earlier instruction; a failed look or read is handed
-/// on as the system error it is.
+/// bytes `earlier` takes as this request's earlier instruction, read no further than the
+/// publication's own check reads one; a failed look or read is handed on as the system error it is.
 fn earlier_stands(path: &Path, earlier: &dyn Fn(&[u8]) -> bool) -> Result<bool, FormatError> {
-    let io = |error| FormatError::io(path, error);
-    Ok(fs::symlink_metadata(path).map_err(io)?.is_file() && earlier(&fs::read(path).map_err(io)?))
+    match crate::update::standing(path, earlier) {
+        Err(FormatError::Stands { .. }) => Ok(false),
+        Ok(None) => Err(FormatError::io(path, std::io::ErrorKind::NotFound.into())),
+        read => read.map(|_| true),
+    }
 }
 
 #[cfg(test)]
@@ -1988,6 +2006,49 @@ mod tests {
             assert!(matches!(refused, FormatError::Stands { .. }), "{refused:?}");
             assert_eq!(standing, kept);
         }
+    }
+
+    /// The laying's look for an earlier instruction reads a standing file no further than the
+    /// writer's own check of it does: a sparse file of 1 TiB whose head is this request's own
+    /// instruction of a lower version ends the laying inside 10 seconds with the file named as
+    /// another's, and stays. The laying runs in a child, whose peak of mapped memory it raises by
+    /// less than 64 MiB. Rejects a look that reads the file to its end or reserves its length,
+    /// and one that takes a longer file for the instruction it begins with (pull request 163,
+    /// round 1's C1).
+    #[test]
+    fn a_laying_leaves_a_sparse_file_of_a_tebibyte_at_its_name_as_anothers() {
+        if let Some(dir) = std::env::var_os("FACTORY_RUNTIME_CHILD") {
+            let request = request_in(Path::new(&dir), "result.json");
+            let path = request.instruction("ada");
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, assignment_instruction(&request, "ada", 1)).unwrap();
+            let file = fs::File::options().write(true).open(&path).unwrap();
+            file.set_len(1 << 40).unwrap();
+            let peak = || {
+                let status = fs::read_to_string("/proc/self/status").unwrap();
+                let kib = status.split("VmPeak:").nth(1).unwrap();
+                kib.split_whitespace().next().unwrap().parse::<u64>()
+            };
+            let (sender, receiver) = mpsc::channel();
+            std::thread::spawn(move || {
+                let own = |version| assignment_instruction(&request, "ada", version);
+                let ahead = peak().unwrap();
+                let laid = lay(&path, &own, 2);
+                sender.send((laid, peak().unwrap() - ahead))
+            });
+            let (laid, grown) = receiver
+                .recv_timeout(Duration::from_secs(10))
+                .expect("the laying returns inside 10 seconds");
+            assert!(matches!(laid, Err(FormatError::Stands { .. })), "{laid:?}");
+            assert!(grown < 64 * 1024, "the peak grew by {grown} KiB");
+            assert_eq!(file.metadata().unwrap().len(), 1 << 40, "it stays");
+            return;
+        }
+        let dir = hold_dir("sparse-instruction");
+        let name = "a_laying_leaves_a_sparse_file_of_a_tebibyte_at_its_name_as_anothers";
+        let child = in_child(name, "022", &dir);
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(ran_once(&child), "{child:?}");
     }
 
     /// The instruction names its result's path (the judges' repair of pull request 48's C15): of

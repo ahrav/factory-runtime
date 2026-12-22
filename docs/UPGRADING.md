@@ -10,7 +10,10 @@ decides each one.
 Every worker of a namespace polls the one task queue of the workflow, and the worker names its
 build to the engine by the package's version, with the commit behind a `+` where the build was
 given one, and with no worker versioning, so the engine hands a
-task to whichever worker polls first, of either build. A worker of one build can then take a task
+task to whichever worker polls first, of either build. A worker of a build that holds the
+allocation polls a second task queue for it alone; a worker of a build that holds none, as
+v0.1.0's, takes no task of an allocation on that queue and serves its duties on. A worker of one build can
+then take a task
 of an update that a worker of the other build started, and it replays that update's history
 written by the other build. An update crosses between two builds only where each build replays
 the other's histories, and the commands and the payloads that an open update has met decide that.
@@ -58,6 +61,19 @@ left open across the move, gets no result file from a later build's worker. One 
 verification with evidence names it as a bare path, which the reply's decoder in a later build
 refuses at each attempt. One for a failed application, or for a failed verification with no
 evidence, decodes, and the result's writer refuses it at once for want of `effect`.
+
+An update whose `result` or `target` an earlier build took under one of the runtime's own names
+beside the result (`assignments`, `runs`, `holds`) in another ASCII letter case, or whose `result`
+stands in a directory so named as `holds`, replays on a later build that tells those names in any
+ASCII letter case, but each activity that this later build runs for it, save the resolution of an
+address, is refused, its reply among them, so the update ends with no result, and what an
+application changed and any hold it took stay, as the code reads, and no case runs that across two
+builds.
+
+A worker of a build ahead of the heartbeat of a laying and a reply, v0.1.0 among them, sends none
+over either, so where it takes one that a build with that heartbeat scheduled, the engine ends each
+attempt that takes longer than the heartbeat timeout of 3 seconds and tries it again, inside the
+deadline that bounds it, until an attempt ends sooner or a worker of the later build takes it.
 
 An update that a later build started or moved holds its result's path by a file under `holds/`
 beside the result; where a worker of v0.1.0 ends that update, the file stays, and the later

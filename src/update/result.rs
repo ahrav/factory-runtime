@@ -526,7 +526,10 @@ fn publish(staged: &Path, path: &Path, same: &dyn Fn(&[u8]) -> bool) -> Result<b
 /// among them, since the writer lays regular files alone. It returns an I/O error for any read
 /// failure and for lookup or open failures other than `NotFound`. `standing` checks the file type
 /// first by path and again on the opened handle.
-fn standing(path: &Path, same: &dyn Fn(&[u8]) -> bool) -> Result<Option<File>, FormatError> {
+pub(crate) fn standing(
+    path: &Path,
+    same: &dyn Fn(&[u8]) -> bool,
+) -> Result<Option<File>, FormatError> {
     match fs::symlink_metadata(path) {
         Ok(entry) if entry.is_file() => {}
         Ok(_) => return Err(FormatError::stands(path)),
