@@ -340,9 +340,12 @@ parent, under which the kernel applies no umask, can narrow an entry further, an
 neither the request file's group nor its ACL. A mode to be handed that lacks owner `rwx` for a
 directory the worker creates in, or owner read for a file it reads back, as the umask 0200, 0100
 or 0400 of its thread leaves it, fails the operation ahead of that entry, with the path, the mode
-and the mask in the failure that the worker reports to the engine, whose history holds the failure
-of the last of a laying's or a reply's 3 attempts at most and of each attempt of a stage, which the
-engine runs once; an equal file that stands still
+and the mask in the failure that the worker reports to the engine at the end of each attempt. An
+attempt of a stage, which the engine runs once, meets the refusal again each second while its
+allowance stands, as above, and the engine's history holds its failure; a laying so refused is
+tried again until the deadline that bounds it, and the history holds its failure where that
+deadline ended the tries; a reply so refused is tried again with no bound, so the history holds
+no end of it while it is tried. An equal file that stands still
 counts as written.
 
 An update's files are written to survive a killed process. Behind a loss of power the runtime
