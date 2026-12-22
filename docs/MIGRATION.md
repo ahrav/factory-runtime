@@ -272,10 +272,10 @@ record or a manifest with a field of another name, such as `signed`, is refused
 
 `sha256sum` checks `record.json` and each copy against the manifest, from the checkpoint's
 directory, with `jq` to write its list; it prints `OK` for each file whose digest holds, and ends
-above status 0 where one does not
+above status 0 where one does not and, with no file checked, where `jq` fails
 (`the_documents_hand_check_passes_a_whole_set_and_fails_a_changed_copy`):
 
-    jq -r '"\(.record.sha256)  record.json", (.files[] | "\(.sha256)  files/\(.copy)")' manifest.json | sha256sum -c
+    list=$(jq -r '"\(.record.sha256)  record.json", (.files[] | "\(.sha256)  files/\(.copy)")' manifest.json) && printf '%s\n' "$list" | sha256sum --strict -c
 
 It checks the digests alone; `next` checks the set whole
 (`a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named`). It reads one name a

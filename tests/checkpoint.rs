@@ -1106,11 +1106,13 @@ fn the_digest_is_nists_for_abc_and_sha256sums_for_a_long_file() {
 
 /// The hand check that `docs/MIGRATION.md` gives, as its section "Checking a copy by hand" holds
 /// it on one line.
-const BY_HAND: &str = r#"jq -r '"\(.record.sha256)  record.json", (.files[] | "\(.sha256)  files/\(.copy)")' manifest.json | sha256sum -c"#;
+const BY_HAND: &str = r#"list=$(jq -r '"\(.record.sha256)  record.json", (.files[] | "\(.sha256)  files/\(.copy)")' manifest.json) && printf '%s\n' "$list" | sha256sum --strict -c"#;
 
 /// Group 2: the document's hand check prints `OK` for each file of a whole set and ends above
-/// status 0 where a copy is changed. Rejects a document whose command names a field of another
-/// name than the manifest's, or reads no copy.
+/// status 0 where a copy is changed, where `jq` fails behind its first line, which `sha256sum`
+/// passes, and where an entry states no digest. Rejects a document whose command names a field of
+/// another name than the manifest's, or reads no copy, and one that ends as `sha256sum` does over
+/// what `jq` printed ahead of its failure.
 #[test]
 fn the_documents_hand_check_passes_a_whole_set_and_fails_a_changed_copy() {
     let document = include_str!("../docs/MIGRATION.md");
@@ -1132,6 +1134,13 @@ fn the_documents_hand_check_passes_a_whole_set_and_fails_a_changed_copy() {
     let changed = "- revision: 9e01\n- found: present\n";
     fs::write(dir.path().join("files/verify.md"), changed).expect("change a copy");
     assert_eq!(by_hand().status.code(), Some(1));
+    fs::write(dir.path().join("files/verify.md"), VERIFIED_MD.2).expect("restore the copy");
+    manifest(dir.path(), |m| m["files"][2] = 3.into());
+    assert_ne!(by_hand().status.code(), Some(0));
+    manifest(dir.path(), |m| {
+        m["files"][2] = serde_json::json!({ "copy": "verify.md" })
+    });
+    assert_ne!(by_hand().status.code(), Some(0));
 }
 
 /// The checkpoint of the closed duty with three copies, behind `damage`, refused with `line`,
