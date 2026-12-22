@@ -1,7 +1,8 @@
 //! The activities of the dashboard update: each touches files or runs a process, outside the
 //! replayed workflow code. An install, an application and a read heartbeat while their process
 //! runs, make their attempt's files again where a refusal that time can cure met them ahead of
-//! the start, and sync the data of the evidence file they name ahead of their end.
+//! the start, and sync the data of the evidence file they name ahead of their end. A laying and a
+//! reply heartbeat while they write.
 
 use std::fs;
 use std::io::{BufRead, BufReader, Read};
@@ -169,12 +170,13 @@ impl Activities {
     }
 
     /// Lays the instruction of the holder the record names: the owner, the successor, or another
-    /// name a transfer took.
+    /// name a transfer took, by [`written`].
     #[activity]
     pub fn assign(ctx: ActivityContext, input: Assignment) -> Result<(), ActivityError> {
         own_write(&ctx, "lay", || {
-            let request = &admit(input.file).map_err(classified)?;
-            assigned(request, &input.name, input.version)
+            written(&ctx, input.file, |request| {
+                assigned(request, &input.name, input.version)
+            })
         })
     }
 
@@ -254,15 +256,27 @@ impl Activities {
         })
     }
 
-    /// Retries with the same `Reply` write the same result to the same path, by [`replied`].
+    /// Retries with the same `Reply` write the same result to the same path, by [`replied`] inside
+    /// [`written`].
     #[activity]
     pub fn reply(ctx: ActivityContext, reply: Reply) -> Result<(), ActivityError> {
         own_write(&ctx, "reply", || {
-            let request = &admit(reply.file).map_err(classified)?;
-            let result = UpdateResult::of(request.id(), reply.answered_by, reply.ended);
-            replied(request, &result)
+            written(&ctx, reply.file, |request| {
+                let result = UpdateResult::of(request.id(), reply.answered_by, reply.ended);
+                replied(request, &result)
+            })
         })
     }
+}
+
+/// Admits `file` and runs `write`, a laying's or a reply's steps, on its request, with a heartbeat
+/// from ahead of the look-ups of its paths, which a slow file system can hold past the timeout.
+fn written(
+    ctx: &ActivityContext,
+    file: RequestFile,
+    write: impl FnOnce(&Request) -> Result<(), ActivityError>,
+) -> Result<(), ActivityError> {
+    heartbeating(ctx, || write(&admit(file).map_err(classified)?))
 }
 
 /// What an attempt that an activity's own code failed is numbered by in the worker's line.
@@ -421,7 +435,8 @@ fn held_by(request: &Request) -> ActivityError {
 
 /// `heartbeating` runs `work` while a thread of its own records a heartbeat of the activity
 /// every [`HEARTBEAT_INTERVAL`], from the start until `work` returns, so the engine sees the
-/// attempt alive while its process runs and ends it where the worker stops or dies.
+/// attempt alive while its process runs or its write is under way and ends it where the worker
+/// stops or dies.
 fn heartbeating<T>(ctx: &ActivityContext, work: impl FnOnce() -> T) -> T {
     let runtime = ::tokio::runtime::Handle::current();
     let (done, stop) = mpsc::channel::<()>();

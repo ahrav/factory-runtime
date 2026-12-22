@@ -24,7 +24,10 @@
 //! for which the cases of refused writes close a directory or let the worker open no file, and
 //! the interval cases' faults. In
 //! `stack/overlapping_reads.rs` the 5 seconds between its readers' start and the example's are a
-//! made delay. The export's
+//! made delay.
+//! The cases of `stack/killed_writes.rs` hold a write for 4 seconds, and bound the update's end by
+//! 10 or 15 seconds from a worker's kill.
+//! The export's
 //! case holds its applier until it has refused an export over the running application, and ends
 //! with one export that waits out the record's call timeout with its worker stopped. In
 //! `stack/rehearsal.rs` the made delay of 2 seconds ahead of its second worker's start, inside its
@@ -76,6 +79,9 @@ mod signals;
 mod threads;
 #[path = "stack/transfer.rs"]
 mod transfer;
+
+#[path = "stack/killed_writes.rs"]
+mod killed_writes;
 
 #[path = "stack/list.rs"]
 mod list;

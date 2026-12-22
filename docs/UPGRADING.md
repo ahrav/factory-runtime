@@ -67,6 +67,11 @@ address, is refused, its reply among them, so the update ends with no result, an
 application changed and any hold it took stay, as the code reads, and no case runs that across two
 builds.
 
+A worker of a build ahead of the heartbeat of a laying and a reply, v0.1.0 among them, sends none
+over either, so where it takes one that a build with that heartbeat scheduled, the engine ends each
+attempt that takes longer than the heartbeat timeout of 3 seconds and tries it again, inside the
+deadline that bounds it, until an attempt ends sooner or a worker of the later build takes it.
+
 An update that a later build started or moved holds its result's path by a file under `holds/`
 beside the result; where a worker of v0.1.0 ends that update, the file stays, and the later
 build's `request` on that path starts nothing until the file is removed, as its line says. An
