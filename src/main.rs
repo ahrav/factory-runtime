@@ -44,10 +44,10 @@ const TRANSFER_TIMEOUT: Duration = Duration::from_secs(15);
 /// worker that keeps no run polls no queue of its own, and the SDK holds a fifth of this value,
 /// at least 1, open on the task queue: 4 polls, where its default of 5 holds 1 or enrolls the
 /// worker in poller autoscaling where the namespace offers it; a set value takes the worker out of
-/// that enrollment. Each poll takes a task while the worker replays another update's run, and
-/// the task waits its turn behind that run, its 2 seconds running; where thousands of deadlines
-/// fall due together, 4 polls take their tasks from the task queue sooner than 1. The worker holds
-/// its polls at rest as well, each against the server's limit of a namespace's concurrent polls.
+/// that enrollment. A poll takes a task while the worker replays another update's run, and the
+/// task waits its turn in the worker behind that run while its 2 seconds run, where it can time
+/// out in the worker's hands; the more polls, the more tasks wait so. The worker holds its polls
+/// at rest as well, each against the server's limit of a namespace's concurrent polls.
 const WORKFLOW_TASK_POLLS: usize = 20;
 
 /// `RESULT_BYTES` limits the size of an existing result that `request` reads to report an

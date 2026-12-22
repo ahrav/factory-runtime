@@ -74,8 +74,14 @@ The 2 seconds hold for the updates this build starts, and one started by
 an earlier build keeps the engine's 10. With kept runs, a burst of
 thousands of duty deadlines due together was given out mostly by the one
 poll that the SDK's default held on the task queue and ended later than at
-the base, and with 20 polls sooner; the polls were measured again at the
-merge with the worker that keeps no run. Each worker holds its polls at
+the base, and with 20 polls sooner. With no kept run, the comparisons at
+the merge read the 20 polls slower than the SDK's default under the
+healthy load, in the time from a request's start to its result, with no
+task timed out in either arm; a burst of duty deadlines due together ended
+no sooner with them, and with tasks timed out in the worker's hands where
+the default had none; and the recovery read alike with both. The 20 polls
+stand for the maintainer to keep or to set to the SDK's default again.
+Each worker holds its polls at
 rest as well, each against the server's limit of a namespace's concurrent
 polls, which no run sized, and the set value takes the worker out of the
 poller autoscaling a namespace may offer. Measured, by runs whose figures
