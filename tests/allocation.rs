@@ -1765,6 +1765,46 @@ fn a_lead_that_stands_by_a_move_alone_counts_nothing_toward_a_lowered_bound() {
     assert_eq!(leads(&lowered), states(&all));
 }
 
+/// Group 4, point 37 of issue #73's comments: spare's fit counts no room at a lead of the factory's
+/// whose last duty a move takes off it (`held_at_most` 1, `leads_at_most` 3, a span of 0). `x-1`
+/// has landed at lead 1, `lin`, and `y-1` still moves from `ada` to lead 2, `noor`. One task reads
+/// `a-1` and `x-1` closed and `z-1` accepted at `noor`: `ada` goes once `y-1` lands, so only
+/// `lin`'s one place stands ahead of `noor`'s two duties, spare does not hold, and `z-1` goes to
+/// `lin`.
+/// The next task reads `y-1` held at `noor`: no lead is asked for and none retires (P9). Rejects
+/// `lin` retired on the place at `ada`, behind which `noor`'s second duty asks for lead 3.
+#[test]
+fn a_place_that_goes_with_the_factory_s_lead_lets_no_lead_retire_for_spare() {
+    let limits = file(&[("reports", "board", 3, 1, 0)]);
+    let duties = ["a-1", "x-1", "y-1"].map(|d| tell(&free(d, 1, 1, "ada")));
+    let events = [vec![change(&limits, 0)], duties.to_vec()].concat();
+    let asked = record::task(Record::default(), events, at(1));
+    let answers = [(1, "lin"), (2, "noor")];
+    let answers = answers.map(|(k, name)| [laid(k, false), answer(k, name)]);
+    let served = record::task(asked, answers.concat(), at(2));
+    let landed = record::task(served, vec![tell(&free("x-1", 2, 2, "lin"))], at(3));
+    let y = move_of("y-1", "ada", "noor", 1);
+    assert_eq!(record::open(&landed), [closing(), y.clone()]);
+
+    let events = vec![
+        tell(&told("a-1", 1, 2, Some("ada"), None)),
+        tell(&told("x-1", 2, 3, Some("lin"), None)),
+        tell(&free("z-1", 1, 1, "noor")),
+    ];
+    let accepted = record::task(landed, events, at(4));
+    let all = states(&[("ada", "serving"), ("1", "serving"), ("2", "serving")]);
+    assert_eq!(leads(&accepted), all);
+    assert_eq!(read_out(&accepted)["actual"][0]["waiting"], 0);
+    let z = move_of("z-1", "noor", "lin", 1);
+    assert_eq!(record::open(&accepted), [closing(), y, z.clone()]);
+
+    let events = vec![tell(&free("y-1", 2, 2, "noor"))];
+    let gone = record::task(accepted, events, at(5));
+    let both = states(&[("1", "serving"), ("2", "serving")]);
+    assert_eq!(leads(&gone), both);
+    assert_eq!(record::open(&gone), [closing(), z]);
+}
+
 /// Group 4, point 23: as a move's target a lead's room still counts a duty that an unsettled
 /// move takes off it, and the ask credits that place. `x-1` moves off `ada` to lead 1, `noor`,
 /// and `a-1` closes, so `ada` counts one duty and still holds two; of `lin`'s two duties above

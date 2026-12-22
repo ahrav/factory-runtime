@@ -938,7 +938,8 @@ fn room(read: &Value, duties: &[Summary], key: &str, lead: &str) -> u64 {
 /// summaries the allocation holds ahead of the rule: the key has an asked lead; each lead ahead
 /// of the last asked one counts at most `held_at_most` duties, or counts only duties that stay
 /// where they stand (held, `may_move` false and no move); and the last asked lead's duties fit
-/// the room of the serving leads ahead.
+/// the room of the serving leads ahead, where a lead the factory named has room only while a duty
+/// counts there (point 37).
 fn spare(read: &Value, duties: &[Summary], key: &str) -> bool {
     let leads: Vec<&Value> = list(read, "leads")
         .filter(|l| l["scope"] == key && l["state"] != "retired")
@@ -971,7 +972,9 @@ fn spare(read: &Value, duties: &[Summary], key: &str) -> bool {
         .iter()
         .filter(named)
         .filter(|l| l["state"] != "leaving"))
-    .map(|l| HELD.saturating_sub(count(&text(&l["name"]))))
+    .map(|l| (l["number"].is_u64(), count(&text(&l["name"]))))
+    .filter(|&(asked, held)| asked || held > 0)
+    .map(|(_, held)| HELD.saturating_sub(held))
     .sum();
     within && leads[last]["name"].as_str().map_or(0, count) <= fit
 }

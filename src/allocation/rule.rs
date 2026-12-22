@@ -126,11 +126,13 @@ pub struct Ruling {
 /// is read by this count, while the ask's budget counts every lead of the key. Spare holds where
 /// the key has an asked lead, each lead ahead of the last asked one counts at most
 /// `held_at_most` duties or counts only work that stays where it stands (held, `may_move` false and
-/// no move), and the last asked lead's duties fit the room of the serving leads ahead. Once it has
-/// lasted `spare_seconds` from `kept.spare_since`, or from `at` where none stands, one more lead is
-/// leaving: of the asked leads with no mark, the last asked one that the retirement's gate, below,
-/// lets go on these inputs, and where it lets none go, the last asked lead of all, or no lead where
-/// that one is marked. So duties move for spare only where no lead without a mark can go at once.
+/// no move), and the last asked lead's duties fit the room of the serving leads ahead, where a lead
+/// the factory named has room only while a duty of the key stays there or a move brings one. Once
+/// it has lasted `spare_seconds` from `kept.spare_since`, or from `at` where none stands, one more
+/// lead is leaving: of the asked leads with no mark, the last asked one that the retirement's gate,
+/// below, lets go on these inputs, and where it lets none go, the last asked lead of all, or no
+/// lead where that one is marked. So duties move for spare only where no lead without a mark can go
+/// at once.
 /// A duty is independent where `may_move` holds and no move of it is unsettled.
 /// Each lead's newest independent duties above `held_at_most`, and every independent duty of a
 /// leaving lead, wait; the key's waiting duties go, oldest `accepted_at` first, then by id, each
@@ -236,7 +238,11 @@ pub fn rule(
         // unsettled move.
         let within = |name: &str| load(name) <= h || load(name) == staying(name);
         let serving = |l: &&&Lead| l.number().is_none_or(|n| !marked.contains(&n));
-        let fit = (ahead.iter().filter(serving).filter_map(|l| l.name()))
+        // Point 37: a lead the factory named leaves the record with its last duty, so its room
+        // counts only where a duty stays there or a move brings one, as its D4 count reads.
+        let stands = |l: &&&Lead| l.number().is_some() || l.name().is_some_and(|n| load(n) > 0);
+        let fit = (ahead.iter().filter(serving).filter(stands))
+            .filter_map(|l| l.name())
             .filter(|name| unnameable(name).is_none())
             .map(|name| h.saturating_sub(load(name)))
             .fold(0, u64::saturating_add);

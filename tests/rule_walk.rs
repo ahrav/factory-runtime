@@ -522,8 +522,16 @@ fn checker(w: &World, key: u8) -> Expected {
 
     // D5's spare over `leads`, each duty of `placed` counted at its target.
     let spare_of = |leads: &[Who], placed: &[(u8, Who)]| {
-        let at = |d: &Duty| placed.iter().find(|p| p.0 == d.id).map(|p| p.1);
-        let count = |l: Who| t.tally(|d| at(d).unwrap_or(t.counts_at(d)) == l);
+        let at = |d: &Duty| {
+            let sent = placed.iter().find(|p| p.0 == d.id);
+            sent.map_or(t.counts_at(d), |p| p.1)
+        };
+        let count = |l: Who| t.tally(|d| at(d) == l);
+        // Point 37: room at a lead the factory named counts only where a duty stays there that no
+        // such move takes off, or a move that counts toward it names it as its target.
+        let stays = |l: Who| t.duties().any(|d| d.told.holder == l && at(d) == l);
+        let comes = |l: Who| t.duties().any(|d| d.told.holder != l && at(d) == l);
+        let stands = |l: Who| number(&l).is_some() || stays(l) || comes(l);
         let Some(i) = leads.iter().rposition(|l| number(l).is_some()) else {
             return false;
         };
@@ -533,6 +541,7 @@ fn checker(w: &World, key: u8) -> Expected {
             .any(|&l| count(l) > h && count(l) != t.staying(l));
         let open: u64 = (ahead.iter())
             .filter(|&&l| w.serves(l) && !number(&l).is_some_and(|n| marks.contains(&n)))
+            .filter(|&&l| stands(l))
             .map(|&l| h.saturating_sub(count(l)))
             .sum();
         !crowded && count(leads[i]) <= open
