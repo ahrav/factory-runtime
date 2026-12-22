@@ -1536,16 +1536,15 @@ mod tests {
 
     /// A laying that finds an entry at the result's path syncs the result's directory ahead of
     /// its release of the hold: where that sync fails, the laying is tried again and the hold
-    /// stands, and the next attempt, handed the note as the engine hands it the heartbeat, frees
-    /// it (the check's new finding). Rejects a release ahead of the sync, under which a loss of
-    /// power can keep the hold's removal and lose the result's name, and a next attempt that
-    /// keeps an equal hold that its earlier attempt linked.
+    /// stands, and the next attempt, handed nothing, finds the request's own result at the path
+    /// and frees the hold (the check's new finding). Rejects a release ahead of the sync, under
+    /// which a loss of power can keep the hold's removal and lose the result's name, and a next
+    /// attempt that keeps an equal hold beside its own request's result, which nothing frees.
     #[test]
     fn a_laying_behind_a_result_keeps_its_hold_where_the_sync_fails_and_its_next_try_frees_it() {
-        use crate::update::recorder;
         let dir = hold_dir("laying-sync");
         let request = request_in(&dir, "result.json");
-        fs::write(request.result(), "a result of another update\n").unwrap();
+        completed().write(request.result()).unwrap();
         recorder::start(None, Some(&request.hold()));
         assigned(&request, "ada", 1).expect_err("a result stands");
         let behind = recorder::take()
@@ -1553,15 +1552,10 @@ mod tests {
             .position(|call| call.path == request.beside() && call.stands);
         let index = behind.expect("a sync of the result's directory behind the link");
         recorder::start(Some(index), Some(&request.hold()));
-        let t = Tries::default();
-        let again = handed(super::assigned(&request, "ada", 1, &t).expect_err("a fault"));
+        let again = handed(assigned(&request, "ada", 1).expect_err("a fault"));
         recorder::take();
         let held = Hold::read(&request.hold());
-        let next = Tries {
-            linked: t.kept.get(),
-            ..t
-        };
-        super::assigned(&request, "ada", 1, &next).expect_err("a result stands");
+        assigned(&request, "ada", 1).expect_err("a result stands");
         let freed = Hold::read(&request.hold());
         fs::remove_dir_all(&dir).unwrap();
         assert!(
@@ -1577,13 +1571,12 @@ mod tests {
     }
 
     /// A take whose link stands and whose sync of `holds` behind it fails ends its attempt, which
-    /// is tried again, and notes the hold as its own, so that the next attempt, handed the note
-    /// as the engine hands it the heartbeat, frees the hold at an entry at the result's path (the
-    /// hosted reviewer's thread, the lane's review's finding 2); a take that fails ahead of its
-    /// link notes nothing. Rejects a take that tells its link only behind that sync, under which
-    /// the next attempt reads the equal hold as not its own and the hold stays for good.
+    /// is tried again, and leaves its hold; a take that fails ahead of its link leaves none. The
+    /// next attempt, handed nothing, finds the request's own result at the path and frees the
+    /// hold (the hosted reviewer's thread, the lane's review's finding 2). Rejects a next attempt
+    /// that frees only a hold its own take linked, under which the hold stays for good.
     #[test]
-    fn a_take_whose_sync_behind_its_link_fails_notes_its_hold_for_the_next_attempt() {
+    fn a_take_whose_sync_behind_its_link_fails_leaves_its_hold_to_the_next_attempt() {
         let dir = hold_dir("take-sync");
         let request = request_in(&dir, "result.json");
         let (hold, holds) = (request.hold(), dir.join("holds"));
@@ -1593,29 +1586,109 @@ mod tests {
         let behind = calls.iter().position(|c| c.path == holds && c.stands);
         let ahead = calls.iter().position(|c| c.held);
         hold::release(&request).unwrap();
-        let notes = [ahead, behind].map(|at| {
+        let ends = [ahead, behind].map(|at| {
             recorder::start(Some(at.expect("a sync of the take")), None);
-            let t = Tries::default();
-            let again = super::take_path(&request, &t).map_err(handed);
+            let again = take_path(&request).map_err(handed);
             recorder::take();
-            (again, t.kept.get(), Hold::read(&hold))
+            (again, Hold::read(&hold))
         });
-        fs::write(request.result(), "a result of another update\n").unwrap();
-        let next = Tries {
-            linked: notes[1].1,
-            ..Tries::default()
-        };
-        super::take_path(&request, &next).expect_err("a result stands");
+        completed().write(request.result()).unwrap();
+        take_path(&request).expect_err("a result stands");
         let freed = Hold::read(&hold);
         fs::remove_dir_all(&dir).unwrap();
-        let linked = (Err(true), true, Hold::Of("update-7".into()));
-        assert_eq!(
-            notes[0],
-            (Err(true), false, Hold::Free),
-            "ahead of the link"
-        );
-        assert_eq!(notes[1], linked, "a failed sync behind the link");
+        assert_eq!(ends[0], (Err(true), Hold::Free), "ahead of the link");
+        let linked = (Err(true), Hold::Of("update-7".into()));
+        assert_eq!(ends[1], linked, "a failed sync behind the link");
         assert_eq!(freed, Hold::Free, "the next attempt kept the hold");
+    }
+
+    /// The steps of an application's attempt, as [`Activities::apply`] runs them: the take and
+    /// the look at the result's path, then the applier, with no bound of the engine's.
+    fn application(command: &[String], request: &Request) -> Result<PathBuf, ActivityError> {
+        take_path(request)?;
+        let instruction = applier_instruction(request, 1);
+        run_applier(
+            command,
+            request,
+            APPLY,
+            &instruction,
+            ACTIVITY_TIMEOUT,
+            None,
+        )
+    }
+
+    /// An application whose take linked the hold and failed at the sync of `holds` behind it
+    /// starts no applier and leaves its hold; the application that the record opens behind it, a
+    /// new activity handed nothing, finds the request's own result at the path, ends at once with
+    /// no applier started and frees the hold. Rejects an application that frees only a hold its
+    /// own take linked, under which the hold stays behind the update for good.
+    #[test]
+    fn an_application_behind_a_failed_take_leaves_the_hold_to_the_next_application() {
+        let dir = hold_dir("apply-take");
+        let request = request_in(&dir, "result.json");
+        let command = noted(&dir, 0);
+        recorder::start(None, Some(&request.hold()));
+        hold::take(&request).unwrap();
+        let behind = recorder::take()
+            .iter()
+            .position(|c| c.path == dir.join("holds") && c.stands);
+        hold::release(&request).unwrap();
+        recorder::start(Some(behind.expect("a sync behind the link")), None);
+        let first = application(&command, &request).map(drop).map_err(handed);
+        recorder::take();
+        let held = Hold::read(&request.hold());
+        completed().write(request.result()).unwrap();
+        let next = application(&command, &request).map(drop).map_err(handed);
+        let (freed, started) = (Hold::read(&request.hold()), starts(&dir));
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(first, Err(true), "the failed take");
+        assert_eq!(
+            held,
+            Hold::Of("update-7".into()),
+            "the first application's hold"
+        );
+        assert_eq!(next, Err(false), "the next application did not end at once");
+        assert_eq!(started, 0, "an applier started");
+        assert_eq!(freed, Hold::Free, "the next application kept the hold");
+    }
+
+    /// An equal hold beside another request's result at the path stays where a take finds it,
+    /// a laying's and an application's alike, for the update's reply, which ends at once at that
+    /// result and frees it. Rejects a take that frees an equal hold beside any result that reads,
+    /// another request's among them.
+    #[test]
+    fn an_equal_hold_beside_another_requests_result_stays_for_the_reply() {
+        let dir = hold_dir("beside-another");
+        let request = request_in(&dir, "result.json");
+        hold::take(&request).unwrap();
+        let other = UpdateResult {
+            id: "update-8".into(),
+            ..completed()
+        };
+        other.write(request.result()).unwrap();
+        let ends = [assigned(&request, "ada", 1), take_path(&request)].map(|end| {
+            let end = end.map_err(handed);
+            (end, Hold::read(&request.hold()))
+        });
+        let replied = replied(&request, &completed()).map_err(handed);
+        let (freed, stayed) = (
+            Hold::read(&request.hold()),
+            UpdateResult::read(request.result()),
+        );
+        fs::remove_dir_all(&dir).unwrap();
+        for end in ends {
+            assert_eq!(
+                end,
+                (Err(false), Hold::Of("update-7".into())),
+                "a take freed it"
+            );
+        }
+        assert_eq!(replied, Err(false), "the reply did not end at once");
+        assert_eq!(freed, Hold::Free, "the reply kept the hold");
+        assert_eq!(
+            stayed.map(|result| result.id).ok(),
+            Some("update-8".to_owned())
+        );
     }
 
     /// The laying and the take of an attempt with no earlier attempt behind it.
