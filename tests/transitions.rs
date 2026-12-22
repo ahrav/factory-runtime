@@ -49,7 +49,8 @@
 //! install or a close's read read as no action on the target, and `may_move` behind a read
 //! deadline, over an open application, while the duty is `moving` or while it is `closing`.
 //!
-//! Group 1 also holds the read-in and the safe pause at every record each walk reaches: the
+//! Group 1 also holds the read-in and the safe pause at every node of each walk, and in a walk
+//! with no message at each record that merges into a node as well: the
 //! read-in of its read-out reads out equal byte for byte, keeps open what the record kept open
 //! and holds the same holder, version and due handoff, and the same counted answer, result and
 //! reply, and [`record::safe_pause`] passes it exactly where the rule read from the read-out's
@@ -2021,6 +2022,15 @@ fn walk(walk: &Walk, course: &[(Event, SystemTime)]) -> Result<Report, String> {
             waits.extend(cause.filter(|cause| !waits.contains(cause)));
             if seen.insert(out_after, t, &rules) {
                 nodes.push((after, t, rules, Some((next, event, t))));
+            } else if !walk.messages {
+                // The key leaves out the moments of past events, which the read-in reads: a retry
+                // behind a read of unknown end at 15 s, itself behind the retry's due moment,
+                // merges into the node of that course with the read's end at 10 s. A walk that
+                // sends messages merges far more, and holds the read-in at its nodes alone.
+                read_in_holds(&after, out_after).map_err(|rule| {
+                    let behind = t.duration_since(at(0)).unwrap_or_default();
+                    trace(&nodes, next, format!("{event:?} at {behind:?}: {rule}"))
+                })?;
             }
         }
         next += 1;
