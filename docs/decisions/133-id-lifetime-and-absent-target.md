@@ -2,22 +2,20 @@
 
 **Decision:** part 4 of `docs/contract/v0.md` states two things that it left
 to a second applier, of issue 133's places 2 and 3. A request id names one
-update at a target for as long as the target stands: a caller gives no target
+update at a target for as long as the target stands, a rule of this version of the contract: a caller gives no target
 the same id twice, in any namespace or behind a namespace's retention, an
 applier removes no stored version, two ids that the target's store cannot
 tell apart count as one, as two that differ by case alone do at the example's
-store on a target that folds case, and an applier keys its store and its
-exclusion by the target it changes: a file or a directory by what its path
-resolves to, and a target that a path maps to, such as a service, by that
-target. An install stores the
-version where its application would make the target: in a store that stands
-without the target, or by making the target, empty, where the store stands
-inside it; it ends above status 0 where the application would fail as well.
-So an install at a target that does not stand ends in one of three ways: a
-store; an end above status 0, behind whose spent attempts the duty stays
-`moving` until a transfer or the handoff takes a further version or the
-request's deadline fails the update; or a refusal at status 3 with evidence,
-which fails the stage at once. The shipped applier keeps every entry, keys its
+store on a target that folds case, and every applier of a target, by whatever
+path or text it reaches it, sees one stored version for a request id, its
+comparison, store and change interleaving with no other applier's. An install's
+success means that the version is stored durably where a later lower version is
+refused, and it foretells no application: at a target that does not stand, an
+install's command stores the version, in a store that stands without the target
+or with the target where the applier makes it, or ends above status 0, or
+refuses at status 3 with evidence, as the applier chooses; none of the three
+need mirror the application, and part 5 says what each end means for the duty.
+The shipped applier keeps every entry, keys its
 store by the file beside the dashboard, and ends at status 2 at a directory
 with no dashboard, so neither point changes it. No code changes.
 

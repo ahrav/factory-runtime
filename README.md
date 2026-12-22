@@ -545,7 +545,7 @@ every time is RFC 3339 in UTC to the millisecond, and every list keeps the order
   `close`), when the record took it and, for each version but the first, when its install
   returned.
 - `successor`: whom the duty's deadline hands the duty to.
-- `target_revision`: the target's revision as the latest verification read it.
+- `target_revision`: the target's revision as the latest read of the verifier that stated one read it.
 - `open`: what the update waits for: its timers with their due moments, the resolution of the
   address, the laying of an instruction with its file, the answer with the holder's name, the
   install, the application or the verification with the directory of its evidence, and the reply
