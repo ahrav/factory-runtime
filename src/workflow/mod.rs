@@ -272,10 +272,11 @@ impl DashboardUpdate {
         if let Some(refused) = ctx.state(|s| s.record.as_ref().err().cloned()) {
             return Err(ApplicationFailure::non_retryable(refused).into());
         }
-        // Every activity takes this child of the run's token, which this frame alone holds. While
-        // an activity is open the SDK keeps, at its token, a callback that holds the run's context,
-        // which holds the run's token: at that token the callback would keep a run that the worker
-        // drops, its input with it, for the process's life. A cancel request reaches the child.
+        // Every activity takes this child of the run's token, which this frame alone holds. Until
+        // the workflow reads an activity's end, or the token it took is cancelled or freed, the SDK
+        // keeps, at that token, a callback that holds the run's context, which holds the run's
+        // token: at the run's token the callback would keep a run that the worker drops, its input
+        // with it, for the process's life. A cancel request reaches the child.
         let token = &ctx.cancellation_token().child_token();
         let mut started = Vec::new();
         let mut waiting = Vec::new();

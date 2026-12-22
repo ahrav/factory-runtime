@@ -156,7 +156,8 @@ seconds for a script; behind it a verification takes its next attempt where one 
 application, which has one attempt, fails the update with no applier run. With the key the
 server ends the worker's polls, and the worker runs and reports a task that reached it through
 one of them. A task handed out in the moment in which the server ends the polls can still be
-lost, since the SDK takes the first poll that the server ended as the end of them all. With the
+lost, since the SDK takes the first poll of a room that the server ended as the end of that room's
+polls; the worker lets each other room go on to its own end and waits for them all. With the
 key the worker ends once the server has ended the polls of every room, which each room asks for
 in one call that the SDK does not repeat: where the server does not take a room's call, that
 room's polls stand until they end by themselves, and the SDK takes the first of them that ends
