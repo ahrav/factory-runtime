@@ -68,6 +68,13 @@ start; behind any other end an entry stands at that end, as before. A stage that
 entry open or waits for its next attempt, by the writer's own test. The due moment of the
 attempt's timer reads in to the millisecond, as each moment does.
 
+The read-in is not made to accept both forms. It refuses a checkpoint that a build without the
+wait wrote and whose record holds a failed install, application or read followed by a retry
+that started at the failed end, an application's at the end of the read behind it, ahead of its
+due moment. The refusal is one line that names `actions`
+(`a_checkpoint_written_ahead_of_the_wait_whose_record_holds_a_retry_is_refused` in
+`tests/checkpoint.rs`). No released build wrote a checkpoint.
+
 **Reason:** the read-in holds the entries to the writer's rules, and the writer no longer opens
 a retry in the task that read a failed end; a reader that kept the earlier rule would refuse
 every record that holds a retry. A record at a safe pause can hold a retry behind it, so a

@@ -193,6 +193,16 @@ is not repaired, since the form states no finer moment (in
 `tests/read_out.rs`, `a_moment_reads_as_rfc_3339_in_utc_to_the_millisecond`). The digest is
 SHA-256 (`the_digest_is_nists_for_abc_and_sha256sums_for_a_long_file`).
 
+A checkpoint written ahead of the wait between two attempts (issue 135), whose record holds a
+retry, is not read in by a build with the wait. That build started a retry behind a failed
+install or read at the failed end, and one behind a failed application at the end of the read
+that found the change absent; the read-in holds each to its due moment and takes no second
+form, so it refuses the record with one line that names `actions`
+(`a_checkpoint_written_ahead_of_the_wait_whose_record_holds_a_retry_is_refused`). An
+application's retry reads in where the read behind it ended at or behind the due moment
+(`a_read_and_an_application_behind_a_failed_one_stand_at_their_due_moments`). No
+released build wrote a checkpoint.
+
 A checkpoint directory is the one its caller names, trusted as [TRUST.md](TRUST.md) states.
 Its digests catch an accident, and no party that can write the directory; a checkpoint is not
 signed (`a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named`).
