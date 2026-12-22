@@ -1,12 +1,14 @@
 //! The binary `factory-runtime`: the worker, the request, the answer, the transfer and the record
-//! of one dashboard update, the writer and the reader of a checkpoint, and the change and the
-//! read-out of a namespace's allocation.
+//! of one dashboard update, the writer and the reader of a checkpoint, the change and the
+//! read-out of a namespace's allocation, and the read of a namespace's open updates.
 
 use std::ffi::OsStr;
 use std::fs::{self, File};
+use std::future::Future;
 use std::io::{self, ErrorKind, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
+use std::pin::pin;
 use std::process::ExitCode;
 use std::time::{Duration, SystemTime};
 
@@ -18,13 +20,14 @@ use factory_runtime::connection::Target;
 use factory_runtime::update::hold::Hold;
 use factory_runtime::update::shown;
 use factory_runtime::update::{
-    check_id, modes, parse_rfc3339, read_text, FormatError, Holders, Outcome, Request, Stage,
-    UpdateResult, MOMENT_FORM, RESULT_BYTES,
+    check_id, modes, parse_rfc3339, read_text, rfc3339, FormatError, Holders, Outcome, Request,
+    Stage, UpdateResult, MOMENT_FORM, RESULT_BYTES,
 };
 use factory_runtime::workflow::{
     self, Activities, Allocation, Change, DashboardUpdate, Transfer, Transferred, ACTIVITY_TIMEOUT,
     HEARTBEAT_INTERVAL, TASK_QUEUE,
 };
+use futures::{stream, Stream, StreamExt, TryStreamExt};
 use temporalio_client::errors::{
     WorkflowGetResultError, WorkflowInteractionError, WorkflowQueryError, WorkflowStartError,
     WorkflowUpdateError,
@@ -35,10 +38,18 @@ use temporalio_client::{
     tonic, Client, WorkflowDescribeOptions, WorkflowExecuteUpdateOptions, WorkflowExecutionStatus,
     WorkflowGetResultOptions, WorkflowQueryOptions,
 };
+use temporalio_common::protos::temporal::api::common::v1::WorkflowExecution;
+use temporalio_common::protos::temporal::api::enums::v1::{
+    PendingActivityState, PendingWorkflowTaskState, TaskQueueType,
+};
+use temporalio_common::protos::temporal::api::taskqueue::v1::TaskQueue;
 use temporalio_common::protos::temporal::api::workflowservice::v1::{
-    DescribeNamespaceRequest, DescribeWorkflowExecutionResponse,
+    DescribeNamespaceRequest, DescribeTaskQueueRequest, DescribeWorkflowExecutionRequest,
+    DescribeWorkflowExecutionResponse, ListWorkflowExecutionsRequest,
+    ListWorkflowExecutionsResponse,
 };
 use temporalio_common::worker::WorkerDeploymentOptions;
+use temporalio_common::WorkflowDefinition;
 use temporalio_sdk::{Runtime, Worker, WorkerOptions};
 use tokio::signal::unix::{signal, Signal, SignalKind};
 
@@ -52,6 +63,10 @@ const TRANSFER_TIMEOUT: Duration = Duration::from_secs(15);
 /// A working value: how long `allocate` waits in all for its change's end, and `allocation` for a
 /// worker's read-out.
 const ALLOCATION_TIMEOUT: Duration = Duration::from_secs(15);
+/// A working value: how long `updates` waits for the answer to each of its calls.
+const UPDATES_TIMEOUT: Duration = Duration::from_secs(15);
+/// A working value: how many updates `updates` asks the engine about at once.
+const UPDATES_AT_ONCE: usize = 4;
 /// The line of an allocation that ended: its run closed, and while the engine keeps that run no
 /// change starts the allocation again.
 const ENDED: &str = "the allocation of this namespace has ended";
@@ -70,6 +85,7 @@ const USAGE: &str = "usage:
   factory-runtime next --from <dir> [--at <time>]
   factory-runtime allocate --file <f> --expect <n>
   factory-runtime allocation --out <file>
+  factory-runtime updates [--prefix <text>]
   factory-runtime --help
 The server is the one TEMPORAL_ADDRESS names, in the namespace TEMPORAL_NAMESPACE names; the
 server holds the namespace already, since no command creates one. The two options of worker
@@ -121,7 +137,11 @@ allocate: sends the limits' file <f> as a change of the namespace's allocation t
 version <n>, and ends at 0 where the allocation stands at n+1 with the file's limits, at 3
 where it still stands at n or no value came in 15 seconds, and at 1 where it stands at another
 version, at n+1 with other limits, or has ended.
-allocation: writes the allocation's read-out, and waits up to 15 seconds for one.";
+allocation: writes the allocation's read-out, and waits up to 15 seconds for one.
+updates: prints one JSON line for each open update of the namespace, or for each whose id begins
+with <text>, and then a last line with their count, without which the lines are a part of them. It
+asks the engine alone, so it needs no worker. It ends at 3 where a call got no answer in 15 seconds
+or was refused for its rate.";
 
 fn main() -> ExitCode {
     let Some(args) = std::env::args_os()
@@ -196,6 +216,11 @@ async fn commands(args: &[&str]) -> Result<ExitCode, String> {
             allocate(Path::new(file), n).await
         }
         (["allocation", "--out", out], _) => allocation(Path::new(out)).await,
+        (["updates"], _) => updates(None).await,
+        (["updates", "--prefix", prefix], _) => match check_id("prefix", prefix) {
+            Ok(()) => updates(Some(prefix)).await,
+            Err(e) => Ok(refuse_usage(&format!("--prefix: {e}"))),
+        },
         (other, _) => Ok(refuse_usage(&usage_fault(other))),
     }
 }
@@ -235,9 +260,10 @@ fn usage_fault(args: &[&str]) -> String {
         ["next", ..] => "next takes --from <dir> [--at <time>]".to_owned(),
         ["allocate", ..] => "allocate takes --file <f> --expect <n>".to_owned(),
         ["allocation", ..] => "allocation takes --out <file>".to_owned(),
+        ["updates", ..] => "updates takes [--prefix <text>]".to_owned(),
         [other, ..] => format!(
             "`{}` is none of the commands worker, request, answer, transfer, record, export, \
-             next, allocate and allocation",
+             next, allocate, allocation and updates",
             other.escape_debug()
         ),
     }
@@ -1268,6 +1294,216 @@ fn next(dir: &Path, at: Option<&str>) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// Prints how each open update of the namespace stands, by [`open_updates`], for the ids that
+/// begin with `prefix` where one is given. It ends at 0 behind the last line; at 1 where the
+/// connection or a call of the read fails; and at 3 where a call got no answer inside its bound or
+/// the engine refused it for its rate, with the lines written ahead of it left as they stand and
+/// no last line.
+async fn updates(prefix: Option<&str>) -> Result<ExitCode, String> {
+    let (target, client) = connect().await?;
+    let Err(status) = open_updates(&client, &target.namespace, prefix).await else {
+        return Ok(ExitCode::SUCCESS);
+    };
+    let why = told(&status);
+    if !matches!(
+        status.code(),
+        Code::DeadlineExceeded | Code::ResourceExhausted
+    ) {
+        return Err(format!("the read of the open updates failed: {why}"));
+    }
+    say(
+        io::stderr(),
+        &format!(
+            "factory-runtime: the read of the open updates stopped ahead of its end: {why}; the \
+             lines written are a part of them, and --prefix <text> reads fewer"
+        ),
+    );
+    Ok(ExitCode::from(3))
+}
+
+/// Writes one line for each open update of `namespace`, in the order of the engine's list, and
+/// behind them the last line, with the count of the lines, the latest poll of a worker for
+/// workflow tasks and the moment of the read. It makes three kinds of call and no query: a page of
+/// the list of open runs, one description of each listed run, `UPDATES_AT_ONCE` at once, and
+/// one description of the task queue. An update that closed since its page is left out.
+async fn open_updates(
+    client: &Client,
+    namespace: &str,
+    prefix: Option<&str>,
+) -> Result<(), tonic::Status> {
+    let kind = DashboardUpdate::run.name();
+    let begins = prefix.map_or_else(String::new, |prefix| {
+        format!(" AND WorkflowId STARTS_WITH \"{prefix}\"")
+    });
+    // The statuses that `open` reads as open.
+    let query = format!(
+        "WorkflowType = \"{kind}\" AND ExecutionStatus IN (\"Running\", \"Paused\"){begins}"
+    );
+    let listed = listed(|next_page_token| {
+        let page = ListWorkflowExecutionsRequest {
+            namespace: namespace.to_owned(),
+            query: query.clone(),
+            next_page_token,
+            ..Default::default()
+        };
+        let mut client = client.clone();
+        answered(async move {
+            let asked = tonic::Request::new(page);
+            client.list_workflow_executions(asked).await
+        })
+    });
+    let lines = listed.map(|run| async {
+        let run = DescribeWorkflowExecutionRequest {
+            namespace: namespace.to_owned(),
+            execution: Some(run?),
+        };
+        let mut client = client.clone();
+        let described = answered(async move {
+            let asked = tonic::Request::new(run);
+            client.describe_workflow_execution(asked).await
+        });
+        match described.await {
+            Err(status) if status.code() == Code::NotFound => Ok(None),
+            described => described.map(|reply| update_line(&reply)),
+        }
+    });
+    let mut lines = pin!(lines.buffered(UPDATES_AT_ONCE));
+    let mut count = 0_u64;
+    while let Some(line) = lines.next().await {
+        if let Some(line) = line? {
+            say(io::stdout(), &line.to_string());
+            count += 1;
+        }
+    }
+    let queue = DescribeTaskQueueRequest {
+        namespace: namespace.to_owned(),
+        task_queue: Some(TaskQueue {
+            name: TASK_QUEUE.to_owned(),
+            ..Default::default()
+        }),
+        task_queue_type: TaskQueueType::Workflow.into(),
+        ..Default::default()
+    };
+    let mut client = client.clone();
+    let queue = answered(async move {
+        let asked = tonic::Request::new(queue);
+        client.describe_task_queue(asked).await
+    });
+    let queue = queue.await?;
+    let polls = queue.pollers.iter().filter_map(|p| p.last_access_time);
+    let last = serde_json::json!({
+        "updates": count,
+        "polled_at": polls.filter_map(moment).max(),
+        "read_at": rfc3339(SystemTime::now()),
+    });
+    say(io::stdout(), &last.to_string());
+    Ok(())
+}
+
+/// The runs of the engine's list in its order: those of the page that `page` gives for an empty
+/// token, and then for the token that each page names, until one names none or fails.
+fn listed<F>(
+    page: impl Fn(Vec<u8>) -> F,
+) -> impl Stream<Item = Result<WorkflowExecution, tonic::Status>>
+where
+    F: Future<Output = Result<ListWorkflowExecutionsResponse, tonic::Status>>,
+{
+    stream::try_unfold(Some(Vec::new()), move |token| {
+        let asked = token.map(&page);
+        async {
+            let Some(asked) = asked else {
+                return Ok::<_, tonic::Status>(None);
+            };
+            let page = asked.await?;
+            let next = Some(page.next_page_token).filter(|token| !token.is_empty());
+            let runs = page.executions.into_iter().filter_map(|run| run.execution);
+            Ok(Some((stream::iter(runs.map(Ok::<_, tonic::Status>)), next)))
+        }
+    })
+    .try_flatten()
+}
+
+/// The answer to one call of `updates`, or a status that says that none came inside
+/// `UPDATES_TIMEOUT`. The call runs on a task of its own, so its bound counts the engine's time
+/// alone, also while a reader of the lines, as a pager, holds the writer back.
+async fn answered<T: Send + 'static>(
+    call: impl Future<Output = Result<tonic::Response<T>, tonic::Status>> + Send + 'static,
+) -> Result<T, tonic::Status> {
+    let bounded = tokio::spawn(tokio::time::timeout(UPDATES_TIMEOUT, call));
+    match bounded.await.expect("a call of the read") {
+        Ok(answer) => answer.map(tonic::Response::into_inner),
+        Err(_) => Err(tonic::Status::deadline_exceeded(format!(
+            "a call got no answer in {UPDATES_TIMEOUT:?}"
+        ))),
+    }
+}
+
+/// The line of the update that the engine's `reply` describes, or none where it has closed: its
+/// id, its acceptance, and what the engine holds for it that is not done, each by the runtime's
+/// word and with none of the engine's names. The moment `at` of a task is its schedule; that of an
+/// activity is the start of the attempt that a worker holds, or else the schedule of the next
+/// attempt, which lies ahead while the engine waits between two.
+fn update_line(reply: &DescribeWorkflowExecutionResponse) -> Option<serde_json::Value> {
+    if open(reply) == Some(false) {
+        return None;
+    }
+    let words = [
+        (Activities::assign.name(), "lay"),
+        (Activities::resolve.name(), "resolve"),
+        (Activities::install.name(), "install"),
+        (Activities::apply.name(), "apply"),
+        (Activities::verify.name(), "verify"),
+        (Activities::reply.name(), "reply"),
+    ];
+    let task = reply.pending_workflow_task.as_ref().map(|task| {
+        serde_json::json!({
+            "kind": "task",
+            "at": task.scheduled_time.and_then(moment),
+            "taken": task.state() == PendingWorkflowTaskState::Started,
+        })
+    });
+    let activities = reply.pending_activities.iter().map(|activity| {
+        use PendingActivityState::{CancelRequested, PauseRequested, Started};
+        let kind = activity.activity_type.as_ref().map(|kind| &*kind.name);
+        let word = words.iter().find(|(name, _)| Some(*name) == kind);
+        let taken = matches!(activity.state(), Started | CancelRequested | PauseRequested);
+        let at = if taken {
+            activity.last_started_time
+        } else {
+            activity.scheduled_time
+        };
+        serde_json::json!({
+            // Another build of the worker can run an activity that this one does not name.
+            "kind": word.map_or("other", |(_, word)| word),
+            "at": at.and_then(moment),
+            "taken": taken,
+            "attempt": activity.attempt,
+            "last_failed": activity.last_failure.is_some(),
+        })
+    });
+    let info = reply.workflow_execution_info.as_ref();
+    let execution = info.and_then(|info| info.execution.as_ref());
+    Some(serde_json::json!({
+        "id": execution.map(|execution| &execution.workflow_id),
+        "accepted_at": info.and_then(|info| info.start_time).and_then(moment),
+        "pending": task.into_iter().chain(activities).collect::<Vec<_>>(),
+    }))
+}
+
+/// The engine's moment `at` as the record writes one.
+fn moment(at: impl TryInto<SystemTime>) -> Option<String> {
+    at.try_into().ok().map(rfc3339)
+}
+
+/// The message of a server's `status` with each control character escaped, since a server's
+/// message is outside input, or the code's description where the message is empty.
+fn told(status: &tonic::Status) -> String {
+    match status.message() {
+        "" => status.code().description().to_owned(),
+        message => message.escape_debug().to_string(),
+    }
+}
+
 /// Connects to the server that the environment names and asks it for the namespace, and
 /// returns the target with the client, so that a message names the address and the namespace.
 async fn connect() -> Result<(Target, Client), String> {
@@ -1310,14 +1546,11 @@ fn held(target: &Target, answered: Result<(), tonic::Status>) -> Result<(), Stri
             target.address, target.namespace
         ));
     }
-    // A server's message is outside input: no control character of it reaches the terminal.
-    let answer = match status.message() {
-        "" => status.code().description().to_owned(),
-        message => message.escape_debug().to_string(),
-    };
     Err(format!(
-        "the server at {} did not confirm the namespace {}: {answer}",
-        target.address, target.namespace
+        "the server at {} did not confirm the namespace {}: {}",
+        target.address,
+        target.namespace,
+        told(&status)
     ))
 }
 
@@ -1345,6 +1578,11 @@ mod tests {
     use std::cell::Cell;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use temporalio_client::tonic;
+    use temporalio_common::protos::temporal::api::common::v1::{ActivityType, WorkflowType};
+    use temporalio_common::protos::temporal::api::failure::v1::Failure;
+    use temporalio_common::protos::temporal::api::workflow::v1::{
+        PendingActivityInfo, PendingWorkflowTaskInfo, WorkflowExecutionInfo,
+    };
 
     /// Which update is open, by the status a client reads: one that runs or is paused is open,
     /// since a paused update can go on; each closed status is ended; a status that names none
@@ -1404,7 +1642,6 @@ mod tests {
             assert_eq!(failed("request", &line), ExitCode::from(3));
         }
     }
-
     /// `request` tells an end of the update from a failure to observe it. Behind an end it reads
     /// the result's path: no result there, or another request's result with its id, ends it at 3
     /// by `failed`, its own result at 0 or 1 by the outcome. Behind a transport error of the wait,
@@ -1588,7 +1825,6 @@ mod tests {
     /// A describe reply with the server's own number `status` for its update, or with no
     /// execution info.
     fn described(status: Option<i32>) -> DescribeWorkflowExecutionResponse {
-        use temporalio_common::protos::temporal::api::workflow::v1::WorkflowExecutionInfo;
         DescribeWorkflowExecutionResponse {
             workflow_execution_info: status.map(|status| WorkflowExecutionInfo {
                 status,
@@ -1671,6 +1907,145 @@ mod tests {
         let told = "the server at 127.0.0.1:7233 did not confirm the namespace ns: \
                     busy\\nfactory-runtime: \\u{1b}[2J";
         assert_eq!(held(&target, Err(forged)), Err(told.to_owned()));
+    }
+
+    /// A line of `updates` from a description written by hand: an update accepted on 2 January
+    /// 2026 at 03:04:05.678 UTC, with a task that no worker has taken, scheduled 7 seconds later,
+    /// and an application at its second attempt, held by a worker since a second behind that, whose
+    /// first attempt failed. The line is written here by hand, and holds the engine's run id, task
+    /// queue, workflow type and activity types, the failure's message and the worker's identity
+    /// nowhere. A closed update has no line. Rejects a line that carries the engine's names or a
+    /// failure's words, one that counts an activity from its first schedule while a worker holds
+    /// it, and a closed update listed as open.
+    #[test]
+    fn a_line_of_updates_names_what_is_pending_and_none_of_the_engines_names() {
+        let at = |millis| {
+            let accepted = parse_rfc3339("2026-01-02T03:04:05.678Z").unwrap();
+            Some((accepted + Duration::from_millis(millis)).into())
+        };
+        let mut reply = described(Some(WorkflowExecutionStatus::Running as i32));
+        let info = reply.workflow_execution_info.as_mut().unwrap();
+        info.execution = Some(WorkflowExecution {
+            workflow_id: "update-7".to_owned(),
+            run_id: "019b-run".to_owned(),
+        });
+        info.r#type = Some(WorkflowType {
+            name: DashboardUpdate::run.name().to_owned(),
+        });
+        info.start_time = at(0);
+        info.task_queue = TASK_QUEUE.to_owned();
+        reply.pending_workflow_task = Some(PendingWorkflowTaskInfo {
+            state: PendingWorkflowTaskState::Scheduled.into(),
+            scheduled_time: at(7_000),
+            ..Default::default()
+        });
+        let apply = Activities::apply.name().to_owned();
+        reply.pending_activities = vec![PendingActivityInfo {
+            activity_type: Some(ActivityType { name: apply }),
+            state: PendingActivityState::Started.into(),
+            scheduled_time: at(1_000),
+            last_started_time: at(8_000),
+            attempt: 2,
+            last_failure: Some(Failure::application_failure("no space".into(), false)),
+            last_worker_identity: "77@a-host".to_owned(),
+            ..Default::default()
+        }];
+        let line = update_line(&reply).expect("an open update");
+        assert_eq!(
+            line,
+            serde_json::json!({
+                "id": "update-7",
+                "accepted_at": "2026-01-02T03:04:05.678Z",
+                "pending": [
+                    { "kind": "task", "at": "2026-01-02T03:04:12.678Z", "taken": false },
+                    {
+                        "kind": "apply", "at": "2026-01-02T03:04:13.678Z", "taken": true,
+                        "attempt": 2, "last_failed": true
+                    },
+                ],
+            })
+        );
+        let info = reply.workflow_execution_info.as_mut().unwrap();
+        info.status = WorkflowExecutionStatus::Completed as i32;
+        assert_eq!(update_line(&reply), None);
+    }
+
+    /// Each activity of the update stands in a line by the runtime's word for it, the laying's
+    /// among them, whose name in the engine is another, and one that this build does not name as
+    /// `other`. An activity that waits for its next attempt is not taken and names that attempt's
+    /// moment. Rejects two words exchanged, and an activity type of the engine's in a line.
+    #[test]
+    fn a_line_of_updates_names_each_activity_by_the_runtimes_word() {
+        let next = "2026-01-02T03:04:05.678Z";
+        let types = [
+            Activities::assign.name(),
+            Activities::resolve.name(),
+            Activities::install.name(),
+            Activities::apply.name(),
+            Activities::verify.name(),
+            Activities::reply.name(),
+            "Activities::added_later",
+        ];
+        let mut reply = described(Some(WorkflowExecutionStatus::Running as i32));
+        reply.pending_activities = types
+            .map(|name| PendingActivityInfo {
+                activity_type: Some(ActivityType {
+                    name: name.to_owned(),
+                }),
+                state: PendingActivityState::Scheduled.into(),
+                scheduled_time: parse_rfc3339(next).map(Into::into),
+                attempt: 1,
+                ..Default::default()
+            })
+            .into();
+        let line = update_line(&reply).expect("an open update");
+        let words = [
+            "lay", "resolve", "install", "apply", "verify", "reply", "other",
+        ];
+        let items = words.map(|kind| {
+            serde_json::json!({
+                "kind": kind, "at": next, "taken": false, "attempt": 1, "last_failed": false
+            })
+        });
+        assert_eq!(line["pending"], serde_json::json!(items));
+    }
+
+    /// The list goes on behind each page that names a further one, an empty page among them, and
+    /// ends behind the page that names none; a page that fails ends it with the failure, behind the
+    /// runs ahead of it. Rejects a list that ends at its first page or at an empty one, which reads
+    /// a part of the open updates as the whole, and a failed page read as the list's end.
+    #[tokio::test]
+    async fn the_list_follows_each_pages_token_to_the_last_page() {
+        let page = |ids: &[&str], next: &str| ListWorkflowExecutionsResponse {
+            executions: ids
+                .iter()
+                .map(|id| WorkflowExecutionInfo {
+                    execution: Some(WorkflowExecution {
+                        workflow_id: id.to_string(),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                })
+                .collect(),
+            next_page_token: next.into(),
+        };
+        let read = async |last: Result<ListWorkflowExecutionsResponse, tonic::Status>| {
+            let runs = listed(|token| {
+                std::future::ready(match token.as_slice() {
+                    b"" => Ok(page(&["a", "b"], "2")),
+                    b"2" => Ok(page(&[], "3")),
+                    b"3" => last.clone(),
+                    other => panic!("no page names {other:?}"),
+                })
+            });
+            let ids = runs.map(|run| run.map(|run| run.workflow_id).map_err(|e| e.code()));
+            ids.collect::<Vec<_>>().await
+        };
+        let id = |id: &str| Ok(id.to_owned());
+        assert_eq!(read(Ok(page(&["c"], ""))).await, ["a", "b", "c"].map(id));
+        let refused = Err(tonic::Status::resource_exhausted("busy"));
+        let ended = [id("a"), id("b"), Err(Code::ResourceExhausted)];
+        assert_eq!(read(refused).await, ended);
     }
 
     /// Lays another call's record at `out`, at the mode a test set for it, once.
