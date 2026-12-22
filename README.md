@@ -154,7 +154,7 @@ request that waits for its worker, of a worker that starts behind the request's 
 linked `assignments` directory, of a worker stopped over an open application, of an answer
 inside its duty across a stop of the worker over the answer's task, and across a kill of the idle
 worker, of a worker stopped with a workflow task in its hands, registered as a known failure that
-no open issue holds and expected to fail, of a request file
+issue 145 holds and expected to fail, of a request file
 that the reader refuses, which fails the update ahead of every activity, of a result named as the
 runtime's directory `runs`, which the activities refuse, of an answer that waits with the start,
 and of the record read out at three moments, and beside the cases of the authority version: two

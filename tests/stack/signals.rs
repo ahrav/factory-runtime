@@ -392,7 +392,7 @@ async fn stop_over_the_answers_task(
 /// of that task, the update's 2 seconds, whatever worker waits.
 ///
 /// The worker does that today. Issue #87, which held the worker's stop, closed with the task in
-/// hand left to its timeout, and no open issue holds giving it back: the case stands registered
+/// hand left to its timeout, and issue #145 holds giving it back: the case stands registered
 /// as that known failure and expects its message, so the gate, which runs every case marked
 /// ignored, passes while it fails, and its output shows the expected panic with the case's logs;
 /// the change that makes a stopped worker give a task in hand back removes the mark.
@@ -402,7 +402,7 @@ async fn stop_over_the_answers_task(
 /// worker drops the task as the usual outcome of that race, and a run that does not panic can be
 /// the worker winning it, which is read against the worker and the SDK before the mark goes.
 #[tokio::test]
-#[ignore = "needs the stack that ./check.sh starts; fails while a stop drops a task in hand"]
+#[ignore = "needs the stack that ./check.sh starts; fails until issue 145 gives a task in hand back"]
 #[should_panic(expected = "the worker ended at status 0 over a workflow task it had taken")]
 async fn a_worker_stopped_with_a_workflow_task_in_its_hands_gives_the_task_back() {
     let id = "task-in-hand";
