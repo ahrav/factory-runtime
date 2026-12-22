@@ -129,7 +129,17 @@ ships no unit file. A worker that ends by another cause than SIGTERM, SIGINT or 
 nothing again by itself: until a worker of the namespace runs, the update stays open. A worker that
 waits outlives a restart of the server and polls again by itself, but an application that ends while
 the server is away is lost to it; a `request` whose wait meets the server's absence ends at status 3,
-the outcome not known, with the line that names `record`.
+the outcome not known, with the line that names `record`. The engine counts a pause of
+its own, of its database or of the worker's link to it as the silence of each command that runs
+then: a working application outlasted a pause of 4 seconds of the database in the stack's case,
+a pause past its 30 seconds ends its attempt `unknown` and the read behind it decides, and an
+install or a read that a pause past its 3 seconds ends takes its next attempt, where one is left.
+A workflow task that the engine
+handed out and that never reached the worker, as a cut link or a pause of the database at the
+wrong moment can leave it, waits out the engine's 10 seconds, so an answer that the engine took
+inside the duty can be read behind the duty's deadline, where it counts for nothing and the duty
+goes to the successor. Behind an outage of the engine's server the worker takes its next task up
+to 10 seconds late, the client library's pause between two polls.
 
 The stop relies on the server's dynamic configuration key
 `frontend.enableCancelWorkerPollsOnShutdown`, which the local stack sets. Each of the worker's
@@ -232,9 +242,14 @@ line takes its place.
 ### Attempts, the close and a rerun
 
 Each run of the applier or the verifier is one attempt of up to 60 seconds, with a heartbeat
-each second and a heartbeat timeout of 3 seconds, and the engine retries none of them: the
+each second and a heartbeat timeout, 30 seconds for an application and 3 for an install and a
+read, and the engine retries none of them: the
 update counts up to 3 attempts of an install, of an application and of a read under each
-authority version, a read's behind the latest application; these are working values. Behind an
+authority version, a read's behind the latest application; these are working values. A
+heartbeat timeout counts the silence since the last heartbeat that the engine recorded, so the
+engine ends the application of a worker that died once 30 seconds have passed since then, and a
+pause of the engine counts as that silence: the runtime promises no pause that an attempt rides
+out, and no wait counted from a worker's death. Behind an
 install, an application or a read that ended `failed` by the runner's report, the next attempt
 of its kind starts 1 second behind that end, and 2 seconds behind the second such end, working
 values, at a timer the record names, `attempt` in its `open`; an attempt that ended `unknown` is
@@ -331,7 +346,13 @@ evidence of the read that found it so, or `unread` with no evidence where the cl
 read did not end inside its bound or no read found either; a result that reads `unread` says
 nothing of the target. A change found behind the deadline leaves the result `failed`, with
 `applied`. A run that outlives its attempt runs on until it ends or the signal at its limit
-ends it, and the target refuses it once a later version is installed. Where the request's deadline
+ends it, and the target
+refuses it once a later version is installed. A worker killed just behind a heartbeat leaves its
+applier running. While no later version is installed, a write that the applier makes then, as
+inside the application's 30 seconds, can land as that attempt's own, and a read behind the
+attempt's end that states it present ahead of the request's deadline completes the update with no
+second application; the heartbeat timeout puts off neither that deadline, nor a transfer, nor the
+attempt's 60 seconds. Where the request's deadline
 takes effect over an open install, application or verification, the attempt's script runs on until
 it ends or the signal at its limit ends it: where no application started, the reply names
 `assignment` at once, and behind

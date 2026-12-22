@@ -88,7 +88,9 @@ and of answer go in either order, ahead of the optional one.
 worker: each command is split into words at blank space and started with no shell, so no word
 of it holds a blank: name a script by a path free of blanks. The update counts up to 3 runs of
 the applier and up to 3 of the verifier under an authority version, each run one attempt with a
-heartbeat each second and a heartbeat timeout of 3 seconds, each run for up to 60 seconds; the
+heartbeat each second and a heartbeat timeout, counted from the last heartbeat that the engine
+recorded, of 30 seconds for an application and of 3 for an install or a read,
+each run for up to 60 seconds; the
 worker sends SIGKILL to the process group of a run that reaches its 60 seconds, less what earlier
 makings of its attempt took, and of a run whose command ends, and waits with no deadline for its own
 process alone, SIGCHLD ignored or not. Behind a run that failed, the next of its kind starts 1 second
