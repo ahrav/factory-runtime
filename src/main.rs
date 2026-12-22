@@ -953,10 +953,12 @@ fn judged(
 /// ends at 0 once the file stands; the read-out names no request file, so a new file is its
 /// owner's alone. Where no allocation stands, where it has ended, where the engine gives no
 /// read-out and where no worker answers within `ALLOCATION_TIMEOUT`, it ends at status 1 with one
-/// line of its own and writes nothing.
+/// line of its own and writes nothing. It connects without [`hold_namespace`], as `allocate` does,
+/// so no line names the namespace: one that the server does not hold has no allocation.
 async fn allocation(out: &Path) -> Result<ExitCode, String> {
     let name = out.file_name().ok_or("the --out path names no file")?;
-    let (_, client) = connect().await?;
+    let target = Target::from_env().map_err(|e| e.to_string())?;
+    let client = target.connect().await.map_err(|e| e.to_string())?;
     let read = tokio::time::timeout(ALLOCATION_TIMEOUT, workflow::read_allocation(&client));
     match read.await {
         Ok(workflow::Standing::Read(text)) => {

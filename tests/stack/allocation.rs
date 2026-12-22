@@ -127,9 +127,15 @@ impl Case {
 
     /// Runs `allocation --out out.json` to its end, and returns what `allocated` does.
     async fn allocation(&self, log: &str, until: Instant) -> (i32, String) {
+        self.allocation_in(&self.namespace, log, until).await
+    }
+
+    /// Runs `allocation` as above, in the namespace `namespace`.
+    async fn allocation_in(&self, namespace: &str, log: &str, until: Instant) -> (i32, String) {
+        let head = Path::new(env!("CARGO_BIN_EXE_factory-runtime"));
         let args = ["allocation", "--out", "out.json"];
-        let status = self.start(log, &args).wait(until).await;
-        self.printed(log, status)
+        let mut process = Process::start(head, log, self.dir.path(), namespace, &args);
+        self.printed(log, process.wait(until).await)
     }
 
     /// The status of the case's process `name`, which ended at `status`, with its lines: those of
@@ -203,8 +209,9 @@ impl Case {
 }
 
 /// Case 1 of ticket 102, two competing changes on a worker started last. Ahead of the first change
-/// `allocation` ends at 1 and writes nothing, and a change that expects version 1 ends at 1 with
-/// the allocation at version 0. With no worker, two changes that expect version 0, with different
+/// `allocation` ends at 1 and writes nothing, also in a namespace that the server does not hold,
+/// with the same one line, and a change that expects version 1 ends at 1 with the allocation at
+/// version 0. With no worker, two changes that expect version 0, with different
 /// limits, run side by side and each ends at 3. The worker starts, and one task judges both, as
 /// the history shows: both signals stand ahead of its start, the case's arrangement, without
 /// which it fails. The first in the history sent again ends at 0 at version 1, and the other sent
@@ -218,7 +225,8 @@ impl Case {
 /// task queue's name.
 /// Rejects two competing changes both reported at 0, as a record that takes a change whatever
 /// version it expects gives; no allocation read as no outcome; an end at 0 on the limits alone,
-/// with the version left out; and a line on the other stream.
+/// with the version left out; an `allocation` that names a namespace the server does not hold;
+/// and a line on the other stream.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn of_two_changes_that_expect_version_0_one_stands_and_the_other_is_refused() {
@@ -233,6 +241,9 @@ async fn of_two_changes_that_expect_version_0_one_stands_and_the_other_is_refuse
         case.allocation("allocation-ahead", until).await,
         (1, none.into())
     );
+    let unheld = support::namespace("no-such-namespace");
+    let read = case.allocation_in(&unheld, "allocation-unheld", until);
+    assert_eq!(read.await, (1, none.into()));
     assert!(!case.path("out.json").exists());
     let at_0 = "factory-runtime: expected version 1, the allocation stands at version 0\n";
     let ahead = case.allocated("first-1", "first.json", 1, until).await;
