@@ -16,6 +16,7 @@
 
 use super::*;
 use crate::update::record::{self, Event, Open, Read, Record};
+use crate::update::run;
 use crate::workflow::{acted, read, why};
 use rustix::process::{kill_process_group, waitid, Pid, Signal, WaitId, WaitIdOptions};
 use std::time::{Instant, SystemTime};

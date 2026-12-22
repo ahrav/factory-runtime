@@ -50,7 +50,8 @@
 //! address, an entry that stands at a publication's name, a link where the runtime expects its
 //! directory, and another's hold on the result's path or an entry at that path behind a laying's
 //! take, so that at one result path at most one update lays, applies and writes; a system error
-//! on the runtime's own files is tried again. Where the engine ends
+//! on the runtime's own files is tried again. A laying and a reply heartbeat under
+//! the heartbeat timeout, so a worker's death ends the attempt in its hands. Where the engine ends
 //! the tries at their bound, the timer of that bound ends the stage or the holder's turn: the
 //! driver holds the resolution's end back, and hands a laying's end on as one at its bound, with
 //! its last error, which the record keeps for the task that reads that bound's deadline. An action
@@ -70,7 +71,9 @@ mod activities;
 mod allocation;
 
 pub use activities::Activities;
-pub use allocation::{read_allocation, send_change, Allocation, Change, Standing, ALLOCATION_ID};
+pub use allocation::{
+    read_allocation, send_change, Allocation, Change, Standing, ALLOCATION_ID, ALLOCATION_QUEUE,
+};
 
 use std::error::Error;
 use std::future::{poll_fn, Future};
@@ -100,7 +103,7 @@ use crate::update::record::{self, Acted, Event, Laying, Open, Read, Reading, Rec
 use crate::update::{Request, RequestFile, Stage};
 use activities::{Act, Assignment, Reply};
 
-/// The task queue on which the worker polls and the commands start the update and the allocation.
+/// The task queue on which the worker polls for the update's tasks and the commands start it.
 pub const TASK_QUEUE: &str = "factory-runtime-dashboard-update";
 
 /// The handle of an update that [`start`] started.
@@ -169,8 +172,8 @@ fn json_data(input: &RawValue) -> Option<Vec<u8>> {
 /// take of its hold not taken off, counted from behind the command's start; the command line names
 /// it to its caller.
 pub const ACTIVITY_TIMEOUT: Duration = Duration::from_secs(60);
-/// A working value: how long an install or a read may go with no heartbeat that the engine
-/// records.
+/// A working value: how long an install, a read, a laying or a reply may go with no heartbeat
+/// that the engine records.
 const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(3);
 /// A working value: how long an application may go with no heartbeat that the engine records.
 /// The engine counts a pause of its own, of its database or of the worker's link to it, as that
@@ -216,7 +219,8 @@ pub fn capped(text: String) -> Result<String, String> {
 /// One dashboard update. Its id is the request's.
 #[workflow]
 pub struct DashboardUpdate {
-    /// The update's record, or the reader's refusal of the workflow's input.
+    /// The update's record, or the refusal of the workflow's input: the reader's, the id's or the
+    /// acceptance's.
     record: Result<Record, String>,
     /// The record as the acceptance left it, until the first task's driver starts what it
     /// names at that task's time: the actions the acceptance opens start in the first task also
@@ -281,9 +285,9 @@ impl DashboardUpdate {
     }
 
     /// Drives the record until it keeps nothing open: the reply is sent also where the request's
-    /// deadline passed. Where the reader refused the request's file, the workflow fails with the
-    /// reader's message before any activity starts, marked non-retryable: the refusal is the same
-    /// at every run.
+    /// deadline passed. Where the workflow's input was refused, by the reader, by the id's check or
+    /// by the acceptance, the workflow fails with that refusal before any activity starts, marked
+    /// non-retryable: the refusal is the same at every run.
     #[run]
     pub async fn run(ctx: &mut WorkflowContext<Self>) -> WorkflowResult<()> {
         let ctx = &*ctx;
@@ -409,7 +413,7 @@ impl DashboardUpdate {
     }
 
     /// The record as it stands, read out whole; it reads the record alone and changes nothing.
-    /// Where the reader refused the request's file, it ends with the reader's message, and where
+    /// Where the workflow's input was refused, it ends with that refusal, and where
     /// [`capped`] refuses the read-out, with that refusal: the query's failure, not the task's,
     /// though on an open task its bytes travel in that task's completion, as an answer's do.
     #[query]
@@ -559,7 +563,13 @@ fn begin<'a>(
     if bound.is_some_and(|due| due <= at) {
         return Box::pin(std::future::pending());
     }
-    let options_at = |attempt| options(attempt, DOUBLING, bound, at, token);
+    // The options of a laying and of a reply: a write whose worker died ends its attempt at the
+    // heartbeat timeout, and the engine's next goes to a worker that runs.
+    let options_at = |attempt| {
+        let mut options = options(attempt, DOUBLING, bound, at, token);
+        options.heartbeat_timeout = Some(HEARTBEAT_TIMEOUT);
+        options
+    };
     let acts = |closing, heartbeat| acts(closing, heartbeat, token);
     match action.clone() {
         Open::Timer { deadline, due } => {
