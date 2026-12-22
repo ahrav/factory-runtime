@@ -1,6 +1,6 @@
 //! These tests exercise the commands with no server: their validation before the connection,
-//! their statuses, the lines they print, and a transfer, an allocation's change and its read-out
-//! that make no connection. Every expected word is written here by hand.
+//! their statuses, the lines they print, and a transfer, a read of the record, an allocation's
+//! change and its read-out that make no connection. Every expected word is written here by hand.
 
 mod common;
 
@@ -82,8 +82,8 @@ update or the server refused it or no open update of the id stands, and at 3 whe
 came in 15 seconds, which the same command again returns.
 record: writes the update's record as a worker returns it, to standard output where --out is -,
 and waits up to 15 seconds for one and then up to 15 for the engine's word of the update; it
-ends at 1 where the engine ended the update with no reply, and at 3 where no record or no such
-word came.
+ends at 1 where the engine ended the update with no reply, and at 3 where no connection, no
+record or no such word came.
 export: writes the checkpoint directory --to names, which must not stand, at a safe pause of
 the update, and refuses outside one, as while the update waits for its next run behind one that
 failed.
@@ -993,6 +993,35 @@ fn a_transfer_with_no_connection_ends_at_3_with_no_outcome() {
     let full = fs::File::options().write(true).open("/dev/full");
     let unwritten = transfer.stderr(full.expect("the full device")).status();
     assert_eq!(unwritten.expect("run the binary").code(), Some(3));
+}
+
+/// `record` at a local port where nothing listens ends at 3 with the connection's line and writes
+/// nothing at `--out` or on standard output, and at an address that is no `host:port` it ends at 1
+/// with the address's refusal. Rejects a failed connection reported at 1, which a script reads as
+/// the engine's end of the update or as no update of the id, and a malformed address read at 3,
+/// which the same command again never settles.
+#[test]
+fn a_record_with_no_connection_ends_at_3_and_writes_nothing() {
+    let dir = TempDir::new();
+    let out = dir.path().join("record.json");
+    let address = nothing_listens().to_string();
+    let line = format!(
+        "factory-runtime: no connection to the Temporal server at {address}: Connection refused \
+         (os error 111); the commands need a server that listens at the address \
+         TEMPORAL_ADDRESS names\n"
+    );
+    let refused = "factory-runtime: TEMPORAL_ADDRESS is not an address of the form host:port\n";
+    for to in [out.to_str().expect("a UTF-8 path"), "-"] {
+        let args = ["record", "--request", "an-id", "--out", to];
+        for (at, status, told) in [(&*address, 3, &*line), ("127.0.0.1", 1, refused)] {
+            let output = run_at(at, &args);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!((output.status.code(), &*stderr), (Some(status), told));
+            assert!(output.stdout.is_empty());
+        }
+    }
+    let left = fs::read_dir(dir.path()).expect("read the directory");
+    assert_eq!(left.count(), 0, "an entry stands beside --out");
 }
 
 /// A limits' file that the reader refuses, for a bound of 0, ends `allocate` at 1 with the file and

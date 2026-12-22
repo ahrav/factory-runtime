@@ -861,7 +861,8 @@ link that points to nothing is not replaced, since the writer's link meets its n
 three tries, and `record` ends at status 1 with nothing written; an entry
 that is no regular file is refused. `--out -` writes the record to standard output and no file,
 with the same lines and statuses. Where the namespace holds no update of that id it ends at status
-1 at once; where no worker answers the query within its call timeout of 15 seconds it ends at
+1 at once; where no connection to the server was made it ends at status 3 with the connection's
+line; where no worker answers the query within its call timeout of 15 seconds it ends at
 status 3 behind the engine's question below, and says that a running worker returns the record, of an ended update as well;
 where the update refused its request's file, as an update started under another id than the
 request's does, it ends at status 1 behind that question with the line `no record of request
@@ -1055,7 +1056,8 @@ what a checkpoint carries, each line, and what a safe pause is.
 3. **The server's restart.** A worker that waits polls again by itself and needs no restart. An
    application that ends while the server is away is lost to it, as at a kill, where its report comes
    behind the engine's end of the attempt, and a `request` that waits can end at status 3 with the
-   outcome not known.
+   outcome not known. `record`, which that line names, ends at status 3 as well until the server
+   listens again.
 4. **Several workers of one namespace.** Any of them takes any task of any update, so each is
    started with the same two commands, in a directory where they name the same scripts, and with the
    same holders file, and reaches the requests'
