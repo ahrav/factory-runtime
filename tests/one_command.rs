@@ -2037,25 +2037,27 @@ fn a_proc_of_another_namespace_or_with_no_nspid_row_ends_the_command_ahead_of_it
 }
 
 /// The head of the next two cases: a stop's wait of 1 s, and a process that leads a group of its
-/// own and is no child of the shell, whose id stands in `other`.
+/// own with a second member and is no child of the shell, whose id stands in `other`.
 const OTHER: &str = r#"
 STOP_WAIT_SECONDS=1
-(setsid sh -c 'echo $$ >other; exec sleep 600' >/dev/null 2>&1 &)
+(setsid sh -c 'echo $$ >other; sleep 600 & exec sleep 600' >/dev/null 2>&1 &)
 until [ -s other ] && read -r other <other && kill -0 -- "-$other" 2>/dev/null; do sleep 0.05; done
 "#;
 
 /// A job that has ended and been reaped leaves its id, and the shell's first read of the job's
 /// start can read the record of the process that took the id. The world's read hands that read
 /// the record of a group's leader that is no child of the shell; the job then ends, and its id
-/// stands for the leader's: spawn records no start, and the stop of the job sends the leader
-/// nothing. A child of the shell still has its start taken. Rejects a spawn that takes the start
-/// of a process whose parent is not the shell, with which the stop takes the leader for the job
-/// and ends its group, and one that takes no start at all.
+/// stands for the leader's: spawn records no start, a start of `-`, and the stop of the job sends
+/// the leader nothing; once the leader has ended, the stop sends its group nothing either. A child
+/// of the shell still has its start taken. Rejects a spawn that takes the start of a process whose
+/// parent is not the shell, with which the stop takes the leader for the job and ends its group;
+/// one that leaves the start empty, with which the stop takes the group of the ended leader for
+/// the job's; and one that takes no start at all.
 #[test]
 fn a_spawn_handed_a_process_that_is_no_child_records_no_start_and_the_stop_spares_it() {
     const HANDED: &str = r#"
 spawn mine sleep 0.2
-[ -z "$mine_start" ] || echo "a child's start"
+[[ ! $mine_start =~ ^[0-9]+$ ]] || echo "a child's start"
 wait "$mine"
 read() {
     if [ -n "${handed:-}" ]; then
@@ -2067,17 +2069,21 @@ read() {
 }
 handed=1
 spawn job sleep 0.2
-[ -n "$job_start" ] || echo "no start"
+[ "$job_start" != - ] || echo "no start"
 wait "$job"
 job=$other
 stop "$job" "-$job" "$job_start"
 ! kill -0 "$other" 2>/dev/null || echo "the other process runs on"
-kill -KILL "$other" 2>/dev/null || true
+kill -KILL "$other"
+while kill -0 "$other" 2>/dev/null; do sleep 0.05; done
+stop "$job" "-$job" "$job_start"
+! kill -0 -- "-$other" 2>/dev/null || echo "its group runs on"
+kill -KILL -- "-$other" 2>/dev/null || true
 "#;
     let (_, output, _) = behind_the_head("handed", &format!("{OTHER}{HANDED}"));
     assert_eq!(
         output,
-        "a child's start\nno start\nthe other process runs on\n"
+        "a child's start\nno start\nthe other process runs on\nits group runs on\n"
     );
 }
 
@@ -2097,7 +2103,7 @@ read() {
 }
 stop "$other" "-$other" "$((start + 1))"
 ! kill -0 "$other" 2>/dev/null || echo "the process runs on"
-kill -KILL "$other" 2>/dev/null || true
+kill -KILL -- "-$other" 2>/dev/null || true
 "#;
     let (_, output, _) = behind_the_head("hidden", &format!("{OTHER}{HIDDEN}"));
     assert_eq!(output, "the process runs on\n");

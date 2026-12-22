@@ -118,7 +118,8 @@ record() {
 # /proc holds it, and empties it elsewhere. It reads in this shell, which holds a group's signal.
 # A process id and its start name one process: the kernel gives an ended process's id again only
 # behind the ids up to pid_max, so the id's new holder starts later. Given $3, it takes the start
-# only of a process whose parent is $3, and empties it for another.
+# only of a process whose parent is $3, and sets it to -, which no record's start equals, for
+# another.
 start_of() {
     local stat parent=${3:-}
     printf -v "$2" %s ''
@@ -126,7 +127,7 @@ start_of() {
     # shellcheck disable=SC2086 # the fields behind the command's name split into words
     set -- "$2" ${stat##*) }
     # $1 is the variable's name, $3 the record's parent and ${21} its start.
-    [[ -z $parent || $3 = "$parent" ]] || return 0
+    [[ -z $parent || $3 = "$parent" ]] || { printf -v "$1" %s -; return 0; }
     printf -v "$1" %s "${21}"
 }
 
@@ -145,13 +146,14 @@ running() {
 
 # owns tells whether the id $1 still names the job that started at $2: where a process holds
 # the id, it is that job; where none does, a group of that id is the job's, since the kernel gives
-# no new process an id that names a group. Where the record cannot be read, it asks the kernel by a
+# no new process an id that names a group. A start of - is another's: no process and no group of
+# the id is the job's. Where the record cannot be read, it asks the kernel by a
 # signal 0 and takes the id as the job's where no process that the caller may signal holds it. Its
 # limit: a job whose leader holds its id with a record that cannot be read counts as stopped, with
 # its group and its session, and none of them is signalled.
 owns() {
     local start
-    start_of "$1" start || { ! kill -0 -- "$1" 2>/dev/null; return $?; }
+    start_of "$1" start || { [ "$2" != - ] && ! kill -0 -- "$1" 2>/dev/null; return $?; }
     [ "$start" = "$2" ]
 }
 
@@ -339,8 +341,8 @@ on_signals end_by
 
 # spawn defers handling the first HUP, INT or TERM until it records the job's process id in the
 # variable named by $1, and its start in the one named by $1_start. It takes the start of a child
-# of this shell alone: an id that a reaped job left to another process leaves the start empty, and
-# owns then takes no process that holds the id for the job.
+# of this shell alone: an id that a reaped job left to another process sets the start to -, and
+# owns then takes neither a process that holds the id nor a group of it for the job.
 spawn() {
     on_signals hold
     "${@:2}" &

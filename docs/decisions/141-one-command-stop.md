@@ -6,7 +6,8 @@ namespace's where the row `NSpid` of the shell's status holds one id, the shell'
 such row, end it at status 1 ahead of its first job. The row stands in the kernel since Linux 4.1,
 in a kernel built with pid namespaces, so the command asks for such a kernel, 4.1 or later, and
 refuses a sandbox that writes no such row. `spawn` records a job's start only from a record whose
-parent is the shell, and leaves it empty for another process. Where a process's record cannot be
+parent is the shell, and records `-`, a start no record holds, for another process: the stop then
+takes neither a process at the id nor a group of it for the job. Where a process's record cannot be
 read, the ownership check asks the kernel by a signal 0 and takes the id as the job's where no
 process that the caller may signal holds it; its limit is that a job whose leader holds its id
 with a record that cannot be read counts as stopped, with its group and its session, and none of
@@ -28,7 +29,9 @@ ancestor's namespace the row lists two ids even where the shell's number is the 
 which is the case in which the id of `/proc/self/stat` alone matched; the guard asks for no new
 program. The probe asks what `sync` does, not its version: a compare of versions would refuse a
 `sync` of another make that syncs a named file. That reason is the design's and is untested: one
-make of `sync` stands on the hosts the gate runs on, and no case holds another. The ownership
+make of `sync` stands on the hosts the gate runs on, and no case holds another. The probe's limit:
+it refuses a `sync` that passes a file that does not stand, and a make that refuses such a file
+but syncs every file system in place of the named one passes it. The ownership
 check keeps its limit, as issue #112 allows: no signal goes to a process the command cannot
 identify, and `kill -0` also ends above 0 for a process that the caller may not signal. A success
 behind the deadline is a failure: the other rule, that a probe in flight at the deadline counts
@@ -36,5 +39,6 @@ for its own 2 seconds, would leave the deadline's row open.
 
 **What would change it:** a host the command must serve whose kernel writes no row `NSpid`; a
 host whose `/proc` hides the processes of the command's own user; a `sync` that syncs a named file
-and passes a file that does not stand; a wait that must count a probe in flight at its deadline as
-served.
+and passes a file that does not stand; a host whose `sync` refuses a file that does not stand and
+syncs every file system in place of a named one; a wait that must count a probe in flight at its
+deadline as served.
