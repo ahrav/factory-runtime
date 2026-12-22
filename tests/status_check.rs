@@ -640,7 +640,7 @@ fn stating(commands: &str) -> String {
 /// 0 gives one line `fault: failed` with the kind, the command and the cell, whether the cell is a
 /// number or not, and the check ends at status 1. A record that states no such row, or that holds
 /// no table with a status, reads `current`, and so does each record where no kind is asked for,
-/// since the check then opens none.
+/// since the check then opens none. A line ends by LF, or by CR and LF as one of the tables may.
 #[test]
 fn a_record_that_states_a_failed_command_reads_failed_for_its_kind() {
     let world = World::new();
@@ -650,15 +650,8 @@ fn a_record_that_states_a_failed_command_reads_failed_for_its_kind() {
     let odd = "`./check.sh` with a status that is no bare number:";
     let two =
         format!("{head}\n| `cargo build` | 0 | |\n{failed}\n| `sum`, as the line has it | 127 | |");
-    let cases: [(String, &[&str]); 8] = [
-        (
-            two.clone(),
-            &[one, "`sum`, as the line has it at status 127"],
-        ),
-        (
-            two.replace('\n', "\r\n"),
-            &[one, "`sum`, as the line has it at status 127"],
-        ),
+    let cases: [(String, &[&str]); 7] = [
+        (two, &[one, "`sum`, as the line has it at status 127"]),
         (
             format!("{head}\n| `./check.sh` | 0 each | |"),
             &[&format!("{odd} 0 each")],
@@ -683,8 +676,11 @@ fn a_record_that_states_a_failed_command_reads_failed_for_its_kind() {
         ),
         ("- `./check.sh`: status 1.".to_owned(), &[]),
     ];
-    for (commands, stated) in &cases {
-        world.write("release/evidence/v0.1.0/checks.md", &stating(commands));
+    let ends = ["\n", "\r\n"].into_iter();
+    for (end, (commands, stated)) in ends.flat_map(|end| cases.iter().map(move |case| (end, case)))
+    {
+        let text = stating(commands).replace('\n', end);
+        world.write("release/evidence/v0.1.0/checks.md", &text);
         world.land(ANYONE);
         world.holds(commands, &[], &[], 0, &world.current());
         let (status, last) = match stated.len() {
@@ -747,7 +743,10 @@ fn a_word_that_is_no_kind_of_the_records_runs_no_check() {
         ("checks", "checks"),
         ("Local checks", "Local checks"),
         ("local", "local"),
-        ("recovery\nrollback", "recovery rollback"),
+        (
+            "recovery=recovery.md\nrollback",
+            "recovery=recovery.md rollback",
+        ),
         ("observation", "observation"),
         (
             "target compatibility",
