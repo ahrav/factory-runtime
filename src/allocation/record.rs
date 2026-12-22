@@ -689,6 +689,8 @@ impl Record {
 /// nothing. An answer is judged as [`Record`] states; a laying's end lists an ask that stands or
 /// takes a retired lead off the record; a move's end is kept on the unsettled move it names,
 /// whose end is unread or unknown, and settles nothing.
+///
+/// A workflow task's events go to [`task`] together.
 pub fn transition(record: Record, event: &Event, at: SystemTime) -> Record {
     settle(record, vec![event.clone()], at)
 }
