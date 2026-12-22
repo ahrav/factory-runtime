@@ -14,14 +14,13 @@ the process ends once both have. A failure of the allocation's worker alone
 stops no duty: the process serves its duties on, says so on its standard
 error once that worker's run has returned, and a worker started anew serves
 the allocation again. Where the duties' run fails, as at a query of a workflow
-the worker does not hold or where its first question to the server failed,
-the allocation's worker is stopped, and once it has drained the process ends
-at status 1 with one line. The process awaits each run and not the end that
-the engine's library makes behind one, since behind a failed run that end
-never comes: a worker that awaited it served nothing, said nothing and
-outlived its TERM. A panic inside the library that escapes one worker's run
-drops the other without its drain: the process ends as a killed worker does,
-and leaves what the contract states of one. A worker of a build that holds no
+the worker does not hold or at its first question to the server, the process
+stops the allocation's worker too and, once that has drained, ends at status 1
+with one line. It awaits no end of the library's own behind a failed run,
+which never comes: a worker that did said nothing and outlived its TERM. A
+panic inside the library that escapes one worker's run drops the other without
+its drain: the process ends as a killed worker does, and leaves what the
+contract states of one. A worker of a build that holds no
 allocation polls the duties' queue alone, so it takes no task of the
 allocation; with such workers alone `allocate` ends at 3, `allocation` at 1
 with the line that no worker gave the allocation, and the duties go on. No
@@ -30,9 +29,9 @@ file the runtime lays and no line it prints holds the queue's name.
 Both commands ask the server for the namespace ahead of their own call. Where
 it holds none of that name they end at 1 with a line that names the variable
 and not the namespace, and nothing was sent. Where that question fails
-otherwise, each names the failure and makes no further call, which could read
-a namespace the server does not hold as version 0: `allocate` ends at 3 and
-`allocation` at 1. `allocate` says `no outcome in
+otherwise, neither makes a further call, which could read one not held as
+version 0: `allocate` ends at 3 with the cause, and `allocation` at 1.
+`allocate` says `no outcome in
 15s` where the 15 seconds were spent, and otherwise that the change has no
 outcome with its cause: the failed connection's, the failed call's by the
 description of the server's code, or that the engine gave no read-out that
@@ -51,17 +50,16 @@ way. The steward moves the allocation to its own queue by ending that run:
 the steward first stops each caller of the two commands, an earlier build's
 among them, and lets its calls and retries end, discards each `allocate` that
 ended at 3 and waits to be sent again, since its version can match one of the
-new allocation, and then deletes the run by the engine's own act
+new allocation, and deletes the run by the engine's own act
 `DeleteWorkflowExecution` on the id `factory-runtime.allocation`, as
-`temporal workflow delete` calls it, which loses its record. `allocation` then says
-that none stands, and `allocate --expect 0` of this build or a later one starts the
-allocation anew at version 1, on its own queue. An earlier build's first change
+`temporal workflow delete` calls it, which loses its record. `allocation` then
+says that none stands, and `allocate --expect 0` of this build or a later one
+starts it anew at version 1, on its own queue. An earlier build's first change
 starts it on the duties' queue wherever no run stands: ahead of that last step,
-in a namespace where no allocation ever stood, where its callers stop first
-as well, and behind a rollback, so a
-later move forward needs the deletion again. Once a run stands on the
-allocation's own queue, an earlier client's change reaches it by its id and
-moves no queue. A termination alone does not
+in a namespace where no allocation ever stood, whose callers stop first as
+well, and behind a rollback, so a later move forward needs the deletion again.
+Once a run stands on its own queue, an earlier client's change reaches it by
+its id and moves no queue. A termination alone does not
 do: the engine keeps the closed run, and each change is refused as to an
 ended allocation. No release holds the two commands, so no released build
 started such a run.

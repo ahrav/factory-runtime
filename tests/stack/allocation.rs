@@ -1,7 +1,6 @@
 //! The allocation's two commands on the stack: two competing changes on a worker started last,
 //! an allocation that no worker answers, one that ended, one that stands on the duties' queue, and
-//! one beside a worker of an earlier build; and a failed run of either of the worker's two. Each
-//! case has a directory and a
+//! one beside a worker of an earlier build; and a failed run. Each case has a directory and a
 //! namespace of its own; the first two are a `Case` with no request, since the allocation needs no
 //! duty and a change moves none, and the others start duties, which start no allocation. Every
 //! expectation comes from the commands' statuses and printed lines, the read-out's file and its
@@ -12,15 +11,11 @@ use super::*;
 use factory_runtime::update::rfc3339;
 use factory_runtime::workflow::{send_change, Allocation, Change, ALLOCATION_ID, ALLOCATION_QUEUE};
 use std::os::unix::fs::MetadataExt;
-use temporalio_client::{
-    UntypedQuery, UntypedWorkflow, WorkflowCancelOptions, WorkflowQueryOptions,
-    WorkflowSignalOptions, WorkflowTerminateOptions,
-};
+use temporalio_client::{UntypedQuery, UntypedWorkflow, WorkflowQueryOptions};
+use temporalio_client::{WorkflowCancelOptions, WorkflowSignalOptions, WorkflowTerminateOptions};
 use temporalio_common::data_converters::RawValue;
 use temporalio_common::protos::temporal::api::common::v1::Payload;
-use temporalio_common::protos::temporal::api::workflowservice::v1::{
-    PollWorkflowTaskQueueRequest, RespondWorkflowTaskCompletedRequest,
-};
+use temporalio_common::protos::temporal::api::workflowservice::v1 as service;
 
 /// The bound of each case, the stack case's bound of the specification of scaling (R9).
 const BOUND: Duration = Duration::from_secs(30);
@@ -371,9 +366,8 @@ async fn of_two_changes_that_expect_version_0_one_stands_and_the_other_is_refuse
 /// beside it, `allocate` at a listener that takes the connection and answers nothing ends at 3
 /// with the line of no outcome inside 20 seconds, its 15 and 5 for the process's own start and
 /// end, and so does `allocation`, at 1 with the line of no worker, behind a relay that hands on the
-/// server's answer to the connection's first call and none to the question for the namespace. Where
-/// that question is refused, `allocate` ends at 3 and `allocation` at 1 with that cause, and the
-/// history holds no change of that `allocate`.
+/// server's answer to the connection's first call and none to the question for the namespace; where
+/// that is refused, both end with that cause and the history holds no change of that `allocate`.
 /// A second change, which expects version 1, then waits beside the first, both ahead of the
 /// first task, as the history shows; the worker, started last, judges both in that one task, and
 /// the read-out equals the text written by hand of the second one's limits at version 2, both
@@ -425,8 +419,7 @@ async fn an_allocation_that_no_worker_answers_writes_no_read_out() {
     assert_eq!(read, (1, NO_WORKER.into()));
     assert!(!case.path("out.json").exists());
     let why = "the question for the namespace failed: The operation was cancelled";
-    let settles = "; the same command again or allocation settles it\n";
-    let unsent = format!("factory-runtime: the change has no outcome: {why}{settles}");
+    let unsent = NO_READ_OUT.replace("the engine gave no read-out that shows its end", why);
     let unread = format!("factory-runtime: {why}\n");
     let silent = [(unheard, 3, NO_OUTCOME), (unconfirmed, 1, NO_WORKER)];
     let refused = [(sent, 3, &*unsent), (asked, 1, &*unread)];
@@ -570,8 +563,8 @@ async fn an_ended_allocation_refuses_each_change_and_its_read_out() {
 /// that queue, as that build's did, takes its first task and ends, and the shipped worker follows.
 /// `allocation`, with no change ahead of it, then ends at 0 with the text written by hand of that
 /// change's limits, and a change that expects version 1 at 0; behind them the worker lays the
-/// owner's instruction of a request inside 20 seconds and ends at 0 inside 20 seconds of its TERM.
-/// Rejects a worker that polls the duties'
+/// owner's instruction of a request inside 20
+/// seconds and ends at 0 inside 20 seconds of its TERM. Rejects a worker that polls the duties'
 /// queue and does not hold the allocation, which such a read stops for good.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
@@ -698,23 +691,21 @@ async fn a_read_of_the_allocation_leaves_an_earlier_build_s_worker_at_work() {
     worker.wait(soon).await;
 }
 
-/// Makes the run of the worker of `queue` fail, by a query of a workflow whose type no worker holds.
-/// The client completes that workflow's first task itself, ahead of the case's worker, since the
-/// engine asks no run a query before that.
+/// Fails the run of the worker of `queue` by a query of a workflow that it does not hold, whose first
+/// task, ahead of which the engine asks no run a query, the client completes itself.
 async fn fail_the_run(case: &mut Case, queue: &str) {
     let options = WorkflowStartOptions::new(queue, format!("unheld-{queue}")).build();
     let kind = UntypedWorkflow::new("held-by-no-worker");
     let run = case.client.start_workflow(kind, RawValue::empty(), options);
     let run = run.await.expect("start the workflow");
-    let mut poll = PollWorkflowTaskQueueRequest::default();
+    let mut poll = service::PollWorkflowTaskQueueRequest::default();
     poll.namespace.clone_from(&case.namespace);
     poll.task_queue.get_or_insert_default().name = queue.to_owned();
-    let mut service = case.client.clone();
-    let task = service.poll_workflow_task_queue(tonic::Request::new(poll));
-    let mut done = RespondWorkflowTaskCompletedRequest::default();
-    done.namespace.clone_from(&case.namespace);
+    let mut client = case.client.clone();
+    let task = client.poll_workflow_task_queue(tonic::Request::new(poll));
+    let mut done = service::RespondWorkflowTaskCompletedRequest::default();
     done.task_token = task.await.expect("the first task").into_inner().task_token;
-    let done = service.respond_workflow_task_completed(tonic::Request::new(done));
+    let done = client.respond_workflow_task_completed(tonic::Request::new(done));
     done.await.expect("complete the first task");
     case.start_worker();
     let query = UntypedQuery::new("state");
@@ -722,11 +713,10 @@ async fn fail_the_run(case: &mut Case, queue: &str) {
     tokio::spawn(async move { run.query(query, RawValue::empty(), options).await });
 }
 
-/// A failed run of either of the process's two workers, which the engine's library makes at a query
-/// of a workflow that the worker does not hold. The allocation's is said inside 10 seconds, and a
-/// TERM then ends the process at 0; the duties' ends it by itself at 1, with one line, inside 20
-/// seconds. Rejects a worker that awaits the library's own end behind a failed run, which says
-/// nothing and outlives its TERM, and a duties' end that leaves the allocation's worker to serve.
+/// A failed run of each of the process's two workers. The allocation's is said inside 10 seconds, and
+/// a TERM then ends the process at 0; the duties' ends it by itself inside 20 seconds, at 1 with one
+/// line. Rejects a worker that awaits the library's own end behind a failed run, which says nothing
+/// and outlives its TERM, and a duties' end that leaves the allocation's worker to serve.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_failed_run_of_either_worker_ends_with_its_line() {

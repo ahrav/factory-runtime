@@ -260,12 +260,10 @@ fn usage_fault(args: &[&str]) -> String {
 }
 
 /// Registers the workflow and its activities on the task queue, and the allocation on a queue of
-/// its own, each on a worker of the engine's, the first of which holds the allocation's workflow as
-/// well for a run that an earlier build of `main` left there, and runs both until SIGTERM, SIGINT or
+/// its own, each on a worker of the engine's, and runs both until SIGTERM, SIGINT or
 /// SIGHUP reaches that signal's handler, then polls for no new task, though a standing poll
 /// can hand it one, waits for the activities it runs, reports them, which the engine refuses
-/// past an attempt's timeout, and ends at status 0 where that drain completes; it ends above 0 where
-/// the duties' run fails, once the allocation's has ended. The three handlers
+/// past an attempt's timeout, and ends at status 0 where that drain completes. The three handlers
 /// are installed one by one behind the connection, and each signal keeps its inherited disposition
 /// until its own stands. The runner sends SIGKILL to a command's group where the command's limit
 /// ends, and a command whose wait stays open keeps the drain open; an attempt
@@ -274,6 +272,9 @@ fn usage_fault(args: &[&str]) -> String {
 /// ahead of its connection, and ends above status 0 where the file cannot be read by its rules.
 /// It says on its standard error that it serves, ahead of its first poll, and that it stops, at
 /// the signal.
+/// The duties' worker holds one registration of the allocation's workflow as well, for a run that an
+/// earlier build of `main` left there. A failed run of the duties' ends the command above status 0,
+/// once the allocation's has ended.
 async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<ExitCode, String> {
     let apply = words("--apply", apply)?;
     let verify = words("--verify", verify)?;
@@ -353,31 +354,25 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
     let _ = serving.recv_timeout(Duration::from_secs(1));
     let stop = stop.shared();
     let end = allocation.shutdown_handle();
-    let (duties, allocation) = (
-        run_to_end(duties, stop.clone()),
-        run_to_end(allocation, stop),
-    );
-    let ran = both(duties, allocation, end).await;
+    let duties = run_to_end(duties, stop.clone());
+    let ran = both(duties, run_to_end(allocation, stop), end).await;
     ran.map_err(|e| format!("the worker stopped: {e}"))?;
     // The end waits a second at most for the stop's line, and leaves a line it cannot write.
     let _ = written.recv_timeout(Duration::from_secs(1));
     Ok(ExitCode::SUCCESS)
 }
 
-/// Runs `worker` to its own end or, once `stop` comes, through its drain. The library's
-/// `run_until` awaits an end of its own as well, which never comes behind a failed run; so this
-/// awaits the run alone, and asks a worker whose run failed for its shutdown, so that it takes no
-/// task that nothing would run.
+/// Runs `worker` to its own end or, once `stop` comes, through its drain. Not by the library's
+/// `run_until`, which awaits an end that never comes behind a failed run: such a worker is asked
+/// for its shutdown alone, so that it takes no task that nothing would run.
 async fn run_to_end(mut worker: Worker, stop: impl Future) -> Result<(), WorkerRunError> {
     let shut_down = worker.shutdown_handle();
-    let mut run = std::pin::pin!(worker.run());
-    let ended = tokio::select! {
-        ended = &mut run => ended,
-        _ = stop => {
-            shut_down();
-            run.await
-        }
+    let drained = async {
+        stop.await;
+        shut_down();
+        std::future::pending().await
     };
+    let ended = tokio::select! { ended = worker.run() => ended, never = drained => never };
     ended.inspect_err(|_| shut_down())
 }
 
