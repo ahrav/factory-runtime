@@ -1,8 +1,9 @@
 # The fixtures of the contract at `version` 0
 
 Request, result and limits' files that read as [the contract's document](../v0.md) states, for a
-party that writes a client of its own. `tests/formats.rs` holds each file to the runtime's own
-readers, in `each_fixture_of_the_contract_reads_as_its_place_says` and
+party that writes a client of its own, and the record's read-outs that part 11 states.
+`tests/formats.rs` holds each request, result and limits' file to the runtime's own readers, in
+`each_fixture_of_the_contract_reads_as_its_place_says` and
 `each_limits_fixture_of_the_contract_reads_as_its_place_says`, so a reader in another language
 can be held to the same files.
 
@@ -16,6 +17,12 @@ A file's place says how it reads:
 - `limits/accepted/`, `limits/refused/<field>/` and `limits/not-an-object/`: the same for the
   limits' file of part 10, held by `each_limits_fixture_of_the_contract_reads_as_its_place_says`;
   a field of an entry is named as `limits[<n>].<field>`, the first entry's `n` being 0.
+- `record/`: five read-outs of the record, one of each `state`, each named by its state. Each is,
+  byte for byte, the read-out of a scripted course of one update over the runtime's transition
+  function, held by `each_fixture_is_the_read_out_of_its_course_byte_for_byte` in
+  `tests/read_out.rs`, which needs no stack; `each_name_and_word_of_a_read_out_stands_in_its_table`
+  holds the tables of part 11 to them. A reader of read-outs of its own can be held to these
+  files.
 
 `request/accepted/` holds a request with its `owner` and `successor` and one with neither, whose
 address a holders file resolves.
