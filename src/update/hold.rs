@@ -1,0 +1,297 @@
+//! The hold of a result's path: one file, `holds/<the result's file name>` beside the result,
+//! whose one line is the id of the request whose update holds the path, and no name of the
+//! engine's. An update takes it ahead of its laying, its application and its reply, by the
+//! writer's once-only publication, so that of two takers one links. The update that owns the
+//! hold removes it with [`release`]. The workflow's state stays the engine's: `request` reads the
+//! hold and asks the engine whether the update that the hold names is open.
+
+use super::durable::{deepest_standing, sync, Durable};
+use super::format::{check_id, FormatError};
+use super::request::{Request, MAX_NAME_BYTES};
+use super::result::{publish_once, sync_directory};
+use std::fs::{self, DirBuilder, File};
+use std::io::{ErrorKind, Read};
+use std::os::unix::fs::DirBuilderExt;
+use std::path::Path;
+
+/// What stands at a hold's path.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Hold {
+    /// Nothing: the path is free.
+    Free,
+    /// The hold of the request of this id.
+    Of(String),
+    /// An entry that reads as no hold: no regular file, a file that cannot be read, or one whose
+    /// bytes are no id and a line's end.
+    Unread,
+}
+
+/// The most bytes of a hold: a line of an id of the most bytes a request's id holds, and its end.
+/// [`Hold::read`] reads one more, so that a longer file reads as no hold.
+const LINE_BYTES: u64 = MAX_NAME_BYTES as u64 + 1;
+
+impl Hold {
+    /// Reads the hold at `path`, with no link followed at the look and a bound on the read.
+    pub fn read(path: &Path) -> Hold {
+        match fs::symlink_metadata(path) {
+            Err(error) if error.kind() == ErrorKind::NotFound => return Hold::Free,
+            Ok(entry) if entry.is_file() => {}
+            _ => return Hold::Unread,
+        }
+        let mut line = String::new();
+        let read =
+            File::open(path).and_then(|file| file.take(LINE_BYTES + 1).read_to_string(&mut line));
+        match read {
+            Err(error) if error.kind() == ErrorKind::NotFound => Hold::Free,
+            Ok(bytes) if bytes as u64 <= LINE_BYTES => match line.strip_suffix('\n') {
+                Some(id) if check_id("id", id).is_ok() => Hold::Of(id.to_owned()),
+                _ => Hold::Unread,
+            },
+            _ => Hold::Unread,
+        }
+    }
+}
+
+/// Takes the hold of `request`'s result path for its id. Where the request's own line does not
+/// stand there yet, it makes `holds` beside the result where it is missing and syncs each
+/// directory from the result's up to the deepest that stood at the start, whether or not this
+/// call made `holds`, so that behind every link of a hold the name `holds` is durable; it then
+/// publishes the line by the writer's once-only publication: of two takers one links, and the
+/// other reads what stands. `Ok(true)` where this call's link made the hold, and `Ok(false)`
+/// where the hold already held a line equal to the request's line;
+/// [`FormatError::Stands`] where another entry stands there, which stays.
+/// The directories it makes take the request's directory mode and the hold its file mode, as
+/// [`Request::modes`] gives them at each call.
+pub(crate) fn take(request: &Request) -> Result<bool, FormatError> {
+    let path = request.hold();
+    let line = format!("{}\n", request.id());
+    if Hold::read(&path) != Hold::Of(request.id().to_owned()) {
+        let holds = path.parent().unwrap_or(Path::new("/"));
+        let beside = request.beside();
+        let stood = deepest_standing(beside);
+        let (_, dirs) = request.modes();
+        let made = DirBuilder::new().mode(dirs).recursive(true).create(holds);
+        made.map_err(|error| FormatError::io(holds, error))?;
+        sync(Durable::Directories {
+            from: beside,
+            upto: &stood,
+        })?;
+    }
+    let (file, _) = request.modes();
+    publish_once(&path, &line, file, &|bytes| bytes == line.as_bytes())
+}
+
+/// Removes the hold of `request`'s result path where its line is the request's own, then syncs
+/// the directory that held it; another entry, and a path that is free, stay as they are.
+pub(crate) fn release(request: &Request) -> Result<(), FormatError> {
+    let path = request.hold();
+    if Hold::read(&path) != Hold::Of(request.id().to_owned()) {
+        return Ok(());
+    }
+    match fs::remove_file(&path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        removed => removed.map_err(|error| FormatError::io(&path, error)),
+    }?;
+    sync_directory(&path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::update::recorder;
+    use std::path::PathBuf;
+    use std::sync::{Arc, Barrier};
+
+    /// A new directory of its own under the system's temporary directory.
+    fn unit_dir(name: &str) -> PathBuf {
+        let base = std::path::absolute(std::env::temp_dir()).unwrap();
+        (0..)
+            .map(|n| {
+                base.join(format!(
+                    "factory-runtime-hold-{}-{name}-{n}",
+                    std::process::id()
+                ))
+            })
+            .find(|dir| match fs::create_dir(dir) {
+                Ok(()) => true,
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => false,
+                Err(error) => panic!("create {}: {error}", dir.display()),
+            })
+            .unwrap()
+    }
+
+    /// A request of the id `id` read from a file in a directory of its own under `dir`, whose
+    /// result is `result.json` in `dir`: the requests of two ids name one result's path from two
+    /// directories.
+    fn request(dir: &Path, id: &str) -> Request {
+        let file = dir.join(id).join("request.json");
+        fs::create_dir(dir.join(id)).unwrap();
+        let text = format!(
+            r#"{{"version": 0, "id": "{id}", "scope": "reports", "responsibility": "board",
+            "target": "board", "change": "Add a row",
+            "owner": "ada", "successor": "lin", "duty_deadline_seconds": 5,
+            "deadline_seconds": 30, "result": "../result.json"}}"#
+        );
+        fs::write(&file, text).unwrap();
+        Request::read(&file).unwrap()
+    }
+
+    /// Of two requests on one result path, the one that takes the hold first holds it, in each
+    /// order: the second's take is refused and leaves the first's line, an equal take passes,
+    /// and the release of the second leaves the first's hold. Rejects a take that settles any line
+    /// that stands, one that writes its line over another's, and a hold laid beside the request's
+    /// file, under which two files in two directories that name one result's path take two holds.
+    #[test]
+    fn a_take_by_one_line_then_another_refuses_the_second_in_both_orders() {
+        let dir = unit_dir("order");
+        let (north, south) = (request(&dir, "update-north"), request(&dir, "update-south"));
+        let mut ends = Vec::new();
+        for (first, second) in [(&north, &south), (&south, &north)] {
+            let taken = take(first).map_err(|e| e.to_string());
+            let refused = take(second);
+            let again = take(first).map_err(|e| e.to_string());
+            release(second).unwrap();
+            let stands = Hold::read(&first.hold());
+            release(first).unwrap();
+            let freed = Hold::read(&first.hold());
+            ends.push((taken, refused, again, stands, freed));
+        }
+        fs::remove_dir_all(&dir).unwrap();
+        for ((taken, refused, again, stands, freed), first) in
+            ends.into_iter().zip(["update-north", "update-south"])
+        {
+            assert_eq!((taken, again), (Ok(true), Ok(false)));
+            assert!(
+                matches!(refused, Err(FormatError::Stands { .. })),
+                "{refused:?}"
+            );
+            assert_eq!(stands, Hold::Of(first.to_owned()));
+            assert_eq!(freed, Hold::Free);
+        }
+    }
+
+    /// 16 threads of 16 ids, released together by a barrier, take one name: exactly one links
+    /// and holds it, and the other 15 are refused. Rejects a take that writes its line in place,
+    /// under which more than one passes.
+    #[test]
+    fn sixteen_takers_released_together_link_one_name() {
+        let dir = unit_dir("sixteen");
+        let barrier = Arc::new(Barrier::new(16));
+        let takers: Vec<_> = (0..16)
+            .map(|n| {
+                let (barrier, request) = (barrier.clone(), request(&dir, &format!("taker-{n}")));
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    take(&request).map(|linked| (linked, request.id().to_owned()))
+                })
+            })
+            .collect();
+        let (mut linked, mut refused) = (Vec::new(), 0);
+        for taker in takers {
+            match taker.join().unwrap() {
+                Ok((true, id)) => linked.push(id),
+                Ok((false, id)) => panic!("{id} passed with no link of its own"),
+                Err(FormatError::Stands { .. }) => refused += 1,
+                Err(other) => panic!("a taker failed for another cause: {other}"),
+            }
+        }
+        let stands = Hold::read(&dir.join("holds/result.json"));
+        fs::remove_dir_all(&dir).unwrap();
+        let [winner] = linked.as_slice() else {
+            panic!("not one taker linked: {linked:?}");
+        };
+        assert_eq!(refused, 15);
+        assert_eq!(stands, Hold::Of(winner.clone()));
+    }
+
+    /// The syncs around a hold: a take syncs the result's directory ahead of its link, also where
+    /// `holds` stands already, as behind a release, and where that sync fails it links nothing;
+    /// it syncs the hold's content through the handle that wrote it, ahead of the link, as the
+    /// once-only publication does; a release syncs `holds` behind its removal. Rejects a take
+    /// that syncs no directory, one that passes the sync over where `holds` stands, behind which
+    /// the name `holds` is not durable under a hold that is linked, one that writes its line in
+    /// place at the hold's name, and a release with no sync.
+    #[test]
+    fn a_take_syncs_the_results_directory_ahead_of_its_link_and_a_release_behind_its_removal() {
+        let dir = unit_dir("syncs");
+        let request = request(&dir, "update-7");
+        let (hold, beside) = (request.hold(), request.beside());
+        recorder::start(None, Some(&hold));
+        let taken = take(&request).map_err(|e| e.to_string());
+        let calls = recorder::take();
+        let ahead = calls
+            .iter()
+            .position(|call| call.path == beside && !call.stands);
+        let staged = calls.iter().any(|call| call.held && !call.stands);
+        recorder::start(None, Some(&hold));
+        release(&request).unwrap();
+        let freed = recorder::take();
+        recorder::start(ahead, Some(&hold));
+        let failed = take(&request);
+        recorder::take();
+        let unlinked = Hold::read(&hold);
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(taken, Ok(true));
+        assert!(
+            ahead.is_some(),
+            "no sync of the result's directory ahead of the link"
+        );
+        assert!(
+            staged,
+            "no sync of the hold's content through its writer's handle ahead of the link"
+        );
+        let holds = hold.parent().unwrap();
+        assert!(
+            freed.iter().any(|call| call.path == holds && !call.stands),
+            "no sync of holds behind the hold's removal"
+        );
+        assert!(
+            matches!(&failed, Err(FormatError::Io { path, .. }) if path == beside),
+            "a take where holds stands passed the sync of the result's directory over: {failed:?}"
+        );
+        assert_eq!(
+            unlinked,
+            Hold::Free,
+            "a hold was linked behind a failed sync"
+        );
+    }
+
+    /// A hold reads as the id of its one line, also an id of the 200 bytes that a request's id
+    /// may hold; a line with no end, an id of another form, two lines, a directory, a name under
+    /// a regular file and a line of an id of over 200 bytes read as no hold. Rejects a bound one
+    /// byte short, under which the hold of the longest id reads as no hold, so that its own
+    /// update's reply leaves it standing, a first line read as the hold whatever follows it, and
+    /// a failed lookup read as a free path, under which `request` starts an update where a
+    /// regular file stands at `holds`.
+    #[test]
+    fn a_hold_reads_as_one_id_and_its_end() {
+        let dir = unit_dir("read");
+        let read = |bytes: &str| {
+            let path = dir.join("hold");
+            fs::write(&path, bytes).unwrap();
+            Hold::read(&path)
+        };
+        let (longest, long) = ("x".repeat(200), format!("{}\n", "x".repeat(201)));
+        let most = read(&format!("{longest}\n"));
+        let lines = [
+            "update-7\n",
+            "update-7",
+            "../update-7\n",
+            "update-7\nupdate-8\n",
+            &long,
+        ];
+        let read = lines.map(read);
+        let directory = Hold::read(&dir);
+        let under = Hold::read(&dir.join("hold/result.json"));
+        let free = Hold::read(&dir.join("none"));
+        fs::remove_dir_all(&dir).unwrap();
+        let unread = [Hold::Unread, Hold::Unread, Hold::Unread, Hold::Unread];
+        assert_eq!(read[0], Hold::Of("update-7".into()));
+        assert_eq!(most, Hold::Of(longest));
+        assert_eq!(read[1..], unread);
+        assert_eq!(
+            (directory, under, free),
+            (Hold::Unread, Hold::Unread, Hold::Free)
+        );
+    }
+}

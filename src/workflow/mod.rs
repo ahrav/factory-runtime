@@ -38,7 +38,8 @@
 //! further making and behind each wait: no command started, so nothing is repeated, and where the
 //! allowance ends first the attempt fails as one whose command did not start. A name
 //! too long for the file system, a link where the runtime expects its directory and a command
-//! that cannot start end the attempt at once.
+//! that cannot start end the attempt at once, and so do another's hold on the result's path and an
+//! entry at that path behind an application's take of the hold.
 //!
 //! Laying an instruction, resolving an address and replying are the workflow's own writes, which
 //! the engine tries with no count of attempts within the deadline that bounds each
@@ -46,8 +47,10 @@
 //! to the successor, any other laying and the resolution to the request's; the reply, whose equal
 //! retry counts as written, has no bound. A failure that every attempt would meet ends such an
 //! activity at once: a refusal of the request's rules, a holders file that names no holder of the
-//! address, an entry that stands at a publication's name, and a link where the runtime expects
-//! its directory; a system error on the runtime's own files is tried again. Where the engine ends
+//! address, an entry that stands at a publication's name, a link where the runtime expects its
+//! directory, and another's hold on the result's path or an entry at that path behind a laying's
+//! take, so that at one result path at most one update lays, applies and writes; a system error
+//! on the runtime's own files is tried again. Where the engine ends
 //! the tries at their bound, the driver hands the record no end: the timer of that bound ends the
 //! stage or the holder's turn. An action that the record no longer names is left to run, and its
 //! end counts for nothing.
