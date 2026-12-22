@@ -2042,24 +2042,29 @@ fn member(line: &str) -> Option<&str> {
     name.split_once('"').map(|(name, _)| name)
 }
 
-/// The refusal of `text`, which reads out as `out` once read in: the line of the first byte
-/// where the two differ, with the member of `text` that holds that line where one does. A
-/// difference at the end of either text, or ahead of the first member, names no member.
-fn differ(out: &str, text: &str) -> FormatError {
-    let first = out.bytes().zip(text.bytes()).position(|(a, b)| a != b);
-    let at = first.unwrap_or(out.len().min(text.len()));
+/// The first place where `text` differs from `other`: its line, and the member of `text` that
+/// holds that line where one does. A difference at the end of either text, or ahead of the first
+/// member, names no member.
+pub(crate) fn place<'a>(text: &'a str, other: &str) -> (usize, Option<&'a str>) {
+    let first = other.bytes().zip(text.bytes()).position(|(a, b)| a != b);
+    let at = first.unwrap_or(other.len().min(text.len()));
     let line = text.as_bytes()[..at]
         .iter()
         .filter(|b| **b == b'\n')
         .count()
         + 1;
     let named = text.lines().take(line).filter_map(member).last();
-    match named.filter(|_| first.is_some()) {
-        Some(name) => refuse(
+    (line, named.filter(|_| first.is_some()))
+}
+
+/// The refusal of `text`, which reads out as `out` once read in, by the [`place`] where they differ.
+fn differ(out: &str, text: &str) -> FormatError {
+    match place(text, out) {
+        (line, Some(name)) => refuse(
             name,
             format!("the record read in reads out otherwise at line {line}"),
         ),
-        None => FormatError::ReadOut { line },
+        (line, None) => FormatError::ReadOut { line },
     }
 }
 

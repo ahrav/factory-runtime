@@ -76,8 +76,9 @@
 //! `open`, an instruction file that is missing or does not read, and a copy changed behind its
 //! write are each refused with nothing new beside `<dir>`; a `<dir>` that stands, a staging
 //! name that stands and a `<dir>` below a directory that does not stand are each refused and
-//! stay as they were. The refusal outside a safe pause is
-//! one line where the open item's path holds control characters. Stopped behind
+//! stay as they were. A `<dir>` that the duty needs, its result or a place in a tree beside it, is
+//! refused ahead of any staging, and an export keeps to its paths as bound at its entry. The
+//! refusal outside a safe pause is one line where the open item's path holds control characters. Stopped behind
 //! the copies, the staging directory holds the record and every copy and no manifest; stopped
 //! ahead of the rename, no `<dir>` stands and a second export passes; stopped behind it, `<dir>`
 //! is whole by the reader's check. The syncs' order and two failed syncs are held in
@@ -4597,28 +4598,32 @@ async fn a_failed_duty_over_an_application_of_unknown_end_is_read_and_exported()
     }
 }
 
-/// Group 4, two read-outs of one closed duty that differ by one field, `target_revision`, which
-/// the first holds and the second lacks, and then the other way, as two workers of two builds
-/// give them: the refusal names line 20, counted by hand, and what each read-out holds there.
-/// Rejects a refusal that names the field of one read-out alone, which is the field behind the
-/// missing one for one of the two orders, and one that names a later place.
+/// Group 4, two read-outs of one closed duty that differ by one field at line 20, counted by hand,
+/// as two workers of two builds give them: `target_revision`, which the second lacks, and a field
+/// of another build ahead of it, which the first lacks. The refusal names the line and what each
+/// read-out holds there. Rejects a refusal that names one read-out's field alone, which is the
+/// field behind the missing one in one of the two, and one that names a later place.
 #[tokio::test]
 async fn two_read_outs_that_differ_by_a_field_are_refused_with_the_place_named() {
-    let without = edited(&verified(), "  \"target_revision\": \"4f2c\",\n", "");
-    for (first, second, place) in [
+    let revision = "  \"target_revision\": \"4f2c\",\n";
+    let without = edited(&verified(), revision, "");
+    let further = edited(
+        &verified(),
+        revision,
+        &format!("  \"spare\": 1,\n{revision}"),
+    );
+    for (second, place) in [
         (
-            verified(),
-            without.clone(),
+            without,
             "`target_revision` in the first and `instructions` in the second",
         ),
         (
-            without,
-            verified(),
-            "`instructions` in the first and `target_revision` in the second",
+            further,
+            "`target_revision` in the first and `spare` in the second",
         ),
     ] {
         let work = TempDir::new();
-        let first = lay(&work, &first, &[ADA_MD, APPLIED_MD, VERIFIED_MD]);
+        let first = lay(&work, &verified(), &[ADA_MD, APPLIED_MD, VERIFIED_MD]);
         let second = lay(&work, &second, &[]);
         let before = contents(work.path());
         let staging = checkpoint::staging(&work.path().join("checkpoint")).expect("a name");

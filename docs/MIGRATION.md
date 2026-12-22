@@ -455,13 +455,22 @@ which ends in no name it can create, at status 1 with one line
 for a trailing `/` over a link to nothing and a trailing `/.`; no case runs the command on it).
 It resolves a relative `<dir>` against the working directory once, at its start, and derives every
 later path from that, so its error lines name the resolved path (in `src/checkpoint.rs`,
-`a_destination_is_resolved_against_the_working_directory`).
-The path is the caller's to choose outside the duty's own trees: an export to the duty's result
-path, or below its `assignments` or `runs` trees, stands in the duty's way, and the export does
-not refuse it (no case shows it). It
+`a_destination_is_resolved_against_the_working_directory`); the export's function binds its
+destination and its staging path so at its entry, and refuses a relative one where the working
+directory has no absolute name (`an_export_keeps_to_its_paths_as_bound_at_its_entry`).
+The path is the caller's to choose outside the duty's own paths: once the record is read, and
+ahead of the staging directory, the export refuses at status 1 with one line a `<dir>` that is
+the request's result, or that lies in one of the three trees the runtime writes beside it,
+`assignments`, `runs` and `holds`, by the two readings that `record --out` refuses its output by,
+and one that it cannot compare with them
+(`an_export_to_a_path_the_duty_needs_is_refused_ahead_of_any_staging`; on the stack, at the
+result's path ahead of the reply,
+`an_export_at_each_safe_pause_holds_the_list_and_none_is_written_over_an_application`). It
 takes the record by the query that `record` uses, within the same call timeout of 15 seconds
 (`an_export_at_each_safe_pause_holds_the_list_and_none_is_written_over_an_application`, with
-the duty's worker stopped), and `record.json` is that read-out byte for byte
+the duty's worker stopped), and a worker of the namespace answers each of its two reads, also for
+a closed update, so one runs while the export does (the same case). `record.json` is that
+read-out byte for byte
 (`an_export_at_each_safe_pause_holds_the_list_and_none_is_written_over_an_application`). In a
 staging directory beside `<dir>`, `.<name>.export-<pid>-<nanoseconds>-<n>`, with `<name>` cut to
 its first bytes where the whole would pass the 255 bytes of a file name
@@ -524,7 +533,9 @@ export stopped behind its copies has written `record.json` and every
 copy and no manifest (`an_export_stopped_at_each_point_leaves_no_set_or_a_whole_one`).
 
 `export` ends at status 0 with one line that names `<dir>`, each control character of it
-shown escaped, as the refusals show it, and so does its line where that one cannot be written
+shown escaped, as the refusals and the lines over the staging path show it (in
+`src/checkpoint.rs`, `a_failed_sync_s_line_shows_the_staging_path_escaped`), and so does its line
+where that one cannot be written
 (`an_export_at_each_safe_pause_holds_the_list_and_none_is_written_over_an_application`; in
 `src/main.rs`, `a_success_line_that_cannot_be_written_says_the_set_stands`). It
 ends at status 1 with one line on the error stream where `<dir>` stands (in `tests/command.rs`,
@@ -551,7 +562,13 @@ the duty goes on behind the export, and a later export of it holds a later momen
 export reads the record twice, ahead of its copies and behind its manifest, and refuses the set
 where the two read-outs differ byte for byte, also at an equal length, or where the second read
 fails, so its record is one read-out
-(`an_export_across_a_change_outside_a_safe_pause_or_of_a_missing_file_leaves_nothing`); the
+(`an_export_across_a_change_outside_a_safe_pause_or_of_a_missing_file_leaves_nothing`), and it
+names the first place where the two differ, the line and what each holds there
+(`two_read_outs_that_differ_by_a_field_are_refused_with_the_place_named`). A worker reads a duty
+out in the form of its own build. So while workers of two builds whose forms differ serve the
+namespace, the two reads of a duty that nothing changes can differ, and the export is refused
+until one build serves; and two sets of one closed duty taken under two builds can differ in
+`record.json` (no case runs two builds here). The
 second read comes behind its check of the set as well (the same case, where a copy that does
 not hold is refused with no second read-out to take). The
 second read locks nothing: nothing holds the duty or a file between the two reads, and a file

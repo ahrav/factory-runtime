@@ -21,7 +21,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use crate::update::record::{self, shown, Event, Open, Record};
-use crate::update::{refuse, rfc3339, sync, Durable, Fields, FormatError, VERSION};
+use crate::update::{refuse, rfc3339, sync, Durable, Fields, FormatError, Request, VERSION};
 
 /// The size of the pieces in which [`sha256`] reads.
 const PIECE: usize = 64 * 1024;
@@ -425,21 +425,58 @@ pub fn staging(to: &Path) -> Result<PathBuf, String> {
 }
 
 /// `to` resolved against the working directory once, at an export's start, so every later path
-/// is derived from one place; an absolute `to` stays, and the spelling is kept (second round, C15).
+/// is derived from one place; an absolute `to` stays and asks for no working directory, and the
+/// spelling is kept (second round, C15).
 pub fn resolved(to: &Path) -> Result<PathBuf, String> {
+    if to.is_absolute() {
+        return Ok(to.to_owned());
+    }
     let here = std::env::current_dir().map_err(|e| format!("the working directory: {e}"))?;
     Ok(here.join(to))
 }
 
+/// Refuses a `to` that the duty of `request` needs: its result, by [`Request::is_result`], and a
+/// place in a tree that the runtime writes beside it, by [`Request::in_trees`], as `record --out`
+/// refuses them; so it does where either cannot tell, and names the directory above `to` where
+/// that one does not stand. The staging directory stands beside `to`, so where `to` lies in no
+/// tree it lies in none.
+fn apart(request: &Request, to: &Path) -> Result<(), String> {
+    let id = request.id();
+    let needed = |place: &str| {
+        let way = "no set was written; choose another directory";
+        Err(fault(to, format!("it {place} of request {id}; {way}")))
+    };
+    match (request.is_result(to)).and_then(|result| Ok((result, request.in_trees(to)?))) {
+        Ok((false, false)) => Ok(()),
+        Ok((true, _)) => needed("is the result"),
+        Ok(_) => needed("lies in a directory the runtime writes beside the result"),
+        Err(e) => Err(match to.parent() {
+            Some(above) if !above.exists() => fault(
+                above,
+                "no directory stands there, and the export creates none",
+            ),
+            _ => fault(
+                to,
+                format!(
+                    "not compared with the paths the runtime writes for request {id}: {e}; no \
+                     set was written"
+                ),
+            ),
+        }),
+    }
+}
+
 /// Writes the checkpoint of the record that `read` gives at `to` (the parent's D5), in this
-/// order. It refuses a `to` that stands, whatever it is, and leaves it as it is. It takes the
-/// record by `read`, reads it in, and refuses it outside a safe pause by
-/// [`record::safe_pause`], with the open item or entry named. It creates `staging`, and fails
-/// where that name stands, or names the directory above `to` where that one does not stand;
+/// order. It binds `to` and `staging` by [`resolved`], and every later step takes the two bound
+/// paths, whatever working directory a callback enters. It refuses a `to` that stands, whatever it
+/// is, and leaves it as it is. It takes the record by `read`, reads it in, and refuses it outside a
+/// safe pause by [`record::safe_pause`], with the open item or entry named, and a `to` that the
+/// duty needs by [`apart`]. It creates `staging`, and fails where that name stands;
 /// there it writes `record.json` with the read-out's bytes and, under
 /// `files/`, a copy of each file of [`Record::files`], named by its place in that list from 1, a
 /// hyphen and the path's file name; then the manifest. It checks the set by [`check`], takes the
-/// record a second time, and refuses where the two read-outs differ byte for byte. Then it
+/// record a second time, and refuses where the two read-outs differ byte for byte, with the first
+/// place where they do. Then it
 /// renames `staging` to `to`. Each copy takes its file's access bits and group by [`carry`].
 /// A copy whose bits, read back from it ahead of its first byte, are wider than those is refused.
 ///
@@ -456,6 +493,7 @@ pub async fn export(
     mut read: impl AsyncFnMut() -> Result<String, String>,
     mut stop: impl FnMut(Point) -> bool,
 ) -> Result<(), String> {
+    let (to, staging) = (&resolved(to)?, &resolved(staging)?);
     match to.symlink_metadata() {
         Ok(_) => {
             return Err(fault(
@@ -471,11 +509,8 @@ pub async fn export(
         Record::read_in(&text).map_err(|e| format!("the record as read does not read in: {e}"))?;
     // The open item's path is the request's text: its control characters show escaped.
     record::safe_pause(&record).map_err(|problem| shown(&format!("no safe pause: {problem}")))?;
-    let none = "no directory stands there, and the export creates none";
-    fs::create_dir(staging).map_err(|e| match to.parent() {
-        Some(above) if e.kind() == io::ErrorKind::NotFound && !above.exists() => fault(above, none),
-        _ => fault(staging, e),
-    })?;
+    apart(record.request(), to)?;
+    fs::create_dir(staging).map_err(|e| fault(staging, e))?;
     match stage_and_rename(to, staging, &text, &record, &mut read, &mut stop).await {
         Ok(()) => Ok(()),
         Err(halt) => {
@@ -485,10 +520,10 @@ pub async fn export(
                 Halt::Failed(problem) | Halt::Published(problem) => problem,
             };
             match removes.then(|| fs::remove_dir_all(staging)) {
-                Some(Err(e)) if e.kind() != io::ErrorKind::NotFound => Err(format!(
-                    "{problem}; {}: not removed: {e}",
-                    staging.display()
-                )),
+                Some(Err(e)) if e.kind() != io::ErrorKind::NotFound => {
+                    let left = fault(staging, format!("not removed: {e}"));
+                    Err(format!("{problem}; {left}"))
+                }
                 _ => Err(problem),
             }
         }
@@ -559,13 +594,24 @@ async fn stage_and_rename(
     let written = serde_json::to_string_pretty(&manifest).expect("a manifest serializes") + "\n";
     durable(&staging.join("manifest.json"), written.as_bytes())?;
     check(staging)?;
-    if read().await? != text {
-        let problem = "the record changed between the export's two reads; the set is refused";
-        return Err(Halt::Failed(problem.to_owned()));
+    let again = read().await?;
+    if again != text {
+        let (line, first) = record::place(text, &again);
+        // A field that one read-out lacks is named by the other's member at that line.
+        let place = match (first, record::place(&again, text).1) {
+            (Some(first), Some(second)) if first != second => {
+                format!(", `{first}` in the first and `{second}` in the second")
+            }
+            (Some(member), _) | (_, Some(member)) => format!(", in `{member}`"),
+            _ => String::new(),
+        };
+        let problem = "the record changed between the export's two reads; the set is refused; the \
+                       read-outs first differ at line";
+        return Err(Halt::Failed(format!("{problem} {line}{place}")));
     }
     synced(staging)?;
-    let parent = to.parent().filter(|parent| !parent.as_os_str().is_empty());
-    let parent = parent.unwrap_or(Path::new("."));
+    // `to` is absolute, and its name does not stand, so it is no root.
+    let parent = to.parent().unwrap_or(Path::new("/"));
     let opened = File::open(parent).map_err(|e| fault(parent, e))?;
     stop_at(Point::Renaming)?;
     publish(staging, to)?;
@@ -675,7 +721,7 @@ fn durable(path: &Path, bytes: &[u8]) -> Result<(), String> {
 /// Syncs the file `path` through `file`, the handle that wrote it.
 fn kept(path: &Path, file: &File) -> Result<(), String> {
     let handle = Some(file);
-    sync(Durable::File { path, handle }).map_err(|e| e.to_string())
+    sync(Durable::File { path, handle }).map_err(|e| shown(&e.to_string()))
 }
 
 /// Renames `staging` to `to` by a rename that replaces nothing: an entry that stands at `to`, an
@@ -690,7 +736,7 @@ fn publish(staging: &Path, to: &Path) -> Result<(), String> {
 /// Syncs the directory `dir`, so the names in it stand behind a crash.
 fn synced(dir: &Path) -> Result<(), String> {
     let (from, upto) = (dir, dir);
-    sync(Durable::Directories { from, upto }).map_err(|e| e.to_string())
+    sync(Durable::Directories { from, upto }).map_err(|e| shown(&e.to_string()))
 }
 
 #[cfg(test)]
