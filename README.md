@@ -523,6 +523,10 @@ They are told by their resolved paths and not by the directories' identities, so
 spelling of the same directory that resolves to another path, as on a directory that folds case
 or through a second mount of it, is not told, and the paths are read as the record carries the
 request's and as the `record` process resolves them.
+An `--out` whose final name begins with `.result-staging-`, in any ASCII case and in any
+directory, is a name the runtime reserves for its staging files: `record` ends at status 1 ahead
+of any staging with `<out>: a name the runtime reserves for its staging files; no record was
+written; choose a separate output file` and creates nothing.
 Where `--out` ends in the result's name, or in one equal
 to it without regard to case, and it cannot compare the two, as where a parent of either path is
 no directory or its lookup fails, it ends at status 1 with `<out>: not compared with the result:
