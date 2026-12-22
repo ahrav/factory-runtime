@@ -978,7 +978,8 @@ own, and the first change starts it: neither the worker nor `request` starts one
 this build or a later one serves it beside the duties, as one process with one stop; a worker of a
 build that holds no allocation, as the release v0.1.0's, takes no task of it and serves its duties
 on, so with such workers alone `allocate` ends at 3 and `allocation` at 1. Where a worker's part
-for the allocation alone fails, the worker says so on its standard error and serves its duties on.
+for the allocation alone fails, the worker says so on its standard error and serves its duties on;
+where its part for the duties fails, it stops the other and ends at status 1 with one line.
 An allocation that an unreleased build started on the duties' queue is served there by a worker of
 this build, and a read of it that reaches a worker of a build that holds none stops that worker for
 good, until the run is deleted and the next first change starts the allocation on its own queue.

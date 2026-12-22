@@ -12,11 +12,14 @@ process `worker` runs one worker of the engine on the duties' queue and one
 on the allocation's, on one connection; one TERM, INT or HUP stops both, and
 the process ends once both have. A failure of the allocation's worker alone
 stops no duty: the process serves its duties on, says so on its standard
-error once the engine's library has ended that worker, and a worker started
-anew serves the allocation again; the end of the duties' worker by itself
-stops the allocation's. A worker whose first question to the server failed
-can hang in the library's end: nothing is said of it then, and the process
-does not end at its TERM, as on the base. A worker of a build that holds no
+error once that worker's run has returned, and a worker started anew serves
+the allocation again. Where the duties' run fails, as at a query of a workflow
+the worker does not hold or where its first question to the server failed,
+the allocation's worker is stopped, and once it has drained the process ends
+at status 1 with one line. The process awaits each run and not the end that
+the engine's library makes behind one, since behind a failed run that end
+never comes: a worker that awaited it served nothing, said nothing and
+outlived its TERM. A worker of a build that holds no
 allocation polls the duties' queue alone, so it takes no task of the
 allocation; with such workers alone `allocate` ends at 3, `allocation` at 1
 with the line that no worker gave the allocation, and the duties go on. No

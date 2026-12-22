@@ -1,6 +1,7 @@
 //! The allocation's two commands on the stack: two competing changes on a worker started last,
 //! an allocation that no worker answers, one that ended, one that stands on the duties' queue, and
-//! one beside a worker of an earlier build. Each case has a directory and a
+//! one beside a worker of an earlier build; and a failed run of either of the worker's two. Each
+//! case has a directory and a
 //! namespace of its own; the first two are a `Case` with no request, since the allocation needs no
 //! duty and a change moves none, and the others start duties, which start no allocation. Every
 //! expectation comes from the commands' statuses and printed lines, the read-out's file and its
@@ -11,9 +12,15 @@ use super::*;
 use factory_runtime::update::rfc3339;
 use factory_runtime::workflow::{send_change, Allocation, Change, ALLOCATION_ID, ALLOCATION_QUEUE};
 use std::os::unix::fs::MetadataExt;
-use temporalio_client::{WorkflowCancelOptions, WorkflowSignalOptions, WorkflowTerminateOptions};
+use temporalio_client::{
+    UntypedQuery, UntypedWorkflow, WorkflowCancelOptions, WorkflowQueryOptions,
+    WorkflowSignalOptions, WorkflowTerminateOptions,
+};
 use temporalio_common::data_converters::RawValue;
 use temporalio_common::protos::temporal::api::common::v1::Payload;
+use temporalio_common::protos::temporal::api::workflowservice::v1::{
+    PollWorkflowTaskQueueRequest, RespondWorkflowTaskCompletedRequest,
+};
 
 /// The bound of each case, the stack case's bound of the specification of scaling (R9).
 const BOUND: Duration = Duration::from_secs(30);
@@ -669,4 +676,58 @@ async fn a_read_of_the_allocation_leaves_an_earlier_build_s_worker_at_work() {
     worker.terminate();
     let soon = Instant::now() + Duration::from_secs(20);
     worker.wait(soon).await;
+}
+
+/// Makes the run of the worker of `queue` fail, by a query of a workflow whose type no worker holds.
+/// The client completes that workflow's first task itself, ahead of the case's worker, since the
+/// engine asks no run a query before that.
+async fn fail_the_run(case: &mut Case, queue: &str) {
+    let options = WorkflowStartOptions::new(queue, format!("unheld-{queue}")).build();
+    let kind = UntypedWorkflow::new("held-by-no-worker");
+    let run = case.client.start_workflow(kind, RawValue::empty(), options);
+    let run = run.await.expect("start the workflow");
+    let mut poll = PollWorkflowTaskQueueRequest::default();
+    poll.namespace.clone_from(&case.namespace);
+    poll.task_queue.get_or_insert_default().name = queue.to_owned();
+    let mut service = case.client.clone();
+    let task = service.poll_workflow_task_queue(tonic::Request::new(poll));
+    let mut done = RespondWorkflowTaskCompletedRequest::default();
+    done.namespace.clone_from(&case.namespace);
+    done.task_token = task.await.expect("the first task").into_inner().task_token;
+    let done = service.respond_workflow_task_completed(tonic::Request::new(done));
+    done.await.expect("complete the first task");
+    case.start_worker();
+    let query = UntypedQuery::new("state");
+    let options = WorkflowQueryOptions::default();
+    tokio::spawn(async move { run.query(query, RawValue::empty(), options).await });
+}
+
+/// A failed run of either of the process's two workers, which the engine's library makes at a query
+/// of a workflow that the worker does not hold. The allocation's is said inside 10 seconds, and a
+/// TERM then ends the process at 0; the duties' ends it by itself at 1, with one line, inside 20
+/// seconds. Rejects a worker that awaits the library's own end behind a failed run, which says
+/// nothing and outlives its TERM, and a duties' end that leaves the allocation's worker to serve.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_failed_run_of_either_worker_ends_with_its_line() {
+    let mut case = Case::allocating("failed-run").await;
+    let until = Instant::now() + BOUND;
+    within(until, fail_the_run(&mut case, ALLOCATION_QUEUE)).await;
+    let line = "factory-runtime: the worker serves the allocation no longer, and its duties on: \
+                workflow activation processing failed; a worker started anew serves both\n";
+    let soon = Instant::now() + Duration::from_secs(10);
+    while !case.log("worker").contains(line) {
+        assert!(Instant::now() < soon, "nothing said of the failed run");
+        tokio::time::sleep(POLL).await;
+    }
+    let mut worker = case.worker.take().expect("the worker");
+    worker.terminate();
+    assert_eq!(worker.wait(until).await.code(), Some(0));
+
+    within(until, fail_the_run(&mut case, TASK_QUEUE)).await;
+    let mut worker = case.worker.take().expect("the worker");
+    let ended = worker.wait(Instant::now() + Duration::from_secs(20)).await;
+    let line = "it\nfactory-runtime: the worker stopped: workflow activation processing failed\n";
+    assert_eq!(ended.code(), Some(1));
+    assert!(case.log("worker").ends_with(line), "{}", case.log("worker"));
 }

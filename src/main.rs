@@ -42,6 +42,7 @@ use temporalio_common::protos::temporal::api::workflowservice::v1::{
     DescribeNamespaceRequest, DescribeWorkflowExecutionResponse,
 };
 use temporalio_common::worker::WorkerDeploymentOptions;
+use temporalio_sdk::error::WorkerRunError;
 use temporalio_sdk::{Runtime, Worker, WorkerOptions};
 use tokio::signal::unix::{signal, Signal, SignalKind};
 
@@ -262,7 +263,8 @@ fn usage_fault(args: &[&str]) -> String {
 /// its own, each on a worker of the engine's, and runs both until SIGTERM, SIGINT or
 /// SIGHUP reaches that signal's handler, then polls for no new task, though a standing poll
 /// can hand it one, waits for the activities it runs, reports them, which the engine refuses
-/// past an attempt's timeout, and ends at status 0 where that drain completes. The three handlers
+/// past an attempt's timeout, and ends at status 0 where that drain completes; it ends above 0 where
+/// the duties' run fails, once the allocation's has ended. The three handlers
 /// are installed one by one behind the connection, and each signal keeps its inherited disposition
 /// until its own stands. The runner sends SIGKILL to a command's group where the command's limit
 /// ends, and a command whose wait stays open keeps the drain open; an attempt
@@ -350,12 +352,32 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
     let _ = serving.recv_timeout(Duration::from_secs(1));
     let stop = stop.shared();
     let end = allocation.shutdown_handle();
-    let (duties, allocation) = (duties.run_until(stop.clone()), allocation.run_until(stop));
+    let (duties, allocation) = (
+        run_to_end(duties, stop.clone()),
+        run_to_end(allocation, stop),
+    );
     let ran = both(duties, allocation, end).await;
     ran.map_err(|e| format!("the worker stopped: {e}"))?;
     // The end waits a second at most for the stop's line, and leaves a line it cannot write.
     let _ = written.recv_timeout(Duration::from_secs(1));
     Ok(ExitCode::SUCCESS)
+}
+
+/// Runs `worker` to its own end or, once `stop` comes, through its drain. The library's
+/// `run_until` awaits an end of its own as well, which never comes behind a failed run; so this
+/// awaits the run alone, and asks a worker whose run failed for its shutdown, so that it takes no
+/// task that nothing would run.
+async fn run_to_end(mut worker: Worker, stop: impl Future) -> Result<(), WorkerRunError> {
+    let shut_down = worker.shutdown_handle();
+    let mut run = std::pin::pin!(worker.run());
+    let ended = tokio::select! {
+        ended = &mut run => ended,
+        _ = stop => {
+            shut_down();
+            run.await
+        }
+    };
+    ended.inspect_err(|_| shut_down())
 }
 
 /// Runs the duties' worker and the allocation's to the end of both, and returns the duties' end,
