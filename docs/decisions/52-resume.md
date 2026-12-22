@@ -19,10 +19,21 @@ flag holds it.
 Until a read behind that entry states the change, no instruction is laid and
 no answer counts. A read that finds the change completes the update only where
 the record read in holds a counted answer, in that answer's name; else the
-holder's answer opens an application that finds the change standing. A refused
-install of the raised version, by whichever of the three causes, ends the
-duty with no result and no reply; the entries tell such a record from one
-whose reply ended with no result.
+holder's answer opens an application that finds the change standing.
+
+A refused install ends a resumed duty with no reply until one install behind its
+resume has returned. The rule holds for each cause a resume raises its version
+by, the resume's own, the handoff's and the close's, and for a further version
+that a transfer or a deadline takes before that return. The end is one: a closed
+record, no result, no reply and no further version. Until one install has
+returned, nothing shows that the target admitted this duty since the resume, so a
+refusal says that the target holds a version the checkpoint did not know and
+that the duty lives elsewhere. The ordinary close behind a refused handoff would
+install the next version, which the target can admit as equal, and a second
+writer would fix a result. The record tells this end by its entries: behind the
+resume's own entry of unknown end an install ended `refused`, and none
+`completed`. A target that already holds a version equal to the raised one
+admits the install, and the duty goes on to its read.
 
 `resume` refuses by the caller's files ahead of any connection. Its status 0
 is an observation of the record and no barrier. Working values: its call

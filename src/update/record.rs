@@ -517,9 +517,10 @@ pub struct Resumed {
     pub version: u64,
     /// The resumed workflow's start time as the engine recorded it.
     pub started_at: SystemTime,
-    /// Whether the install of that version returned, or was refused at the target; none while
-    /// neither came.
-    pub installed: Option<bool>,
+    /// Whether the first completed install after the resume carries `version`.
+    pub installed: bool,
+    /// The version of the first refused install after the resume, while none has completed.
+    pub refused: Option<u64>,
 }
 
 /// The record of one update: the whole state of its control. It changes by [`transition`]
@@ -1317,7 +1318,7 @@ impl Record {
             (true, false, Some(evidence)) => Ok(evidence),
             (true, false, None) => Err((failed, Some(record.stated()))),
         };
-        let refused = record.resumed().is_some_and(|r| r.installed == Some(false));
+        let refused = record.resumed().is_some_and(|r| r.refused.is_some());
         record.result = (opened.is_none() && !refused).then_some(ended);
         record.opened = opened;
         record.ends = ends;
@@ -1538,34 +1539,39 @@ impl Record {
     pub fn resumed(&self) -> Option<Resumed> {
         let left = self.actions.iter().rev().find(|a| a.left())?;
         let version = left.version + 1;
-        let installs = |a: &&Action| a.kind == "install" && a.version == version;
-        let ended = |outcome| {
-            self.actions
-                .iter()
-                .filter(installs)
-                .any(|a| a.outcome == outcome)
-        };
-        let refused = ended("refused").then_some(false);
+        let mut installs = (self.actions[left.number..].iter()).filter(|a| a.kind == "install");
+        let refused = installs.clone().find(|a| a.outcome == "refused");
+        let returned = installs.find(|a| a.outcome == "completed");
         Some(Resumed {
             version,
             started_at: left.started_at.0,
-            installed: ended("completed").then_some(true).or(refused),
+            installed: returned.is_some_and(|a| a.version == version),
+            refused: refused.filter(|_| returned.is_none()).map(|a| a.version),
         })
     }
 
     /// How a closed record ended, in words; none where a stage is open or the reply is.
     pub fn ended(&self) -> Option<String> {
-        let refused = self.resumed().filter(|r| r.installed == Some(false));
-        match (&self.result, self.replied, refused) {
+        let stale = self.resumed().and_then(|r| Some((r.version, r.refused?)));
+        match (&self.result, self.replied, stale) {
             (Some(Ok(_)), Some(true), _) => Some("completed".to_owned()),
             (Some(Err((stage, _))), Some(true), _) => Some(format!("failed at {}", stage.name())),
             (Some(_), Some(false), _) => Some(
                 "the reply ended with no result written, and the record holds no result".to_owned(),
             ),
-            (None, _, Some(Resumed { version, .. })) => Some(format!(
-                "the target refused version {version}, which the resume raised; the record holds \
-                 no result, and none follows from this installation"
-            )),
+            (None, _, Some((version, refused))) => {
+                let which = match refused == version {
+                    true => "which the resume raised".to_owned(),
+                    false => format!(
+                        "which took the place of the resume's version {version} ahead of its \
+                         install's return"
+                    ),
+                };
+                Some(format!(
+                    "the target refused version {refused}, {which}; the record holds no result, \
+                     and none follows from this installation"
+                ))
+            }
             _ => None,
         }
     }
@@ -1969,8 +1975,10 @@ impl Record {
 
     /// Reads the end of the install `number` at `at`: a return makes the duty held under its
     /// version, and opens the close's read in a close; a refusal fails the stage; any other end
-    /// is retried while its attempts allow, and leaves a close unread. A refusal of the version
-    /// that a resume raised shows a stale checkpoint: the duty ends with no result and no reply.
+    /// is retried while its attempts allow, and leaves a close unread.
+    ///
+    /// If the target refuses an install after a resume and no post-resume install has completed,
+    /// the duty ends without a result.
     fn installed(&mut self, number: usize, ended: &Acted, at: SystemTime) {
         let Some(entry) = self.ending(number, "install", at) else {
             return;
@@ -1990,7 +1998,7 @@ impl Record {
                     self.named_since = at;
                 }
             }
-            Acted::Refused(_) if self.resumed().is_some_and(|r| r.version == version) => {
+            Acted::Refused(_) if self.resumed().is_some_and(|r| r.refused.is_some()) => {
                 self.fix(Err((Stage::Assignment, None)), at);
                 self.result = None;
             }

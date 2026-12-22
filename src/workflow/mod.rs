@@ -134,9 +134,11 @@ pub async fn raised(
             Ok(text) => {
                 let read = Record::read_in(&text).map_err(|e| e.to_string())?;
                 let resumed = read.resumed().filter(|resumed| resumed.version == version);
-                match resumed.map(|resumed| (resumed.installed, resumed.started_at)) {
-                    Some((Some(true), at)) => return Ok(at),
-                    Some((Some(false), _)) => return Err(read.ended().unwrap_or_default()),
+                match resumed {
+                    Some(resumed) if resumed.installed => return Ok(resumed.started_at),
+                    Some(resumed) if resumed.refused.is_some() => {
+                        return Err(read.ended().unwrap_or_default());
+                    }
                     _ => {}
                 }
             }

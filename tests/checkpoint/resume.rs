@@ -456,6 +456,64 @@ fn a_refused_install_of_the_raised_version_closes_with_no_reply_and_next_says_wh
     printed(&next(dir.path(), &[]), line);
 }
 
+/// Before the first install returns after a resume, a refusal ends the duty without a reply,
+/// regardless of the refused install's version. After the first install returns, a refusal opens
+/// a closing install.
+#[test]
+fn a_refusal_ahead_of_any_return_ends_a_resumed_duty_whichever_version_it_carries() {
+    let refusal = |number| Some(installed(number, Acted::Refused(None)));
+    let failure = |number| Some(installed(number, Acted::Failed(None)));
+    let transfer = Some(Event::Transfer {
+        to: "kai".to_owned(),
+        expect: 2,
+    });
+    let first = (None, "10.500");
+    let moved = [first.clone(), (transfer.clone(), "11"), (refusal(3), "12")];
+    let duty = [(None, "19.500"), (None, "20"), (refusal(3), "21")];
+    let request = [(None, "119.500"), (None, "120"), (refusal(3), "121")];
+    let failed = [
+        first.clone(),
+        (failure(2), "11"),
+        (failure(3), "12"),
+        (failure(4), "13"),
+        (None, "20"),
+        (refusal(5), "21"),
+    ];
+    let courses = [
+        ("a transfer", "10", &moved[..]),
+        ("the duty's deadline", "19", &duty),
+        ("the request's deadline", "119", &request),
+        ("three failed installs", "10", &failed),
+    ];
+    let line =
+        "the target refused version 3, which took the place of the resume's version 2 ahead \
+        of its install's return; the record holds no result, and none follows from this \
+        installation";
+    for (name, start, history) in courses {
+        let ended = resumed(&awaiting(), start, history);
+        assert_eq!((ended.stage(), ended.version()), (None, 3), "{name}");
+        assert_eq!((ended.result(), ended.replied()), (None, None), "{name}");
+        assert_eq!(record::open(&ended), Vec::new(), "{name}");
+        assert_eq!(ended.ended().as_deref(), Some(line), "{name}");
+        record::safe_pause(&ended).expect(name);
+        holds(&ended, &ended.read_out());
+    }
+
+    let ordinary = [
+        first,
+        (Some(installed(2, returned())), "10.750"),
+        (transfer, "11"),
+        (refusal(4), "12"),
+    ];
+    let closing = resumed(&awaiting(), "10", &ordinary);
+    let close = Open::Install {
+        number: 5,
+        version: 4,
+        closing: true,
+    };
+    assert_eq!(record::open(&closing), [close]);
+}
+
 /// What the read-in holds of the three things a resume writes, each on the text of the refused
 /// resume with one place changed: the cause `resume` names the holder that stood, another cause
 /// keeps no holder, and the application of unknown end states an end at its own start, the
