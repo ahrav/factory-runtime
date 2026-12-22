@@ -1067,6 +1067,68 @@ async fn a_reported_success_over_an_unchanged_target_fails_the_verification() {
     assert_eq!(case.log("request"), said);
 }
 
+/// A made applier: the shipped one, behind which the dashboard loses its read bits, as where the
+/// verifier's party may not read the target.
+const UNREADABLE_BEHIND_APPLIER: &str = "#!/bin/sh
+sh \"$(dirname \"$0\")/apply.sh\" \"$@\" || exit
+chmod a-r dashboard/dashboard.md
+";
+
+/// The change is applied and no read of the verifier may see it, so the update fails at
+/// `verification` with `effect` `unread` over a change that stands (issue #195). The line behind
+/// that end and the line of a second `request` of the file are written by hand: each asks for a
+/// read of the target and names no new `id` as a step, and the target, read again, shows the
+/// change once. Rejects a line that sends its reader to a further update under a new `id`, which
+/// applies the change a second time.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn the_lines_behind_an_unread_verification_name_no_new_id() {
+    use std::os::unix::fs::PermissionsExt;
+    let id = "unread-verification";
+    let case = Case::new(Some(&request(id, 20, 120)), Some(UNREADABLE_BEHIND_APPLIER)).await;
+    let (_, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+    let until = started + deadline;
+    case.wait_for(&format!("assignments/ada/{id}.md"), until)
+        .await;
+    assert!(case.answer(id, "ada", until).await.success());
+    let status = request.wait(until).await;
+
+    assert_eq!(status.code(), Some(1), "request ended with {status}");
+    let result = case.path("result.json");
+    let outcome = format!(
+        "request {id}: failed at verification, effect unread; result {}\n",
+        result.display()
+    );
+    assert_eq!(case.out("request"), outcome);
+    let read = "the result says nothing more of the target than its effect states, and the \
+                application's entry in `record` names its outcome and any evidence: read the \
+                target, once no applier of that update can write, ahead of any further request, \
+                which under a new `id` applies the change again where it stands\n";
+    let failed = format!(
+        "factory-runtime: the files that the runs of the applier and of the verifier wrote, \
+         their instructions, their output and any evidence, stand under {}; {}; {read}",
+        case.path(&format!("runs/{id}")).display(),
+        runs_in_the_record(id)
+    );
+    let said = format!("{}{failed}", waits(&case, id));
+    assert_eq!(case.log("request"), said);
+    let file = case.path("request.json");
+    let file = file.to_str().expect("a UTF-8 path");
+    let again = case.start("rerun", &["request", file]).wait(until).await;
+    assert_eq!(again.code(), Some(3));
+    let stands = format!(
+        "factory-runtime: {}: a file stands at the result's path: the result of request {id}, \
+         which failed at verification, effect unread: the target can hold the change, whole or in \
+         part, and can still change while an applier of that update runs; {read}",
+        result.display()
+    );
+    assert_eq!(case.log("rerun"), stands);
+    let dashboard = case.path("dashboard/dashboard.md");
+    fs::set_permissions(&dashboard, fs::Permissions::from_mode(0o644)).expect("open the target");
+    assert_eq!(case.dashboard(), format!("{DASHBOARD}{}\n", line(id)));
+}
+
 const FAILING_APPLIER: &str = "#!/bin/sh
 echo started >> applications.log
 exit 1

@@ -159,16 +159,17 @@ fn request_refuses_a_file_that_stands_at_the_result_path() {
 }
 
 /// The refusal reports the update's outcome when the result matches the request's id, and reads
-/// a file of exactly 64 KiB. Behind a failed result it names the effect that the result states
-/// and what a further update of the change takes, or, behind `applied`, that the target holds the
-/// change. A different id, a symlink to the matching result, or a file one
+/// a file of exactly 64 KiB. Behind a failed result it names the effect that the result states;
+/// behind `absent` and behind a failed assignment also what a further update of the change takes, a
+/// new `id` among it, and behind `applied` and `unread` that the target is read ahead of any
+/// further request, with no new `id` as a step. A different id, a symlink to the matching result, or a file one
 /// byte over 64 KiB yields the plain refusal. The runs of the id stand beside each entry, as
 /// behind an update that ran from this directory: the entry at the result's path is looked at
 /// first. Rejects a bound that leaves a file of exactly 64 KiB unread, a look at the runs
 /// ahead of the result, which tells the caller of a completed update that it may be open, a
-/// refusal behind a failed update that names no next step, one that names a further update
-/// over a change the target holds, and one that names it behind an effect nobody read with no
-/// word that the target can hold the change.
+/// refusal behind a failed update that names no next step, and one that names a further update of
+/// a new `id` over a change that the target holds or that nobody read, which a reader followed to
+/// a target changed twice (issue #195).
 #[test]
 fn request_tells_how_the_update_of_its_id_ended_where_its_result_stands() {
     let completed = r#"{"version": 0, "id": "dashboard-update-1", "outcome": "completed",
@@ -190,14 +191,21 @@ fn request_tells_how_the_update_of_its_id_ended_where_its_result_stands() {
     // What stands behind the result's id, and whether the line says what a further update takes.
     let absent = "failed at application, effect absent";
     let unknown = "failed at application, effect unread: the target can hold the change, whole or \
-                   in part, and can still change while an applier of that update runs, so read it \
-                   once none can write";
-    let held = "failed at application, effect applied: the target holds the change";
+                   in part, and can still change while an applier of that update runs; the result \
+                   says nothing more of the target than its effect states, and the application's \
+                   entry in `record` names its outcome and any evidence: read the target, once no \
+                   applier of that update can write, ahead of any further request, which under a \
+                   new `id` applies the change again where it stands";
+    let held = "failed at application, effect applied: the target holds the change; the result \
+                says nothing more of the target than its effect states, and the application's \
+                entry in `record` names its outcome and any evidence: read the target, once no \
+                applier of that update can write, ahead of any further request, which under a new \
+                `id` applies the change again where it stands";
     let cases = [
         (completed, false, Some(("completed", false))),
         (failed, false, Some((absent, true))),
         (applied.as_str(), false, Some((held, false))),
-        (unread, false, Some((unknown, true))),
+        (unread, false, Some((unknown, false))),
         (unanswered, false, Some(("failed at assignment", true))),
         (other.as_str(), false, None),
         (completed, true, None),

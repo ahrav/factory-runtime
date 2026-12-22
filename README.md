@@ -171,13 +171,15 @@ own at that path, and then it says what stands there, where it saw no end of it 
 or the server gave no answer to the wait, and then it says where the result stands or will
 stand, and where it started no update or its start got no answer. The same
 file asks again: a later `request` of it starts nothing, ends at status 3, and says whether the
-update of its id is open or how it ended, behind a failed result also what a further update of
-the change takes once this one has ended, that the target holds the change already, or, where no
-read found the effect, that the target can hold it and is read once no applier of that update can
-write, and from a copy of the file in
+update of its id is open or how it ended, behind a failed assignment or an `effect` of `absent`
+also what a further update of the change takes once this one has ended, a new `id` among it,
+behind `applied` or `unread` that the target is read, once no applier of that update can write,
+ahead of any further request (part 3 of [the contract](docs/contract/v0.md)), and from a copy of
+the file in
 another directory the result's path that the update's own request named; `record` shows how it
-stands. A request of a new `id`,
-once the server admits it and its result's path is free, starts the change a second time. The
+stands. A request of a new `id`, once the server admits it and its result's path is free, is a
+new change to the applier, which applies it again where it stands: behind `applied` and `unread`
+read the target first. The
 result names the failed stage,
 and the stages
 leave their files: a failed application or verification leaves each run's instruction and output,

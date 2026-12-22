@@ -62,6 +62,11 @@ const ENDED: &str = "the allocation of this namespace has ended";
 /// `RESULT_BYTES` limits the size of an existing result that `request` reads to report an
 /// earlier outcome; of a larger entry it reads one byte more and gives the plain refusal.
 const RESULT_BYTES: u64 = 64 * 1024;
+/// Behind an effect `applied` or `unread`, which licenses no request of the change by itself.
+const READ: &str = "; the result says nothing more of the target than its effect states, and the \
+    application's entry in `record` names its outcome and any evidence: read the target, once no \
+    applier of that update can write, ahead of any further request, which under a new `id` \
+    applies the change again where it stands";
 /// A working value: how long a command waits, behind its end, for the runtime's threads to end.
 /// Threads with no work end within it; one held by a hung host lookup is left to the process's
 /// exit.
@@ -375,7 +380,7 @@ fn stop_signal(kind: SignalKind) -> Result<Signal, String> {
 /// update goes on behind the command's end. [`report`] says how the update stands. An update goes
 /// on where its `request` ends ahead of the reply, so no refusal of a second `request` tells the
 /// caller to take a new `id` while the first update may be open: a new `id` is named behind a failed
-/// result, for once that update has ended.
+/// result with the effect `absent` or none, for once that update has ended.
 async fn request(file: &Path) -> Result<ExitCode, String> {
     let request = Request::read(file)
         .and_then(|request| request.check_paths().map(|()| request))
@@ -583,7 +588,7 @@ fn report(
             let (code, failed) = match standing {
                 Standing::Own(result) => match result.outcome {
                     Outcome::Completed => (ExitCode::SUCCESS, None),
-                    Outcome::Failed(stage) => (ExitCode::FAILURE, Some(stage)),
+                    Outcome::Failed(stage) => (ExitCode::FAILURE, Some((stage, result.effect))),
                 },
                 _ => {
                     let unreplied = ended.err().and_then(|end| unreplied(id, &end));
@@ -591,10 +596,10 @@ fn report(
                 }
             };
             say(io::stdout(), &line);
-            if let Some(stage) = failed {
+            if let Some((stage, effect)) = failed {
                 say(
                     io::stderr(),
-                    &format!("factory-runtime: {}", reasons(request, stage)),
+                    &format!("factory-runtime: {}", reasons(request, stage, effect)),
                 );
             }
             Ok(code)
@@ -850,7 +855,7 @@ fn later(refused: String, held: Option<String>) -> String {
 /// `standing` formats the refusal for an occupied result path. The caller sets `readable` for a
 /// regular file; when at most [`RESULT_BYTES`] of it, read from the open file, read as the
 /// result of the request's own id, the refusal says how that update ended. Behind a failed
-/// result, `applied` adds that the target holds the change, and `unread` that it can hold it. The
+/// result, `applied` and `unread` add what the target holds or can hold, and [`READ`]. The
 /// second value is the step to a further update, which the caller adds where the server says nothing.
 fn standing(path: &Path, readable: bool, file: &Path, id: &str) -> (String, Option<String>) {
     let earlier = readable
@@ -870,14 +875,13 @@ fn standing(path: &Path, readable: bool, file: &Path, id: &str) -> (String, Opti
                 file.display()
             );
             match effect {
-                Some(Effect::Applied) => (format!("{failed}: the target holds the change"), None),
+                Some(Effect::Applied) => (failed + ": the target holds the change" + READ, None),
                 Some(Effect::Unread) => (
                     format!(
                         "{failed}: the target can hold the change, whole or in part, and can \
-                         still change while an applier of that update runs, so read it once none \
-                         can write"
+                         still change while an applier of that update runs{READ}"
                     ),
-                    Some(next),
+                    None,
                 ),
                 Some(Effect::Absent) | None => (failed, Some(next)),
             }
@@ -1062,13 +1066,14 @@ fn stands(result: &Path) -> String {
 /// record with no application started. A failed application or
 /// verification no evidence, and no file of a run that a deadline or a transfer left open says
 /// so, so the line behind those two names the record, whose actions say how each run ended.
-fn reasons(request: &Request, stage: Stage) -> String {
+fn reasons(request: &Request, stage: Stage, effect: Option<Effect>) -> String {
+    let read = effect.map_or("", |e| if e == Effect::Absent { "" } else { READ });
     let wrote = |stages: &str| {
         format!(
             "the files that the runs of {stages} wrote, their instructions, their output and any \
              evidence, stand under {}; `factory-runtime record --request {} --out <file>` shows \
              how each run ended, one that the request's deadline or a transfer left open among \
-             them",
+             them{read}",
             request.runs().display(),
             request.id()
         )
@@ -2057,7 +2062,7 @@ mod tests {
             let carried = serde_json::json!({ "path": "/r/request.json", "text": text });
             Request::parse(serde_json::from_value(carried).unwrap()).unwrap()
         };
-        let said = |pair| reasons(&request(pair), Stage::Assignment);
+        let said = |pair| reasons(&request(pair), Stage::Assignment, None);
         let laid = "or an instruction was not laid; an instruction that was laid stands under \
                     /r/assignments";
         assert_eq!(
@@ -2075,6 +2080,33 @@ mod tests {
                  for it, {laid}"
             )
         );
+    }
+
+    /// The line behind a failed application by the effect that its result states, its end by hand:
+    /// `applied` and `unread` ask for a read of the target ahead of a further request, and `absent`
+    /// adds nothing; `the_lines_behind_an_unread_verification_name_no_new_id` holds the line behind
+    /// a verification. Rejects a line behind `applied` that leaves its reader to a new `id`, under
+    /// which the change that stands is applied again.
+    #[test]
+    fn the_line_behind_a_failed_application_asks_for_a_read_of_a_target_that_can_hold_the_change() {
+        let text = r#"{"version": 0, "id": "update-7", "scope": "reports", "responsibility": "board",
+            "target": "board", "change": "Add a row", "duty_deadline_seconds": 5,
+            "deadline_seconds": 30, "result": "result.json"}"#;
+        let carried = serde_json::json!({ "path": "/r/request.json", "text": text });
+        let request = Request::parse(serde_json::from_value(carried).unwrap()).unwrap();
+        let absent =
+            "the files that the runs of the applier wrote, their instructions, their output \
+                      and any evidence, stand under /r/runs/update-7; `factory-runtime record \
+                      --request update-7 --out <file>` shows how each run ended, one that the \
+                      request's deadline or a transfer left open among them";
+        let read = "; the result says nothing more of the target than its effect states, and the \
+                    application's entry in `record` names its outcome and any evidence: read the \
+                    target, once no applier of that update can write, ahead of any further \
+                    request, which under a new `id` applies the change again where it stands";
+        let said = |effect| reasons(&request, Stage::Application, Some(effect));
+        assert_eq!(said(Effect::Absent), absent);
+        assert_eq!(said(Effect::Applied), format!("{absent}{read}"));
+        assert_eq!(said(Effect::Unread), format!("{absent}{read}"));
     }
 
     /// The input of an update's start, written here by hand as one JSON object of `path` and
