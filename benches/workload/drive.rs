@@ -235,12 +235,14 @@ impl Due {
 }
 
 /// The scripted owner: it answers in each name `after` behind that name's instruction file's
-/// appearance, its link into place, unless it is held; a held answer goes once the hold ends.
+/// appearance, its link into place, unless it is held; a held answer goes once the hold ends,
+/// in a look that the hold's end wakes, with no wait for the next look.
 /// An answer that does not go is kept, by [`answer_failed`], and the run that owes it faults;
 /// each answer's task is joined ahead of the run's line, by [`Owner::settled`].
 struct Owner {
     dues: Arc<Mutex<Vec<Due>>>,
     held: Arc<AtomicBool>,
+    wake: Arc<tokio::sync::Notify>,
     failed: Arc<Mutex<Option<String>>>,
     answers: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>>,
     task: tokio::task::JoinHandle<()>,
@@ -267,11 +269,16 @@ impl Owner {
         let held: Arc<AtomicBool> = Arc::default();
         let failed: Arc<Mutex<Option<String>>> = Arc::default();
         let answers: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>> = Arc::default();
+        let wake: Arc<tokio::sync::Notify> = Arc::default();
         let (looked, holding, failing) = (dues.clone(), held.clone(), failed.clone());
-        let going = answers.clone();
+        let (going, waking) = (answers.clone(), wake.clone());
         let task = tokio::spawn(async move {
             loop {
-                tokio::time::sleep(POLL).await;
+                // The owner looks each POLL, and at once where the hold's end wakes it.
+                tokio::select! {
+                    () = tokio::time::sleep(POLL) => {}
+                    () = waking.notified() => {}
+                }
                 if holding.load(Ordering::SeqCst) {
                     continue;
                 }
@@ -306,6 +313,7 @@ impl Owner {
         Owner {
             dues,
             held,
+            wake,
             failed,
             answers,
             task,
@@ -325,6 +333,9 @@ impl Owner {
 
     fn hold(&self, on: bool) {
         self.held.store(on, Ordering::SeqCst);
+        if !on {
+            self.wake.notify_one();
+        }
     }
 
     /// Whether an answer to the update `id` was sent, in any name.

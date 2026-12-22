@@ -93,7 +93,12 @@ or sets another.
   kill, each of which must end `completed` with its line once. A task the server handed to the
   killed worker's poll in the moment ahead of the poll's drop is stamped behind the kill and
   times out, so it does not count, and a run with no task behind the kill that a worker
-  completed is invalid. The report states how many stood open, and a run with none open is
+  completed is invalid. The report states how many stood open.
+  The owner's first pass behind the kill goes as the hold ends, which wakes it with no wait for
+  its next look each 10 ms, so the time to the first task holds the next worker's time from its
+  start to its first task. Where that time is about 0.006 s, as with a worker that keeps no run
+  between tasks, it is judged at a threshold of a tenth of it, under the 0.001 s that the
+  report prints. A run with none open is
   invalid. So is a run whose worker had ended
   ahead of its kill, or ended by another cause than the kill, and one in which the history of
   any update, one with its reply or its result as well, shows an activity open at the kill: a

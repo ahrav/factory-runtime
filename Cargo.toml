@@ -20,7 +20,7 @@ temporalio-workflow = "1.4.0"
 tokio = { version = "1.54.2", features = ["macros", "rt-multi-thread", "signal"] }
 
 [dev-dependencies]
-tokio = { version = "1.54.2", features = ["time"] }
+tokio = { version = "1.54.2", features = ["sync", "time"] }
 
 # A panic and a backtrace keep file and line; the debugger's variables and types go, which shrinks
 # the test binaries and their links.
