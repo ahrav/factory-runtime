@@ -71,11 +71,13 @@ From the present build to the next one:
    means, that the update's workflow has closed.
 
 3. Each worker of the present build is stopped by SIGTERM, with the wait the README states
-   ahead of a kill, and ends at status 0 behind the scripts it runs. The factory then reads at
-   its engine, by its own means, that the namespace holds no open update and that no worker of
-   the present build polls its task queue: steps 1 and 2 cover the requests the factory sent,
-   and an update that another client of the namespace started stands open beside them. The
-   runtime has no command that lists either.
+   ahead of a kill, and ends at status 0 behind the scripts it runs, and the factory keeps each
+   worker it stopped from starting again. The factory then reads at its engine, by its own
+   means, that the workflow's task queue in the namespace holds no open update and that no
+   worker of the present build polls it: steps 1 and 2 cover the requests the factory sent, and
+   an update that another client of the namespace started stands open beside them. The
+   runtime has no command that lists either; where the factory cannot read both, the move
+   waits.
 4. The workers of the next build start, as the README starts one:
 
        factory-runtime worker --apply "sh apply.sh" --verify "sh verify.sh"
@@ -98,6 +100,7 @@ the build that started them starts again and carries them to their end ahead of 
 
 The runtime runs none of these: holding back the assignments of a target and its requests
 across the move; ending each open update, by an answer or its deadline; reading at its engine
-that no update stands open and that no worker of the build it leaves polls; stopping and starting
-the workers on its hosts; reversing a handoff to its existing path; and the export of a duty at
-a safe pause, whose checkpoint [docs/MIGRATION.md](MIGRATION.md) states.
+that no update stands open on the workflow's queue and that no worker of the build it leaves
+polls it; stopping and starting the workers on its hosts; reversing a handoff to its existing
+path; and the export of a duty at a safe pause, whose checkpoint [docs/MIGRATION.md](MIGRATION.md)
+states.
