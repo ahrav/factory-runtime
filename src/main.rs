@@ -3,6 +3,7 @@
 
 use std::ffi::OsStr;
 use std::fs::{self, File};
+use std::future::Future;
 use std::io::{self, ErrorKind, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
@@ -861,8 +862,10 @@ async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
     let (target, client) = connect().await?;
     let handle = client.get_workflow_handle::<DashboardUpdate>(id);
     let query = handle.query(DashboardUpdate::record, (), WorkflowQueryOptions::default());
-    let answer = tokio::time::timeout(RECORD_TIMEOUT, query).await;
-    let standing = ask_standing(&client, id, RECORD_TIMEOUT).await;
+    let (answer, standing) = in_turn(tokio::time::timeout(RECORD_TIMEOUT, query), || {
+        ask_standing(&client, id, RECORD_TIMEOUT)
+    })
+    .await;
     let text = match came(answer.ok()) {
         Ok(text) => text,
         Err(unread) => return Ok(finish(no_record(id, &target.namespace, unread, &standing))),
@@ -891,6 +894,16 @@ async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
         }
     };
     Ok(finish(ended_by_engine(id, &place, &standing)))
+}
+
+/// Waits for `query` to end and only then asks `standing`, so that the engine's word of the
+/// update is never older than the record that the query brought.
+async fn in_turn<Q: Future, S: Future>(
+    query: Q,
+    standing: impl FnOnce() -> S,
+) -> (Q::Output, S::Output) {
+    let answer = query.await;
+    (answer, standing().await)
 }
 
 /// The read-out `text` that a worker returned, held to the workflow's `READ_OUT_CAP` by its size,
@@ -1407,6 +1420,32 @@ mod tests {
         let busy = tonic::Status::new(Code::Unavailable, "busy");
         let other = came(Some(Err(WorkflowQueryError::Rpc(busy)))).unwrap_err();
         assert_eq!(no_record("u-1", "ns", other, &Standing::Open).0, 3);
+    }
+
+    /// `record` asks the engine how the update stands only once its query has ended: the stand-in
+    /// for the engine's question records whether the query had ended when it was asked, and the
+    /// query yields once ahead of its end, as a query that waits for a worker does. Rejects the two
+    /// questions joined, as the round's head had them, under which the engine's word is older
+    /// than the record and an update that the engine ended while the query waited reads as open
+    /// (the second reader's Z1).
+    #[test]
+    fn the_engines_word_is_asked_once_the_query_has_ended() {
+        let ended = std::cell::Cell::new(false);
+        let query = async {
+            tokio::task::yield_now().await;
+            ended.set(true);
+            "the record"
+        };
+        let asked = || async { ended.get() };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let told = runtime.block_on(in_turn(query, asked));
+        assert_eq!(
+            told,
+            ("the record", true),
+            "the engine was asked ahead of the query's end"
+        );
     }
 
     /// A read-out above the cap that a worker of an earlier build returned is refused by its

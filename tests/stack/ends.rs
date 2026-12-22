@@ -121,12 +121,18 @@ async fn an_update_that_the_engine_ended_reads_out_at_1_with_a_worker_and_at_3_w
     assert_eq!(said, line);
 }
 
-/// `record` checks the workflow execution status after the query returns. If the engine
-/// terminates the workflow while the query waits for a worker, `record` exits with status 1 and
-/// reports the termination.
+/// An update that the engine terminates while `record`, started with no worker running, waits for
+/// its record: a worker starts behind the terminate. Both ends are right by the ticket's table,
+/// and which one comes is the stack's, not the case's: whether the worker answers the waiting
+/// query inside its 15 seconds. Where it does, `record` writes the record and ends at 1 with the
+/// line of an update that the engine ended; where it does not, it writes no record and ends at
+/// 3 with the line that says that the engine ended the update. Never status 0: rejects an update
+/// that the engine ended read out as open, which a word of the engine asked ahead of the query's
+/// end gives (the second reader's Z1). The order itself is held, with no stack, by
+/// `the_engines_word_is_asked_once_the_query_has_ended` in `src/main.rs`.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
-async fn an_update_that_the_engine_ends_while_record_waits_reads_out_at_1() {
+async fn an_update_that_the_engine_ends_while_record_waits_reads_out_as_ended_and_never_open() {
     let id = "ended-while-read";
     let mut case = Case::new(Some(&request(id, 30, 60)), None).await;
     let (_, deadline) = case.deadlines();
@@ -150,16 +156,31 @@ async fn an_update_that_the_engine_ends_while_record_waits_reads_out_at_1() {
     case.start_worker();
     let status = reader.wait(until).await;
     let said = case.log("record");
-    assert_eq!(status.code(), Some(1), "{said}");
-    let line = format!(
-        "factory-runtime: request {id}: {}; the record at record.json is as its last task left \
-         it, and nothing it names open is waited for\n",
-        terminated(&case, id).await
-    );
-    assert_eq!(said, line);
-    let file = fs::read(case.path("record.json")).expect("the record stands");
-    let out: Value = serde_json::from_slice(&file).expect("the record is one JSON object");
-    assert_eq!(out["state"], "held", "{out}");
+    let ended = terminated(&case, id).await;
+    let file = fs::read(case.path("record.json")).ok();
+    match status.code() {
+        Some(1) => {
+            let line = format!(
+                "factory-runtime: request {id}: {ended}; the record at record.json is as its last \
+                 task left it, and nothing it names open is waited for\n"
+            );
+            assert_eq!(said, line);
+            let file = file.expect("the record stands");
+            let out: Value = serde_json::from_slice(&file).expect("the record is one JSON object");
+            assert_eq!(out["state"], "held", "{out}");
+        }
+        Some(3) => {
+            let line = format!(
+                "factory-runtime: request {id}: no worker gave the record in 15s; a running \
+                 worker of the namespace {} returns the record, of an ended update as well; \
+                 {ended}\n",
+                case.namespace
+            );
+            assert_eq!(said, line);
+            assert_eq!(file, None, "a record was written with no record read");
+        }
+        other => panic!("record ended with {other:?} over an ended update: {said}"),
+    }
 }
 
 /// An id that the namespace never held: `record` ends at 1 inside 5 seconds with nothing
