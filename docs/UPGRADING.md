@@ -53,6 +53,13 @@ verification with evidence names it as a bare path, which the reply's decoder in
 refuses at each attempt. One for a failed application, or for a failed verification with no
 evidence, decodes, and the result's writer refuses it at once for want of `effect`.
 
+An update whose `result` or `target` an earlier build took under one of the runtime's own names
+beside the result (`assignments`, `runs`, `holds`) in another letter case, or whose `result` stands
+in a directory so named as `holds`, replays on a later build that tells those names in any letter
+case, but each activity that this later build runs for it, save the resolution of an address, is
+refused, its reply among them, so the update ends with no result, and what an application changed
+and any hold it took stay, as the code reads, and no case runs that across two builds.
+
 An update that a later build started or moved holds its result's path by a file under `holds/`
 beside the result; where a worker of v0.1.0 ends that update, the file stays, and the later
 build's `request` on that path starts nothing until the file is removed, as its line says. An
