@@ -11,10 +11,11 @@ and says how a verifier's author reads it: the suffix is the example's mark
 alone; a verifier uses the evidence its own target gives for the request, where
 that evidence is the change or is written in one step with it; a check that
 passes states `present` at a target of every kind; and a change found in part
-is no finding. The change touches the verifier's instruction alone: the words
-of the assignment's and the applier's are unit (a) of issue 156. It settles
-the verifier's part of issue 133's row C30, and the issue stays open for the
-assignment's target.
+is no finding. The change touches the verifier's instruction alone. The words of
+the assignment's and the applier's instructions are unit (a) of issue 156, which
+also says "the target" in the verifier's text and keeps that text as this change
+leaves it. This change settles the verifier's part of issue 133's row C30, and
+the issue stays open for the assignment's target.
 
 **Reason:** the suffix is how the example's applier writes a change into the
 example's dashboard. A verifier that kept the earlier words over a target that
