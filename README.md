@@ -82,7 +82,17 @@ application loses its outcome. Under systemd that is `KillMode=mixed` with `Time
 60 seconds, since the default `KillMode=control-group` signals the scripts with the worker; a
 container runtime's default of 10 seconds ahead of its kill is too short. The tree ships no unit
 file. A worker that ends by another cause than SIGTERM, SIGINT or SIGHUP starts nothing again by
-itself: until a worker of the namespace runs, the update stays open.
+itself: until a worker of the namespace runs, the update stays open. The engine counts a pause of
+its own, of its database or of the worker's link to it as the silence of each command that runs
+then: a working application outlasted a pause of 4 seconds of the database in the stack's case,
+a pause past its 30 seconds ends its attempt `unknown` and the read behind it decides, and an
+install or a read that a pause past its 3 seconds ends takes its next attempt, where one is left.
+A workflow task that the engine
+handed out and that never reached the worker, as a cut link or a pause of the database at the
+wrong moment can leave it, waits out the engine's 10 seconds, so an answer that the engine took
+inside the duty can be read behind the duty's deadline, where it counts for nothing and the duty
+goes to the successor. Behind an outage of the engine's server the worker takes its next task up
+to 10 seconds late, the client library's pause between two polls.
 
 The stop relies on the server's dynamic configuration key
 `frontend.enableCancelWorkerPollsOnShutdown`, which the local stack sets. A worker reads it once,
@@ -191,9 +201,14 @@ with the name and the line's end; a first line longer than that states nothing, 
 line takes its place.
 
 Each run of the applier or the verifier is one attempt of up to 60 seconds, with a heartbeat
-each second and a heartbeat timeout of 3 seconds, and the engine retries none of them: the
+each second and a heartbeat timeout, 30 seconds for an application and 3 for an install and a
+read, and the engine retries none of them: the
 update counts up to 3 attempts of an install, of an application and of a read under each
-authority version, a read's behind the latest application; these are working values. Laying an
+authority version, a read's behind the latest application; these are working values. A
+heartbeat timeout counts the silence since the last heartbeat that the engine recorded, so the
+engine ends the application of a worker that died once 30 seconds have passed since then, and a
+pause of the engine counts as that silence: the runtime promises no pause that an attempt rides
+out, and no wait counted from a worker's death. Laying an
 instruction and replying each have up to 3 attempts of 60 seconds. An attempt that ends with
 no report of its run, past its bound or stopped at it, behind a missed heartbeat, never
 started,
@@ -230,7 +245,10 @@ evidence of the read that found it so, or `unread` with no evidence where the cl
 read did not end inside its bound or no read found either; a result that reads `unread` says
 nothing of the target. A change found behind the deadline leaves the result `failed`, with
 `applied`. A run that outlives its attempt keeps running to its 60 seconds, and the target
-refuses it once a later version is installed. Where the request's deadline takes effect over an
+refuses it once a later version is installed. A worker killed just behind a heartbeat leaves its
+applier running: a write that the applier makes inside the application's 30 seconds lands as
+that attempt's own, and the read behind the timeout states it present. Where the request's
+deadline takes effect over an
 open install, application or verification, the attempt's script runs on until it ends or reaches
 its 60 seconds: where no application started, the reply names `assignment` at once, and behind
 an application the update closes, as above, ahead of its reply. A rerun of the example in the same

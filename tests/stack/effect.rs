@@ -56,9 +56,9 @@ printf '# Done\\n\\nUnder version %s.\\n' \"$authority\" >\"$2\"
     )
 }
 
-/// How long the delayed reply's case holds its worker stopped: past the heartbeat timeout of
-/// 3 seconds.
-const RESUME_AFTER: Duration = Duration::from_secs(6);
+/// How long the delayed reply's case holds its worker stopped: past the application's heartbeat
+/// timeout of 30 seconds.
+const RESUME_AFTER: Duration = Duration::from_secs(33);
 
 impl Case {
     /// Writes the worker's process id where the made appliers read it.
@@ -92,7 +92,8 @@ fn read_present() -> [[String; 3]; 2] {
 /// Each install, application and read that the history of `id` scheduled, in order, by its kind
 /// with the options it was scheduled under: `close` for one attempt inside 5 seconds from its
 /// schedule, `action` for one attempt of 60 seconds from its start and none inside 5 seconds,
-/// each under the heartbeat timeout of 3 seconds, and `other` for any other options.
+/// each under its heartbeat timeout, 30 seconds for an application and 3 for an install and a
+/// read, and `other` for any other options.
 async fn scheduled(case: &Case, id: &str) -> Vec<(&'static str, &'static str)> {
     let kinds = [
         ("install", ActivityDefinition::name(&Activities::install)),
@@ -107,8 +108,9 @@ async fn scheduled(case: &Case, id: &str) -> Vec<(&'static str, &'static str)> {
         let timeouts = [&s.schedule_to_close_timeout, &s.start_to_close_timeout];
         let [close, start] = timeouts.map(|t| t.as_ref().map(|t| t.seconds));
         let heartbeat = s.heartbeat_timeout.as_ref().map(|t| t.seconds);
-        let once =
-            heartbeat == Some(3) && s.retry_policy.as_ref().map(|p| p.maximum_attempts) == Some(1);
+        let beat = if *kind == "apply" { 30 } else { 3 };
+        let once = heartbeat == Some(beat)
+            && s.retry_policy.as_ref().map(|p| p.maximum_attempts) == Some(1);
         let bound = match (close, start) {
             (Some(5), _) if once => "close",
             (_, Some(60)) if once => "action",
@@ -149,7 +151,7 @@ async fn completed_once(case: &Case, id: &str, request: &mut Process, until: Ins
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_delayed_reply_is_read_before_a_retry_and_completes_once() {
     let id = "delayed-reply";
-    let case = Case::new(Some(&request(id, 20, 30)), Some(&signalling("STOP"))).await;
+    let case = Case::new(Some(&request(id, 20, 60)), Some(&signalling("STOP"))).await;
     case.record_worker();
     let (_, deadline) = case.deadlines();
     let (mut request, started, _) = case.request();
@@ -180,7 +182,7 @@ async fn a_delayed_reply_is_read_before_a_retry_and_completes_once() {
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_crash_behind_the_effect_is_read_before_a_retry_and_completes_once() {
     let id = "crash-behind-effect";
-    let mut case = Case::new(Some(&request(id, 20, 30)), Some(&signalling("KILL"))).await;
+    let mut case = Case::new(Some(&request(id, 20, 60)), Some(&signalling("KILL"))).await;
     case.record_worker();
     let (_, deadline) = case.deadlines();
     let (mut request, started, _) = case.request();
@@ -304,11 +306,12 @@ async fn the_deadline_over_a_late_applier_closes_and_states_the_effect_absent() 
     eprintln!("the close of {id}: taken at {taken}, installed at {installed}, read at {read_at}");
 }
 
-/// The made delay of an application that outlives the heartbeat timeout of 3 seconds.
-const OUTLIVES: Duration = Duration::from_secs(5);
+/// The made delay of an application that outlives its heartbeat timeout of 30 seconds.
+const OUTLIVES: Duration = Duration::from_secs(32);
 
 /// The most that two heartbeats of an application may stand apart in its case: the activity
-/// heartbeats each second, so this leaves the timeout of 3 seconds a whole second of a stall.
+/// heartbeats each second, where the SDK with no throttle of the worker's would hold each back
+/// toward the timeout.
 const BEATS_WITHIN: Duration = Duration::from_secs(2);
 
 /// The moments at which the server recorded a heartbeat of an application of the update `id`,
@@ -341,8 +344,7 @@ async fn heartbeats(case: &Case, id: &str, request: &mut Process) -> Vec<Duratio
 /// application runs the server records heartbeats of it, two of them one behind the other at
 /// most [`BEATS_WITHIN`] apart. Rejects a heartbeat that stops ahead of the process's end,
 /// which ends the attempt `unknown`, and a worker that holds each heartbeat back toward the
-/// timeout, as the SDK does where the worker sets no throttle, which leaves a stall of the
-/// worker's process less than a second.
+/// timeout, as the SDK does where the worker sets no throttle.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn an_application_past_the_heartbeat_timeout_completes_while_it_heartbeats() {
@@ -351,7 +353,7 @@ async fn an_application_past_the_heartbeat_timeout_completes_while_it_heartbeats
         "#!/bin/sh\n[ -z \"$(sed -n 's/^- change: //p' \"$1\")\" ] || sleep {}\nexec sh apply.sh \"$@\"\n",
         OUTLIVES.as_secs()
     );
-    let case = Case::new(Some(&request(id, 20, 30)), Some(&slow)).await;
+    let case = Case::new(Some(&request(id, 20, 60)), Some(&slow)).await;
     let (_, deadline) = case.deadlines();
     let (mut request, started, _) = case.request();
     let until = started + deadline;
