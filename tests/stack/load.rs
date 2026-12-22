@@ -13,13 +13,13 @@ use super::*;
 use factory_runtime::update::record::{self, Event, Record};
 
 /// How long the read-out's query is given to reach the server ahead of the worker's start.
-const QUERY_WAIT: Duration = Duration::from_secs(2);
+pub(super) const QUERY_WAIT: Duration = Duration::from_secs(2);
 
 /// Sends `count` answers by the `answer` command, each in a name of `quotes` quote characters,
 /// and returns them as the record reads them. A quote of a name stands as two bytes in the
 /// record's text and as four in its encoded answer. A name of 131,072 bytes is above what Linux
 /// takes as one argument where a page holds 4 KiB.
-async fn kept_answers(
+pub(super) async fn kept_answers(
     case: &Case,
     id: &str,
     count: usize,
@@ -78,9 +78,11 @@ async fn refused_read(
     let ended = (result.outcome, result.answered_by.as_deref());
     assert_eq!(ended, (Outcome::Completed, Some("ada")));
     let said = fs::read_to_string(case.path("record.log")).expect("read the reader's log");
+    // The worker's refusal reaches the command as the server's message, which the command
+    // escapes as `str::escape_debug` does, its apostrophe among it.
     let refusal = format!(
-        "factory-runtime: no record of request {id}: the record's encoded answer holds {bytes} \
-         bytes, above the cap of 1048576 bytes\n"
+        "factory-runtime: no record of request {id}: the record\\'s encoded answer holds {bytes} \
+         bytes, above the cap of 1048576 bytes; the same command again is refused alike\n"
     );
     assert_eq!(said, refusal);
     let written = fs::read_to_string(case.path("record.json")).ok();
@@ -108,7 +110,7 @@ async fn a_read_out_on_the_task_of_the_owners_answer_leaves_the_update_to_comple
     let laid = Event::Laid {
         name: "ada".to_owned(),
         version: 1,
-        ok: true,
+        ended: record::Laying::Laid,
     };
     let events = [vec![laid], kept, vec![owners_answer()]].concat();
     refused_read(case, request, events, Some("an earlier record\n"), until).await;
