@@ -647,12 +647,13 @@ that resume; a query with no answer settles nothing. Where the file is a resume'
 record outside the two trees shows that an earlier duty of the same id wrote it. Its path, holder,
 version and time of last writing do not show that, since each cause writes the same text and a copy
 can set the time. An operator who has judged each named file foreign by such a record moves it out
-of both trees, keeps it, and resumes again. A wrong move takes away the one sign that this check
-reads: the resume then installs a version that the target admits as equal, and gives the duty back
-to the holder that the raise removed. Else, and where a file's origin cannot be shown, the set
-counts as stale: move nothing and export again, which works only while the installation that wrote
-the set still answers (the case above resumes behind the files moved away; no case shows the other
-steps).
+of both trees, keeps it with its printed line and a note of both paths, and resumes again. A wrong
+move takes away the one sign that this check reads. Behind one raise the resume then installs the
+version that the target stores already, which it admits as equal, and gives the duty back to the
+holder that the raise removed; behind more than one the target refuses the install. Else, and where
+a file's origin cannot be shown, the set counts as stale: move nothing and export again, which
+works only while the installation that wrote the set still answers (the case above resumes behind
+the files moved away; no case shows the other steps).
 
 What stays open (no case shows these):
 
