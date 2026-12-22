@@ -895,6 +895,9 @@ An `--out` whose final name begins with `.result-staging-`, in any ASCII case an
 directory, is a name the runtime reserves for its staging files: `record` ends at status 1 ahead
 of any staging with `<out>: a name the runtime reserves for its staging files; no record was
 written; choose a separate output file` and creates nothing.
+Ahead of any connection `record` and `allocation` refuse with that line an `--out` whose final
+name ends in `.<digits>-<digits>.tmp`, in any ASCII case, the form under which either stages its
+file beside `--out`; one that a command that died left there is the operator's to remove.
 Where `--out` ends in the result's name, or in one equal
 to it without regard to case, and it cannot compare the two, as where a parent of either path is
 no directory or its lookup fails, it ends at status 1 with `<out>: not compared with the result:

@@ -1762,7 +1762,7 @@ async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
     let name = if out.as_os_str() == "-" {
         None
     } else {
-        Some(out.file_name().ok_or("the --out path names no file")?)
+        Some(out_name(out)?)
     };
     let (target, client) = connect().await?;
     let (answer, standing) = in_turn(record_query(&client, id), || {
@@ -1807,10 +1807,7 @@ async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
                 ));
             }
             if factory_runtime::update::staging_name(out) {
-                let reserved =
-                    "a name the runtime reserves for its staging files; no record was written; \
-                     choose a separate output file";
-                return Err(format!("{}: {reserved}", out.display()));
+                return Err(format!("{}: {RESERVED}", out.display()));
             }
             replace(out, name, request.result(), &text)?;
             format!("at {}", out.display())
@@ -1988,7 +1985,7 @@ fn judged(
 /// line of its own and writes nothing. It connects without [`hold_namespace`], as `allocate` does,
 /// so no line names the namespace: one that the server does not hold has no allocation.
 async fn allocation(out: &Path) -> Result<ExitCode, String> {
-    let name = out.file_name().ok_or("the --out path names no file")?;
+    let name = out_name(out)?;
     let target = Target::from_env().map_err(|e| e.to_string())?;
     let client = target.connect().await.map_err(|e| e.to_string())?;
     let read = tokio::time::timeout(ALLOCATION_TIMEOUT, workflow::read_allocation(&client));
@@ -2057,6 +2054,25 @@ fn announce(mut out: impl Write, line: &str, to: &Path) -> Result<(), String> {
     let failed = "the set stands whole, and its line could not be written";
     let written = writeln!(out, "{line}").and_then(|()| out.flush());
     written.map_err(|e| shown(&format!("{}: {failed}: {e}", to.display())))
+}
+
+/// The words of a refused `--out` that a staging file of the runtime can hold.
+const RESERVED: &str = "a name the runtime reserves for its staging files; no record was written; \
+                        choose a separate output file";
+
+/// The last name of `out`, refused where it ends in `.<digits>-<digits>.tmp` in any ASCII case, the
+/// form under which [`publish`] stages a file, so that no command writes over another's.
+fn out_name(out: &Path) -> Result<&OsStr, String> {
+    let name = out.file_name().ok_or("the --out path names no file")?;
+    let text = name.to_string_lossy().to_ascii_lowercase();
+    let stem = text
+        .strip_suffix(".tmp")
+        .and_then(|stem| stem.rsplit_once('.'));
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    match stem.and_then(|(_, numbers)| numbers.split_once('-')) {
+        Some((id, n)) if digits(id) && digits(n) => Err(format!("{}: {RESERVED}", out.display())),
+        _ => Ok(name),
+    }
 }
 
 /// How many lookups [`replace`] makes of `out`, where an entry comes to stand behind each.
