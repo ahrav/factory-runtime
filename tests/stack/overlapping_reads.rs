@@ -10,19 +10,22 @@ use super::*;
 const MOVES: u64 = 205;
 
 /// How many readers read the long update's record, each sending its next read as soon as one
-/// returns, until the shipped example ends.
+/// returns, in the part with more readers than the worker has rooms.
 const READERS: usize = 10;
+
+/// How many in the part with fewer readers than rooms.
+const FEWER: usize = 3;
 
 /// How long behind the readers' start the shipped example starts.
 const BEHIND: Duration = Duration::from_secs(5);
 
-/// One update's duty moves 205 times, each move behind the new holder's instruction; ten readers
-/// then read its record in a loop, each read at status 0, until a copy of the shipped example,
-/// started 5 seconds behind them with its shipped deadlines in a directory of its own and answered
-/// by its owner as soon as the instruction stands, ends. The example completes, and its history
-/// holds no workflow task that timed out. Rejects a worker that keeps the other update's tasks
-/// in its hands while it serves the reads: those tasks time out, and the task that reads the
-/// owner's answer comes behind the duty's deadline.
+/// One update's duty moves 205 times, each move behind the new holder's instruction, and is then
+/// read in two parts, each beside a copy of the shipped example. Beside ten readers no workflow
+/// task of the example times out by its duty's deadline, whatever its end: while more reads
+/// overlap than the worker has rooms, the server can hand a room that frees another read ahead of
+/// such a task, whose duty's and request's deadlines run on. This part rejects a worker that keeps
+/// the other update's tasks in its hands while it serves the reads. Beside three readers the
+/// example completes as well; this part alone is no sure rejection of that worker.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn overlapping_reads_of_a_moved_duty_leave_another_update_its_tasks() {
@@ -38,16 +41,22 @@ async fn overlapping_reads_of_a_moved_duty_leave_another_update_its_tasks() {
         assert!(status.success(), "move {version}: {}", case.said(&to));
         case.instruction(id, &to, far).await;
     }
-    let events = case.history(id).await.len();
+    let _open = beside(&case, id, READERS, "dashboard-update-2").await;
+    beside(&case, id, FEWER, "dashboard-update-1").await;
+}
 
+/// Reads `id` by `count` readers beside a copy of the shipped example, started 5 seconds behind
+/// them in the directory it returns and answered by its owner once the instruction stands. A read
+/// ends at status 0 or counts as one that waited, at the record's line of its call timeout.
+async fn beside(case: &Case, id: &str, count: usize, example_id: &str) -> TempDir {
     let shipped = TempDir::new();
+    let text = fs::read_to_string(example("request.json")).expect("read the shipped request");
     let file = shipped.write(
         "request.json",
-        &fs::read_to_string(example("request.json")).expect("read the shipped request"),
+        &text.replace("dashboard-update-1", example_id),
     );
     fs::create_dir(shipped.path().join("dashboard")).expect("create the target");
     shipped.write("dashboard/dashboard.md", "# Dashboard\n");
-    let example_id = "dashboard-update-1";
     let instruction = shipped
         .path()
         .join(format!("assignments/ada/{example_id}.md"));
@@ -64,14 +73,18 @@ async fn overlapping_reads_of_a_moved_duty_leave_another_update_its_tasks() {
     };
 
     let reading = Instant::now();
-    let mut readers: Vec<Process> = (0..READERS).map(read).collect();
+    let mut readers: Vec<Process> = (0..count).map(read).collect();
     let (mut reads, mut example, mut answer, mut until) = (0, None, None, None);
+    let mut waited = 0;
+    let timeout = format!("no worker gave the record of request {id} in 15s\n");
     loop {
         for (k, reader) in readers.iter_mut().enumerate() {
             if let Some(status) = reader.child.try_wait().expect("look at a read") {
                 let said = case.log(&format!("read-{k}"));
-                assert!(status.success(), "a read ended with {status}:\n{said}");
-                reads += 1;
+                let late = status.code() == Some(1) && said.ends_with(&timeout);
+                assert!(late || status.success(), "a read: {status}:\n{said}");
+                *if late { &mut waited } else { &mut reads } += 1;
+                fs::remove_file(case.path(&format!("read-{k}.log"))).expect("remove a log");
                 *reader = read(k);
             }
         }
@@ -79,7 +92,8 @@ async fn overlapping_reads_of_a_moved_duty_leave_another_update_its_tasks() {
             let args = ["request", file.to_str().expect("a UTF-8 path")];
             example = Some(shipped_start("request", &args));
             let shipped = Request::read(&file).expect("the shipped request reads");
-            let bound = shipped.deadline_seconds() + shipped.duty_deadline_seconds();
+            let whole = shipped.deadline_seconds() * u64::from(count == FEWER);
+            let bound = whole + shipped.duty_deadline_seconds();
             until = Some(Instant::now() + Duration::from_secs(bound));
         }
         if answer.is_none() && instruction.is_file() {
@@ -87,33 +101,33 @@ async fn overlapping_reads_of_a_moved_duty_leave_another_update_its_tasks() {
             answer = Some(shipped_start("answer", &args));
         }
         let ended = (example.as_mut()).map(|e: &mut Process| e.child.try_wait());
-        if let Some(status) = ended.transpose().expect("look at the example").flatten() {
-            for (k, reader) in readers.iter_mut().enumerate() {
-                let ended = reader.child.try_wait().expect("look at a read");
-                let said = case.log(&format!("read-{k}"));
-                assert!(ended.is_none_or(|s| s.success()), "a read failed:\n{said}");
-            }
+        let status = ended.transpose().expect("look at the example").flatten();
+        if status.is_some() || until.is_some_and(|until| Instant::now() >= until) {
             readers.clear();
             let history = case.history(example_id).await;
             let timed_out = (history.iter())
                 .filter(|e| e.event_type() == EventType::WorkflowTaskTimedOut)
                 .count();
             let said = log(shipped.path(), "request");
+            let end = status.map_or("no end in time".to_owned(), |s| s.to_string());
+            println!("{count} readers: {end}; {reads} reads at status 0, {waited} waited");
             assert!(
-                status.success() && timed_out == 0,
-                "the example ended with {status} and {timed_out} workflow tasks timed out, \
-                 beside {reads} reads of an update of {events} events; it said:\n{said}"
+                timed_out == 0 && (count > FEWER || status.is_some_and(|s| s.success())),
+                "the example ended with {end} and {timed_out} workflow tasks timed out, beside \
+                 {count} readers, {reads} reads at status 0, {waited} waited; it said:\n{said}"
             );
+            if count > FEWER {
+                return shipped;
+            }
             assert_eq!(
                 UpdateResult::read(&shipped.path().join("result.json"))
                     .expect("the example's result")
                     .outcome,
                 Outcome::Completed
             );
-            return;
+            assert!(reads > 0, "no read ended at status 0, {waited} waited");
+            return shipped;
         }
-        let left = until.is_none_or(|until| Instant::now() < until);
-        assert!(left, "the example did not end in time");
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
