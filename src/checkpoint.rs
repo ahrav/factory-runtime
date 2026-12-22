@@ -778,8 +778,8 @@ fn synced(dir: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::update::record::{Acted, Deadline};
-    use crate::update::recorder;
+    use crate::update::record::{Acted, Deadline, Laying};
+    use crate::update::{recorder, Request};
     use std::cell::{Cell, RefCell};
     use std::time::Duration;
 
@@ -812,7 +812,7 @@ mod tests {
         let laid = |name: &str, version| Event::Laid {
             name: name.to_owned(),
             version,
-            ok: true,
+            ended: Laying::Laid,
         };
         let duty = Event::Due(Deadline::Duty);
         // The handoff at the duty's deadline takes version 2, whose install, the record's first

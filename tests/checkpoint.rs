@@ -26,6 +26,8 @@
 //! install, an `unknown` end and a verification's outcome to the versions and to each other; a
 //! moving duty whose install failed reads in, and so do a transfer during an application and a
 //! refusal at the target of an install and of an application, each as its history writes it.
+//! Issue 154's entries, a failed laying's and a resolution's, read in as a history writes them,
+//! and each other form of them is refused.
 //! Four known kinds of text that no history writes are
 //! read in today, and the case lists them. The walk of
 //! `tests/transitions.rs` holds the round trip at every record it reaches.
@@ -78,7 +80,9 @@
 //! name that stands and a `<dir>` below a directory that does not stand are each refused and
 //! stay as they were. A `<dir>` that the duty needs, its result or a place in a tree beside it, is
 //! refused ahead of any staging, and an export keeps to its paths as bound at its entry. The
-//! refusal outside a safe pause is one line where the open item's path holds control characters. Stopped behind
+//! refusal outside a safe pause is one line where the open item's path holds control characters. A
+//! duty whose owner's laying failed exports at its successor's awaited answer, with no copy of the
+//! file that no laying laid (issue 154). Stopped behind
 //! the copies, the staging directory holds the record and every copy and no manifest; stopped
 //! ahead of the rename, no `<dir>` stands and a second export passes; stopped behind it, `<dir>`
 //! is whole by the reader's check. The syncs' order and its failed syncs are held in
@@ -94,7 +98,9 @@ use std::process::{Command, Output};
 
 use common::TempDir;
 use factory_runtime::checkpoint;
-use factory_runtime::update::record::{self, Acted, Event, Open, Read, Reading, Record, Stated};
+use factory_runtime::update::record::{
+    self, Acted, Event, Laying, Open, Read, Reading, Record, Stated,
+};
 use factory_runtime::update::{parse_rfc3339, Stage};
 
 const REQUEST: &str = r#"  "request": {
@@ -122,7 +128,8 @@ const NOOR_LAID: &str = r#"    {
       "to": "noor",
       "version": 1,
       "file": "/updates/assignments/noor/form-1.md",
-      "at": "2026-01-01T00:00:04.000Z"
+      "at": "2026-01-01T00:00:04.000Z",
+      "outcome": "laid"
     }"#;
 const VERSIONS: &str = r#"  "versions": [
     {
@@ -222,19 +229,22 @@ const ADA_LAID: &str = r#"    {
       "to": "ada",
       "version": 1,
       "file": "/updates/assignments/ada/form-1.md",
-      "at": "2026-01-01T00:00:01.000Z"
+      "at": "2026-01-01T00:00:01.000Z",
+      "outcome": "laid"
     }"#;
 const LIN_LAID: &str = r#"    {
       "to": "lin",
       "version": 2,
       "file": "/updates/assignments/lin/form-1.md",
-      "at": "2026-01-01T00:00:21.000Z"
+      "at": "2026-01-01T00:00:21.000Z",
+      "outcome": "laid"
     }"#;
 const KAI_LAID: &str = r#"    {
       "to": "kai",
       "version": 2,
       "file": "/updates/assignments/kai/form-1.md",
-      "at": "2026-01-01T00:00:06.000Z"
+      "at": "2026-01-01T00:00:06.000Z",
+      "outcome": "laid"
     }"#;
 const ADA_COUNTED: &str = r#"  "answers": [
     {
@@ -842,7 +852,7 @@ fn a_duty_behind_a_transfer_prints_the_answer_under_the_holder_and_version_that_
     let laid = Event::Laid {
         name: "kai".to_owned(),
         version: 2,
-        ok: true,
+        ended: Laying::Laid,
     };
     // The install of version 2 returned at 5.25 s (issue 29), ahead of `kai`'s laying.
     let installed = Event::Installed {
@@ -894,7 +904,7 @@ fn a_duty_behind_a_transfer_prints_the_answer_under_the_holder_and_version_that_
     let lin_laid = Event::Laid {
         name: "lin".to_owned(),
         version: 2,
-        ok: true,
+        ended: Laying::Laid,
     };
     let history = [
         (to_lin, "2026-01-01T00:00:05.000Z"),
@@ -1247,7 +1257,7 @@ fn a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named() {
     let laid = |name: &str, version| Event::Laid {
         name: name.to_owned(),
         version,
-        ok: true,
+        ended: Laying::Laid,
     };
     let transfer = |to: &str, expect| Event::Transfer {
         to: to.to_owned(),
@@ -1885,8 +1895,8 @@ async fn an_export_across_a_change_outside_a_safe_pause_or_of_a_missing_file_lea
     // The line where the two first differ, counted by hand: the end of `instructions`, which the
     // answers follow in the second read-out alone, and the answer's moment.
     for (first, second, place) in [
-        (awaiting(), refused.clone(), "line 43, in `instructions`"),
-        (refused, later, "line 47, in `answers`"),
+        (awaiting(), refused.clone(), "line 44, in `instructions`"),
+        (refused, later, "line 48, in `answers`"),
     ] {
         let work = TempDir::new();
         let first = lay(&work, &first, &[ADA_MD]);
@@ -2363,6 +2373,113 @@ async fn an_export_to_a_name_of_255_bytes_holds() {
     assert!(checkpoint::check(&to).is_ok());
 }
 
+/// The owner's laying of version 1, which the engine tried to the duty's deadline: the task at
+/// 20 s lists it as failed with its last try's error, and no file stands at its name.
+const ADA_FAILED: &str = r#"    {
+      "to": "ada",
+      "version": 1,
+      "file": "/updates/assignments/ada/form-1.md",
+      "at": "2026-01-01T00:00:20.000Z",
+      "outcome": "failed",
+      "reason": "/updates/assignments/ada: Permission denied (os error 13)"
+    }"#;
+
+/// Group 4, a failed laying (issue 154): the owner's laying failed to the duty's deadline, the
+/// successor's instruction stands and its answer is awaited, which is a safe pause. The export
+/// passes and the set is whole, with a copy of the successor's instruction and of the install's
+/// evidence and none of the owner's file, which no laying laid and which does not stand. Rejects
+/// a record that names a failed entry's file among its files, under which the export of such a
+/// duty ends at a file that does not read.
+#[tokio::test]
+async fn a_duty_behind_a_failed_laying_exports_with_no_copy_of_the_file_it_did_not_lay() {
+    let work = TempDir::new();
+    let text = lay(
+        &work,
+        &handed().replace(ADA_LAID, ADA_FAILED),
+        &[LIN_MD, INSTALLED_MD],
+    );
+    let to = work.path().join("checkpoint");
+    let staging = checkpoint::staging(&to).expect("a name");
+    let exported = run_export(&work, &staging, vec![text.clone(), text], None).await;
+    assert_eq!(exported, Ok(()));
+    assert!(checkpoint::check(&to).is_ok());
+    let copies = fs::read_dir(to.join("files")).expect("the copies");
+    let mut copies: Vec<_> = copies.map(|copy| copy.unwrap().file_name()).collect();
+    copies.sort();
+    assert_eq!(copies, ["1-form-1.md", "2-evidence.md"]);
+}
+
+/// The resolution of the address of the request with no pair, which found no holder at 3 s.
+const UNRESOLVED: &str = r#"    {
+      "version": 1,
+      "at": "2026-01-01T00:00:03.000Z",
+      "outcome": "failed",
+      "reason": "the worker's holders file names no holder of scope reports and responsibility board"
+    }"#;
+
+/// Group 1, the entries of issue 154: the handed duty behind the owner's failed laying, the same
+/// with a reason of exactly 1,024 bytes, the duty that a resolution with no holder closed, and the
+/// duty whose open laying carries a reason of exactly 1,024 bytes each read in and read out byte
+/// for byte. Each other form is refused, at `instructions`: a failed entry with no reason, a
+/// laid one with a reason, a reason of 1,025 bytes, and a resolution's entry, with no `to` and
+/// no `file`, beside a holder, under version 2, and as `laid`; and at `open`, the holder's
+/// awaited answer behind its failed entry alone, which is no instruction that stands, and an open
+/// laying's reason of 1,025 bytes. Rejects a read-in that takes an entry's `outcome`, its
+/// `reason`, an open laying's `reason` or a resolution's place on trust. The read-in holds neither
+/// the count of a laying's or a resolution's failed entries nor their place against what the
+/// record keeps open, so an edit that lists one twice, or beside its laying or its resolution
+/// still open, reads in; no case holds those.
+#[test]
+fn a_failed_entry_reads_in_as_a_history_writes_it_and_each_other_form_is_refused() {
+    let reason = "/updates/assignments/ada: Permission denied (os error 13)";
+    let owner_failed = handed().replace(ADA_LAID, ADA_FAILED);
+    let at_the_bound = edited(&owner_failed, reason, &"x".repeat(1024));
+    let unresolved = [
+        list("instructions", &[UNRESOLVED]),
+        FAILED_ASSIGNMENT.into(),
+    ];
+    let no_holder = unassigned("closed", &unresolved);
+    let file = "\"evidence\": \"/updates/assignments/ada/form-1.md\"";
+    let pending = |bytes| {
+        let reason = "x".repeat(bytes);
+        edited(
+            &unlaid(),
+            file,
+            &format!("{file},\n      \"reason\": \"{reason}\""),
+        )
+    };
+    for text in [&owner_failed, &at_the_bound, &no_holder, &pending(1024)] {
+        let read = Record::read_in(text).unwrap_or_else(|refusal| panic!("{refusal}\n{text}"));
+        assert_eq!(&read.read_out(), text);
+    }
+    let unreasoned = format!(",\n      \"reason\": \"{reason}\"");
+    let laid = "\"outcome\": \"laid\"";
+    let failed = UNRESOLVED.split_once("\"outcome\"").expect("an outcome").1;
+    let instructions = [
+        edited(&owner_failed, &unreasoned, ""),
+        edited(&awaiting(), laid, &format!("{laid}{unreasoned}")),
+        edited(&owner_failed, reason, &"x".repeat(1025)),
+        edited(&awaiting(), ADA_LAID, &format!("{ADA_LAID},\n{UNRESOLVED}")),
+        edited(
+            &no_holder,
+            "\"version\": 1,\n      \"at\"",
+            "\"version\": 2,\n      \"at\"",
+        ),
+        edited(
+            &no_holder,
+            &format!("\"outcome\"{failed}"),
+            &format!("{laid}\n    }}"),
+        ),
+    ];
+    let instructions = instructions.map(|text| (text, "instructions"));
+    let awaited = edited(&awaiting(), ADA_LAID, ADA_FAILED);
+    let open = [awaited, pending(1025)].map(|text| (text, "open"));
+    for (text, field) in instructions.into_iter().chain(open) {
+        let refusal = Record::read_in(&text).expect_err(&text);
+        assert_eq!(refusal.field(), Some(field), "{refusal}\n{text}");
+    }
+}
+
 /// Group 1: a history whose acceptance falls inside a millisecond reads back in, also where its
 /// entries fall in the request's deadline's own millisecond ahead of that deadline: accepted at
 /// 0.5 ms past the whole second, a task at 120.000 s and some microseconds hands the duty to the
@@ -2397,7 +2514,7 @@ fn a_history_inside_the_deadlines_millisecond_reads_back_in() {
             Event::Laid {
                 name: "lin".to_owned(),
                 version: 2,
-                ok: true,
+                ended: Laying::Laid,
             },
             micros(120_000_200),
         ),
@@ -2492,7 +2609,7 @@ fn a_transferred_duty_reads_in_as_its_history_writes_it_and_each_refusal_holds()
             Event::Laid {
                 name: "kai".to_owned(),
                 version: 2,
-                ok: true,
+                ended: Laying::Laid,
             },
             "2026-01-01T00:00:06.000Z",
         ),
@@ -2670,7 +2787,7 @@ fn a_transferred_duty_reads_in_as_its_history_writes_it_and_each_refusal_holds()
     let kai_laid = Event::Laid {
         name: "kai".to_owned(),
         version: 3,
-        ok: true,
+        ended: Laying::Laid,
     };
     let run = |history: &[(Event, &str)]| {
         let record = (history.iter()).fold(start.clone(), |r, (e, t)| {
@@ -3237,7 +3354,7 @@ fn a_read_and_an_application_behind_a_failed_one_stand_at_their_due_moments() {
     let laid = Event::Laid {
         name: "ada".to_owned(),
         version: 1,
-        ok: true,
+        ended: Laying::Laid,
     };
     let start = Record::read_in(&unlaid()).expect("the owed laying reads in");
     let read = failed.iter().fold(start, task);
@@ -3455,6 +3572,21 @@ fn a_checkpoint_written_ahead_of_the_wait_whose_record_holds_a_retry_is_refused(
     }
 }
 
+/// Group 1, the break that issue 154's `outcome` makes in the read-in: the awaited answer's record
+/// as a build ahead of it wrote it, its instruction's entry with `to`, `version`, `file` and `at`
+/// alone, is refused at `instructions` with the missing field named, by `next` in one line, held
+/// whole. Rejects a read-in that takes the earlier form as an instruction that stands.
+#[test]
+fn a_checkpoint_whose_instruction_states_no_outcome_is_refused() {
+    let earlier = edited(&awaiting(), ",\n      \"outcome\": \"laid\"", "");
+    let dir = checkpoint(&earlier, &[ADA_MD]);
+    let line = format!(
+        "{}/record.json: field `instructions`: missing field `outcome` at line 7 column 5",
+        dir.path().display()
+    );
+    refused(&next(dir.path(), &[]), &line);
+}
+
 /// Group 3, a duty whose installs are spent, by the export's function and the built binary. The
 /// export over the record passes, and `next` over the set it wrote prints the duty as moving to
 /// `kai` under version 2, the failed installs 1, 2 and 3, and the duty's deadline, 20 s behind
@@ -3533,7 +3665,7 @@ fn a_spent_install_is_no_safe_pause_over_an_unknown_end_and_the_line_says_what_i
     let laid = Event::Laid {
         name: "lin".to_owned(),
         version: 3,
-        ok: true,
+        ended: Laying::Laid,
     };
     let passed_on = vec![kai(), lost(1), lin(), back(3), laid];
     let read = "reads unknown: no read behind it stated the change present or absent";
@@ -3607,7 +3739,7 @@ fn a_moving_duty_and_an_unknown_end_print_what_the_record_keeps_open() {
             Event::Laid {
                 name: "kai".to_owned(),
                 version: 2,
-                ok: true,
+                ended: Laying::Laid,
             },
             "2026-01-01T00:00:06.000Z",
         ),
@@ -3678,7 +3810,7 @@ fn each_kind_of_issue_29s_entries_reads_in_as_its_history_writes_it() {
     let kai_laid = Event::Laid {
         name: "kai".to_owned(),
         version: 2,
-        ok: true,
+        ended: Laying::Laid,
     };
     let install = || INSTALLED_MD.0.into();
     // The application that the transfer gave back to the assignment, and the read of the target
@@ -4018,7 +4150,7 @@ fn an_answer_and_its_reset_inside_the_duty_deadlines_millisecond_read_in() {
     let laid = Event::Laid {
         name: "ada".to_owned(),
         version: 1,
-        ok: true,
+        ended: Laying::Laid,
     };
     let answered = vec![
         Event::answer_of(br#"{"name": "ada"}"#),
@@ -4084,7 +4216,7 @@ fn a_counted_answer_excuses_a_missing_duty_timer_only_where_its_stage_ran_to_the
                 Event::Laid {
                     name: "kai".to_owned(),
                     version: 2,
-                    ok: true,
+                    ended: Laying::Laid,
                 },
                 laid,
             ),
@@ -4195,7 +4327,7 @@ fn a_claimed_handoff_stands_behind_no_transfer_behind_the_duty_deadlines_millise
     let laid = Event::Laid {
         name: "ada".to_owned(),
         version: 1,
-        ok: true,
+        ended: Laying::Laid,
     };
     let history = [
         (laid, micros(1_000_000)),
@@ -4510,7 +4642,7 @@ fn a_count_below_the_handoffs_version_and_an_unknown_verification_read_in() {
             Event::Laid {
                 name: "kai".to_owned(),
                 version: 2,
-                ok: true,
+                ended: Laying::Laid,
             },
             "2026-01-01T00:00:06.000Z",
         ),
@@ -4571,7 +4703,7 @@ fn a_completed_duty_over_an_install_attempt_of_unknown_end_prints_none() {
     let laid = Event::Laid {
         name: "kai".to_owned(),
         version: 2,
-        ok: true,
+        ended: Laying::Laid,
     };
     let applied = Event::Applied {
         number: 3,
