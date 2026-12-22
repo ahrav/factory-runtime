@@ -694,7 +694,7 @@ async fn request_ends_at_status_3_over_an_update_that_is_open_and_names_its_resu
 }
 
 /// A result of the request's own id, padded with spaces past the 64 KiB that `request` reads of
-/// an entry at the result's path (`RESULT_BYTES` in `src/main.rs`, whose plain case is
+/// an entry at the result's path (`RESULT_BYTES` in `src/update/result.rs`, whose plain case is
 /// `request_tells_how_the_update_of_its_id_ended_where_its_result_stands` in
 /// `tests/command.rs`): behind an update that completed, a later `request` of the file gets the
 /// plain refusal of the files, and its look at the update that the server holds reads the entry

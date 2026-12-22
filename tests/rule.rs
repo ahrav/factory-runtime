@@ -960,8 +960,8 @@ fn a_removed_and_restored_entry_keeps_the_bound_last_used_and_the_marks_across_t
 
 #[test]
 fn a_factory_lead_whose_name_a_transfer_refuses_gives_no_room_to_placement_or_the_fit() {
-    // A holder's name of 201 bytes passes the holders file's rules, which bound no length; a
-    // request's rules refuse it, and a transfer refuses it as a target.
+    // The rule takes a holder's name of 201 bytes as it stands; the holders file's rules and a
+    // request's refuse one above 200 bytes, and a transfer refuses it as a target.
     let long = "x".repeat(201);
     let leads = vec![named("ada", 1), named(&long, 2), named("lin", 3)];
     let duties = vec![
