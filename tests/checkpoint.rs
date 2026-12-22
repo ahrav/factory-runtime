@@ -3336,6 +3336,21 @@ fn a_checkpoint_written_ahead_of_the_wait_whose_record_holds_a_retry_is_refused(
     }
 }
 
+/// Group 1, the break that issue 154's `outcome` makes in the read-in: the awaited answer's record
+/// as a build ahead of it wrote it, its instruction's entry with `to`, `version`, `file` and `at`
+/// alone, is refused at `instructions` with the missing field named, by `next` in one line, held
+/// whole. Rejects a read-in that takes the earlier form as an instruction that stands.
+#[test]
+fn a_checkpoint_whose_instruction_states_no_outcome_is_refused() {
+    let earlier = edited(&awaiting(), ",\n      \"outcome\": \"laid\"", "");
+    let dir = checkpoint(&earlier, &[ADA_MD]);
+    let line = format!(
+        "{}/record.json: field `instructions`: missing field `outcome` at line 7 column 5",
+        dir.path().display()
+    );
+    refused(&next(dir.path(), &[]), &line);
+}
+
 /// Group 3, issue 29's records by the built binary. The duty whose install failed keeps nothing
 /// but its timers open: ahead of the duty's deadline `next` refuses it, since no line states a
 /// duty that waits for a further version or its deadline; behind the duty's deadline it prints

@@ -210,6 +210,15 @@ application's retry reads in where the read behind it ended at or behind the due
 (`a_read_and_an_application_behind_a_failed_one_stand_at_their_due_moments`). No
 released build wrote a checkpoint.
 
+A checkpoint written ahead of the `outcome` of an instruction's entry (issue 154), whose record
+holds an instruction, is not read in by a build with it. That build wrote each entry of
+`instructions` with `to`, `version`, `file` and `at` alone; the read-in takes no second form, so
+`next` refuses the record with one line that reads ``field `instructions`: missing field
+`outcome` `` and the place in the list
+(`a_checkpoint_whose_instruction_states_no_outcome_is_refused`), and `export` refuses in the same
+words a read-out that a worker of that build gives (no case shows the export). The way on is to
+export again once the command and the worker run this build. No released build wrote a checkpoint.
+
 A checkpoint directory is the one its caller names, trusted as [TRUST.md](TRUST.md) states.
 Its digests catch an accident, and no party that can write the directory; a checkpoint is not
 signed (`a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named`).
