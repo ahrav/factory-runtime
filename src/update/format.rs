@@ -115,7 +115,7 @@ pub(crate) fn refuse(field: &str, problem: impl Into<String>) -> FormatError {
 
 /// `text` with each control character escaped, so that a text from a file opens no line in what
 /// prints it and reaches no terminal as a control; any other character stands as it is.
-pub(crate) fn shown(text: &str) -> String {
+pub fn shown(text: &str) -> String {
     let mut out = String::new();
     for c in text.chars() {
         if c.is_control() {

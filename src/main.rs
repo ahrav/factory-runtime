@@ -16,6 +16,7 @@ use factory_runtime::checkpoint::{self, carry};
 use factory_runtime::connection::Error::Connect;
 use factory_runtime::connection::Target;
 use factory_runtime::update::hold::Hold;
+use factory_runtime::update::shown;
 use factory_runtime::update::{
     check_id, modes, parse_rfc3339, read_text, FormatError, Holders, Outcome, Request, Stage,
     UpdateResult, MOMENT_FORM, RESULT_BYTES,
@@ -1151,7 +1152,7 @@ async fn export(id: &str, to: &Path) -> Result<ExitCode, String> {
         record_text(client.as_ref().expect("a connection"), id).await
     };
     checkpoint::export(&resolved, &staging, read, |_| false).await?;
-    let line = format!("request {id}: checkpoint {}", to.display());
+    let line = shown(&format!("request {id}: checkpoint {}", to.display()));
     announce(std::io::stdout().lock(), &line, &resolved)?;
     Ok(ExitCode::SUCCESS)
 }
@@ -1160,7 +1161,7 @@ async fn export(id: &str, to: &Path) -> Result<ExitCode, String> {
 fn announce(mut out: impl Write, line: &str, to: &Path) -> Result<(), String> {
     let failed = "the set stands whole, and its line could not be written";
     let written = writeln!(out, "{line}").and_then(|()| out.flush());
-    written.map_err(|e| format!("{}: {failed}: {e}", to.display()))
+    written.map_err(|e| shown(&format!("{}: {failed}: {e}", to.display())))
 }
 
 /// How many lookups [`replace`] makes of `out`, where an entry comes to stand behind each.
@@ -1260,10 +1261,10 @@ fn next(dir: &Path, at: Option<&str>) -> Result<ExitCode, String> {
         })
     };
     let at = at.map(parsed).transpose()?;
-    print!(
-        "{}",
-        checkpoint::next(dir, || at.unwrap_or_else(SystemTime::now))?
-    );
+    let lines = checkpoint::next(dir, at, SystemTime::now)?;
+    let mut out = io::stdout().lock();
+    let written = out.write_all(lines.as_bytes()).and_then(|()| out.flush());
+    written.map_err(|e| format!("the lines could not be written: {e}"))?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -1987,6 +1988,14 @@ mod tests {
             let failed = announce(Closed(writes), "request a: checkpoint d", Path::new("/x/d"));
             assert_eq!(failed, Err(line.to_owned()));
         }
+        // A destination whose name holds a line feed shows it escaped (issue 165).
+        let failed = announce(
+            Closed(false),
+            "request a: checkpoint d",
+            Path::new("/x/d\ne"),
+        );
+        let line = "/x/d\\ne: the set stands whole, and its line could not be written: broken pipe";
+        assert_eq!(failed, Err(line.to_owned()));
     }
 
     /// How `allocate` ends on each read, for a file of an empty list of limits under

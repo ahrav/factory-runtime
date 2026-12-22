@@ -9,10 +9,11 @@ the parts of the runtime built so far, and each release is cut as
 
 ## What stands today
 
-The tree holds these parts of the runtime: the five commands of one dashboard update with its
-record and its transfer, the two commands of a namespace's allocation, the request, result,
-record, holders and limits' files, the local process runner, and the local stack with its checks.
-The sections
+The tree holds these parts of the runtime: the seven commands of one dashboard update with its
+record, its transfer, and its checkpoint's export and reader, the two commands of a namespace's
+allocation, the request, result, record, holders and limits' files, the checkpoint's layout, the
+local process runner, and the local stack with its checks; no command resumes a duty from a
+checkpoint yet. The sections
 "What the runtime owns" and "Design" state what the runtime is built toward, and
 [docs/DECISIONS.md](docs/DECISIONS.md) gives the order in which the rest follows.
 
@@ -844,15 +845,18 @@ there, it takes 600 less them.
 
     factory-runtime export --request dashboard-update-1 --to checkpoint
 
-`export` writes the update's checkpoint at the directory `--to` names, which must not stand,
-while the update is at a safe pause: its instruction stands and its answer is awaited, or it is
-closed with its reply ended and no action open. An update that waits for its next attempt behind
+`export` writes the update's checkpoint at the directory `--to` names, which must not stand, in
+a directory that stands already,
+while the update is at a safe pause: its instruction stands and its answer is awaited, it moves
+to a version whose install spent its attempts, or it is closed with its reply ended and no action
+open. An update that waits for its next attempt behind
 a failed install, application or read is at none, and the refusal names that wait and its due
 moment, 1 or 2 seconds behind that failure. It takes the record by the query that `record`
 uses, twice, and writes `record.json`, a copy of each instruction and evidence file the record
 names and the manifest in a new directory beside `--to`, which one rename puts in place. It
-ends at status 0 with one line that names `--to`. Outside a safe pause, where `--to` stands,
-where a file the record names does not read, or where the record changed between its two reads,
+ends at status 0 with one line that names `--to`. Outside a safe pause,
+where `--to` stands or the directory above it does not, where a file the record names does not
+read, or where the record changed between its two reads,
 it ends at status 1 with one line and leaves nothing new at `--to`. It changes nothing in the
 update and neither waits for a pause nor holds the update at one.
 
@@ -862,14 +866,17 @@ update and neither waits for a pause nor holds the update at one.
 
 `next` reads a checkpoint directory with no server standing and needs neither
 `TEMPORAL_ADDRESS` nor `TEMPORAL_NAMESPACE`. It checks that the directory is whole, reads the
-record in, and prints the next safe action at `--at`, the present moment by default: the
+record in, and prints the request's id and the next safe action at `--at`, or now: the
 answer awaited, the install of the successor's version where the duty's deadline is due, the
 reply where
-the request's deadline is due, or `none` for a closed duty, with the target's revision or that
-none was read, and each item the record keeps open. It refuses a set with a file missing or
+the request's deadline is due, or `none` and how a closed duty ended, with the target's revision
+or that none was read, and each item the record keeps open. For a duty that moves to a version
+whose install spent its attempts it names the holder, the version and the failed installs, and
+what moves the duty on: a transfer to another name, or the deadline that moves it with its due
+moment. It refuses a set with a file missing or
 changed with that file named, and a record outside a safe pause with the open item named, a
-closing duty, an action of unknown end that no read behind it settled and the wait for a next
-attempt behind a failed one among them. It
+closing duty, an action of unknown end that no read behind
+it settled and the wait for a next attempt behind a failed one among them. It
 starts nothing and changes no file. [docs/MIGRATION.md](docs/MIGRATION.md) gives the layout,
 what a checkpoint carries, each line, and what a safe pause is.
 
@@ -1216,8 +1223,9 @@ evidence each use rests on, which record stands for each kind, and which steps a
 remove. The request and
 result files carry `version` 0, which [docs/contract/v0.md](docs/contract/v0.md) states and which
 promises nothing from one release to the next, so a party pins a release. Of the binary's
-commands that contract holds three, `worker`, `request` and `answer`; `transfer`, `record` and
-the worker's holders file stand in this release, and a caller relies on none of their forms,
+commands that contract holds three, `worker`, `request` and `answer`; `transfer`, `record`,
+`export`, `next`, the checkpoint's layout and the worker's holders file stand in this release,
+and a caller relies on none of their forms,
 statuses or fields until a release of the duty contract states them (part 7 of the contract).
 The pinned stack and its licenses stand in [docs/VERSIONS.md](docs/VERSIONS.md); the code is
 under the MIT License, in [LICENSE](LICENSE). "What stands today" says what the tree holds.
