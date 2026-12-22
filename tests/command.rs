@@ -897,16 +897,24 @@ fn a_request_of_the_allocation_s_id_is_refused_by_id() {
     assert!(stderr.contains("field `id`"), "{stderr}");
 }
 
-/// `answer --request` with the allocation's id ends at 1 in the request reader's words on the rule
-/// of an `id`, ahead of any connection. Rejects an `answer` that hands the id to the engine, which
-/// writes its signal to the allocation's history and ends at 0, and one that ends above 0 for want
-/// of a server alone.
+/// `--request` with the allocation's id ends `answer`, `transfer` and `record` at 1 each, in the
+/// request reader's words on the rule of an `id`, ahead of any connection. Rejects an `answer`
+/// that hands the id to the engine, which writes its signal to the allocation's history and ends
+/// at 0, a `transfer` or a `record` that asks the allocation's run, and one of the three that ends
+/// above 0 for want of a server alone.
 #[test]
-fn an_answer_to_the_allocation_s_id_is_refused_by_id() {
+fn an_answer_a_transfer_and_a_record_of_the_allocation_s_id_are_refused_by_id() {
     let id = factory_runtime::workflow::ALLOCATION_ID;
-    let output = run(&["answer", "--request", id, "--as", "ada"]);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(1), "{stderr}");
     let words = r#"field `id`: expected ASCII letters, digits, - and _ alone, found "factory-runtime.allocation""#;
-    assert!(stderr.contains(words), "{stderr}");
+    for form in [
+        "answer --request <id> --as ada",
+        "transfer --request <id> --to kai --expect 1",
+        "record --request <id> --out record.json",
+    ] {
+        let args = form.replace("<id>", id);
+        let output = run(&args.split(' ').collect::<Vec<_>>());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{form}: {stderr}");
+        assert!(stderr.contains(words), "{form}: {stderr}");
+    }
 }
