@@ -517,7 +517,10 @@ fn help_prints_the_usage_to_the_standard_output_at_status_0() {
 /// `--version` prints one line on the standard output alone, at status 0, with no server named:
 /// the package's version, and behind a `+` the commit that this build's environment named in
 /// `FACTORY_RUNTIME_COMMIT`, which Cargo gives this test's build and the binary's alike; the
-/// version alone where it named none or an empty one. Rejects a build that names a commit it was
+/// version alone where it named none or an empty one. So each run holds one form: a run with the
+/// variable unset the version alone, and one with it exported, as the release's line runs
+/// `./check.sh`, the commit's; `src/main.rs` holds both forms of the text in every run. Rejects a
+/// build that names a commit it was
 /// not given, or leaves out the one it was.
 #[test]
 fn the_version_names_the_commit_that_the_builds_environment_named() {
@@ -530,6 +533,23 @@ fn the_version_names_the_commit_that_the_builds_environment_named() {
     let told = format!("factory-runtime {}{named}\n", env!("CARGO_PKG_VERSION"));
     assert_eq!(String::from_utf8_lossy(&output.stdout), told);
     assert!(output.stderr.is_empty());
+}
+
+/// `TOKIO_WORKER_THREADS=0` makes Tokio panic during runtime startup.
+#[test]
+fn the_version_is_told_ahead_of_the_runtimes_start() {
+    let run = |args: &[&str]| {
+        let mut command = command(args);
+        command.env("TOKIO_WORKER_THREADS", "0");
+        command.output().expect("run the binary")
+    };
+    let told = run(&["--version"]);
+    assert_eq!(told.status.code(), Some(0));
+    let package = concat!("factory-runtime ", env!("CARGO_PKG_VERSION"));
+    assert!(told.stdout.starts_with(package.as_bytes()), "{told:?}");
+    let misuse = run(&["--version", "extra"]);
+    assert_eq!(misuse.status.code(), Some(2));
+    assert!(misuse.stderr.starts_with(b"usage:"), "{misuse:?}");
 }
 
 /// The two options of `worker` and of `answer` are taken in either order: each command goes on

@@ -121,12 +121,19 @@ fn main() -> ExitCode {
         return refuse_usage("an argument is not UTF-8 text");
     };
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    // `next` reads a directory alone, so it is dispatched ahead of the runtime's start: no
-    // setting of the runtime bears on it, and its usage error keeps status 2.
+    // `main` handles `next` and `--version` before Tokio starts. `TOKIO_WORKER_THREADS=0` would
+    // make Tokio panic at startup.
     let ran = match args.as_slice() {
+        ["--version"] => {
+            say(
+                io::stdout(),
+                &format!("factory-runtime {}", version(COMMIT)),
+            );
+            Ok(ExitCode::SUCCESS)
+        }
         ["next", "--from", dir] => next(Path::new(dir), None),
         ["next", "--from", dir, "--at", at] => next(Path::new(dir), Some(at)),
-        ["next", ..] => return refuse_usage(&usage_fault(&args)),
+        ["next" | "--version", ..] => return refuse_usage(&usage_fault(&args)),
         _ => serve(&args),
     };
     match ran {
@@ -135,21 +142,12 @@ fn main() -> ExitCode {
     }
 }
 
-/// Runs every command but `next` on the runtime, with the calls for help and for the version and
-/// the usage's refusal.
 #[tokio::main]
 async fn serve(args: &[&str]) -> Result<ExitCode, String> {
     let version = |n: &str| n.parse::<u64>().ok();
     match (args, args.last().and_then(|n| version(n))) {
         (["--help" | "-h" | "help"], _) => {
             say(io::stdout(), USAGE);
-            Ok(ExitCode::SUCCESS)
-        }
-        (["--version"], _) => {
-            say(
-                io::stdout(),
-                &format!("factory-runtime {}", self::version(COMMIT)),
-            );
             Ok(ExitCode::SUCCESS)
         }
         (

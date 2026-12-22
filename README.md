@@ -696,8 +696,10 @@ what a checkpoint carries, each line, and what a safe pause is.
    polls. So let the open updates end, then stop every worker of the namespace, and start the
    other build's.
 6. **Ending an update.** An update ends by its reply or by its deadlines; no command withdraws it.
-   A termination that a client of the server sends ends it at once with no reply, and a cancel
-   request at once over an open application and else at the next event that reaches it. Neither
+   A termination that a client of the server sends ends it at once with no reply. So does a cancel
+   request while a laying, a resolution, an application, a verification or the reply is open;
+   while an answer or an install is awaited, the update ends once an answer counts and else at the
+   request's deadline, since no action runs behind that request. Neither
    stops a script that runs, so the target can still change behind it, and `request` ends at
    status 3.
 7. **The engine's own view.** An update is the workflow of type `DashboardUpdate` whose id is the

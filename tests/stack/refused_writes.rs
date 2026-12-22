@@ -335,7 +335,7 @@ async fn a_new_holders_directory_closed_for_6_seconds_behind_a_transfer_holds_th
     );
     // The worker said each refused try of the laying, one line a try with the engine's attempt,
     // and none of the try that laid it (issue #156). A staging name's end differs by the try.
-    let lines = case.log("worker");
+    let lines = case.worker_log(started.attempt as usize, until).await;
     let refused = lines
         .strip_prefix(&serves(&case))
         .expect("the start's line");
@@ -640,7 +640,7 @@ async fn other_bytes_at_an_instructions_name_fail_the_assignment_at_once() {
          stands there already and stays\n",
         instruction.display()
     );
-    assert_eq!(case.log("worker"), serves(&case) + &refused);
+    assert_eq!(case.worker_log(2, until).await, serves(&case) + &refused);
     assert!(
         !case.path("runs").exists(),
         "a stage behind the assignment ran"
