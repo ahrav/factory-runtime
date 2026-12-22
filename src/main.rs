@@ -1,6 +1,7 @@
 //! The binary `factory-runtime`: the worker, the request, the answer, the transfer and the record
 //! of one dashboard update, and the reader of a checkpoint.
 
+use std::cmp::Ordering;
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Write};
@@ -26,8 +27,8 @@ use temporalio_client::errors::{
 use temporalio_client::grpc::WorkflowService;
 use temporalio_client::tonic::Code;
 use temporalio_client::{
-    tonic, Client, WorkflowDescribeOptions, WorkflowExecuteUpdateOptions, WorkflowExecutionStatus,
-    WorkflowGetResultOptions, WorkflowHandle, WorkflowQueryOptions,
+    tonic, Client, RpcOptions, WorkflowDescribeOptions, WorkflowExecuteUpdateOptions,
+    WorkflowExecutionStatus, WorkflowGetResultOptions, WorkflowHandle, WorkflowQueryOptions,
 };
 use temporalio_common::protos::temporal::api::workflowservice::v1::{
     DescribeNamespaceRequest, DescribeWorkflowExecutionResponse,
@@ -570,7 +571,10 @@ async fn answer(id: &str, name: &str, authority: Option<u64>) -> Result<ExitCode
 /// Behind a replayed refusal judged at a version below `expect`, it reads the record's
 /// authority version once, within `RECORD_TIMEOUT`; where that is `expect`, the first refusal
 /// was judged ahead of the version that now stands, and the transfer is sent once more under
-/// [`further`] id, whose outcome ends the call. Status 0 says nothing of the target.
+/// [`further`] id, whose outcome ends the call. If the record's authority version exceeds
+/// `expect`, the call polls once, within `TRANSFER_TIMEOUT`, for the outcome under that id, which
+/// then ends the call behind the mark `replayed`; with none, the replayed refusal ends it at 1.
+/// Exit status 0 confirms that the record advanced to `expect` + 1 with `to` as its holder.
 async fn transfer(id: &str, to: &str, expect: u64) -> Result<ExitCode, String> {
     let target = Target::from_env().map_err(|e| e.to_string())?;
     let client = match target.connect().await {
@@ -618,18 +622,30 @@ async fn transfer(id: &str, to: &str, expect: u64) -> Result<ExitCode, String> {
         .await
         .ok()
         .and_then(Result::ok);
-    if stands != Some(expect) {
-        return Ok(tell(marked));
-    }
-    say(
-        io::stderr(),
-        &format!(
-            "factory-runtime: request {id}: the first refusal of this transfer was judged at \
-             version {at}, while the version {expect} it expects stands; it is sent again, once, \
-             under its further id"
-        ),
-    );
-    let second = match send(&handle, &call, further(expect, to)).await {
+    let second = match stands.map(|stands| stands.cmp(&expect)) {
+        Some(Ordering::Equal) => {
+            say(
+                io::stderr(),
+                &format!(
+                    "factory-runtime: request {id}: the first refusal of this transfer was judged \
+                     at version {at}, while the version {expect} it expects stands; it is sent \
+                     again, once, under its further id"
+                ),
+            );
+            send(&handle, &call, further(expect, to)).await
+        }
+        // The poll retrieves an existing update's outcome by its `further` id.
+        Some(Ordering::Greater) => {
+            let update = handle.get_update_handle(DashboardUpdate::transfer, further(expect, to));
+            let asked = update.get_result(RpcOptions::default());
+            match tokio::time::timeout(TRANSFER_TIMEOUT, asked).await {
+                Ok(Ok(outcome)) => Ok(outcome),
+                _ => return Ok(tell(marked)),
+            }
+        }
+        _ => return Ok(tell(marked)),
+    };
+    let second = match second {
         Ok(outcome) => outcome,
         Err(unsettled) => return Ok(tell(unsettle(&client, &target, id, unsettled).await)),
     };

@@ -305,7 +305,9 @@ async fn taken_ids(case: &Case, id: &str) -> Vec<String> {
 /// refuses it by value at version 2; the same command again ends at 1 with that refusal behind
 /// `replayed`, judged at version 2, below its 3, while the record still reads 2, so nothing is
 /// sent again. Rejects a replayed outcome told as the call's own, and a refusal that names no
-/// version.
+/// version. After the transfers to `lin` and `bob` advance the record to version 4, the retry for
+/// `rue` polls the `further` id once, finds no outcome, and ends at 1 with the replayed refusal,
+/// and the retry preserves the four transfer ids in their original order.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn the_same_transfer_twice_is_replayed_taken_and_refused() {
@@ -343,9 +345,23 @@ async fn the_same_transfer_twice_is_replayed_taken_and_refused() {
          at version 2, where the record said: expected version 3, the duty stands at version 2\n"
     );
     let again = moved(&case, "rue-2", (id, "rue", 3), until).await;
-    assert_eq!(again, (Some(1), String::new(), replayed));
+    assert_eq!(again, (Some(1), String::new(), replayed.clone()));
     let ids = ["transfer-1-kai", "transfer-3-rue"].map(String::from);
     assert_eq!(taken_ids(&case, id).await, ids);
+
+    for (to, expect) in [("lin", 2), ("bob", 3)] {
+        let taken = moved(&case, to, (id, to, expect), until).await;
+        assert_eq!(taken.0, Some(0), "{taken:?}");
+    }
+    let past = moved(&case, "rue-3", (id, "rue", 3), until).await;
+    assert_eq!(past, (Some(1), String::new(), replayed));
+    let ids = [
+        "transfer-1-kai",
+        "transfer-3-rue",
+        "transfer-2-lin",
+        "transfer-3-bob",
+    ];
+    assert_eq!(taken_ids(&case, id).await, ids.map(String::from));
 }
 
 /// A refusal that stays, and its second sending (issue 153, unit (b); the failing case of a
