@@ -569,6 +569,35 @@ fn a_look_that_finds_no_child_signals_no_group() {
     );
 }
 
+/// A run that the runner lost behind its command's start is made once: under an allowance that
+/// stands 5 seconds on, with the attempt held throughout, [`ridden`] hands on the loss of its
+/// first making, whose look at the leader is refused (`waitid`, here with EPERM), since that
+/// command started and its group can still write. Rejects a runner whose wait's error leaves
+/// `run` as [`RunError::Io`], which `ridden` reads as a run that started no command and makes
+/// again a second later, so the applier starts again beside its first group.
+#[test]
+fn a_run_lost_behind_its_start_is_made_once() {
+    let (dir, _) = request_in_a_directory("lost-once");
+    let until = Instant::now() + Duration::from_secs(5);
+    let mut makings = 0;
+    let ran = refusing(&[(calls::WAITID, EPERM)], false, || {
+        let gone = || false;
+        let bound = Some(Bound { until, gone: &gone });
+        ridden(bound, ACTIVITY_TIMEOUT, |left| {
+            makings += 1;
+            run_in(&dir, &format!("lost-{makings}"), "true", left)
+        })
+    });
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(makings, 1, "the makings of a run whose command started");
+    let error = unstopped(ran);
+    assert_eq!(
+        error.kind(),
+        std::io::ErrorKind::PermissionDenied,
+        "{error}"
+    );
+}
+
 /// Decision 2 of issue #126, at the leader's end: where the runner's signal to the group behind
 /// the leader's own end is refused (`kill` refused here with EPERM), the run fails and names the
 /// signal's error, also where its command ended at 0 with evidence, which it then does not name.
