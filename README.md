@@ -120,7 +120,9 @@ where its `request` ends ahead of the reply, and its result
 stands at the request's `result` path once a worker has replied, save where the reply's own
 writing meets an end that no further try changes, as another request's result at that path: a
 `request` that waited ends then at status 3, no outcome of this run, with a line that says what
-stands there, and a result of its own need not stand at the path. The owner `ada` finds an
+stands there, how the engine ended the update and by what cause, that a result need not stand at
+that path, and that `record` shows what the update did to the target, which can hold the change.
+The owner `ada` finds an
 instruction in `assignments/ada/dashboard-update-1.md` and answers with the third command once it
 stands. While it waits for the instruction and while it waits for the reply, the script ends where
 the worker or `request` ends first: it asks for each of the two by a `kill -0` of its own, since a
@@ -129,7 +131,11 @@ an INT or a TERM into an exit, since a shell such as dash ends on such a signal 
 trap, and `request`, started in the background, takes no INT. Where the assignment is still open
 when the duty's deadline takes effect in a worker's task, the deadline hands the duty to the
 successor `lin` under the next authority version, with an instruction of its own. Both deadlines
-count from the moment the server accepts the request. One process applies the change, another
+count from the moment the server accepts the request, and the line of `request` behind its start
+names both. Where the commands are typed by hand, the owner's answer comes inside the request's
+`duty_deadline_seconds`, 20 in the shipped request: behind them an answer in `ada`'s name counts
+for nothing, though `answer` ends at status 0, and the one that counts is the command of
+`assignments/lin/<id>.md`, with its `--authority 2`. One process applies the change, another
 reads the target and verifies it, and
 `request` ends at status 0 once `result.json` reads `completed` with the verifier's evidence, and
 at status 1 where it reads `failed` with the failed stage; a failed result says what
@@ -139,7 +145,10 @@ own at that path, and then it says what stands there, where it saw no end of it 
 or the server gave no answer to the wait, and then it says where the result stands or will
 stand, and where it started no update or its start got no answer. The same
 file asks again: a later `request` of it starts nothing, ends at status 3, and says whether the
-update of its id is open or how it ended; `record` shows how it stands. A request of a new `id`,
+update of its id is open or how it ended, behind a failed result also what a further update of
+the change takes, or that the target holds the change already, and from a copy of the file in
+another directory the result's path that the update's own request named; `record` shows how it
+stands. A request of a new `id`,
 once the server admits it, starts the change a second time. The result names the failed stage,
 and the stages
 leave their files: a failed application or verification leaves each run's instruction and output,
