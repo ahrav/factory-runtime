@@ -640,10 +640,19 @@ resume that did not end. `next --from <dir> --trees` prints the same lines behin
     grep -H '^- authority: ' assignments/*/<id>.md runs/<id>/install/attempt-*/instruction.md runs/<id>/apply/attempt-*/instruction.md
     jq .authority_version <dir>/record.json
 
-At a refusal, an operator who has judged a named file foreign moves it away and resumes again.
-Where the file is a resume's own, the way on is `record` and an export from the installation that
-holds the workflow. Else the set is stale: export again, which works only while the installation
-that wrote the set still answers.
+At a refusal, rule out a resume's own install first. The lines name no installation, so where an
+earlier resume of this set may have started, run `record` against the server and the namespace of
+that resume; a query with no answer settles nothing. Where the file is a resume's own, the way on is
+`record` and an export from the installation that holds the workflow. A file is foreign only where a
+record outside the two trees shows that an earlier duty of the same id wrote it. Its path, holder,
+version and time of last writing do not show that, since each cause writes the same text and a copy
+can set the time. An operator who has judged each named file foreign by such a record moves it out
+of both trees, keeps it, and resumes again. A wrong move takes away the one sign that this check
+reads: the resume then installs a version that the target admits as equal, and gives the duty back
+to the holder that the raise removed. Else, and where a file's origin cannot be shown, the set
+counts as stale: move nothing and export again, which works only while the installation that wrote
+the set still answers (the case above resumes behind the files moved away; no case shows the other
+steps).
 
 What stays open (no case shows these):
 
@@ -653,6 +662,9 @@ What stays open (no case shows these):
 - A raise that no activity had acted on stands on no disk, so neither the command nor the check by
   hand shows it, and an empty list does not say that nothing happened. Nor does an empty list on a
   host whose trees were not carried over.
+- A raise whose install reached the target can be missing from the trees after a loss of power: the
+  runtime starts the install with its instruction not yet synced, so that file can be empty or gone
+  while the target stores the version. Neither the command nor the check by hand shows such a raise.
 - A close has no holder and lays nothing under `assignments/`: only its install shows it.
 - The window between the export and the stop of the workers stays open.
 

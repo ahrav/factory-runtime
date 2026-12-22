@@ -17,7 +17,9 @@ leaves its version in the trees with its first install, ahead of anything
 else, so the files tell what the set cannot. The lines state what the files
 hold and not who holds the duty, since a file can be an earlier duty's of
 the same id or a resume's own. The price: a duty raised behind its export
-has no resume from that set.
+has no resume from that set. The limit: an attempt's instruction is not
+synced ahead of its command, so a loss of power can take the sign of a raise
+that the target already stores.
 
 **What would change it:** a resume that takes its place from the trees, one
 version above the highest they show and for the holder that version names.
