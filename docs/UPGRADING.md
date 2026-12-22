@@ -73,7 +73,8 @@ From the present build to the next one:
 
 3. Each worker of the present build is stopped by SIGTERM, with the wait the README states
    ahead of a kill, and ends at status 0 behind the scripts it runs, and the factory keeps each
-   worker it stopped from starting again. The factory then reads at its engine, by its own
+   worker it stopped from starting again and starts no further worker of the present build
+   until the move back. The factory then reads at its engine, by its own
    means, that the workflow's task queue in the namespace holds no open update and that no
    worker of the present build polls it: steps 1 and 2 cover the requests the factory sent, and
    an update that another client of the namespace started stands open beside them. The
