@@ -298,12 +298,23 @@ impl UpdateResult {
         let text = self.render()?;
         // The writer publishes only text that `Self::parse` accepts.
         Self::parse(text.as_bytes())?;
-        publish_once(path, &text, mode, &|bytes| self.stands_in(bytes))
+        publish_once(path, &text, mode, &|bytes| self.stands_in(bytes)).map(drop)
     }
 
     /// Whether `bytes` read as a result equal to this one.
     fn stands_in(&self, bytes: &[u8]) -> bool {
         Self::parse(bytes).is_ok_and(|standing| standing.same_as(self))
+    }
+
+    /// Settles an equal result that stands at `path` as [`UpdateResult::write`] does, and writes
+    /// nothing: `Ok(true)` behind the syncs of that file and its directory, `Ok(false)` where
+    /// nothing stands at `path`, and [`FormatError::Stands`] for another entry, which stays.
+    pub(crate) fn settle_standing(&self, path: &Path) -> Result<bool, FormatError> {
+        let path = &std::path::absolute(path).map_err(|source| FormatError::io(path, source))?;
+        match standing(path, &|bytes| self.stands_in(bytes))? {
+            Some(file) => settle(&file, path).map(|()| true),
+            None => Ok(false),
+        }
     }
 
     /// Result equality compares evidence paths as written because `Path` equality treats `/a/`
@@ -381,7 +392,9 @@ impl Serialize for UpdateResult {
 /// is staged beside `path`, synced and hard-linked, an entry that stands at `path` stays, and
 /// the file and its directory are synced before `Ok`. `same` tells whether the bytes of a
 /// regular file that stands at `path` count as this text: such a file counts as published, and
-/// every other entry gets [`FormatError::Stands`]. `path` is absolute and its directory exists.
+/// every other entry gets [`FormatError::Stands`]. `Ok(true)` where this call linked `text` at
+/// `path`, and `Ok(false)` where an equal file stood or another writer linked one first.
+/// `path` is absolute and its directory exists.
 /// The staging file's create call takes `mode` as the caller hands it, and the link keeps the
 /// mode the file then has.
 pub(crate) fn publish_once(
@@ -389,9 +402,9 @@ pub(crate) fn publish_once(
     text: &str,
     mode: u32,
     same: &dyn Fn(&[u8]) -> bool,
-) -> Result<(), FormatError> {
+) -> Result<bool, FormatError> {
     if let Some(standing) = standing(path, same)? {
-        return settle(&standing, path);
+        return settle(&standing, path).map(|()| false);
     }
     let staged = stage(path, text, mode)?;
     publish(&staged, path, same)
@@ -419,14 +432,14 @@ pub(crate) fn replace(path: &Path, text: &str, mode: u32) -> Result<(), FormatEr
 
 /// Links the staged file to `path`, then removes the staging name on a best-effort basis.
 /// If another writer wins the link race, `publish` checks its file with `standing` and
-/// settles an equal one.
-fn publish(staged: &Path, path: &Path, same: &dyn Fn(&[u8]) -> bool) -> Result<(), FormatError> {
+/// settles an equal one. `Ok(true)` where this call's link made the file at `path`.
+fn publish(staged: &Path, path: &Path, same: &dyn Fn(&[u8]) -> bool) -> Result<bool, FormatError> {
     let linked = fs::hard_link(staged, path);
     let _ = fs::remove_file(staged);
     match linked {
-        Ok(()) => sync_directory(path),
+        Ok(()) => sync_directory(path).map(|()| true),
         Err(error) if error.kind() == ErrorKind::AlreadyExists => match standing(path, same)? {
-            Some(standing) => settle(&standing, path),
+            Some(standing) => settle(&standing, path).map(|()| false),
             None => Err(FormatError::io(path, error)),
         },
         Err(error) => Err(FormatError::io(path, error)),
@@ -511,7 +524,7 @@ fn settle(standing: &File, path: &Path) -> Result<(), FormatError> {
 }
 
 /// Syncs the directory that holds `path`: a walk of one level.
-fn sync_directory(path: &Path) -> Result<(), FormatError> {
+pub(crate) fn sync_directory(path: &Path) -> Result<(), FormatError> {
     let directory = path.parent().unwrap_or(Path::new("/"));
     sync(Durable::Directories {
         from: directory,
@@ -558,7 +571,7 @@ mod tests {
     /// the count of the directory's entries, and each sync from the stage on, by the name of
     /// what it synced and whether it went through a handle the writer held.
     struct Behind {
-        outcome: Result<(), FormatError>,
+        outcome: Result<bool, FormatError>,
         text: String,
         count: usize,
         synced: Vec<(&'static str, bool)>,
@@ -636,7 +649,7 @@ mod tests {
     #[test]
     fn an_equal_result_linked_first_counts_as_written_and_stays() {
         let behind = publish_behind("equal", &completed(), STANDING);
-        assert!(behind.outcome.is_ok(), "{:?}", behind.outcome);
+        assert!(matches!(behind.outcome, Ok(false)), "{:?}", behind.outcome);
         assert_eq!(behind.text, STANDING);
         assert_eq!(behind.count, 1, "the staging name is gone");
         let by_hand = [("<staging>", true), ("result.json", true), (".", false)];

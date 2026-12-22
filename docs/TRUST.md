@@ -5,7 +5,8 @@ change that moves it says so here.
 
 The worker, the commands and the example's scripts run as one user on one host. They act in
 directories that a request, a caller or a command names: the request's directory with its target
-and its result, the runtime's two trees beside the result, a checkpoint directory that `next
+and its result, the runtime's three trees beside the result (`assignments`, `runs` and `holds`),
+a checkpoint directory that `next
 --from` names, the checkpoint directory that `export --to` names with its parent, where the
 export stages the set and renames it into place, the scratch and cache directories of
 `./check.sh`, and a test's temporary directory.
@@ -43,7 +44,8 @@ The runtime owes no defense against another party that writes, links, mounts or 
 those directories between two of its steps. So the directories a request names are writable by the
 worker's user and by parties it trusts alone, and the one helper through which the runtime syncs
 an update's files owes no defense against a party that swaps a name there between its steps
-(issue #12).
+(issue #12). The hold of a result's path is held to the runtime's own second request, and to no
+party that swaps a name in `holds` (issue #77).
 
 The first change that lets a request reach a worker from a party other than the worker's user
 owns the file operations that hold against such a party: opens relative to a held directory, with

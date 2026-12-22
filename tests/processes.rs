@@ -305,12 +305,14 @@ fn the_assignment_gives_the_request_the_change_the_version_and_the_answer_in_its
             .filter(|line| line.starts_with("- "))
             .collect();
         let authority = format!("- authority: {version}");
+        let result = format!("- result: {}", request.result().display());
         assert_eq!(
             items,
             [
                 "- request: dashboard-update-1",
                 "- change: Show the count of builds that passed this week",
                 &authority,
+                &result,
             ]
         );
         let answer = format!(
