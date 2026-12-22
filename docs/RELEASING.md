@@ -104,9 +104,12 @@ landing; a row's own day stands in the table's history and in its issue.
 
     sh release/status.sh [--ref <ref>] [--platform '<kernel> <arch>'] <version> <commit> [<kind>]...
 
-where `<version>` and `<commit>` are the reader's pin and each `<kind>` is a kind of evidence that
-its use rests on. It needs `sh`, `git`, `awk` and `sed`. It reads the clone's annotated tag and,
-at one view, the commit at `refs/remotes/origin/main` or at `--ref`, the table, the release's
+where `<version>` and `<commit>` are the reader's pin and each `<kind>` is one of the five kinds
+whose records this repository writes, of those its use rests on. The kinds that a factory
+supplies stand in the factory's own records, and the check reads none of them: a word that is
+none of the five ends the call at status 2. It needs `sh`, `git`, `awk` and `sed`. It reads the
+clone's annotated tag and, at one view, the commit at `refs/remotes/origin/main` or at `--ref`,
+the table, the release's
 `records.tsv` and the records it names, and it reads no working tree and no clock. `--platform` is
 the reader's target, spelled as "The records" gives a row's `platform`, and is compared byte for
 byte with the `platform` of the row of each kind asked for;

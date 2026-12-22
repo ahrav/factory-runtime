@@ -8,10 +8,11 @@
 #
 #   sh release/status.sh [--ref <ref>] [--platform '<kernel> <arch>'] <version> <commit> [<kind>]...
 #
-# <version> and <commit> are the reader's pin, and each <kind> is a kind of evidence that the
-# reader's use rests on, as docs/ADOPTION.md names it. --platform is the reader's target, byte for
-# byte as `uname -s` and `uname -m` print it, `Linux aarch64` or `Linux x86_64`; it is held to the
-# record of each kind asked for. --ref names another ref than refs/remotes/origin/main.
+# <version> and <commit> are the reader's pin, and each <kind> is one of the five kinds whose
+# records this repository writes, of those the reader's use rests on, as docs/ADOPTION.md names
+# them. --platform is the reader's target, byte for byte as `uname -s` and `uname -m` print it,
+# `Linux aarch64` or `Linux x86_64`; it is held to the record of each kind asked for. --ref names
+# another ref than refs/remotes/origin/main.
 # Status 0: current. Status 1: at least one line `fault:`. Status 2: no check ran.
 set -u
 LC_ALL=C
@@ -71,6 +72,17 @@ rollback=rollback.md
 budgets=budgets.md
 rollback rehearsal=rehearsal.md
 '
+# A word that is none of these kinds names no record that could stand at the view, and would read
+# as a record that was taken out: the call names it, and no check runs.
+for kind in "$@"; do
+    case $kind in
+    *=* | *"$NEWLINE"*) ;;
+    *) case $KINDS in *"$NEWLINE$kind="*) continue ;; esac ;;
+    esac
+    known=$(printf '%s' "$KINDS" | awk -F = 'NF > 1 { printf "%s%s", sep, $1; sep = ", " }')
+    printf '%s\n' "status.sh: $kind is no kind whose record this repository writes: $known" >&2
+    exit 2
+done
 faults=''
 fault() { # <word> <what was read>
     printf '%s\n' "fault: $1: $2"
