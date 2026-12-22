@@ -9,8 +9,9 @@
 # no evidence or a short one (`set -e`). It calls no model and reaches no network.
 #
 # It reads the dashboard once, into a copy of its own, behind a sync of the dashboard's content
-# by the `sync FILE` of GNU coreutils, so that the bytes it reads are durable under the model the
-# README states; where that sync fails it ends above status 0 with no evidence. Every evidence
+# by the `sync FILE` of GNU coreutils, so that the bytes that sync covered are durable under the
+# model the README states; a write that lands between the sync and the read is read and not
+# covered. Where that sync fails it ends above status 0 with no evidence. Every evidence
 # written behind that read ends with the list item "- revision: <SHA-256 of the bytes read>",
 # followed by "- found: present" where it passes and "- found: absent" where no line ends with
 # "(request <id>)"; it states no finding for any other reading.
@@ -53,12 +54,13 @@ if [ ! -r "$dashboard" ]; then
     printf '# Verification\n\nFailed: the dashboard at `%s` cannot be read.\n' "$dashboard" >"$evidence"
     exit 1
 fi
+# Ahead of the copy's making, so a verifier that is killed in the sync leaves no file behind.
+sync -- "$dashboard"
 copy=$(mktemp)
 # A relative TMPDIR gives a relative name, which awk, cmp or rm could read as an option or an
 # assignment.
 case $copy in /*) ;; *) copy=$PWD/$copy ;; esac
 trap 'rm -f "$copy"' EXIT
-sync -- "$dashboard"
 cat "$dashboard" >"$copy"
 revision=$(sha256sum <"$copy")
 revision=${revision%% *}
@@ -72,8 +74,8 @@ end() {
 }
 
 # The shell drops a NUL byte from a command's output, so a dashboard that holds one fails ahead
-# of any reading of its text. The comparison streams, and a failed tr or cmp over a copy that
-# holds a byte fails as well.
+# of any reading of its text. The comparison streams, and cmp alone decides it: a tr that fails
+# short of the copy's end fails it as well, and one that fails behind its last byte does not.
 # shellcheck disable=SC2094 # tr and cmp both only read the copy.
 if ! tr -d '\000' <"$copy" | cmp -s - "$copy"; then
     printf '# Verification\n\nFailed: the dashboard at `%s` holds a NUL byte, or could not be read.\n' \
