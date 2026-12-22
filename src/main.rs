@@ -3777,6 +3777,27 @@ mod tests {
         assert_eq!(access(0o2664, true, false), 0o664);
     }
 
+    /// A read-out at a file name of 255 bytes, the most a file system of the README's platform
+    /// takes, is written: linked where nothing stands there, and renamed over the file that then
+    /// stands, with no staging file left. Rejects a staging name made of the whole name and a
+    /// suffix, which the file system refuses for its length, so that `record` writes nothing at
+    /// a name that `--out` may hold and the export's `--to` takes.
+    #[test]
+    fn replace_writes_at_a_name_of_255_bytes() {
+        let dir = std::env::temp_dir().join(format!("factory-runtime-long-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let name = "r".repeat(255);
+        let out = dir.join(&name);
+        let linked = replace(&out, OsStr::new(&name), Path::new(""), "{}\n");
+        let renamed = replace(&out, OsStr::new(&name), Path::new(""), "{}\n\n");
+        let written = fs::read_to_string(&out).ok();
+        let count = fs::read_dir(&dir).unwrap().count();
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!((linked, renamed), (Ok(()), Ok(())));
+        assert_eq!(written.as_deref(), Some("{}\n\n"));
+        assert_eq!(count, 1, "no staging file stays");
+    }
+
     /// A writer that refuses its writes, or its flush alone, as a pipe whose reader has closed.
     struct Closed(bool);
 
