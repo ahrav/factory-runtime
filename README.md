@@ -398,9 +398,12 @@ Each worker of a namespace runs updates that any client of the namespace starts,
 worker's own
 permissions and at the paths the request names, so its Temporal server admits trusted clients
 alone. The local stack that `./check.sh` starts authenticates no client. The worker and the
-example's scripts act in the directories a request names with the worker's own permissions, so
+example's scripts act in the directories a request names, the runtime's three trees beside the
+result (`assignments`, `runs` and `holds`) among them, with the worker's own permissions, so
 those directories are writable by the worker's user and by parties it trusts alone; a
 shared-writable directory is no place for a request, as [docs/TRUST.md](docs/TRUST.md) states.
+The hold of a result's path is held to the runtime's own second request, and to no party that swaps a
+name in `holds`.
 
 The mode of the request file decides who else on the host reads what the runtime writes for the
 request, and only while that file holds the accepted request's bytes: a new file takes the
