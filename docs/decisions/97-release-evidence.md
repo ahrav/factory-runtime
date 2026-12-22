@@ -20,9 +20,11 @@ platform, with which statuses and counts, and runs the same command again; a
 file can state a run at the commit below its own and never at its own; the
 check holds each row's version and commit under its record's headings, each
 file of a directory of records to a row, the private paths, and the records
-that the document names to the rows. The tie of a record's commit to the tag
-is the reader's `rev-parse` line, the diff of paths from the commit the records
-name to the tag's commit for the cuts after v0.1.0, and the second party's run.
+that the document names to the rows. The test holds a record's commit to its
+row; the reader's `rev-parse` line holds the row's commit to the tag for
+v0.1.0, and from the cut after v0.1.0 the hold of paths holds it to the landed
+commit; the second party's run repeats the record's commands at that commit
+and shows its statuses, its counts and the sum again.
 
 **What would change it:** a factory's check that reads the records from the
 runtime's table, which would ask the table for a time of a check or a pass or
