@@ -1538,6 +1538,81 @@ fn a_run_that_cannot_start_keeps_its_reason_in_its_log() {
     ));
 }
 
+/// The bytes of an entry that a party other than the runner lays in an attempt's directory.
+const LAID: &str = "laid by another party\n";
+
+/// One run of a program that does not stand in a fresh directory, with a thread that lays an
+/// entry holding [`LAID`] at `name` of the run's attempt directory as soon as that directory
+/// stands. The directory and the run's end where the entry came ahead of the runner's creation
+/// of `name`; none where the runner's came first.
+fn laid_ahead(name: &str) -> Option<(TempDir, Result<PathBuf, RunError>)> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = TempDir::new();
+    let entry = dir.path().join("attempt-1").join(name);
+    let missing = dir.path().join("no-such-program");
+    let ended = AtomicBool::new(false);
+    let (ran, laid) = std::thread::scope(|scope| {
+        let layer = scope.spawn(|| loop {
+            let opened = fs::File::options()
+                .write(true)
+                .create_new(true)
+                .open(&entry);
+            match opened {
+                Ok(mut file) => break file.write_all(LAID.as_bytes()).is_ok(),
+                // The attempt's directory does not stand yet.
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    if ended.load(Ordering::Acquire) {
+                        break false;
+                    }
+                }
+                // The runner's own entry stands there.
+                Err(_) => break false,
+            }
+        });
+        let ran = run(&[missing.as_os_str()], "# Nothing\n", dir.path());
+        ended.store(true, Ordering::Release);
+        (ran, layer.join().expect("the layer does not panic"))
+    });
+    laid.then_some((dir, ran))
+}
+
+/// An entry that the runner did not make, laid at `output.log` or at `instruction.md` of an
+/// attempt's directory between the runner's making of that directory and its own creation of
+/// that name, stands behind the refused run with its bytes, and the directory with it: the
+/// runner removes the names it made alone. A trial in which the runner's creation came first
+/// is made again in a fresh directory. Rejects a runner that removes both names and the
+/// directory behind each refused creation, as `unmake` did ahead of this case.
+#[test]
+fn an_entry_the_runner_did_not_make_stands_behind_its_refused_making() {
+    for name in ["output.log", "instruction.md"] {
+        let (dir, ran) = (0..2000).find_map(|_| laid_ahead(name)).unwrap_or_else(|| {
+            panic!("no entry at {name} came ahead of the runner's in 2000 runs")
+        });
+        match ran {
+            Err(RunError::Io(error)) => {
+                assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists, "{name}");
+            }
+            other => panic!("{name}: expected a refused making, found {other:?}"),
+        }
+        let attempt = dir.path().join("attempt-1");
+        let left: Vec<_> = fs::read_dir(&attempt)
+            .unwrap_or_else(|error| panic!("{name}: the attempt's directory: {error}"))
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(
+            left,
+            [name],
+            "{name}: what stands in the attempt's directory"
+        );
+        assert_eq!(
+            fs::read_to_string(attempt.join(name)).unwrap(),
+            LAID,
+            "{name}"
+        );
+    }
+}
+
 /// A dashboard that is a symbolic link to a regular file, the file behind it holding `DASHBOARD`.
 fn linked_dashboard() -> (TempDir, Request, PathBuf) {
     let (dir, request) = shipped_request();
