@@ -31,7 +31,8 @@
 //! `failed` by the runner's report, or `unknown` where no report came, its bound passed, its
 //! heartbeat missed, or the duty moved or ended while it was open, and where its report tells no
 //! end of its command's group: a run stopped at its limit or lost, and an application whose
-//! signal to that group was refused at its end; a later end counts for
+//! signal to that group was refused at its end, but for one that ended at status 3 with evidence,
+//! which stays `refused`; a later end counts for
 //! nothing. Behind an application that ended `failed` or `unknown`, the next action on the
 //! target, once no install is due, is a read: one that states the change present completes the
 //! update, one that states it absent alone lets a further application start, and an
@@ -54,7 +55,8 @@
 //!
 //! The record says why a closed duty failed by its entries, with no field for a cause: each
 //! laying that ended, its file laid or not, and a resolution that found no holder stand in
-//! `instructions`, a failed one with the reason its end brought. A laying that the engine tries
+//! `instructions`, a failed one with the reason its end brought. An address that no end has
+//! resolved at the deadline leaves no entry. A laying that the engine tries
 //! to its bound ends in the task that reads that bound's deadline: the last error of its tries,
 //! where the engine's end of them came ahead of that task or in it, gives the reason, else the
 //! reason is that the deadline came ahead of its end.
@@ -536,7 +538,8 @@ struct Answer {
     reason: Option<String>,
 }
 
-/// `outcome` reads `open`, `completed`, `failed`, `refused`, or `unknown`,
+/// An install, an application or a read that the record opened. Its `outcome` reads `open`,
+/// `completed`, `failed`, `refused`, or `unknown`,
 /// with the `reason` its end is not known; `found` states what a read stated of the change and, on an
 /// application, what the read behind it found.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -2634,9 +2637,9 @@ pub fn safe_pause(record: &Record) -> Result<(), String> {
 /// ahead of that deadline, with their last error; an end behind it counts for nothing. Last, as the
 /// driver's step that starts what the record
 /// names, it opens the action that is due, so an entry stands only for an action the driver
-/// starts, but for an install whose version a further one of this task overtook, which ends
-/// `unknown` and is never started: a transfer or the duty's end in the task of an answer that made
-/// an application due
+/// starts, but where a later step of this task ends the entry first, as a further version does an
+/// install's: such an entry ends `unknown` and is never started. A transfer or the duty's end in the
+/// task of an answer that made an application due
 /// finds no entry of it (panel finding C21).
 pub fn task(record: Record, mut events: Vec<Event>, at: SystemTime) -> Record {
     events.sort_by_key(Event::place);

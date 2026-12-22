@@ -602,8 +602,8 @@ fn too_long(found: impl std::fmt::Display) -> FormatError {
 /// The file at `path` as a reader of the runtime takes it: its path made absolute against the
 /// working directory, and its text. The file's bytes are read no further than one byte above the
 /// text's bound of 196,608 bytes, judged by their count, and decoded as UTF-8 text only then. A
-/// longer file is refused by `text`, with its whole size
-/// where a regular file states one; a path that, made absolute, is not UTF-8 text, a failed read
+/// longer file is refused by `text`, with its whole size where a regular file states one above the
+/// bound, and else with `more`; a path that, made absolute, is not UTF-8 text, a failed read
 /// and bytes that are not UTF-8 text are refused with [`FormatError::Io`], which names the path.
 /// The reader opens the path returned by [`std::path::absolute`] regardless of file type.
 /// A blocking read-only open on a FIFO waits for a writer.
