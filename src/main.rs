@@ -1409,6 +1409,20 @@ mod tests {
         }
     }
 
+    /// A start that the server answered with `ResourceExhausted` says that it answered, in the
+    /// words written here by hand, and that an earlier try may have started the update, and ends
+    /// `request` at 3. Rejects a line that says no answer came (issue 144, the repair check's row).
+    #[test]
+    fn a_start_answered_for_want_of_resources_says_that_the_server_answered() {
+        let status = tonic::Status::resource_exhausted("too many requests");
+        let line = unstarted("update-7", Some(WorkflowStartError::Rpc(status)));
+        let expected = "request update-7: the server answered its start with ResourceExhausted, \
+                        that it lacks the resources for the start, and an earlier try may have \
+                        started the update: a later request of this file says how it stands";
+        assert_eq!(line, expected);
+        assert_eq!(failed("request", &line), ExitCode::from(3));
+    }
+
     /// `request` tells an end of the update from a failure to observe it. Behind an end it reads
     /// the result's path: no result there, or another request's result with its id, ends it at 3
     /// by `failed`, its own result at 0 or 1 by the outcome. Behind a transport error of the wait,
