@@ -9,7 +9,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use factory_runtime::allocation::record::standing;
+use factory_runtime::allocation::record::read_back;
 use factory_runtime::allocation::Limits;
 use factory_runtime::connection::Error::Connect;
 use factory_runtime::connection::Target;
@@ -17,7 +17,7 @@ use factory_runtime::update::{
     modes, read_text, FormatError, Holders, Outcome, Request, UpdateResult,
 };
 use factory_runtime::workflow::{
-    self, Activities, Allocation, Change, DashboardUpdate, Sent, Standing, Transfer, Transferred,
+    self, Activities, Allocation, Change, DashboardUpdate, Standing, Transfer, Transferred,
     HEARTBEAT_INTERVAL, TASK_QUEUE,
 };
 use temporalio_client::errors::{WorkflowQueryError, WorkflowUpdateError};
@@ -39,7 +39,8 @@ const TRANSFER_TIMEOUT: Duration = Duration::from_secs(15);
 /// A working value: how long `allocate` waits in all for its change's end, and `allocation` for a
 /// worker's read-out.
 const ALLOCATION_TIMEOUT: Duration = Duration::from_secs(15);
-/// The line of an allocation that ended: its run closed, and no change starts it again.
+/// The line of an allocation that ended: its run closed, and while the engine keeps that run no
+/// change starts the allocation again.
 const ENDED: &str = "the allocation of this namespace has ended";
 
 const USAGE: &str = "usage:
@@ -65,10 +66,11 @@ the next version and its holder, at 1 where the update refused it, and at 3 with
 no outcome in 15 seconds. `record` writes the update's record as a worker returns it, and waits
 up to 15 seconds for one. `allocate` sends the limits' file <f> as a change of the namespace's
 allocation that expects its version <n>, and ends at 0 where the allocation stands at n+1 with
-the file's limits, at 1 where it stands at another version or has ended, and at 3 where it still
-stands at n or no value came in 15 seconds. `allocation` writes the allocation's read-out, and
-waits up to 15 seconds for one. The worker reads the holders file once,
-at its start, and resolves from it the address of a request that names no owner and successor.";
+the file's limits, at 3 where it still stands at n or no value came in 15 seconds, and at 1
+where it stands at another version, at n+1 with other limits, or has ended. `allocation` writes
+the allocation's read-out, and waits up to 15 seconds for one. The worker reads the holders file
+once, at its start, and resolves from it the address of a request that names no owner and
+successor.";
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -342,41 +344,32 @@ async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
 
 /// Sends the limits' file `file` as a change of the namespace's allocation that expects the
 /// version `expect`, then reads the record once by the read-out's query, all inside
-/// `ALLOCATION_TIMEOUT`. It reads the file by the limits' reader ahead of any call and ends at
-/// status 1 with the reader's words where the reader refuses it. It ends at 0 where the record
-/// stands at `expect` + 1 with the file's limits, so the same command again returns the version
-/// it set; at 3 where it still stands at `expect` or no value was read; and at 1 otherwise, where
-/// it stands at another version, with no allocation read as version 0, or has ended.
+/// `ALLOCATION_TIMEOUT`, and ends as [`judged`] says. It reads the file by the limits' reader
+/// ahead of any call and ends at status 1 with the reader's words where the reader refuses it,
+/// and at 1 where the server's variables do not name a server; a failed connection is no outcome.
 async fn allocate(file: &Path, expect: u64) -> Result<ExitCode, String> {
     let (path, text) = read_text(file).map_err(|e| located(file, e))?;
     let limits = Limits::parse(&path, &text).map_err(|e| located(file, e))?;
     let target = Target::from_env().map_err(|e| e.to_string())?;
     let change = Change { path, text, expect };
-    let ended = tokio::time::timeout(ALLOCATION_TIMEOUT, async {
-        let client = target.connect().await.ok()?;
-        // A change the engine refused leaves the read to say why: no allocation or an ended one.
-        let sent = workflow::send_change(&client, &change).await;
-        (sent != Sent::Unknown).then_some(())?;
-        Some(workflow::read_allocation(&client).await)
-    });
-    let version = match ended.await.ok().flatten() {
-        Some(Standing::Read(text)) => match standing(&text, &limits) {
-            Some((version, true)) if Some(version) == expect.checked_add(1) => {
-                println!("allocation: version {version}");
-                return Ok(ExitCode::SUCCESS);
-            }
-            Some((version, _)) => Some(version),
-            None => None,
-        },
-        Some(Standing::None) => Some(0),
-        Some(Standing::Ended) => return Err(ENDED.to_owned()),
-        Some(Standing::Unknown) | None => None,
+    let read = async {
+        let client = match target.connect().await {
+            Err(Connect(..)) => return Ok::<_, String>(None),
+            connected => connected.map_err(|e| e.to_string())?,
+        };
+        let Some(()) = workflow::send_change(&client, &change).await else {
+            return Ok(None);
+        };
+        Ok(Some(workflow::read_allocation(&client).await))
     };
-    match version {
-        Some(version) if version != expect => Err(format!(
-            "expected version {expect}, the allocation stands at version {version}"
-        )),
-        _ => {
+    let read = tokio::time::timeout(ALLOCATION_TIMEOUT, read).await;
+    match judged(read.unwrap_or(Ok(None))?, &limits, expect) {
+        Ok(version) => {
+            println!("allocation: version {version}");
+            Ok(ExitCode::SUCCESS)
+        }
+        Err(Some(refused)) => Err(refused),
+        Err(None) => {
             eprintln!(
                 "factory-runtime: no outcome in {ALLOCATION_TIMEOUT:?}; \
                  the same command again or allocation settles it"
@@ -386,10 +379,35 @@ async fn allocate(file: &Path, expect: u64) -> Result<ExitCode, String> {
     }
 }
 
+/// How a change that expects the version `expect` of the limits `limits` ends, by what the read
+/// behind it found, none where no value came: with the version it set where the record stands at
+/// `expect` + 1 with those limits, whichever caller set them, so the same command again returns
+/// it; with no outcome, `Err(None)`, where it still stands at `expect` or no value was read; and
+/// else refused, with the line that says where the allocation stands, no allocation read as
+/// version 0, or that it has ended.
+fn judged(read: Option<Standing>, limits: &Limits, expect: u64) -> Result<u64, Option<String>> {
+    let version = match read {
+        Some(Standing::Read(text)) => match read_back(&text, limits) {
+            Some((version, true)) if Some(version) == expect.checked_add(1) => return Ok(version),
+            stood => stood.map(|(version, _)| version),
+        },
+        Some(Standing::Absent) => Some(0),
+        Some(Standing::Ended) => return Err(Some(ENDED.to_owned())),
+        Some(Standing::Unknown) | None => None,
+    };
+    match version {
+        Some(version) if version != expect => Err(Some(format!(
+            "expected version {expect}, the allocation stands at version {version}"
+        ))),
+        _ => Err(None),
+    }
+}
+
 /// Writes the read-out of the namespace's allocation at `out`, as `record` writes a duty's, and
-/// ends at 0 once the file stands. Where no allocation stands, where it has ended, and where no
-/// worker answers within `ALLOCATION_TIMEOUT`, it ends at status 1 with one line of its own and
-/// writes nothing.
+/// ends at 0 once the file stands; the read-out names no request file, so a new file is its
+/// owner's alone. Where no allocation stands, where it has ended, where the engine gives no
+/// read-out and where no worker answers within `ALLOCATION_TIMEOUT`, it ends at status 1 with one
+/// line of its own and writes nothing.
 async fn allocation(out: &Path) -> Result<ExitCode, String> {
     let name = out.file_name().ok_or("the --out path names no file")?;
     let client = connect().await?;
@@ -398,7 +416,7 @@ async fn allocation(out: &Path) -> Result<ExitCode, String> {
         Ok(Standing::Read(text)) => {
             replace(out, name, Path::new(""), &text).map(|()| ExitCode::SUCCESS)
         }
-        Ok(Standing::None) => Err("no allocation stands".to_owned()),
+        Ok(Standing::Absent) => Err("no allocation stands".to_owned()),
         Ok(Standing::Ended) => Err(ENDED.to_owned()),
         Ok(Standing::Unknown) => Err("the engine gave no read-out of the allocation".to_owned()),
         Err(_) => Err(format!(
@@ -418,8 +436,10 @@ const TRIES: usize = 3;
 /// Where a file stands at `out`, or a link to one, the new file is created owner-only and given
 /// that file's access bits ahead of the write, by [`carry`], and a link is itself replaced; where
 /// nothing stands there, it is created at the file mode that [`modes`] gives for the request file
-/// and the text that the record `text` names. An entry that is no regular file, such as a
-/// directory or a socket, is refused. No staging name is the final name of `result`.
+/// and the text that the record `text` names, which is 600 less the umask's bits for a text that
+/// names none, as an allocation's read-out. An entry that is no regular file, such as a
+/// directory or a socket, is refused. No staging name is the final name of `result`, and an
+/// empty `result` names none.
 fn replace(out: &Path, name: &OsStr, result: &Path, text: &str) -> Result<(), String> {
     for _ in 0..TRIES {
         if publish(out, name, result, text)? {
@@ -830,5 +850,47 @@ mod tests {
         assert_eq!((meta.mode() & 0o7777, meta.gid()), (0o640, group));
         assert_eq!([access(0o640, false), access(0o674, false)], [0o600, 0o644]);
         assert_eq!(access(0o2664, true), 0o664);
+    }
+
+    /// How `allocate` ends on each read, for a file of an empty list of limits under
+    /// `/factory/leads`, against read-outs written by hand: at version 2 with those limits, a
+    /// change that expects 1 set it, one that expects 2 has no outcome and one that expects 0 is
+    /// refused; at version 2 with another directory, the change that expects 1 is refused; no
+    /// allocation reads as version 0, so a change that expects 0 has no outcome and one that
+    /// expects 3 is refused; an ended allocation refuses with its line; no value, an unknown read
+    /// and a text that is no read-out have no outcome. Rejects an end at 0 that leaves out the
+    /// limits or the version, no allocation read as no outcome, and an ended one read as version 0.
+    #[test]
+    fn allocate_ends_by_the_version_and_the_limits_it_reads() {
+        let text = r#"{"version": 0, "instructions": "leads", "limits": []}"#;
+        let limits = Limits::parse("/factory/limits.json", text).unwrap();
+        let at = |instructions: &str| {
+            let text = format!(
+                "{{\"version\": 0, \"allocation_version\": 2, \"requested\": \
+                 {{\"instructions\": \"{instructions}\"}}}}\n"
+            );
+            Some(Standing::Read(text))
+        };
+        let refused = |expect, version| {
+            let line =
+                format!("expected version {expect}, the allocation stands at version {version}");
+            Err(Some(line))
+        };
+        let rows = [
+            (at("/factory/leads"), 1, Ok(2)),
+            (at("/factory/leads"), 2, Err(None)),
+            (at("/factory/leads"), 0, refused(0, 2)),
+            (at("/factory/other"), 1, refused(1, 2)),
+            (Some(Standing::Absent), 0, Err(None)),
+            (Some(Standing::Absent), 3, refused(3, 0)),
+            (Some(Standing::Ended), 0, Err(Some(ENDED.to_owned()))),
+            (None, 1, Err(None)),
+            (Some(Standing::Unknown), 1, Err(None)),
+            (Some(Standing::Read("no read-out".to_owned())), 1, Err(None)),
+        ];
+        for (read, expect, ended) in rows {
+            let row = format!("{read:?} expecting {expect}");
+            assert_eq!(judged(read, &limits, expect), ended, "{row}");
+        }
     }
 }

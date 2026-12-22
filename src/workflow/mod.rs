@@ -1,5 +1,6 @@
 //! The dashboard update as one Temporal workflow: the assignment with its handoff, the
-//! application, the verification and the reply.
+//! application, the verification and the reply. The allocation of a namespace, the second
+//! workflow of the worker, stands in its own module.
 //!
 //! The workflow is the driver of the update's record ([`crate::update::record`]): between its
 //! tasks its state is the record, which the transition function alone changes. Each answer and
@@ -45,9 +46,7 @@ mod activities;
 mod allocation;
 
 pub use activities::Activities;
-pub use allocation::{
-    read_allocation, send_change, Allocation, Change, Sent, Standing, ALLOCATION_ID,
-};
+pub use allocation::{read_allocation, send_change, Allocation, Change, Standing, ALLOCATION_ID};
 
 use std::error::Error;
 use std::future::{poll_fn, Future};
@@ -77,7 +76,7 @@ use crate::update::record::{self, Acted, Event, Open, Read, Reading, Record};
 use crate::update::{Request, RequestFile};
 use activities::{Act, Assignment, Reply};
 
-/// The task queue on which the worker polls and the command starts the workflow.
+/// The task queue on which the worker polls and the commands start the update and the allocation.
 pub const TASK_QUEUE: &str = "factory-runtime-dashboard-update";
 
 /// The handle of an update that [`start`] started.
@@ -397,6 +396,15 @@ fn start_named<'a>(
     (!named.is_empty()).then_some(named)
 }
 
+/// The options of a wait on the workflow's state with a token of its own, which no cancel
+/// request reaches.
+fn detached() -> WaitConditionOptions {
+    let token = WorkflowCancellationToken::new();
+    WaitConditionOptions::builder()
+        .cancellation_token(token)
+        .build()
+}
+
 /// Waits for the next task's ends: every end that is ready, or none where a handler changed what
 /// the record names from `named`, or where the task's time reached a timer's due moment that
 /// `named` holds, so a task that holds only an end the record no longer names still reads its
@@ -413,15 +421,11 @@ async fn next_task(
             _ => None,
         })
         .min();
-    let detached = WorkflowCancellationToken::new();
-    let options = WaitConditionOptions::builder()
-        .cancellation_token(detached)
-        .build();
     let renamed = move |s: &DashboardUpdate| {
         let record = s.record.as_ref().ok();
         record.is_none_or(|record| record::open(record) != named)
     };
-    let mut renamed = pin!(ctx.wait_condition_with_options(renamed, options));
+    let mut renamed = pin!(ctx.wait_condition_with_options(renamed, detached()));
     poll_fn(|cx| {
         let mut ends = Vec::new();
         waiting.retain_mut(|(_, end)| match end.as_mut().poll(cx) {

@@ -70,15 +70,7 @@ pub struct Request {
 }
 
 impl Request {
-    /// Reads the request file at `path` whole, as UTF-8 text, and reads that text by
-    /// [`Request::parse`], with `path` made absolute against the working directory. A path that,
-    /// made absolute, is not UTF-8 text, a failed read and bytes that are not UTF-8 text are
-    /// refused with [`FormatError::Io`], which names the path.
-    ///
-    /// It opens `path` as the caller names it, with no check of its type, and reads no further
-    /// than one byte above the text's bound: a longer file is refused as its text is, with its
-    /// whole size where a regular file states one. A FIFO there blocks the read until a writer
-    /// opens it, and a symbolic link is followed. The file is the caller's to name.
+    /// Reads the request file at `path` by [`read_text`], and its text by [`Request::parse`].
     pub fn read(path: &Path) -> Result<Self, FormatError> {
         let (path, text) = read_text(path)?;
         Request::parse(RequestFile { path, text })
@@ -448,8 +440,8 @@ fn too_long(found: impl std::fmt::Display) -> FormatError {
 /// where a regular file states one; a path that, made absolute, is not UTF-8 text, a failed read
 /// and bytes that are not UTF-8 text are refused with [`FormatError::Io`], which names the path.
 /// It opens `path` as the caller names it, with no check of its type: a FIFO there blocks the read
-/// until a writer opens it, and a symbolic link is followed. The request's and the limits' files
-/// are read by it.
+/// until a writer opens it, and a symbolic link is followed; the file is the caller's to name. The
+/// request's and the limits' files are read by it.
 pub fn read_text(path: &Path) -> Result<(String, String), FormatError> {
     let path = std::path::absolute(path).map_err(|source| FormatError::io(path, source))?;
     let Some(name) = path.to_str() else {

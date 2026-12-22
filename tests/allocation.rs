@@ -719,13 +719,14 @@ fn a_field_that_holds_nothing_is_left_out() {
     assert_eq!(no_limits.read_out(), text);
 }
 
-/// Group 3: what `allocate` reads from a read-out, the standing version and whether its limits
-/// are the file's. A record that took a file of two keys reads at version 1 with the limits of
-/// that file, also as the file is written with its entries in the other order and its directory as
-/// `./leads`, and with other limits of the same keys, of another directory or of an empty list
-/// as other ones; an empty record reads at version 0 with no limits; a text that is no read-out
-/// reads as none. Rejects a compare of the file's text, which takes the reordered file for other
-/// limits, and one of the entries alone, which takes another directory for the same limits.
+/// Group 3: what `allocate` reads back from a read-out, by `read_back`: the standing version and
+/// whether its limits are a file's. A record that took a file of two keys reads at version 1 with
+/// the limits of that file, also as the file is written with its entries in the other order and
+/// its directory as `./leads`, and with other limits of the same keys, of another directory or of
+/// an empty list as other ones; an empty record reads at version 0 with no limits; a text that is
+/// no read-out reads as none. Rejects a compare of the file's text, which takes the reordered file
+/// for other limits, and one of the entries alone, which takes another directory for the same
+/// limits.
 #[test]
 fn a_read_out_states_its_version_and_whether_its_limits_are_a_file_s() {
     let two = [
@@ -741,8 +742,8 @@ fn a_read_out_states_its_version_and_whether_its_limits_are_a_file_s() {
         let limits =
             factory_runtime::allocation::Limits::parse(PATH, file).expect("the file reads");
         (
-            record::standing(&text, &limits),
-            record::standing(&Record::default().read_out(), &limits),
+            record::read_back(&text, &limits),
+            record::read_back(&Record::default().read_out(), &limits),
         )
     };
     assert_eq!(read(&same), (Some((1, true)), Some((0, false))));
@@ -752,7 +753,7 @@ fn a_read_out_states_its_version_and_whether_its_limits_are_a_file_s() {
     let limits = factory_runtime::allocation::Limits::parse(PATH, &file(&two)).expect("reads");
     for no_read_out in ["", "{}", "[1]", "{\"allocation_version\": \"1\"}"] {
         assert_eq!(
-            record::standing(no_read_out, &limits),
+            record::read_back(no_read_out, &limits),
             None,
             "{no_read_out}"
         );

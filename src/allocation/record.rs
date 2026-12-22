@@ -3,7 +3,8 @@
 //! namespace. It changes by [`transition`] alone, and [`task`] applies the events of one
 //! workflow task in their one written order. Neither reads a clock, a file or an engine: the
 //! task's time is an argument. [`Record::read_out`] writes the record as one JSON object with the
-//! requested limits beside the actual counts.
+//! requested limits beside the actual counts, and [`read_back`] reads from such a text the
+//! standing version and whether its limits are a file's.
 //!
 //! A change carries a limits' file as its path and its text, and the version it expects. Where
 //! that is the standing version and the limits' reader takes the text, the record takes the next
@@ -193,6 +194,15 @@ pub fn task(record: Record, mut events: Vec<Event>, at: SystemTime) -> Record {
     record
 }
 
+/// The standing version that the read-out `text` states, with `true` where the limits it states
+/// are `limits`, compared as [`Record::read_out`] writes both; none where `text` is no read-out.
+pub fn read_back(text: &str, limits: &Limits) -> Option<(u64, bool)> {
+    let out: serde_json::Value = serde_json::from_str(text).ok()?;
+    let version = out.get("allocation_version")?.as_u64()?;
+    let requested = serde_json::to_value(Requested::of(limits)).ok()?;
+    Some((version, out.get("requested") == Some(&requested)))
+}
+
 /// A holder's open duties under the four words.
 #[derive(Default, Serialize)]
 struct Counts {
@@ -231,6 +241,7 @@ struct Requested<'a> {
 }
 
 impl<'a> Requested<'a> {
+    /// The read-out's form of `limits`.
     fn of(limits: &'a Limits) -> Self {
         Requested {
             instructions: limits.instructions(),
@@ -245,15 +256,6 @@ impl<'a> Requested<'a> {
                 .collect(),
         }
     }
-}
-
-/// The standing version that the read-out `text` states, with whether the limits it states are
-/// `limits`, compared as [`Record::read_out`] writes both; none where `text` is no read-out.
-pub fn standing(text: &str, limits: &Limits) -> Option<(u64, bool)> {
-    let out: serde_json::Value = serde_json::from_str(text).ok()?;
-    let version = out.get("allocation_version")?.as_u64()?;
-    let requested = serde_json::to_value(Requested::of(limits)).ok()?;
-    Some((version, out.get("requested") == Some(&requested)))
 }
 
 /// One key's limits.

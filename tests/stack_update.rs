@@ -10,8 +10,9 @@
 //! side by side. Each wait of a case ends at the latest moment its expectation allows, counted
 //! from the request's start by the request's own deadlines; the cases set no time bound of their
 //! own, save the 30 seconds of the README script's runs behind its first, which no request
-//! bounds, the 10 seconds in which the script's processes end behind it, and those that the
-//! cases of the stop (`stack/signals.rs`) name, and the made delays are case 5's, ahead of its
+//! bounds, the 10 seconds in which the script's processes end behind it, those that the
+//! cases of the stop (`stack/signals.rs`) name, and the 30 seconds of each case of the allocation
+//! (`stack/allocation.rs`), which runs no request; and the made delays are case 5's, ahead of its
 //! worker's start, the second that the applier of case 9 and of the hangup case takes, in which
 //! the signal reaches its worker, those that the cases of the stop name, and the two seconds
 //! that each load case gives its read-out's query to reach the server ahead of its worker's

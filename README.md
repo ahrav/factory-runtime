@@ -558,10 +558,11 @@ duty. `allocate` ends:
   set;
 - at 3, with `no outcome in 15s; the same command again or allocation settles it`, where it still
   stands at n or no value came: no worker, no connection, the 15 seconds spent, or a read the
-  engine refused as busy or not ready;
-- at 1, with `expected version <n>, the allocation stands at version <v>`, otherwise, and with
-  `the allocation of this namespace has ended` where it has ended. No allocation reads as
-  version 0.
+  engine refused as busy, as one read beside another that waits for the same task is, or not
+  ready, as a read of a paused allocation is;
+- at 1, with `expected version <n>, the allocation stands at version <v>`, otherwise, also at
+  n+1 with other limits, and with `the allocation of this namespace has ended` where it has
+  ended. No allocation reads as version 0. A malformed `TEMPORAL_ADDRESS` ends it at 1 as well.
 
 The first change comes ahead of the requests it is to count. A repeat of `allocate`, or
 `allocation`, settles a change only while no further change was accepted behind it: the
@@ -571,11 +572,11 @@ at a higher version.
 
 `allocation` writes the allocation's read-out whole at the file `--out` names, as `record` writes
 a duty's record, and ends at status 0 once the file stands; a new file is its owner's alone, 600
-less the umask's bits. Where no allocation stands, where it has ended, and where no worker answers
-within 15 seconds, it ends at status 1 with one line of its own and writes nothing, so it ends
-above 0 ahead of the first change. The read-out is one JSON object of `version` 0; a field that
-holds nothing is left out, and a moment is RFC 3339 in UTC to the millisecond, the time of the
-task that took it:
+less the umask's bits. Where no allocation stands, where it has ended, where the engine gives no
+read-out and where no worker answers within 15 seconds, it ends at status 1 with one line of its
+own and writes nothing, so it ends above 0 ahead of the first change. The read-out is one JSON
+object of `version` 0; a field that holds nothing is left out, and a moment is RFC 3339 in UTC to
+the millisecond, the time of the task that took it:
 
 - `allocation_version`: the standing version, 0 ahead of the first change.
 - `versions`: each version's number with the moment the allocation took it.
@@ -592,9 +593,11 @@ version starts again at 1; the leads' numbers start again at 1, so the factory g
 is counted until its summary next changes.
 
 Neither command prints the allocation's id in the engine, the namespace or a task queue's name,
-and the read-out holds none of them. The runtime trusts the directories a request or a limits'
-file names: they are writable by the worker's user and by parties it trusts alone, and no command
-admits a request or a change from another party. Who may call `allocate` is the factory's.
+and the read-out holds none of them. The namespace is the one `TEMPORAL_NAMESPACE` names, and it
+stands ahead of the first change: no command creates one, and in a namespace the server does not
+hold no allocation stands. The directories a limits' file names are trusted as
+[docs/TRUST.md](docs/TRUST.md) states for those a request names, and no command admits a request
+or a change from another party. Who may call `allocate` is the factory's.
 
 ## What the runtime owns
 

@@ -11,7 +11,8 @@ signal, `change`, whose one JSON payload holds the limits' file's absolute
 path and text and the version it expects; a payload that does not read
 changes nothing, so no signal fails a task. The workflow takes no update,
 starts no activity or timer and never continues as new; its wait takes a
-token of its own, so a cancel request ends nothing. A query, `allocation`,
+token of its own, so a cancel request ends nothing, and a task with no time
+panics, which fails the task and not the run. A query, `allocation`,
 returns the record's read-out under the duty's cap on a query's answer.
 
 `allocate --file <f> --expect <n>` reads the file by the request's file
@@ -24,13 +25,15 @@ reads the record once, by the query with the reject condition "not open",
 through a handle of the id alone, all inside 15 seconds with the connection.
 It ends at 0 with `allocation: version <v>` where the read-out stands at n+1
 with the file's limits, compared as the read-out writes both
-(`record::standing`); at 3 with `no outcome in 15s; the same command again
-or allocation settles it` where it stands at n or nothing was read; and at 1
-with `expected version <n>, the allocation stands at version <v>` otherwise,
-no allocation read as version 0, or with `the allocation of this namespace
-has ended` where the query is rejected. A signal the engine refuses as
-reaching no run, or a signal with start it refuses under the reuse policy,
-leaves the read to say which; any other failure of a call is no outcome.
+(`record::read_back`); at 3 with `no outcome in 15s; the same command again
+or allocation settles it` where it stands at n or nothing was read, a failed
+connection and a paused run among them; and at 1 with `expected version <n>,
+the allocation stands at version <v>` otherwise, no allocation read as
+version 0, or with `the allocation of this namespace has ended` where the
+query is rejected for a closed run. A signal the engine refuses as reaching no
+run, or a signal with start it refuses under the reuse policy, leaves the read
+to say which; any other failure of a call is no outcome. The ends are one pure
+function of the read, the file's limits and `<n>` (`judged` in `src/main.rs`).
 
 `allocation --out <file>` reads the record by the same query inside 15
 seconds and writes it as `record` writes a duty's; with no allocation, an
@@ -49,5 +52,5 @@ allocation over a closed run the engine keeps.
 
 **What would change it:** a stop traced to the allocation's tasks on the
 duties' worker, which moves it to a task queue and a worker of its own (D2);
-a turn of the history, which a later ticket adds; or a caller that needs a change's end
-read behind a further accepted change.
+a turn of the history, which a later ticket adds; or a caller that needs a
+change's end read behind a further accepted change.

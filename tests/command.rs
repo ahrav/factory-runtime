@@ -1,5 +1,5 @@
-//! These tests exercise CLI validation before the command connects to Temporal, and a transfer
-//! that makes no connection.
+//! These tests exercise CLI validation before the command connects to Temporal, and a transfer,
+//! an allocation's change and its read-out that make no connection.
 
 mod common;
 
@@ -189,30 +189,40 @@ fn worker_refuses_a_holders_file_it_cannot_read_at_its_start() {
     }
 }
 
+/// Runs the binary with `args` on the server at `address`, in the namespace `default`.
+fn run_at(address: std::net::SocketAddr, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_factory-runtime"))
+        .args(args)
+        .env("TEMPORAL_ADDRESS", address.to_string())
+        .env("TEMPORAL_NAMESPACE", "default")
+        .output()
+        .expect("run the binary")
+}
+
+/// A local address where nothing listens.
+fn nothing_listens() -> std::net::SocketAddr {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .and_then(|listener| listener.local_addr())
+        .expect("a free port")
+}
+
 /// `transfer` at a local port where nothing listens ends at 3 and says that the transfer has no
 /// outcome. Rejects a failed connection reported at 1, which reads as the update's refusal (the
 /// inline review's second finding).
 #[test]
 fn a_transfer_with_no_connection_ends_at_3_with_no_outcome() {
-    let address = std::net::TcpListener::bind("127.0.0.1:0")
-        .and_then(|listener| listener.local_addr())
-        .expect("a free port");
-    let output = Command::new(env!("CARGO_BIN_EXE_factory-runtime"))
-        .args(["transfer", "--request", "dashboard-update-1", "--to", "kai"])
-        .args(["--expect", "1"])
-        .env("TEMPORAL_ADDRESS", address.to_string())
-        .env("TEMPORAL_NAMESPACE", "default")
-        .output()
-        .expect("run the binary");
+    let args = ["transfer", "--request", "dashboard-update-1", "--to", "kai"];
+    let output = run_at(nothing_listens(), &[&args[..], &["--expect", "1"]].concat());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(3), "{stderr}");
     assert!(stderr.contains("the transfer has no outcome"), "{stderr}");
 }
 
-/// A limits' file that the reader refuses, for a bound of 0, ends `allocate` at 1 with the field's
-/// name, and a text that is no JSON object with no field named, each ahead of any connection: the
-/// server's address is a listener of the test's that takes no connection. Rejects an `allocate`
-/// that sends the change and leaves the refusal to the record, which ends at 3 or 0.
+/// A limits' file that the reader refuses, for a bound of 0, ends `allocate` at 1 with the file and
+/// the field's name, and a text that is no JSON object with the file and no field named, each
+/// ahead of any connection: the server's address is a listener of the test's, which no connection
+/// reaches. Rejects an `allocate` that sends the change and leaves the refusal to the record,
+/// which ends at 3 or 0.
 #[test]
 fn allocate_refuses_a_limits_file_by_the_field_name_with_no_connection() {
     let dir = TempDir::new();
@@ -223,18 +233,17 @@ fn allocate_refuses_a_limits_file_by_the_field_name_with_no_connection() {
         .set_nonblocking(true)
         .expect("a listener that does not block");
     let address = listener.local_addr().expect("the listener's address");
-    for (text, named) in [
-        (zero, Some("field `limits[0].held_at_most`")),
-        ("[1]", None),
-    ] {
+    let held = Some("field `limits[0].held_at_most`");
+    for (text, named) in [(zero, held), ("[1]", None)] {
         let file = dir.write("limits.json", text);
-        let output = Command::new(env!("CARGO_BIN_EXE_factory-runtime"))
-            .args(["allocate", "--file", file.to_str().expect("a UTF-8 path")])
-            .args(["--expect", "0"])
-            .env("TEMPORAL_ADDRESS", address.to_string())
-            .env("TEMPORAL_NAMESPACE", "default")
-            .output()
-            .expect("run the binary");
+        let args = [
+            "allocate",
+            "--file",
+            file.to_str().expect("a UTF-8 path"),
+            "--expect",
+            "0",
+        ];
+        let output = run_at(address, &args);
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(1), "{stderr}");
         assert!(
@@ -245,14 +254,14 @@ fn allocate_refuses_a_limits_file_by_the_field_name_with_no_connection() {
             Some(named) => assert!(stderr.contains(named), "{stderr}"),
             None => assert!(!stderr.contains("field `"), "{stderr}"),
         }
-        let accepted = listener.accept();
-        assert!(accepted.is_err(), "allocate opened a connection");
+        assert!(listener.accept().is_err(), "allocate opened a connection");
     }
 }
 
-/// `allocate` at a local port where nothing listens ends at 3 with the line of no outcome, and
-/// `allocation` there ends at 1 with nothing written. Rejects a failed connection read as the
-/// allocation's refusal of a change, at 1.
+/// `allocate` at a local port where nothing listens ends at 3 with the line of no outcome, for a
+/// change that expects version 0 and one that expects version 1, and `allocation` there ends at 1
+/// with nothing written. Rejects a failed connection read as the allocation's refusal of a change,
+/// at 1, also one read as no allocation, which a change that expects 1 would take for version 0.
 #[test]
 fn allocate_with_no_connection_ends_at_3_with_no_outcome() {
     let dir = TempDir::new();
@@ -260,36 +269,29 @@ fn allocate_with_no_connection_ends_at_3_with_no_outcome() {
         "limits.json",
         r#"{"version": 0, "instructions": "leads", "limits": []}"#,
     );
-    let address = std::net::TcpListener::bind("127.0.0.1:0")
-        .and_then(|listener| listener.local_addr())
-        .expect("a free port");
-    let out = dir.path().join("out.json");
-    let file = file.to_str().expect("a UTF-8 path");
-    let (allocate, allocation) = (
-        ["allocate", "--file", file, "--expect", "0"],
-        ["allocation", "--out", out.to_str().expect("a UTF-8 path")],
+    let (file, out) = (
+        file.to_str().expect("a UTF-8 path"),
+        dir.path().join("out.json"),
     );
-    let mut ended = Vec::new();
-    for args in [allocate.as_slice(), allocation.as_slice()] {
-        let output = Command::new(env!("CARGO_BIN_EXE_factory-runtime"))
-            .args(args)
-            .env("TEMPORAL_ADDRESS", address.to_string())
-            .env("TEMPORAL_NAMESPACE", "default")
-            .output()
-            .expect("run the binary");
-        ended.push((
-            output.status.code(),
-            String::from_utf8_lossy(&output.stderr).into_owned(),
-        ));
-    }
+    let address = nothing_listens();
     let line =
         "factory-runtime: no outcome in 15s; the same command again or allocation settles it\n";
-    assert_eq!((ended[0].0, ended[0].1.as_str()), (Some(3), line));
-    assert_eq!(ended[1].0, Some(1), "{}", ended[1].1);
+    for expect in ["0", "1"] {
+        let output = run_at(address, &["allocate", "--file", file, "--expect", expect]);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!((output.status.code(), stderr.as_ref()), (Some(3), line));
+    }
+    let output = run_at(
+        address,
+        &["allocation", "--out", out.to_str().expect("a UTF-8 path")],
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
     assert!(!out.exists());
 }
 
-/// The usage names the two commands of the allocation in their forms.
+/// The usage names the allocation's two commands in their forms. Rejects a usage that leaves
+/// either out.
 #[test]
 fn the_usage_names_the_allocation_s_two_commands() {
     let output = run(&["allocate"]);
@@ -304,8 +306,8 @@ fn the_usage_names_the_allocation_s_two_commands() {
 }
 
 /// A request whose `id` is the allocation's id in the engine is refused by `id` ahead of any
-/// connection, so no update of a request takes the allocation's id. Rejects an allocation's id
-/// that the rule of an `id` takes.
+/// connection, so no update of a request takes that id. Rejects an allocation's id that the rule
+/// of an `id` takes.
 #[test]
 fn a_request_of_the_allocation_s_id_is_refused_by_id() {
     let id = factory_runtime::workflow::ALLOCATION_ID;
