@@ -14,9 +14,8 @@ use factory_runtime::workflow::{send_change, Allocation, Change, ALLOCATION_ID, 
 use futures::StreamExt;
 use temporalio_client::WorkflowSignalOptions;
 use temporalio_common::data_converters::RawValue;
-use temporalio_common::protos::temporal::api::common::v1::{Payload, WorkflowExecution};
+use temporalio_common::protos::temporal::api::common::v1::Payload;
 use temporalio_common::protos::temporal::api::enums::v1::WorkflowTaskFailedCause;
-use temporalio_common::protos::temporal::api::workflowservice::v1::DeleteWorkflowExecutionRequest;
 
 /// The bound of each case, the stack case's bound of the specification of scaling (R9).
 const BOUND: Duration = Duration::from_secs(30);
@@ -76,6 +75,16 @@ fn refused(events: &[HistoryEvent]) -> bool {
     })
 }
 
+/// The task queue on which the run of `events` was started.
+fn queue(events: &[HistoryEvent]) -> &str {
+    match &events[0].attributes {
+        Some(Attributes::WorkflowExecutionStartedEventAttributes(start)) => {
+            &start.task_queue.as_ref().expect("a task queue").name
+        }
+        _ => panic!("the history opens with no start"),
+    }
+}
+
 impl Case {
     /// Starts the worker of the build `program`, which serves no duty.
     fn serve(&self, program: &Path) -> Process {
@@ -90,31 +99,6 @@ impl Case {
         let change = Change { path, text, expect };
         let sent = within(until, send_change(&self.client, &change)).await;
         assert_eq!(sent, Ok(()));
-    }
-
-    /// The task queue on which the allocation's run was started, where one stands.
-    async fn queue(&self, until: Instant) -> Option<String> {
-        let handle = self.client.get_workflow_handle::<Allocation>(ALLOCATION_ID);
-        let described = within(until, handle.describe(WorkflowDescribeOptions::default())).await;
-        described.ok().map(|run| run.task_queue().to_owned())
-    }
-
-    /// Deletes the allocation's run, where one stands, and waits until the engine holds none.
-    async fn delete(&self, until: Instant) {
-        let request = DeleteWorkflowExecutionRequest {
-            namespace: self.namespace.clone(),
-            workflow_execution: Some(WorkflowExecution {
-                workflow_id: ALLOCATION_ID.to_owned(),
-                ..Default::default()
-            }),
-        };
-        while self.queue(until).await.is_some() {
-            let mut client = self.client.clone();
-            let delete = client.delete_workflow_execution(tonic::Request::new(request.clone()));
-            // A deletion under way answers a further one with a refusal.
-            let _ = within(until, delete).await;
-            tokio::time::sleep(POLL).await;
-        }
     }
 
     /// The allocation's runs from `first` on, once no workflow task of the last one stands open.
@@ -133,13 +117,13 @@ impl Case {
 /// build's `allocate` starts the allocation, and its worker takes changes that expect another
 /// version, each a signal that changes nothing, until a task of its was handed the suggestion, and
 /// behind it a change that takes version 2; the record is read out and that worker is killed. The
-/// head's worker takes the run over: the next task, brought by one more change that changes
-/// nothing, turns it, and the read-out behind the turn equals the one ahead.
+/// head's worker takes the run over, also one that the earlier build started on the duties' queue:
+/// the next task, brought by one more change that changes nothing, turns it, the next run stands
+/// on the allocation's own queue, and the read-out behind the turn equals the one ahead.
 ///
 /// The case tells by the run alone whether one stands to take over. None does where the first
 /// build turns by itself, as the head's does where `./check.sh` hands the case no earlier program,
-/// nor where the earlier build started the allocation on another task queue than the head serves,
-/// which the case then deletes as a steward does, or started none. The case says so in one line,
+/// nor where the earlier build has no `allocate` and started none. The case says so in one line,
 /// and holds that a run turned by itself and that the read-out behind the turn equals the one
 /// ahead.
 ///
@@ -151,8 +135,8 @@ impl Case {
 ///
 /// Rejects a turn under no patch, whose replay turns at the earlier build's own first task with
 /// a suggestion and loses the version taken behind it, one under a patch of one name, which
-/// never turns such a run, a turn that drops the tells it did not read, and one that is not
-/// tried again.
+/// never turns such a run, one that leaves the next run on the duties' queue, a turn that drops
+/// the tells it did not read, and one that is not tried again.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_run_past_the_suggestion_turns_at_its_next_task_and_a_refused_turn_loses_no_tell() {
@@ -165,11 +149,9 @@ async fn a_run_past_the_suggestion_turns_at_its_next_task_and_a_refused_turn_los
     let args = ["allocate", "--file", "limits.json", "--expect", "0"];
     let program = earlier.as_deref().unwrap_or(head);
     let mut allocate = Process::start(program, "allocate", case.dir.path(), &case.namespace, &args);
-    allocate.wait(until).await;
     let mut none = "the first worker's build turned its run";
-    if case.queue(until).await.as_deref() != Some(ALLOCATION_QUEUE) {
-        none = "the earlier build started no allocation on the queue this build serves";
-        case.delete(until).await;
+    if !allocate.wait(until).await.success() {
+        none = "the earlier build started no allocation";
         drop(worker);
         worker = case.serve(head);
         case.change(0, until).await;
@@ -198,6 +180,7 @@ async fn a_run_past_the_suggestion_turns_at_its_next_task_and_a_refused_turn_los
         assert_eq!(turned.len(), 2, "the run did not turn at its next task");
         let tasks = |runs: &[Vec<_>]| count(&runs[0], EventType::WorkflowTaskCompleted);
         assert_eq!(tasks(&turned), tasks(&stood) + 1);
+        assert_eq!(queue(&turned[1]), ALLOCATION_QUEUE);
         assert_eq!(case.read_out("allocation", until).await, ahead);
     }
 

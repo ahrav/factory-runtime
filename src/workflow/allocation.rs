@@ -16,7 +16,9 @@
 //! The turn of the allocation's history: at a task that brings a change or a tell and at which the
 //! engine suggests a new history, the run continues as a new one under the same id, whose one
 //! input is the record whole in its carried form ([`Record::carry`]), so the engine's counts of a
-//! run's events and signals start again. The engine refuses a turn while a signal that the task
+//! run's events and signals start again. The new run stands on [`ALLOCATION_QUEUE`], also behind a
+//! run that an earlier build started on the duties' queue, which moves at its next turn and not at
+//! once. The engine refuses a turn while a signal that the task
 //! did not read waits, and the next task, which reads that signal as well, turns.
 
 use std::error::Error;
@@ -55,7 +57,7 @@ const CARRY_CAP: usize = 2_000_000;
 /// The task queue of the allocation alone: a worker that meets a read of a workflow it does not
 /// hold serves nothing more, so a new allocation's tasks stay off the duties' queue, which a
 /// worker of every build polls. The duties' worker holds one registration of the workflow, for a
-/// run that an earlier build of `main` left on that queue.
+/// run that an earlier build of `main` left on that queue, until its next turn.
 pub const ALLOCATION_QUEUE: &str = "factory-runtime-allocation";
 
 /// The allocation of one namespace.
@@ -111,7 +113,9 @@ impl Allocation {
             }
             if let Some(input) = ctx.state(|s| carried(&s.record)) {
                 if ctx.patched(&format!("{TURN}-{}", ctx.history_length())) {
-                    ctx.continue_as_new(input, ContinueAsNewOptions::default())?;
+                    let options =
+                        ContinueAsNewOptions::builder().task_queue(ALLOCATION_QUEUE.into());
+                    ctx.continue_as_new(input, options.build())?;
                 }
             }
         }
