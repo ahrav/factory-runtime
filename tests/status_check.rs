@@ -785,6 +785,28 @@ fn a_pin_of_another_form_is_named_in_the_line_that_says_why() {
     }
 }
 
+/// `--platform` with no kind says that it held the target to nothing, and changes neither another
+/// line nor the status: a reader who left the kinds out would take `current` for its target's. With
+/// a kind, the kind's own record is held to the target and no such line stands.
+#[test]
+fn a_target_with_no_kind_is_said_to_be_compared_with_no_record() {
+    let world = World::new();
+    let target = ["--platform", "Linux x86_64", "0.1.0", world.pin.as_str()];
+    let line = "platform: Linux x86_64, compared with no record: no kind is asked for\n";
+    for (state, status) in [("current", 0), ("withdrawn", 1)] {
+        world.table(&[world.release(state, "issue 7")], ANYONE);
+        let without = world.runs("", &target[2..], status);
+        for ((output, errors), (other, _)) in world.runs("", &target, status).iter().zip(&without) {
+            assert_eq!(output.matches(line).count(), 1, "{state}: {output}");
+            assert_eq!(&output.replace(line, ""), other, "{state}");
+            assert_eq!(errors, "", "{state}");
+        }
+        for (output, _) in world.runs("", &[&target[..], &["local checks"]].concat(), 1) {
+            assert!(!output.contains("platform: "), "{state}: {output}");
+        }
+    }
+}
+
 /// A call that names no pin or no view, or an option the check lacks or gives no value, prints one
 /// line on its standard error and nothing else.
 #[test]
