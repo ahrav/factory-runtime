@@ -11,7 +11,9 @@
 
 mod common;
 
-use factory_runtime::update::{applier_instruction, install_instruction, Request};
+use factory_runtime::update::{
+    applier_instruction, install_instruction, verifier_instruction, Request,
+};
 use std::fs;
 
 /// A file of the tree under test, by its path from the top directory.
@@ -88,5 +90,24 @@ fn the_contract_states_the_instruction_of_an_install() {
         states(&rendered, &request, 2),
         "docs/contract/v0.md states no instruction equal to the one an install hands the \
          applier:\n{rendered}"
+    );
+}
+
+/// The heading and paragraph of a read's instruction, which the worker hands the verifier's
+/// command ahead of the applier's list, are a text of part 4. The instruction quotes
+/// `(request <id>)` as it stands, so both sides take the request's id there. Rejects a document
+/// left as it was behind a change of the verifier's words, such as the side of the target that a
+/// read of `- found: absent` must read.
+#[test]
+fn the_contract_states_the_instruction_of_a_read() {
+    let request = shipped_request();
+    let rendered = verifier_instruction(&request).replace("<id>", request.id());
+    let (opening, _) = rendered
+        .split_once("\n\n- request: ")
+        .expect("the list follows");
+    assert!(
+        states(&format!("{opening}\n"), &request, 0),
+        "docs/contract/v0.md states no heading and paragraph equal to the ones a read hands the \
+         verifier:\n{opening}"
     );
 }

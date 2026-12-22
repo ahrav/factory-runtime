@@ -144,7 +144,10 @@ The example's verifier reads the dashboard once and ends its evidence with the l
 dashboard behind `> `. Over a dashboard that it may not read it writes its evidence, which states
 no finding, and ends at status 1. The worker's instruction to the
 verifier asks any `--verify` command for the same two items: `- found: absent` only where a
-complete read of the target finds no line that ends with `(request <id>)`, for every other
+complete read of the target finds no line that ends with `(request <id>)`, on a side of the
+target that would show a change which an applier of this request handed to it; over a side that
+can lag behind an applier's write, no finding and a status above 0 while the read does not show
+the line; for every other
 reading no finding at all and a status above 0, and a revision only where the read gave one;
 and each line copied from the target behind `> `, since a line of the evidence that begins
 `- revision: ` or `- found: ` is read as that item.
