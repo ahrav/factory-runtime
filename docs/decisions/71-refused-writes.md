@@ -24,13 +24,20 @@ schedule in the close. The engine never starts such an activity a second time, a
 alone lets a further one start. Inside its one attempt the activity rides out a write that the
 file system refuses ahead of the command's start: where the making of the attempt's directory
 or files fails by a system error that time can cure, or the start is refused for want of a
-resource, it makes them again 1 second later while the attempt's bound stands and the engine,
-by its answer to the attempt's heartbeat, still holds the attempt. No command has started, so
-nothing is repeated; where the bound comes first, the attempt fails as one whose command did not
-start, and the record counts it as any attempt. A name too long for the file system, a link
+resource, it makes them again 1 second later while the attempt's allowance stands, the time the
+engine allowed the attempt counted on the worker's monotonic clock from the hand-over of its
+work to a thread, which the stage's entry checks, and the engine, by its answer to the attempt's
+heartbeat, still holds the attempt, each asked ahead of each further making and behind each wait.
+No command has started, so nothing is repeated; where the allowance ends first, the attempt
+fails as one whose command did not start, and the record counts it as any attempt. One clock
+ends an attempt: a second clock, as the engine's deadline on the wall clock, would let a command
+start behind the end that the allowance sees. A name too long for the file system, a link
 where the runtime expects its directory, a program that does not stand or may not be run, and a
 command with no word end the attempt at once, the program and the reason standing in the
-attempt's output log where the command cannot start.
+attempt's output log where the command cannot start. A run that the runner lost behind its
+start, where the limit's timer did not start or the wait for its process failed, ends the
+attempt `unknown`, as one stopped at its limit: the lost command can still write, so no further
+application may start behind it.
 
 `request` waits no longer than the request's deadline and 12 seconds, counted from ahead of its
 start of the update, and ends at status 3 where the outcome is not known; the update goes on

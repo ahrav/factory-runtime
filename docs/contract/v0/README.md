@@ -1,9 +1,10 @@
 # The fixtures of the contract at `version` 0
 
-Request and result files that read as [the contract's document](../v0.md) states, for a party that
-writes a client of its own. `tests/formats.rs` holds each file to the runtime's own readers, in
-`each_fixture_of_the_contract_reads_as_its_place_says`, so a reader in another language can be
-held to the same files.
+Request, result and limits' files that read as [the contract's document](../v0.md) states, for a
+party that writes a client of its own. `tests/formats.rs` holds each file to the runtime's own
+readers, in `each_fixture_of_the_contract_reads_as_its_place_says` and
+`each_limits_fixture_of_the_contract_reads_as_its_place_says`, so a reader in another language
+can be held to the same files.
 
 A file's place says how it reads:
 
@@ -12,6 +13,9 @@ A file's place says how it reads:
   field `<field>`, as parts 2 and 3 of the document state.
 - `request/not-an-object/` and `result/not-an-object/`: the reader refuses the file as no JSON
   object, with no field named.
+- `limits/accepted/`, `limits/refused/<field>/` and `limits/not-an-object/`: the same for the
+  limits' file of part 10, held by `each_limits_fixture_of_the_contract_reads_as_its_place_says`;
+  a field of an entry is named as `limits[<n>].<field>`, the first entry's `n` being 0.
 
 `request/accepted/` holds a request with its `owner` and `successor` and one with neither, whose
 address a holders file resolves.

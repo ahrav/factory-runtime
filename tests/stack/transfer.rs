@@ -10,9 +10,9 @@ use super::*;
 use serde_json::Value;
 use std::time::UNIX_EPOCH;
 
-/// How long a workflow task waits on a killed worker's sticky queue before another worker may
-/// take it, the SDK's default of 10 seconds, with a margin: the bound of each wait behind a
-/// killed worker.
+/// The bound of each wait behind a killed worker: the 10 seconds that a workflow task waited on a
+/// killed worker's sticky queue while the worker kept runs between tasks, with a margin. No
+/// worker of the cases keeps runs now (issue #122), so no task waits on such a queue.
 const STICKY: Duration = Duration::from_secs(15);
 
 impl Case {
@@ -40,17 +40,18 @@ impl Case {
         assert!(status.success(), "answer --as {name} ended with {status}");
     }
 
-    /// Starts `transfer` of the request `id` to `to` expecting `expect`; its output goes to
-    /// `transfer-<to>.log`.
+    /// Starts `transfer` of the request `id` to `to` expecting `expect`; its standard output goes
+    /// to `transfer-<to>.out.log` and its standard error to `transfer-<to>.log`.
     pub(super) fn transfer(&self, id: &str, to: &str, expect: u64) -> Process {
         let expect = expect.to_string();
         let args = ["transfer", "--request", id, "--to", to, "--expect", &expect];
         self.start(&format!("transfer-{to}"), &args)
     }
 
-    /// What the `transfer` command to `to` wrote.
+    /// What the `transfer` command to `to` wrote: its standard output, then its standard error.
     pub(super) fn said(&self, to: &str) -> String {
-        fs::read_to_string(self.path(&format!("transfer-{to}.log"))).expect("read the log")
+        let name = format!("transfer-{to}");
+        self.out(&name) + &self.log(&name)
     }
 
     pub(super) async fn history(&self, id: &str) -> Vec<HistoryEvent> {
@@ -351,15 +352,14 @@ fn time_of(event: &HistoryEvent) -> SystemTime {
 }
 
 /// Group 5's fixture: a first worker takes the acceptance, which arms the timers, and lays the
-/// owner's instruction, and is killed; the messages of `way` are sent, the timer's moment passes,
-/// and a second worker starts, whose first task holds a transfer to `kai` that expects the first
-/// version. It returns the record at rest behind the task, or none where the
+/// owner's instruction, and is killed; the messages of `way` are sent, its timers fire, and a
+/// second worker starts, whose first task holds a transfer to `kai` that expects version 1
+/// (2 for `Way::Behind`). It returns the record at rest behind the task, or none where the
 /// history does not show the timer's firing and the messages in that one task, which it
 /// reports: such a run does not count. A transfer that ends with no outcome, or one that expects
 /// the handoff's version and is refused, is no arrangement that was not shown: the case fails
 /// on it, as on any status but its way's behind the duty's deadline, read ahead of the history.
 async fn one_task(case: &mut Case, id: &str, way: Way, far: Instant) -> Option<Value> {
-    let (duty, deadline) = case.deadlines();
     case.instruction(id, "ada", far).await;
     case.reached(id, EventType::WorkflowTaskCompleted, 2, far)
         .await;
@@ -384,12 +384,14 @@ async fn one_task(case: &mut Case, id: &str, way: Way, far: Instant) -> Option<V
         Way::Duty | Way::Both => case.transfer(id, "kai", 1),
         Way::Behind => case.transfer(id, "kai", 2),
     };
-    let due = if way == Way::Both { deadline } else { duty };
-    case.sleep_behind_start(id, due, far).await;
+    let timers = if way == Way::Both { 2 } else { 1 };
+    // The worker starts behind the timers' firing: no task waits on the killed worker's own queue
+    // (issue #122), so a worker started at their moment can take the task ahead of the firing.
+    case.reached(id, EventType::TimerFired, timers, far).await;
     case.start_worker();
     let (status, answered_at) = ended(&mut transfer, far).await;
-    // No outcome in the call timeout is no arrangement: the task waits the sticky queue's 10
-    // seconds at most, inside that timeout's 15.
+    // No outcome in the call timeout is no arrangement: the worker starts behind the timers'
+    // firing and takes the task at once, inside that timeout's 15 seconds.
     let refused = i32::from(way != Way::Behind);
     assert_eq!(status.code(), Some(refused), "{}", case.said("kai"));
 
@@ -401,7 +403,6 @@ async fn one_task(case: &mut Case, id: &str, way: Way, far: Instant) -> Option<V
     let task = &events[from..to];
     let count = |kind| task.iter().filter(|e| e.event_type() == kind).count();
     let signals = usize::from(matches!(way, Way::AnswerFirst | Way::TransferFirst));
-    let timers = if way == Way::Both { 2 } else { 1 };
     let taken = |kind| {
         let at = events.iter().position(|e| e.event_type() == kind);
         at.is_some_and(|at| ends.iter().rposition(|&end| end < at) == Some(tasks))
@@ -835,7 +836,11 @@ impl Part {
                     )),
                 };
                 let build = WorkerDeploymentOptions::from_build_id("stack-part".to_owned());
-                let options = options.deployment_options(build).build();
+                // As the shipped worker, it keeps no run between tasks (issue #122).
+                let options = options
+                    .deployment_options(build)
+                    .max_cached_workflows(0_usize);
+                let options = options.build();
                 let until = async move {
                     while !stopped.load(Ordering::Relaxed) {
                         tokio::time::sleep(POLL).await;

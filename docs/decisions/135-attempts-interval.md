@@ -8,7 +8,10 @@ timer beside its deadlines (`attempt` in the read-out's `open`), which the drive
 starts every timer the record names. An end of `unknown` opens the next entry at once, and so
 does the read behind a failed application; the next application waits from that application's
 end. No action is open during the wait; a transfer, the handoff, a close or a fixed result drops
-it, a task reads both deadlines ahead of it, and the close's install and read take none. A spent
+it, a task reads both deadlines ahead of it, and the close's install and read take none. A
+record that waits keeps timers alone, so its work state reads `blocked`, the word that the entry
+"A factory's limits stand in one plain file, and an open duty has one of four work states"
+gives timers alone, until the wait's timer opens the attempt, which reads `active`. A spent
 install stays `moving` until a transfer, the handoff or the request's deadline, and an answer
 refused then says so. This changes the entry "The update counts its attempts, reads before it
 retries or replies, and closes behind a fence" on one point: the next attempt behind a failed
