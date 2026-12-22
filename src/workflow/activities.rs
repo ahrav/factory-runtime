@@ -2534,10 +2534,10 @@ mod tests {
 
     /// Four ends of an application's take behind a fault at its sync of index `at`, each with what
     /// the case does at that sync. An entry seen at the result's path ends the application though
-    /// its sync failed and the entry goes ahead of a further try; an attempt that the engine lets
+    /// its sync failed and the entry went meanwhile; an attempt that the engine lets
     /// go inside its take starts nothing behind it; a link that came to stand at `holds` ends the
     /// further try with nothing written behind it; and where the take made `x/y`, a further try
-    /// behind the failed sync of `x` syncs `x` again ahead of the applier. Rejects a riding-out
+    /// behind the failed sync of `x` syncs `x` again ahead of its link and of the applier. Rejects a riding-out
     /// that forgets what its earlier try saw or made, and one that asks the engine at waits alone.
     #[test]
     fn a_further_take_keeps_what_the_first_one_saw_and_made() {
@@ -2561,10 +2561,7 @@ mod tests {
             let (root, letting) = (dir.clone(), gone.clone());
             recorder::start(at, None);
             recorder::on(at.unwrap_or(0), move || match case {
-                "occupied" => drop(std::thread::spawn(move || {
-                    std::thread::sleep(MAKING_AGAIN / 2);
-                    fs::remove_file(root.join("result.json")).unwrap();
-                })),
+                "occupied" => fs::remove_file(root.join("result.json")).unwrap(),
                 "let-go" => letting.store(true, std::sync::atomic::Ordering::SeqCst),
                 "linked" => {
                     fs::rename(root.join("holds"), root.join("elsewhere")).unwrap();
@@ -2581,15 +2578,17 @@ mod tests {
             let ended = application_in(&command, &request, bound);
             let calls = recorder::take();
             let started = starts(&dir);
-            // The occupied case's thread ends ahead of the directory's removal.
-            std::thread::sleep(MAKING_AGAIN);
             fs::remove_dir_all(&dir).unwrap();
             assert_eq!(started, due, "{case}: {ended:?}");
             let staged = |c: &recorder::Call| c.path.starts_with(dir.join("holds")) && c.held;
             let written = calls.iter().skip(2).filter(|c| staged(c)).count();
             assert!(case != "linked" || written == 0, "a line behind the link");
-            let above = calls.iter().filter(|c| c.path == dir.join("x")).count();
-            assert!(case != "above" || above == 2, "{above} syncs of x");
+            // The further try syncs `x/y`, `x` and the directory that stood ahead of its link.
+            let at = |name: &str| calls.iter().skip(2).position(|c| c.path == dir.join(name));
+            let line = calls.iter().skip(2).position(|c| c.held);
+            let walk = ["x/y", "x", ""].map(at);
+            let ahead = walk.iter().all(|at| at.is_some() && *at < line);
+            assert!(case != "above" || ahead, "{walk:?} ahead of {line:?}");
         }
     }
 
