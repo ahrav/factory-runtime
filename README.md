@@ -75,7 +75,13 @@ space, so a script is named by a path free of blanks. It keeps no run of a workf
 each workflow task replays the update's history whole, at the tasks' own times, so an answer, a
 timer's end or an activity's end is judged in the task that reads it also where a read of the
 record reached a worker ahead of that task. The price is time on a long history, and the worker
-holds one update's run at a time, so its updates' tasks and reads take turns. On SIGTERM, SIGINT or
+holds one update's run at a time, so its updates' tasks and reads take turns. A turn costs the
+update's whole history, and an answer waits for its turn inside the duty's deadline, so an
+operator who moves many duties under large requests starts more workers. One host's figures:
+with 100 open updates whose duty was moved 60 times under a request of 192 KiB, histories of
+about 24 MiB, one worker ended about 12 tasks a second, a task waited 7 to 8 seconds at the
+median for its turn, and the example beside them failed at `assignment`; eight workers completed
+it in 13.6 seconds. On SIGTERM, SIGINT or
 SIGHUP it takes no new task, waits for the scripts it runs, reports them and ends at status 0, also
 where it was started with that signal ignored, as `nohup` starts it with SIGHUP, and it takes
 SIGCHLD from an inherited ignore, so that each script's process is left to its wait: a worker that
@@ -127,7 +133,10 @@ writing failed in each of its 3 attempts: a `request` that waited ends then at s
 line that begins `factory-runtime: request <id> ended with no reply`, and a result need not
 stand at the path. The owner `ada` finds an
 instruction in `assignments/ada/dashboard-update-1.md` and answers with the third command once it
-stands. While it waits for the instruction and while it waits for the reply, the script ends where
+stands. By hand, the owner answers inside the request's `duty_deadline_seconds`, 20 in the
+shipped request, or answers as the successor from `assignments/lin/<id>.md` with its
+`--authority 2`. While it waits for the instruction and while it waits for the reply, the script
+ends where
 the worker or `request` ends first: it asks for each of the two by a `kill -0` of its own, since a
 shell's `kill` of two processes can succeed while one of them lives. Its second trap turns a HUP,
 an INT or a TERM into an exit, since a shell such as dash ends on such a signal without its EXIT
@@ -303,7 +312,13 @@ request, option or variable changes it, and it says nothing of the update it sta
 ## The authority version and the transfer
 
     factory-runtime transfer --request dashboard-update-1 --to kai --expect 1
+    until grep -qx -- '- authority: 2' assignments/kai/dashboard-update-1.md 2>/dev/null; do sleep 1; done
     factory-runtime answer --request dashboard-update-1 --as kai --authority 2
+
+The wait between the transfer and kai's answer reads the line `- authority: 2` of kai's
+instruction and not the file's presence, since an instruction of an earlier version can stand at
+that path: the instruction is laid behind the version's install at the target, and an answer
+ahead of it counts for nothing; a script bounds the wait by the request's deadline.
 
 A duty has an authority version, 1 at the acceptance, with one holder. `transfer` hands the duty
 to `--to` where it stands at the version `--expect` names: the record raises the version by one
