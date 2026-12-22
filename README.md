@@ -483,8 +483,8 @@ name, is tried until its holder's deadline and no further. A reply's system erro
 not cure keeps the update open until it is ended from outside. While a result waits for its
 disk the duty is outside a safe pause. An update that v0.1.0 resolved from a holders file to a
 name of over 200 bytes replays on this build, as one run between the two showed; this build's
-worker refuses such a holders file at its start. An update that v0.1.0 moved by a transfer over
-an open application or an open verification, its install returned, does not replay on this build:
+worker refuses such a holders file at its start. An update that v0.1.0 moved by a transfer, at its
+assignment as over an open application or an open verification, does not replay on this build:
 [docs/UPGRADING.md](docs/UPGRADING.md) gives its signs and the way back. The record's timers are
 relative: the server counts
 each from the completion of the
