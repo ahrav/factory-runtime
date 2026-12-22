@@ -1,15 +1,15 @@
 //! The binary `factory-runtime`: the worker, the request, the answer, the transfer and the record
-//! of one dashboard update, and the reader of a checkpoint.
+//! of one dashboard update, and the writer and the reader of a checkpoint.
 
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::{Duration, SystemTime};
 
-use factory_runtime::checkpoint;
+use factory_runtime::checkpoint::{self, carry};
 use factory_runtime::connection::Error::Connect;
 use factory_runtime::connection::Target;
 use factory_runtime::update::{
@@ -35,7 +35,7 @@ use temporalio_common::worker::WorkerDeploymentOptions;
 use temporalio_sdk::{Runtime, Worker, WorkerOptions};
 use tokio::signal::unix::{signal, Signal, SignalKind};
 
-/// A working value: how long `record` waits for a worker to answer its query.
+/// A working value: how long `record` and `export` wait for a worker to answer each query.
 const RECORD_TIMEOUT: Duration = Duration::from_secs(15);
 /// A working value: how long `transfer` waits for its outcome. A workflow task that a killed
 /// worker had started waits out its timeout before another worker takes it; a worker of this
@@ -48,6 +48,7 @@ const USAGE: &str = "usage:
   factory-runtime answer --request <id> --as <name> [--authority <n>]
   factory-runtime transfer --request <id> --to <name> --expect <n>
   factory-runtime record --request <id> --out <file>
+  factory-runtime export --request <id> --to <dir>
   factory-runtime next --from <dir> [--at <time>]
   factory-runtime --help
 The server is the one TEMPORAL_ADDRESS names, in the namespace TEMPORAL_NAMESPACE names; the
@@ -73,6 +74,8 @@ counted.
 transfer: ends at 0 where the record took the next version and its holder, at 1 where the
 update refused it, and at 3 with no connection or no outcome in 15 seconds.
 record: writes the update's record as a worker returns it, and waits up to 15 seconds for one.
+export: writes the checkpoint directory --to names, which must not stand, at a safe pause of
+the update, and refuses outside one.
 next: reads the checkpoint directory --from names with no server and prints the next safe
 action at --at, a time of the form YYYY-MM-DDTHH:MM:SS.mmmZ, the present moment by default.";
 
@@ -135,6 +138,7 @@ async fn serve(args: &[&str]) -> Result<ExitCode, String> {
             transfer(id, name, n).await
         }
         (["record", "--request", id, "--out", out], _) => record(id, Path::new(out)).await,
+        (["export", "--request", id, "--to", to], _) => export(id, Path::new(to)).await,
         (other, _) => Ok(refuse_usage(&usage_fault(other))),
     }
 }
@@ -163,9 +167,11 @@ fn usage_fault(args: &[&str]) -> String {
         ["answer", ..] => "answer takes --request <id> --as <name> [--authority <n>]".to_owned(),
         ["transfer", ..] => "transfer takes --request <id> --to <name> --expect <n>".to_owned(),
         ["record", ..] => "record takes --request <id> --out <file>".to_owned(),
+        ["export", ..] => "export takes --request <id> --to <dir>".to_owned(),
         ["next", ..] => "next takes --from <dir> [--at <time>]".to_owned(),
         [other, ..] => format!(
-            "`{}` is none of the commands worker, request, answer, transfer, record and next",
+            "`{}` is none of the commands worker, request, answer, transfer, record, export \
+             and next",
             other.escape_debug()
         ),
     }
@@ -615,19 +621,7 @@ fn refusal(e: WorkflowUpdateError) -> Result<String, WorkflowUpdateError> {
 async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
     let name = out.file_name().ok_or("the --out path names no file")?;
     let (_, client) = connect().await?;
-    let handle = client.get_workflow_handle::<DashboardUpdate>(id);
-    let query = handle.query(DashboardUpdate::record, (), WorkflowQueryOptions::default());
-    let text = tokio::time::timeout(RECORD_TIMEOUT, query)
-        .await
-        .map_err(|_| format!("no worker gave the record of request {id} in {RECORD_TIMEOUT:?}"))?
-        .map_err(|e| match &e {
-            // A failed query reaches the client as an invalid argument with the handler's
-            // message; the server's own refusal of a query's arguments is printed bare as well.
-            WorkflowQueryError::Rpc(failed) if failed.code() == Code::InvalidArgument => {
-                format!("no record of request {id}: {}", failed.message())
-            }
-            _ => format!("no record of request {id}: {e}"),
-        })?;
+    let text = record_text(&client, id).await?;
     let request = factory_runtime::update::record::request_of(&text)
         .map_err(|e| format!("the record of request {id} carries no request that reads: {e}"))?;
     let named = request.is_result(out);
@@ -639,6 +633,52 @@ async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
         ));
     }
     replace(out, name, request.result(), &text).map(|()| ExitCode::SUCCESS)
+}
+
+/// The record of the request `id` as one query of its workflow returns it, inside
+/// `RECORD_TIMEOUT`; `record` and `export` take it by this function alone.
+async fn record_text(client: &Client, id: &str) -> Result<String, String> {
+    let handle = client.get_workflow_handle::<DashboardUpdate>(id);
+    let query = handle.query(DashboardUpdate::record, (), WorkflowQueryOptions::default());
+    tokio::time::timeout(RECORD_TIMEOUT, query)
+        .await
+        .map_err(|_| format!("no worker gave the record of request {id} in {RECORD_TIMEOUT:?}"))?
+        .map_err(|e| match &e {
+            // A failed query reaches the client as an invalid argument with the handler's
+            // message; the server's own refusal of a query's arguments is printed bare as well.
+            WorkflowQueryError::Rpc(failed) if failed.code() == Code::InvalidArgument => {
+                format!("no record of request {id}: {}", failed.message())
+            }
+            _ => format!("no record of request {id}: {e}"),
+        })
+}
+
+/// Writes the checkpoint of the request `id` at `to` by [`checkpoint::export`], which takes the
+/// record twice by [`record_text`] on one connection, made at the first read, so that a `to`
+/// that stands is refused ahead of any call of the server. It ends at status 0 with one line that
+/// names `to`, and above it with one line, where nothing new stands at `to` unless the line says
+/// that the set stands there. Every path of the export is derived from `to` resolved once, first.
+async fn export(id: &str, to: &Path) -> Result<ExitCode, String> {
+    let resolved = checkpoint::resolved(to)?;
+    let staging = checkpoint::staging(&resolved)?;
+    let mut client = None;
+    let read = async || {
+        if client.is_none() {
+            client = Some(connect().await?.1);
+        }
+        record_text(client.as_ref().expect("a connection"), id).await
+    };
+    checkpoint::export(&resolved, &staging, read, |_| false).await?;
+    let line = format!("request {id}: checkpoint {}", to.display());
+    announce(std::io::stdout().lock(), &line, &resolved)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Writes `line` and flushes it; where either fails, the error says that the set stands at `to`.
+fn announce(mut out: impl Write, line: &str, to: &Path) -> Result<(), String> {
+    let failed = "the set stands whole, and its line could not be written";
+    let written = writeln!(out, "{line}").and_then(|()| out.flush());
+    written.map_err(|e| format!("{}: {failed}: {e}", to.display()))
 }
 
 /// How many lookups [`replace`] makes of `out`, where an entry comes to stand behind each.
@@ -705,7 +745,7 @@ fn publish(out: &Path, name: &OsStr, result: &Path, text: &str) -> Result<bool, 
     tests::rival(out);
     let renamed = kept.is_some();
     let written = kept
-        .map_or(Ok(()), |kept| carry(&file, &kept))
+        .map_or(Ok(()), |kept| carry(&file, &kept, out).map(drop))
         .and_then(|()| file.write_all(text.as_bytes()))
         .map_err(|e| format!("{}: {e}", staged.display()))
         .and_then(|()| {
@@ -741,27 +781,6 @@ fn next(dir: &Path, at: Option<&str>) -> Result<ExitCode, String> {
         checkpoint::next(dir, || at.unwrap_or_else(SystemTime::now))?
     );
     Ok(ExitCode::SUCCESS)
-}
-
-/// Gives the staged `file` the access bits of `kept`, the file it replaces, and its group where
-/// the caller may give it; where the group stays another, that group has no more access than
-/// others have. Set-ID and sticky bits are left off, and an ACL is not carried.
-fn carry(file: &File, kept: &fs::Metadata) -> std::io::Result<()> {
-    if file.metadata()?.gid() != kept.gid() {
-        let _ = std::os::unix::fs::fchown(file, None, Some(kept.gid()));
-    }
-    let carried = file.metadata()?.gid() == kept.gid();
-    file.set_permissions(fs::Permissions::from_mode(access(kept.mode(), carried)))
-}
-
-/// The access bits of `mode`, its group's held to its others' where its group is not `carried`.
-fn access(mode: u32, carried: bool) -> u32 {
-    let bits = mode & 0o777;
-    if carried {
-        bits
-    } else {
-        bits & (!0o070 | bits << 3)
-    }
 }
 
 /// Connects to the server that the environment names and asks it for the namespace, and
@@ -837,7 +856,9 @@ fn words(flag: &str, command: &str) -> Result<Vec<String>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use factory_runtime::checkpoint::access;
     use std::cell::Cell;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
     thread_local!(static RIVAL: Cell<Option<u32>> = const { Cell::new(None) });
     thread_local!(static WATCHED: Cell<Option<std::path::PathBuf>> = const { Cell::new(None) });
@@ -1240,7 +1261,35 @@ mod tests {
         let meta = fs::metadata(&out).unwrap();
         fs::remove_dir_all(&dir).unwrap();
         assert_eq!((meta.mode() & 0o7777, meta.gid()), (0o640, group));
-        assert_eq!([access(0o640, false), access(0o674, false)], [0o600, 0o644]);
-        assert_eq!(access(0o2664, true), 0o664);
+        assert_eq!(access(0o640, false, false), 0o600);
+        assert_eq!(access(0o674, false, false), 0o644);
+        assert_eq!(access(0o2664, true, false), 0o664);
+    }
+
+    /// A writer that refuses its writes, or its flush alone, as a pipe whose reader has closed.
+    struct Closed(bool);
+
+    impl Write for Closed {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            let refused = Err(ErrorKind::BrokenPipe.into());
+            (!self.0).then_some(bytes.len()).map_or(refused, Ok)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(ErrorKind::BrokenPipe.into())
+        }
+    }
+
+    /// The success line is written whole; where its write or its flush fails, the error names the
+    /// directory and says the set stands. Rejects `println!`, which panics, and a line not flushed.
+    #[test]
+    fn a_success_line_that_cannot_be_written_says_the_set_stands() {
+        let mut written = Vec::new();
+        announce(&mut written, "request a: checkpoint d", Path::new("/x/d")).unwrap();
+        assert_eq!(written, b"request a: checkpoint d\n");
+        let line = "/x/d: the set stands whole, and its line could not be written: broken pipe";
+        for writes in [false, true] {
+            let failed = announce(Closed(writes), "request a: checkpoint d", Path::new("/x/d"));
+            assert_eq!(failed, Err(line.to_owned()));
+        }
     }
 }
