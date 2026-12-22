@@ -8,15 +8,16 @@
 //! the task's jobs, in which a task's signals stand ahead of its updates: the server sequences an
 //! update behind the history events of the task that takes it, and a replay rebuilds the updates
 //! from the events behind those. The driver hands the ends of timers and activities to the
-//! record last, starts what the record keeps open and waits for nothing else. Every wait and
-//! timeout is Temporal's, and each further attempt of an action on the target is an entry the
-//! record opens: each wait is a timer or an activity that the record names, and only
-//! the methods of [`Activities`] touch files and processes. A query, `record`, reads the record
-//! out whole and changes nothing.
+//! record last, starts what the record keeps open and waits for nothing else. Every wait, retry
+//! and timeout of the workflow is Temporal's, and each further attempt of an action on the target
+//! is an entry the record opens: each wait is a timer or an activity that the record names, and
+//! only the methods of [`Activities`] touch files and processes; inside one attempt of an action
+//! on the target, the activity itself waits a second between two makings of the attempt's files.
+//! A query, `record`, reads the record out whole and changes nothing.
 //!
 //! Both deadlines run from the workflow's start as the engine recorded it, so they include the
 //! wait for a worker to take the first task. A deadline counts by the task's time: a timer wakes
-//! the workflow at its due moment and decides nothing by itself. A timer takes no cancellation,
+//! the workflow where its duration ends as the server counts it, from the completion of the task that starts it, behind its due moment, and decides nothing by itself. A timer takes no cancellation,
 //! so a cancel request leaves both deadlines standing.
 //!
 //! A transfer is one update with no wait inside it. Its validator refuses at the door what the
@@ -28,18 +29,34 @@
 //! the start-to-close bound and a heartbeat timeout, with no retry of the engine's: the record
 //! counts the attempts and opens each one as an entry of its own, which the driver starts by its
 //! number. The close's install and read each run inside the close's bound from their schedule, so
-//! one that never starts ends there too. Laying an instruction and replying are the workflow's
-//! own writes and keep three engine attempts each: a laying that runs twice lays one file, and
-//! a reply that runs twice writes one result.
-//! The resolution tries to the request's deadline, and a miss takes no second attempt. An
-//! action that the record no longer names is left to run, and its end counts for nothing.
+//! one that never starts ends there too. Inside its attempt, a making of the attempt's directory
+//! or files that a system error refuses, where time can cure it, or a start refused for want of a
+//! resource, is made again a second apart while the attempt's allowance stands, the time the
+//! engine allowed it on the worker's monotonic clock, which the stage's entry checks, and the
+//! engine holds the attempt, as the answer to its heartbeat tells, each asked ahead of each
+//! further making and behind each wait: no command started, so nothing is repeated, and where the
+//! allowance ends first the attempt fails as one whose command did not start. A name
+//! too long for the file system, a link where the runtime expects its directory and a command
+//! that cannot start end the attempt at once.
 //!
-//! The worker sends SIGKILL to the process group of an applier or a verifier at its end and
-//! where it runs for 60 seconds, so a command that the signal ends holds its slot no longer than
-//! that, also behind a close's step that ended at its bound; an application stopped there ends
-//! `unknown`, since it can have changed the target in part. A process of a command's group takes
-//! no step of its own once the signal reaches it, and the worker waits for the
-//! command's own process alone.
+//! Laying an instruction, resolving an address and replying are the workflow's own writes, which
+//! the engine tries with no count of attempts within the deadline that bounds each
+//! ([`Record::bound`]): a laying to the duty's deadline while that deadline would hand the duty
+//! to the successor, any other laying and the resolution to the request's; the reply, whose equal
+//! retry counts as written, has no bound. A failure that every attempt would meet ends such an
+//! activity at once: a refusal of the request's rules, a holders file that names no holder of the
+//! address, an entry that stands at a publication's name, and a link where the runtime expects
+//! its directory; a system error on the runtime's own files is tried again. Where the engine ends
+//! the tries at their bound, the driver hands the record no end: the timer of that bound ends the
+//! stage or the holder's turn. An action that the record no longer names is left to run, and its
+//! end counts for nothing.
+//!
+//! The worker sends SIGKILL to the process group of an applier or a verifier at the command's
+//! end and where its command runs for 60 seconds, so a command that the signal ends runs no
+//! longer than that, also behind a close's step that ended at its bound; an application stopped
+//! there ends `unknown`, since it can have changed the target in part. A process of a command's
+//! group takes no step of its own once the signal reaches it, and the worker waits for the
+//! command's own process alone. The syncs behind a command have no bound of their own.
 
 mod activities;
 
@@ -64,7 +81,7 @@ use temporalio_common::protos::temporal::api::common::v1::Payload;
 use temporalio_common::{HasWorkflowDefinition, RetryPolicy};
 use temporalio_macros::{workflow, workflow_methods};
 use temporalio_sdk::{
-    ActivityCloseTimeouts, ActivityExecutionError, ActivityOptions, ApplicationFailure,
+    ActivityCloseTimeouts, ActivityExecutionError, ActivityOptions, ApplicationFailure, RetryState,
     SyncWorkflowContext, TimeoutType, TimerOptions, WaitConditionOptions,
     WorkflowCancellationToken, WorkflowContext, WorkflowContextView, WorkflowResult,
 };
@@ -131,8 +148,15 @@ pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(1);
 /// A working value: how long each step of the close, its install and its read, may take from
 /// its schedule.
 const CLOSE_STEP: Duration = Duration::from_secs(5);
-/// The engine's attempts of the workflow's own writes, `assign` and `reply`.
-const WRITE_ATTEMPTS: u32 = 3;
+/// Working values: the engine's wait ahead of the first retry of the workflow's own writes,
+/// which grows by `DOUBLING` at each further retry up to `RETRY_CAP`, and by `STEADY`, not at
+/// all, for the resolution of an address, whose attempts of `RESOLVE_TIMEOUT` are so tried to
+/// within one interval of the request's deadline.
+const FIRST_RETRY: Duration = Duration::from_secs(1);
+const RETRY_CAP: Duration = Duration::from_secs(30);
+const DOUBLING: f64 = 2.0;
+const STEADY: f64 = 1.0;
+/// A working value: how long one attempt of the resolution of an address may run.
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The most bytes of a read-out as the query's answer carries it, one JSON string. The pinned
@@ -210,12 +234,13 @@ impl DashboardUpdate {
 
     /// Drives the record until it keeps nothing open: the reply is sent also where the request's
     /// deadline passed. Where the reader refused the request's file, the workflow fails with the
-    /// reader's message before any activity starts.
+    /// reader's message before any activity starts, marked non-retryable: the refusal is the same
+    /// at every run.
     #[run]
     pub async fn run(ctx: &mut WorkflowContext<Self>) -> WorkflowResult<()> {
         let ctx = &*ctx;
         if let Some(refused) = ctx.state(|s| s.record.as_ref().err().cloned()) {
-            return Err(ApplicationFailure::new(refused).into());
+            return Err(ApplicationFailure::non_retryable(refused).into());
         }
         let mut started = Vec::new();
         let mut waiting = Vec::new();
@@ -225,13 +250,14 @@ impl DashboardUpdate {
             // An install comes from the live record alone: where a message of this task moved
             // the version on, the snapshot's install is one the record no longer names (panel
             // finding C4).
-            let named = record::open(&record::task(accepted, Vec::new(), at));
-            for action in named
+            let named = record::task(accepted, Vec::new(), at);
+            for action in record::open(&named)
                 .into_iter()
                 .filter(|a| !matches!(a, Open::Install { .. }))
             {
                 if action != Open::Answer {
-                    waiting.push((action.clone(), begin(ctx, &file, &action, at)));
+                    let bound = named.bound(&action);
+                    waiting.push((action.clone(), begin(ctx, &file, &action, bound, at)));
                 }
                 started.push(action);
             }
@@ -366,19 +392,21 @@ fn start_named<'a>(
     waiting: &mut Vec<(Open, Pending<'a>)>,
     at: SystemTime,
 ) -> Option<Vec<Open>> {
-    let (named, file) = ctx.state(|s| {
+    let (named, bounds, file) = ctx.state(|s| {
         let record = s.record.as_ref().ok()?;
-        Some((record::open(record), record.request().file().clone()))
+        let named = record::open(record);
+        let bounds: Vec<_> = named.iter().map(|action| record.bound(action)).collect();
+        Some((named, bounds, record.request().file().clone()))
     })?;
     // A timer that ended while the record still names it is started again for its due moment.
     started.retain(|action| {
         !matches!(action, Open::Timer { .. }) || waiting.iter().any(|(timer, _)| timer == action)
     });
-    for action in &named {
+    for (action, bound) in named.iter().zip(bounds) {
         if !started.contains(action) {
             started.push(action.clone());
             if *action != Open::Answer {
-                waiting.push((action.clone(), begin(ctx, &file, action, at)));
+                waiting.push((action.clone(), begin(ctx, &file, action, bound, at)));
             }
         }
     }
@@ -433,16 +461,27 @@ async fn next_task(
 }
 
 /// Starts `action` at the task's time `at` on the request's `file`, and returns its end as the
-/// record's event. An action on the target that ends with no report of its run, or that the
-/// runner stopped at its bound, ends `unknown`, a laying whose attempts are spent ends as failed,
-/// and the reply's failure stays an error, which ends the workflow.
+/// record's event. An action on the target runs as one attempt under bounds of its own, and ends
+/// `unknown` where it ended with no report of its run or the runner stopped it at its bound. A
+/// write of the workflow's own runs within `bound`, the due moment that the record which names it
+/// gives it: one that ended for good ends as failed, and the reply's failure stays an error,
+/// which ends the workflow, marked as one that no retry runs again where the reply's was, with the
+/// reply's failure as its cause. One whose tries the engine ended at its bound hands the record
+/// no end, and neither does one whose bound has come at `at`, which starts nothing, as a timeout
+/// of 0 would read as none: the timer of that bound, which the record names beside it, ends the
+/// stage or the holder's turn.
 fn begin<'a>(
     ctx: &'a WorkflowContext<DashboardUpdate>,
     file: &RequestFile,
     action: &Open,
+    bound: Option<SystemTime>,
     at: SystemTime,
 ) -> Pending<'a> {
     let file = file.clone();
+    if bound.is_some_and(|due| due <= at) {
+        return Box::pin(std::future::pending());
+    }
+    let options_at = |attempt| options(attempt, DOUBLING, bound, at);
     match action.clone() {
         Open::Timer { deadline, due } => {
             // A token of its own: a cancel request ends no deadline.
@@ -461,35 +500,17 @@ fn begin<'a>(
                 name: name.clone(),
                 version,
             };
-            let laid = ctx.execute_activity(Activities::assign, input, writes());
+            let laid =
+                ctx.execute_activity(Activities::assign, input, options_at(ACTIVITY_TIMEOUT));
             Box::pin(async move {
-                let ok = laid.await.is_ok();
+                let ok = handed(laid.await).await.is_ok();
                 Ok(Event::Laid { name, version, ok })
             })
         }
         Open::Resolve => {
-            // The tries end with the request's deadline, with no maximum of attempts. The
-            // request's timer counts to the same moment from this task, so the history can hold
-            // its firing and the resolution's timeout in either order; the task that takes either
-            // reads the request's deadline ahead of its ends, and the request's timer ends it.
-            let left = ctx.state(|s| {
-                let r = s.record.as_ref().ok()?;
-                let due = r.accepted_at() + Duration::from_secs(r.request().deadline_seconds());
-                due.duration_since(at).ok()
-            });
-            let timeouts = temporalio_sdk::ActivityCloseTimeouts::ScheduleAndStartToClose {
-                schedule_to_close: left.unwrap_or_default(),
-                start_to_close: RESOLVE_TIMEOUT,
-            };
-            let options = ActivityOptions::with_close_timeouts(timeouts).build();
+            let options = options(RESOLVE_TIMEOUT, STEADY, bound, at);
             let resolved = ctx.execute_activity(Activities::resolve, file, options);
-            Box::pin(async move {
-                Ok(match resolved.await {
-                    // Out of time: the request's deadline closes the assignment, not a miss.
-                    Err(e) if e.as_timeout().is_some() => Event::Due(record::Deadline::Request),
-                    ended => Event::Resolved(ended.ok()),
-                })
-            })
+            Box::pin(async move { Ok(Event::Resolved(handed(resolved.await).await.ok())) })
         }
         Open::Install {
             number,
@@ -526,13 +547,44 @@ fn begin<'a>(
                 answered_by,
                 ended,
             };
-            let replied = ctx.execute_activity(Activities::reply, reply, writes());
+            let replied =
+                ctx.execute_activity(Activities::reply, reply, options_at(ACTIVITY_TIMEOUT));
             Box::pin(async move {
-                replied.await?;
-                Ok(Event::Replied { ok: true })
+                match replied.await {
+                    // An end that no retry runs again fails the update so, its cause kept.
+                    Err(ActivityExecutionError::Failed(failed))
+                        if failed.retry_state() == RetryState::NonRetryableFailure =>
+                    {
+                        let message = failed.failure().message.clone();
+                        let cause = Box::new(IncomingError::Activity(failed));
+                        let failure = ApplicationFailure::builder(message).non_retryable(true);
+                        Err(failure.cause(cause).build().into())
+                    }
+                    replied => replied
+                        .map(|_| Event::Replied { ok: true })
+                        .map_err(Into::into),
+                }
             })
         }
         Open::Answer => Box::pin(std::future::pending()),
+    }
+}
+
+/// The end of an activity as the driver hands it to the record: none where the engine ended its
+/// tries at the activity's bound, whose timer the record names beside it. The server reports that
+/// end with the retry state `Timeout`, as the pinned server 1.32 does also for an attempt still
+/// queued or running at the bound. An end at a count of attempts, which only a history of an
+/// earlier build holds, stays the failure it was.
+async fn handed<T>(
+    end: Result<T, ActivityExecutionError>,
+) -> Result<T, Box<ActivityExecutionError>> {
+    match end {
+        Err(ActivityExecutionError::Failed(failed))
+            if failed.retry_state() == RetryState::Timeout =>
+        {
+            std::future::pending().await
+        }
+        end => end.map_err(Box::new),
     }
 }
 
@@ -593,14 +645,36 @@ fn reported<T: DeserializeOwned + 'static>(error: &ActivityExecutionError) -> Op
     }
 }
 
-/// The options of the workflow's own writes: the engine retries them.
-fn writes() -> ActivityOptions {
-    ActivityOptions::with_start_to_close_timeout(ACTIVITY_TIMEOUT)
-        .retry_policy(
-            RetryPolicy::builder()
-                .maximum_attempts(WRITE_ATTEMPTS)
-                .build(),
-        )
+/// The options of every activity, the one place of its retries: an attempt asks for `attempt`;
+/// the engine tries again with no count of attempts, 1 second behind the first and `growth` times
+/// as long behind each later one, up to 30 seconds; and where the record names a `bound`, the
+/// schedule-to-close timeout is the time from the task's time `at` to it, which ends the tries
+/// and cuts an attempt's timeout to what is left, so that the engine schedules no attempt behind
+/// that timeout. The server counts that timeout from its own record of the activity's
+/// scheduling, the worker's completion of the workflow task that schedules it, which a late task
+/// puts behind the record's `bound` by up to that task's timeout; the record's timer ends the
+/// stage, at the bound or behind it by the lag of the task that started the timer, since the
+/// server counts a timer, too, from the completion of that task.
+fn options(
+    attempt: Duration,
+    growth: f64,
+    bound: Option<SystemTime>,
+    at: SystemTime,
+) -> ActivityOptions {
+    let close = match bound {
+        Some(due) => ActivityCloseTimeouts::ScheduleAndStartToClose {
+            schedule_to_close: due.duration_since(at).unwrap_or_default(),
+            start_to_close: attempt,
+        },
+        None => ActivityCloseTimeouts::StartToClose(attempt),
+    };
+    let retries = RetryPolicy::builder()
+        .initial_interval(FIRST_RETRY)
+        .backoff_coefficient(growth)
+        .maximum_interval(RETRY_CAP)
+        .build();
+    ActivityOptions::with_close_timeouts(close)
+        .retry_policy(retries)
         .build()
 }
 

@@ -1,15 +1,15 @@
 //! The binary `factory-runtime`: the worker, the request, the answer, the transfer and the record
-//! of one dashboard update, and the reader of a checkpoint.
+//! of one dashboard update, and the writer and the reader of a checkpoint.
 
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::{Duration, SystemTime};
 
-use factory_runtime::checkpoint;
+use factory_runtime::checkpoint::{self, carry};
 use factory_runtime::connection::Error::Connect;
 use factory_runtime::connection::Target;
 use factory_runtime::update::{
@@ -20,7 +20,8 @@ use factory_runtime::workflow::{
     TASK_QUEUE,
 };
 use temporalio_client::errors::{
-    WorkflowInteractionError, WorkflowQueryError, WorkflowStartError, WorkflowUpdateError,
+    WorkflowGetResultError, WorkflowInteractionError, WorkflowQueryError, WorkflowStartError,
+    WorkflowUpdateError,
 };
 use temporalio_client::grpc::WorkflowService;
 use temporalio_client::tonic::Code;
@@ -35,7 +36,7 @@ use temporalio_common::worker::WorkerDeploymentOptions;
 use temporalio_sdk::{Runtime, Worker, WorkerOptions};
 use tokio::signal::unix::{signal, Signal, SignalKind};
 
-/// A working value: how long `record` waits for a worker to answer its query.
+/// A working value: how long `record` and `export` wait for a worker to answer each query.
 const RECORD_TIMEOUT: Duration = Duration::from_secs(15);
 /// A working value: how long `transfer` waits for its outcome. A workflow task that a killed
 /// worker had started waits out its timeout before another worker takes it; a worker of this
@@ -52,6 +53,7 @@ const USAGE: &str = "usage:
   factory-runtime answer --request <id> --as <name> [--authority <n>]
   factory-runtime transfer --request <id> --to <name> --expect <n>
   factory-runtime record --request <id> --out <file>
+  factory-runtime export --request <id> --to <dir>
   factory-runtime next --from <dir> [--at <time>]
   factory-runtime --help
 The server is the one TEMPORAL_ADDRESS names, in the namespace TEMPORAL_NAMESPACE names; the
@@ -66,21 +68,32 @@ command ends, and waits with no deadline for its own process alone, SIGCHLD igno
 application that failed or whose end the update did not see, the verifier reads the target once
 any install that is due has run and ahead of any further application, which runs only behind a
 read that found the change absent, and not at all behind an application of unknown end that no
-install fenced. Behind its connection, SIGTERM, SIGINT or SIGHUP drains the worker, and ahead of
-it each keeps its inherited disposition: the worker polls for no new task, though a standing poll
-can hand it one, waits for the commands
-it runs and ends at status 0. The worker reads the holders file once, at its start, and resolves
-from it the address of a request that names no owner and successor. A mode handed to a create
-call short of an owner bit the worker needs, by the umask its thread reports, fails the operation
-ahead of the entry.
-request: waits for the update's reply and prints its outcome with the result's path. Beside
-the result, the files of a failed application or verification stand under runs/<id>/, and any
-instruction that a failed assignment laid under assignments/.
+install fenced. Inside a run's attempt, a making of its files that the file system refuses for a
+while, or a start refused for want of a resource, is made again 1 second later while the
+attempt's allowance stands. A laying of an instruction, a resolution of an address or a reply
+that fails for a while, as where the file system refuses its write, is tried again until the
+deadline that bounds it, the reply's with no bound. Behind its connection, SIGTERM,
+SIGINT or SIGHUP drains the worker, and ahead of it each keeps its inherited
+disposition: the worker polls for no new task, though a standing poll can hand it
+one, waits for the commands it runs and ends at status 0. The worker reads the
+holders file once, at its start, and resolves from it the address of a request that names no
+owner and successor. A mode handed to a create call short of an owner bit the worker needs, by
+the umask its thread reports, fails the operation ahead of the entry.
+request: waits for the update's end up to the request's deadline and 12 seconds more and prints
+its outcome with the result's path: it ends at 0 where the result reads completed, at 1 where it
+reads failed, and at 3, no outcome of this run, where it started nothing, its start got no
+answer, its end was not seen inside its wait or the server gave no word of it to the wait, or
+the update ended with no result of its own; the update goes on behind it. A later request of the
+same file starts nothing and says how the update stands. Beside the result, the files of a
+failed application or verification stand under runs/<id>/, and any instruction that a failed
+assignment laid under assignments/.
 answer: prints that the server took the answer; the result's answered_by names whose answer
 counted.
 transfer: ends at 0 where the record took the next version and its holder, at 1 where the
 update refused it, and at 3 with no connection or no outcome in 15 seconds.
 record: writes the update's record as a worker returns it, and waits up to 15 seconds for one.
+export: writes the checkpoint directory --to names, which must not stand, at a safe pause of
+the update, and refuses outside one.
 next: reads the checkpoint directory --from names with no server and prints the next safe
 action at --at, a time of the form YYYY-MM-DDTHH:MM:SS.mmmZ, the present moment by default.";
 
@@ -103,10 +116,7 @@ fn main() -> ExitCode {
     };
     match ran {
         Ok(code) => code,
-        Err(message) => {
-            say(io::stderr(), &format!("factory-runtime: {message}"));
-            ExitCode::FAILURE
-        }
+        Err(message) => failed(args[0], &message),
     }
 }
 
@@ -143,8 +153,16 @@ async fn serve(args: &[&str]) -> Result<ExitCode, String> {
             transfer(id, name, n).await
         }
         (["record", "--request", id, "--out", out], _) => record(id, Path::new(out)).await,
+        (["export", "--request", id, "--to", to], _) => export(id, Path::new(to)).await,
         (other, _) => Ok(refuse_usage(&usage_fault(other))),
     }
+}
+
+/// Prints `message` and ends the failed `command`: `request` at `NO_OUTCOME`, since no outcome of
+/// its run stands where it fails, and every other command at 1.
+fn failed(command: &str, message: &str) -> ExitCode {
+    say(io::stderr(), &format!("factory-runtime: {message}"));
+    ExitCode::from(if command == "request" { NO_OUTCOME } else { 1 })
 }
 
 /// Writes `line` and a newline to `out`. A line that cannot be written, as to a full device, is
@@ -171,9 +189,11 @@ fn usage_fault(args: &[&str]) -> String {
         ["answer", ..] => "answer takes --request <id> --as <name> [--authority <n>]".to_owned(),
         ["transfer", ..] => "transfer takes --request <id> --to <name> --expect <n>".to_owned(),
         ["record", ..] => "record takes --request <id> --out <file>".to_owned(),
+        ["export", ..] => "export takes --request <id> --to <dir>".to_owned(),
         ["next", ..] => "next takes --from <dir> [--at <time>]".to_owned(),
         [other, ..] => format!(
-            "`{}` is none of the commands worker, request, answer, transfer, record and next",
+            "`{}` is none of the commands worker, request, answer, transfer, record, export \
+             and next",
             other.escape_debug()
         ),
     }
@@ -182,7 +202,9 @@ fn usage_fault(args: &[&str]) -> String {
 /// Registers the workflow and its activities on the task queue and runs until SIGTERM, SIGINT or
 /// SIGHUP reaches it behind its connection, then polls for no new task, though a standing poll
 /// can hand it one, waits for the activities it runs, reports them, which the engine refuses
-/// past an attempt's timeout, and ends at status 0. It reads the holders file at `holders` once,
+/// past an attempt's timeout, and ends at status 0. The limit bounds each command, an attempt
+/// has its allowance, and the syncs behind a command have no bound of their own. It reads the
+/// holders file at `holders` once,
 /// ahead of its connection, and ends above status 0 where the file cannot be read by its rules.
 /// It says on its standard error that it serves, ahead of its first poll, and that it stops, at
 /// the signal.
@@ -266,27 +288,28 @@ fn stop_signal(kind: SignalKind) -> Result<Signal, String> {
     signal(kind).map_err(|e| format!("no handler of a stop signal: {e}"))
 }
 
-/// `request` reads the file once, holds its paths to the runtime's directories and rejects an
-/// occupied result path before it starts the workflow with the file's path and text. Once the
-/// server took the start, it says so on its standard error. After the
-/// workflow closes, `request` returns status 0 if the result id matches the request id and the
-/// outcome is `completed`; behind a failed stage it names on its standard error where that
-/// stage's files stand. An update goes on where its `request` ends ahead of the reply, so no
-/// refusal of a second `request` tells the caller to take a new `id` while the first update may
-/// be open.
+/// `request` reads the file once and holds its paths to the runtime's directories. Where an entry
+/// stands at the result's path or the runs of its id stand beside the result, it starts nothing,
+/// ends at `NO_OUTCOME` and says so, ahead of any connection, and adds, where the server holds
+/// the update of its id, what the files do not tell: that it is open, or how it ended where no
+/// result of its own stands. Where the namespace holds an update of its id, it starts nothing and
+/// says whether that update is open or has ended. Else it starts the update by
+/// [`workflow::start`] with the file's path and text, says so on its standard error once the
+/// server took the start, and waits for its end, no longer than the request's deadline and
+/// `REPLY_MARGIN`; the wait holds nothing durable, and the update goes on behind the command's
+/// end. [`report`] says how the update stands. An update goes on where its `request` ends ahead
+/// of the reply, so no refusal of a second `request` tells the caller to take a new `id` while
+/// the first update may be open.
 async fn request(file: &Path) -> Result<ExitCode, String> {
     let request = Request::read(file)
         .and_then(|request| request.check_paths().map(|()| request))
         .map_err(|e| located(file, e))?;
-    let path = request.result();
-    match path.symlink_metadata() {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Ok(entry) => {
-            let readable = entry.is_file();
-            return Err(standing(path, readable, file, request.id()));
-        }
+    let (id, path) = (request.id(), request.result());
+    let standing = match path.symlink_metadata() {
+        Err(e) if e.kind() == ErrorKind::NotFound => None,
+        Ok(entry) => Some(standing(path, entry.is_file(), file, id)),
         Err(e) => return Err(format!("{}: {e}", path.display())),
-    }
+    };
     let runs = request.runs();
     // The runtime's directory `runs` is read without following a link ahead of its first use.
     if let Some(tree) = runs.parent() {
@@ -297,32 +320,45 @@ async fn request(file: &Path) -> Result<ExitCode, String> {
             return Err(format!("{}: the runs directory is a link", tree.display()));
         }
     }
-    // Absence alone lets the start go on, as at the result's path.
-    let looked = runs.symlink_metadata();
-    if let Some(e) = looked
-        .as_ref()
-        .err()
-        .filter(|e| e.kind() != ErrorKind::NotFound)
-    {
-        return Err(format!("{}: {e}", runs.display()));
-    }
-    if looked.is_ok() {
-        // Made from the files ahead of the connection, so it states no more than they show.
-        return Err(format!(
-            "{}: the runs of this id stand beside the result: an update of this id ran or runs \
-             from this directory, open or ended, and an id serves one update; where it is open, \
-             {}",
-            runs.display(),
-            stands(path)
-        ));
+    let standing = match standing {
+        Some(refused) => Some(refused),
+        // Absence alone lets the start go on, as at the result's path.
+        None => match runs.symlink_metadata() {
+            Err(e) if e.kind() == ErrorKind::NotFound => None,
+            // Made from the files ahead of the connection, so it states no more than they show.
+            Ok(_) => Some(format!(
+                "{}: the runs of this id stand beside the result: an update of this id ran or \
+                 runs from this directory, open or ended, and an id serves one update; where it \
+                 is open, {}",
+                runs.display(),
+                stands(path)
+            )),
+            // A lookup that fails refuses ahead of any connection, as one of the result's path does.
+            Err(e) => return Err(format!("{}: {e}", runs.display())),
+        },
+    };
+    if let Some(refused) = standing {
+        // The connection and the look behind it end inside one wait, so a server that stalls
+        // holds no refusal: behind the wait the refusal has no word of the update.
+        let look = async { heard(&connect().await.ok()?.1, &request).await };
+        let held = tokio::time::timeout(REPLY_MARGIN, look)
+            .await
+            .ok()
+            .flatten();
+        return Err(later(refused, held));
     }
     let (target, client) = connect().await?;
-    let handle = match workflow::start(&client, request.clone()).await {
-        Ok(handle) => handle,
-        Err(WorkflowStartError::AlreadyStarted { .. }) => {
+    let wait = Duration::from_secs(request.deadline_seconds()) + REPLY_MARGIN;
+    // The wait counts from the start of the update, as the request's deadline does.
+    let limit = tokio::time::Instant::now() + wait;
+    let start = workflow::start(&client, request.clone());
+    let handle = match tokio::time::timeout_at(limit, start).await {
+        Ok(Ok(handle)) => handle,
+        Ok(Err(WorkflowStartError::AlreadyStarted { .. })) => {
             return Err(seen(&client, &target, &request).await)
         }
-        Err(e) => return Err(format!("request {} did not start: {e}", request.id())),
+        Ok(Err(e)) => return Err(unstarted(id, Some(e))),
+        Err(_) => return Err(unstarted(id, None)),
     };
     let laid = match request.pair() {
         Some(pair) => format!(
@@ -338,54 +374,221 @@ async fn request(file: &Path) -> Result<ExitCode, String> {
     say(
         io::stderr(),
         &format!(
-            "factory-runtime: request {} started; it waits for its reply from a worker of the \
+            "factory-runtime: request {id} started; it waits for its reply from a worker of the \
              namespace {}, and where the owner's instruction is laid, {laid}",
-            request.id(),
             target.namespace,
         ),
     );
-    handle
-        .get_result(WorkflowGetResultOptions::default())
-        .await
-        .map_err(|e| format!("request {} ended with no reply: {e}", request.id()))?;
-    let result = UpdateResult::read(path).map_err(|e| located(path, e))?;
-    if result.id != request.id() {
-        return Err(format!(
-            "{}: the result names request {}",
-            path.display(),
-            result.id
-        ));
+    let end = handle.get_result(WorkflowGetResultOptions::default());
+    let end = tokio::time::timeout_at(limit, end).await.ok();
+    report(&request, end.map(|end| end.map(|_| ())), wait)
+}
+
+/// A working value: how long `request` waits for the update's end behind the request's deadline.
+const REPLY_MARGIN: Duration = Duration::from_secs(12);
+
+/// RPC codes outside `refused` leave the start outcome unknown: a transport or server fault can
+/// occur after the server accepts the start request. `None` is a start with no answer by the
+/// wait's limit.
+fn unstarted(id: &str, error: Option<WorkflowStartError>) -> String {
+    let refused = [
+        Code::InvalidArgument,
+        Code::NotFound,
+        Code::PermissionDenied,
+        Code::Unauthenticated,
+        Code::FailedPrecondition,
+        Code::Unimplemented,
+    ];
+    match error {
+        Some(WorkflowStartError::Rpc(status)) if refused.contains(&status.code()) => format!(
+            "request {id}: the server refused its start: {}",
+            status.code().description()
+        ),
+        Some(WorkflowStartError::PayloadConversion(_)) => {
+            format!("request {id} did not start: it could not be encoded for the server")
+        }
+        _ => format!(
+            "request {id}: no answer from the server to its start, so it may have started: a \
+             later request of this file says how it stands"
+        ),
     }
-    match result.outcome {
-        Outcome::Completed => {
+}
+
+/// The status of `request` where the update's outcome is not known yet.
+const NO_OUTCOME: u8 = 3;
+
+/// What `request` says of the update of `request` at the end of its wait of `wait`, from what
+/// stands at the result's path and the server's word, with none of the server's words: `end` is
+/// `None` where the wait reached its limit, and an error that is no end of the update is a
+/// failure to observe it. Behind an end, the result of the request's own id gives the line and
+/// the status, 0 where it reads `completed` and 1 where it reads `failed`, behind which it names
+/// on its standard error where the failed stage's files stand; with no such result it says what
+/// stands there as its error, which ends it at `NO_OUTCOME`. Where the wait saw no end by its
+/// limit, or the server gave no answer to the wait, it ends at `NO_OUTCOME`, says where the
+/// result stands or will stand, and starts nothing again.
+fn report(
+    request: &Request,
+    end: Option<Result<(), WorkflowGetResultError>>,
+    wait: Duration,
+) -> Result<ExitCode, String> {
+    let id = request.id();
+    match end {
+        None => {
+            let seconds = wait.as_secs();
+            let stands = standing_of(request).open(request);
             say(
                 io::stdout(),
                 &format!(
-                    "request {}: completed; result {}",
-                    result.id,
-                    path.display()
+                    "request {id}: started, and it may still be running: its end was not seen \
+                     inside its wait of {seconds} seconds; {stands}"
                 ),
             );
-            Ok(ExitCode::SUCCESS)
+            Ok(ExitCode::from(NO_OUTCOME))
         }
-        Outcome::Failed(stage) => {
-            let effect = result.effect.map(|e| format!(", effect {}", e.name()));
+        Some(Err(e)) if !e.is_workflow_outcome() => {
             say(
                 io::stdout(),
                 &format!(
-                    "request {}: failed at {}{}; result {}",
-                    result.id,
-                    stage.name(),
-                    effect.unwrap_or_default(),
-                    path.display()
+                    "request {id}: started, and it may still be running: the wait for its end got \
+                     no word of it from the server; `factory-runtime record --request {id} --out \
+                     <file>` shows how it stands, and {}",
+                    standing_of(request).open(request)
                 ),
             );
-            say(
-                io::stderr(),
-                &format!("factory-runtime: {}", reasons(&request, stage)),
-            );
-            Ok(ExitCode::FAILURE)
+            Ok(ExitCode::from(NO_OUTCOME))
         }
+        Some(ended) => {
+            let standing = standing_of(request);
+            let line = format!("request {id}: {}", standing.ended(request));
+            let (code, failed) = match standing {
+                Standing::Own(result) => match result.outcome {
+                    Outcome::Completed => (ExitCode::SUCCESS, None),
+                    Outcome::Failed(stage) => (ExitCode::FAILURE, Some(stage)),
+                },
+                _ => {
+                    // The innermost cause of a failure is the runtime's own word on it.
+                    if let Err(WorkflowGetResultError::Failed(failed)) = ended {
+                        let cause = std::iter::successors(Some(&*failed), |f| f.cause()).last();
+                        return Err(format!("{line}; {}", cause.unwrap_or(&failed)));
+                    }
+                    return Err(line);
+                }
+            };
+            say(io::stdout(), &line);
+            if let Some(stage) = failed {
+                say(
+                    io::stderr(),
+                    &format!("factory-runtime: {}", reasons(request, stage)),
+                );
+            }
+            Ok(code)
+        }
+    }
+}
+
+/// What stands at a request's result path.
+enum Standing {
+    /// The result of the request's own id.
+    Own(UpdateResult),
+    /// The result of another request, of that id.
+    Other(String),
+    /// An entry that reads as no result, or that cannot be read, with why.
+    Entry(String),
+    Nothing,
+}
+
+/// What stands at the result's path of `request`, read as `request` reads a result, and through
+/// the bound of [`RESULT_BYTES`]: of a regular file past it the read stops one byte behind the
+/// bound, and the file reads as no result.
+fn standing_of(request: &Request) -> Standing {
+    let path = request.result();
+    match path.symlink_metadata() {
+        Ok(entry) if entry.is_file() => {}
+        Ok(_) => return Standing::Entry("is not a regular file".to_owned()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Standing::Nothing,
+        Err(e) => return Standing::Entry(format!("cannot be read: {e}")),
+    }
+    let mut bytes = Vec::new();
+    let read = File::open(path).and_then(|file| {
+        io::Read::read_to_end(&mut io::Read::take(file, RESULT_BYTES + 1), &mut bytes)
+    });
+    match read {
+        Ok(_) if bytes.len() as u64 > RESULT_BYTES => {
+            return Standing::Entry(format!(
+                "reads as no result: it holds more than {RESULT_BYTES} bytes"
+            ));
+        }
+        Ok(_) => {}
+        Err(e) => return Standing::Entry(format!("cannot be read: {e}")),
+    }
+    match UpdateResult::parse(&bytes) {
+        Ok(result) if result.id == request.id() => Standing::Own(result),
+        Ok(result) => Standing::Other(result.id),
+        Err(_) => Standing::Entry("reads as no result".to_owned()),
+    }
+}
+
+impl Standing {
+    /// How an update that ended stands: its result's line, or that it has none.
+    fn ended(&self, request: &Request) -> String {
+        let path = request.result().display();
+        match self {
+            Standing::Own(result) => match result.outcome {
+                Outcome::Completed => format!("completed; result {path}"),
+                Outcome::Failed(stage) => {
+                    let effect = result.effect.map(|e| format!(", effect {}", e.name()));
+                    let effect = effect.unwrap_or_default();
+                    format!("failed at {}{effect}; result {path}", stage.name())
+                }
+            },
+            Standing::Other(other) => {
+                format!("ended with no result of its own: {path} is the result of request {other}")
+            }
+            Standing::Entry(why) => {
+                format!("ended with no result of its own: the entry at {path} {why}")
+            }
+            Standing::Nothing => format!("ended with no result: nothing stands at {path}"),
+        }
+    }
+
+    /// Where the result of an update that is open stands or will stand.
+    fn open(&self, request: &Request) -> String {
+        let path = request.result().display();
+        match self {
+            Standing::Own(_) => format!("its result stands at {path}"),
+            _ => format!("its result will stand at {path}"),
+        }
+    }
+}
+
+/// What the server's word on the update of the request's id adds to a refusal that the files
+/// made: that it is open, with where its result stands or will stand, or how it ended where no
+/// result of its own stands, which the refusal's line tells already where one does.
+/// `heard` returns `None` where `describe` fails, times out after `REPLY_MARGIN` or tells neither.
+async fn heard(client: &Client, request: &Request) -> Option<String> {
+    let handle = client.get_workflow_handle::<DashboardUpdate>(request.id());
+    let described = handle.describe(WorkflowDescribeOptions::default());
+    let described = tokio::time::timeout(REPLY_MARGIN, described)
+        .await
+        .ok()?
+        .ok()?;
+    let standing = standing_of(request);
+    match (open(described.raw())?, &standing) {
+        (true, _) => Some(format!(
+            "the update of this id is open, and {}",
+            standing.open(request)
+        )),
+        (false, Standing::Own(_)) => None,
+        (false, _) => Some(format!("the update of this id {}", standing.ended(request))),
+    }
+}
+
+/// The refusal of a later request of a file, `refused`, with what the server's word on the
+/// update of its id adds, where it adds anything.
+fn later(refused: String, held: Option<String>) -> String {
+    match held {
+        Some(held) => format!("{refused}; {held}"),
+        None => refused,
     }
 }
 
@@ -421,15 +624,14 @@ fn standing(path: &Path, readable: bool, file: &Path, id: &str) -> String {
 }
 
 /// The refusal of a request whose id the namespace has seen. The server refuses the start alike
-/// for an open update and an ended one, so one question asks which; where it gets no answer, the
-/// refusal says open or ended.
+/// for an open update and an ended one, so one question asks which, inside `REPLY_MARGIN`;
+/// where it gets no answer in that time, the refusal says open or ended.
 async fn seen(client: &Client, target: &Target, request: &Request) -> String {
     let id = request.id();
-    let described = client
-        .get_workflow_handle::<DashboardUpdate>(id)
-        .describe(WorkflowDescribeOptions::default())
-        .await
-        .ok();
+    let handle = client.get_workflow_handle::<DashboardUpdate>(id);
+    let described = handle.describe(WorkflowDescribeOptions::default());
+    let described = tokio::time::timeout(REPLY_MARGIN, described).await;
+    let described = described.ok().and_then(Result::ok);
     let reply = described.as_ref().map(|described| described.raw());
     refused(&target.namespace, id, request.result(), reply)
 }
@@ -626,19 +828,7 @@ fn refusal(e: WorkflowUpdateError) -> Result<String, WorkflowUpdateError> {
 async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
     let name = out.file_name().ok_or("the --out path names no file")?;
     let (_, client) = connect().await?;
-    let handle = client.get_workflow_handle::<DashboardUpdate>(id);
-    let query = handle.query(DashboardUpdate::record, (), WorkflowQueryOptions::default());
-    let text = tokio::time::timeout(RECORD_TIMEOUT, query)
-        .await
-        .map_err(|_| format!("no worker gave the record of request {id} in {RECORD_TIMEOUT:?}"))?
-        .map_err(|e| match &e {
-            // A failed query reaches the client as an invalid argument with the handler's
-            // message; the server's own refusal of a query's arguments is printed bare as well.
-            WorkflowQueryError::Rpc(failed) if failed.code() == Code::InvalidArgument => {
-                format!("no record of request {id}: {}", failed.message())
-            }
-            _ => format!("no record of request {id}: {e}"),
-        })?;
+    let text = record_text(&client, id).await?;
     let request = factory_runtime::update::record::request_of(&text)
         .map_err(|e| format!("the record of request {id} carries no request that reads: {e}"))?;
     let named = request.is_result(out);
@@ -669,6 +859,52 @@ async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
         return Err(format!("{}: {reserved}", out.display()));
     }
     replace(out, name, request.result(), &text).map(|()| ExitCode::SUCCESS)
+}
+
+/// The record of the request `id` as one query of its workflow returns it, inside
+/// `RECORD_TIMEOUT`; `record` and `export` take it by this function alone.
+async fn record_text(client: &Client, id: &str) -> Result<String, String> {
+    let handle = client.get_workflow_handle::<DashboardUpdate>(id);
+    let query = handle.query(DashboardUpdate::record, (), WorkflowQueryOptions::default());
+    tokio::time::timeout(RECORD_TIMEOUT, query)
+        .await
+        .map_err(|_| format!("no worker gave the record of request {id} in {RECORD_TIMEOUT:?}"))?
+        .map_err(|e| match &e {
+            // A failed query reaches the client as an invalid argument with the handler's
+            // message; the server's own refusal of a query's arguments is printed bare as well.
+            WorkflowQueryError::Rpc(failed) if failed.code() == Code::InvalidArgument => {
+                format!("no record of request {id}: {}", failed.message())
+            }
+            _ => format!("no record of request {id}: {e}"),
+        })
+}
+
+/// Writes the checkpoint of the request `id` at `to` by [`checkpoint::export`], which takes the
+/// record twice by [`record_text`] on one connection, made at the first read, so that a `to`
+/// that stands is refused ahead of any call of the server. It ends at status 0 with one line that
+/// names `to`, and above it with one line, where nothing new stands at `to` unless the line says
+/// that the set stands there. Every path of the export is derived from `to` resolved once, first.
+async fn export(id: &str, to: &Path) -> Result<ExitCode, String> {
+    let resolved = checkpoint::resolved(to)?;
+    let staging = checkpoint::staging(&resolved)?;
+    let mut client = None;
+    let read = async || {
+        if client.is_none() {
+            client = Some(connect().await?.1);
+        }
+        record_text(client.as_ref().expect("a connection"), id).await
+    };
+    checkpoint::export(&resolved, &staging, read, |_| false).await?;
+    let line = format!("request {id}: checkpoint {}", to.display());
+    announce(std::io::stdout().lock(), &line, &resolved)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Writes `line` and flushes it; where either fails, the error says that the set stands at `to`.
+fn announce(mut out: impl Write, line: &str, to: &Path) -> Result<(), String> {
+    let failed = "the set stands whole, and its line could not be written";
+    let written = writeln!(out, "{line}").and_then(|()| out.flush());
+    written.map_err(|e| format!("{}: {failed}: {e}", to.display()))
 }
 
 /// How many lookups [`replace`] makes of `out`, where an entry comes to stand behind each.
@@ -735,7 +971,7 @@ fn publish(out: &Path, name: &OsStr, result: &Path, text: &str) -> Result<bool, 
     tests::rival(out);
     let renamed = kept.is_some();
     let written = kept
-        .map_or(Ok(()), |kept| carry(&file, &kept))
+        .map_or(Ok(()), |kept| carry(&file, &kept, out).map(drop))
         .and_then(|()| file.write_all(text.as_bytes()))
         .map_err(|e| format!("{}: {e}", staged.display()))
         .and_then(|()| {
@@ -771,27 +1007,6 @@ fn next(dir: &Path, at: Option<&str>) -> Result<ExitCode, String> {
         checkpoint::next(dir, || at.unwrap_or_else(SystemTime::now))?
     );
     Ok(ExitCode::SUCCESS)
-}
-
-/// Gives the staged `file` the access bits of `kept`, the file it replaces, and its group where
-/// the caller may give it; where the group stays another, that group has no more access than
-/// others have. Set-ID and sticky bits are left off, and an ACL is not carried.
-fn carry(file: &File, kept: &fs::Metadata) -> std::io::Result<()> {
-    if file.metadata()?.gid() != kept.gid() {
-        let _ = std::os::unix::fs::fchown(file, None, Some(kept.gid()));
-    }
-    let carried = file.metadata()?.gid() == kept.gid();
-    file.set_permissions(fs::Permissions::from_mode(access(kept.mode(), carried)))
-}
-
-/// The access bits of `mode`, its group's held to its others' where its group is not `carried`.
-fn access(mode: u32, carried: bool) -> u32 {
-    let bits = mode & 0o777;
-    if carried {
-        bits
-    } else {
-        bits & (!0o070 | bits << 3)
-    }
 }
 
 /// Connects to the server that the environment names and asks it for the namespace, and
@@ -867,7 +1082,159 @@ fn words(flag: &str, command: &str) -> Result<Vec<String>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use factory_runtime::checkpoint::access;
     use std::cell::Cell;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use temporalio_client::tonic;
+
+    /// A transport or server fault can occur after the server accepts the start request: a start
+    /// with no answer, or refused, ends `request` at 3, a failure of another command at 1. Rejects
+    /// a `request` that ends it at 1, read as failed by a caller who starts the change again.
+    #[test]
+    fn a_start_whose_code_judges_no_request_may_have_started() {
+        let said = |status| unstarted("update-7", Some(WorkflowStartError::Rpc(status)));
+        let unknown = [
+            tonic::Status::unknown("the response ended with no status"),
+            tonic::Status::internal("the stream was reset"),
+            tonic::Status::aborted("aborted"),
+            tonic::Status::unavailable("the connection was reset"),
+        ];
+        for status in unknown {
+            let line = said(status);
+            assert!(line.contains("so it may have started"), "{line}");
+        }
+        let unanswered = unstarted("update-7", None);
+        assert!(
+            unanswered.contains("so it may have started"),
+            "{unanswered}"
+        );
+        assert_eq!(failed("request", &unanswered), ExitCode::from(3));
+        assert_eq!(failed("answer", "not delivered"), ExitCode::FAILURE);
+        let refusals = [
+            tonic::Status::invalid_argument("bad"),
+            tonic::Status::not_found("no namespace"),
+            tonic::Status::permission_denied("denied"),
+        ];
+        for status in refusals {
+            let line = said(status);
+            assert!(line.contains("the server refused its start"), "{line}");
+            assert_eq!(failed("request", &line), ExitCode::from(3));
+        }
+    }
+
+    /// `request` tells an end of the update from a failure to observe it. Behind an end it reads
+    /// the result's path: no result there, or another request's result with its id, ends it at 3
+    /// by `failed`, its own result at 0 or 1 by the outcome. Behind a transport error of the wait,
+    /// and at the wait's limit, it ends at 3, the outcome not known, whatever stands at the path.
+    /// Rejects a `request` that reads the server's silence as an end with no reply, which an
+    /// outside reader's run showed while the update went on to complete (issue 33's row C31).
+    #[test]
+    fn request_tells_an_end_of_the_update_from_no_answer_to_its_wait() {
+        let dir =
+            std::env::temp_dir().join(format!("factory-runtime-report-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let text = r#"{"version": 0, "id": "update-7", "scope": "reports", "responsibility": "board",
+            "target": "board", "change": "Add a row",
+            "owner": "ada", "successor": "lin", "duty_deadline_seconds": 5,
+            "deadline_seconds": 30, "result": "result.json"}"#;
+        fs::write(dir.join("request.json"), text).unwrap();
+        let request = Request::read(&dir.join("request.json")).unwrap();
+        let wait = Duration::from_secs(42);
+        use temporalio_common::data_converters::{
+            FailureConverter, SerializationContextData as Context,
+        };
+        use temporalio_common::protos::temporal::api::failure::v1::Failure;
+        let mut failed = Failure::application_failure("Workflow failed".into(), false);
+        let cause = Failure::application_failure("/r: File name too long".into(), false);
+        failed.cause = Some(Box::new(cause));
+        let decode = temporalio_common::data_converters::DefaultFailureConverter::default();
+        let ended = move || {
+            let decoded = decode.to_error(failed.clone(), &Default::default(), &Context::None);
+            Some(Err(WorkflowGetResultError::Failed(decoded.unwrap().into())))
+        };
+        let silent = || {
+            let reset = tonic::Status::unavailable("the connection was reset");
+            Some(Err(WorkflowGetResultError::Rpc(reset)))
+        };
+        let nothing = report(&request, ended(), wait).expect_err("no result");
+        let unobserved = report(&request, silent(), wait);
+        let limit = report(&request, None, wait);
+        let result = |id: &str, outcome: &str| {
+            let failed = match outcome {
+                "failed" => r#", "failed_stage": "assignment""#,
+                _ => r#", "answered_by": "ada", "evidence": "/evidence.md""#,
+            };
+            let text = format!(
+                r#"{{"version": 0, "id": "{id}", "outcome": "{outcome}"{failed}, "live_adoption": "pending"}}"#
+            );
+            fs::write(dir.join("result.json"), text).unwrap();
+        };
+        result("update-8", "completed");
+        let other = report(&request, ended(), wait).expect_err("another's result");
+        let other_unobserved = report(&request, silent(), wait);
+        result("update-7", "completed");
+        let completed = report(&request, Some(Ok(())), wait);
+        // An update whose workflow failed behind a completed result of its own id, as where the
+        // reply ended at once at such a result that stood there, ends at 0 by the result.
+        let failed_workflow = report(&request, ended(), wait);
+        result("update-7", "failed");
+        let failed = report(&request, ended(), wait);
+        // `report` classifies `result.json` by its directory entry type even when the symlink
+        // points to the request's own completed result.
+        result("update-7", "completed");
+        fs::rename(dir.join("result.json"), dir.join("elsewhere.json")).unwrap();
+        std::os::unix::fs::symlink(dir.join("elsewhere.json"), dir.join("result.json")).unwrap();
+        let linked = report(&request, ended(), wait).expect_err("a link");
+        assert!(linked.contains("is not a regular file"), "{linked}");
+        // `report` rejects the FIFO at `result.json` even when no writer connects and leaves the
+        // FIFO in place.
+        fs::remove_file(dir.join("result.json")).unwrap();
+        let made = std::process::Command::new("mkfifo")
+            .arg(dir.join("result.json"))
+            .status()
+            .unwrap();
+        assert!(made.success(), "mkfifo ended with {made}");
+        let (sent, got) = std::sync::mpsc::channel();
+        let reading = request.clone();
+        std::thread::spawn(move || sent.send(report(&reading, ended(), wait)));
+        let fifo = got.recv_timeout(Duration::from_secs(10));
+        let fifo = fifo.expect("report ends over a FIFO").expect_err("a FIFO");
+        let stays = fs::symlink_metadata(dir.join("result.json")).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        let entry = format!(
+            "the entry at {} is not a regular file",
+            dir.join("result.json").display()
+        );
+        assert!(fifo.contains(&entry), "{fifo}");
+        assert!(std::os::unix::fs::FileTypeExt::is_fifo(&stays.file_type()));
+        assert!(
+            nothing.contains("ended with no result: nothing stands at"),
+            "{nothing}"
+        );
+        assert!(nothing.ends_with("; /r: File name too long"), "{nothing}");
+        assert!(
+            other.contains("is the result of request update-8"),
+            "{other}"
+        );
+        let codes = [
+            unobserved,
+            limit,
+            other_unobserved,
+            completed,
+            failed_workflow,
+            failed,
+        ];
+        let three = ExitCode::from(3);
+        let expected = [
+            three,
+            three,
+            three,
+            ExitCode::SUCCESS,
+            ExitCode::SUCCESS,
+            ExitCode::FAILURE,
+        ];
+        assert_eq!(codes.map(Result::unwrap), expected);
+    }
 
     thread_local!(static RIVAL: Cell<Option<u32>> = const { Cell::new(None) });
     thread_local!(static WATCHED: Cell<Option<std::path::PathBuf>> = const { Cell::new(None) });
@@ -1270,7 +1637,35 @@ mod tests {
         let meta = fs::metadata(&out).unwrap();
         fs::remove_dir_all(&dir).unwrap();
         assert_eq!((meta.mode() & 0o7777, meta.gid()), (0o640, group));
-        assert_eq!([access(0o640, false), access(0o674, false)], [0o600, 0o644]);
-        assert_eq!(access(0o2664, true), 0o664);
+        assert_eq!(access(0o640, false, false), 0o600);
+        assert_eq!(access(0o674, false, false), 0o644);
+        assert_eq!(access(0o2664, true, false), 0o664);
+    }
+
+    /// A writer that refuses its writes, or its flush alone, as a pipe whose reader has closed.
+    struct Closed(bool);
+
+    impl Write for Closed {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            let refused = Err(ErrorKind::BrokenPipe.into());
+            (!self.0).then_some(bytes.len()).map_or(refused, Ok)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(ErrorKind::BrokenPipe.into())
+        }
+    }
+
+    /// The success line is written whole; where its write or its flush fails, the error names the
+    /// directory and says the set stands. Rejects `println!`, which panics, and a line not flushed.
+    #[test]
+    fn a_success_line_that_cannot_be_written_says_the_set_stands() {
+        let mut written = Vec::new();
+        announce(&mut written, "request a: checkpoint d", Path::new("/x/d")).unwrap();
+        assert_eq!(written, b"request a: checkpoint d\n");
+        let line = "/x/d: the set stands whole, and its line could not be written: broken pipe";
+        for writes in [false, true] {
+            let failed = announce(Closed(writes), "request a: checkpoint d", Path::new("/x/d"));
+            assert_eq!(failed, Err(line.to_owned()));
+        }
     }
 }

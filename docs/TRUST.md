@@ -6,8 +6,9 @@ change that moves it says so here.
 The worker, the commands and the example's scripts run as one user on one host. They act in
 directories that a request, a caller or a command names: the request's directory with its target
 and its result, the runtime's two trees beside the result, a checkpoint directory that `next
---from` names, the scratch and cache directories of `./check.sh`, and a test's temporary
-directory.
+--from` names, the checkpoint directory that `export --to` names with its parent, where the
+export stages the set and renames it into place, the scratch and cache directories of
+`./check.sh`, and a test's temporary directory.
 
 Those directories, and every directory through which their paths resolve, are trusted. They are
 writable by that user and by parties it trusts with its own rights, and by nobody else. The caller
