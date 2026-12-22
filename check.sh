@@ -454,6 +454,9 @@ strace -f -qq --kill-on-exit --seccomp-bpf -y -xx -o /dev/null true >/dev/null 2
 ports=(STACK_POSTGRES_PORT STACK_FRONTEND_PORT STACK_FRONTEND_MEMBERSHIP_PORT STACK_FRONTEND_HTTP_PORT
     STACK_HISTORY_PORT STACK_HISTORY_MEMBERSHIP_PORT STACK_MATCHING_PORT STACK_MATCHING_MEMBERSHIP_PORT
     STACK_WORKER_PORT STACK_WORKER_MEMBERSHIP_PORT)
+# Behind them stand nine for the tests: the listeners of the one server that a stack case starts
+# and stops itself, on two databases of its own. The word `stack` runs no test and takes none.
+[ -n "$serve" ] || ports+=(TESTS_PORT_{1..9})
 step "the ports from $PORT_BASE"
 case $PORT_BASE in
 *[!0-9]* | ??????*) fail "FACTORY_RUNTIME_PORT_BASE is not a port number: $PORT_BASE" ;;
@@ -707,8 +710,8 @@ cluster=$(cd "$scratch/cluster" && pwd -P)
 run pg_ctl -D "$cluster" -l "$scratch/cluster.log" -w -t 60 start >/dev/null ||
     fail_log $? "$scratch/cluster.log" "the cluster did not start"
 
-# 8. The schema of each store, by the archive's own tool. The databases' names are those that
-# stack/temporal.yaml names.
+# 8. The schema of each store, by the archive's own tool, under the names that
+# stack/temporal.yaml reads from the environment.
 step "the schema"
 schema() {
     local database=$1 name=$2 command
@@ -720,8 +723,10 @@ schema() {
             fail_log $? "$scratch/schema.log" "the schema tool failed: $command on $database"
     done
 }
-schema temporal postgresql/v12/temporal
-schema temporal_visibility postgresql/v12/visibility
+STACK_DATABASE=temporal
+STACK_VISIBILITY_DATABASE=temporal_visibility
+schema "$STACK_DATABASE" postgresql/v12/temporal
+schema "$STACK_VISIBILITY_DATABASE" postgresql/v12/visibility
 
 # 9. The server, on stack/temporal.yaml, which takes every port, the user and the password from
 # the environment, so the password stands in no file. LOCALHOST_IP holds the listeners that
@@ -808,9 +813,14 @@ else
     what="the command $1${2:+ $2}" during="the command $1${2:+ $2}"
     export TMPDIR=$scratch
 fi
+# With them stands what a case needs for a server of its own: the directory of the archive's two
+# programs, the first of its nine ports, and the cluster's port, user and password.
 step "$what on 127.0.0.1:$STACK_FRONTEND_PORT, namespace $NAMESPACE"
 TEMPORAL_ADDRESS=127.0.0.1:$STACK_FRONTEND_PORT TEMPORAL_NAMESPACE=$NAMESPACE \
     FACTORY_RUNTIME_SERVER_PID=$server_pid FACTORY_RUNTIME_CLUSTER=$cluster \
+    FACTORY_RUNTIME_SERVER_PROGRAMS=$scratch FACTORY_RUNTIME_SERVER_PORTS=$TESTS_PORT_1 \
+    STACK_POSTGRES_PORT=$STACK_POSTGRES_PORT STACK_POSTGRES_USER=$STACK_POSTGRES_USER \
+    STACK_POSTGRES_PASSWORD=$STACK_POSTGRES_PASSWORD \
     run "$@" || fail_log $? "$scratch/server.log" "$what failed"
 running "$server_pid" "$server_pid_start" ||
     fail_log 1 "$scratch/server.log" "the server ended during $during"

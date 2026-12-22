@@ -76,6 +76,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use factory_runtime::update::record::{
@@ -1705,7 +1706,7 @@ impl Seen {
 struct Report {
     nodes: usize,
     deliveries: usize,
-    paused: usize,
+    paused: Vec<(Record, SystemTime)>,
     results: Vec<Ended>,
     applications: usize,
     model: model::Model,
@@ -1922,10 +1923,10 @@ fn walk(walk: &Walk, course: &[(Event, SystemTime)]) -> Result<Report, String> {
             installs = installs.max(under("install"));
         }
     }
-    let paused = nodes
-        .iter()
+    let paused = (nodes.iter())
         .filter(|(record, ..)| record::safe_pause(record).is_ok())
-        .count();
+        .map(|(record, t, ..)| (record.clone(), *t))
+        .collect();
     Ok(Report {
         nodes: nodes.len(),
         deliveries,
@@ -1965,15 +1966,12 @@ fn results() -> Vec<Ended> {
 /// reaches each end the rules name, so no rule holds for want of a record that reaches it.
 #[test]
 fn every_order_of_events_holds_the_rules() {
-    let walk = Walk {
-        messages: true,
-        moments: moments(),
-        retries: false,
-    };
-    let report = self::walk(&walk, &[]).unwrap_or_else(|broken| panic!("{broken}"));
+    let report = every_order();
     eprintln!(
         "the walk: {} nodes, {} deliveries, {} nodes at a safe pause",
-        report.nodes, report.deliveries, report.paused
+        report.nodes,
+        report.deliveries,
+        report.paused.len()
     );
     let counted = report
         .model
@@ -2005,10 +2003,281 @@ fn every_order_of_events_holds_the_rules() {
     for (name, counted) in counts {
         assert!(counted > 0, "W1: no record of the walk is {name}");
     }
-    let mut reached = report.results;
+    let mut reached = report.results.clone();
     reached.sort_by_key(|ended| format!("{ended:?}"));
     assert_eq!(reached, results());
-    assert!(report.paused > 0, "the walk reaches a safe pause");
+    assert!(!report.paused.is_empty(), "the walk reaches a safe pause");
+}
+
+/// The walk of every order of events, which two tests read and one run of it makes.
+fn every_order() -> &'static Report {
+    static REPORT: OnceLock<Report> = OnceLock::new();
+    REPORT.get_or_init(|| {
+        let walk = Walk {
+            messages: true,
+            moments: moments(),
+            retries: false,
+        };
+        self::walk(&walk, &[]).unwrap_or_else(|broken| panic!("{broken}"))
+    })
+}
+
+/// The entries of the read-out's list `field`.
+fn entries<'a>(out: &'a Value, field: &str) -> &'a [Value] {
+    out[field].as_array().map_or(&[], Vec::as_slice)
+}
+
+/// The checkpoint of a safe pause of the walk as a resume starts from it: its read-out, the
+/// moment `now` the walk reached it at, which its workflow starts at, and the moment `first` of
+/// that workflow's first task.
+struct Resumption<'a> {
+    text: &'a str,
+    set: &'a Value,
+    now: SystemTime,
+    first: SystemTime,
+}
+
+impl Resumption<'_> {
+    /// Whether the first task stands behind the request's deadline, so the duty closes.
+    fn late(&self) -> bool {
+        self.first >= at(DEADLINE_SECONDS)
+    }
+
+    /// The version the resume raises, its holder and its cause, by the first task's time: the
+    /// close's behind the request's deadline; the handoff's behind the duty's, where the set's
+    /// `open` still holds the duty's timer and another than the successor holds; else the
+    /// resume's own, for the holder that stands.
+    fn raise(&self) -> (u64, Value, &'static str) {
+        let duty = |item: &Value| item["deadline"] == "duty";
+        let unread = entries(self.set, "open").iter().any(duty);
+        let holder = &self.set["holder"];
+        let version = self.set["authority_version"].as_u64().expect("a version") + 1;
+        match self.first {
+            t if t >= at(DEADLINE_SECONDS) => (version, Value::Null, "close"),
+            t if t >= at(DUTY_SECONDS) && unread && *holder != SUCCESSOR => {
+                (version, SUCCESSOR.into(), "deadline")
+            }
+            _ => (version, holder.clone(), "resume"),
+        }
+    }
+
+    /// The name whose answer counted last in the set.
+    fn counted(&self) -> Option<String> {
+        let answers = entries(self.set, "answers").iter().rev();
+        let mut counted = answers.filter(|answer| answer["verdict"] == "counted");
+        counted
+            .next()
+            .map(|a| a["name"].as_str().expect("a name").to_owned())
+    }
+
+    /// Holds of `record`, which the resume reached, what every record of it keeps: the set's
+    /// request, acceptance, successor and entries, one version more and the two entries behind
+    /// the set's, the timers' due moments, and nothing open beside the timers but `named`; and
+    /// that its read-out reads in as itself.
+    fn keeps(&self, record: &Record, named: &[Open]) -> Result<(), String> {
+        let text = record.read_out();
+        let out: Value = serde_json::from_str(&text).expect("one JSON object");
+        for field in ["request", "accepted_at", "successor"] {
+            if out[field] != self.set[field] {
+                return Err(format!("{field} is not the set's"));
+            }
+        }
+        let (version, holder, cause) = self.raise();
+        let behind = |field: &str| {
+            let kept = entries(self.set, field);
+            let entries = entries(&out, field);
+            let starts = entries.starts_with(kept);
+            starts
+                .then(|| entries[kept.len()..].to_vec())
+                .ok_or(format!("{field} lost an entry"))
+        };
+        for field in ["instructions", "answers"] {
+            behind(field)?;
+        }
+        let raised = behind("versions")?;
+        let taken = json!([version, holder, cause, rfc3339(self.first)]);
+        let stated = |v: &Value| json!([v["version"], v["holder"], v["cause"], v["at"]]);
+        if raised.iter().map(stated).collect::<Vec<_>>() != [taken] {
+            return Err(format!(
+                "the raise is not one version {version} by {cause}: {raised:?}"
+            ));
+        }
+        let actions = behind("actions")?;
+        let start = Value::from(rfc3339(self.now));
+        let (left, install) = (&actions[0], &actions[1]);
+        let unknown = json!([
+            "apply",
+            self.set["holder"],
+            version - 1,
+            start,
+            start,
+            "unknown"
+        ]);
+        let fields = [
+            "kind",
+            "holder",
+            "version",
+            "started_at",
+            "ended_at",
+            "outcome",
+        ];
+        if json!(fields.map(|field| &left[field])) != unknown || !left["evidence"].is_null() {
+            return Err(format!("the entry of unknown end is another: {left}"));
+        }
+        if (&install["kind"], &install["version"]) != (&"install".into(), &version.into()) {
+            return Err(format!(
+                "the raised version's install does not come next: {install}"
+            ));
+        }
+        let open = record::open(record);
+        let timers = |item: &&Open| matches!(item, Open::Timer { .. });
+        let moved = |item: &Open| ![timer(Deadline::Duty), timer(Deadline::Request)].contains(item);
+        if open.iter().filter(timers).any(moved) {
+            return Err("a deadline is not the acceptance's".to_owned());
+        }
+        let named_now: Vec<Open> = open.iter().filter(|item| !timers(item)).cloned().collect();
+        if named_now != named {
+            return Err(format!("it names {named_now:?}, and not {named:?} alone"));
+        }
+        let read = Record::read_in(&text).map_err(|e| format!("it does not read in: {e}"))?;
+        match read.read_out() == text && record::open(&read) == open {
+            true => Ok(()),
+            false => Err("it reads in as another".to_owned()),
+        }
+    }
+
+    /// Drives the resume from its first task by every end of its install and its read, and holds
+    /// each record and each result to the note's D8 and to what the maintainers ruled on
+    /// `answered_by`.
+    fn holds(&self) -> Result<(), String> {
+        let set = Record::read_in(self.text).map_err(|e| e.to_string())?;
+        let (version, holder, _) = self.raise();
+        let (number, closing) = (entries(self.set, "actions").len() + 2, self.late());
+        let install = Open::Install {
+            number,
+            version,
+            closing,
+        };
+        // An answer under the checkpoint's version meets the raise in the first task.
+        let old = answer_as(
+            self.set["holder"].as_str().unwrap_or(OWNER),
+            Some(version - 1),
+        );
+        let start = set.resume(self.now)?;
+        let first = record::task(start, Vec::new(), self.first);
+        self.keeps(&first, std::slice::from_ref(&install))?;
+        let met = record::task(first.clone(), vec![old], self.first);
+        if met.stage() != first.stage() || met.answered_by() != first.answered_by() {
+            return Err("an answer under the checkpoint's version counted".to_owned());
+        }
+        let end = |record: &Record, event| record::task(record.clone(), vec![event], self.first);
+
+        let refused = Acted::Refused(Some(numbered(&application(), number)));
+        let stale = end(&first, installed(number, refused));
+        self.keeps(&stale, &[])?;
+        if (stale.stage(), stale.result(), stale.replied()) != (None, None, None) {
+            return Err("a refused install left more than a closed record".to_owned());
+        }
+
+        let returned = Acted::Completed(numbered(&application(), number));
+        let reading = end(&first, installed(number, returned));
+        let verify = |number| Open::Verify {
+            number,
+            version,
+            closing,
+        };
+        self.keeps(&reading, &[verify(number + 1)])?;
+        let early = answer_as(holder.as_str().unwrap_or(OWNER), Some(version));
+        if end(&reading, early).answered_by() != reading.answered_by() {
+            return Err("an answer counted ahead of the read".to_owned());
+        }
+        for (n, read) in reads().into_iter().enumerate() {
+            let found = states(&read);
+            let read = own_read(read, number + 1);
+            let evidence = numbered(
+                &evidence(["present", "passed", "absent"][n.min(2)]),
+                number + 1,
+            );
+            let after = end(&reading, verified(number + 1, read));
+            let failed = |stated: Stated| match self.counted() {
+                Some(_) => Err((Stage::Application, Some(stated))),
+                None => Err((Stage::Assignment, None)),
+            };
+            let reply = |ended: Ended| {
+                let answered_by = self.counted();
+                vec![Open::Reply { answered_by, ended }]
+            };
+            let awaits = || {
+                let name = holder.as_str().expect("a holder").to_owned();
+                vec![Open::Lay { name, version }, Open::Answer]
+            };
+            let named = match (found, closing) {
+                (Some("present"), true) => reply(failed(Stated::Applied(evidence.clone()))),
+                (Some(_), true) => reply(failed(Stated::Absent(evidence.clone()))),
+                (None, true) => reply(failed(Stated::Unread)),
+                (Some("present"), false) if self.counted().is_some() => reply(Ok(evidence)),
+                (Some(_), false) => awaits(),
+                (None, false) => vec![verify(number + 2)],
+            };
+            self.keeps(&after, &named)
+                .map_err(|e| format!("behind {found:?}: {e}"))?;
+            if after.stage().is_some() && found.is_some() {
+                let ended = record::task(after, Vec::new(), at(DEADLINE_SECONDS));
+                let silent = failed(Stated::Absent(numbered(
+                    &self::evidence("absent"),
+                    number + 1,
+                )));
+                if ended.result() != Some(&silent) {
+                    return Err(format!("with no answer it ends {:?}", ended.result()));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Group 6, the walk across a resume (P3 and P6): from every safe pause that the walk of every
+/// order of events reaches with its duty open, the record read out, read in and started as a
+/// resume, with its first task at the pause's own moment, at the duty's deadline and at the
+/// request's. It keeps the set's request, acceptance, successor and entries; raises one version,
+/// the resume's own, the handoff's or the close's; names the install alone, then the read alone,
+/// and no application or answer ahead of a read that states the change; gives each result the
+/// ruling on `answered_by` gives; closes with no result behind a refused install; and reads in as
+/// itself at each step. A closed pause and one that waits for its timers alone start nothing.
+/// Each raise is met, and a set with a counted answer and one with none. Rejects a resume that
+/// arms the deadlines anew, an application with no read, and a reply behind a refused install.
+#[test]
+fn a_resume_from_every_safe_pause_installs_then_reads_ahead_of_all_else() {
+    let mut met: HashMap<(&str, bool), usize> = HashMap::new();
+    for (record, now) in &every_order().paused {
+        let (text, set) = (record.read_out(), read_out(record));
+        if record.stage().is_none() || record::stalled(record).is_err() {
+            assert!(record.clone().resume(*now).is_err(), "it started: {set}");
+            continue;
+        }
+        for first in [*now, at(DUTY_SECONDS), at(DEADLINE_SECONDS)] {
+            if first < *now {
+                continue;
+            }
+            let resumption = Resumption {
+                text: &text,
+                set: &set,
+                now: *now,
+                first,
+            };
+            let behind = first.duration_since(at(0)).unwrap_or_default();
+            let held = resumption.holds();
+            held.unwrap_or_else(|e| panic!("the first task at {behind:?}: {e}\n{set:#}"));
+            let counted = resumption.counted().is_some();
+            *met.entry((resumption.raise().2, counted)).or_default() += 1;
+        }
+    }
+    eprintln!("the resumes by their cause and whether an answer counted: {met:?}");
+    for cause in ["resume", "deadline", "close"] {
+        for counted in [true, false] {
+            assert!(met.contains_key(&(cause, counted)), "no {cause}, {counted}");
+        }
+    }
 }
 
 /// Walks every order of the ends behind `course`, with no message, ahead of the request's

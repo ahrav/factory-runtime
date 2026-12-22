@@ -1,0 +1,327 @@
+//! The resume on the stack (P6, P7 and P8 of the checkpoint's note): three duties exported at
+//! the awaited answer from an installation of the case's own, which is then removed with its
+//! databases, and each resumed on a second one that never saw them; a resume that no worker
+//! answers, behind the request's deadline; and a start that the update refuses by the engine's
+//! clock. Every expected value comes from the checkpoint's files, the target's bytes, the version
+//! stored beside it, the result as its reader reads it and the published rules.
+
+use super::export::export;
+use super::installation::Installation;
+use super::record::{laid, read_out};
+use super::refusal::actions;
+use super::*;
+use factory_runtime::update::record::{transition, Event, Record};
+use factory_runtime::update::{applier_instruction, install_instruction, rfc3339};
+use factory_runtime::workflow;
+use serde_json::Value;
+
+/// One duty of the first case: its case, its request's start and acceptance, the moment of its
+/// deadline, and the record of its checkpoint at `set`.
+struct Duty {
+    case: Case,
+    id: &'static str,
+    accepted: SystemTime,
+    until: Instant,
+    set: Value,
+}
+
+/// Runs the duty `id` on the case's server until the owner's answer is awaited, exports it to
+/// `set`, and stops its worker and its `request`.
+async fn exported(mut case: Case, id: &'static str) -> Duty {
+    case.start_worker();
+    let (_, deadline) = case.deadlines();
+    let (_request, started, _) = case.request();
+    let until = started + deadline;
+    let accepted = case.accepted(id, until).await;
+    read_out(&case, id, |out| laid(out, "ada"), until).await;
+    let (status, printed) = export(&case, id, "set", until).await;
+    assert!(status.success(), "export ended with {status}: {printed}");
+    case.worker = None;
+    let set = fs::read(case.path("set/record.json")).expect("read the set's record");
+    Duty {
+        case,
+        id,
+        accepted,
+        until,
+        set: serde_json::from_slice(&set).expect("the record is JSON"),
+    }
+}
+
+impl Case {
+    /// Runs `resume` on `set`, and returns its status with its standard output and its standard
+    /// error.
+    async fn resume(&self, name: &str, until: Instant) -> (Option<i32>, String, String) {
+        let args = ["resume", "--from", "set"];
+        let status = self.start(name, &args).wait(until).await;
+        (status.code(), self.out(name), self.log(name))
+    }
+
+    /// Runs the shipped applier on `instruction` in the case's directory, as an applier of the
+    /// installation that was left runs it, and returns its status.
+    fn apply(&self, instruction: &str) -> Option<i32> {
+        self.dir.write("by-hand.md", instruction);
+        let mut applier = Command::new("sh");
+        applier.args(["apply.sh", "by-hand.md", "by-hand-evidence.md"]);
+        let status = applier.current_dir(self.dir.path()).status();
+        status.expect("run the applier").code()
+    }
+
+    fn read_request(&self) -> Request {
+        Request::read(&self.path("request.json")).expect("the request reads")
+    }
+
+    /// Waits until the owner's instruction states version 2.
+    async fn laid_anew(&self, id: &str, until: Instant) {
+        while !(self.instruction(id, "ada", until).await).contains("\n- authority: 2\n") {
+            assert!(
+                Instant::now() < until,
+                "no instruction under version 2 in time"
+            );
+            tokio::time::sleep(POLL).await;
+        }
+    }
+}
+
+/// The record's fields and entries that a resumed duty keeps from its checkpoint.
+#[track_caller]
+fn keeps(set: &Value, out: &Value) {
+    for field in ["request", "accepted_at", "successor"] {
+        assert_eq!(out[field], set[field], "{field}");
+    }
+    for field in ["versions", "instructions"] {
+        let kept = set[field].as_array().expect("entries").as_slice();
+        let entries = out[field].as_array().expect("entries");
+        assert_eq!(&entries[..kept.len()], kept, "{field}");
+    }
+}
+
+/// Three duties leave one installation for another. `moved`: the resume's read states the change
+/// absent, the owner's instruction stands anew under version 2, the shipped applier under the
+/// checkpoint's version is refused with the dashboard left as it was, and the owner's answer
+/// under version 2 completes the update inside the first acceptance's deadline with the change
+/// once; a second resume finds the result. `behind`: the shipped applier makes the change behind
+/// the export, the resume's read finds it, the update stands at the assignment, and the owner's
+/// answer under version 2 completes it with the change once; a second resume meanwhile finds the
+/// id held. `stale`: the target stores version 3 ahead of the resume, which ends at status 1 with
+/// a closed record, no result and no instruction anew. Rejects a resume that keeps the version,
+/// one that counts the deadlines from its own start, one that applies with no read, one that
+/// names a holder who never answered, and a stale one that writes a result.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn three_duties_move_between_two_installations() {
+    let mut cases = Vec::new();
+    for id in ["moved", "behind", "stale"] {
+        cases.push((
+            Case::without_worker(Some(&request(id, 60, 120)), None).await,
+            id,
+        ));
+    }
+    let left = Installation::start().await;
+    let mut duties = Vec::new();
+    for (mut case, id) in cases {
+        case.move_to(&left.address).await;
+        duties.push(exported(case, id).await);
+    }
+    let [moved, behind, stale] = &mut duties[..] else {
+        panic!("three duties");
+    };
+    let change = applier_instruction(&behind.case.read_request(), 1);
+    assert_eq!(behind.case.apply(&change), Some(0));
+    drop(left);
+    let raise = install_instruction(&stale.case.read_request(), 3);
+    assert_eq!(stale.case.apply(&raise), Some(0));
+
+    let fresh = Installation::start().await;
+    for duty in [&mut *moved, &mut *behind, &mut *stale] {
+        duty.case.move_to(&fresh.address).await;
+        duty.case.start_worker();
+    }
+
+    let Duty { case, id, .. } = &*moved;
+    let (status, printed, said) = case.resume("resume", moved.until).await;
+    assert_eq!((status, said.as_str()), (Some(0), ""));
+    let at = rfc3339(case.accepted(id, moved.until).await);
+    let line = format!("request {id}: resumed at {at}; version 2 is installed\n");
+    assert_eq!(printed, line);
+    case.laid_anew(id, moved.until).await;
+    let late = applier_instruction(&case.read_request(), 1);
+    assert_eq!(case.apply(&late), Some(3), "the checkpoint's version");
+    assert_eq!(case.dashboard(), DASHBOARD);
+    assert_eq!(case.stored(id).as_deref(), Some("2\n"));
+    case.answer_as(id, "ada", 2, moved.until).await;
+    let status = case.closed(id, moved.until).await;
+    assert_eq!(status, WorkflowExecutionStatus::Completed);
+    let result = case.result(id);
+    assert_eq!(result.outcome, Outcome::Completed);
+    assert_eq!(result.answered_by.as_deref(), Some("ada"));
+    assert_eq!(
+        case.dashboard(),
+        format!("{DASHBOARD}{}\n", super::line(id))
+    );
+    let (_, deadline) = case.deadlines();
+    assert!(case.written() < moved.accepted + deadline);
+    let out = read_out(case, id, |out| out["state"] == "closed", moved.until).await;
+    keeps(&moved.set, &out);
+    let raised = &out["versions"][1];
+    assert_eq!(
+        (&raised["holder"], &raised["cause"]),
+        (&"ada".into(), &"resume".into())
+    );
+    let course = [
+        ("apply", 1, "unknown"),
+        ("install", 2, "completed"),
+        ("verify", 2, "failed"),
+        ("apply", 2, "completed"),
+        ("verify", 2, "completed"),
+    ];
+    assert_eq!(actions(&out), course);
+    let (status, printed, said) = case.resume("again", moved.until).await;
+    let stands = case.path("result.json").display().to_string();
+    let line = format!(
+        "factory-runtime: {stands}: an entry stands at the result's path, and the checkpoint \
+         holds no result\n"
+    );
+    assert_eq!((status, printed.as_str(), said), (Some(1), "", line));
+
+    let Duty { case, id, .. } = &*behind;
+    let (status, _, said) = case.resume("resume", behind.until).await;
+    assert_eq!((status, said.as_str()), (Some(0), ""));
+    case.laid_anew(id, behind.until).await;
+    let settled = |out: &Value| {
+        let instructions = out["instructions"].as_array().map_or(0, Vec::len);
+        instructions == 2
+    };
+    let out = read_out(case, id, settled, behind.until).await;
+    let read = &out["actions"][2];
+    assert_eq!(
+        (&read["kind"], &read["found"]),
+        (&"verify".into(), &"present".into())
+    );
+    assert_eq!(out["state"], "held");
+    assert_eq!(actions(&out).len(), 3, "an action behind the read: {out}");
+    assert!(!case.path("result.json").exists());
+    let (status, printed, said) = case.resume("again", behind.until).await;
+    assert_eq!((status, printed.as_str()), (Some(1), ""));
+    let held = format!(
+        "factory-runtime: request {id} did not start: the namespace {} holds an open update of \
+         this id",
+        case.namespace
+    );
+    assert!(
+        said.starts_with(&held) && said.lines().count() == 1,
+        "{said}"
+    );
+    case.answer_as(id, "ada", 2, behind.until).await;
+    case.closed(id, behind.until).await;
+    let result = case.result(id);
+    assert_eq!(result.outcome, Outcome::Completed);
+    assert_eq!(result.answered_by.as_deref(), Some("ada"));
+    assert_eq!(
+        case.dashboard(),
+        format!("{DASHBOARD}{}\n", super::line(id))
+    );
+    keeps(
+        &behind.set,
+        &read_out(case, id, |_| true, behind.until).await,
+    );
+
+    let Duty { case, id, .. } = &*stale;
+    let (status, printed, said) = case.resume("resume", stale.until).await;
+    let line = format!(
+        "factory-runtime: request {id}: the target refused version 2, which the resume raised; \
+         the record holds no result, and none follows from this installation\n"
+    );
+    assert_eq!((status, printed.as_str(), said), (Some(1), "", line));
+    case.closed(id, stale.until).await;
+    let out = read_out(case, id, |_| true, stale.until).await;
+    assert_eq!(
+        (&out["state"], &out["result"]),
+        (&"closed".into(), &Value::Null)
+    );
+    let course = [("apply", 1, "unknown"), ("install", 2, "refused")];
+    assert_eq!(actions(&out), course);
+    assert!(!case.path("result.json").exists());
+    assert_eq!(case.stored(id).as_deref(), Some("3\n"));
+    assert_eq!(case.dashboard(), DASHBOARD);
+    let laid = case.instruction(id, "ada", stale.until).await;
+    assert!(laid.contains("\n- authority: 1\n"), "{laid}");
+}
+
+/// A resume on a namespace with no worker ends at status 3 at its call timeout, which the usage
+/// states as 15 seconds, and says that `record` settles it. The request's deadline has passed by
+/// then, so the worker that starts behind it closes the duty: the record takes version 2 with no
+/// holder, installs it and reads, and the result fails at the assignment in no name, with no
+/// deadline armed anew. Rejects a wait past the timeout, one that reads as a refusal, and a late
+/// duty that awaits an answer.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_resume_with_no_worker_ends_at_3_and_record_settles_a_late_duty() {
+    let id = "late-resume";
+    let case = Case::without_worker(Some(&request(id, 12, 14)), None).await;
+    let mut late = exported(case, id).await;
+    late.case.namespace = support::namespace("late-resume-fresh");
+    late.case.move_to(&address()).await;
+    let until = Instant::now() + Duration::from_secs(40);
+    let (status, printed, said) = late.case.resume("resume", until).await;
+    let line = format!(
+        "factory-runtime: request {id}: no outcome in 15s; record settles it once a worker \
+         answers\n"
+    );
+    assert_eq!((status, printed.as_str(), said), (Some(3), "", line));
+    late.case.start_worker();
+    let closed = |out: &Value| out["result"].is_object();
+    let out = read_out(&late.case, id, closed, until).await;
+    keeps(&late.set, &out);
+    let close = &out["versions"][1];
+    assert_eq!(
+        (&close["cause"], &close["holder"]),
+        (&"close".into(), &Value::Null)
+    );
+    let course = [
+        ("apply", 1, "unknown"),
+        ("install", 2, "completed"),
+        ("verify", 2, "failed"),
+    ];
+    assert_eq!(actions(&out), course);
+    let result = late.case.result(id);
+    assert_eq!(result.outcome, Outcome::Failed(Stage::Assignment));
+    assert_eq!((result.answered_by, result.effect), (None, None));
+}
+
+/// A record whose last moment stands an hour ahead of the engine's clock fails the workflow it
+/// starts, with both moments named, no activity scheduled and nothing laid. Rejects a start that
+/// the engine's clock does not bound, whose raise would read out as a record that no reader
+/// takes in.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_start_ahead_of_the_sets_last_moment_fails_the_update() {
+    let id = "early-start";
+    let case = Case::new(Some(&request(id, 20, 60)), None).await;
+    let until = Instant::now() + Duration::from_secs(30);
+    let accepted = SystemTime::now() + Duration::from_secs(3600);
+    let laid = Event::Laid {
+        name: "ada".to_owned(),
+        version: 1,
+        ok: true,
+    };
+    let record = Record::accept(case.read_request(), accepted);
+    let record = transition(record, &laid, accepted);
+    let handle = workflow::resume(&case.client, &record)
+        .await
+        .expect("the server takes the update");
+    let refused = workflow::raised(&handle, 2, POLL).await;
+    let line = format!(
+        "the update refused its start: the moment {} is ahead of {}, the last moment it shows \
+         reached",
+        rfc3339(case.accepted(id, until).await),
+        rfc3339(accepted)
+    );
+    assert_eq!(refused, Err(line));
+    let status = case.closed(id, until).await;
+    assert_eq!(status, WorkflowExecutionStatus::Failed);
+    let scheduled = (case.history(id).await.iter())
+        .filter(|event| event.event_type() == EventType::ActivityTaskScheduled)
+        .count();
+    assert_eq!(scheduled, 0);
+    assert!(!case.path("assignments").exists() && !case.path("runs").exists());
+}

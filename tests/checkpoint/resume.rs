@@ -1,0 +1,637 @@
+//! The resume with no server standing (P8, P3 and the read-in's three additions). Every record
+//! text is written by hand from the note's D8 and issue 13's table, on the texts of the file
+//! above; the histories the driver's steps take are held to those texts, and never the reverse.
+//!
+//! The owner's answer is awaited since 1 s in every set but where a case says otherwise. The
+//! resumed workflow starts at 10 s, its first task comes at 10.5 s, the raised version's install
+//! returns at 10.75 s and its read ends at 11 s.
+
+use super::*;
+use factory_runtime::workflow::Input;
+use temporalio_common::data_converters::{
+    GenericPayloadConverter, PayloadConverter, SerializationContext, SerializationContextData,
+    WorkflowSerializationContext,
+};
+use temporalio_common::protos::temporal::api::common::v1::Payload;
+
+const LEFT: &str = "the installation that the duty left may have run it";
+
+/// The moment `at` seconds behind the acceptance, inside the first three minutes.
+fn t(at: &str) -> String {
+    let (seconds, millis) = at.split_once('.').unwrap_or((at, "000"));
+    let seconds: u32 = seconds.parse().expect("whole seconds");
+    format!(
+        "2026-01-01T00:0{}:{:02}.{millis}Z",
+        seconds / 60,
+        seconds % 60
+    )
+}
+
+/// A JSON object of a list with the members `members`, as the read-out writes one; a value
+/// with no digit alone is quoted.
+fn object(members: &[(&str, &str)]) -> String {
+    let member = |(name, value): &(&str, &str)| match value.parse::<u64>() {
+        Ok(number) => format!("      \"{name}\": {number}"),
+        Err(_) => format!("      \"{name}\": \"{value}\""),
+    };
+    let members: Vec<String> = members.iter().map(member).collect();
+    format!("    {{\n{}\n    }}", members.join(",\n"))
+}
+
+/// The entry of a version in `versions`; an empty holder and an empty return are left out.
+fn version(number: &str, holder: &str, cause: &str, at: &str, installed: &str) -> String {
+    let (at, installed) = (t(at), (!installed.is_empty()).then(|| t(installed)));
+    let mut members = vec![("version", number)];
+    members.extend((!holder.is_empty()).then_some(("holder", holder)));
+    members.extend([("cause", cause), ("at", at.as_str())]);
+    members.extend(installed.as_deref().map(|at| ("installed_at", at)));
+    object(&members)
+}
+
+/// An entry of `actions` from `from` to `to`, open where `to` is empty, with `rest` behind its
+/// outcome.
+fn action(
+    [number, kind, holder, version]: [&str; 4],
+    [from, to]: [&str; 2],
+    outcome: &str,
+    rest: &[(&str, &str)],
+) -> String {
+    let (from, to) = (t(from), (!to.is_empty()).then(|| t(to)));
+    let mut members = vec![("number", number), ("kind", kind)];
+    members.extend((!holder.is_empty()).then_some(("holder", holder)));
+    members.extend([("version", version), ("started_at", from.as_str())]);
+    members.extend(to.as_deref().map(|at| ("ended_at", at)));
+    members.push(("outcome", outcome));
+    members.extend(rest);
+    object(&members)
+}
+
+/// The application that the resume of the awaited answer enters at `at`, with what a read
+/// behind it found.
+fn left(at: &str, found: Option<&str>) -> String {
+    let mut rest = vec![("reason", LEFT)];
+    rest.extend(found.map(|found| ("found", found)));
+    action(["1", "apply", "ada", "1"], [at, at], "unknown", &rest)
+}
+
+/// The text of the record that a resume of the awaited answer builds, with `state`, the raised
+/// version's entry and holder, and the members behind `successor`.
+fn built(state: &str, holder: &str, raised: &str, rest: &[String]) -> String {
+    let first = version("1", "ada", "accepted", "0", "");
+    let mut members = Vec::new();
+    members.extend((!holder.is_empty()).then(|| format!("  \"holder\": \"{holder}\"")));
+    members.push("  \"authority_version\": 2".to_owned());
+    members.push(list("versions", &[&first, raised]));
+    members.push("  \"successor\": \"lin\"".to_owned());
+    members.extend(rest.iter().cloned());
+    whole(REQUEST, state, &members)
+}
+
+fn installed(number: usize, ended: Acted) -> Event {
+    Event::Installed { number, ended }
+}
+
+/// The end of the read `number` that found the change `found`.
+fn found(number: usize, found: &str) -> Event {
+    let read = Reading {
+        evidence: VERIFIED_MD.0.into(),
+        revision: Some("4f2c".to_owned()),
+        found: Some(found.to_owned()),
+    };
+    let ended = match found {
+        "present" => Read::Passed(read),
+        _ => Read::Failed(Some(read)),
+    };
+    Event::Verified { number, ended }
+}
+
+/// The record of the set `text` resumed at the workflow's start `start`, behind the tasks
+/// `history`, each at its moment; the first takes no event where it is `None`.
+fn resumed(text: &str, start: &str, history: &[(Option<Event>, &str)]) -> Record {
+    let set = Record::read_in(text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+    let start = set.resume(moment(&t(start))).expect("the set resumes");
+    history.iter().fold(start, |record, (event, at)| {
+        record::task(record, event.iter().cloned().collect(), moment(&t(at)))
+    })
+}
+
+/// The driver's record reads out as `text`, and `text` reads in as that record.
+#[track_caller]
+fn holds(record: &Record, text: &str) {
+    assert_eq!(record.read_out(), text);
+    let read = Record::read_in(text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+    assert_eq!(read.read_out(), text);
+    assert_eq!(record::open(&read), record::open(record));
+    assert_eq!(read.result(), record.result());
+    assert_eq!(read.replied(), record.replied());
+}
+
+fn returned() -> Acted {
+    Acted::Completed(INSTALLED_MD.0.into())
+}
+
+/// Each record that a resume builds, against its text by hand: the resume's own version, its
+/// holder kept by the cause `resume`, with the install open alone beside the timers; the read
+/// alone behind the install's return; the owner's laying and answer behind a read that stated the
+/// change, absent or present, with no answer counted; the handoff's version where the first task
+/// reaches the duty's deadline that no task had read; the resume's own where the handoff stands
+/// already; and the close's, whose read leaves the result at the assignment. Each reads in as
+/// itself. Rejects a resume that keeps the version, one that raises it twice, a deadline counted
+/// from the resume, and a read-in that takes none of what a resume writes.
+#[test]
+fn each_record_a_resume_builds_is_the_one_written_by_hand() {
+    let evidence = ("evidence", INSTALLED_MD.0);
+    let first = (None, "10.500");
+    let back = (Some(installed(2, returned())), "10.750");
+    let ada = list("instructions", &[ADA_LAID]);
+    let runs = |kind: &str| {
+        let dir = format!("/updates/runs/form-1/{kind}");
+        object(&[("kind", kind), ("evidence", &dir)])
+    };
+    let install =
+        |holder: &str, at: &str| action(["2", "install", holder, "2"], [at, ""], "open", &[]);
+    let done = |holder: &str, from: &str, to: &str| {
+        let entry = ["2", "install", holder, "2"];
+        action(entry, [from, to], "completed", &[evidence])
+    };
+
+    let own = version("2", "ada", "resume", "10.500", "");
+    let rest = [
+        list("open", &[REQUEST_TIMER, DUTY_TIMER, &runs("install")]),
+        ada.clone(),
+        list("actions", &[&left("10", None), &install("ada", "10.500")]),
+    ];
+    let text = built("moving", "ada", &own, &rest);
+    holds(
+        &resumed(&awaiting(), "10", std::slice::from_ref(&first)),
+        &text,
+    );
+
+    let own = version("2", "ada", "resume", "10.500", "10.750");
+    let reading = action(["3", "verify", "ada", "2"], ["10.750", ""], "open", &[]);
+    let rest = [
+        list("open", &[REQUEST_TIMER, DUTY_TIMER, &runs("verify")]),
+        ada.clone(),
+        list(
+            "actions",
+            &[
+                &left("10", None),
+                &done("ada", "10.500", "10.750"),
+                &reading,
+            ],
+        ),
+    ];
+    let text = built("held", "ada", &own, &rest);
+    holds(
+        &resumed(&awaiting(), "10", &[first.clone(), back.clone()]),
+        &text,
+    );
+
+    for (stated, outcome) in [("absent", "failed"), ("present", "completed")] {
+        let read = [
+            ("evidence", VERIFIED_MD.0),
+            ("found", stated),
+            ("revision", "4f2c"),
+        ];
+        let read = action(
+            ["3", "verify", "ada", "2"],
+            ["10.750", "11"],
+            outcome,
+            &read,
+        );
+        let rest = [
+            "  \"target_revision\": \"4f2c\"".to_owned(),
+            list("open", &[REQUEST_TIMER, DUTY_TIMER, LAY, AWAITED]),
+            ada.clone(),
+            list(
+                "actions",
+                &[
+                    &left("10", Some(stated)),
+                    &done("ada", "10.500", "10.750"),
+                    &read,
+                ],
+            ),
+        ];
+        let text = built("held", "ada", &own, &rest);
+        let history = [first.clone(), back.clone(), (Some(found(3, stated)), "11")];
+        holds(&resumed(&awaiting(), "10", &history), &text);
+    }
+
+    // The workflow starts behind the duty's deadline, which its first task reads.
+    let handoff = version("2", "lin", "deadline", "25.500", "");
+    let rest = [
+        list("open", &[REQUEST_TIMER, &runs("install")]),
+        ada.clone(),
+        list("actions", &[&left("25", None), &install("lin", "25.500")]),
+    ];
+    let text = built("moving", "lin", &handoff, &rest);
+    holds(&resumed(&awaiting(), "25", &[(None, "25.500")]), &text);
+
+    // The handoff stands in the set, so the raise is the resume's own, for the successor.
+    let again = resumed(&handed(), "30", &[(None, "30.500")]);
+    let text = again.read_out();
+    let own = version("3", "lin", "resume", "30.500", "");
+    assert!(text.contains(&own), "{text}");
+    holds(&again, &text);
+
+    // The close behind the request's deadline: its install, its read and the reply.
+    let close = version("2", "", "close", "125.500", "");
+    let rest = [
+        list("open", &[&runs("install")]),
+        ada.clone(),
+        list("actions", &[&left("125", None), &install("", "125.500")]),
+    ];
+    let text = built("closing", "", &close, &rest);
+    let late = [
+        (None, "125.500"),
+        (Some(installed(2, returned())), "125.750"),
+        (Some(found(3, "present")), "126"),
+        (Some(Event::Replied { ok: true }), "126"),
+    ];
+    holds(&resumed(&awaiting(), "125", &late[..1]), &text);
+    let close = version("2", "", "close", "125.500", "125.750");
+    let read = [
+        ("evidence", VERIFIED_MD.0),
+        ("found", "present"),
+        ("revision", "4f2c"),
+    ];
+    let read = action(
+        ["3", "verify", "", "2"],
+        ["125.750", "126"],
+        "completed",
+        &read,
+    );
+    let entries = [
+        &left("125", Some("present"))[..],
+        &done("", "125.500", "125.750"),
+        &read,
+    ];
+    let rest = [
+        "  \"target_revision\": \"4f2c\"".to_owned(),
+        ada,
+        list("actions", &entries),
+        FAILED_ASSIGNMENT.to_owned(),
+    ];
+    let text = built("closed", "", &close, &rest);
+    holds(&resumed(&awaiting(), "125", &late), &text);
+}
+
+fn step(record: Record, (event, at): &(Event, &str)) -> Record {
+    record::task(record, vec![event.clone()], moment(&t(at)))
+}
+
+fn laid(name: &str, version: u64) -> Event {
+    let name = name.to_owned();
+    let ok = true;
+    Event::Laid { name, version, ok }
+}
+
+/// A set with a counted answer: the owner's counted at 2 s, a transfer to `kai` came over its
+/// application at 5 s, the read behind the install found the change absent, and `kai`'s answer
+/// is awaited since 6.5 s.
+fn counted() -> String {
+    let transfer = Event::Transfer {
+        to: "kai".to_owned(),
+        expect: 1,
+    };
+    let history = [
+        (Event::answer_of(br#"{"name": "ada"}"#), "2"),
+        (transfer, "5"),
+        (installed(2, returned()), "5.250"),
+        (found(3, "absent"), "6"),
+        (laid("kai", 2), "6.500"),
+    ];
+    let start = Record::read_in(&awaiting()).expect("the awaited answer reads in");
+    history.iter().fold(start, step).read_out()
+}
+
+/// The result a resumed duty ends with, by whether an answer counted in the record read in and
+/// by what the resume's read finds (the maintainers' correction of the ticket). With the owner's
+/// counted: the change found completes the update in the owner's name, and never in that of
+/// `kai`, who holds the duty and never answered; found absent, or left unread by a close, it
+/// fails at the application with what the read stated. With none counted: the change found
+/// completes nothing until the owner's answer under version 2 counts, and with no answer the
+/// update fails at the assignment with nothing said of the target; an answer ahead of the read
+/// is refused. Rejects a result that names the holder of the entry of unknown end, a completed
+/// one that names nobody, and an effect beside a failed assignment.
+#[test]
+fn a_result_behind_a_resume_names_the_answer_that_counted_last_or_nobody() {
+    let evidence = PathBuf::from(VERIFIED_MD.0);
+    let first = (None, "10.500");
+    let deadline = (Some(Event::Due(record::Deadline::Request)), "120");
+    let set = counted();
+    let back = (Some(installed(5, returned())), "10.750");
+    let present = (Some(found(6, "present")), "11");
+    let done = resumed(&set, "10", &[first.clone(), back.clone(), present]);
+    assert_eq!(done.result(), Some(&Ok(evidence.clone())));
+    assert_eq!(done.answered_by(), Some("ada"));
+    holds(&done, &done.read_out());
+    let absent = (Some(found(6, "absent")), "11");
+    let failed = |stated| Some(Err((Stage::Application, Some(stated))));
+    let history = [first.clone(), back.clone(), absent, deadline.clone()];
+    let ended = resumed(&set, "10", &history);
+    let stated = failed(Stated::Absent(evidence.clone()));
+    assert_eq!(ended.result().cloned(), stated);
+    assert_eq!(ended.answered_by(), Some("ada"));
+    let late = [
+        (None, "125.500"),
+        (Some(installed(5, returned())), "125.750"),
+        (Some(found(6, "present")), "126"),
+    ];
+    let ended = resumed(&set, "125", &late);
+    assert_eq!(ended.result().cloned(), failed(Stated::Applied(evidence)));
+    holds(&ended, &ended.read_out());
+    let unread = (Some(installed(5, Acted::Failed(None))), "125.750");
+    let ended = resumed(&set, "125", &[late[0].clone(), unread]);
+    assert_eq!(ended.result().cloned(), failed(Stated::Unread));
+
+    let set = awaiting();
+    let ada = |version: u64| {
+        let answer = format!(r#"{{"name": "ada", "authority": {version}}}"#);
+        Some(Event::answer_of(answer.as_bytes()))
+    };
+    let stands = [
+        first,
+        (Some(installed(2, returned())), "10.750"),
+        (ada(2), "10.800"),
+        (Some(found(3, "present")), "11"),
+        (Some(laid("ada", 2)), "11.500"),
+    ];
+    let awaited = resumed(&set, "10", &stands);
+    assert_eq!((awaited.result(), awaited.answered_by()), (None, None));
+    assert_eq!(record::open(&awaited).last(), Some(&Open::Answer));
+    record::safe_pause(&awaited).expect("the awaited answer is a safe pause");
+    let applied = Event::Applied {
+        number: 4,
+        ended: Acted::Completed(APPLIED_MD.0.into()),
+    };
+    let history = [
+        (ada(1).expect("an answer"), "12"),
+        (ada(2).expect("an answer"), "12"),
+        (applied, "13"),
+        (found(5, "present"), "14"),
+    ];
+    let done = history.iter().fold(awaited.clone(), step);
+    assert_eq!(done.result(), Some(&Ok(VERIFIED_MD.0.into())));
+    assert_eq!(done.answered_by(), Some("ada"));
+    holds(&done, &done.read_out());
+    let silent = record::task(awaited, Vec::new(), moment(&t("120")));
+    assert_eq!(silent.result(), Some(&Err((Stage::Assignment, None))));
+    assert_eq!(silent.answered_by(), None);
+    holds(&silent, &silent.read_out());
+}
+
+/// A start one millisecond ahead of the set's last moment, the owner's laying at 1 s, is refused
+/// with both moments named, and one equal to it is taken. Rejects a comparison left out, one
+/// with the acceptance, and one that refuses the moment itself.
+#[test]
+fn a_start_ahead_of_the_sets_last_moment_is_refused_and_one_at_it_is_taken() {
+    let from = |at: &str| {
+        let set = Record::read_in(&awaiting()).expect("the awaited answer reads in");
+        set.resume(moment(at)).map(|_| ())
+    };
+    let line = "the moment 2026-01-01T00:00:00.999Z is ahead of 2026-01-01T00:00:01.000Z, the \
+        last moment it shows reached";
+    assert_eq!(from("2026-01-01T00:00:00.999Z"), Err(line.to_owned()));
+    assert_eq!(from("2026-01-01T00:00:01.000Z"), Ok(()));
+}
+
+/// The text of the resume that the target refused at 10.75 s: the record is closed with no reply
+/// and no result.
+fn refused_resume() -> String {
+    let own = version("2", "ada", "resume", "10.500", "");
+    let entry = ["2", "install", "ada", "2"];
+    let evidence = [("evidence", INSTALLED_MD.0)];
+    let refused = action(entry, ["10.500", "10.750"], "refused", &evidence);
+    let rest = [
+        list("instructions", &[ADA_LAID]),
+        list("actions", &[&left("10", None), &refused]),
+    ];
+    built("closed", "ada", &own, &rest)
+}
+
+/// A refused install of the version that a resume raised ends the duty with no reply, by each of
+/// the three causes: the resume's own, whose text is written by hand, the handoff's and the
+/// close's. The closed record is at a safe pause, `next` says that the target refused that
+/// version, and a duty whose install was refused on its ordinary course, its reply spent, still
+/// reads as a reply that ended with no result. Rejects a stale resume that replies, one that
+/// takes a further version, and a closed record with no result read one way whatever it holds.
+#[test]
+fn a_refused_install_of_the_raised_version_closes_with_no_reply_and_next_says_which() {
+    let refusal = Acted::Refused(Some(INSTALLED_MD.0.into()));
+    let refusals = |start: &str, first: &str| {
+        let end = (Some(installed(2, refusal.clone())), first);
+        resumed(&awaiting(), start, &[(None, first), end])
+    };
+    let own = [
+        (None, "10.500"),
+        (Some(installed(2, refusal.clone())), "10.750"),
+    ];
+    holds(&resumed(&awaiting(), "10", &own), &refused_resume());
+    for (start, first) in [("25", "25.500"), ("125", "125.500")] {
+        let ended = refusals(start, first);
+        assert_eq!((ended.stage(), ended.version()), (None, 2));
+        assert_eq!((ended.result(), record::open(&ended)), (None, Vec::new()));
+        holds(&ended, &ended.read_out());
+    }
+    let copies = [ADA_MD, INSTALLED_MD];
+    let dir = checkpoint(&refused_resume(), &copies);
+    let line = "next: none /updates/result.json; the target refused version 2, which the resume \
+        raised; the record holds no result, and none follows from this installation\n\
+        revision: none read\n";
+    printed(&next(dir.path(), &[]), line);
+    let transfer = Event::Transfer {
+        to: "kai".to_owned(),
+        expect: 1,
+    };
+    let ordinary = [
+        (transfer, "5"),
+        (installed(1, refusal.clone()), "5.250"),
+        (Event::Replied { ok: false }, "5.250"),
+    ];
+    let start = Record::read_in(&awaiting()).expect("the awaited answer reads in");
+    let dir = checkpoint(&ordinary.iter().fold(start, step).read_out(), &copies);
+    let line = "next: none /updates/result.json; the reply ended with no result written, and the \
+        record holds no result\nrevision: none read\n";
+    printed(&next(dir.path(), &[]), line);
+}
+
+/// What the read-in holds of the three things a resume writes, each on the text of the refused
+/// resume with one place changed: the cause `resume` names the holder that stood, another cause
+/// keeps no holder, and the application of unknown end states an end at its own start, the
+/// reason of a resume, and the install behind it. Rejects a version that keeps its holder by any
+/// cause, a resume that hands the duty on, and an application under no counted answer.
+#[test]
+fn the_read_in_holds_what_a_resume_writes() {
+    let text = refused_resume();
+    let field = |from: &str, to: &str| {
+        let text = edited(&text, from, to);
+        let refused = Record::read_in(&text).expect_err(&text);
+        refused.field().map(str::to_owned)
+    };
+    let raised = |holder: &str, cause: &str| version("2", holder, cause, "10.500", "");
+    let own = raised("ada", "resume");
+    for (holder, cause) in [("kai", "resume"), ("ada", "transfer")] {
+        let found = field(&own, &raised(holder, cause));
+        assert_eq!(found.as_deref(), Some("versions"), "{holder} {cause}");
+    }
+    let entry = left("10", None);
+    let later = entry.replace(
+        "\"ended_at\": \"2026-01-01T00:00:10",
+        "\"ended_at\": \"2026-01-01T00:00:11",
+    );
+    let lost = entry.replace(LEFT, "it missed its heartbeat");
+    for changed in [later, lost] {
+        let found = field(&entry, &changed);
+        assert_eq!(found.as_deref(), Some("actions"), "{changed}");
+    }
+}
+
+/// Runs `resume` on `dir` with both connection variables unset.
+fn resume(dir: &Path) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_factory-runtime"))
+        .args(["resume", "--from"])
+        .arg(dir)
+        .env_remove("TEMPORAL_ADDRESS")
+        .env_remove("TEMPORAL_NAMESPACE")
+        .output()
+        .expect("run the binary")
+}
+
+/// The checkpoint of `text` with `copies`, its request and files in the directory `updates` of
+/// `place` in the place of `/updates`.
+fn placed(place: &TempDir, text: &str, copies: &[(&str, &str, &str)]) -> TempDir {
+    let moved = |text: &str| text.replace("/updates/", &format!("{}/", place.path().display()));
+    let copies: Vec<_> = copies.iter().map(|(p, c, t)| (moved(p), *c, *t)).collect();
+    let copies: Vec<_> = copies
+        .iter()
+        .map(|(p, c, t)| (p.as_str(), *c, *t))
+        .collect();
+    checkpoint(&moved(text), &copies)
+}
+
+/// The refusals that the caller's own files show, each in the order the usage gives, at status 1
+/// with one line and with no server named, so nothing is started: a set that is not whole, a
+/// record outside a safe pause, a duty that waits for its timers alone, with `next`'s line, a
+/// result that stands and that the set lacks, over an open record and a closed one, and a host
+/// whose clock is behind the set. A closed record ends at status 0 with how it ended, also where
+/// its own result stands. An open set that nothing refuses goes on to the connection. Rejects a
+/// resume over a standing result, one that starts a closed update, and one that asks a server
+/// ahead of the files.
+#[test]
+fn a_resume_refuses_by_the_callers_files_ahead_of_any_connection() {
+    let place = TempDir::new();
+    let result = place.path().join("result.json");
+    let copies = [ADA_MD];
+    let set = |text: &str, copies: &[_]| placed(&place, text, copies);
+    let at = |dir: &TempDir, rest: &str| format!("{}/{rest}", dir.path().display());
+    let closed = |dir: &TempDir, how: &str| {
+        let line = format!("request form-1: nothing was started: the update is closed, {how}\n");
+        printed(&resume(dir.path()), &line);
+    };
+
+    let dir = set(&awaiting(), &copies);
+    fs::remove_file(dir.path().join("files/ada.md")).expect("remove a copy");
+    let gone = at(&dir, "files/ada.md: No such file or directory (os error 2)");
+    refused(&resume(dir.path()), &gone);
+    let dir = set(&applying(), &copies);
+    let apply = format!("{}/runs/form-1/apply", place.path().display());
+    let open = at(
+        &dir,
+        &format!("record.json: the record keeps open: apply {apply}"),
+    );
+    refused(&resume(dir.path()), &open);
+    let dir = set(&install_failed(), &copies);
+    let waits = "record.json: the duty moves to version 2, whose install has not returned, and \
+        keeps open nothing but its timers";
+    refused(&resume(dir.path()), &at(&dir, waits));
+
+    let dir = set(&awaiting(), &copies);
+    let output = resume(dir.path());
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{said}");
+    assert!(
+        said.starts_with("factory-runtime: TEMPORAL_ADDRESS"),
+        "{said}"
+    );
+    let ahead = set(&awaiting().replace("2026-", "2999-"), &copies);
+    let output = resume(ahead.path());
+    let said = String::from_utf8_lossy(&output.stderr);
+    let clock = format!(
+        "factory-runtime: {}: this host's clock is behind",
+        ahead.path().display()
+    );
+    assert!(said.starts_with(&clock), "{said}");
+    let last = "is ahead of 2999-01-01T00:00:01.000Z, the last moment it shows reached\n";
+    assert!(said.ends_with(last) && said.lines().count() == 1, "{said}");
+    assert_eq!(output.status.code(), Some(1));
+
+    let ended = [ADA_MD, LIN_MD, INSTALLED_MD];
+    let spent = set(&closed_in_the_assignment(None), &ended);
+    let none = "the reply ended with no result written, and the record holds no result";
+    closed(&spent, none);
+    let written = set(&closed_in_the_assignment(Some(FAILED_ASSIGNMENT)), &ended);
+    place.write("result.json", "a result that another run wrote\n");
+    closed(&written, "failed at assignment");
+    let line = format!(
+        "{}: an entry stands at the result's path, and the checkpoint holds no result",
+        result.display()
+    );
+    for dir in [&dir, &spent, &ahead] {
+        refused(&resume(dir.path()), &line);
+    }
+}
+
+/// The update's input by the engine's own converter: the request's object and the object with
+/// the one field `record` each decode to their start and encode back to the same bytes, and
+/// a sequence, an object with a field of another name beside the record or beside the request's
+/// two, and a field held twice are each refused, the last three by the field's name. Rejects the
+/// derived reader of an untagged pair of types, which takes a sequence of one string for a record
+/// and the last of two values, since the converter drops the first ahead of a typed read.
+#[test]
+fn an_update_starts_from_one_of_two_objects_and_nothing_else() {
+    let data = SerializationContextData::Workflow(WorkflowSerializationContext::new());
+    let converter = PayloadConverter::default();
+    let context = SerializationContext::new(&data, &converter);
+    let read = |json: &str| -> Result<Input, String> {
+        let payload = Payload {
+            metadata: [("encoding".to_owned(), b"json/plain".to_vec())].into(),
+            data: json.as_bytes().to_vec(),
+            ..Default::default()
+        };
+        let read = converter.from_payload(&context, payload);
+        read.map_err(|refused| refused.to_string())
+    };
+    let request = r#"{"path":"/updates/request.json","text":"{}"}"#;
+    let file = serde_json::from_str(request).expect("the carried form decodes");
+    for (json, input) in [
+        (request, Input::Request(file)),
+        (r#"{"record":"a text"}"#, Input::Record("a text".to_owned())),
+    ] {
+        let written = converter.to_payload(&context, &input).expect("encodes");
+        assert_eq!(String::from_utf8_lossy(&written.data), json);
+        assert_eq!(read(json), Ok(input));
+    }
+    let named = [
+        (
+            r#"{"record":"a","signed":true}"#,
+            "field `signed`: unknown field",
+        ),
+        (
+            r#"{"path":"/a","text":"b","record":"c"}"#,
+            "field `path`: unknown field",
+        ),
+        (r#"{"record":"a","record":"b"}"#, "field `record`: repeated"),
+        (
+            r#"{"path":"/a","text":"b","text":"c"}"#,
+            "field `text`: repeated",
+        ),
+        (r#"{"path":"/a"}"#, "field `text`: missing"),
+        (r#"["a text"]"#, "not one JSON object"),
+        (r#"["/a","b"]"#, "not one JSON object"),
+    ];
+    for (json, line) in named {
+        let refused = read(json).expect_err(json);
+        assert!(refused.contains(line), "{json}: {refused}");
+    }
+}

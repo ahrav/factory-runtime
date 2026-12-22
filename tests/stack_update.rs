@@ -26,6 +26,8 @@
 //! stops for 18 seconds the cluster they share and a case beside it would fail by that outage.
 
 mod common;
+#[path = "support/installation.rs"]
+mod installation;
 mod support;
 
 #[path = "stack/address.rs"]
@@ -48,6 +50,8 @@ mod read_under_way;
 mod record;
 #[path = "stack/refusal.rs"]
 mod refusal;
+#[path = "stack/resume.rs"]
+mod resume;
 #[path = "stack/signals.rs"]
 mod signals;
 #[path = "stack/threads.rs"]
@@ -71,7 +75,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use common::{example, tree, TempDir};
 use factory_runtime::update::{Effect, Outcome, Request, RequestFile, Stage, UpdateResult};
-use factory_runtime::workflow::{Activities, DashboardUpdate, TASK_QUEUE};
+use factory_runtime::workflow::{Activities, DashboardUpdate, Input, TASK_QUEUE};
 use rustix::process::{
     kill_process, kill_process_group, waitid, Pid, Signal, WaitId, WaitIdOptions,
 };
@@ -199,6 +203,8 @@ struct Case {
     namespace: String,
     client: Client,
     applier: &'static str,
+    /// The address of the server the case's commands use, where it is no longer the shared one.
+    server: Option<String>,
 }
 
 impl Case {
@@ -241,7 +247,16 @@ impl Case {
             namespace,
             client,
             applier,
+            server: None,
         }
+    }
+
+    /// Moves the case with its directory to the server at `address`, in a namespace of the same
+    /// name there, with no worker.
+    async fn move_to(&mut self, address: &str) {
+        self.worker = None;
+        self.client = support::client_at(address.to_owned(), &self.namespace).await;
+        self.server = Some(address.to_owned());
     }
 
     /// The worker runs in the case's directory, where the scripts' relative paths resolve. Its
@@ -255,6 +270,14 @@ impl Case {
 
     fn start(&self, name: &str, args: &[&str]) -> Process {
         let head = Path::new(env!("CARGO_BIN_EXE_factory-runtime"));
+        // `env` names the case's own server and becomes the command under the same process id.
+        if let Some(address) = &self.server {
+            let head = head.to_str().expect("a UTF-8 path");
+            let named = [&format!("TEMPORAL_ADDRESS={address}"), head];
+            let args = [&named[..], args].concat();
+            let env = Path::new("env");
+            return Process::start(env, name, self.dir.path(), &self.namespace, &args);
+        }
         Process::start(head, name, self.dir.path(), &self.namespace, args)
     }
 
@@ -291,7 +314,7 @@ impl Case {
         .expect("the carried form decodes");
         let options = WorkflowStartOptions::new(TASK_QUEUE, id).build();
         self.client
-            .start_workflow(DashboardUpdate::run, file.clone(), options)
+            .start_workflow(DashboardUpdate::run, Input::Request(file.clone()), options)
             .await
             .expect("the server takes the update");
         file

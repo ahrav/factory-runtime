@@ -54,11 +54,18 @@ use std::time::{Duration, SystemTime};
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use temporalio_client::errors::{WorkflowInteractionError, WorkflowStartError};
-use temporalio_client::{
-    Client, WorkflowHandle, WorkflowIdReusePolicy, WorkflowSignalOptions, WorkflowStartOptions,
+use temporalio_client::errors::{
+    WorkflowGetResultError, WorkflowInteractionError, WorkflowQueryError, WorkflowStartError,
 };
-use temporalio_common::data_converters::RawValue;
+use temporalio_client::tonic::Code;
+use temporalio_client::{
+    Client, WorkflowGetResultOptions, WorkflowHandle, WorkflowIdReusePolicy, WorkflowQueryOptions,
+    WorkflowSignalOptions, WorkflowStartOptions,
+};
+use temporalio_common::data_converters::{
+    PayloadConversionError, RawValue, SerializationContext, TemporalDeserializable,
+    TemporalSerializable,
+};
 use temporalio_common::error::IncomingError;
 use temporalio_common::protos::temporal::api::common::v1::Payload;
 use temporalio_common::{HasWorkflowDefinition, RetryPolicy};
@@ -70,7 +77,7 @@ use temporalio_sdk::{
 };
 
 use crate::update::record::{self, Acted, Event, Open, Read, Reading, Record};
-use crate::update::{Request, RequestFile};
+use crate::update::{Fields, FormatError, Request, RequestFile};
 use activities::{Act, Assignment, Reply};
 
 /// The task queue on which the worker polls and the command starts the workflow.
@@ -83,12 +90,126 @@ pub type Started = WorkflowHandle<Client, <DashboardUpdate as HasWorkflowDefinit
 /// ran before. It is the one start of an update: the binary's `request` and the workload of
 /// `./bench.sh` both call it, so the workload measures the start the runtime makes.
 pub async fn start(client: &Client, request: Request) -> Result<Started, WorkflowStartError> {
-    let options = WorkflowStartOptions::new(TASK_QUEUE, request.id())
+    let input = Input::Request(request.file().clone());
+    launch(client, request.id(), input).await
+}
+
+/// Starts the update of `record`, a checkpoint's, as [`start`] starts a request's: under its
+/// request's id, refusing an id that ran before. It is the one start from a record.
+pub async fn resume(client: &Client, record: &Record) -> Result<Started, WorkflowStartError> {
+    let input = Input::Record(record.read_out());
+    launch(client, record.request().id(), input).await
+}
+
+/// Waits for the install of `version`, the version that the resume behind `handle` raised, and
+/// returns the resumed workflow's start time once the record shows that install returned, or a
+/// refusal in one line: the target refused the install, or the update refused its start. It
+/// queries the record every `interval` with no bound of its own, and passes over a query with no
+/// answer.
+pub async fn raised(
+    handle: &Started,
+    version: u64,
+    interval: Duration,
+) -> Result<SystemTime, String> {
+    loop {
+        let options = WorkflowQueryOptions::default();
+        match handle.query(DashboardUpdate::record, (), options).await {
+            Ok(text) => {
+                let read = Record::read_in(&text).map_err(|e| e.to_string())?;
+                let resumed = read.resumed().filter(|resumed| resumed.version == version);
+                match resumed.map(|resumed| (resumed.installed, resumed.started_at)) {
+                    Some((Some(true), at)) => return Ok(at),
+                    Some((Some(false), _)) => return Err(read.ended().unwrap_or_default()),
+                    _ => {}
+                }
+            }
+            // The update's own refusal of its start fails the query and ends the update; a query
+            // that fails otherwise leaves it open.
+            Err(WorkflowQueryError::Rpc(failed)) if failed.code() == Code::InvalidArgument => {
+                let ended = handle.get_result(WorkflowGetResultOptions::default());
+                if let Err(WorkflowGetResultError::Failed(_)) = ended.await {
+                    let why = failed.message().escape_debug();
+                    return Err(format!("the update refused its start: {why}"));
+                }
+            }
+            Err(_) => {}
+        }
+        tokio::time::sleep(interval).await;
+    }
+}
+
+async fn launch(client: &Client, id: &str, input: Input) -> Result<Started, WorkflowStartError> {
+    let options = WorkflowStartOptions::new(TASK_QUEUE, id)
         .id_reuse_policy(WorkflowIdReusePolicy::RejectDuplicate)
         .build();
     client
-        .start_workflow(DashboardUpdate::run, request.file().clone(), options)
+        .start_workflow(DashboardUpdate::run, input, options)
         .await
+}
+
+/// What an update starts from: a request's file, or a record's read-out (the parent's D8). As the
+/// engine's one JSON payload the first is the object with the fields `path` and `text`, and the
+/// second the object with the one field `record`. The reader takes these two forms alone, and
+/// refuses a sequence, a field of another name and a repeated field; it reads the payload's own
+/// bytes, since the SDK's converter drops a repeated field ahead of a typed read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Input {
+    Request(RequestFile),
+    Record(String),
+}
+
+impl Input {
+    /// The input that the JSON text `bytes` holds, else a refusal by the field's name.
+    fn read(bytes: &[u8]) -> Result<Input, FormatError> {
+        let mut fields = Fields::unversioned(bytes)?;
+        let input = match fields.take("record")? {
+            Some(text) => Input::Record(text),
+            None => {
+                let (path, text) = (fields.require("path")?, fields.require("text")?);
+                Input::Request(RequestFile::new(path, text))
+            }
+        };
+        fields.finish().map(|()| input)
+    }
+}
+
+impl TemporalSerializable for Input {
+    fn to_payload(&self, _: &SerializationContext<'_>) -> Result<Payload, PayloadConversionError> {
+        let json = match self {
+            Input::Request(file) => serde_json::to_vec(file),
+            Input::Record(text) => serde_json::to_vec(&serde_json::json!({ "record": text })),
+        };
+        json.map(json_payload)
+            .map_err(|e| PayloadConversionError::EncodingError(e.into()))
+    }
+}
+
+impl TemporalDeserializable for Input {
+    fn from_payload(
+        _: &SerializationContext<'_>,
+        payload: Payload,
+    ) -> Result<Self, PayloadConversionError> {
+        match json_of(&payload) {
+            Some(bytes) => Input::read(bytes)
+                .map_err(|refused| PayloadConversionError::EncodingError(refused.into())),
+            None => Err(PayloadConversionError::WrongEncoding),
+        }
+    }
+}
+
+/// `data`, a JSON text, as a payload of the engine.
+fn json_payload(data: Vec<u8>) -> Payload {
+    Payload {
+        metadata: [("encoding".to_owned(), b"json/plain".to_vec())].into(),
+        data,
+        ..Default::default()
+    }
+}
+
+/// The JSON text that `payload` holds, where it holds one.
+fn json_of(payload: &Payload) -> Option<&[u8]> {
+    let encoding = payload.metadata.get("encoding").map(Vec::as_slice);
+    (encoding == Some(b"json/plain".as_slice())).then_some(&payload.data)
 }
 
 /// Sends one answer in the name `name`, naming the authority version `authority` where given, to
@@ -104,11 +225,7 @@ pub async fn answer(
     if let Some(n) = authority {
         input["authority"] = n.into();
     }
-    let payload = Payload {
-        metadata: [("encoding".to_owned(), b"json/plain".to_vec())].into(),
-        data: input.to_string().into_bytes(),
-        ..Default::default()
-    };
+    let payload = json_payload(input.to_string().into_bytes());
     client
         .get_workflow_handle::<DashboardUpdate>(id)
         .signal(
@@ -188,23 +305,38 @@ type Pending<'a> = Pin<Box<dyn Future<Output = WorkflowResult<Event>> + 'a>>;
 
 #[workflow_methods]
 impl DashboardUpdate {
-    /// Reads its input, the request's file, by the one reader in the workflow's first task, and
-    /// accepts the request at the workflow's start time.
+    /// Reads its input by the one reader in the workflow's first task: a request's file, which it
+    /// accepts at the workflow's start time, or a record's read-out, which it resumes at that
+    /// time ([`Record::resume`]), so both deadlines stay the first acceptance's. A resumed record
+    /// takes its version by the first task's time, ahead of that task's messages, and every action
+    /// it names comes from the live record.
     #[init]
-    pub fn new(ctx: &WorkflowContextView, file: RequestFile) -> Self {
-        let accepted = |request: Request| match ctx.start_time() {
-            _ if request.id() != ctx.workflow_id() => {
-                Err("field `id`: expected the id the update was started under".to_owned())
-            }
-            Some(at) => Ok(Record::accept(request, at)),
-            None => Err("the engine recorded no start time for the update".to_owned()),
+    pub fn new(ctx: &WorkflowContextView, input: Input) -> Self {
+        let at = ctx.start_time();
+        let at = at.ok_or_else(|| "the engine recorded no start time for the update".to_owned());
+        let own = |request: &Request| match request.id() == ctx.workflow_id() {
+            true => Ok(()),
+            false => Err("field `id`: expected the id the update was started under".to_owned()),
         };
-        let record = Request::parse(file)
-            .map_err(|e| e.to_string())
-            .and_then(accepted);
-        DashboardUpdate {
-            accepted: record.as_ref().ok().cloned(),
-            record,
+        match input {
+            Input::Request(file) => {
+                let request = Request::parse(file).map_err(|e| e.to_string());
+                let request = request.and_then(|request| own(&request).map(|()| request));
+                let record = request.and_then(|request| Ok(Record::accept(request, at?)));
+                DashboardUpdate {
+                    accepted: record.as_ref().ok().cloned(),
+                    record,
+                }
+            }
+            Input::Record(text) => {
+                let read = Record::read_in(&text)
+                    .map_err(|e| format!("the record it starts from does not read in: {e}"));
+                let record = read.and_then(|record| own(record.request()).map(|()| record));
+                DashboardUpdate {
+                    accepted: None,
+                    record: record.and_then(|record| record.resume(at?)),
+                }
+            }
         }
     }
 
@@ -265,12 +397,8 @@ impl DashboardUpdate {
     /// payload the SDK takes as a reference to external storage fails ahead of this handler.
     #[signal]
     pub fn answer(&mut self, ctx: &mut SyncWorkflowContext<Self>, input: RawValue) {
-        let json = |payload: &Payload| {
-            let encoding = payload.metadata.get("encoding").map(Vec::as_slice);
-            (encoding == Some(b"json/plain".as_slice())).then(|| payload.data.clone())
-        };
         let data = match input.payloads.as_slice() {
-            [payload] => json(payload),
+            [payload] => json_of(payload).map(<[u8]>::to_vec),
             _ => None,
         };
         if let Some(at) = ctx.workflow_time() {

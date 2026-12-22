@@ -393,7 +393,10 @@ fn one_of<'de, D: Deserializer<'de>>(deserializer: D, names: &[Word]) -> Result<
 }
 
 fn cause<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Word, D::Error> {
-    one_of(deserializer, &["accepted", "transfer", "deadline", "close"])
+    one_of(
+        deserializer,
+        &["accepted", "transfer", "deadline", "close", "resume"],
+    )
 }
 
 fn verdict<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Word, D::Error> {
@@ -488,9 +491,31 @@ struct Action {
     revision: Option<String>,
 }
 
+impl Action {
+    /// Whether this is the application that a resume entered for the installation it left.
+    fn left(&self) -> bool {
+        self.reason.as_deref() == Some(LEFT)
+    }
+}
+
 /// Why an entry that was open ends `unknown` by the record's own step.
 const MOVED: &str = "the duty moved while it was open";
 const ENDED: &str = "the duty ended while it was open";
+/// Why the application that a resume enters for the installation it left reads `unknown`: the
+/// time between the export and the resume's install, in which that installation could apply.
+const LEFT: &str = "the installation that the duty left may have run it";
+
+/// The resume that started the workflow a record is driven by, as the record shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Resumed {
+    /// The authority version that the resume raised.
+    pub version: u64,
+    /// The resumed workflow's start time as the engine recorded it.
+    pub started_at: SystemTime,
+    /// Whether the install of that version returned, or was refused at the target; none while
+    /// neither came.
+    pub installed: Option<bool>,
+}
 
 /// The record of one update: the whole state of its control. It changes by [`transition`]
 /// alone. Each moment in it other than `accepted_at` is the workflow's time at the task that
@@ -750,7 +775,8 @@ impl Record {
             let moment = before.at.0 <= entry.at.0 && (closing || entry.at.0 <= close);
             let holder = match entry.holder {
                 None => closing && n + 2 == versions.len(),
-                Some(_) => !closing && entry.holder != before.holder,
+                // A resume alone keeps the holder.
+                Some(_) => !closing && (entry.cause == "resume") == (entry.holder == before.holder),
             };
             let handed =
                 entry.cause != "deadline" || record.successor == entry.holder && duty <= entry.at.0;
@@ -910,9 +936,10 @@ impl Record {
                 deadline";
             return Err(refuse("answers", problem));
         }
-        // Each moment the entries state, each a task's.
-        let acted = actions
-            .iter()
+        // Each moment the entries state, each a task's; a resume's application stands at its
+        // workflow's start, which no task read the deadlines at.
+        let acted = (actions.iter())
+            .filter(|a| !a.left())
             .flat_map(|a| [Some(a.started_at), a.ended_at]);
         let stated: Vec<SystemTime> = (record.versions.iter())
             .flat_map(|v| [Some(v.at), v.installed_at])
@@ -948,6 +975,7 @@ impl Record {
         let checked = latest_apply.is_some_and(|a| a.outcome == "completed");
         let failed = match checked {
             true => Stage::Verification,
+            false if counted.is_empty() => Stage::Assignment,
             false => Stage::Application,
         };
         let current = counted
@@ -977,7 +1005,8 @@ impl Record {
             // An action's end and its moment are written together, and an open one states none;
             // it ends at no moment ahead of its start, and none behind the request's deadline but
             // with the duty or under the close's version.
-            let bounded = running(action.version) && action.reason.as_deref() != Some(ENDED);
+            let with_the_duty = action.reason.as_deref() == Some(ENDED) || action.left();
+            let bounded = running(action.version) && !with_the_duty;
             let ends_late = action
                 .ended_at
                 .is_some_and(|Moment(at)| at < action.started_at.0 || bounded && close < at);
@@ -1050,6 +1079,13 @@ impl Record {
                         && v.holder == action.holder
                         && (first && v.at == start || !first && retry)
                 }),
+                // A resume's application is no attempt: it ends as it starts, and the install of
+                // the version that its first task took follows it.
+                "apply" if action.left() => {
+                    let raised = action.version.checked_add(1);
+                    let follows = |p: &Action| p.kind == "install" && Some(p.version) == raised;
+                    action.ended_at == Some(start) && actions.get(n + 1).is_some_and(follows)
+                }
                 "apply" => (counted.iter())
                     .find(|a| effective(a) == Some(action.version))
                     .is_some_and(|a| {
@@ -1057,7 +1093,7 @@ impl Record {
                             && before.is_some_and(|p| p.found == Some("absent"));
                         let read = prior.is_none_or(|p| {
                             p.outcome != "completed"
-                                && p.found == Some("absent")
+                                && (p.found == Some("absent") || p.left() && p.found.is_some())
                                 && (p.outcome != "unknown" || fenced(p, start.0))
                         });
                         a.at.0 <= start.0
@@ -1119,7 +1155,9 @@ impl Record {
             // other end (E1).
             let exempt = match (action.kind, action.outcome) {
                 ("apply", "completed" | "failed") => false,
-                ("apply", "unknown") => matches!(action.reason.as_deref(), Some(MOVED | ENDED)),
+                ("apply", "unknown") => {
+                    matches!(action.reason.as_deref(), Some(MOVED | ENDED | LEFT))
+                }
                 _ => true,
             };
             let read_at_end = exempt
@@ -1251,7 +1289,8 @@ impl Record {
                 && (checked || a.found == Some("present"))
         };
         let completed = last.filter(completing).and_then(|a| a.evidence.clone());
-        let (applied, closed) = (latest_apply.is_some(), closer.is_some());
+        let applied = latest_apply.is_some() && !counted.is_empty();
+        let closed = closer.is_some();
         let replied = match (&opened, written) {
             (Some(_), _) => None,
             (None, true) => Some(true),
@@ -1270,10 +1309,11 @@ impl Record {
             (true, false, Some(evidence)) => Ok(evidence),
             (true, false, None) => Err((failed, Some(record.stated()))),
         };
-        record.result = opened.is_none().then_some(ended);
+        let refused = record.resumed().is_some_and(|r| r.installed == Some(false));
+        record.result = (opened.is_none() && !refused).then_some(ended);
         record.opened = opened;
         record.ends = ends;
-        record.replied = replied;
+        record.replied = replied.filter(|_| !refused);
         let out = record.read_out();
         if out != text {
             return Err(differ(&out, text));
@@ -1438,6 +1478,77 @@ impl Record {
         self.actions.iter().rev().find(|a| a.kind == "apply")
     }
 
+    /// The record that a workflow started from this one at `start` drives (the parent's D8). It
+    /// keeps every entry and gains one application of unknown end at `start`, under the holder
+    /// and the version that stand; the first task that reads the deadlines then takes the next
+    /// version ([`Record::reckon`]). It refuses a record outside a safe pause, one that waits for
+    /// its timers alone, a closed one, and a `start` ahead of [`Record::last_moment`].
+    pub fn resume(mut self, start: SystemTime) -> Result<Record, String> {
+        safe_pause(&self)?;
+        stalled(&self)?;
+        if self.opened.is_none() {
+            return Err("the duty is closed, and a resume starts nothing".to_owned());
+        }
+        self.reached(start)?;
+        self.open_action("apply", start);
+        self.leave_open(LEFT, start);
+        Ok(self)
+    }
+
+    /// Refuses a moment `at` ahead of [`Record::last_moment`], naming both.
+    pub fn reached(&self, at: SystemTime) -> Result<(), String> {
+        let last = self.last_moment();
+        if at < last {
+            let (at, last) = (rfc3339(at), rfc3339(last));
+            return Err(format!(
+                "the moment {at} is ahead of {last}, the last moment it shows reached"
+            ));
+        }
+        Ok(())
+    }
+
+    /// The latest resume that the record shows, where one started a workflow from it.
+    pub fn resumed(&self) -> Option<Resumed> {
+        let left = self.actions.iter().rev().find(|a| a.left())?;
+        let version = left.version + 1;
+        let installs = |a: &&Action| a.kind == "install" && a.version == version;
+        let ended = |outcome| {
+            self.actions
+                .iter()
+                .filter(installs)
+                .any(|a| a.outcome == outcome)
+        };
+        let refused = ended("refused").then_some(false);
+        Some(Resumed {
+            version,
+            started_at: left.started_at.0,
+            installed: ended("completed").then_some(true).or(refused),
+        })
+    }
+
+    /// How a closed record ended, in words; none where a stage is open or the reply is.
+    pub fn ended(&self) -> Option<String> {
+        let refused = self.resumed().filter(|r| r.installed == Some(false));
+        match (&self.result, self.replied, refused) {
+            (Some(Ok(_)), Some(true), _) => Some("completed".to_owned()),
+            (Some(Err((stage, _))), Some(true), _) => Some(format!("failed at {}", stage.name())),
+            (Some(_), Some(false), _) => Some(
+                "the reply ended with no result written, and the record holds no result".to_owned(),
+            ),
+            (None, _, Some(Resumed { version, .. })) => Some(format!(
+                "the target refused version {version}, which the resume raised; the record holds \
+                 no result, and none follows from this installation"
+            )),
+            _ => None,
+        }
+    }
+
+    /// Whether the read that settles a resume's application of unknown end is owed: until it
+    /// states the change present or absent, no instruction is laid and no answer counts.
+    fn settling(&self) -> bool {
+        self.latest_apply().is_some_and(Action::left) && self.read_due()
+    }
+
     /// The latest read behind the latest application that stated the change present or
     /// absent. A read opens only once no other action is open, so each read behind an
     /// application's entry started behind its end.
@@ -1496,7 +1607,9 @@ impl Record {
         )
     }
 
-    /// Reads the deadlines that the task's time `at` reaches, in D2's order: the request's
+    /// Reads the deadlines that the task's time `at` reaches, in D2's order, and behind them takes
+    /// the version that a resume owes, for the holder that stands by the cause `resume`, where
+    /// neither deadline took one: a resume raises the version once. The deadlines: the request's
     /// deadline ends the duty, and the duty's, read once by the first task at or behind it
     /// that finds the duty assigned, hands the duty to the successor where that task finds the
     /// assignment open and another holder than the successor. So an application that a transfer
@@ -1514,6 +1627,11 @@ impl Record {
                     self.raise(successor.clone(), "deadline", at);
                 }
             }
+        }
+        // The entry a resume adds stands last until its version's install opens behind it.
+        let owed = self.opened.is_some() && self.actions.last().is_some_and(Action::left);
+        if let (true, Some(holder)) = (owed, self.holder.clone()) {
+            self.raise(holder, "resume", at);
         }
     }
 
@@ -1611,6 +1729,9 @@ impl Record {
             }
             (Some(Opened::Assignment { .. }), _, Some(_), _) if self.moving() => Some(format!(
                 "the duty moves to version {version}, whose install has not returned"
+            )),
+            (Some(Opened::Assignment { .. }), _, Some(_), _) if self.settling() => Some(format!(
+                "the duty resumes at version {version}, and no read has stated the target's change"
             )),
             (Some(Opened::Assignment { .. }), Some(holder), Some(name), _) if name != holder => {
                 Some(format!("the duty is {holder}'s"))
@@ -1771,21 +1892,26 @@ impl Record {
     /// install, and the close's read fixes the result (E2). Else the result states what the read
     /// behind the latest application stated, or unread: an earlier application of unknown end
     /// that an install fenced has a read of absent behind it, since a later application opens
-    /// only behind one.
+    /// only behind one. A resume's application of unknown end closes as any other; where no answer
+    /// counted it leaves the stage at the assignment, whose result states nothing of the target.
     fn fail(&mut self, at: SystemTime) {
         self.unname(at);
+        let applied = self.latest_apply().is_some();
         let stage = match &self.opened {
-            Some(Opened::Assignment { .. }) if self.latest_apply().is_some() => Stage::Application,
+            Some(Opened::Assignment { .. }) if applied && self.answered_by.is_some() => {
+                Stage::Application
+            }
             Some(opened) if self.running() => opened.stage(),
             _ => return,
         };
         let uncertain = self.open_entry().is_some() || self.actions.iter().any(|e| self.owed(e));
-        if stage == Stage::Assignment {
-            self.fix(Err((stage, None)), at);
-        } else if uncertain {
+        let assigning = stage == Stage::Assignment;
+        if uncertain && (applied || !assigning) {
             self.pass(Opened::Closing(stage), at);
             self.leave_open(ENDED, at);
             self.take(None, "close", at);
+        } else if assigning {
+            self.fix(Err((stage, None)), at);
         } else {
             let stated = self.stated();
             self.fix(Err((stage, Some(stated))), at);
@@ -1805,16 +1931,19 @@ impl Record {
         }
     }
 
-    /// Fixes the result of a closing duty at `at`, failed at its stage with `stated`.
+    /// Fixes the result of a closing duty at `at`, failed at its stage with `stated`, which a
+    /// failed assignment leaves out.
     fn closed(&mut self, stated: Stated, at: SystemTime) {
         if let Some(Opened::Closing(stage)) = self.opened {
-            self.fix(Err((stage, Some(stated))), at);
+            let stated = (stage != Stage::Assignment).then_some(stated);
+            self.fix(Err((stage, stated)), at);
         }
     }
 
     /// Reads the end of the install `number` at `at`: a return makes the duty held under its
     /// version, and opens the close's read in a close; a refusal fails the stage; any other end
-    /// is retried while its attempts allow, and leaves a close unread.
+    /// is retried while its attempts allow, and leaves a close unread. A refusal of the version
+    /// that a resume raised shows a stale checkpoint: the duty ends with no result and no reply.
     fn installed(&mut self, number: usize, ended: &Acted, at: SystemTime) {
         let Some(entry) = self.ending(number, "install", at) else {
             return;
@@ -1833,6 +1962,10 @@ impl Record {
                 } else {
                     self.named_since = at;
                 }
+            }
+            Acted::Refused(_) if self.resumed().is_some_and(|r| r.version == version) => {
+                self.fix(Err((Stage::Assignment, None)), at);
+                self.result = None;
             }
             _ if closing => self.closed(Stated::Unread, at),
             Acted::Refused(_) => self.fail(at),
@@ -1859,7 +1992,9 @@ impl Record {
     /// Reads the end of the read `number` at `at`, and enters what it stated on the latest
     /// application. A close's read fixes the result. A passed verification, or a read that
     /// states the change present, completes the update; any other read lets the next action
-    /// start, a further application behind one that states the change absent alone.
+    /// start, a further application behind one that states the change absent alone. Where no
+    /// answer counted, as behind a resume from an unanswered assignment, a read that states the
+    /// change present leaves the update at the assignment.
     fn verified(&mut self, number: usize, ended: &Read, at: SystemTime) {
         let found = ended.states();
         let Some(entry) = self.ending(number, "verify", at) else {
@@ -1888,7 +2023,8 @@ impl Record {
                 self.closed(stated, at)
             }
             (Some(opened), Read::Passed(read))
-                if *opened == Opened::Verification || found == Some("present") =>
+                if *opened == Opened::Verification
+                    || found == Some("present") && self.answered_by.is_some() =>
             {
                 self.fix(Ok(read.evidence.clone()), at)
             }
@@ -2079,7 +2215,8 @@ pub fn transition(mut record: Record, event: &Event, at: SystemTime) -> Record {
 /// resolution alone; in any other assignment, the duty's timer until a
 /// task reads the duty's deadline; the open install, application or read; in the assignment of
 /// a duty that is held, the holder's laying under the present version while its instruction
-/// does not stand, and the awaited answer. A closing duty keeps its install or its read open
+/// does not stand, and the awaited answer, neither of them while a resumed duty waits for the
+/// read that settles the application it came with. A closing duty keeps its install or its read open
 /// alone; once the result is fixed, the reply alone until it ends; then nothing. A timer names
 /// a moment the task that named it has not reached.
 pub fn open(record: &Record) -> Vec<Open> {
@@ -2124,9 +2261,8 @@ pub fn open(record: &Record) -> Vec<Open> {
         open.push(Open::Resolve);
     }
     open.extend(action);
-    if let (Opened::Assignment { laid }, false, Some(name)) =
-        (opened, record.moving(), &record.holder)
-    {
+    let waits = record.moving() || record.settling();
+    if let (Opened::Assignment { laid }, false, Some(name)) = (opened, waits, &record.holder) {
         if !laid {
             let (name, version) = (name.clone(), record.version());
             open.push(Open::Lay { name, version });
@@ -2154,10 +2290,26 @@ pub fn safe_pause(record: &Record) -> Result<(), String> {
     if let Some(item) = open.iter().find(blocks) {
         return Err(format!("the record keeps open: {}", record.describe(item)));
     }
-    let unsettled = |a: &&Action| a.outcome == "open" || record.owed(a);
+    // A resume that the target refused ended with its record: nothing is owed on this installation.
+    let refused = record.opened.is_none() && record.result.is_none();
+    let unsettled = |a: &&Action| a.outcome == "open" || record.owed(a) && !refused;
     if let Some(action) = record.actions.iter().find(unsettled) {
         let (number, kind, outcome) = (action.number, action.kind, action.outcome);
         return Err(format!("action {number} ({kind}) reads {outcome}"));
+    }
+    Ok(())
+}
+
+/// Refuses an open record that keeps nothing but its timers open: the duty moves to a version
+/// whose install spent its attempts (issue 29), so no action is the next one until a deadline.
+pub fn stalled(record: &Record) -> Result<(), String> {
+    let timers = |item: &Open| matches!(item, Open::Timer { .. });
+    if record.opened.is_some() && open(record).iter().all(timers) {
+        let version = record.version();
+        return Err(format!(
+            "the duty moves to version {version}, whose install has not returned, and keeps open \
+             nothing but its timers"
+        ));
     }
     Ok(())
 }

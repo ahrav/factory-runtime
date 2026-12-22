@@ -84,6 +84,8 @@
 //! cut short under its own digest, and an export that judges the pause by `state` alone.
 
 mod common;
+#[path = "checkpoint/resume.rs"]
+mod resume;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -918,8 +920,8 @@ fn a_closed_duty_whose_reply_ended_prints_none_with_the_result_and_the_revision(
         &closed_in_the_assignment(None),
         &[ADA_MD, LIN_MD, INSTALLED_MD],
     );
-    let spent = "next: none /updates/result.json; the reply spent its attempts, and the record \
-        holds no result\nrevision: none read\n";
+    let spent = "next: none /updates/result.json; the reply ended with no result written, and the \
+        record holds no result\nrevision: none read\n";
     printed(&next(dir.path(), &[]), spent);
     // The same spent reply with its request in a directory of the test, where a file stands at
     // the result's path: the line is the read-out's, and the same.

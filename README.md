@@ -700,8 +700,10 @@ runtime and no system service. It reads `TMPDIR` for its scratch directory, a pa
 links resolved, holds the characters `A-Z a-z 0-9 / . _ + -` alone. Three variables move what it
 uses:
 
-- `FACTORY_RUNTIME_PORT_BASE`: the first of its 10 ports on 127.0.0.1, default 17230, from 1024
-  to 32758, since the server keeps each membership port in a column of PostgreSQL's `smallint`.
+- `FACTORY_RUNTIME_PORT_BASE`: the first of its 19 ports on 127.0.0.1, default 17230, from 1024
+  to 32749, since the server keeps each membership port in a column of PostgreSQL's `smallint`.
+  Ten are the stack's, and nine are those of a second server that one stack case starts; with the
+  word `stack` the command takes the ten alone.
 - `FACTORY_RUNTIME_CACHE`: the directory of the cached server archive, of the earlier build and,
   under `bench/`, of the trees that `./bench.sh --against` lays, a directory of the caller's own
   outside the tree; default `factory-runtime` under `$XDG_CACHE_HOME`, else under `~/.cache`.

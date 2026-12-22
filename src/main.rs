@@ -1,5 +1,5 @@
 //! The binary `factory-runtime`: the worker, the request, the answer, the transfer and the record
-//! of one dashboard update, and the writer and the reader of a checkpoint.
+//! of one dashboard update, and the writer, the reader and the resume of a checkpoint.
 
 use std::ffi::OsStr;
 use std::fs::{self, File};
@@ -13,7 +13,8 @@ use factory_runtime::checkpoint::{self, carry};
 use factory_runtime::connection::Error::Connect;
 use factory_runtime::connection::Target;
 use factory_runtime::update::{
-    modes, parse_rfc3339, FormatError, Holders, Outcome, Request, Stage, UpdateResult, MOMENT_FORM,
+    modes, parse_rfc3339, rfc3339, FormatError, Holders, Outcome, Request, Stage, UpdateResult,
+    MOMENT_FORM,
 };
 use factory_runtime::workflow::{
     self, Activities, DashboardUpdate, Transfer, Transferred, ACTIVITY_TIMEOUT, HEARTBEAT_INTERVAL,
@@ -41,6 +42,10 @@ const RECORD_TIMEOUT: Duration = Duration::from_secs(15);
 /// worker had started waits out its timeout before another worker takes it; a worker of this
 /// build keeps no run between tasks, so no task waits on a sticky queue of its own.
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(15);
+/// Working values: how long `resume` waits, from its start's call on, for the install of the
+/// version it raises, and how long between two queries of the record.
+const RESUME_TIMEOUT: Duration = Duration::from_secs(15);
+const RESUME_INTERVAL: Duration = Duration::from_millis(100);
 
 /// `RESULT_BYTES` limits the size of an existing result that `request` reads to report an
 /// earlier outcome; of a larger entry it reads one byte more and gives the plain refusal.
@@ -54,6 +59,7 @@ const USAGE: &str = "usage:
   factory-runtime record --request <id> --out <file>
   factory-runtime export --request <id> --to <dir>
   factory-runtime next --from <dir> [--at <time>]
+  factory-runtime resume --from <dir>
   factory-runtime --help
 The server is the one TEMPORAL_ADDRESS names, in the namespace TEMPORAL_NAMESPACE names; the
 server holds the namespace already, since no command creates one. The two options of worker
@@ -81,7 +87,14 @@ record: writes the update's record as a worker returns it, and waits up to 15 se
 export: writes the checkpoint directory --to names, which must not stand, at a safe pause of
 the update, and refuses outside one.
 next: reads the checkpoint directory --from names with no server and prints the next safe
-action at --at, a time of the form YYYY-MM-DDTHH:MM:SS.mmmZ, the present moment by default.";
+action at --at, a time of the form YYYY-MM-DDTHH:MM:SS.mmmZ, the present moment by default.
+resume: starts the duty of the checkpoint directory --from names on a server that knows no
+update of its id, under the next authority version and the original deadlines, and restores no
+file. It ends at 0 once the install of that version returned, or with nothing started where the
+update is closed; at 1 where it refuses, in this order: a set that is not whole, a record
+outside a safe pause, a result that stands and that the set lacks, a clock behind the record's
+last moment, an update of the id on the server, a start the update refused, an install the
+target refused; and at 3 with no outcome in 15 seconds, which record settles.";
 
 fn main() -> ExitCode {
     let Some(args) = std::env::args_os()
@@ -143,6 +156,7 @@ async fn serve(args: &[&str]) -> Result<ExitCode, String> {
         }
         (["record", "--request", id, "--out", out], _) => record(id, Path::new(out)).await,
         (["export", "--request", id, "--to", to], _) => export(id, Path::new(to)).await,
+        (["resume", "--from", dir], _) => resume(Path::new(dir)).await,
         (other, _) => Ok(refuse_usage(&usage_fault(other))),
     }
 }
@@ -173,9 +187,10 @@ fn usage_fault(args: &[&str]) -> String {
         ["record", ..] => "record takes --request <id> --out <file>".to_owned(),
         ["export", ..] => "export takes --request <id> --to <dir>".to_owned(),
         ["next", ..] => "next takes --from <dir> [--at <time>]".to_owned(),
+        ["resume", ..] => "resume takes --from <dir>".to_owned(),
         [other, ..] => format!(
-            "`{}` is none of the commands worker, request, answer, transfer, record, export \
-             and next",
+            "`{}` is none of the commands worker, request, answer, transfer, record, export, \
+             next and resume",
             other.escape_debug()
         ),
     }
@@ -678,6 +693,56 @@ async fn export(id: &str, to: &Path) -> Result<ExitCode, String> {
     let line = format!("request {id}: checkpoint {}", to.display());
     announce(std::io::stdout().lock(), &line, &resolved)?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// Resumes the duty of the checkpoint at `dir` (the parent's D7). It refuses by the caller's
+/// files first, by [`checkpoint::resumable`], and starts nothing for a closed update. Ahead of any
+/// connection it holds its own clock to the record's last moment, which leaves the id free; the
+/// workflow holds the engine's start time to the same moment and spends the id where it refuses.
+/// Then it starts the workflow and reads its record until it shows the version that this resume
+/// raised, by its number, installed or refused. It ends at status 0 with the start time the
+/// engine recorded, at 1 with one line where it refuses, and at 3 where `RESUME_TIMEOUT` passes
+/// or the start's call fails with no outcome: the update can have started all the same.
+async fn resume(dir: &Path) -> Result<ExitCode, String> {
+    let record = checkpoint::resumable(dir)?;
+    let (id, version) = (record.request().id(), record.version() + 1);
+    if record.stage().is_none() {
+        let ended = record.ended().unwrap_or_default();
+        let line = format!("request {id}: nothing was started: the update is closed, {ended}");
+        say(io::stdout(), &line);
+        return Ok(ExitCode::SUCCESS);
+    }
+    let clock = |e| {
+        format!(
+            "{}: this host's clock is behind the set: {e}",
+            dir.display()
+        )
+    };
+    record.reached(SystemTime::now()).map_err(clock)?;
+    let (target, client) = connect().await?;
+    let unknown = |why: String| {
+        let line = format!("factory-runtime: request {id}: {why}; record settles it");
+        say(io::stderr(), &format!("{line} once a worker answers"));
+        Ok(ExitCode::from(3))
+    };
+    let settled = async {
+        let handle = workflow::resume(&client, &record).await?;
+        Ok(workflow::raised(&handle, version, RESUME_INTERVAL).await)
+    };
+    match tokio::time::timeout(RESUME_TIMEOUT, settled).await {
+        Ok(Ok(Ok(started_at))) => {
+            let at = rfc3339(started_at);
+            let line = format!("request {id}: resumed at {at}; version {version} is installed");
+            say(io::stdout(), &line);
+            Ok(ExitCode::SUCCESS)
+        }
+        Ok(Ok(Err(refused))) => Err(format!("request {id}: {refused}")),
+        Ok(Err(WorkflowStartError::AlreadyStarted { .. })) => {
+            Err(seen(&client, &target, record.request()).await)
+        }
+        Ok(Err(e)) => unknown(format!("the start has no outcome: {e}")),
+        Err(_) => unknown(format!("no outcome in {RESUME_TIMEOUT:?}")),
+    }
 }
 
 /// Writes `line` and flushes it; where either fails, the error says that the set stands at `to`.

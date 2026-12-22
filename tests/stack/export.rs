@@ -28,7 +28,12 @@ exec sh apply.sh \"$1\" \"$2\"
 /// Runs `export` for the request `id` to `to` in the case's directory, and returns how it ended
 /// with what it printed: its standard output where it ended at 0, else its standard error, the
 /// other stream held empty, as the base's driver keeps each stream in a log of its own.
-async fn export(case: &Case, id: &str, to: &str, until: Instant) -> (ExitStatus, String) {
+pub(super) async fn export(
+    case: &Case,
+    id: &str,
+    to: &str,
+    until: Instant,
+) -> (ExitStatus, String) {
     let name = format!("export-{to}");
     let status = case
         .start(&name, &["export", "--request", id, "--to", to])

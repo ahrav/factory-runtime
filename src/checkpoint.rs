@@ -21,7 +21,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use crate::update::record::{self, shown, Event, Open, Record};
-use crate::update::{refuse, rfc3339, sync, Durable, Fields, FormatError, VERSION};
+use crate::update::{refuse, sync, Durable, Fields, FormatError, VERSION};
 
 /// The size of the pieces in which [`sha256`] reads.
 const PIECE: usize = 64 * 1024;
@@ -222,8 +222,9 @@ pub fn check(dir: &Path) -> Result<Record, String> {
 /// the version a due handoff took (issue 29),
 /// or `reply` with the result's path and the failed stage; and `none` with the result's path
 /// where nothing stays open. It refuses an open duty that keeps nothing but timers open. `none`
-/// speaks of the read-out: where the reply spent its attempts,
-/// the read-out holds no result, and the line says so and nothing of the disk. The line
+/// speaks of the read-out: where the reply ended with no result written, and where the target
+/// refused the version that a resume raised, the read-out holds no result, and the line says which
+/// and nothing of the disk. The line
 /// `revision:` gives the target's revision, or that none was read, and one line `open:` follows
 /// for each item the record keeps open, in the order of [`record::open`]. The record's texts in
 /// these lines show each control character escaped, so a revision or a path opens no line.
@@ -233,13 +234,7 @@ pub fn next(dir: &Path, at: impl FnOnce() -> SystemTime) -> Result<String, Strin
     record::safe_pause(&record).map_err(refused)?;
     let at = at();
     // `next` answers from the record as it stands, and not as it stood at an earlier moment.
-    let last = record.last_moment();
-    if at < last {
-        let (at, last) = (rfc3339(at), rfc3339(last));
-        let problem =
-            format!("the moment {at} is ahead of {last}, the last moment it shows reached");
-        return Err(refused(problem));
-    }
+    record.reached(at).map_err(refused)?;
     let due = |record: &Record| {
         record::open(record).iter().find_map(|item| match item {
             Open::Timer { deadline, due } if *due <= at => Some(*deadline),
@@ -250,6 +245,8 @@ pub fn next(dir: &Path, at: impl FnOnce() -> SystemTime) -> Result<String, Strin
     while let Some(deadline) = due(&record) {
         record = record::transition(record, &Event::Due(deadline), at);
     }
+    // Such a duty has no next action to state, and `none` would read as closed.
+    record::stalled(&record).map_err(refused)?;
     let open = record::open(&record);
     let result = record.request().result().display();
     let action = match open.iter().find(|item| !matches!(item, Open::Timer { .. })) {
@@ -278,19 +275,8 @@ pub fn next(dir: &Path, at: impl FnOnce() -> SystemTime) -> Result<String, Strin
                 record.describe(item)
             )))
         }
-        // An open duty that keeps nothing but its timers open moves to a version whose install
-        // spent its attempts (issue 29): no line of D6 states it, and `none` would read as closed.
-        None if record.stage().is_some() => {
-            let version = record.version();
-            return Err(refused(format!(
-                "the duty moves to version {version}, whose install has not returned, and keeps \
-                 open nothing but its timers"
-            )));
-        }
         None if record.replied() == Some(true) => format!("none {result}"),
-        None => {
-            format!("none {result}; the reply spent its attempts, and the record holds no result")
-        }
+        None => format!("none {result}; {}", record.ended().unwrap_or_default()),
     };
     let revision = shown(record.target_revision().unwrap_or("none read"));
     let mut lines = format!("next: {}\nrevision: {revision}\n", shown(&action));
@@ -298,6 +284,27 @@ pub fn next(dir: &Path, at: impl FnOnce() -> SystemTime) -> Result<String, Strin
         lines.push_str(&format!("open: {}\n", shown(&record.describe(item))));
     }
     Ok(lines)
+}
+
+/// The record of the checkpoint at `dir` that a resume starts from or, where it is closed, ends
+/// with (the parent's D7). It checks the set by [`check`], and refuses in this order a record
+/// outside a safe pause, one that waits for its timers alone, as [`next`] does, and one with no
+/// result where an entry stands at the result's path: the set is behind that result. It reads
+/// the directory and looks up that one path.
+pub fn resumable(dir: &Path) -> Result<Record, String> {
+    let refused = |problem: String| fault(&dir.join("record.json"), problem);
+    let record = check(dir)?;
+    record::safe_pause(&record).map_err(refused)?;
+    record::stalled(&record).map_err(refused)?;
+    let result = record.request().result();
+    match result.symlink_metadata() {
+        Ok(_) if record.replied() != Some(true) => Err(fault(
+            result,
+            "an entry stands at the result's path, and the checkpoint holds no result",
+        )),
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(fault(result, e)),
+        _ => Ok(record),
+    }
 }
 
 /// A point of [`export`] at which a case stops it as a kill there would, leaving what stands.
