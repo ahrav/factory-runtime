@@ -7,6 +7,7 @@ use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::future::Future;
 use std::io::{self, ErrorKind, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -2079,7 +2080,8 @@ fn out_name(out: &Path) -> Result<&OsStr, String> {
 const TRIES: usize = 3;
 
 /// Writes `text` to a file it creates beside `out`, under the first free name
-/// `<name>.<pid>-<n>.tmp`, and renames that file over `out`, or links it at `out` where nothing
+/// `<name>.<pid>-<n>.tmp`, with `<name>` cut to its first bytes where the whole would pass 255
+/// bytes, and renames that file over `out`, or links it at `out` where nothing
 /// stood there at the lookup; where an entry stands there by then, the staged file goes and the
 /// lookup runs again, `TRIES` times at most, with nothing replaced. An entry at a staging name
 /// stays as it is, and a failed write or rename removes only the file this call created.
@@ -2120,8 +2122,11 @@ fn publish(out: &Path, name: &OsStr, result: &Path, text: &str) -> Result<bool, 
     let said = record["request"]["text"].as_str();
     let (staged, mut file) = (0..)
         .find_map(|n: u64| {
-            let mut staged = name.to_owned();
-            staged.push(format!(".{}-{n}.tmp", std::process::id()));
+            // The name's first bytes, so that the whole keeps to the 255 bytes of a file name.
+            let suffix = format!(".{}-{n}.tmp", std::process::id());
+            let cut = name.len().min(255 - suffix.len());
+            let mut staged = OsStr::from_bytes(&name.as_bytes()[..cut]).to_owned();
+            staged.push(suffix);
             (Some(staged.as_os_str()) != result.file_name()).then_some(())?;
             let staged = out.with_file_name(staged);
             let mut options = File::options();
