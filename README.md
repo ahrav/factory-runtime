@@ -378,10 +378,13 @@ later `request` of the file. It also refuses an id whose instruction stands unde
 beside the result, under any name, as one whose runs stand, since an earlier update's instruction
 of that id would else have an owner answer for another change, and, as for `assignments` and
 `runs`, a result named `holds` or a target under `holds/`, and a result in a directory named
-`holds`, whose path is the hold of a result in the directory above. Of two requests that pass these
+`holds`, whose path is the hold of a result in the directory above. A more distant directory named
+`holds` does not itself cause refusal; if it is a runtime hold tree, a deeper result's directory
+can block another result's hold. Of two requests that pass these
 looks at one moment the link decides: the other's activities end at once, its update fails, and
 its `request` says that the update ended with no result and who holds the path, read from the
-hold's file where it still stands.
+hold's file where it still stands. Losing a take does not bar a later activity of the same request
+from taking the path once the winner has replied and its result has been moved.
 
 What frees a path is its own update, by what stands on disk and with no memory across attempts:
 a reply, behind its result's publication and behind an end at once at another entry at the
@@ -700,10 +703,12 @@ the file names no holder of the address, or the worker was given no file, the re
 attempt that found none is tried no further, and the update fails at `assignment` in the task
 that takes its end. The resolution is tried in attempts of 5 seconds, 1 second apart, a working
 value: one that a lost worker held ends at its 5 seconds, and the engine's next attempt, 1 second
-behind it, goes to the next worker that polls. The tries end within one interval of the
-request's deadline: where the next attempt would start behind it, the engine tries no more, and
-inside that last interval the read-out can name `resolve` open while no attempt runs; the
-assignment then ends by the request's deadline at its moment.
+behind it, goes to the next worker that polls. The engine tries no more where the next try would
+fall past the activity's own bound, which it counts from its record of the scheduling and which can
+so lie behind the request's deadline; that bound can cut a lost attempt short of its 5 seconds,
+and inside the last interval the read-out can name `resolve` open while no attempt runs. The
+first workflow task at or behind the request's deadline ends a request that is still unassigned,
+and that task can come late, as part 2 of the contract says.
 
 The holders file is one JSON object of `version` 0, read by the request's rules: the version
 first, and a missing, unknown or repeated field, or a value outside the rules, refused by the
@@ -1008,6 +1013,7 @@ states no value.
 
 - The bytes of a request file and of a request's `id`: part 2 of
   [docs/contract/v0.md](docs/contract/v0.md), its first paragraph and its table.
+- The bytes of a request's `owner` and `successor`: part 2, the same table.
 - The seconds of the two deadlines: part 2, the table's `duty_deadline_seconds` and
   `deadline_seconds`.
 - The bytes of a verifier's item `- revision: ` or `- found: `: part 4, the verifier's
@@ -1021,6 +1027,7 @@ states no value.
 - A workflow task's timeout behind a worker's stop: part 6, "`worker`", and "The worker and its
   stop" above.
 - The bytes of a result that `request` reads at the result's path: part 6, "`request`".
+- The seconds that `request` waits for its update: part 6, "`request`".
 - A limits' file's `spare_seconds`: part 10.
 - The call timeout of `transfer` and the count of transfers of one duty: "The authority version
   and the transfer" above, which part 7 puts outside the contract.
@@ -1029,6 +1036,9 @@ states no value.
 - The platforms: "Checks" below and [docs/VERSIONS.md](docs/VERSIONS.md).
 - The ports of the local stack and the characters of its scratch directory's path: "Checks"
   below.
+
+On a server older than the pinned one, the end of a laying or of a resolution at its bound can
+reach the record as a failure and not as the bound's timer.
 
 ## Checks
 
