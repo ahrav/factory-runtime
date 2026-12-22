@@ -17,6 +17,8 @@ LC_ALL=C
 export LC_ALL
 # Set in the reader's environment, these have git match the check's paths by another rule.
 unset GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS
+# A replacement object of the clone would stand for the object whose id the check reads.
+export GIT_NO_REPLACE_OBJECTS=1
 usage() {
     echo "usage: sh release/status.sh [--ref <ref>] [--platform '<kernel> <arch>'] <version> <commit> [<kind>]..." >&2
     exit 2

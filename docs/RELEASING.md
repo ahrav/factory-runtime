@@ -110,7 +110,9 @@ at one view, the commit at `refs/remotes/origin/main` or at `--ref`, the table, 
 `records.tsv` and the records it names, and it reads no working tree and no clock. `--platform` is
 the reader's target, spelled as "The records" gives a row's `platform`, and is compared byte for
 byte with the `platform` of the row of each kind asked for;
-with no kind it is compared with nothing. The check prints, each instant as the committer's date
+with no kind it is compared with nothing. The check reads the repository that git names for the
+reader's directory, as the reader's git is configured, and takes no replacement object.
+The check prints, each instant as the committer's date
 in UTC with the committer:
 
 - `view:`, the commit it read, and `release:`, where the tag names the pinned commit;

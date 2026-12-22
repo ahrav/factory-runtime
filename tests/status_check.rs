@@ -369,6 +369,10 @@ fn a_withdrawn_release_or_record_reads_withdrawn() {
     world.holds("the release's row", &[], &[], 1, withdrawn);
     // Three faults of two words, in the order the lines come.
     world.holds("two words", &[], &["rollback", "budgets"], 1, both);
+    // The table ahead of the withdrawal, in the clone as a replacement of the withdrawn one.
+    let table = |at: &str| format!("{at}:release/status.tsv");
+    world.git(ANYONE, &["replace", &table("HEAD"), &table("HEAD~1")]);
+    world.holds("a replaced table", &[], &[], 1, withdrawn);
 }
 
 #[test]
