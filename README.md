@@ -348,7 +348,7 @@ not cure keeps the update open until it is ended from outside. While a result wa
 disk the duty is outside a safe pause. An update that v0.1.0 resolved from a holders file to a
 name of over 200 bytes replays on this build, as one run between the two showed; this build's
 worker refuses such a holders file at its start. An update that v0.1.0 moved by a transfer over
-an open application or an open verification, its install ended, does not replay on this build:
+an open application or an open verification, its install returned, does not replay on this build:
 [docs/UPGRADING.md](docs/UPGRADING.md) gives its signs and the way back. The record's timers are
 relative: the server counts
 each from the completion of the
