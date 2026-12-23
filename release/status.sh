@@ -12,7 +12,8 @@
 # records this repository writes, of those the reader's use rests on, as docs/ADOPTION.md names
 # them. --platform is the reader's target, byte for byte as `uname -s` and `uname -m` print it,
 # `Linux aarch64` or `Linux x86_64`; it is held to the record of each kind asked for. --ref names
-# another ref than refs/remotes/origin/main.
+# another ref than refs/remotes/origin/main, in full, or short as the remote-tracking branch of that
+# name alone: origin/topic is refs/remotes/origin/topic.
 # Status 0: current. Status 1: at least one line `fault:`. Status 2: no check ran.
 set -u
 LC_ALL=C
@@ -56,8 +57,9 @@ is_id() { case $1 in *[!0-9a-f]*) false ;; *) [ ${#1} -eq 40 ] ;; esac; }
 is_id "$commit" || why "the commit is its full id of 40 lower-case hex digits, and not $commit"
 # Where no ref has a full name, git takes the name for the end of another ref's.
 standing() { git show-ref --verify --quiet "$1" 2>/dev/null; }
-case $ref in refs/*) standing "$ref" ;; esac &&
-    view=$(git rev-parse --verify --quiet "$ref^{commit}" 2>/dev/null) ||
+# By git's rules a tag or a local branch of a short name would stand for the branch as fetched.
+case $ref in refs/*) ;; *) ref=refs/remotes/$ref ;; esac
+standing "$ref" && view=$(git rev-parse --verify --quiet "$ref^{commit}" 2>/dev/null) ||
     why "no commit stands at $ref in this directory's repository"
 # A shallow clone's history ends at the commits that were fetched, and the commit at its end would
 # read as the landing of each file that an earlier one changed. Git older than 2.15 prints the
@@ -234,7 +236,7 @@ ROW
         [ "$issues" = - ] || limits=" its limits stand in $issues;"
         printf '%s\n' "status: current;$limits the table last changed $(landing "$STATUS")"
         ;;
-    *) fault withdrawn "$2, by $issues; no later than the table's last change, $(landing "$STATUS")" ;;
+    *) fault withdrawn "$2, by $issues; by the date its commit states, no later than the table's last change, $(landing "$STATUS")" ;;
     esac
 }
 if ! table=$(is_file "$STATUS" && git cat-file blob "$view:$STATUS" 2>/dev/null); then
@@ -249,7 +251,8 @@ fi
 
 # For each kind the reader's use rests on: does its record stand at the view, made at the pinned
 # commit and on the reader's platform, does it state each of its commands at status 0, and between
-# which two commits was it run: no earlier than the commit it names and no later than its landing.
+# which two commits was it run: no earlier than the commit it names and no later than its landing,
+# by the dates that the two commits state.
 file=release/evidence/v$version/records.tsv
 records=$(is_file "$file" && git cat-file blob "$view:$file" 2>/dev/null)
 case ${records%%"$NEWLINE"*} in "$RECORD_NAMES" | "$RECORD_NAMES$(printf '\r')") ;; *) records='' ;; esac
@@ -286,8 +289,11 @@ ROW
         fault missing "the record of $kind names $made_at, which is no commit of this clone"
         continue
     fi
-    ran=$(committed "$made_at")
-    printf '%s\n' "$kind: $file, on $made_on; its run is no older than its commit, $ran, and no younger than its landing, $(landing "$file")"
+    ran=$(committed "$made_at") landed=$(landing "$file")
+    window="by the dates its commits state, its run is no older than its commit, $ran, and no younger than its landing, $landed"
+    ! awk 'BEGIN { exit !(ARGV[1] < ARGV[2]) }' "${landed%% *}" "${ran%% *}" ||
+        window="the dates its commits state bound no run: its landing, $landed, is dated ahead of its commit, $ran"
+    printf '%s\n' "$kind: $file, on $made_on; $window"
     at_pin "$made_at" ||
         fault mismatched "the record of $kind was made at $made_at, and the pin is $commit"
     [ -z "$platform" ] || [ "$made_on" = "$platform" ] ||
