@@ -769,8 +769,9 @@ mod tests {
     /// A request at 644 that is reached through a link of a process's own gives 600 and 700, by
     /// hand, though the file it names in this process, the test's own, holds the request's text
     /// at 644: its standard input as `/dev/stdin`, a descriptor below `/dev/fd`, `/proc/self` and
-    /// `/proc/thread-self`, the working directory below `/proc/self`, and a link in the
-    /// request's directory to such a descriptor. By its own path, and through a plain link to
+    /// `/proc/thread-self`, the working directory below `/proc/self`, the root below another
+    /// process's directory, its parent's, and a link in the request's directory to such a
+    /// descriptor. By its own path, and through a plain link to
     /// it, the file gives 644 and 755 at umask 022. Rejects the bits of the file that such a link
     /// names in the process that asks, 644 and 755 in each row, which can be wider than the
     /// submitter's (pull request 92, round C4), a look at the path's own text, which passes the
@@ -793,6 +794,8 @@ mod tests {
         symlink("cwd/.", dir.join("dotted")).unwrap();
         let numbered = format!("/proc/{}/cwd/", std::process::id());
         symlink(numbered, dir.join("numbered")).unwrap();
+        let parent = std::os::unix::process::parent_id();
+        let of_the_parent = format!("/proc/{parent}/root{}", request.display());
         fs::create_dir(dir.join("sub")).unwrap();
         symlink("sub/../", dir.join("back")).unwrap();
         // The kernel follows at most 40 links in one path.
@@ -807,6 +810,7 @@ mod tests {
             (&dir.join("slashed/stdin"), (0o600, 0o700)),
             (&dir.join("dotted/stdin"), (0o600, 0o700)),
             (&dir.join("numbered/stdin"), (0o600, 0o700)),
+            (Path::new(&of_the_parent), (0o600, 0o700)),
             (&request, (0o644, 0o755)),
             (&plain, (0o644, 0o755)),
             (&chain, (0o644, 0o755)),

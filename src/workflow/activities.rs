@@ -972,26 +972,20 @@ fn holder_directory(instruction: &Path) -> Result<(), ActivityError> {
 }
 
 /// The activity reports a non-retryable failure if `dir`, read without following a link, is a
-/// link; where that look fails, [`curable`] tells whether it is tried again.
+/// link; where that look fails, the failure is [`classified`]'s.
 fn refuse_link(dir: &Path) -> Result<(), ActivityError> {
-    match link_at(dir) {
-        Err(e) if !curable(&e) => Err(ActivityError::application(
-            ApplicationFailure::non_retryable(e),
-        )),
-        looked => looked?.map_or(Ok(()), Err),
-    }
+    link_at(dir)
+        .map_err(|e| classified(FormatError::io(dir, e)))?
+        .map_or(Ok(()), Err)
 }
 
 /// The non-retryable failure of a `dir` that is a link, read without following it; `None` where
-/// another entry or none stands there. Any other failed look is the error, with the path: it does
-/// not tell that no link stands.
+/// another entry or none stands there. Any other failed look is the system's error: it does not
+/// tell that no link stands.
 fn link_at(dir: &Path) -> std::io::Result<Option<ActivityError>> {
     match fs::symlink_metadata(dir) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(std::io::Error::new(
-            e.kind(),
-            format!("{}: {e}", dir.display()),
-        )),
+        Err(e) => Err(e),
         Ok(entry) => Ok(entry.file_type().is_symlink().then(|| {
             let refused = format!("{} is a link", dir.display());
             ActivityError::application(ApplicationFailure::non_retryable(refused))
@@ -1000,7 +994,7 @@ fn link_at(dir: &Path) -> std::io::Result<Option<ActivityError>> {
 }
 
 /// The stage's directory `runs/<id>/<stage>` beside the result, or the failure of [`link_at`]
-/// where it, `runs/<id>` or `runs` is a link.
+/// where it, `runs/<id>` or `runs` is a link. A failed look is its error, with the path.
 fn stage_directory(
     request: &Request,
     stage: &str,
@@ -1008,7 +1002,9 @@ fn stage_directory(
     let runs = request.runs();
     let dir = runs.join(stage);
     for each in [runs.parent().unwrap_or(&runs), &runs, &dir] {
-        if let Some(link) = link_at(each)? {
+        let named =
+            |e: std::io::Error| std::io::Error::new(e.kind(), format!("{}: {e}", each.display()));
+        if let Some(link) = link_at(each).map_err(named)? {
             return Ok(Err(link));
         }
     }
@@ -1615,8 +1611,8 @@ mod tests {
     /// refused making is, and nothing stands behind the link. Rejects one look ahead of the
     /// riding-out that takes a failed look for no link, behind which the third making follows the
     /// link and starts the command there (the review round's finding C10). The refused look itself
-    /// is an error that names the path, by [`link_at`], which reads `assignments` and `holds` as
-    /// well: that rejects a failed look read as no link wherever it is asked.
+    /// is an error that names the path, by [`stage_directory`]; [`link_at`], which reads
+    /// `assignments` and `holds` as well, takes no failed look for no link.
     #[test]
     fn a_link_behind_a_look_that_is_refused_at_first_fails_the_stage_with_nothing_behind_it() {
         use std::os::unix::fs::PermissionsExt;
@@ -1635,7 +1631,7 @@ mod tests {
             eprintln!("mode 600 closes no directory to search here: case passed over");
             return;
         }
-        let unseen = link_at(&link).expect_err("a look that the system refuses");
+        let unseen = stage_directory(&request, APPLY).expect_err("a look that the system refuses");
         let named = format!("{}: ", link.display());
         assert!(unseen.to_string().starts_with(&named), "{unseen}");
         assert_eq!(unseen.kind(), std::io::ErrorKind::PermissionDenied);

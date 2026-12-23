@@ -607,9 +607,9 @@ thread's umask masks, or 077 where the thread reports none; a file that a comman
 command's mode. Where the request file's path names no regular file when an entry is created, or
 the file there cannot be read or holds other bytes than the accepted text, the entry is its owner's
 alone: 600 or 700, less the umask's bits. So is each entry of a request whose path passes a link
-that a proc file system holds, such as `/proc/self`, `/proc/thread-self` or any link below a
-process's directory there, as `/dev/fd`,
-`/dev/stdin`, `/dev/stdout` and `/dev/stderr` do: in the process that creates the entry such a
+that a proc file system holds: `/proc/self`, `/proc/thread-self` and every link below a
+process's directory there, and so `/dev/fd`,
+`/dev/stdin`, `/dev/stdout` and `/dev/stderr`. In the process that creates the entry such a
 link can name another file than the submitter's, and a wider one, so it lends no bits. A path with a
 link that cannot be read, or whose file system cannot be told, lends none either. An
 instruction that a laying puts in the place of a lower
