@@ -2273,6 +2273,35 @@ fn an_updates_request_keeps_its_files_in_its_own_directory() {
     assert!(drive::laid_request(&huge, "u-7", 60).is_err());
 }
 
+/// A run's requests are read from its own copy of the example: with the deadlines 20 and 120 s
+/// copied as a run copies them, 30 and 300 s written into the example that the caller named leave
+/// the request at 20 and 120 s, and written into the run's copy they are the request's. Rejects a
+/// request read from the caller's directory, under which an edit during a run changes its updates.
+#[test]
+fn a_runs_requests_are_read_from_its_copy_of_the_example() {
+    let dir = TempDir::new();
+    let (named, work) = (dir.path().join("named"), dir.path().join("work"));
+    let write = |example: &Path, duty: u64, deadline: u64| {
+        let request = json!({"duty_deadline_seconds": duty, "deadline_seconds": deadline});
+        fs::write(example.join("request.json"), request.to_string()).expect("the request");
+    };
+    let read = || {
+        let laid = drive::copied_request(&work, "u-1", 0).expect("a request");
+        let laid: Value = serde_json::from_str(&laid).expect("JSON");
+        ["duty_deadline_seconds", "deadline_seconds"].map(|field| laid[field].as_u64())
+    };
+    fs::create_dir(&named).expect("the example");
+    fs::create_dir(&work).expect("the run's directory");
+    write(&named, 20, 120);
+    let copy = work.join("example");
+    drive::copy_example(&named, &copy).expect("the copy");
+    write(&named, 30, 300);
+    assert_eq!(read(), [Some(20), Some(120)], "the example edited");
+    write(&named, 20, 120);
+    write(&copy, 30, 300);
+    assert_eq!(read(), [Some(30), Some(300)], "the copy edited");
+}
+
 /// The figures a comparison judges, with their worse sides, and those it judges none of.
 /// Rejects verified completions judged with the greater as the worse, and a count or the CPU
 /// time over the arrivals judged at all.

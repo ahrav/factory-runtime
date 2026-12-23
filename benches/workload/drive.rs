@@ -690,9 +690,7 @@ impl Driver {
     /// appearance. The line is the one the example's applier appends, `- <change> (request <id>)`.
     fn prepare(&self, id: &str, later: u64, after: Duration) -> Result<Prepared, Fault> {
         let fault = |e: String| Fault(format!("update {id}: {e}"));
-        let text = fs::read_to_string(self.work.0.join(EXAMPLE).join("request.json"))
-            .map_err(|e| fault(format!("the example's request does not read: {e}")))?;
-        let value = laid_request(&text, id, later).map_err(fault)?;
+        let value = copied_request(&self.work.0, id, later).map_err(fault)?;
         let dir = self.work.0.join(id);
         let file = dir.join("request.json");
         fs::create_dir(&dir)
@@ -886,6 +884,14 @@ pub fn copy_example(from: &Path, to: &Path) -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// The request of the update `id`, by [`laid_request`], from the copy of the example in the run's
+/// directory `work`, which an edit of the example the caller named does not reach.
+pub fn copied_request(work: &Path, id: &str, later: u64) -> Result<String, String> {
+    let text = fs::read_to_string(work.join(EXAMPLE).join("request.json"))
+        .map_err(|e| format!("the example's request does not read: {e}"))?;
+    laid_request(&text, id, later)
 }
 
 /// The request of the update `id` from the example's request text: the id set, both deadlines
