@@ -9,6 +9,12 @@ use super::*;
 
 use temporalio_client::WorkflowTerminateOptions;
 
+/// `name` with the process's id behind it: `request` refuses an id that the namespace has seen, so
+/// a second run on one stack takes ids of its own.
+fn own(name: &str) -> String {
+    format!("{name}-{}", std::process::id())
+}
+
 /// Writes the request of `id` beside the case's own, on the same result path, and returns the
 /// path of its file.
 fn beside(case: &Case, id: &str) -> String {
@@ -72,7 +78,7 @@ async fn left_nothing(case: &Case, id: &str) {
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_second_request_on_an_open_updates_path_starts_nothing_and_names_the_holder() {
-    let (first, second) = ("first-holder", "second-comer");
+    let (first, second) = (&*own("first-holder"), &*own("second-comer"));
     let case = Case::new(Some(&request(first, 20, 60)), None).await;
     let file = beside(&case, second);
     let (_, deadline) = case.deadlines();
@@ -143,7 +149,7 @@ pub(super) fn laid_first(then: &str) -> String {
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn of_two_requests_answered_ahead_of_the_worker_exactly_one_changes_the_target() {
-    let (north, south) = ("north-update", "south-update");
+    let (north, south) = (&*own("north-update"), &*own("south-update"));
     let applier = laid_first(COUNTING_APPLIER.trim_start_matches("#!/bin/sh\n"));
     let mut case = Case::without_worker(Some(&request(north, 20, 60)), Some(&applier)).await;
     case.dir.write("applications.log", "");
@@ -217,7 +223,7 @@ async fn a_laying_ended_at_another_requests_hold_is_listed_with_its_holder() {
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_hold_that_an_ended_update_left_is_named_until_it_is_removed() {
-    let (first, second) = ("ended-holder", "after-the-end");
+    let (first, second) = (&*own("ended-holder"), &*own("after-the-end"));
     let case = Case::new(Some(&request(first, 20, 60)), None).await;
     let file = beside(&case, second);
     let (_, deadline) = case.deadlines();
@@ -276,7 +282,7 @@ async fn a_hold_that_an_ended_update_left_is_named_until_it_is_removed() {
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_hold_of_an_id_the_engine_does_not_know_is_named_and_starts_nothing() {
-    let id = "beside-a-stranger";
+    let id = &*own("beside-a-stranger");
     let case = Case::new(Some(&request(id, 20, 60)), None).await;
     fs::create_dir(case.path("holds")).expect("make the holds directory");
     let hold = case.dir.write("holds/result.json", "stranger-update\n");
