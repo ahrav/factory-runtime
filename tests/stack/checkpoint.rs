@@ -17,6 +17,7 @@ use factory_runtime::update::record::{transition, Event, Laying, Record};
 use factory_runtime::update::{applier_instruction, install_instruction, rfc3339};
 use factory_runtime::workflow;
 use serde_json::Value;
+use temporalio_client::errors::WorkflowStartError;
 
 /// One duty of the first case: its case, its request's start and acceptance, the moment of its
 /// deadline, and the record of its checkpoint at `set`.
@@ -107,7 +108,8 @@ fn keeps(set: &Value, out: &Value) {
 /// answer under version 2 completes it with the change once; a second resume meanwhile is refused
 /// by the first one's install and the instruction laid behind it. `stale`: the target stores version 3 ahead of the resume, which ends at status 1 with
 /// a closed record, no result and no instruction anew. Rejects a resume that keeps the version,
-/// one that counts the deadlines from its own start, one that applies with no read, one that
+/// one that counts the deadlines from its own start, in the record's acceptance or in its timers
+/// alone, one that applies with no read, one that
 /// names a holder who never answered, and a stale one that writes a result.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
@@ -201,6 +203,8 @@ async fn three_duties_move_between_two_installations() {
         (&"verify".into(), &"present".into())
     );
     assert_eq!(out["state"], "held");
+    // The deadlines' timers stand at the checkpoint's own due moments, beside the awaited answer.
+    assert_eq!(out["open"], behind.set["open"]);
     assert_eq!(actions(&out).len(), 3, "an action behind the read: {out}");
     assert!(!case.path("result.json").exists());
     let (status, printed, said) = case.resume("again", behind.until).await;
@@ -306,10 +310,24 @@ pub(super) async fn a_resume_with_no_worker_ends_at_3_and_record_settles_a_late_
     assert_eq!((result.answered_by, result.effect), (None, None));
 }
 
+/// The refusal of its start that the update behind `handle` gives, awaited for 30 seconds: a start
+/// that the update takes, or one that leaves `resume`'s wait with nothing to read, fails the case
+/// and does not hold it.
+async fn refused_start(handle: &workflow::Started) -> String {
+    let wait = workflow::raised(handle, 2, POLL);
+    match tokio::time::timeout(Duration::from_secs(30), wait).await {
+        Ok(Err(refused)) => refused,
+        other => panic!("the update did not refuse its start: {other:?}"),
+    }
+}
+
 /// A record whose last moment stands an hour ahead of the engine's clock fails the workflow it
-/// starts, with both moments named, no activity scheduled and nothing laid. Rejects a start that
-/// the engine's clock does not bound, whose raise would read out as a record that no reader
-/// takes in.
+/// starts, with both moments named, no activity scheduled and nothing laid, and the failed start
+/// spends the id: a second start from the record is refused as an id that ran. The same record
+/// under another id than its request's fails by the field `id`, with no activity either. Rejects a
+/// start that the engine's clock does not bound, whose raise would read out as a record that no
+/// reader takes in, a start from a record that allows an id that ran before, and one that takes a
+/// record under any id.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_start_ahead_of_the_sets_last_moment_fails_the_update() {
@@ -327,20 +345,37 @@ async fn a_start_ahead_of_the_sets_last_moment_fails_the_update() {
     let handle = workflow::resume(&case.client, &record)
         .await
         .expect("the server takes the update");
-    let refused = workflow::raised(&handle, 2, POLL).await;
     let line = format!(
         "the update refused its start: the moment {} is ahead of {}, the last moment it shows \
          reached",
         rfc3339(case.accepted(id, until).await),
         rfc3339(accepted)
     );
-    assert_eq!(refused, Err(line));
+    assert_eq!(refused_start(&handle).await, line);
     let status = case.closed(id, until).await;
     assert_eq!(status, WorkflowExecutionStatus::Failed);
-    let scheduled = (case.history(id).await.iter())
-        .filter(|event| event.event_type() == EventType::ActivityTaskScheduled)
-        .count();
-    assert_eq!(scheduled, 0);
+    let again = workflow::resume(&case.client, &record).await.err();
+    let ran = matches!(again, Some(WorkflowStartError::AlreadyStarted { .. }));
+    assert!(ran, "a second start of the id: {again:?}");
+
+    let other = "early-start-under-another-id";
+    let options = WorkflowStartOptions::new(TASK_QUEUE, other).build();
+    let input = Input::Record(record.read_out());
+    let started = case
+        .client
+        .start_workflow(DashboardUpdate::run, input, options);
+    let handle = started.await.expect("the server takes the update");
+    let line = "the update refused its start: field `id`: expected the id the update was started \
+        under";
+    assert_eq!(refused_start(&handle).await, line);
+    let status = case.closed(other, until).await;
+    assert_eq!(status, WorkflowExecutionStatus::Failed);
+    for id in [id, other] {
+        let scheduled = (case.history(id).await.iter())
+            .filter(|event| event.event_type() == EventType::ActivityTaskScheduled)
+            .count();
+        assert_eq!(scheduled, 0, "{id}");
+    }
     assert!(!case.path("assignments").exists() && !case.path("runs").exists());
 }
 

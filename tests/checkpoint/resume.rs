@@ -321,8 +321,10 @@ fn counted() -> String {
 /// failed or of unknown end, ends the duty with no result. With none counted: the change found
 /// completes nothing until the owner's answer under version 2 counts, and with no answer the
 /// update fails at the assignment with nothing said of the target; an answer ahead of the read
-/// is refused. Rejects a result that names the holder of the entry of unknown end, a completed
-/// one that names nobody, and an effect beside a failed assignment.
+/// is refused, and so is one behind it that names no version or the checkpoint's. Rejects a
+/// result that names the holder of the entry of unknown end, a completed
+/// one that names nobody, an effect beside a failed assignment, and an answer that counts behind
+/// a resume with the raised version not named.
 #[test]
 fn a_result_behind_a_resume_names_the_answer_that_counted_last_or_nobody() {
     let evidence = PathBuf::from(VERIFIED_MD.0);
@@ -377,6 +379,7 @@ fn a_result_behind_a_resume_names_the_answer_that_counted_last_or_nobody() {
         ended: Acted::Completed(APPLIED_MD.0.into()),
     };
     let history = [
+        (Event::answer_of(br#"{"name": "ada"}"#), "12"),
         (ada(1).expect("an answer"), "12"),
         (ada(2).expect("an answer"), "12"),
         (applied, "13"),
@@ -386,6 +389,16 @@ fn a_result_behind_a_resume_names_the_answer_that_counted_last_or_nobody() {
     assert_eq!(done.result(), Some(&Ok(VERIFIED_MD.0.into())));
     assert_eq!(done.answered_by(), Some("ada"));
     holds(&done, &done.read_out());
+    // Of the owner's answers behind the read, the one that names the raised version counted.
+    let out = done.read_out();
+    for refused in [
+        "the answer names no version, and ada held the duty ahead of version 2",
+        "the answer names version 1, and the duty stands at version 2",
+    ] {
+        let reason = format!("\"reason\": \"{refused}\"");
+        assert!(out.contains(&reason), "{refused}: {out}");
+    }
+    assert_eq!(out.matches("\"verdict\": \"counted\"").count(), 1, "{out}");
     let silent = record::task(awaited, Vec::new(), moment(&t("120")));
     assert_eq!(silent.result(), Some(&Err((Stage::Assignment, None))));
     assert_eq!(silent.answered_by(), None);
@@ -523,9 +536,13 @@ const NO_RETURN: &str = "no install had returned by the request's deadline under
 
 /// A transfer in the time of the install that a resume opened first is refused with that install
 /// named, also over the retry behind a lost refusal, so the retry meets the target's refusal and
-/// the duty ends with no reply. Behind the install's return the transfer is taken, and a refusal
+/// the duty ends with no reply. The door refuses it as the handler does, whether it expects the
+/// version that stands or the next one, which the duty's deadline would take were it not held.
+/// Behind the install's return the transfer is taken, and a refusal
 /// closes the duty as it closes any other. Rejects a transfer that takes version 3, which a
-/// target two versions ahead of the set admits as equal, and a fence that outlives the return.
+/// target two versions ahead of the set admits as equal, a fence that outlives the return, and a
+/// door that lets a transfer for the next version through to the handler, whose refusal by value
+/// would answer the same command for good.
 #[test]
 fn a_transfer_waits_for_the_return_of_an_install_behind_the_resume() {
     let refused = |mut record: Record, number: usize, at: &str| {
@@ -534,7 +551,9 @@ fn a_transfer_waits_for_the_return_of_an_install_behind_the_resume() {
             "the duty resumes at version 2 and takes no other until its install returns: action \
              {number} (install) reads open"
         );
-        assert_eq!(record.admission("kai", 2), Some(line.clone()));
+        for expect in [2, 3] {
+            assert_eq!(record.admission("kai", expect), Some(line.clone()));
+        }
         assert_eq!(record.transfer("kai", 2, moment(&t(at))), Err(line));
         assert_eq!(record, before);
     };
@@ -930,6 +949,12 @@ fn a_duty_whose_installs_are_spent_is_resumed_under_the_next_version_with_instal
     assert_eq!(record::safe_pause(&again), Err(owed.to_owned()));
 }
 
+/// What `resume` reads from a read-out while it waits for the version it raised: nothing while
+/// that version's install is open, nothing from a text that does not read in, as a later build's
+/// can be, and the resumed start once the install has returned. The version counts by its number:
+/// the read-out of a resume that raised version 2, its install returned, gives nothing to a wait
+/// for version 3. Rejects a wait that ends at 0 ahead of the install's return, one that takes a
+/// text it cannot read as a refusal, and one that takes any resume the record shows for its own.
 #[test]
 fn a_read_out_with_no_outcome_of_the_raise_is_no_refusal() {
     let first = (None, "10.500");
@@ -942,6 +967,7 @@ fn a_read_out_with_no_outcome_of_the_raise_is_no_refusal() {
     let back = (Some(installed(2, returned())), "10.750");
     let done = resumed(&awaiting(), "10", &[first, back]).read_out();
     assert_eq!(record::raised(&done, 2), Some(Ok(moment(&t("10")))));
+    assert_eq!(record::raised(&done, 3), None);
 }
 
 /// The door ahead of the first task's raise, by each cause the raise can have: the resume's own
@@ -1290,32 +1316,46 @@ fn the_successor_of_a_resumed_handoff_answers_with_no_version_named() {
 /// What the read-in holds of the three things a resume writes, each on the text of the refused
 /// resume with one place changed: the cause `resume` names the holder that stood, another cause
 /// keeps no holder, and the application of unknown end states an end at its own start, the
-/// reason of a resume, and the install behind it. Rejects a version that keeps its holder by any
-/// cause, a resume that hands the duty on, and an application under no counted answer.
+/// reason of a resume, and the install behind it. The end is changed twice: to 11 s, behind the
+/// install's start, and to 10.25 s, ahead of it, where the rule on that end alone refuses it; the
+/// entry held twice
+/// stands ahead of an application first, and of the install only then. Rejects a version that
+/// keeps its holder by any cause, a resume that hands the duty on, an application under no
+/// counted answer, an entry of a resume that ended behind its start, and one that no install
+/// follows.
 #[test]
 fn the_read_in_holds_what_a_resume_writes() {
     let text = refused_resume();
-    let field = |from: &str, to: &str| {
-        let text = edited(&text, from, to);
+    let field = |text: &str, from: &str, to: &str| {
+        let text = edited(text, from, to);
         let refused = Record::read_in(&text).expect_err(&text);
         refused.field().map(str::to_owned)
     };
     let raised = |holder: &str, cause: &str| version("2", holder, cause, "10.500", "");
     let own = raised("ada", "resume");
     for (holder, cause) in [("kai", "resume"), ("ada", "transfer")] {
-        let found = field(&own, &raised(holder, cause));
+        let found = field(&text, &own, &raised(holder, cause));
         assert_eq!(found.as_deref(), Some("versions"), "{holder} {cause}");
     }
     let entry = left("10", None);
-    let later = entry.replace(
-        "\"ended_at\": \"2026-01-01T00:00:10",
-        "\"ended_at\": \"2026-01-01T00:00:11",
-    );
+    let ended = |at: &str| {
+        let (from, to) = (t("10"), t(at));
+        entry.replace(
+            &format!("\"ended_at\": \"{from}"),
+            &format!("\"ended_at\": \"{to}"),
+        )
+    };
     let lost = entry.replace(LEFT, "it missed its heartbeat");
-    for changed in [later, lost] {
-        let found = field(&entry, &changed);
+    for changed in [ended("11"), ended("10.250"), lost] {
+        let found = field(&text, &entry, &changed);
         assert_eq!(found.as_deref(), Some("actions"), "{changed}");
     }
+    let numbered = |number: &str| format!("\"number\": {number},\n      \"kind\": \"install\"");
+    let third = edited(&text, &numbered("2"), &numbered("3"));
+    let second = entry.replace("\"number\": 1", "\"number\": 2");
+    let twice = format!("{entry},\n{second}");
+    let found = field(&third, &entry, &twice);
+    assert_eq!(found.as_deref(), Some("actions"), "{twice}");
 }
 
 /// Runs `resume` on `dir` with both connection variables unset.
@@ -1476,7 +1516,8 @@ const TREES_BY_HAND: &str = "grep -H '^- authority: ' assignments/*/<id>.md \
 /// same files. With nothing above the set's version the resume goes on to the connection, and a
 /// file that does not read is refused by name. Rejects a resume that installs the transfer's own
 /// version, which the target admits as equal, and gives the duty back to the holder it removed,
-/// one that asks for two versions above, and a `next` that reads the trees unasked.
+/// one that asks for two versions above, a `next` that reads the trees unasked, and one that
+/// reads them only where `--at` stands ahead of the word.
 #[test]
 fn a_set_that_the_dutys_own_trees_show_to_be_behind_is_refused_with_each_file_named() {
     let place = TempDir::new();
@@ -1554,6 +1595,10 @@ fn a_set_that_the_dutys_own_trees_show_to_be_behind_is_refused_with_each_file_na
     printed(&next(dir.path(), &at), alone);
     let lines = format!("{alone}{}\n", transferred.join("\n"));
     printed(&next(dir.path(), &[&at[..], &["--trees"]].concat()), &lines);
+    // With no `--at` the word stands alone: the same lines behind `next`'s own at this moment.
+    let own = next(dir.path(), &[]);
+    let lines = String::from_utf8(own.stdout).expect("UTF-8 text") + &transferred.join("\n");
+    printed(&next(dir.path(), &["--trees"]), &(lines + "\n"));
 
     let applied = "runs/form-1/apply/attempt-1/instruction.md";
     lay_at(&place, applied, &applier_instruction(&request, 2));
