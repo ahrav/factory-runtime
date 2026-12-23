@@ -1853,14 +1853,7 @@ async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
             "on standard output".to_owned()
         }
         Some(name) => {
-            let named = request.is_result(out);
-            if named.map_err(|e| format!("{}: not compared with the result: {e}", out.display()))? {
-                return Err(format!(
-                    "{}: --out names the result of request {id}; no record was written; \
-                     choose a separate output file",
-                    out.display()
-                ));
-            }
+            apart_from_result(&request, id, out)?;
             let inside = request.in_trees(out).map_err(|e| {
                 format!(
                     "{}: not compared with the directories the runtime writes beside the result of \
@@ -1886,6 +1879,21 @@ async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
         }
     };
     Ok(finish(ended_by_engine(id, &place, &standing)))
+}
+
+/// The refusal of `out` as the place of a record of the request `id`, read as `request`, where
+/// `Request::is_result` tells `out` as that request's result, which the reply lays once, or does
+/// not compare the two, as where the directory's folding rule cannot be read.
+fn apart_from_result(request: &Request, id: &str, out: &Path) -> Result<(), String> {
+    let named = request.is_result(out);
+    if named.map_err(|e| format!("{}: not compared with the result: {e}", out.display()))? {
+        return Err(format!(
+            "{}: --out names the result of request {id}; no record was written; \
+             choose a separate output file",
+            out.display()
+        ));
+    }
+    Ok(())
 }
 
 /// Waits for `query` to end and only then asks `standing`, so that the engine's word of the
@@ -3361,6 +3369,34 @@ mod tests {
         assert_eq!(said(own), line(&format!("failed: {told}")));
         let timed_out = unreplied("an-id", &WorkflowGetResultError::TimedOut);
         assert_eq!(timed_out, line("timed out"));
+    }
+
+    /// The guard of `record --out` over a request whose result is pending in `/proc`, a
+    /// directory whose file system does not support the call that reads the folding rule: a name
+    /// that differs from the result's by case alone is refused with the line that the two were
+    /// not compared, which names the directory; the result's own name is refused as the result;
+    /// and a name that differs by more than case passes. Each line by hand, up to the system's
+    /// error. Rejects a guard that takes a comparison that failed for another name, behind which
+    /// `record` writes at a name that can be the pending reply's (pull request 86, round C3).
+    #[test]
+    fn the_guard_refuses_a_name_equal_but_for_case_where_the_folding_rule_is_not_read() {
+        let text = r#"{"version": 0, "id": "update-7", "scope": "reports", "responsibility": "board",
+            "target": "board", "change": "Add a row", "duty_deadline_seconds": 5,
+            "deadline_seconds": 30, "result": "factory-runtime-pending.json"}"#;
+        let carried = serde_json::json!({ "path": "/proc/request.json", "text": text });
+        let request = Request::parse(serde_json::from_value(carried).unwrap()).unwrap();
+        let guarded = |out: &str| apart_from_result(&request, "update-7", Path::new(out));
+        let uncompared = guarded("/proc/Factory-Runtime-Pending.json").unwrap_err();
+        let line = "/proc/Factory-Runtime-Pending.json: not compared with the result: whether \
+                    /proc folds case is not told: ";
+        assert!(uncompared.starts_with(line), "{uncompared}");
+        let named = "/proc/factory-runtime-pending.json: --out names the result of request \
+                     update-7; no record was written; choose a separate output file";
+        assert_eq!(
+            guarded("/proc/factory-runtime-pending.json"),
+            Err(named.to_owned())
+        );
+        assert_eq!(guarded("/proc/factory-runtime-other.json"), Ok(()));
     }
 
     /// The line behind a failed assignment, by hand, for a request that names its pair and for one
