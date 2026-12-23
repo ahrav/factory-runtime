@@ -591,8 +591,9 @@ fn version() -> String {
 }
 
 /// The worker's line at the signal that stops it, on its standard error.
-const STOPS: &str = "factory-runtime: the worker stops: it takes no new task and waits for the \
-                     commands it runs, each of which it stops at its 60 seconds\n";
+const STOPS: &str = "factory-runtime: the worker stops: it polls for no new task, runs one that a \
+                     poll standing at the signal still hands it, and waits for the commands it \
+                     runs, each of which it stops at its attempt's limit of 60 seconds\n";
 
 /// The log `name` of a process that ran in `dir`: its standard error, or with the name
 /// `<process>.out` its standard output.

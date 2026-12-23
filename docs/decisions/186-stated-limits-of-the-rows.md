@@ -63,6 +63,12 @@ Of what the cases do not show:
   matrix asks the modes by a call of its own beside the entries' final bits (C16),
   and each call site takes its half of a pair of numbers that no type names (C21).
 
+The worker's notice at its stop says that the worker "polls for no new task, runs
+one that a poll standing at the signal still hands it", which changes the words
+"takes no new task" of the entry "SIGHUP stops the worker, a command's group ends
+with its leader, and what the stop relies on"
+(`docs/decisions/87-worker-stop-signals.md`), which stays as written.
+
 **Reason:** issue 186, unit (c). Each was read again on the tree of this change.
 A limit that stands in an issue alone is lost to a reader of the project when the
 issue closes. The further rows that hold are the tests' strength, style,

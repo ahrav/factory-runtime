@@ -351,8 +351,9 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
         }
         // The wait for a running command can last its attempt's limit.
         lines::say(&format!(
-            "the worker stops: it takes no new task and waits for the commands it runs, each of \
-             which it stops at its {} seconds",
+            "the worker stops: it polls for no new task, runs one that a poll standing at the \
+             signal still hands it, and waits for the commands it runs, each of which it stops at \
+             its attempt's limit of {} seconds",
             ACTIVITY_TIMEOUT.as_secs()
         ));
     };
