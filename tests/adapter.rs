@@ -589,6 +589,9 @@ fn a_delivery_follows_no_link_and_replaces_nothing_in_a_place() {
         shop.write("outside", &instruction("ada", 1));
         symlink(shop.path("outside"), shop.path(copy)).expect("lay a link");
         passed(&["report-7.1.md"]);
+        shop.write("outside", "As it was.\n");
+        passed(&["report-7.1.md"]);
+        assert_eq!(shop.read("outside"), "As it was.\n");
         assert_eq!(shop.names("places/ada"), ["report-7.1.md"]);
         assert!(shop.path(copy).is_symlink());
         fs::remove_file(shop.path(copy)).expect("the link goes");
