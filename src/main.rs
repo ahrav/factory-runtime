@@ -20,11 +20,11 @@ use factory_runtime::connection::Error::Connect;
 use factory_runtime::connection::Target;
 use factory_runtime::lines;
 use factory_runtime::update::hold::Hold;
-use factory_runtime::update::shown;
 use factory_runtime::update::{
     check_id, modes, parse_rfc3339, read_text, rfc3339, Effect, FormatError, Holders, Outcome,
     Request, RequestFile, Stage, UpdateResult, MOMENT_FORM, RESULT_BYTES,
 };
+use factory_runtime::update::{shown, umask};
 use factory_runtime::workflow::{
     self, Activities, Allocation, Change, DashboardUpdate, Transfer, Transferred, ACTIVITY_TIMEOUT,
     ALLOCATION_QUEUE, HEARTBEAT_INTERVAL, TASK_QUEUE,
@@ -113,8 +113,8 @@ heartbeat each second and a heartbeat timeout, counted from the last heartbeat t
 recorded, of 30 seconds for an application and of 3 for an install or a read,
 each run for up to 60 seconds; the
 worker sends SIGKILL to the process group of a run that reaches its 60 seconds, less what earlier
-makings of its attempt took, and of a run whose command ends, and waits with no deadline for its own
-process alone, SIGCHLD ignored or not. Behind a run that failed, the next of its kind starts 1 second
+makings of its attempt and an application's take of its hold took, and of a run whose command ends,
+and waits with no deadline for its own process alone, SIGCHLD ignored or not. Behind a run that failed, the next of its kind starts 1 second
 later, and 2 seconds behind the second such failure; a read that states no finding counts as failed,
 so an update over a target that shows a change up to about 3 seconds late completes on a later read.
 Behind an application that failed or whose end the update did
@@ -328,6 +328,14 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
         Some(file) => Holders::read(file).map_err(|e| located(file, e))?,
         None => Holders::default(),
     };
+    // Under such a umask each laying and reply would meet its refused mode at every attempt.
+    if let Some(umask) = umask().filter(|umask| umask & 0o700 != 0) {
+        return Err(format!(
+            "the worker's umask {umask:04o} takes the owner's bits {:04o} off the files and \
+             directories it creates: start it under one that leaves them, as 0022 or 0077",
+            umask & 0o700
+        ));
+    }
     let (target, client) = connect().await?;
     let mut terminate = stop_signal(SignalKind::terminate())?;
     let mut interrupt = stop_signal(SignalKind::interrupt())?;
@@ -548,8 +556,11 @@ async fn request(file: &Path) -> Result<ExitCode, String> {
             Err(e) => return Err(format!("{}: {e}", runs.display())),
         },
     };
+    // A look that fails refuses ahead of any connection, as one of the id's runs does.
+    let laid = refusal.is_none().then(|| request.standing_instruction());
+    let laid = laid.transpose().map_err(|e| e.to_string())?.flatten();
     let refusal = refusal.or_else(|| {
-        let laid = request.standing_instruction()?;
+        let laid = laid?;
         Some(Refusal::Files(format!(
             "{}: an instruction of this id stands beside the result, so this request starts \
              nothing",
@@ -646,6 +657,11 @@ fn unstarted(id: &str, error: Option<WorkflowStartError>) -> String {
         Some(WorkflowStartError::PayloadConversion(_)) => {
             format!("request {id} did not start: it could not be encoded for the server")
         }
+        Some(WorkflowStartError::Rpc(s)) if s.code() == Code::ResourceExhausted => format!(
+            "request {id}: the server answered its start with ResourceExhausted, that it lacks \
+             the resources for the start, and an earlier try may have started the update: a later \
+             request of this file says how it stands"
+        ),
         _ => format!(
             "request {id}: no answer from the server to its start, so it may have started: a \
              later request of this file says how it stands"
@@ -2433,6 +2449,20 @@ mod tests {
             assert!(line.contains("the server refused its start"), "{line}");
             assert_eq!(failed("request", &line), ExitCode::from(3));
         }
+    }
+
+    /// A start that the server answered with `ResourceExhausted` says that it answered, in the
+    /// words written here by hand, and that an earlier try may have started the update, and ends
+    /// `request` at 3. Rejects a line that says no answer came (issue 144, the repair check's row).
+    #[test]
+    fn a_start_answered_for_want_of_resources_says_that_the_server_answered() {
+        let status = tonic::Status::resource_exhausted("too many requests");
+        let line = unstarted("update-7", Some(WorkflowStartError::Rpc(status)));
+        let expected = "request update-7: the server answered its start with ResourceExhausted, \
+                        that it lacks the resources for the start, and an earlier try may have \
+                        started the update: a later request of this file says how it stands";
+        assert_eq!(line, expected);
+        assert_eq!(failed("request", &line), ExitCode::from(3));
     }
 
     /// `request` tells an end of the update from a failure to observe it. Behind an end it reads

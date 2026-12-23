@@ -491,6 +491,17 @@ pub(crate) fn publish_once(
 /// rename keeps them; another entry, or a lookup that fails, fails ahead of staging. The
 /// lookup and the rename are two steps on the path, and an entry that came between is replaced.
 pub(crate) fn replace(path: &Path, text: &str, mode: u32) -> Result<(), FormatError> {
+    replace_in(path, text, mode, || Ok(()))
+}
+
+/// [`replace`], with the rename made under what `turn` gives behind the staged file's sync; where
+/// `turn` fails, the staged file goes and nothing is replaced.
+pub(crate) fn replace_in<T>(
+    path: &Path,
+    text: &str,
+    mode: u32,
+    turn: impl FnOnce() -> Result<T, FormatError>,
+) -> Result<(), FormatError> {
     use rustix::fs::{Mode, OFlags};
     let look = OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     let held = rustix::fs::open(path, look, Mode::empty()).map(File::from);
@@ -503,9 +514,10 @@ pub(crate) fn replace(path: &Path, text: &str, mode: u32) -> Result<(), FormatEr
         Err(error) => return Err(FormatError::io(path, error)),
     };
     let staged = stage(path, text, mode)?;
-    if let Err(error) = fs::rename(&staged, path) {
+    let rename = |_turn| fs::rename(&staged, path).map_err(|e| FormatError::io(path, e));
+    if let Err(error) = turn().and_then(rename) {
         let _ = fs::remove_file(&staged);
-        return Err(FormatError::io(path, error));
+        return Err(error);
     }
     sync_directory(path)
 }
@@ -621,6 +633,34 @@ pub(crate) fn sync_directory(path: &Path) -> Result<(), FormatError> {
 mod tests {
     use super::super::durable::recorder;
     use super::*;
+
+    /// The look of `request` at a result reads at most 65,537 bytes, the bound written by hand
+    /// and one more, of an entry of 1 MiB, and refuses it: the kernel's count of the bytes this
+    /// thread read, less its own read ahead of the look. Rejects a look that reads the file whole
+    /// and then refuses its length (issue 144, C21 of the later round). Passed over where the
+    /// kernel keeps no such count.
+    #[test]
+    fn a_result_past_its_bound_is_read_no_further_than_one_byte_above_it() {
+        let dir = unit_dir("read-bound");
+        let path = dir.join("result.json");
+        fs::write(&path, "x".repeat(1 << 20)).unwrap();
+        let counted = || {
+            let io = fs::read_to_string("/proc/thread-self/io").ok()?;
+            let read = io.lines().find_map(|line| line.strip_prefix("rchar: "))?;
+            Some((read.parse::<usize>().unwrap(), io.len()))
+        };
+        let ahead = counted();
+        let read = UpdateResult::read(&path);
+        let behind = counted();
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(read.is_err(), "{read:?}");
+        let Some(((ahead, own), (behind, _))) = ahead.zip(behind) else {
+            eprintln!("no count of a thread's read bytes here: case passed over");
+            return;
+        };
+        let bytes = behind - ahead - own;
+        assert!((65_536..=65_537).contains(&bytes), "{bytes} bytes read");
+    }
 
     /// The standing check's bound reads the longest text it is to check whole (the panel's C5,
     /// the ticket's Risk): a text of the request's text bound and the room of an instruction's
