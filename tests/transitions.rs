@@ -3281,30 +3281,37 @@ fn an_answer_is_an_object_with_a_name_and_an_optional_whole_number_version() {
 }
 
 /// Group 2: an answer in a name of 201 bytes, one above a holder's bound, is an answer in
-/// nobody's name: its entry is `refused` with that reason and no name, and the read-out holds the
-/// name nowhere, in letters of one byte or of two; one of 200 bytes keeps its name and is refused
-/// as the owner's duty. Of a checkpoint that an earlier build wrote with such a name, the read-in
-/// refuses the answer by its list. Rejects a name of any length kept in the record, by which
-/// sixteen answers held a read-out above its cap.
+/// nobody's name, whether or not it names a version: its entry is `refused` with that reason and
+/// no name, and the read-out holds the name nowhere, in letters of one byte or of two; one of
+/// 200 bytes keeps its name and is refused as the owner's duty. Of a checkpoint that an earlier
+/// build wrote with such a name, the read-in refuses the answer by its list, the second answer
+/// of the list as the first. Rejects a name of any length kept in the record, by which sixteen
+/// answers held a read-out above its cap, a bound held to an answer that names a version alone,
+/// and a read-in that holds the list's first answer alone to it.
 #[test]
 fn an_answer_in_a_longer_name_than_a_holders_is_in_nobodys_name() {
-    let judged = |name: &str| {
-        let sent = json!({ "name": name, "authority": 1 }).to_string();
+    let judged = |sent: Value| {
+        let sent = sent.to_string();
         record::task(accepted(), vec![Event::answer_of(sent.as_bytes())], at(1))
     };
     let moment = "1970-01-12T13:46:41.250Z";
     for name in ["k".repeat(201), format!("{}k", "é".repeat(100))] {
-        let record = judged(&name);
-        let kept = json!([{
-            "at": moment,
-            "verdict": "refused",
-            "reason": "the answer gives a name of 201 bytes: expected at most 200",
-        }]);
-        assert_eq!(read_out(&record)["answers"], kept);
-        assert!(!record.read_out().contains(&name), "{}", record.read_out());
+        for sent in [
+            json!({ "name": name, "authority": 1 }),
+            json!({ "name": name }),
+        ] {
+            let record = judged(sent);
+            let kept = json!([{
+                "at": moment,
+                "verdict": "refused",
+                "reason": "the answer gives a name of 201 bytes: expected at most 200",
+            }]);
+            assert_eq!(read_out(&record)["answers"], kept);
+            assert!(!record.read_out().contains(&name), "{}", record.read_out());
+        }
     }
     let longest = "k".repeat(200);
-    let text = judged(&longest).read_out();
+    let text = judged(json!({ "name": longest, "authority": 1 })).read_out();
     let read = Record::read_in(&text).expect("a name of 200 bytes reads in");
     let kept = json!([{
         "name": longest,
@@ -3316,6 +3323,12 @@ fn an_answer_in_a_longer_name_than_a_holders_is_in_nobodys_name() {
     assert_eq!(read_out(&read)["answers"], kept);
     let long = text.replace(&longest, &"k".repeat(201));
     let refused = Record::read_in(&long).expect_err("a name of 201 bytes");
+    assert_eq!(refused.field(), Some("answers"), "{refused}");
+    let first = judged(json!({ "name": STRANGER }));
+    let text = record::task(first, vec![answer(&longest)], at(2)).read_out();
+    Record::read_in(&text).expect("a second name of 200 bytes reads in");
+    let long = text.replace(&longest, &"k".repeat(201));
+    let refused = Record::read_in(&long).expect_err("a second name of 201 bytes");
     assert_eq!(refused.field(), Some("answers"), "{refused}");
 }
 
