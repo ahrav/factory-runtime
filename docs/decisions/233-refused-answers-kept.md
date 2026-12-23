@@ -14,7 +14,10 @@ The read-in takes the counts back and refuses a text that lists a fourth refused
 group, which a build ahead of this one wrote. A record read in goes on from its counts, so a count
 stops at the largest value that it holds and means there at least so many; the answer still takes
 its place among the last 3. This changes the sentence "Every answer read is
-kept" of the entry "The record's read-out at version 0, and the verifier's two items".
+kept" of the entry "The record's read-out at version 0, and the verifier's two items". It narrows as
+well the entry "An answer's name in a duty's record holds at most a holder's bytes": the record
+"keeps its entry `refused`" for an answer in a longer name while that entry is among the last 3 of
+all others', and counts it from there on.
 
 The rule is the record's own step and reads the record alone: which answer counts, each reason,
 the result, every command and every message stay, so a history written before replays to the
