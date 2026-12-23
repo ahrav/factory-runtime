@@ -66,7 +66,11 @@ for retries. Deliver seals one copy under `registry/KIT/DIGEST`, records the
 desired version for each subscriber, and sends notices. A nonzero exit can
 mean partial delivery. Retry the same file and tree. A duplicate publication
 is harmless. A new generation must exceed the previous one and retain all
-previous checks. A conflicting reuse of a generation is refused.
+previous checks. A conflicting reuse of a generation is refused throughout
+the store. A delivery records its release under a per-kit lock before writing
+the subscribers' targets. A new subscriber takes that release on its next
+inspection by the worker. The same inspection repairs a missed delivery.
+A retry of that release also repairs any targets the first delivery missed.
 
 A complete newer release that fails the subscriber's contract or required
 checks still returns an error. Inspect shows its generation in `incompatible`.
@@ -80,7 +84,13 @@ supervisor replacement, and campaign-specific permissions remain separate
 operations. A release that requires earlier migrations cannot skip them.
 
 For a single staged release, `kit publish ROOT CAMPAIGN KIT FILE` writes
-one target and `kit notify CAMPAIGN KIT` starts or wakes its workflow. Every
+one target. It reserves the generation in the store but leaves peers on the
+last distributed release. Use the same description and tree to distribute
+the staged release. If a campaign requires additional checks, its prior
+generation must still be well formed. Only the replacement must pass the
+new policy before work resumes.
+
+`kit notify CAMPAIGN KIT` starts or wakes a subscriber's workflow. Every
 started workflow checks again after 30 seconds even without a notice. Workflow
 history continues in a new run after 512 events or an earlier server suggestion.
 

@@ -400,3 +400,110 @@ fn a_refused_release_blocks_only_new_calls_until_a_compatible_exercise() {
     assert_eq!(run_pin(&c.command("resolve", 0)), json!(BOTH));
     assert_eq!(run_pin(&pin), json!(READ));
 }
+
+fn distribute(c: &Campaign, release: &Value) -> bool {
+    let source = c.root.join(release["digest"].as_str().unwrap());
+    let registry = c
+        .root
+        .join("registry/editor")
+        .join(release["digest"].as_str().unwrap());
+    if !source.exists() {
+        fs::rename(registry, &source).unwrap();
+    }
+    let file = c.temp.write("release", &release.to_string());
+    factory_runtime::deployment::distribute(&c.root, &source, &file)
+        .is_ok_and(|outcomes| outcomes.into_iter().all(|(_, result)| result.is_ok()))
+}
+
+#[test]
+fn an_enrollment_uses_the_store_release_after_retries_and_missed_publications() {
+    use factory_runtime::deployment::{inspect, reconcile, resolve, Subscription};
+    let c = Campaign::new();
+    let current = c.release(3, BOTH);
+    assert!(distribute(&c, &current));
+    c.command("reconcile", 0);
+    let pin = c.command("resolve", 0);
+
+    let late = Subscription {
+        campaign: "late".into(),
+        kit: "editor".into(),
+    };
+    let dir = c.root.join("subscriptions/late/editor");
+    fs::create_dir_all(&dir).unwrap();
+    let policy = dir.join("policy.json");
+    fs::write(&policy, r#"{"contract":"v1","checks":["read"]}"#).unwrap();
+    let verifier = c.root.with_file_name("verify");
+    let mut stale = current.clone();
+    stale["generation"] = json!(1);
+    assert!(!distribute(&c, &stale));
+    let result = reconcile(&c.root, &verifier, &late).unwrap();
+    assert_eq!(result.exercised, Some(3));
+    assert_eq!(resolve(&c.root, &late).unwrap(), Path::new(&pin));
+
+    fs::write(&policy, "incomplete").unwrap();
+    let mut next = current.clone();
+    next["generation"] = json!(4);
+    assert!(!distribute(&c, &next));
+    c.command("reconcile", 0);
+    fs::write(&policy, r#"{"contract":"v1","checks":["read"]}"#).unwrap();
+    assert!(distribute(&c, &next));
+    assert_eq!(inspect(&c.root, &late).unwrap().desired, 4);
+    assert!(reconcile(&c.root, &verifier, &late).unwrap().ready());
+}
+
+#[test]
+fn tightening_policy_admits_a_new_cumulative_release() {
+    let c = Campaign::new();
+    c.publish(&c.release(1, READ), 0);
+    c.command("reconcile", 0);
+    let old = c.command("resolve", 0);
+    fs::write(
+        c.root.join("subscriptions/sample/editor/policy.json"),
+        r#"{"contract":"v1","checks":["read","write"]}"#,
+    )
+    .unwrap();
+    assert!(c.inspect().paused);
+    c.command("resolve", 1);
+    c.publish(&c.release(2, BOTH), 0);
+    assert!(c.inspect().paused);
+    c.command("resolve", 1);
+    c.command("reconcile", 0);
+    assert!(c.inspect().ready());
+    assert_eq!(run_pin(&c.command("resolve", 0)), json!(BOTH));
+    assert_eq!(run_pin(&old), json!(READ));
+}
+
+#[test]
+fn a_staged_release_reserves_its_generation_without_enrolling_peers() {
+    use factory_runtime::deployment::{publish, reconcile, resolve, Subscription};
+    let c = Campaign::new();
+    let first = c.release(3, BOTH);
+    c.publish(&first, 0);
+    c.command("reconcile", 0);
+    let late = Subscription {
+        campaign: "late".into(),
+        kit: "editor".into(),
+    };
+    let dir = c.root.join("subscriptions/late/editor");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("policy.json"),
+        r#"{"contract":"v1","checks":["read"]}"#,
+    )
+    .unwrap();
+    let verifier = c.root.with_file_name("verify");
+    assert!(reconcile(&c.root, &verifier, &late).is_err());
+
+    let mut other = c.release(3, &["write", "read"]);
+    other["ready_at"] = first["ready_at"].clone();
+    let file = c.temp.write("other", &other.to_string());
+    assert!(publish(&c.root, &late, &file).is_err());
+    assert!(!distribute(&c, &other));
+    assert!(reconcile(&c.root, &verifier, &late).is_err());
+    assert!(distribute(&c, &first));
+    assert!(reconcile(&c.root, &verifier, &late).unwrap().ready());
+    assert_eq!(
+        resolve(&c.root, &late).unwrap(),
+        Path::new(&c.command("resolve", 0))
+    );
+}

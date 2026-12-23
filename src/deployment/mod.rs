@@ -123,6 +123,15 @@ impl Release {
         )
     }
 
+    fn follows(&self, previous: &Release) -> io::Result<()> {
+        require(
+            self == previous
+                || (self.generation > previous.generation
+                    && self.checks.is_superset(&previous.checks)),
+            "stale, conflicting or incomplete generation",
+        )
+    }
+
     fn compatible(&self, key: &Subscription, policy: &Policy) -> io::Result<bool> {
         self.complete()?;
         require(
@@ -151,12 +160,11 @@ struct Desired {
 }
 
 impl Desired {
-    fn validate(&self, key: &Subscription, policy: &Policy) -> io::Result<()> {
-        require(
-            self.release.compatible(key, policy)?
-                || self.incompatible == Some(self.release.generation),
-            "incompatible release",
-        )?;
+    // A later policy may require checks absent from an older generation.
+    // Validate history structurally, then judge its successor by today's policy.
+    fn validate(&self, key: &Subscription) -> io::Result<()> {
+        self.release.complete()?;
+        require(self.release.kit == key.kit, "wrong kit in publication")?;
         require(
             parse_rfc3339(&self.oldest).is_some() && self.oldest <= self.release.ready_at,
             "incorrect publication clock",
@@ -265,15 +273,87 @@ fn selection(dir: &Path) -> io::Result<Selection> {
 }
 
 fn desired(dir: &Path, key: &Subscription) -> io::Result<Desired> {
-    let target: Desired = read(&dir.join("desired.json"))?;
-    target.validate(key, &read(&dir.join("policy.json"))?)?;
+    let mut target: Desired = read(&dir.join("desired.json"))?;
+    target.validate(key)?;
+    if !target
+        .release
+        .compatible(key, &read(&dir.join("policy.json"))?)?
+    {
+        target.incompatible = Some(target.release.generation);
+    }
     Ok(target)
+}
+
+// A direct publication reserves its generation but cannot enroll another
+// subscriber. Only a distributed release is available to a new subscriber.
+#[derive(Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Publications {
+    distributed: Option<Release>,
+    staged: Option<Release>,
+}
+
+fn publication_lock(root: &Path, kit: &str) -> io::Result<File> {
+    lock(&root.join(format!("publication-{kit}.lock")))
+}
+
+fn publications(root: &Path, kit: &str) -> io::Result<Publications> {
+    let path = root.join(format!("publication-{kit}.json"));
+    let record = optional::<Publications>(&path)?.unwrap_or_default();
+    for release in record.distributed.iter().chain(&record.staged) {
+        release.complete()?;
+        require(release.kit == kit, "wrong kit in publication")?;
+    }
+    Ok(record)
+}
+
+// Hold the kit lock until each attempted subscriber write finishes. Save
+// the release first so a retry or a subscriber scan repairs partial delivery.
+fn record(root: &Path, release: &Release, distribute: bool) -> io::Result<()> {
+    let mut record = publications(root, &release.kit)?;
+    if record.distributed.as_ref() == Some(release)
+        || (!distribute && record.staged.as_ref() == Some(release))
+    {
+        return Ok(());
+    }
+    if let Some(previous) = record.staged.as_ref().or(record.distributed.as_ref()) {
+        release.follows(previous)?;
+    }
+    if distribute {
+        record.distributed = Some(release.clone());
+        record.staged = None;
+    } else {
+        record.staged = Some(release.clone());
+    }
+    save(
+        &root.join(format!("publication-{}.json", release.kit)),
+        &record,
+    )
+}
+
+fn reconcile_target(root: &Path, dir: &Path, key: &Subscription) -> io::Result<Desired> {
+    let _writer = publication_lock(root, &key.kit)?;
+    if let Some(latest) = publications(root, &key.kit)?.distributed {
+        let current = optional::<Desired>(&dir.join("desired.json"))?;
+        if current.is_none_or(|t| t.release.generation <= latest.generation && t.release != latest)
+        {
+            publish_release(root, key, latest, true)?;
+        }
+    }
+    desired(dir, key)
 }
 
 /// Publish without waiting for an ongoing installation or restarting its
 /// ten minute clock. Every release must still cover the earlier checks.
 pub fn publish(root: &Path, key: &Subscription, file: &Path) -> io::Result<()> {
-    publish_release(root, key, read(file)?, false)
+    key.validate()?;
+    trusted(root, false)?;
+    let release = read(file)?;
+    let _writer = publication_lock(root, &key.kit)?;
+    require(
+        publish_release(root, key, release, false)?,
+        "incompatible release",
+    )
 }
 
 fn publish_release(
@@ -281,9 +361,8 @@ fn publish_release(
     key: &Subscription,
     release: Release,
     sealed: bool,
-) -> io::Result<()> {
+) -> io::Result<bool> {
     let dir = key.dir(root)?;
-    let _writer = lock(&dir.join("publication.lock"))?;
     let policy = read(&dir.join("policy.json"))?;
     let compatible = release.compatible(key, &policy)?;
     let mut incompatible = None;
@@ -291,18 +370,14 @@ fn publish_release(
     let mut oldest = release.ready_at.clone();
     let local = selection(&dir)?;
     if let Some(current) = optional::<Desired>(&path)? {
-        current.validate(key, &policy)?;
+        current.validate(key)?;
+        release.follows(&current.release)?;
         if release == current.release {
-            return require(
-                current.incompatible != Some(release.generation),
-                "incompatible release",
-            );
+            if !sealed {
+                record(root, &release, false)?;
+            }
+            return Ok(compatible && current.incompatible != Some(release.generation));
         }
-        require(
-            release.generation > current.release.generation
-                && release.checks.is_superset(&current.release.checks),
-            "stale, conflicting or incomplete generation",
-        )?;
         if local.exercised.as_ref() != Some(&current.release) {
             oldest = oldest.min(current.oldest);
             incompatible = current.incompatible;
@@ -325,6 +400,9 @@ fn publish_release(
         }
         incompatible = Some(release.generation);
     }
+    if !sealed {
+        record(root, &release, false)?;
+    }
     save(
         &path,
         &Desired {
@@ -333,7 +411,7 @@ fn publish_release(
             incompatible,
         },
     )?;
-    require(compatible, "incompatible release")
+    Ok(compatible)
 }
 
 /// Seal one build and publish to each local subscriber. Return failures per
@@ -350,6 +428,8 @@ pub fn distribute(
     trusted(&subscriptions, false)?;
     let registry = root.join("registry").join(&release.kit);
     bundle::prepare(tree, &registry, &release.digest)?;
+    let _writer = publication_lock(root, &release.kit)?;
+    record(root, &release, true)?;
     let mut outcomes = Vec::new();
     for entry in fs::read_dir(subscriptions)? {
         let entry = entry?;
@@ -369,7 +449,10 @@ pub fn distribute(
                 Err(e) => return Err(e),
                 Ok(_) => {}
             }
-            publish_release(root, &key, release.clone(), true)?;
+            require(
+                publish_release(root, &key, release.clone(), true)?,
+                "incompatible release",
+            )?;
             Ok(true)
         })();
         if !matches!(result, Ok(false)) {
@@ -425,8 +508,14 @@ fn report(key: &Subscription, target: &Desired, local: &Selection) -> io::Result
 pub fn inspect(root: &Path, key: &Subscription) -> io::Result<Observation> {
     let dir = key.dir(root)?;
     let local = selection(&dir)?;
-    let observation = report(key, &desired(&dir, key)?, &local)?;
+    let mut observation = report(key, &desired(&dir, key)?, &local)?;
     if !observation.paused {
+        if let Some(active) = &local.active {
+            if !active.compatible(key, &read(&dir.join("policy.json"))?)? {
+                observation.paused = true;
+                return Ok(observation);
+            }
+        }
         verify_selection(root, &dir, key, local.active.as_ref())?;
     }
     Ok(observation)
@@ -544,7 +633,7 @@ pub fn reconcile(root: &Path, verify: &Path, key: &Subscription) -> io::Result<O
     let dir = key.dir(root)?;
     let _writer = lock(&dir.join("installation.lock"))?;
     let path = dir.join("selection.json");
-    let target = desired(&dir, key)?;
+    let target = reconcile_target(root, &dir, key)?;
     let mut local = selection(&dir)?;
     let resumed = local.active != local.exercised;
     if !resumed && target.incompatible == Some(target.release.generation) {
