@@ -134,10 +134,13 @@ or sets another.
   attempt's start, since the history records no earlier attempt, and the server's timeout does
   not tell that the attempt's command ended; an attempt that the worker reported failed or
   cancelled has ended, and an activity that ends with no attempt's start recorded ends by that
-  event, since the runtime gives no activity that it retries a heartbeat's timeout, so an earlier
-  attempt of it that timed out did so at that same bound. So is a run in which an answer owed to an update open at the kill came due behind
+  event, since the runtime retries only a resolution, a laying and a reply, which start no
+  command, so what an earlier attempt still runs ends with its worker. So is a run in which an answer owed to an update open at the kill came due behind
   the kill by the owner's rule, as an instruction a handoff lays behind the settle's reading
-  does.
+  does. So the two times hold no wait for an activity that the killed worker had in its hands: an
+  open laying, reply, install, application or read ends at its heartbeat timeout behind the kill,
+  an open resolution at its own timeout, and the next attempt or the update's next step comes
+  behind that end. No figure of this scenario shows that wait.
 
 ## What a run reads
 
