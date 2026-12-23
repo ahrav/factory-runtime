@@ -10,7 +10,9 @@ The read-out lists the kept ones in `answers`, in the order of their reading, an
 holder, and `others`. A name's first refused answer gives no order: a text that lists the last 3 of
 a name does not say when its first came, and the versions do.
 The read-in takes the counts back and refuses a text that lists a fourth refused answer of one
-group, which a build ahead of this one wrote. This changes the sentence "Every answer read is
+group, which a build ahead of this one wrote. A record read in goes on from its counts, so a count
+stops at the largest value that it holds and means there at least so many; the answer still takes
+its place among the last 3. This changes the sentence "Every answer read is
 kept" of the entry "The record's read-out at version 0, and the verifier's two items".
 
 The rule is the record's own step and reads the record alone: which answer counts, each reason,

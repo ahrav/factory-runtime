@@ -3627,6 +3627,55 @@ async fn a_fourth_listed_refused_answer_of_a_group_is_refused() {
     }
 }
 
+/// Group 1, a count at the largest value that it holds (issue 233): a set states one of the
+/// owner's refused answers and one of all others', and the record read in reads one more of each at
+/// 6 s. The counts stay, and each group's last three move on, so its newest entry is that of 6 s.
+/// Rejects a count that passes its largest value, which ends the task or starts again at 0, and a
+/// count that stops the group's entries with itself.
+#[test]
+fn a_count_at_its_largest_value_stays_there() {
+    let answers = |count| {
+        let answer = |name: &str, authority| {
+            let name = Ok(name.to_owned());
+            vec![Event::Answer { name, authority }; count]
+        };
+        [answer("ada", Some(2)), answer("noor", None)].concat()
+    };
+    let at = |second: &str| moment(&format!("2026-01-01T00:00:{second}.000Z"));
+    let start = Record::read_in(&awaiting()).expect("the awaited answer reads in");
+    let counted = record::task(start, answers(4), at("05")).read_out();
+    let most = |text: &str, count: &str| {
+        edited(
+            text,
+            &format!("{count}: 4"),
+            &format!("{count}: {}", u64::MAX),
+        )
+    };
+    let text = most(&most(&counted, "\"count\""), "\"others\"");
+    let read = Record::read_in(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+    let read_out = |text: &str| serde_json::from_str::<serde_json::Value>(text).expect("JSON");
+    let (before, after) = (
+        read_out(&text),
+        read_out(&record::task(read, answers(1), at("06")).read_out()),
+    );
+    assert_eq!(after["refused"], before["refused"]);
+    let entry = |answer: &serde_json::Value| (answer["name"].clone(), answer["at"].clone());
+    let listed = after["answers"].as_array().expect("the answers").iter();
+    let expected = [
+        ("ada", "05"),
+        ("ada", "05"),
+        ("noor", "05"),
+        ("noor", "05"),
+        ("ada", "06"),
+        ("noor", "06"),
+    ];
+    let expected = expected.map(|(name, second)| {
+        let at = format!("2026-01-01T00:00:{second}.000Z");
+        (name.into(), at.into())
+    });
+    assert_eq!(listed.map(entry).collect::<Vec<_>>(), expected);
+}
+
 /// Group 3, a duty whose installs are spent, by the export's function and the built binary. The
 /// export over the record passes, and `next` over the set it wrote prints the duty as moving to
 /// `kai` under version 2, the failed installs 1, 2 and 3, and the duty's deadline, 20 s behind

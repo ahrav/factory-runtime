@@ -571,7 +571,8 @@ impl Answer {
 pub const KEPT: u64 = 3;
 
 /// The count of the refused answers that the record read, by their groups: one for each name that
-/// held the duty when its answer was read, and one for all others.
+/// held the duty when its answer was read, and one for all others. A count at its largest value,
+/// from which a record read in can go on, means at least so many.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Refused {
     held: BTreeMap<String, u64>,
@@ -2071,7 +2072,7 @@ impl Record {
         };
         if answer.verdict == "refused" {
             let count = self.refused.of(answer.group());
-            *count += 1;
+            *count = count.saturating_add(1);
             if *count > KEPT {
                 let same = |a: &Answer| a.verdict == "refused" && a.group() == answer.group();
                 if let Some(earliest) = self.answers.iter().position(same) {
