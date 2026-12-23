@@ -1302,13 +1302,17 @@ fn an_answer_a_transfer_and_a_record_of_the_allocation_s_id_are_refused_by_id() 
 fn an_out_that_spells_a_staging_name_is_refused_ahead_of_any_connection() {
     let (dir, address) = (TempDir::new(), nothing_listens().to_string());
     let reserved = "a name the runtime reserves for its staging files; no record was written; ";
-    for (name, line) in [("r.71-0.tmp", reserved), ("r.71.tmp", "no connection")] {
+    for (name, line, ends) in [
+        ("r.71-0.tmp", reserved, [1, 1]),
+        ("r.71.tmp", "no connection", [3, 1]),
+    ] {
         let out = dir.path().join(name).display().to_string();
-        for form in ["record --request an-id --out", "allocation --out"] {
+        let forms = ["record --request an-id --out", "allocation --out"];
+        for (form, status) in forms.into_iter().zip(ends) {
             let args = form.split(' ').chain([&*out]).collect::<Vec<_>>();
             let output = run_at(&address, &args);
             let stderr = String::from_utf8_lossy(&output.stderr);
-            assert_eq!(output.status.code(), Some(1), "{form}: {stderr}");
+            assert_eq!(output.status.code(), Some(status), "{form}: {stderr}");
             assert!(stderr.contains(line), "{form}: {stderr}");
             assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0, "{form}");
         }
