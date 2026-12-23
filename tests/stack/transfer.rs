@@ -56,7 +56,7 @@ impl Case {
 
     pub(super) async fn history(&self, id: &str) -> Vec<HistoryEvent> {
         self.client
-            .get_workflow_handle::<DashboardUpdate>(id)
+            .get_workflow_handle::<TargetUpdate>(id)
             .fetch_history(WorkflowFetchHistoryOptions::default())
             .into_events()
             .await
@@ -828,7 +828,7 @@ impl Part {
                 let options = WorkerOptions::new(TASK_QUEUE);
                 let options = match commands {
                     None => options
-                        .register_workflow::<DashboardUpdate>()
+                        .register_workflow::<TargetUpdate>()
                         .and_then(|options| options.register_workflow::<Allocation>())
                         .expect("the workflows register"),
                     Some((apply, verify)) => options.register_activities(Activities::new(

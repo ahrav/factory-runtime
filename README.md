@@ -1,7 +1,7 @@
 # factory-runtime
 
 factory-runtime is a portable runtime for a software factory. Its aim is the orchestration,
-scaling and durability that the factory's work runs on; the tree holds today one dashboard update
+scaling and durability that the factory's work runs on; the tree holds today one update of a target
 on a local stack and no scaling, and "What stands today" names what the tree holds.
 The project is under construction: its crate holds
 the parts of the runtime built so far, and each release is cut as
@@ -9,7 +9,7 @@ the parts of the runtime built so far, and each release is cut as
 
 ## What stands today
 
-The tree holds these parts of the runtime: the seven commands of one dashboard update with its
+The tree holds these parts of the runtime: the seven commands of one update of a target with its
 record, its transfer, and its checkpoint's export and reader, the two commands of a namespace's
 allocation, the read of a namespace's open updates, the request, result, record, holders and
 limits' files, the checkpoint's layout, the
@@ -20,7 +20,7 @@ checkpoint yet. The sections
 
 ## First outcome
 
-The runtime delivers one dashboard update from request through assignment, application, independent
+The runtime delivers one update of a target from request through assignment, application, independent
 verification and a reply to the requester. The update ends with a result also where the duty's
 owner, the lead of this update, loses context or stops responding: the duty's deadline hands the
 duty to the successor, and the request's deadline fails the update, each in a task of a running
@@ -1194,8 +1194,8 @@ what a checkpoint carries, each line, and what a safe pause is.
    request's deadline, since no action runs behind that request. Neither
    stops a script that runs, so the target can still change behind it, and `request` ends at
    status 3 unless a result of its own id stands at its path.
-7. **The engine's own view.** An update is the workflow of type `DashboardUpdate` whose id is the
-   request's, on the task queue `factory-runtime-dashboard-update`; a worker's identity there is
+7. **The engine's own view.** An update is the workflow of type `TargetUpdate` whose id is the
+   request's, on the task queue `factory-runtime-target-update`; a worker's identity there is
    `<process id>@<host name>`, and its build id is the one above. The engine ends an update with
    no reply in four ways: terminated, cancelled, timed out, and failed, where its reply's attempts
    failed or the workflow refused the request's file. These names stand outside the contract (its
@@ -1497,7 +1497,7 @@ with the change once. It shows one outage of the database at one moment, on one 
 server and the worker alive, and no other outage.
 
 One stack case checks what a loss of power leaves of an update: it records the file system calls
-of one dashboard update under `strace`, builds the states that the least `fsync(2)` promises
+of one update under `strace`, builds the states that the least `fsync(2)` promises
 allow behind each op on the update's directory, and judges each by the runtime's own readers.
 [docs/VERIFICATION.md](docs/VERIFICATION.md) states its model, its rules, its bounds and what it
 does not establish.
