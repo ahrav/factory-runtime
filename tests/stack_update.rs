@@ -112,7 +112,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 
-use common::{example, tree, TempDir};
+use common::{example, kill_started, start_of, tree, TempDir};
 use factory_runtime::update::{Effect, Outcome, Request, RequestFile, Stage, UpdateResult};
 use factory_runtime::workflow::{Activities, DashboardUpdate, Input, TASK_QUEUE};
 use rustix::process::{
@@ -2180,27 +2180,11 @@ fn worker_in(demo: &Path) -> Option<(Pid, String)> {
     Some((pid, start_of(pid)?))
 }
 
-/// When the process `pid` started, which a later process of its number does not share.
-fn start_of(pid: Pid) -> Option<String> {
-    let stat = fs::read_to_string(format!("/proc/{}/stat", pid.as_raw_nonzero())).ok()?;
-    let fields = stat.rsplit_once(')')?.1;
-    fields.split_whitespace().nth(19).map(str::to_owned)
-}
-
-/// Kills the worker `pid` that started at `start`, or says that its number names it no longer.
-fn end_worker(pid: Pid, start: &str) -> rustix::io::Result<()> {
-    if start_of(pid).as_deref() == Some(start) {
-        return kill_process(pid, Signal::KILL);
-    }
-    println!("the number {pid:?} is no longer the worker's: nothing sent");
-    Ok(())
-}
-
 /// A number that names a process of another start is sent nothing; rejects a stop by number.
 #[test]
 fn a_number_that_names_a_process_of_another_start_is_sent_nothing() {
     let mut other = Command::new("sleep").arg("9").spawn().expect("sleep runs");
-    end_worker(Pid::from_child(&other), "another start").expect("nothing sent");
+    kill_started(Pid::from_child(&other), "another start").expect("nothing sent");
     std::thread::sleep(Duration::from_millis(200));
     let ended = other.try_wait().ok().flatten();
     let _ = other.kill();
@@ -2300,7 +2284,7 @@ async fn run_readme_script(
             if let Some((worker, start)) = laid.and_then(|demo| worker_in(&demo)) {
                 let _ = match once {
                     Once::Term => kill_process(shell, Signal::TERM),
-                    _ => end_worker(worker, &start),
+                    _ => kill_started(worker, &start),
                 };
                 acted = true;
             }
