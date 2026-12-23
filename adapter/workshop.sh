@@ -1,0 +1,313 @@
+#!/bin/sh
+# The workshop adapter: it connects a factory that keeps its duties and their holders as plain
+# files to the runtime's commands at one pinned release. It answers for nobody: a delivered
+# instruction completes nothing.
+#
+#   sh adapter/workshop.sh version
+#   sh adapter/workshop.sh start <profile> <responsibility> <id>
+#   sh adapter/workshop.sh deliver <profile> <id>
+#   sh adapter/workshop.sh bring <profile> <id>
+#
+# `start` writes one request from the duty's one line of the factory's table, at
+# <work>/<id>/request.json, and runs the runtime's `request` on it in the foreground until the
+# update ends. `deliver` carries the instruction that the runtime laid for the request's owner or
+# successor to the holder's place, <places>/<holder>/<id>.<n>.md, once for each authority version
+# <n>. `bring` takes the holder's own file <id>.<n>.answer there, where its bytes are the answer
+# line of the delivered instruction, and runs the runtime's `answer`. Each command acts once.
+#
+# Status 0: done, or nothing left to do. 1: a command of the runtime ended above 0, or at the
+# bound of `answer`. 2: usage. 3: the adapter refused, or passed over an entry at a delivery's
+# name. 4: `bring` passed over an entry of a holder's place, also where it brought another answer.
+#
+# The profile, the table, the holders' file and the work directory are the factory's own and
+# trusted. A holder's place is another party's: the adapter works there by bare names from the
+# place as its working directory, follows no link, replaces nothing that stands and takes a plain
+# file's bytes alone. The shell cannot read the kind of a file it has opened, so an entry swapped
+# behind its test is read as bytes, through no link and with no wait.
+set -u
+LC_ALL=C
+export LC_ALL
+unset CDPATH
+
+# The pin: the release's tag, which never moves, and its contract's version; and the adapter's own.
+RELEASE=v0.1.0
+CONTRACT=0
+VERSION=0.1.0
+# Working values: how long one call of `answer` may take, since the pinned release's commands set
+# no bound of their own, and the longest answer file that is read as one.
+ANSWER_SECONDS=30
+ANSWER_BYTES=256
+
+usage() {
+    echo 'usage: sh adapter/workshop.sh version | start <profile> <responsibility> <id> | deliver <profile> <id> | bring <profile> <id>' >&2
+    exit 2
+}
+say() { printf 'workshop.sh: %s\n' "$*"; }
+refuse() {
+    say "$*" >&2
+    exit 3
+}
+# An id and a holder's name each name a directory.
+is_name() { case $1 in '' | *[!A-Za-z0-9_-]*) false ;; *) [ ${#1} -le 200 ] ;; esac; }
+stands() { [ -e "$1" ] || [ -L "$1" ]; }
+is_plain() { [ -f "$1" ] && [ ! -L "$1" ]; }
+# Whether the resolved path <a> is <b> or lies inside it.
+inside() { case $1/ in "${2%/}"/*) ;; *) false ;; esac; }
+
+# Reads the profile into the variables that the assignments below name, each path absolute against
+# the profile's directory, and refuses a profile of another form by the field's name, a runtime
+# that is not the pin's, and places that would let a holder write where the runtime works.
+read_profile() { # <profile>
+    case $1 in */*) own=${1%/*}/ ;; *) own=. ;; esac
+    [ -f "$1" ] && own=$(cd -P -- "$own" && pwd -P) || refuse "no profile stands at $1"
+    profile=$own/${1##*/}
+    values=$(jq -rs --arg own "$own" '
+        def is($kind):
+            if $kind == "text" then type == "string" and length > 0 and (explode | all(. != 0))
+            else type == $kind end;
+        def faults($at; $kinds):
+            . as $object
+            | (keys_unsorted - ($kinds | keys) | .[] | "the unknown field \($at + . | tojson)"),
+              ($kinds | keys_unsorted[] | . as $name
+                | if ($object | has($name) | not) then "no field `\($at)\($name)`"
+                  elif ($object[$name] | is($kinds[$name]) | not)
+                  then "the field `\($at)\($name)` as no \($kinds[$name])"
+                  else empty end);
+        def absolute: if startswith("/") then . else $own + "/" + . end;
+        {duty_deadline_seconds: "number", deadline_seconds: "number"} as $pair
+        | if length != 1 or (.[0] | type) != "object" then "no one JSON object"
+          else .[0] | first(
+            (select(.profile != 0) | "the field `profile` as another value than 0"),
+            faults(""; $pair + {profile: "number", runtime: "object", table: "object",
+                holders: "object", scope: "text", target: "text", places: "text", work: "text"}
+                + if has("deadlines") then {deadlines: "object"} else {} end),
+            (.runtime | faults("runtime."; {binary: "text", release: "text", sha256: "text"})),
+            (.table | faults("table."; {file: "text", responsibility: "text", role: "text",
+                successor: "text", change: "text"})),
+            (.holders | faults("holders."; {file: "text", role: "text", holder: "text"})),
+            (.deadlines // {} | . as $all | faults("deadlines."; map_values("object")),
+                (keys_unsorted[] | . as $name | $all[$name] | faults("deadlines.\($name)."; $pair))),
+            .)
+          end
+        | if type == "string" then @sh "fault=\(.)"
+          else @sh "fault= binary=\(.runtime.binary | absolute) release=\(.runtime.release)",
+            @sh "sum=\(.runtime.sha256) table=\(.table.file | absolute)",
+            @sh "by_duty=\(.table.responsibility) by_role=\(.table.role)",
+            @sh "by_successor=\(.table.successor) by_change=\(.table.change)",
+            @sh "holders=\(.holders.file | absolute) held_role=\(.holders.role)",
+            @sh "held_by=\(.holders.holder) target=\(.target | absolute)",
+            @sh "places=\(.places | absolute) work=\(.work | absolute)" end' <"$profile") ||
+        refuse "the profile $1 cannot be read as JSON"
+    # jq quotes each value for the shell, so no text of a profile runs.
+    eval "$values"
+    [ -z "$fault" ] || refuse "the profile $1 holds $fault"
+
+    [ "$release" = "$RELEASE" ] ||
+        refuse "the profile names the release $release, and this adapter is pinned to $RELEASE"
+    [ -f "$binary" ] || refuse "no binary stands at $binary, the profile's field \`runtime.binary\`"
+    found=$(sha256sum <"$binary") || refuse "the binary $binary cannot be read"
+    [ "${found%% *}" = "$sum" ] ||
+        refuse "the binary $binary has the sha256 ${found%% *}, and the profile states $sum for its build of $RELEASE"
+
+    places=$(readlink -m -- "$places") && work=$(readlink -m -- "$work") &&
+        at=$(readlink -m -- "$target") || refuse "a path of the profile $1 does not resolve"
+    ! inside "$places" "$work" || refuse "the field \`places\`, $places, lies inside the field \`work\`, $work"
+    ! inside "$work" "$places" || refuse "the field \`work\`, $work, lies inside the field \`places\`, $places"
+    ! inside "$at" "$places" || refuse "the field \`target\`, $at, lies inside the field \`places\`, $places"
+    ! inside "$own" "$places" || refuse "the profile's directory, $own, lies inside the field \`places\`, $places"
+}
+
+# Prints the cell under <column> of the one line of a tab-separated table whose cell under <by> is
+# <text>, compared as text; where there is no such one cell, it prints the cause and ends at 1.
+cell() { # <file> <by> <text> <column>
+    [ -f "$1" ] || {
+        printf '%s\n' "no table stands at $1"
+        return 1
+    }
+    BY=$2 TEXT=$3 COLUMN=$4 awk -F '\t' '
+        NR == 1 {
+            for (i = 1; i <= NF; i++) {
+                if (($i "") == ENVIRON["BY"]) { by = i; bys++ }
+                if (($i "") == ENVIRON["COLUMN"]) { column = i; columns++ }
+            }
+            next
+        }
+        bys == 1 && ($by "") == ENVIRON["TEXT"] { lines++; found = $column }
+        END {
+            missing = bys != 1 ? ENVIRON["BY"] : columns != 1 ? ENVIRON["COLUMN"] : ""
+            if (bys != 1 || columns != 1) found = "has no one column " missing
+            else if (lines != 1) found = "holds " lines + 0 " lines with " ENVIRON["TEXT"] " under " ENVIRON["BY"]
+            else { print found; exit }
+            print "the table " FILENAME " " found
+            exit 1
+        }' "$1"
+}
+
+# Makes a directory of this run's own beside the request, removed at the run's end.
+scratch() {
+    mkdir -p -- "$home" && own_files=$(mktemp -d "$home/.run.XXXXXX") || refuse "$home cannot be written"
+    trap 'rm -rf -- "$own_files"' EXIT
+}
+
+# Opens the request <id> for `deliver` and `bring`, and ends the run where its result stands.
+open_request() { # <profile> <id>
+    read_profile "$1"
+    is_name "$2" || refuse "the id $2 is no name of 1 to 200 ASCII letters, digits, - and _"
+    id=$2 home=$work/$2
+    ! stands "$home/run/result.json" || {
+        say "the update $id has ended; nothing is left to do"
+        exit 0
+    }
+    [ -f "$home/request.json" ] || refuse "no request of $id stands at $home/request.json"
+    scratch
+    end=0
+}
+
+# Makes the holder's place the working directory. The place is a name of the profile's `places`, and
+# one that is a link leads to another directory than the one of its name.
+enter() { # <holder>
+    cd -P -- "$places/$1" 2>/dev/null && [ "$(pwd -P)" = "$places/$1" ] || {
+        say "the place $places/$1 is a link or no directory that opens; it is passed over" >&2
+        [ $end -ne 0 ] || end=3
+        false
+    }
+}
+
+# The authority version that an instruction states.
+version_of() { # <instruction>
+    sed -n 's/^- authority: \([1-9][0-9]\{0,17\}\)$/\1/p' "$1"
+}
+
+start() { # <profile> <responsibility> <id>
+    read_profile "$1"
+    is_name "$3" || refuse "the id $3 is no name of 1 to 200 ASCII letters, digits, - and _"
+    duty=$2 id=$3 home=$work/$3
+    role=$(cell "$table" "$by_duty" "$duty" "$by_role") || refuse "$role"
+    next=$(cell "$table" "$by_duty" "$duty" "$by_successor") || refuse "$next"
+    change=$(cell "$table" "$by_duty" "$duty" "$by_change") || refuse "$change"
+    owner=$(cell "$holders" "$held_role" "$role" "$held_by") || refuse "$owner"
+    successor=$(cell "$holders" "$held_role" "$next" "$held_by") || refuse "$successor"
+    for holder in "$owner" "$successor"; do
+        is_name "$holder" ||
+            refuse "the holder $holder is no name of 1 to 200 ASCII letters, digits, - and _"
+    done
+    scratch
+    jq --argjson version "$CONTRACT" --arg id "$id" --arg duty "$duty" --arg target "$target" \
+        --arg change "$change" --arg owner "$owner" --arg successor "$successor" '
+        {version: $version, id: $id, scope, responsibility: $duty, target: $target,
+            change: $change, owner: $owner, successor: $successor}
+        + (.deadlines[$duty] // . | {duty_deadline_seconds, deadline_seconds})
+        + {result: "run/result.json"}' "$profile" >"$own_files/request" ||
+        refuse "the request of $id could not be written"
+    # The link publishes the request whole and replaces none that stands.
+    ln -T -- "$own_files/request" "$home/request.json" 2>/dev/null ||
+        cmp -s -- "$own_files/request" "$home/request.json" ||
+        refuse "$home/request.json does not hold this request, and an id serves one request"
+    rm -rf -- "$own_files"
+    "$binary" request "$home/request.json"
+    ended=$?
+    [ $ended -eq 0 ] || {
+        say "the runtime's request ended at status $ended" >&2
+        exit 1
+    }
+}
+
+# Copies the instruction to the name <file> of the working directory, a holder's place, by an
+# exclusive create under a staging name and a link, neither of which replaces an entry. Where the
+# name stands already it counts as delivered if a read that follows no link finds equal bytes.
+lay() { # <instruction> <file>
+    staging=.$2.staging
+    rm -f -- "$staging" 2>/dev/null
+    dd if="$1" of="$staging" bs=65536 conv=excl oflag=nofollow status=none 2>/dev/null &&
+        ln -T -- "$staging" "$2" 2>/dev/null
+    laid=$?
+    rm -f -- "$staging" 2>/dev/null
+    [ $laid -eq 0 ] || { is_plain "$2" &&
+        dd if="$2" bs=65536 iflag=nofollow,nonblock status=none 2>/dev/null | cmp -s -- - "$1"; }
+}
+
+deliver() { # <profile> <id>
+    open_request "$1" "$2"
+    pair=$(jq -r '@sh "owner=\(.owner) successor=\(.successor)"' "$home/request.json") ||
+        refuse "$home/request.json cannot be read"
+    eval "$pair"
+    # The copies come ahead of the listing, so a copy that a later version overtook is not carried.
+    for holder in "$owner" "$successor"; do
+        [ ! -f "$home/run/assignments/$holder/$id.md" ] ||
+            cp -- "$home/run/assignments/$holder/$id.md" "$own_files/$holder" ||
+            refuse "the instruction of $holder cannot be copied"
+    done
+    highest=0
+    for instruction in "$home/run/assignments/"*"/$id.md"; do
+        [ -f "$instruction" ] && n=$(version_of "$instruction") || continue
+        [ "${n:-0}" -le $highest ] || highest=$n
+    done
+    mkdir -p -- "$home/delivered" || refuse "$home/delivered cannot be written"
+    for holder in "$owner" "$successor"; do
+        [ -f "$own_files/$holder" ] && n=$(version_of "$own_files/$holder") || continue
+        [ -n "$n" ] && [ "$n" -ge $highest ] || continue
+        [ ! -e "$home/delivered/$holder.$n" ] && enter "$holder" || continue
+        if lay "$own_files/$holder" "$id.$n.md"; then
+            printf '' >"$home/delivered/$holder.$n" || refuse "the receipt of $holder's delivery cannot be written"
+            say "delivered $places/$holder/$id.$n.md"
+        else
+            say "$places/$holder/$id.$n.md holds another entry or cannot be written; it is passed over" >&2
+            end=3
+        fi
+    done
+    exit $end
+}
+
+bring() { # <profile> <id>
+    open_request "$1" "$2"
+    mkdir -p -- "$home/brought" || refuse "$home/brought cannot be written"
+    for receipt in "$home/delivered/"*; do
+        [ -e "$receipt" ] || continue
+        receipt=${receipt##*/}
+        holder=${receipt%.*} n=${receipt##*.} file=$id.${receipt##*.}.answer
+        [ ! -e "$home/brought/$receipt" ] && enter "$holder" && stands "$file" || continue
+        printf 'factory-runtime answer --request %s --as %s --authority %s\n' "$id" "$holder" "$n" \
+            >"$own_files/line" || refuse "$own_files cannot be written"
+        cause=''
+        if ! is_plain "$file"; then
+            cause='is a link or no regular file'
+        elif ! dd if="$file" of="$own_files/answer" bs=$((ANSWER_BYTES + 1)) count=1 \
+            iflag=nofollow,nonblock status=none 2>/dev/null; then
+            cause='cannot be read'
+        elif [ "$(wc -c <"$own_files/answer")" -gt $ANSWER_BYTES ]; then
+            cause="holds more than $ANSWER_BYTES bytes"
+        elif ! cmp -s -- "$own_files/line" "$own_files/answer"; then
+            cause='does not hold the answer line of the delivered instruction'
+        fi
+        [ -z "$cause" ] || {
+            say "$places/$holder/$file $cause; it is passed over" >&2
+            end=4
+            continue
+        }
+        cd -- "$home" || refuse "$home does not open"
+        timeout -k 5 $ANSWER_SECONDS "$binary" answer --request "$id" --as "$holder" --authority "$n"
+        ended=$?
+        case $ended in
+        0) ;;
+        124 | 137)
+            say "the runtime's answer did not end inside its bound of $ANSWER_SECONDS seconds" >&2
+            exit 1
+            ;;
+        *)
+            say "the runtime's answer ended at status $ended" >&2
+            exit 1
+            ;;
+        esac
+        printf '' >"$home/brought/$receipt" || refuse "the receipt of $holder's answer cannot be written"
+        say "brought the answer of $holder under authority $n"
+    done
+    exit $end
+}
+
+case ${1:-}:$# in
+version:1) say "version $VERSION, pinned to the release $RELEASE with its contract's version $CONTRACT" ;;
+start:4) start "$2" "$3" "$4" ;;
+deliver:3) deliver "$2" "$3" ;;
+bring:3) bring "$2" "$3" ;;
+*) usage ;;
+esac

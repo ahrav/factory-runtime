@@ -59,3 +59,8 @@ party that swaps a name in `holds` (issue #77).
 The first change that lets a request reach a worker from a party other than the worker's user
 owns the file operations that hold against such a party: opens relative to a held directory, with
 no link followed, for every path that party names.
+
+The workshop adapter, `adapter/workshop.sh`, is that change: a holder's place lies outside the
+trusted directories, and there the adapter acts from the place as its working directory, follows
+no link, replaces nothing that stands and takes a plain file's bytes alone, while the runtime's
+own file operations stay as this file states them.
