@@ -28,10 +28,12 @@ Four rows of the reviews stay as limits:
   sources hand it a moment: the duty record's moments, a checkpoint's among them, and the
   allocation record's, which are the
   engine's times and sums of them with a deadline of at most 100 years; the host's clock; the
-  engine's time of an update's close, in a command's line; and `next --at`, whose reader takes
-  four digits of a year. The last cannot leave those years. Of a record that the runtime wrote the
-  others leave them only with a clock that is wrong by thousands of years; a checkpoint that a hand
-  wrote can state an acceptance late in 9999, whose due moment falls behind it.
+  engine's times in a command's line, which are an update's close and what `updates` writes: an
+  update's start, a task's schedule, the start or the schedule of an activity's attempt and a
+  worker's last poll; and `next --at`, whose reader takes four digits of a year. The last cannot
+  leave those years. Of a record that the runtime wrote the others leave them only with a clock
+  that is wrong by thousands of years; a checkpoint that a hand wrote can state an acceptance late
+  in 9999, whose due moment falls behind it.
 - An activity's value that this build does not decode is no error of the task, but for the reply's
   (issue 65, the inline review's finding 1): a laying's or a resolution's fails the assignment, and
   an install's, an application's or a read's ends its entry `unknown`. Only a worker of another
