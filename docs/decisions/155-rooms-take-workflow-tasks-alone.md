@@ -29,7 +29,9 @@ its failure asks for a part of it behind its feature `experimental`.
 
 What it costs: every first attempt goes through a poll, where the engine handed
 it to the room that scheduled it with that room's completed task (the server's
-key `system.enableActivityEagerExecution`, on by default); a process holds one
+key `system.enableActivityEagerExecution`, on by default), and the server's CPU
+time for each completed update rises by it, which the pull request measures and
+which is taken for the lost applications it repairs; a process holds one
 connection more; a first attempt can go to another process of the queue, a
 worker of an earlier build among them, where a laying or a reply meets that
 build's missing heartbeat at its first attempt and not from its second on
@@ -38,13 +40,13 @@ others served on until the failed one's commands had ended.
 
 What stays unbuilt: a bound on a failure of the activities' worker itself, as
 where the server refuses its polls for longer than the 60 seconds for which the
-SDK sends each again. Its run returns behind its own open commands, up to 60
-seconds later, and until then the rooms serve on and schedule activities that
+SDK sends each again. Its run returns behind its own open commands, however long
+they take, and until then the rooms serve on and schedule activities that
 wait for another worker of the queue; the process then ends at status 1. The
 fourth case of `tests/stack/failed_room.rs` shows it.
 
 **What would change it:** an SDK that tells its caller of a failed run ahead of
-its open activities' end, or that ends such a run's polls by itself; a
-comparison of `./bench.sh` that reads the head slower, traced to the first
-attempts' polls; or a failure of the activities' worker in use, which asks for
+its open activities' end, or that ends such a run's polls by itself; a form that
+keeps a first attempt at the room that scheduled it and gives a failed room no
+poll; or a failure of the activities' worker in use, which asks for
 a stop of the rooms at that failure.
