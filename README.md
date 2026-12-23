@@ -11,7 +11,8 @@ the parts of the runtime built so far, and each release is cut as
 
 The tree holds these parts of the runtime: the seven commands of one dashboard update with its
 record, its transfer, and its checkpoint's export and reader, the two commands of a namespace's
-allocation, the request, result, record, holders and limits' files, the checkpoint's layout, the
+allocation, the read of a namespace's open updates, the request, result, record, holders and
+limits' files, the checkpoint's layout, the
 local process runner, and the local stack with its checks; no command resumes a duty from a
 checkpoint yet. The sections
 "What the runtime owns" and "Design" state what the runtime is built toward, and
@@ -35,8 +36,10 @@ the address `TEMPORAL_ADDRESS` names and holds the namespace `TEMPORAL_NAMESPACE
 command of the runtime starts a server or registers a namespace. A worker's stop relies on one key
 of that server's dynamic configuration, which "The worker and its stop" below names. The
 prerequisites of
-`./check.sh` under "Checks" below are the example's as well. In one shell, from the repository's
-root,
+`./check.sh` under "Checks" below are the example's as well. Its two scripts, `apply.sh` and
+`verify.sh`, need a POSIX shell and the host's GNU programs: a shell that runs its own applets in
+their place, as a busybox shell does, ends the applier at its listing of the target. In one shell,
+from the repository's root,
 
     ./check.sh stack
 
@@ -194,7 +197,9 @@ counts for nothing and the duty goes to the successor.
 ### `request`, the answer and the result
 
 `request` starts the update and waits for its end, no longer than the request's deadline and 12
-seconds more; an update whose history the engine's limit ended has no reply (issue 127).
+seconds more; an update whose history passes the engine's limit ends with no reply, and a duty's
+moves alone do not take it there, by their count in "The authority version and the transfer"
+(issue 127).
 It refuses, ahead of any start, a request file whose text is larger than
 196,608 bytes (192 KiB) of UTF-8, since each carried form escapes the text again and the engine
 refuses a payload above its limit: measured on a quote-dense request, at 256 KiB the record's
@@ -277,8 +282,10 @@ Behind an application that ended `failed` or `unknown`, and in the update's clos
 states `- found: present` and a failure that states `- found: absent` are the reads that count,
 and any other is inconclusive; a verification behind a completed application completes the
 update on any pass. The first line that begins with each item's name counts, up to 256 bytes
-with the name and the line's end; a first line longer than that states nothing, and no later
-line takes its place.
+with the name and the line's end; a first line longer than that, or with no value but white space,
+states nothing, and no later
+line takes its place. A read whose evidence the worker cannot open or read to its end ends
+`failed`, also where the verifier passed, and states nothing.
 
 ### Attempts, the close and a rerun
 
@@ -704,13 +711,29 @@ outcome behind the mark `replayed`, in the past tense; an outcome under the tran
 moves the duty to another holder or version is none of this transfer's and ends it at status 3.
 It ends at status 1 with the reason in one line where the update refused it, with the version it
 was judged at where the handler refused it by value: another version stands, the duty is closed, the duty is unassigned, `--to` holds the duty already or is no name of a
-request's form; at status 1 as well where no open update of the id stands, saying whether it
+request's form, or the duty's moves are spent (below); at status 1 as well where no open update of the id stands,
+saying whether it
 ended by its reply, the engine ended it, or the namespace holds none of the id; and at status 3
 where no outcome came: no connection to the server was made, the server's rate limit held the
 call back, its call timeout of 15 seconds, a working value, passed, or the call ended with
 another error. A sent update is then taken when a worker returns, unless the server lost it,
 and the same command again returns its outcome; `record` shows the version only where it was
-taken. **The bound of updates.** The pinned server takes at most 2,000 transfers of one duty, the
+taken. **The count of a duty's moves.** The engine's bounds limit how often one duty
+moves. Each step's input carries the request's text, and the engine ends an update, with no reply,
+whose history passes 52,428,800 bytes or 51,200 events, so `transfer` refuses a move that would
+leave the update no room for its reply: at status 1, with the limit that refused it, the count of
+moves the request's size leaves or the 2,000 updates below, what the record opened, the version
+the duty stays at, what still moves it and what remains. That count is some 1,380 moves under a
+text that the history carries in 16 KiB, 113 at 192 KiB, and 49 under a text of quotes at the
+reader's bound, whose carried form is twice its bytes; a move is refused where twice the installs
+that the record opened, each further try among them, plus its applications and its reads reach
+twice that count, so a holder that answers ahead of each move leaves about half as many. The
+duty's deadline still hands such a duty to the successor, and the holder's answer completes it,
+but for a version whose install spent its attempts: no answer counts and no transfer moves it on,
+and the refusal names the deadlines alone.
+Under a small request the count is the server's bound of 2,000 updates, compared with the
+installs alone.
+**The bound of updates.** The pinned server takes at most 2,000 transfers of one duty, the
 default of its setting `history.maxTotalUpdates` for the engine's updates of one execution;
 behind them it refuses each further transfer, and `transfer` ends at status 1 with the server's
 message and no word of a repeat, while the duty goes on: its holder's answer and its deadlines
@@ -729,7 +752,7 @@ deadline hands the duty to the successor by the same step, once, at the first wo
 behind that deadline, where the assignment is open, no answer has counted under the present
 version and the successor does not hold it already;
 both deadlines stay as the acceptance set them through every transfer. A transfer that expects
-the version the handoff would take, in a task ahead of the duty's deadline, passes the door and is
+the version the handoff would take, in a task ahead of the duty's deadline, passes the door, below the count of the duty's moves, and is
 refused by value, and that refusal stays its update id's outcome. Once that version stands, by the
 handoff or by another transfer, the same command again reads the record's version once. Where it
 shows the version `--expect` names, the command says so, sends the transfer again under one
@@ -783,7 +806,7 @@ application the next holder is assigned anew and answers under the new version, 
 install's return the verifier reads the target ahead of any application under that version;
 over a verification the target is read again once the install returned, with no second
 application. An install whose attempts are spent leaves the duty `moving`, with nothing started
-under its version, until the request's deadline fails the update, unless a transfer or the
+under its version, until the request's deadline fails the update, unless a transfer, below the count of the duty's moves, or the
 handoff takes a further version first. A refusal at the target ends its entry `refused` and is
 never retried; one under the present version fails its stage.
 
@@ -806,11 +829,16 @@ line of the request stands, and ends at status 0. It replaces the dashboard by o
 bytes and the line, a newline ahead of the line where the last line has none, go into a file of
 its own with the dashboard's mode, synced, renamed onto `dashboard.md`, and the name synced. A
 reader sees the dashboard whole as it was or whole with the line, never a part of it, and the
-file's identity changes at each application. An instruction with no version, or with no request
+file's identity changes at each application. The new file keeps the dashboard's mode bits, and no
+access list, owner or group: where the old one had an access list, the group's bits are that list's
+mask, which can give the owning group more than the list gave it. An instruction with no version,
+one of more than 18 digits, or with no request
 or target, ends it at status 2 with no evidence. The names `dashboard.lock`, `<id>.authority`
 and those that begin `.authority-stage.` or `.dashboard-stage.` in the target directory are the
 applier's own: a request, its
-result and a file `record --out` writes take none of them. The example needs `flock` of
+result and a file `record --out` writes take none of them, and once an applier holds the lock it
+removes each file at a name of the last two kinds, a stopped applier's or a result laid there.
+The example needs `find` of findutils, by which it finds those files, and `flock` of
 util-linux beside the programs it used before: its `mktemp`, `dd`, `sync`, `mv` and
 `chmod` are of coreutils, as its `cat` and `tail` are.
 
@@ -1027,6 +1055,58 @@ the link or rename returned. A read-out that a loss of power takes, or that a wr
 file system reports only behind them leaves damaged, is read again by the same command while the
 engine keeps the run, and is then a later reading of a duty that has moved since.
 
+### Every open update in one read
+
+    factory-runtime updates [--prefix <text>]
+
+`updates` prints one JSON object a line for each open update of the namespace, from the engine's
+own record alone: it asks no worker, so it answers with every worker stopped, and it changes
+nothing. With `--prefix` the engine lists only the updates whose id begins with `<text>`. A line
+holds the update's `id`, its `accepted_at` as the record gives it, which is the update's first start
+also behind a reset through the engine's own tools, and `pending`, what the engine
+holds for the update that is not done. An item of `pending` has:
+
+- `kind`: `task` for the update's own next step, which reads its answers and its timers, or the
+  runtime's work by its word: `lay`, `resolve`, `install`, `apply`, `verify` or `reply`; `other`
+  is work that a worker of another build added.
+- `taken`: whether a worker holds it, as the engine counts it: a killed worker holds its item
+  until the engine ends that attempt.
+- `at`: when a task was scheduled; for the runtime's work, when the attempt that a worker holds
+  started, or else when the next attempt is due, which lies ahead between two attempts.
+- `attempt` and `last_failed`, on the runtime's work alone: which of the engine's tries of this one
+  item it is, and whether the try before it failed. The engine tries a `lay`, a `resolve` and a
+  `reply` again; each run of an `install`, an `apply` or a `verify` is an item of its own, so
+  these read 1 and false there, also behind a run that failed. `record` counts those runs in its
+  `actions`, each with how it ended.
+
+The last line holds `updates`, the count of the lines ahead of it; `polled_at`, when a worker last
+asked the engine for a task, or `null`; and `read_at`, the moment of the read by the host's clock.
+A read with no last line is a part, whatever its status. An operator's seven questions of many
+open updates, with what answers each:
+
+1. Which updates are open, and since when: each line, by its `accepted_at`.
+2. What each waits on: `pending` names the runtime's own work, or a `task` that no worker has
+   taken. An empty `pending` means that the update waits for an answer or a timer, and `record`
+   says which; a timer that fired with no worker shows as a `task` that no worker has taken. An
+   update or an activity that was paused through the engine's own tools is listed as any other, and
+   no line says that it is paused.
+3. Whose move it is, and under which version: `record`.
+4. Since when it waits so: the item's `at`.
+5. What takes effect next: `record`.
+6. What stands still out of course: an item with `taken` false whose `at` has passed, and a `lay`,
+   a `resolve` or a `reply` with an `attempt` above 1 and `last_failed` true. An install, an
+   application or a verification that failed before shows in `record` alone.
+7. Whether a worker polls: `polled_at`. One poll stands for up to a minute, so `null` or a moment
+   older than that suggests that no worker waits for a task: the engine reports the polls of one
+   part of its queue, so a worker that polls another part leaves that moment as it stood. A recent
+   one does not tell that one polls now.
+
+The read is a scan and no snapshot: an update that starts or ends meanwhile may be missed, and so
+may one that started a moment ahead of the read, since the engine's list trails its record of a
+start. A last line tells that the list was read to its end. The read ends at the first line that
+standard output does not take, with no last line. Its
+statuses stand in part 7 of [docs/contract/v0.md](docs/contract/v0.md).
+
 ## The export of a checkpoint
 
     factory-runtime export --request dashboard-update-1 --to checkpoint
@@ -1034,15 +1114,21 @@ engine keeps the run, and is then a later reading of a duty that has moved since
 `export` writes the update's checkpoint at the directory `--to` names, which must not stand, in
 a directory that stands already,
 while the update is at a safe pause: its instruction stands and its answer is awaited, it moves
-to a version whose install spent its attempts, or it is closed with its reply ended and no action
-open. An update that waits for its next attempt behind
+to a version whose installs are spent and each ended `failed`, or it is closed with its reply
+ended, whatever an earlier attempt read. An open update is at none while an attempt that ended
+`unknown` still owes a read that states the change present or absent or, for an application, a
+later version's install that fences it ("A safe pause" in [docs/MIGRATION.md](docs/MIGRATION.md)).
+An update that waits for its next attempt behind
 a failed install, application or read is at none, and the refusal names that wait and its due
 moment, 1 or 2 seconds behind that failure. It takes the record by the query that `record`
-uses, twice, and writes `record.json`, a copy of each instruction and evidence file the record
+uses, twice, so a worker of the namespace runs while the export does, also for a closed update.
+It writes `record.json`, a copy of each instruction and evidence file the record
 names and the manifest in a new directory beside `--to`, which one rename puts in place. It
 ends at status 0 with one line that names `--to`. Outside a safe pause,
-where `--to` stands or the directory above it does not, where a file the record names does not
-read, or where the record changed between its two reads,
+where `--to` stands or the directory above it does not, where `--to` is the request's result or
+lies in `assignments`, `runs` or `holds` beside it, told by their resolved paths as for `record`,
+where a file the record names does not
+read, or where the two read-outs differ, with the first place where they do named,
 it ends at status 1 with one line and leaves nothing new at `--to`. It changes nothing in the
 update and neither waits for a pause nor holds the update at one.
 
@@ -1058,10 +1144,10 @@ reply where
 the request's deadline is due, or `none` and how a closed duty ended, with the target's revision
 or that none was read, and each item the record keeps open. For a duty that moves to a version
 whose install spent its attempts it names the holder, the version and the failed installs, and
-what moves the duty on: a transfer to another name, or the deadline that moves it with its due
+what moves the duty on: a transfer to another name, below the count of the duty's moves, or the deadline that moves it with its due
 moment. It refuses a set with a file missing or
-changed with that file named, and a record outside a safe pause with the open item named, a
-closing duty, an action of unknown end that no read behind
+changed with that file named, and a record outside a safe pause with the open item and the way on
+named, a closing duty, an open duty's action of unknown end that no read behind
 it settled and the wait for a next attempt behind a failed one among them. It
 starts nothing and changes no file. [docs/MIGRATION.md](docs/MIGRATION.md) gives the layout,
 what a checkpoint carries, each line, and what a safe pause is.
@@ -1277,6 +1363,7 @@ states no value.
 - The bytes of a result that `request` reads at the result's path: part 6, "`request`".
 - The seconds that `request` waits for its update: part 6, "`request`".
 - A limits' file's `spare_seconds`: part 10.
+- The seconds of each call of `updates` and how many updates it asks about at once: part 7.
 - The call timeout of `transfer` and the count of transfers of one duty: part 6, "`transfer`",
   and "The authority version and the transfer" above.
 - The call timeout of `record`: part 6, "`record`", and "The record" above.
@@ -1359,7 +1446,9 @@ needs the programs of the last two of the prerequisites below, `mkfifo` and `set
 - a second request on the result's path of an open one;
 - two requests on one path at one moment;
 - holds that an ended update or an unknown id left;
-- a checkpoint exported at each safe pause and refused over the running application.
+- a checkpoint exported at each safe pause and refused over the running application;
+- fifty open updates and six closed ones read by `updates`, beside the namespace's allocation,
+  with a worker and with every worker killed.
 
 The cases of the authority version:
 
@@ -1387,6 +1476,8 @@ The cases of the uncertain effect:
 - a failed application over a target that marks no line, whose reads state no finding or find the
   change once;
 - a transfer taken while the verifier runs.
+
+The case of the moves: a duty moved to its count, one move more refused, and the reply behind it.
 
 The cases of the address:
 
@@ -1459,7 +1550,8 @@ The prerequisites of `./check.sh`:
   - `readlink`;
   - `setsid` (util-linux);
   - `flock` (util-linux);
-  - `find` (findutils; the command finds the server's listener by it);
+  - `find` (findutils; the command finds the server's listener by it, and the example's applier a
+    stopped run's stage files);
   - `cmp` (diffutils; the example's applier and verifier find a NUL byte in the dashboard by it);
   - `env` (GNU coreutils 8.28 or later, the first release whose `env -C` runs a program in
     another directory; the plain tests use it);
@@ -1506,7 +1598,8 @@ remove. The request and
 result files carry `version` 0, which [docs/contract/v0.md](docs/contract/v0.md) states and which
 promises nothing from one release to the next, so a party pins a release. Of the binary's
 commands that contract holds five, `worker`, `request`, `answer`, `transfer` and `record`;
-`export`, `next`, the checkpoint's layout and the worker's holders file stand in this release,
+the worker's holders file stands in this release, and `export`, `next` and the checkpoint's
+layout stand on `main` behind the tag `v0.1.0` and come with the release after it,
 and a caller relies on none of their forms,
 statuses or fields until a release of the duty contract states them (part 7 of the contract);
 the read-out that `record` writes is stated in part 11.
