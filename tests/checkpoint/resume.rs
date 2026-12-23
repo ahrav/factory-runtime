@@ -8,7 +8,7 @@
 
 use super::*;
 use factory_runtime::update::{applier_instruction, assignment_instruction, install_instruction};
-use factory_runtime::workflow::Input;
+use factory_runtime::workflow::{door, Input};
 use temporalio_common::data_converters::{
     GenericPayloadConverter, PayloadConverter, SerializationContext, SerializationContextData,
     WorkflowSerializationContext,
@@ -732,8 +732,11 @@ async fn a_resumed_duty_that_ended_with_no_reply_is_exported_and_next_reads_its_
 /// install without a return does. Resumed behind the request's deadline, 120 s, it ends with no
 /// result and no reply, since no install behind the resume has returned. Where that deadline comes
 /// over the settling read, behind the return at 10.75 s, it fixes the failed assignment, which
-/// states nothing of the target. Rejects a line that says `unread` of either, as of a close over
-/// an application, and one that tells a resumed duty's close by its stage alone.
+/// states nothing of the target. Where an answer counted under the returned version and that
+/// deadline comes over its application, the close's install that ends without returning fixes
+/// `unread`, as of any duty. Rejects a line that says `unread` of either of the first two, as of a
+/// close over an application, one that tells a resumed duty's close by its stage alone, and one
+/// that tells it by the resume alone, also behind a return and a counted answer.
 #[test]
 fn a_resumed_duty_that_closes_is_refused_with_what_its_closes_install_can_still_end_in() {
     let returns = [
@@ -741,20 +744,37 @@ fn a_resumed_duty_that_closes_is_refused_with_what_its_closes_install_can_still_
         (Some(installed(2, returned())), "10.750"),
         (None, "120"),
     ];
-    for (start, history, ends) in [
+    let answer = Event::answer_of(br#"{"name": "ada", "authority": 2}"#);
+    let answered = [
+        (None, "10.500"),
+        (Some(installed(2, returned())), "10.750"),
+        (Some(found(3, "absent")), "11"),
+        (Some(laid("ada", 2)), "11.500"),
+        (Some(answer), "12"),
+        (None, "120"),
+    ];
+    for (start, history, stage, ends) in [
         (
             "125",
             &[(None, "125.500")][..],
+            "assignment",
             "which ends the duty with no result and no reply",
         ),
         (
             "10",
             &returns,
+            "assignment",
             "which fixes the failed assignment with nothing stated of the target",
+        ),
+        (
+            "10",
+            &answered,
+            "application",
+            "which fixes `unread` with no read",
         ),
     ] {
         let line = format!(
-            "the duty closes at the assignment: its close's read fixes the result, or its close's \
+            "the duty closes at the {stage}: its close's read fixes the result, or its close's \
              install ends without returning, {ends}"
         );
         let closing = resumed(&awaiting(), start, history);
@@ -1043,7 +1063,9 @@ fn a_read_out_with_no_outcome_of_the_raise_is_no_refusal() {
 /// over a handed duty and over the owner's, the handoff's and the close's. It rejects a transfer
 /// that expects the version that stands and one that expects the version the raise takes. The
 /// handler would raise first and refuse either by value, and an accepted update keeps its first
-/// outcome, so the same command could never be taken. Rejects a door that lets either through.
+/// outcome, so the same command could never be taken. The door of `transfer`, which the validator
+/// calls, gives the record's line. Rejects a door that lets either through, and one that asks the
+/// record's refusal of the version alone and then the count.
 #[test]
 fn a_transfer_in_a_resumes_first_task_is_rejected_at_the_door() {
     let sets = [
@@ -1061,6 +1083,8 @@ fn a_transfer_in_a_resumes_first_task_is_rejected_at_the_door() {
         for expect in [version, version + 1] {
             let said = start.admission("kai", expect);
             assert_eq!(said.as_ref(), Some(&line), "{at} s, expecting {expect}");
+            let said = door(&start, "kai", expect);
+            assert_eq!(said.as_ref(), Err(&line), "{at} s, expecting {expect}");
         }
     }
 }
