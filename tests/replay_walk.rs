@@ -50,7 +50,9 @@
 //! judgement, `door`. What the walk does not reach: the driver's own code and the
 //! client library's matching of a command to an event; the reader of a request, but for the
 //! walk's own two; the texts that the driver hands the record for an end with no report, a
-//! failed laying and a failed resolution; a laying that the engine ended at its bound; two ends
+//! failed laying and a failed resolution; a laying that the engine ended at its bound; an item
+//! that the record names with its bound come, for which the driver starts nothing and the
+//! model writes so: the record names none such in a task of the walk; two ends
 //! of activities in one task, two answers in one task, a message that changes nothing beside
 //! another input; a message in the first task; a cancel request of the update; an answer that
 //! names a version that no longer stands, and the reader of an answer's payload; a task at a time
