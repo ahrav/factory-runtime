@@ -1632,6 +1632,20 @@ fn the_counts_of_names_stand_in_the_order_of_the_versions() {
     assert_eq!(Record::read_in(&record.read_out()).ok(), Some(record));
 }
 
+/// Group 5: a pair's owner answers four times in the acceptance's own millisecond, naming version
+/// 2: the pair's first version stands ahead of every task, so the answers are the owner's own.
+/// Rejects a rule that asks an earlier millisecond of that version as well.
+#[test]
+fn an_owners_answers_in_the_acceptances_millisecond_are_its_own() {
+    let answers = vec![answer("ada", Some(2)); 4];
+    let record = record::task(accept(TEXT), answers, at(0));
+    assert_eq!(
+        value(&record)["refused"],
+        serde_json::json!({ "held": [{ "name": "ada", "count": 4 }] })
+    );
+    assert_eq!(Record::read_in(&record.read_out()).ok(), Some(record));
+}
+
 /// Group 5: the record of the stated count of 50 moves. The request is a text at the reader's
 /// bound, dense with quotes; the duty passes to 51 names of 200 bytes, each version's answer
 /// counts, and its application is open when the next move comes. Under the last version, ahead of
