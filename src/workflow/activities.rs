@@ -553,7 +553,9 @@ fn lay_instruction(
 /// `former`'s file, where [`own_file`] tells that file as this request's own instruction for
 /// `former` under a lower version. Every other entry stays and gets no notice: another's file, the
 /// request's own of this version or a later one, which a late laying meets where the duty came
-/// back, a notice, a link, and a name that was laid nothing. The replacement is made in the turn
+/// back, a notice, a link, and a name that was laid nothing, one whose path the file system can
+/// hold no file at among them. So the look at the file comes ahead of the turn, which a directory
+/// that cannot be opened would refuse. The replacement is made in the turn
 /// of `former`'s layings, at the bits a replaced instruction takes. A notice of this version that
 /// stands, as behind a try whose last sync failed, has its directory synced again.
 fn give_notice(
@@ -564,12 +566,18 @@ fn give_notice(
 ) -> Result<(), FormatError> {
     let path = request.instruction(former);
     let owner = path.parent().unwrap_or(Path::new("/"));
-    match fs::symlink_metadata(owner) {
-        Ok(entry) if entry.is_dir() => {}
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-            return Err(FormatError::io(owner, error));
+    use std::io::ErrorKind::{InvalidFilename, NotADirectory, NotFound};
+    match fs::symlink_metadata(&path) {
+        Ok(entry) if entry.is_file() => {}
+        Err(e) if !matches!(e.kind(), NotFound | NotADirectory | InvalidFilename) => {
+            return Err(FormatError::io(&path, e));
         }
         _ => return Ok(()),
+    }
+    // The look above passes through a link at the name's directory.
+    let entry = fs::symlink_metadata(owner).map_err(|e| FormatError::io(owner, e))?;
+    if entry.is_symlink() {
+        return Ok(());
     }
     let _turn = turn(owner)?;
     let found = Cell::new(None);
@@ -2336,11 +2344,14 @@ mod tests {
     /// name under a lower version stays byte for byte, and the new holder's laying passes over it:
     /// the instruction with one byte more, another change's, another holder's, the instruction of
     /// the version laid and of a higher one, an earlier notice, a link to an instruction, a
-    /// directory that is a link, and a name that was laid nothing, where nothing is made. Rejects a
+    /// directory that is a link, and a name that was laid nothing, where nothing is made, also where
+    /// its directory cannot be opened or the file system takes no such name. Rejects a laying that
+    /// such a path fails behind its own instruction, a
     /// notice judged by the stated version alone, one written through a link, one made where no
     /// instruction stood, and a laying that a former holder's own notes fail.
     #[test]
     fn a_notice_takes_the_place_of_the_requests_own_lower_instruction_alone() {
+        use std::os::unix::fs::PermissionsExt;
         let dir = hold_dir("notice-alone");
         let request = request_in(&dir, "result.json");
         let own = |version| assignment_instruction(&request, "ada", version);
@@ -2369,22 +2380,32 @@ mod tests {
         fs::remove_file(&path).unwrap();
         fs::write(&kept, own(1)).unwrap();
         std::os::unix::fs::symlink(&kept, &path).unwrap();
-        let linked = laid();
+        let linked = (laid(), path.is_symlink());
         fs::remove_dir_all(owner).unwrap();
         fs::create_dir(dir.join("elsewhere")).unwrap();
         fs::write(dir.join("elsewhere/update-7.md"), own(1)).unwrap();
         std::os::unix::fs::symlink(dir.join("elsewhere"), owner).unwrap();
         let through = laid();
         let behind = [kept, dir.join("elsewhere/update-7.md")].map(fs::read_to_string);
+        let links = owner.is_symlink();
         fs::remove_file(owner).unwrap();
         let nothing = laid();
         let made = owner.exists();
+        fs::create_dir(owner).unwrap();
+        fs::set_permissions(owner, fs::Permissions::from_mode(0o311)).unwrap();
+        let closed = laid();
+        fs::set_permissions(owner, fs::Permissions::from_mode(0o755)).unwrap();
+        let long = "k".repeat(256);
+        let unnamed = super::assigned(&request, "lin", 2, &terms(Some(&long)));
+        let unnamed = unnamed.map_err(|e| format!("{e:?}"));
         let first = own(1);
         fs::remove_dir_all(&dir).unwrap();
         for (what, laid, kept) in stood {
             assert_eq!((laid, kept), (Ok(()), true), "{what}");
         }
-        assert_eq!([linked, through, nothing], [Ok(()), Ok(()), Ok(())]);
+        assert_eq!((linked, links), ((Ok(()), true), true));
+        assert_eq!([through, nothing], [Ok(()), Ok(())]);
+        assert_eq!([closed, unnamed], [Ok(()), Ok(())]);
         assert_eq!(behind.map(Result::unwrap), [first.clone(), first]);
         assert!(
             !made,
