@@ -763,8 +763,8 @@ instruction is laid for whoever holds the duty, also a name the request does not
 holder that a transfer named over an open verification, who holds the duty under the new version
 with no answer due while the target is read again; a laying
 replaces a standing file only where its bytes are exactly this request's own instruction for that
-holder at a lower version, or the notice of one, and is refused by any other, one of a higher version
-among them; one
+holder at a lower version, or the notice of one, and is refused by any other, one of a higher
+version among them; one
 that ends for good, as at such a refusal, fails the update at once at `assignment`. Behind the
 instruction of a version that a transfer or the handoff took, the laying puts a notice in the place
 of the former holder's own instruction: it names the request and that version, holds no answer
