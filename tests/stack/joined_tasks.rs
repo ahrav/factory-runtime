@@ -210,9 +210,9 @@ fn failed(events: &[HistoryEvent]) -> Option<String> {
 /// left no command and stands behind one that left none, and the next task was scheduled at once
 /// behind it.
 fn joined(events: &[HistoryEvent], ahead: usize) {
-    let mut tasks = (0..ahead).rev();
     let started = |&at: &usize| events[at].event_type() == WorkflowTaskStarted;
-    let behind = tasks.by_ref().filter(started).nth(1).expect("two tasks");
+    let mut starts = (0..ahead).rev().filter(started);
+    let behind = starts.nth(1).expect("two tasks");
     let left = |event: &HistoryEvent| {
         use EventType::*;
         let kind = event.event_type();
@@ -385,7 +385,9 @@ async fn a_transfer_over_the_requests_deadline_behind_a_read_of_absent_is_refuse
 /// `over`, while a transfer that is refused at the door waits where `transfer`. With no deadline
 /// passed the two reads of the record have no event of the duty between them and are equal whole.
 async fn a_refused_answer_stays(id: &'static str, over: bool, transfer: bool) {
-    let mut course = Course::start(id, if over { 14 } else { 60 }, 90, head()).await;
+    // Short of the 15 seconds that `transfer` waits for its outcome, with room for the restart.
+    let duty = if over { 10 } else { 60 };
+    let mut course = Course::start(id, duty, 90, head()).await;
     let answered = course.case.answer(id, "lin", course.until).await;
     assert!(answered.success(), "answer ended with {answered}");
     let ahead = course.rests(WorkflowExecutionSignaled, 1).await;
