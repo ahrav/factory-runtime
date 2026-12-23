@@ -58,6 +58,9 @@ inside() { case $1/ in "${2%/}"/*) ;; *) false ;; esac; }
 # the profile's directory, and refuses a profile of another form by the field's name, a runtime
 # that is not the pin's, and places that would let a holder write where the runtime works.
 read_profile() { # <profile>
+    # A part of the PATH that is empty or relative finds a tool in the working directory, which is a
+    # holder's place later on.
+    case :${PATH-}: in *:[!/]*) refuse 'the PATH has an empty part or one that is no absolute path' ;; esac
     case $1 in */*) own=${1%/*}/ ;; *) own=. ;; esac
     [ -f "$1" ] && own=$(cd -P -- "$own" && pwd -P) || refuse "no profile stands at $1"
     profile=$own/${1##*/}

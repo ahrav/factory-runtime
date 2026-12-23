@@ -43,9 +43,14 @@ struct Shop {
 /// How one run of the adapter ended: its status, its standard output and its standard error.
 type End = (i32, String, String);
 
+/// The `PATH` of the cases' own run.
+fn search_path() -> String {
+    std::env::var("PATH").expect("a PATH of UTF-8 text stands")
+}
+
 /// Runs the case on a fresh factory under each shell that stands.
 fn under_each_shell(case: impl Fn(&Shop)) {
-    let dirs = std::env::var_os("PATH").expect("a PATH stands");
+    let dirs = search_path();
     let stands = |name: &str| std::env::split_paths(&dirs).any(|dir| dir.join(name).is_file());
     for shell in SHELLS.into_iter().filter(|(name, _)| stands(name)) {
         println!("under {}", shell.0);
@@ -137,6 +142,11 @@ impl Shop {
     }
 
     fn run_text(&self, adapter: &Path, words: &[&str]) -> End {
+        self.run_on(&search_path(), adapter, words)
+    }
+
+    /// Runs the text `adapter` with `path` as its `PATH`.
+    fn run_on(&self, path: &str, adapter: &Path, words: &[&str]) -> End {
         let output = Command::new("timeout")
             .args(["-k", "1", "20", self.shell.0])
             .args(self.shell.1)
@@ -144,7 +154,7 @@ impl Shop {
             .args(words)
             .current_dir(self.path(""))
             .env_clear()
-            .env("PATH", std::env::var_os("PATH").expect("a PATH stands"))
+            .env("PATH", path)
             .output()
             .expect("timeout runs");
         let text = |bytes| String::from_utf8(bytes).expect("the adapter prints UTF-8");
@@ -315,6 +325,43 @@ fn no_command_acts_on_a_runtime_that_is_not_the_pins() {
         }
         assert_eq!(shop.calls(), "");
         assert!(shop.receipts("brought").is_empty());
+    });
+}
+
+/// A `PATH` that finds a tool in the working directory is refused by each command, with a holder's
+/// program under the name of a tool in its place and an update whose instruction waits there.
+/// Rejects an adapter that runs a holder's program as the factory's user.
+#[test]
+fn no_command_looks_its_tools_up_in_a_holders_place() {
+    under_each_shell(|shop| {
+        shop.started();
+        shop.write("places/ada/report-7.1.answer", LINE);
+        let laid = Command::new("sh")
+            .args([
+                "-c",
+                "printf '#!/bin/sh\\n: >\"%s\"\\n' \"$1\" >\"$0\" && chmod +x \"$0\"",
+            ])
+            .args([shop.path("places/ada/rm"), shop.path("ran")])
+            .status();
+        assert!(laid.expect("sh runs").success());
+        let (real, adapter) = (search_path(), tree().join("adapter/workshop.sh"));
+        for path in [
+            format!(":{real}"),
+            format!("{real}:"),
+            format!("/made-up::{real}"),
+            format!("./tools:{real}"),
+        ] {
+            for words in [
+                &["start", "profile.json", "10", ID][..],
+                &["deliver", "profile.json", ID],
+                &["bring", "profile.json", ID],
+            ] {
+                refused(&shop.run_on(&path, &adapter, words), 3, &["PATH"]);
+            }
+        }
+        assert!(!shop.path("ran").exists());
+        assert_eq!(shop.names("places/ada"), ["report-7.1.answer", "rm"]);
+        assert_eq!(shop.calls(), "");
     });
 }
 
