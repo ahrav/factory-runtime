@@ -15,6 +15,7 @@ use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use rustix::fs::{statx, AtFlags, StatxFlags};
 use rustix::io::Errno;
 use rustix::process::{kill_process_group, waitid, Pid, Signal, WaitId, WaitIdOptions};
 
@@ -435,7 +436,11 @@ fn wait_within(
                 if begun.elapsed() >= limit {
                     break Stop::Limit;
                 }
-                if log.metadata().is_ok_and(|entry| entry.len() > LOG_BYTES) {
+                // The limit's kill waits behind this look, so it takes the length that the host
+                // holds and asks no server of a network file system for a newer one.
+                let unsynced = AtFlags::EMPTY_PATH | AtFlags::STATX_DONT_SYNC;
+                let entry = statx(log, "", unsynced, StatxFlags::SIZE);
+                if entry.is_ok_and(|entry| entry.stx_size > LOG_BYTES) {
                     break Stop::Log;
                 }
             };

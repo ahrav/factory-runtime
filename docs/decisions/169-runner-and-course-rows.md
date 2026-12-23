@@ -8,7 +8,10 @@ limit, for the reason "it was stopped at its output's bound": the target is
 read before any retry. Both numbers are working values, for the maintainers to
 adopt or replace: the bound is 80 times the largest log of the repository's own
 cases, to the next power of two. A command can write past the bound until the
-next look, and a process that left the group is held to no bound. The stop is
+next look, and a process that left the group is held to no bound. The look asks
+for the log's size with no sync of its attributes, so a network file system
+can answer it from what the host holds; a call that the kernel itself holds back
+holds the look back as well, and the kill at the limit behind it. The stop is
 the runner's own; every wait and retry of the update stays the engine's.
 
 The example's verifier syncs the dashboard ahead of making its copy's file, so
