@@ -1744,8 +1744,8 @@ mod tests {
                 _ => 6,
             });
         }
-        let base = std::path::absolute(std::env::temp_dir()).unwrap();
-        let dir = base.join(format!("factory-runtime-refused-{}", std::process::id()));
+        let fixture = order::Fixture::new("refused");
+        let dir = &fixture.0;
         let name = "workflow::activities::tests::\
                     a_start_that_the_kernel_refuses_leaves_the_number_that_stood";
         let child = std::process::Command::new(std::env::current_exe().unwrap())
@@ -1754,7 +1754,6 @@ mod tests {
             .output()
             .expect("run this test again as a child");
         let left = dir.join("stage/attempt-1").exists();
-        let _ = fs::remove_dir_all(&dir);
         if child.status.code() == Some(5) {
             eprintln!("a start passes under a limit of 0 processes here: passed over");
             return;
@@ -2134,9 +2133,9 @@ mod tests {
     /// one that replaces its own instruction of any other version.
     #[test]
     fn lay_replaces_its_own_earlier_instruction_alone() {
-        let dir = std::env::temp_dir().join(format!("factory-runtime-ver-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        let request = request_in(&dir, "result.json");
+        let fixture = order::Fixture::new("ver");
+        let dir = &fixture.0;
+        let request = request_in(dir, "result.json");
         let path = request.instruction("ada");
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         let own = |version| assignment_instruction(&request, "ada", version);
@@ -2149,7 +2148,6 @@ mod tests {
         let higher = lay(&path, &own, 3).map_err(|e| (e, fs::read_to_string(&path).unwrap()));
         fs::write(&path, own(5)).unwrap();
         let later = lay(&path, &own, 3).map_err(|e| (e, fs::read_to_string(&path).unwrap()));
-        fs::remove_dir_all(&dir).unwrap();
         assert_eq!(back.unwrap(), own(3), "the owner's own earlier instruction");
         for (laid, kept) in [(lower, other(1)), (higher, other(5)), (later, own(5))] {
             let (refused, standing) = laid.expect_err("no earlier instruction of its own stands");
@@ -2511,10 +2509,10 @@ mod tests {
     /// that came to stand between its read and its publication.
     #[test]
     fn lay_waits_its_turn_under_the_lock_of_its_directory() {
-        let dir = std::env::temp_dir().join(format!("factory-runtime-turn-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
+        let fixture = order::Fixture::new("turn");
+        let dir = &fixture.0;
         let path = dir.join("update-7.md");
-        let turn = fs::File::open(&dir).unwrap();
+        let turn = fs::File::open(dir).unwrap();
         turn.lock().unwrap();
         let laying = std::thread::spawn({
             let path = path.clone();
@@ -2525,7 +2523,6 @@ mod tests {
         turn.unlock().unwrap();
         let laid = laying.join().unwrap();
         let stands = fs::read_to_string(&path);
-        fs::remove_dir_all(&dir).unwrap();
         assert!(!early, "the laying did not wait for its turn");
         laid.unwrap();
         assert_eq!(stands.unwrap(), "# Assignment\n");
@@ -2537,8 +2534,8 @@ mod tests {
     #[test]
     fn lay_reports_a_failed_read_of_a_standing_name() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("factory-runtime-read-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
+        let fixture = order::Fixture::new("read");
+        let dir = &fixture.0;
         let held = dir.join("update-9.md");
         fs::create_dir(&held).unwrap();
         let stands =
@@ -2551,7 +2548,6 @@ mod tests {
         let readable = fs::read(&path).is_ok();
         let refused = lay(&path, &|_| "# Assignment\n".into(), 1);
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
-        fs::remove_dir_all(&dir).unwrap();
         if readable {
             eprintln!("the file reads under mode 000 here, so no read can fail: case passed over");
             return;
