@@ -15,6 +15,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
+use std::sync::{Arc, Barrier};
 use std::time::{Duration, Instant};
 
 /// The dashboard target as the tests lay it down, with a line of another request.
@@ -2150,19 +2151,26 @@ fn looking(dir: &TempDir, lookers: usize, secs: u64, holder: &Path) -> Vec<OsStr
 /// one under 2, each held between its look and its write until all sixteen have looked, or to
 /// the test's bound where the lock lets no other look. Each ends at status 0, each request's
 /// line stands once, and each request holds its version. Rejects a check and an append in two
-/// steps, and a rename with no lock: each appends its line.
+/// steps, and a rename with no lock: each appends its line. The sixteen runs start at one
+/// moment, so a request's eight read their stage's directory side by side: rejects a runner that
+/// takes an attempt's directory which another run just made.
 #[test]
 fn appliers_at_once_leave_each_requests_line_once() {
     let (dir, a) = shipped_request();
     let b = other_request(&dir, "dashboard-update-2");
     let command = looking(&dir, 16, 3, &dir.path().join("holder"));
+    let start = Arc::new(Barrier::new(16));
     let appliers: Vec<_> = [(&a, 1), (&b, 2)]
         .into_iter()
         .flat_map(|(request, version)| [(request, version); 8])
         .map(|(request, version)| {
             let (command, stage) = (command.clone(), dir.path().join(request.id()));
             let instruction = applier_instruction(request, version);
-            std::thread::spawn(move || run(&command, &instruction, &stage))
+            let start = start.clone();
+            std::thread::spawn(move || {
+                start.wait();
+                run(&command, &instruction, &stage)
+            })
         })
         .collect();
     for applier in appliers {
