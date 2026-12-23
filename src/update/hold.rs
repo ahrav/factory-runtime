@@ -61,12 +61,12 @@ impl Hold {
 /// [`FormatError::Stands`] where another entry stands there, which stays.
 /// The directories it makes take the request's directory mode, by [`Request::make`], which
 /// refuses a mode short of owner `rwx` ahead of the first of them, and the hold its file mode, as
-/// [`Request::modes`] gives them at each call.
+/// [`Request::modes_in`] gives them at each call.
 pub(crate) fn take(request: &Request) -> Result<bool, FormatError> {
     let path = request.hold();
     let line = format!("{}\n", request.id());
+    let holds = path.parent().unwrap_or(Path::new("/"));
     if Hold::read(&path) != Hold::Of(request.id().to_owned()) {
-        let holds = path.parent().unwrap_or(Path::new("/"));
         let beside = request.beside();
         let stood = deepest_standing(beside);
         request.make(holds)?;
@@ -75,7 +75,7 @@ pub(crate) fn take(request: &Request) -> Result<bool, FormatError> {
             upto: &stood,
         })?;
     }
-    let (file, _) = request.modes();
+    let (file, _) = request.modes_in(holds);
     publish_once(&path, &line, file, &|bytes| bytes == line.as_bytes())
 }
 

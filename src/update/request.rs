@@ -439,22 +439,24 @@ impl Request {
     }
 
     /// The modes of a new file and of a new directory of this request: [`modes`] of its file and
-    /// its text in the result's directory, or in the deepest above it where that does not stand.
+    /// its text in the result's directory.
     pub fn modes(&self) -> (u32, u32) {
-        self.modes_in(&deepest_standing(self.beside()))
+        self.modes_in(self.beside())
     }
 
-    /// [`Request::modes`] of an entry made in the directory `dir`.
+    /// [`Request::modes`] of an entry made in `dir`, or where that does not stand in the deepest
+    /// directory above it, whose default ACL each one made below it takes.
     pub(crate) fn modes_in(&self, dir: &Path) -> (u32, u32) {
-        modes(Path::new(&self.file.path), Some(&self.file.text), dir)
+        let dir = deepest_standing(dir);
+        modes(Path::new(&self.file.path), Some(&self.file.text), &dir)
     }
 
     /// Makes `dir` and each directory missing above it at this request's directory mode, as one
-    /// lookup by [`Request::modes`] ahead of the create call gives it. Where `dir` does not
+    /// lookup by [`Request::modes_in`] ahead of the create call gives it. Where `dir` does not
     /// stand, [`usable`] refuses a mode short of owner `rwx` ahead of the first directory, so a
     /// refused making leaves none; where it stands, no mode is judged.
     pub(crate) fn make(&self, dir: &Path) -> Result<(), FormatError> {
-        let (_, dirs) = self.modes();
+        let (_, dirs) = self.modes_in(dir);
         fs::metadata(dir).map_or_else(|_| usable(dir, dirs, 0o700), |_| Ok(()))?;
         let made = fs::DirBuilder::new().mode(dirs).recursive(true).create(dir);
         made.map_err(|e| FormatError::io(dir, e))

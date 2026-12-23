@@ -5,11 +5,11 @@ list or its list cannot be asked for, and the three places that lend a mode ask
 it: a replaced read-out and a checkpoint's copy (issue 199), the request file,
 through the handle that gave its bytes, and a standing instruction. Such a file
 lends its owner's bits alone, and the runtime parses no list. Where the directory
-in which a request's entry or a replaced instruction is made holds a default
-list, the file's mode is lent as it reads; where that directory cannot be asked,
-the owner's bits alone; a replaced read-out does not ask it. The export's own
-entries take the modes that the request file lends, as a new read-out does, each
-by the directory in which it is made and not by the result's.
+in which a request's entry or a replaced instruction is made, or the deepest
+above it that stands, holds a default list, the file's mode is lent as it reads;
+where that directory cannot be asked, the owner's bits alone; a replaced read-out
+does not ask it. The export's own entries take the modes that the request file
+lends, as a new read-out does, each by the directory in which it is made.
 
 **Reason:** under a list a mode's group bits are the list's mask, so a request
 file at 600 with one reader named lent 640 and 750 to a group that the list gave

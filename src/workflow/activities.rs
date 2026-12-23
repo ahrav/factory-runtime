@@ -494,7 +494,7 @@ fn lay_instruction(request: &Request, name: &str, version: u64) -> Result<(), Fo
         upto: &stood,
     })?;
     let own = |version| assignment_instruction(request, name, version);
-    lay(&path, &own, version, &|| request.modes().0)
+    lay(&path, &own, version, &|| request.modes_in(owner).0)
 }
 
 /// Writes `result` for `request`. Where the result's directory did not stand at the start, it
@@ -716,7 +716,7 @@ fn staged(
     }
     let dir = stage_directory(request, stage)?;
     let stood = deepest_standing(request.beside());
-    let modes = request.modes();
+    let modes = request.modes_in(&dir);
     match ridden(bound, limit, |left| {
         run_numbered(command, instruction, &dir, left, modes, stands)
     }) {
@@ -2183,14 +2183,24 @@ mod tests {
     /// replaced at 640. It lends 600 and 700 beside a result in a directory with no default ACL, and
     /// in one that cannot be looked at. Once its own list, `group::---, mask::r--`, denies its
     /// group, it lends that mask there all the same, 640 and 750: the widening that docs/TRUST.md
-    /// states. Rejects the owner's bits for each listed file, a look at the request file's own
-    /// directory, and a failed look taken for a default ACL. Skipped where no ACL is kept.
+    /// states. An instruction, a hold and an attempt under trees that hold no default ACL take 600
+    /// and 700, though the result's directory holds one, and an instruction takes 640 where its
+    /// holder's directory alone does. Rejects the owner's bits for each listed file, a look at the
+    /// request file's own directory or at the result's for an entry made elsewhere, and a failed
+    /// look taken for a default ACL. Skipped where no ACL is kept.
     #[test]
     fn a_listed_file_lends_its_mode_where_the_entry_s_directory_holds_a_default_acl() {
         use std::os::unix::fs::PermissionsExt;
         if let Some(dir) = std::env::var_os("FACTORY_RUNTIME_CHILD") {
             let (dir, user) = (Path::new(&dir), rustix::process::getuid().as_raw());
-            fs::create_dir(dir.join("plain")).unwrap();
+            for tree in [
+                "plain/assignments/ada",
+                "trees/assignments/ada",
+                "trees/runs",
+                "trees/holds",
+            ] {
+                fs::create_dir_all(dir.join(tree)).unwrap();
+            }
             // An ACL's attribute: its version, then each entry's bits and tag, and the id it names.
             let list = |path: &Path, name: &str, [owner, named, group, mask]: [u32; 4]| {
                 let tagged = [
@@ -2222,11 +2232,37 @@ mod tests {
                     super::lay(&path, &own, version, &|| 0o640).unwrap();
                 }
                 let laid = fs::metadata(&path).unwrap().permissions().mode() & 0o7777;
-                let unasked = lent(request.modes_in(&dir.join("none")));
+                let text = fs::read_to_string(dir.join("request.json")).unwrap();
+                let unasked = lent(crate::update::modes(
+                    &dir.join("request.json"),
+                    Some(&text),
+                    &dir.join("none"),
+                ));
                 let file = dir.join("request.json");
                 list(&file, "system.posix_acl_access", [6, 4, 0, 4]).unwrap();
                 let denied = at("made/result.json");
-                format!("{made}, {plain}, {laid:o}, {unasked}, {denied}")
+                // Trees that stood ahead of a default ACL hold none, or one that is not the result's.
+                let default = "system.posix_acl_default";
+                list(&dir.join("trees"), default, [7, 5, 5, 5]).unwrap();
+                list(&dir.join("plain/assignments/ada"), default, [7, 5, 5, 5]).unwrap();
+                let read = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+                let request = request_in(dir, "plain/result.json");
+                lay_instruction(&request, "ada", 1).unwrap();
+                let shared = read(&request.instruction("ada"));
+                let request = request_in(dir, "trees/result.json");
+                lay_instruction(&request, "ada", 1).unwrap();
+                hold::take(&request).unwrap();
+                let (run, limit) = (noted(dir, 0), Duration::from_secs(10));
+                let ran = staged(&run, &request, APPLY, None, "", limit, &mut None).unwrap();
+                let attempt = ran.unwrap().with_file_name("instruction.md");
+                let under = [
+                    request.instruction("ada"),
+                    request.hold(),
+                    request.runs(),
+                    attempt,
+                ];
+                let under = under.map(|path| format!("{:o}", read(&path))).join(" ");
+                format!("{made}, {plain}, {laid:o}, {unasked}, {denied}, {shared:o}, {under}")
             };
             return fs::write(dir.join("found"), found).unwrap();
         }
@@ -2242,7 +2278,8 @@ mod tests {
         if found.starts_with("skipped") {
             return eprintln!("acl: {found}");
         }
-        assert_eq!(found, "640 750, 600 700, 640, 600 700, 640 750");
+        let first = "640 750, 600 700, 640, 600 700, 640 750";
+        assert_eq!(found, format!("{first}, 640, 600 600 700 600"));
     }
 
     /// Under umasks 0200, 0100 and 0400, each in a child, the reply, the laying and a stage each

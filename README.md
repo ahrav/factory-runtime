@@ -582,11 +582,12 @@ cannot be asked for, lends its owner's bits alone, so a reader whom the owner na
 does not read what the runtime creates, and on a host where no ACL can be asked for every entry of a
 request is its owner's alone; an instruction laid in the place of one with such an ACL takes only
 the bits that its mode as a new file and that one's owner bits both hold. Where the directory in
-which the entry is made, the result's for the entries beside it, holds a default ACL, the file's mode
-is lent as it reads, and that ACL names who else reads the entry: so a request file whose own ACL
-denies its group, inside a directory whose default ACL admits that group, lends its mask. To share
-the entries, the owner sets a default ACL on the directory in which they are made, gives the request
-file the mode bits to lend and no ACL, or sets the entries' modes afterwards. A
+which the entry is made, or the deepest above it that stands, holds a default ACL, the file's mode is
+lent as it reads, and that ACL names who else reads the entry: so a request file whose own ACL
+denies its group, inside a directory whose default ACL admits that group, lends its mask. Where that
+directory cannot be looked at, the owner's bits alone are lent. To share the entries, the owner gives
+the request file the mode bits to lend, with no ACL on it or with a default ACL on the directory in
+which they are made, or sets the entries' modes afterwards. A
 mode to be handed that lacks owner `rwx` for a
 directory the worker creates in, or owner read for a file it reads back, as the umask 0200, 0100
 or 0400 of its thread leaves it, fails the operation ahead of that entry, with the path, the mode
