@@ -533,8 +533,8 @@ mode, that the request file named in the record lends for the record's text, 600
 umask where none does (`a_set_s_own_entries_take_the_bits_that_the_request_file_lends` in
 `src/checkpoint.rs`); a default ACL of the directory above can narrow them further
 (`a_copy_under_a_default_acl_holds_no_entry_of_it` shows `record.json` holding such an ACL's
-entries). Where the file system grants group or others a read or write bit beyond those modes, the
-export ends with a line that names the entry while it is empty, and removes its staging directory
+entries). Where the file system grants group or others a bit beyond those modes, a file's execute
+bit apart, the export ends with a line that names the entry while it is empty, and removes its staging directory
 (`an_export_refuses_an_entry_of_its_own_read_wider_than_asked_while_it_is_empty` in
 `src/checkpoint.rs`, with the reading handed in, since no host of the checks has such a mount).
 

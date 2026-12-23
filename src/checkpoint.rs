@@ -640,15 +640,22 @@ fn within(target: &Path, asked: u32, read: u32) -> Result<(), String> {
 }
 
 /// Refuses the new entry `path`, whose `meta` is read back ahead of its content, where group or
-/// others hold a read or write bit outside `mode`, as a file system that keeps no access bits can
-/// grant it; an execute bit there opens no content.
+/// others hold a read or write bit outside `mode`, or a directory's search bit, as a file system
+/// that keeps no access bits can grant it. A search bit opens each entry of a known name, whose own
+/// bits can admit the reader; a file's execute bit opens no content.
 fn granted(path: &Path, mode: u32, meta: io::Result<fs::Metadata>) -> Result<(), String> {
     let meta = meta.map_err(|e| fault(path, e))?;
     let read = meta.mode();
     #[cfg(test)]
-    let read = read | if tests::wider(path, &meta) { 0o004 } else { 0 };
+    let read = read
+        | if tests::wider(path, &meta) {
+            tests::BIT.get()
+        } else {
+            0
+        };
     let wider = "the file system gave the entry wider access bits than the export asked for";
-    if read & 0o066 & !mode != 0 {
+    let held = if meta.is_dir() { 0o077 } else { 0o066 };
+    if read & held & !mode != 0 {
         return Err(fault(path, wider));
     }
     Ok(())
@@ -767,6 +774,8 @@ mod tests {
         static HELD: RefCell<Option<File>> = const { RefCell::new(None) };
         /// The last name of an entry of the set's own that reads as others' on this thread.
         static WIDER: Cell<Option<&str>> = const { Cell::new(None) };
+        /// The bit of others' that such an entry reads.
+        pub(super) static BIT: Cell<u32> = const { Cell::new(0o004) };
         /// Where the lookup of an ACL on this thread finds `/proc`.
         pub(super) static PROC: Cell<&str> = const { Cell::new("/proc") };
     }
@@ -955,7 +964,8 @@ mod tests {
     }
 
     /// Where the file system grants the staging directory, `files/`, `record.json` or the manifest
-    /// others' read bit that the export did not ask for, each stood in for in turn, the
+    /// others' read bit that the export did not ask for, or a directory of the two others' search bit
+    /// alone, each stood in for in turn, the
     /// export refuses that entry by its path while it is empty, and leaves no set and no staging
     /// directory. Rejects an entry whose bits are not read back, or only behind its content.
     #[test]
@@ -964,13 +974,16 @@ mod tests {
         let work = std::env::temp_dir().join(format!("factory-runtime-granted-{id}"));
         fs::create_dir(&work).unwrap();
         let (to, staging, text) = (work.join("set"), work.join(".set.export"), laid(&work));
-        let ends = [".set.export", "files", "record.json", "manifest.json"].map(|name| {
+        let end = |name| {
             WIDER.set(Some(name));
             let read = async || Ok::<_, String>(text.clone());
             let ended = futures::executor::block_on(export(&to, &staging, read, |_| false));
             WIDER.set(None);
             (ended.unwrap_err(), to.exists() || staging.exists())
-        });
+        };
+        let ends = [".set.export", "files", "record.json", "manifest.json"].map(end);
+        BIT.set(0o001);
+        let search = [".set.export", "files"].map(end);
         fs::remove_dir_all(&work).unwrap();
         let line = "the file system gave the entry wider access bits than the export asked for";
         let refused = |entry: PathBuf| (fault(&entry, line), false);
@@ -980,6 +993,7 @@ mod tests {
             (&ends[0], &ends[1..]),
             (&refused(staging.clone()), &own[..])
         );
+        assert_eq!(search, [refused(staging.clone()), of("files")]);
     }
 
     /// A copy of a file of 0640 gets 0600 where its group stays another, and 0640 carried, by hand
