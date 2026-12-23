@@ -35,6 +35,7 @@ const USAGE: &str = "usage:
   factory-runtime next --from <dir> [--at <time>]
   factory-runtime allocate --file <f> --expect <n>
   factory-runtime allocation --out <file>
+  factory-runtime updates [--prefix <text>]
   factory-runtime --help
   factory-runtime --version
 The server is the one TEMPORAL_ADDRESS names, in the namespace TEMPORAL_NAMESPACE names; the
@@ -96,6 +97,10 @@ where it still stands at n, no connection came or no value came in 15 seconds, a
 it stands at another version, at n+1 with other limits, or has ended, and where the server holds
 no such namespace.
 allocation: writes the allocation's read-out, and waits up to 15 seconds for one.
+updates: prints one JSON line for each open update of the namespace, or for each whose id begins
+with <text>, and then a last line with their count, without which the lines are a part of them. It
+asks the engine alone, so it needs no worker. It ends at 3 where a call got no answer in 15 seconds
+or was refused for its rate.
 ";
 
 fn request(from: &str, to: &str) -> (TempDir, String) {
@@ -590,17 +595,18 @@ fn a_misuse_is_named_on_the_last_line_behind_the_usage() {
         "sh",
         "verify.sh",
     ];
-    let cases: [(Vec<&OsStr>, &str); 16] = [
+    let updates = "updates takes [--prefix <text>]";
+    let cases: [(Vec<&OsStr>, &str); 20] = [
         (vec![], "no command was given"),
         (
             vec![OsStr::new("deliver")],
             "`deliver` is none of the commands worker, request, answer, transfer, record, export, \
-             next, allocate and allocation",
+             next, allocate, allocation and updates",
         ),
         (
             vec![OsStr::new("de\nliver")],
             "`de\\nliver` is none of the commands worker, request, answer, transfer, record, \
-             export, next, allocate and allocation",
+             export, next, allocate, allocation and updates",
         ),
         (vec![not_utf8], "an argument is not UTF-8 text"),
         (unquoted.map(OsStr::new).to_vec(), worker),
@@ -646,6 +652,18 @@ fn a_misuse_is_named_on_the_last_line_behind_the_usage() {
                 .to_vec(),
             "next takes --from <dir> [--at <time>]",
         ),
+        (words("updates --prefix"), updates),
+        (words("updates north_"), updates),
+        // `%` stands for any text in a store's comparison, and no text begins every id.
+        (
+            words("updates --prefix north%"),
+            "--prefix: field `prefix`: expected ASCII letters, digits, - and _ alone, found \
+             \"north%\"",
+        ),
+        (
+            ["updates", "--prefix", ""].map(OsStr::new).to_vec(),
+            "--prefix: field `prefix`: expected ASCII letters, digits, - and _ alone, found \"\"",
+        ),
         (
             ["--help", "extra"].map(OsStr::new).to_vec(),
             "the call for help takes no argument",
@@ -682,6 +700,7 @@ fn each_listed_command_is_one_the_binary_takes() {
         "next",
         "allocate",
         "allocation",
+        "updates",
     ] {
         let output = run(&[word, "--mistyped", "x"]);
         assert_eq!(output.status.code(), Some(2), "{word}");
@@ -748,12 +767,16 @@ fn the_version_is_told_ahead_of_the_runtimes_start() {
     assert!(misuse.stderr.starts_with(b"usage:"), "{misuse:?}");
 }
 
-/// The two options of `worker` and of `answer` are taken in either order: each command goes on
+/// The two options of `worker` and of `answer` are taken in either order, and `updates` with its
+/// option, of every kind of character that an id holds, or without: each command goes on
 /// to the connection, which the unset address ends at status 1. Rejects a command that takes
-/// the options in the usage's order alone, which ends at status 2.
+/// the options in the usage's order alone, which ends at status 2, and a prefix's rule narrower
+/// than an id's.
 #[test]
 fn the_options_of_a_command_are_taken_in_either_order() {
-    let cases: [&[&str]; 6] = [
+    let cases: [&[&str]; 8] = [
+        &["updates"],
+        &["updates", "--prefix", "_North-1"],
         &["worker", "--apply", "true", "--verify", "true"],
         &["worker", "--verify", "true", "--apply", "true"],
         &["answer", "--request", "an-id", "--as", "ada"],
@@ -854,8 +877,9 @@ fn request_refuses_a_file_far_above_the_texts_bound_with_no_read_of_it_whole() {
 
 /// An unknown word prints the usage at status 2, and the usage names every command the binary
 /// takes, once each, in this order: the commands of issue 22, the transfer of issue 28, the export
-/// of issue 51, the reader of issue 40 and the allocation's two commands of issue 102, and then the
-/// calls for help and for the version. Rejects a usage that leaves out a command a merge brought.
+/// of issue 51, the reader of issue 40, the allocation's two commands of issue 102 and the read of
+/// the open updates of issue 191, and then the calls for help and for the version. Rejects a usage
+/// that leaves out a command a merge brought.
 #[test]
 fn an_unknown_subcommand_prints_the_usage_and_ends_at_status_2() {
     let output = run(&["deliver"]);
@@ -877,6 +901,7 @@ fn an_unknown_subcommand_prints_the_usage_and_ends_at_status_2() {
         "next",
         "allocate",
         "allocation",
+        "updates",
         "--help",
         "--version",
     ];
@@ -1268,5 +1293,24 @@ fn an_answer_a_transfer_and_a_record_of_the_allocation_s_id_are_refused_by_id() 
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(1), "{form}: {stderr}");
         assert!(stderr.contains(words), "{form}: {stderr}");
+    }
+}
+
+/// `record` and `allocation` refuse an `--out` of a staging name's form ahead of any connection,
+/// and go on to it with another `.tmp` name. Rejects a refusal of every `.tmp` name.
+#[test]
+fn an_out_that_spells_a_staging_name_is_refused_ahead_of_any_connection() {
+    let (dir, address) = (TempDir::new(), nothing_listens().to_string());
+    let reserved = "a name the runtime reserves for its staging files; no record was written; ";
+    for (name, line) in [("r.71-0.tmp", reserved), ("r.71.tmp", "no connection")] {
+        let out = dir.path().join(name).display().to_string();
+        for form in ["record --request an-id --out", "allocation --out"] {
+            let args = form.split(' ').chain([&*out]).collect::<Vec<_>>();
+            let output = run_at(&address, &args);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(1), "{form}: {stderr}");
+            assert!(stderr.contains(line), "{form}: {stderr}");
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0, "{form}");
+        }
     }
 }
