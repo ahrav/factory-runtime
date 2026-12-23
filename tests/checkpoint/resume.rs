@@ -475,8 +475,8 @@ fn a_refused_install_of_the_raised_version_closes_with_no_reply_and_next_says_wh
     ];
     let start = Record::read_in(&awaiting()).expect("the awaited answer reads in");
     let dir = checkpoint(&ordinary.iter().fold(start, step).read_out(), &copies);
-    let line = "request: form-1\nnext: none failed at assignment /updates/result.json; the reply \
-        ended with no result written, and the record holds no result\nrevision: none read\n";
+    let line = "request: form-1\nnext: none failed at assignment /updates/result.json; the record \
+        holds no result, since the reply ended without one\nrevision: none read\n";
     printed(&next(dir.path(), &[]), line);
 }
 
@@ -516,7 +516,8 @@ fn stands(record: &Record, version: u64, holder: Option<&str>, action: &[Open]) 
 }
 
 /// Holds `record` to the end of a resume with no reply: closed at `version` with no result, no reply and
-/// nothing open, at a safe pause, and `resume` told so by a line that begins with `why`.
+/// nothing open, at a safe pause, and `resume` told so by a line that begins with `why` and, where no
+/// install had returned, ends by saying that the target is read first.
 #[track_caller]
 fn ends_with_no_reply(record: &Record, version: u64, why: &str) {
     assert_eq!((record.stage(), record.version()), (None, version));
@@ -524,15 +525,18 @@ fn ends_with_no_reply(record: &Record, version: u64, why: &str) {
     assert_eq!(record::open(record), Vec::new());
     record::safe_pause(record).expect("nothing is owed on this installation");
     holds(record, &record.read_out());
+    let read = if why == NO_RETURN { READ_FIRST } else { "" };
     let line = format!(
         "{why} version {version}, which the resume raised; the record holds no result, and none \
-         follows from this installation"
+         follows from this installation{read}"
     );
     assert_eq!(record::raised(&record.read_out(), version), Some(Err(line)));
 }
 
 const REFUSED: &str = "the target refused";
 const NO_RETURN: &str = "no install had returned by the request's deadline under";
+const READ_FIRST: &str = "; no read of the target stands behind the resume: read the target ahead \
+    of any further request";
 
 /// A transfer in the time of the install that a resume opened first is refused with that install
 /// named, also over the retry behind a lost refusal, so the retry meets the target's refusal and
@@ -686,8 +690,9 @@ fn a_resume_whose_installs_all_failed_takes_no_further_version_and_ends_with_no_
     let dir = checkpoint(&ended.read_out(), &[ADA_MD]);
     let line = format!(
         "request: form-1\nnext: none /updates/result.json; {NO_RETURN} version 2, which the \
-         resume raised; the record holds no result, and none follows from this installation\n\
-         revision: none read\n"
+         resume raised; the record holds no result, and none follows from this installation; no \
+         read of the target stands behind the resume: read the target ahead of any further \
+         request\nrevision: none read\n"
     );
     printed(&next(dir.path(), &[]), &line);
     ends_with_no_reply(&resumed(&awaiting(), "10", &course), 2, NO_RETURN);
@@ -945,7 +950,7 @@ fn a_duty_whose_installs_are_spent_is_resumed_under_the_next_version_with_instal
     }
     let again = resumed(&install_failed(), "10", &course);
     stands(&again, 3, Some("kai"), &[]);
-    let owed = "action 4 (apply) reads unknown";
+    let owed = "action 4 (apply) reads unknown: no later version's install fences it";
     assert_eq!(record::safe_pause(&again), Err(owed.to_owned()));
 }
 
@@ -1465,7 +1470,7 @@ fn a_resume_refuses_by_the_callers_files_ahead_of_any_connection() {
 
     let ended = [ADA_MD, LIN_MD, INSTALLED_MD];
     let spent = set(&closed_in_the_assignment(None), &ended);
-    let none = "the reply ended with no result written, and the record holds no result";
+    let none = "the record holds no result, since the reply ended without one";
     closed(&spent, none);
     let written = set(&closed_in_the_assignment(Some(FAILED_ASSIGNMENT)), &ended);
     place.write("result.json", "a result that another run wrote\n");

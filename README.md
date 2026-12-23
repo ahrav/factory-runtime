@@ -1078,17 +1078,23 @@ statuses stand in part 7 of [docs/contract/v0.md](docs/contract/v0.md).
 `export` writes the update's checkpoint at the directory `--to` names, which must not stand, in
 a directory that stands already,
 while the update is at a safe pause: its instruction stands and its answer is awaited, it moves
-to a version whose installs are spent while no entry of unknown end owes anything, or it is closed
-with its reply ended and no action open. An older application of unknown end that no install fenced
-still owes, and so does the one that a resume entered, where that resume's own installs are spent.
+to a version whose installs are spent and each ended `failed`, or it is closed with its reply
+ended, whatever an earlier attempt read. An open update is at none while an attempt that ended
+`unknown` still owes a read that states the change present or absent or, for an application, a
+later version's install that fences it ("A safe pause" in [docs/MIGRATION.md](docs/MIGRATION.md)).
+The application that a resume entered is such an attempt, also where that resume's own installs
+are spent.
 An update that waits for its next attempt behind
 a failed install, application or read is at none, and the refusal names that wait and its due
 moment, 1 or 2 seconds behind that failure. It takes the record by the query that `record`
-uses, twice, and writes `record.json`, a copy of each instruction and evidence file the record
+uses, twice, so a worker of the namespace runs while the export does, also for a closed update.
+It writes `record.json`, a copy of each instruction and evidence file the record
 names and the manifest in a new directory beside `--to`, which one rename puts in place. It
 ends at status 0 with one line that names `--to`. Outside a safe pause,
-where `--to` stands or the directory above it does not, where a file the record names does not
-read, or where the record changed between its two reads,
+where `--to` stands or the directory above it does not, where `--to` is the request's result or
+lies in `assignments`, `runs` or `holds` beside it, told by their resolved paths as for `record`,
+where a file the record names does not
+read, or where the two read-outs differ, with the first place where they do named,
 it ends at status 1 with one line and leaves nothing new at `--to`. It changes nothing in the
 update and neither waits for a pause nor holds the update at one.
 
@@ -1107,8 +1113,8 @@ whose installs are spent, where no entry of unknown end owes anything, it names 
 version and the failed installs, and
 what moves the duty on: a transfer to another name, or the deadline that moves it with its due
 moment. It refuses a set with a file missing or
-changed with that file named, and a record outside a safe pause with the open item named, a
-closing duty, an action of unknown end that no read behind
+changed with that file named, and a record outside a safe pause with the open item and the way on
+named, a closing duty, an open duty's action of unknown end that no read behind
 it settled and the wait for a next attempt behind a failed one among them. It
 starts nothing and changes no file. It speaks of the set alone; with `--trees` it also prints one
 line for each instruction under `assignments/` and `runs/<id>/` beside the result that states an
@@ -1585,8 +1591,9 @@ remove. The request and
 result files carry `version` 0, which [docs/contract/v0.md](docs/contract/v0.md) states and which
 promises nothing from one release to the next, so a party pins a release. Of the binary's
 commands that contract holds five, `worker`, `request`, `answer`, `transfer` and `record`;
-`export`, `next`, the checkpoint's layout and the worker's holders file stand in this release,
-`resume` stands at this head and in no release,
+the worker's holders file stands in this release, and `export`, `next` and the checkpoint's
+layout stand on `main` behind the tag `v0.1.0` and come with the release after it,
+`resume` stands on `main` beside them and in no release,
 and a caller relies on none of their forms,
 statuses or fields until a release of the duty contract states them (part 7 of the contract);
 the read-out that `record` writes is stated in part 11.
