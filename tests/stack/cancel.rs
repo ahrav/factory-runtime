@@ -162,3 +162,51 @@ async fn a_cancel_request_ahead_of_the_first_task_leaves_the_reply_alone() {
     );
     assert_eq!(case.dashboard(), DASHBOARD);
 }
+
+/// A cancel request that waits at the server while no worker runs, over the duty's deadline, with
+/// a message behind it, and then a worker starts: the owner's answer in one course, in the other
+/// a transfer to `kai` that expects the version of the due handoff. The first task judges the
+/// message behind the handoff, and the cancel request then fails the assignment. So the reply is
+/// the one activity it schedules, no install of the versions it took runs or is an entry, and
+/// each later task and each read-out replays with no failed task. The transfer reaches the
+/// server in the made delay of 2 seconds ahead of the worker's start. Rejects a first task that
+/// ends the update with no reply or leaves no command (the build ahead of issue 185), and one
+/// that names an install that no driver started.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_cancel_request_ahead_of_a_message_over_the_duty_deadline_leaves_the_reply_alone() {
+    let course = |id: &'static str, transfer: bool| async move {
+        let mut case = Case::new(Some(&request(id, 5, 60)), None).await;
+        let (_, deadline) = case.deadlines();
+        let (request, started, _) = case.request();
+        let until = started + deadline;
+        driver::stop_idle_worker(&mut case, id, until).await;
+        case.cancel(id).await;
+        case.reached(id, EventType::TimerFired, 1, until).await;
+        if transfer {
+            let mut moved = case.transfer(id, "kai", 2);
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            case.start_worker();
+            assert!(moved.wait(until).await.success(), "{}", case.said("kai"));
+        } else {
+            assert!(case.answer(id, "ada", until).await.success());
+            case.start_worker();
+        }
+        let run = named(&["assign", "reply"]);
+        let (_, result) = case.ended_by_cancel(id, request, &run, until).await;
+        assert_eq!(result, failed_assignment(id));
+        assert_eq!(case.dashboard(), DASHBOARD);
+        let failed = EventType::WorkflowTaskFailed;
+        assert_eq!(driver::count(&case.history(id).await, failed), 0);
+        let out = record::read_out(&case, id, |_| true, until).await;
+        assert_eq!(out.get("actions"), None, "{out}");
+        let versions = transfer::versions(&out);
+        versions.into_iter().map(|(_, holder, _)| holder).collect()
+    };
+    let (answered, moved): (Vec<String>, Vec<String>) = futures::join!(
+        course("cancel-ahead-of-answer", false),
+        course("cancel-ahead-of-transfer", true)
+    );
+    assert_eq!(answered, ["ada", "lin"]);
+    assert_eq!(moved, ["ada", "lin", "kai"]);
+}

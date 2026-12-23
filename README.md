@@ -1459,7 +1459,8 @@ The cases of a cancel request:
 
 - over an open assignment;
 - over a running application, which the target then refuses;
-- ahead of the worker's first task.
+- ahead of the worker's first task;
+- over the duty's deadline with no worker, with an answer or a transfer behind it.
 
 The cases of the address:
 
