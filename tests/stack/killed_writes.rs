@@ -1,0 +1,215 @@
+//! A worker killed over a write of the runtime's own that is open in its hands, a laying or the
+//! reply, with a second worker beside it (issue 183). Each case holds the write open by
+//! construction, with no seam in the program: a laying waits for the lock of its holder's
+//! directory of instructions, which the case holds; the reply waits at its removal of the hold,
+//! behind its result's publication, a system call that `strace` holds back in the first worker.
+//! The second worker starts once the first has the write, so the kill falls on the write's one
+//! worker. The made delay is [`PAST_THE_TIMEOUT`]. The earlier cases kill a worker over an
+//! application, a read or no activity: they pass a laying and a reply that the engine holds as
+//! started for 60 seconds. One case more holds a living worker at a look-up of its laying's paths.
+
+use super::driver::history;
+use super::signals::attempt;
+use super::*;
+
+use temporalio_common::protos::temporal::api::enums::v1::TimeoutType;
+
+/// How long a write is held open ahead of the kill: past the heartbeat timeout of 3 seconds.
+const PAST_THE_TIMEOUT: Duration = Duration::from_secs(4);
+
+/// Whether the kernel lists the process `pid` as one that waits for a lock of `flock`.
+fn waits_for_a_lock(pid: &str) -> bool {
+    let locks = fs::read_to_string("/proc/locks").expect("read the kernel's locks");
+    locks.lines().any(|lock| {
+        let fields: Vec<&str> = lock.split_whitespace().collect();
+        matches!(fields[..], [_, "->", "FLOCK", _, _, waiter, ..] if waiter == pid)
+    })
+}
+
+impl Case {
+    fn worker_id(&self) -> String {
+        let worker = self.worker.as_ref().expect("a worker runs");
+        worker.child.id().to_string()
+    }
+
+    /// Starts the worker under `strace`, which holds back for `delay` the first call of `calls` on
+    /// `path` that each of its threads makes.
+    fn start_held(&mut self, calls: &str, path: &Path, delay: &str) {
+        let trace = format!("trace={calls}");
+        let inject = format!("inject={calls}:delay_enter={delay}:when=1");
+        let mut args = vec!["-f", "-qq", "--kill-on-exit", "--seccomp-bpf"];
+        args.extend([
+            "-o",
+            "/dev/null",
+            "-P",
+            path.to_str().expect("a UTF-8 path"),
+        ]);
+        args.extend(["-e", &trace, "-e", &inject]);
+        args.extend([env!("CARGO_BIN_EXE_factory-runtime"), "worker"]);
+        args.extend(["--apply", "sh apply.sh", "--verify", "sh verify.sh"]);
+        let strace = Path::new("strace");
+        let (dir, namespace) = (self.dir.path(), &self.namespace);
+        self.worker = Some(Process::start(strace, "worker", dir, namespace, &args));
+    }
+
+    /// Kills the worker, which holds the first attempt of `activity` open, once a second worker
+    /// serves beside it and the attempt has stood open past the heartbeat timeout, and returns
+    /// the moment behind the kill. An attempt that the engine gave up while its worker lived
+    /// fails the case, as where the write has the timeout and sends no heartbeat.
+    async fn kill_over(&mut self, id: &str, activity: &str, until: Instant) -> Instant {
+        while attempt(self, id, activity).await != Some((1, true)) {
+            assert!(Instant::now() < until, "no open {activity} in time");
+            tokio::time::sleep(POLL).await;
+        }
+        let open = Instant::now();
+        let first = self.worker.take();
+        self.start_worker();
+        while self.log("worker").matches(&serves(self)).count() < 2 {
+            assert!(Instant::now() < until, "no second worker in time");
+            tokio::time::sleep(POLL).await;
+        }
+        tokio::time::sleep_until((open + PAST_THE_TIMEOUT).into()).await;
+        let held = attempt(self, id, activity).await;
+        assert_eq!(held, Some((1, true)), "{activity} ahead of the kill");
+        drop(first);
+        Instant::now()
+    }
+
+    /// Holds that the last `activity` of the history missed its heartbeat at its first attempt
+    /// and was completed at its second by the worker that runs.
+    async fn taken_over(&self, id: &str, activity: &str) {
+        let events = history(self, id).await;
+        let scheduled = events.iter().rfind(|event| schedules(event, activity));
+        let scheduled = scheduled.expect("the activity's schedule").event_id;
+        let started = events.iter().find_map(|event| match &event.attributes {
+            Some(Attributes::ActivityTaskStartedEventAttributes(started))
+                if started.scheduled_event_id == scheduled =>
+            {
+                Some(started)
+            }
+            _ => None,
+        });
+        let started = started.expect("the activity's start");
+        let missed = started.last_failure.as_ref().is_some_and(|failure| {
+            matches!(&failure.failure_info, Some(FailureInfo::TimeoutFailureInfo(timeout))
+                if timeout.timeout_type() == TimeoutType::Heartbeat)
+        });
+        assert!(missed, "the first attempt's end: {started:?}");
+        let completed = events.iter().find_map(|event| match &event.attributes {
+            Some(Attributes::ActivityTaskCompletedEventAttributes(completed))
+                if completed.scheduled_event_id == scheduled =>
+            {
+                completed.identity.split('@').next()
+            }
+            _ => None,
+        });
+        let survivor = self.worker_id();
+        assert_eq!((started.attempt, completed), (2, Some(survivor.as_str())));
+    }
+}
+
+/// A worker killed over the open laying of the instruction of `name`, under the duty's deadline
+/// of `duty` seconds and the request's of 40: the instruction comes to stand and the update
+/// completes in that name inside 15 seconds of the kill.
+async fn a_laying_goes_on(id: &str, name: &str, duty: u64) {
+    let mut case = Case::without_worker(Some(&request(id, duty, 40)), None).await;
+    let holder = case.path(&format!("assignments/{name}"));
+    fs::create_dir_all(&holder).expect("make the holder's directory");
+    let turn = fs::File::open(&holder).expect("open the holder's directory");
+    turn.lock().expect("take the turn of its layings");
+    case.start_worker();
+    let (_, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+    let until = started + deadline;
+    while !waits_for_a_lock(&case.worker_id()) {
+        assert!(Instant::now() < until, "no laying waits for its turn");
+        tokio::time::sleep(POLL).await;
+    }
+    let assign = ActivityDefinition::name(&Activities::assign);
+    let killed = case.kill_over(id, assign, until).await;
+    drop(turn);
+
+    let until = killed + Duration::from_secs(15);
+    case.wait_for(&format!("assignments/{name}/{id}.md"), until)
+        .await;
+    assert!(case.answer(id, name, until).await.success());
+    let status = request.wait(until).await;
+    assert!(status.success(), "request ended with {status}");
+    let result = case.result(id);
+    assert_eq!(result.outcome, Outcome::Completed);
+    assert_eq!(result.answered_by.as_deref(), Some(name));
+    case.taken_over(id, assign).await;
+}
+
+/// The owner's laying: rejects one that the engine holds as started to the duty's deadline of 20
+/// seconds, at which the duty goes to the successor and the owner is never asked.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_worker_killed_over_the_owners_laying_leaves_it_to_the_worker_beside_it() {
+    a_laying_goes_on("killed-over-laying", "ada", 20).await;
+}
+
+/// The successor's laying, behind the duty's deadline of 2 seconds: rejects one that the engine
+/// holds as started to the request's deadline, at which the update fails at `assignment`.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_worker_killed_over_the_successors_laying_leaves_it_to_the_worker_beside_it() {
+    a_laying_goes_on("killed-over-handoff", "lin", 2).await;
+}
+
+/// The reply: a worker killed over it, its result published, leaves a result that reads
+/// `completed`, and the update ends inside 10 seconds of the kill. Rejects a reply that the
+/// engine holds as started for 60 seconds, over which `request` ends at status 3.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_worker_killed_over_the_reply_leaves_it_to_the_worker_beside_it() {
+    let id = "killed-over-reply";
+    let mut case = Case::without_worker(Some(&request(id, 20, 30)), None).await;
+    let hold = case.path("holds/result.json");
+    case.start_held("/^unlink", &hold, "60s");
+    let (_, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+    let until = started + deadline;
+    case.wait_for(&format!("assignments/ada/{id}.md"), until)
+        .await;
+    assert!(case.answer(id, "ada", until).await.success());
+    case.wait_for("result.json", until).await;
+    let reply = ActivityDefinition::name(&Activities::reply);
+    let killed = case.kill_over(id, reply, until).await;
+    assert!(hold.is_file(), "the first worker's reply removed its hold");
+
+    let status = request.wait(killed + Duration::from_secs(10)).await;
+    assert!(status.success(), "request ended with {status}");
+    assert_eq!(case.result(id).outcome, Outcome::Completed);
+    case.taken_over(id, reply).await;
+}
+
+/// A living worker whose look-up of the target's path takes [`PAST_THE_TIMEOUT`] ahead of its
+/// laying's write keeps its first attempt. Rejects a heartbeat that starts behind the look-ups of
+/// the request's paths, under which the engine gives the attempt up at 3 seconds.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_laying_whose_paths_are_slow_to_look_up_keeps_its_first_attempt() {
+    let id = "slow-look-up";
+    let mut case = Case::without_worker(Some(&request(id, 20, 40)), None).await;
+    let delay = format!("{}s", PAST_THE_TIMEOUT.as_secs());
+    case.start_held("/^readlink", &case.path("dashboard"), &delay);
+    let (duty, _) = case.deadlines();
+    let (_request, started, _) = case.request();
+    case.wait_for(&format!("assignments/ada/{id}.md"), started + duty)
+        .await;
+    assert!(started.elapsed() >= PAST_THE_TIMEOUT, "no look-up was slow");
+    let first = loop {
+        let events = history(&case, id).await;
+        let first = events.into_iter().find_map(|event| match event.attributes {
+            Some(Attributes::ActivityTaskStartedEventAttributes(started)) => Some(started),
+            _ => None,
+        });
+        if let Some(first) = first {
+            break first;
+        }
+        assert!(started.elapsed() < duty, "the laying did not end in time");
+        tokio::time::sleep(POLL).await;
+    };
+    assert_eq!((first.attempt, first.last_failure), (1, None));
+}
