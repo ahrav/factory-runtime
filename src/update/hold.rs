@@ -8,8 +8,8 @@
 use super::durable::{deepest_standing, sync, Durable};
 use super::format::{check_id, FormatError};
 use super::request::{Request, MAX_NAME_BYTES};
-use super::result::{publish_once, sync_directory};
-use std::fs::{self, File};
+use super::result::{publish_once, replace_in, sync_directory};
+use std::fs::{self, File, TryLockError};
 use std::io::{ErrorKind, Read};
 use std::path::Path;
 
@@ -32,22 +32,29 @@ const LINE_BYTES: u64 = MAX_NAME_BYTES as u64 + 1;
 impl Hold {
     /// Reads the hold at `path`, with no link followed at the look and a bound on the read.
     pub fn read(path: &Path) -> Hold {
+        Hold::look(path).unwrap_or(Hold::Unread)
+    }
+
+    /// [`Hold::read`], with a look or a read that the system fails handed on as the error it is.
+    fn look(path: &Path) -> std::io::Result<Hold> {
         match fs::symlink_metadata(path) {
-            Err(error) if error.kind() == ErrorKind::NotFound => return Hold::Free,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Hold::Free),
             Ok(entry) if entry.is_file() => {}
-            _ => return Hold::Unread,
+            entry => return entry.map(|_| Hold::Unread),
         }
         let mut line = String::new();
         let read =
             File::open(path).and_then(|file| file.take(LINE_BYTES + 1).read_to_string(&mut line));
-        match read {
+        Ok(match read {
             Err(error) if error.kind() == ErrorKind::NotFound => Hold::Free,
+            // Bytes that are no text are no hold, and no failure of the system.
+            Err(error) if error.kind() != ErrorKind::InvalidData => return Err(error),
             Ok(bytes) if bytes as u64 <= LINE_BYTES => match line.strip_suffix('\n') {
                 Some(id) if check_id("id", id).is_ok() => Hold::Of(id.to_owned()),
                 _ => Hold::Unread,
             },
             _ => Hold::Unread,
-        }
+        })
     }
 }
 
@@ -62,13 +69,25 @@ impl Hold {
 /// The directories it makes take the request's directory mode, by [`Request::make`], which
 /// refuses a mode short of owner `rwx` ahead of the first of them, and the hold its file mode, as
 /// [`Request::modes`] gives them at each call.
+/// Another request's id read there is that refusal ahead of every directory's making and sync.
 pub(crate) fn take(request: &Request) -> Result<bool, FormatError> {
+    take_again(request, None)
+}
+
+/// [`take`] behind a try of the same attempt that failed, where `owed` is the deepest directory
+/// that stood ahead of that attempt's first try: it syncs each directory up to that one ahead of
+/// the publication, also where the request's own line stands.
+pub(crate) fn take_again(request: &Request, owed: Option<&Path>) -> Result<bool, FormatError> {
     let path = request.hold();
     let line = format!("{}\n", request.id());
-    if Hold::read(&path) != Hold::Of(request.id().to_owned()) {
+    let read = Hold::read(&path);
+    if matches!(&read, Hold::Of(id) if id != request.id()) {
+        return Err(FormatError::stands(&path));
+    }
+    if owed.is_some() || read != Hold::Of(request.id().to_owned()) {
         let holds = path.parent().unwrap_or(Path::new("/"));
         let beside = request.beside();
-        let stood = deepest_standing(beside);
+        let stood = owed.map_or_else(|| deepest_standing(beside), Path::to_path_buf);
         request.make(holds)?;
         sync(Durable::Directories {
             from: beside,
@@ -79,17 +98,64 @@ pub(crate) fn take(request: &Request) -> Result<bool, FormatError> {
     publish_once(&path, &line, file, &|bytes| bytes == line.as_bytes())
 }
 
-/// Removes the hold of `request`'s result path where its line is the request's own, then syncs
-/// the directory that held it; another entry, and a path that is free, stay as they are.
-pub(crate) fn release(request: &Request) -> Result<(), FormatError> {
+/// The turn at `path`, `request`'s hold, where its line is the request's own: the lock of `holds`,
+/// under which a renewal and a release each look and act, so that neither acts on the hold of a
+/// later request, which links its own only once the path is free. A look that fails is an error,
+/// and so is a lock that another holds or whose call fails: the call does not wait, since the
+/// activity's thread holds one of the worker's slots and no timeout would end the wait.
+fn own_turn(request: &Request, path: &Path) -> Result<Option<File>, FormatError> {
+    let io = |error| FormatError::io(path, error);
+    let own = || Hold::look(path).map(|held| held == Hold::Of(request.id().to_owned()));
+    if !own().map_err(io)? {
+        return Ok(None);
+    }
+    let holds = File::open(path.parent().unwrap_or(Path::new("/"))).map_err(io)?;
+    holds.try_lock().map_err(|error| match error {
+        TryLockError::Error(error) => io(error),
+        held => io(std::io::Error::new(ErrorKind::WouldBlock, held)),
+    })?;
+    Ok(own().map_err(io)?.then_some(holds))
+}
+
+/// Whether `error` is the refusal of [`own_turn`] by a lock that another holds, and no other error
+/// of a renewal or a release: behind it the call acted on nothing.
+pub(crate) fn turn_is_held(error: &FormatError) -> bool {
+    let held = |source: &std::io::Error| source.get_ref().is_some_and(|e| e.is::<TryLockError>());
+    matches!(error, FormatError::Io { source, .. } if held(source))
+}
+
+/// Writes the line of `request`'s hold again where its own stands, in a staged file renamed over
+/// it, and syncs both: a sync behind one that failed says nothing of what that one lost. The
+/// staged file's sync comes ahead of the turn, so it refuses no release; a hold that went by then
+/// is an error that time can cure, so that the try behind it takes what stands, and so is a lock
+/// that another holds. Behind each the staged file goes, and what stands at the path stays.
+pub(crate) fn renew(request: &Request) -> Result<(), FormatError> {
     let path = request.hold();
-    if Hold::read(&path) != Hold::Of(request.id().to_owned()) {
+    let fail = |error| FormatError::io(&path, error);
+    if Hold::look(&path).map_err(fail)? != Hold::Of(request.id().to_owned()) {
         return Ok(());
     }
+    let line = format!("{}\n", request.id());
+    replace_in(&path, &line, request.modes().0, || {
+        let went = || fail(std::io::Error::new(ErrorKind::NotFound, "the hold went"));
+        own_turn(request, &path)?.ok_or_else(went)
+    })
+}
+
+/// Removes the hold of `request`'s result path where its line is the request's own, then syncs
+/// the directory that held it; another entry, and a path that is free, stay as they are.
+/// A look at the hold that the system fails is its error, and so is a lock of `holds` that another
+/// holds, with nothing removed, so no reply ends over its own hold.
+pub(crate) fn release(request: &Request) -> Result<(), FormatError> {
+    let path = request.hold();
+    let Some(turn) = own_turn(request, &path)? else {
+        return Ok(());
+    };
     match fs::remove_file(&path) {
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
         removed => removed.map_err(|error| FormatError::io(&path, error)),
     }?;
+    drop(turn);
     sync_directory(&path)
 }
 
@@ -252,6 +318,148 @@ mod tests {
             Hold::Free,
             "a hold was linked behind a failed sync"
         );
+    }
+
+    /// A renewal of A's line leaves what came to stand behind its look: at the sync of its staged
+    /// line another thread releases A's hold, as A's reply does, and in the second row takes the
+    /// path for B. The renewal holds neither back at that sync and fails, the free path stays
+    /// free and B's line stands, also behind a renewal that finds it; a hold that cannot be read
+    /// is the renewal's error. Rejects a rename over whatever stands by then, a sync under the
+    /// lock, at which a reply's release fails, a renewal that frees A's taker to link its hold
+    /// anew, and a failed read taken for no hold of A's.
+    #[test]
+    fn a_renewal_leaves_a_later_requests_hold_and_fails_where_it_cannot_read_its_own() {
+        use std::os::unix::fs::PermissionsExt;
+        for taken in [false, true] {
+            let dir = unit_dir("renewal");
+            let (north, south) = (request(&dir, "update-north"), request(&dir, "update-south"));
+            take(&north).unwrap();
+            let (freed, later) = (north.clone(), south.clone());
+            let (sent, moving) = std::sync::mpsc::channel();
+            recorder::start(None, None);
+            recorder::on(0, move || {
+                let moved = std::thread::spawn(move || {
+                    release(&freed).unwrap();
+                    taken.then(|| take(&later).unwrap());
+                });
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                sent.send((moved.is_finished(), moved)).unwrap();
+            });
+            let renewed = renew(&north);
+            recorder::take();
+            let (ahead, moved) = moving.recv().unwrap();
+            moved.join().unwrap();
+            let stands = Hold::read(&north.hold());
+            let staged = fs::read_dir(dir.join("holds")).unwrap().count();
+            let mut unread = true;
+            if taken {
+                renew(&north).unwrap();
+                fs::set_permissions(south.hold(), fs::Permissions::from_mode(0o000)).unwrap();
+                unread = fs::read(south.hold()).is_ok() || renew(&south).is_err();
+            }
+            fs::remove_dir_all(&dir).unwrap();
+            let due = match taken {
+                true => Hold::Of("update-south".to_owned()),
+                false => Hold::Free,
+            };
+            assert_eq!((stands, staged), (due, usize::from(taken)));
+            assert!(ahead, "a release waited for the renewal's sync");
+            assert!(renewed.is_err(), "a renewal of a hold that went passed");
+            assert!(unread, "a failed read passed for none");
+        }
+    }
+
+    /// While another holds the lock of `holds`, a release and a renewal each end at once with an
+    /// error of the hold's path that says the lock is held, and act on nothing: the hold stays
+    /// the file it was, with no staged one beside it. Rejects a call that waits for the lock,
+    /// which would keep its activity's slot, one that acts without it, and a refusal told as a
+    /// release that was made, behind which a reply ends over its hold.
+    #[test]
+    fn a_release_and_a_renewal_fail_at_once_where_the_lock_is_held() {
+        use std::os::unix::fs::MetadataExt;
+        for act in [release, renew] {
+            let dir = unit_dir("held");
+            let north = request(&dir, "update-north");
+            take(&north).unwrap();
+            let held = north.hold();
+            let stood = fs::metadata(&held).unwrap().ino();
+            let turn = File::open(dir.join("holds")).unwrap();
+            turn.lock().unwrap();
+            let (sent, ended) = std::sync::mpsc::channel();
+            let acting = std::thread::spawn(move || sent.send(act(&north)).unwrap());
+            // A call that waits is let go behind this wait, so that the case ends.
+            let ended = ended.recv_timeout(std::time::Duration::from_secs(10));
+            turn.unlock().unwrap();
+            acting.join().unwrap();
+            let stands = (Hold::read(&held), fs::metadata(&held).map(|m| m.ino()).ok());
+            let beside = fs::read_dir(dir.join("holds")).unwrap().count();
+            fs::remove_dir_all(&dir).unwrap();
+            let refused = ended.expect("it waited for the lock");
+            assert!(
+                matches!(&refused, Err(FormatError::Io { path, source })
+                    if *path == held && source.kind() == ErrorKind::WouldBlock)
+                    && refused.as_ref().is_err_and(turn_is_held),
+                "{refused:?}"
+            );
+            assert_eq!(stands, (Hold::Of("update-north".to_owned()), Some(stood)));
+            assert_eq!(beside, 1, "a staged file stayed");
+        }
+    }
+
+    /// A's releases, then A's renewals, race a thread that hands the path from A to B and back,
+    /// over and over: it frees A's hold under the lock and links B's once the path is free, as a
+    /// release and a later take do, waits a varied moment between the two links, and finds B's
+    /// line each time it frees B's. Rejects a call with no second look under the lock, whose first
+    /// look saw A's line and which then removes B's hold or writes A's line over it.
+    #[test]
+    fn a_release_and_a_renewal_act_on_what_stands_behind_the_lock() {
+        use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+        // Each act with the sync behind its removal or its rename, which the recorder fails in
+        // place of making it, and how often it runs.
+        type Act = fn(&Request) -> Result<(), FormatError>;
+        for (act, last, times) in [(release as Act, 0, 60_000), (renew as Act, 1, 1_000)] {
+            let dir = unit_dir("turn");
+            let (north, held) = (request(&dir, "update-north"), dir.join("holds/result.json"));
+            let [a, b] = ["update-north", "update-south"].map(|id| {
+                let line = dir.join(format!("{id}.line"));
+                fs::write(&line, format!("{id}\n")).unwrap();
+                line
+            });
+            fs::create_dir(dir.join("holds")).unwrap();
+            let done = AtomicBool::new(false);
+            let (handed, lost) = std::thread::scope(|scope| {
+                let hands = scope.spawn(|| {
+                    let holds = File::open(dir.join("holds")).unwrap();
+                    let free = || {
+                        holds.lock().unwrap();
+                        let stood = Hold::read(&held);
+                        let _ = fs::remove_file(&held);
+                        holds.unlock().unwrap();
+                        stood
+                    };
+                    let (mut handed, mut lost) = (0, 0);
+                    while !done.load(SeqCst) {
+                        let mut stood = fs::hard_link(&a, &held).is_ok();
+                        (0..handed % 16 * 100).for_each(|_| std::hint::spin_loop());
+                        free();
+                        stood &= fs::hard_link(&b, &held).is_ok();
+                        stood &= free() == Hold::Of("update-south".to_owned());
+                        handed += 1;
+                        lost += usize::from(!stood);
+                    }
+                    (handed, lost)
+                });
+                for _ in 0..times {
+                    recorder::start(Some(last), None);
+                    let _ = act(&north);
+                    recorder::take();
+                }
+                done.store(true, SeqCst);
+                hands.join().unwrap()
+            });
+            fs::remove_dir_all(&dir).unwrap();
+            assert_eq!(lost, 0, "of {handed} holds of B's, this many were lost");
+        }
     }
 
     /// A hold reads as the id of its one line, also an id of the 200 bytes that a request's id
