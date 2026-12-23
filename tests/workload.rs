@@ -2025,7 +2025,7 @@ fn an_activity_scheduled_and_not_completed_by_a_moment_stands_open_at_it() {
 /// that ends an activity on its completion alone, under which a canceled assignment stands open
 /// for good, and one that takes the server's timeout as the end of a command that the worker may
 /// still run. The server writes no start of a retried activity that ends between two attempts, so
-/// the first half holds while no activity that the runtime retries has a heartbeat's timeout.
+/// the first half holds while the runtime retries no activity that starts a command.
 #[test]
 fn an_activity_canceled_failed_or_timed_out_by_a_moment_has_ended_by_it() {
     use made::{canceled, completed, event, failed, scheduled, started, timed_out};

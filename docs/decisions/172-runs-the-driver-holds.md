@@ -10,7 +10,7 @@ earlier. An attempt that its worker reported completed, failed or cancelled
 has ended. One that the server timed out, and an activity that was retried,
 stand open until the start-to-close timeout behind the last attempt's start.
 An end with no attempt's start recorded ends the activity, which holds while
-the runtime gives no activity that it retries a heartbeat's timeout.
+the runtime retries no activity that starts a command.
 A command that the killed worker left running is a fault whatever the
 histories record. The first reading of a meter's window takes no more than 50
 ms, and the last returns no more than 50 ms behind the window's end; the idle
@@ -43,5 +43,5 @@ two differ, so no figure of a valid run means anything else than before.
 **What would change it:** a worker that completes a workflow task within a
 millisecond of its start; a host on which a reading of the groups' CPU time
 takes a large part of 50 ms; a server that records a started attempt's
-cancellation without its worker's report; or a heartbeat's timeout on an
-activity that the runtime retries.
+cancellation without its worker's report; or a retry of an activity that
+starts a command.

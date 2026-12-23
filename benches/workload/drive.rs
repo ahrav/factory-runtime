@@ -1049,9 +1049,9 @@ pub fn open_at(events: &[HistoryEvent], when: SystemTime) -> bool {
 /// recorded such an activity stands open from its scheduling on. A failure and a cancellation of
 /// a started attempt are recorded by its worker's report alone, so they end it. An end with no
 /// start recorded can stand behind an earlier attempt that the server timed out; it ends the
-/// activity, since the runtime gives no activity that it retries a heartbeat's timeout, so that
-/// attempt timed out at the start-to-close timeout, which had passed by then. A scheduling with no
-/// time counts scheduled by `to`, and an end with no time ends nothing.
+/// activity, since the runtime retries only a resolution, a laying and a reply, which start no
+/// command, so what that attempt still runs ends with its worker. A scheduling with no time counts
+/// scheduled by `to`, and an end with no time ends nothing.
 pub fn open_over(events: &[HistoryEvent], from: SystemTime, to: SystemTime) -> bool {
     let ended = |e: &&HistoryEvent| at(e).is_some_and(|t| t <= from);
     let ended: Vec<_> = events.iter().filter(ended).collect();

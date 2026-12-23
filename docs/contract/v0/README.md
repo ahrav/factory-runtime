@@ -11,7 +11,9 @@ A file's place says how it reads:
 
 - `request/accepted/` and `result/accepted/`: the reader takes the file.
 - `request/refused/<field>/` and `result/refused/<field>/`: the reader refuses the file by the
-  field `<field>`, as parts 2 and 3 of the document state.
+  field `<field>`, as parts 2 and 3 of the document state, but for one request under
+  `request/refused/result/`, named below, which the reader takes and the check of the paths behind
+  it refuses by that field.
 - `request/not-an-object/` and `result/not-an-object/`: the reader refuses the file as no JSON
   object, with no field named.
 - `limits/accepted/`, `limits/refused/<field>/` and `limits/not-an-object/`: the same for the
@@ -49,6 +51,8 @@ one, is held to the results from this directory by:
 
 Four files, each named `repeated.json`, hold a repeated field. Many JSON parsers keep one value of
 a repeated name, and a reader built on one takes these four where the runtime's refuses them; a
-parser that reports each occurrence, as `jq --stream` does, can refuse them. The files hold none
-of the rules that need a file system or a server: the paths against the runtime's directories
-(part 2), the files beside the result (part 4) and the commands (part 6).
+parser that reports each occurrence, as `jq --stream` does, can refuse them. One request,
+`request/refused/result/a-directory-of-the-runtime-in-another-letter-case.json`, is refused behind
+the reader, by the check of the paths against the runtime's directories (part 2), which its
+result's name alone fails. The files hold no other of the rules that need a file system or a
+server: the rest of that check, the files beside the result (part 4) and the commands (part 6).
