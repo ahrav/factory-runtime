@@ -62,5 +62,6 @@ no link followed, for every path that party names.
 
 The workshop adapter, `adapter/workshop.sh`, is that change: a holder's place lies outside the
 trusted directories, and there the adapter acts from the place as its working directory, follows
-no link, replaces nothing that stands and takes a plain file's bytes alone, while the runtime's
-own file operations stay as this file states them.
+no link, replaces nothing that stands and takes a plain file's bytes alone, where it reads the kind
+by a test of the name ahead of the open, so that an entry swapped behind the test is read as bytes,
+through no link, while the runtime's own file operations stay as this file states them.
