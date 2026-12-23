@@ -66,8 +66,8 @@ TMPDIR=$resolved
 # where the shell's number is the same in both: one id, the shell's, is a mount of its own
 # namespace. A kernel older than 4.1, one built without pid namespaces, or a sandbox that writes
 # no such row is refused as well.
-{ while read -r key ids && [ "$key" != NSpid: ]; do :; done; } 2>/dev/null </proc/self/status &&
-    [ "$key" = NSpid: ] && [ "$ids" = "$$" ] || {
+{ while read -r key ids || { key=; false; }; do [ "$key" != NSpid: ] || break; done; } 2>/dev/null \
+    </proc/self/status && [ "$key" = NSpid: ] && [ "$ids" = "$$" ] || {
     echo "check.sh: /proc is not of this shell's pid namespace" >&2
     exit 1
 }
@@ -112,6 +112,8 @@ now() {
 # now_hundredths counts hundredths of a second from the same clock, which counts from boot; the
 # stop's and the readiness wait's deadlines read it, and its two digits behind the point hold each
 # wait to its whole interval within a hundredth of a second.
+# Both waits require a readable `/proc/uptime` whose first field advances in hundredths; a failed
+# read, a different scale or whole-second resolution can invalidate their deadlines.
 now_hundredths() {
     local uptime
     read -r uptime _ </proc/uptime
@@ -119,13 +121,13 @@ now_hundredths() {
 }
 
 # record sets stat to the process $1's record in /proc, read whole, so that a name with a line
-# break cuts none short. It returns 1 where none could be read, and 2 where the record holds fewer
+# break cuts none short. It returns 1 where none could be read, and 2 where the record holds no more
 # than $2 fields behind the name, which running takes as a start that could not be read.
 record() {
     local fields
     stat=
     { read -r -d '' stat </proc/"$1"/stat; } 2>/dev/null || [ -n "$stat" ] || return 1
-    [[ $stat == *') '* ]] && read -ra fields <<<"${stat##*) }" && [ "${#fields[@]}" -ge "$2" ] ||
+    [[ $stat == *') '* ]] && read -ra fields <<<"${stat##*) }" && [ "${#fields[@]}" -gt "$2" ] ||
         return 2
 }
 
@@ -153,7 +155,7 @@ start_of() {
 running() {
     local start=$2 stat
     [[ -n $1 && $'\n'$(jobs -pr)$'\n' == *$'\n'$1$'\n'* ]] &&
-        record "$1" 20 || return $(($? == 1))
+        record "$1" 19 || return $(($? == 1))
     # shellcheck disable=SC2086 # the fields behind the command's name split into words
     set -- ${stat##*) }
     [ "$2" = "$$" ] && [[ -z $start || ${20} = "$start" ]]
@@ -163,7 +165,9 @@ running() {
 # the id, it is that job; where none does, a group of that id is the job's, since the kernel gives
 # no new process an id that names a group. A start of - is another's: no process and no group of
 # the id is the job's. Where the record cannot be read, it asks the kernel by a
-# signal 0 and takes the id as the job's where no process that the caller may signal holds it. Its
+# signal 0 and takes the id as the job's where no process that the caller may signal holds it.
+# If the leader's record is unreadable and permission to probe it is denied, the stop can signal
+# members of a group or session it does not own. Its
 # limit: a job whose leader holds its id with a record that cannot be read counts as stopped, with
 # its group and its session, and none of them is signalled.
 owns() {
@@ -187,18 +191,23 @@ stands() {
 # whole: grep puts the record's path ahead of each of its lines, so a name with a line break cuts
 # none short, and awk takes the fields behind its last ') '. It passes each record that is gone or
 # holds too few fields and each that has ended: no signal reaches an ended one, and it works in no
-# directory. Two processes read the host's records, where a read of each in this shell took over
+# directory. The scan assumes canonical PID names and complete stat records; a short record can hide
+# the last live member and let the stop pass.
+# Two processes read the host's records, where a read of each in this shell took over
 # a second at 3,000 processes. It tells if any. With $2 2 it reads the group $1. grep's status is
 # passed over: it ends at 2 where a process's record goes between the list and its read, and at 0
-# where a process ends during the scan behind the read of its record. A scan whose awk fails tells
-# that a member stands, with none to signal, so the next probe scans again.
+# where a process ends during the scan behind the read of its record. A scan whose awk fails, or
+# whose list cannot be read, tells
+# that a member stands, with none to signal, so the next probe scans again. If the first
+# scan of a signal phase fails, later polls do not send that phase's signal, even when they find a
+# member.
 members_of() {
     local list
     list=$({ LC_ALL=C grep -aH '' /proc/[0-9]*/stat 2>/dev/null || true; } |
         LC_ALL=C awk -v id="$1" -v at=$((${2:-3} + 1)) 'function take(record, rest, n, fields) {
             rest = record
             while ((n = index(rest, ") ")) > 0) rest = substr(rest, n + 2)
-            if (rest != record && split(rest, fields, " ") >= 4 && fields[1] != "Z" &&
+            if (rest != record && split(rest, fields, " ") >= 5 && fields[1] != "Z" &&
                 fields[at] == id) printf "%s ", pid
         }
         {
@@ -210,7 +219,7 @@ members_of() {
             record = line
         }
         END { if (pid != "") take(record) }') || { members=(); return 0; }
-    read -ra members <<<"$list"
+    read -ra members <<<"$list" || { members=(); return 0; }
     [ "${#members[@]}" -gt 0 ]
 }
 
@@ -226,13 +235,17 @@ members_of() {
 # where the job or a member of its group that has not ended stands behind the KILL's wait. Behind
 # a group it stops what is left of the job's session the same way: the commands that the job
 # started in groups of their own.
+# A member's id is signalled as the scan read it: the list keeps no start of a member, so where a
+# member ends and the kernel gives its id to another process between the scan and the signal, the
+# signal reaches that process.
 stop() {
     local deadline name grace
     for name in TERM KILL ''; do
         stands "$1" "$2" "$3" || break
         [ -n "$name" ] || { [ "$2" = "-$1" ] && ! running "$1" "$3" && ! members_of "$1" 2 &&
             break; } || return 1
-        [ "$2" != session ] || kill -"$name" -- "${members[@]}" 2>/dev/null || true
+        [[ $2 != session || ${#members[@]} -eq 0 ]] ||
+            kill -"$name" -- "${members[@]}" 2>/dev/null || true
         [ "$2" = session ] || kill -"$name" -- "$2" 2>/dev/null ||
             ! running "$1" "$3" || kill -"$name" -- "$1" 2>/dev/null || true
         grace=$STOP_WAIT_SECONDS
@@ -247,8 +260,12 @@ stop() {
 }
 
 # A postmaster runs in its data directory, so postmaster_running rejects a stale process id whose
-# new holder works outside $cluster. A record that holds bytes and whose first line cannot be read
+# new holder works outside $cluster. If the live postmaster's working-directory link cannot be read,
+# cleanup can count the cluster as stopped and remove its directory.
+# A record that holds bytes and whose first line cannot be read
 # or is no process id counts as a cluster that runs; an empty or absent one as a stopped cluster.
+# If the size of the PID file cannot be read, cleanup treats it as absent and can skip a live
+# cluster.
 postmaster_running() {
     local pid
     [ -s "$cluster/postmaster.pid" ] || return 1

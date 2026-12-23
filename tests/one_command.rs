@@ -1014,15 +1014,20 @@ fn lay(world: &mut World, case: &str) {
             fs::write(&shadow, kill).expect("the world's kill");
             world.vars.push(("BASH_ENV", shadow.into()));
         }
-        "nspid-two" | "nspid-none" => {
+        "nspid-two" | "nspid-none" | "nspid-cut" => {
             // The world's read, a function that the command's shell takes ahead of its builtin,
             // answers the read of the row NSpid as a mount of an ancestor's namespace does where
             // the shell's number is the same in both, with that number twice, or as a kernel older
-            // than 4.1, with no such row.
+            // than 4.1, with no such row, or from a status that ends at the shell's id with no line
+            // end.
             let read = r#"read() {
     builtin read "$@" || return
     [ "${2-}" = key ] && [ "$key" = NSpid: ] || return 0
-    if [ "$STAND_IN_CASE" = nspid-two ]; then ids="$ids"$'\t'"$ids"; else key=Other:; fi
+    case $STAND_IN_CASE in
+    nspid-two) ids="$ids"$'\t'"$ids" ;;
+    nspid-none) key=Other: ;;
+    nspid-cut) exec < <(printf 'NSpid:\t%s' "$$") && builtin read "$@" ;;
+    esac
 }
 "#;
             let shadow = world.dir.join("read.sh");
@@ -2728,6 +2733,17 @@ fn a_proc_of_another_namespace_or_with_no_nspid_row_ends_the_command_ahead_of_it
     }
 }
 
+/// A status whose last bytes are the row's key and the shell's id, with no line end, can have lost
+/// the row's further ids: the command ends at status 1 on the guard's line, ahead of its first
+/// job, with no call. Rejects a guard that takes what a failed read left for a whole row.
+#[test]
+fn a_status_cut_short_at_the_shell_s_id_ends_the_command_ahead_of_its_jobs() {
+    let run = run("nspid-cut", false);
+    let line = "/proc is not of this shell's pid namespace";
+    ends_on("nspid-cut", &run, 1, line, false, 1);
+    assert!(run.calls.is_empty(), "{}", run.calls);
+}
+
 /// The head of the next two cases: a stop's wait of 1 s, and a process that leads a group of its
 /// own with a second member and is no child of the shell, whose id stands in `other`. Its parent
 /// is a child of the shell that waits for it, so an ended leader leaves its id on every host, also
@@ -3078,6 +3094,142 @@ kill "$holder"
     assert_eq!(
         output,
         "behind grep's 2 the member is read\nbehind awk's failure a member stands\n"
+    );
+}
+
+/// A scan whose list the shell cannot read, behind a scan that found the member. The world's read
+/// refuses the list and leaves the array as it was, as the shell does where it cannot make the
+/// here-string. The stop tells that the job stands and signals no process that the scan before it
+/// found; once the list is read again, the stop ends the job. Rejects a scan that keeps the
+/// members of the one before it, with which the stop's TERM reaches the process, one that reads a
+/// refused list as no member, and one that takes each list for a refused one.
+#[test]
+fn a_scan_whose_list_cannot_be_read_signals_no_member_of_the_scan_before_it() {
+    const REFUSED: &str = r#"
+STOP_WAIT_SECONDS=1
+KILL_WAIT_SECONDS=1
+setsid sleep 600 >/dev/null 2>&1 &
+holder=$!
+until kill -0 -- "-$holder" 2>/dev/null; do sleep 0.05; done
+start_of "$holder" start
+members_of "$holder" && [ "${members[*]}" = "$holder" ] && echo "a scan finds the process"
+read() {
+    [ -z "$refused" ] || [ "${*: -1}" != members ] || return 1
+    builtin read "$@"
+}
+refused=1
+stop "$holder" session "$start" || echo "behind refused lists the job stands"
+! kill -0 "$holder" 2>/dev/null || echo "and no signal reached the process"
+refused=
+stop "$holder" session "$start" && ! kill -0 "$holder" 2>/dev/null && echo "a list read ends it"
+kill -KILL "$holder" 2>/dev/null || true
+"#;
+    let (_, output, _) = behind_the_head("unread-list", REFUSED);
+    assert_eq!(
+        output,
+        "a scan finds the process\nbehind refused lists the job stands\n\
+         and no signal reached the process\na list read ends it\n"
+    );
+}
+
+/// A record cut inside its session's id, whose digits so far are the job's id. The world's grep
+/// gives the job's own record as the kernel holds it and, behind it, the record of a process in a
+/// session of its own, cut where the kernel's line would go on with the id's further digits: the
+/// stop ends the job and sends that process nothing. Rejects a scan that compares the last field
+/// that a record holds, which can lack digits, and one that passes the job's whole record over.
+#[test]
+fn a_record_cut_inside_its_session_s_id_is_no_member_and_its_process_gets_no_signal() {
+    const CUT: &str = r#"
+STOP_WAIT_SECONDS=1
+KILL_WAIT_SECONDS=1
+setsid sleep 600 >/dev/null 2>&1 &
+holder=$!
+setsid sleep 600 >/dev/null 2>&1 &
+other=$!
+until kill -0 -- "-$holder" && kill -0 -- "-$other"; do sleep 0.05; done 2>/dev/null
+start_of "$holder" start
+grep() {
+    command grep -aH '' "/proc/$holder/stat"
+    echo "/proc/$other/stat:$other (sleep) S $$ $other $holder"
+}
+stop "$holder" session "$start" || true
+kill -0 "$holder" 2>/dev/null || echo "the stop ends the job"
+! kill -0 "$other" 2>/dev/null || echo "the process of the cut record runs on"
+kill "$holder" "$other" 2>/dev/null || true
+"#;
+    let (_, output, _) = behind_the_head("cut", CUT);
+    assert_eq!(
+        output,
+        "the stop ends the job\nthe process of the cut record runs on\n"
+    );
+}
+
+/// A record cut inside its start, whose digits so far are the job's start. The id names a group's
+/// leader that is not the job and that started later, at a time that begins with those digits, and
+/// the world's read cuts its record there: the stop sends it nothing. Read whole, the record holds
+/// the leader to its own start, by which the stop ends it. Rejects a reader that takes a record's
+/// last field for a whole start, and one that takes no record for a whole one.
+#[test]
+fn a_record_cut_inside_its_start_is_not_the_job_s_and_its_process_gets_no_signal() {
+    const CUT: &str = r#"
+start_of "$other" whole
+job_start=${whole%?}
+read() {
+    [ "${*: -1}" = stat ] || { builtin read "$@"; return; }
+    builtin read "$@" || true
+    stat="${stat%% "$whole" *} $job_start" cut=1
+}
+stop "$other" "-$other" "$job_start" || true
+[ -z "${cut:-}" ] || echo "a record was cut"
+! kill -0 "$other" 2>/dev/null || echo "the process runs on"
+unset -f read
+stop "$other" "-$other" "$whole" || true
+kill -0 "$other" 2>/dev/null || echo "its own start: the stop ends it"
+kill -KILL -- "-$other" 2>/dev/null || true
+"#;
+    let (_, output, _) = behind_the_head("cut-start", &format!("{OTHER_LEADER}{CUT}"));
+    assert_eq!(
+        output,
+        "a record was cut\nthe process runs on\nits own start: the stop ends it\n"
+    );
+}
+
+/// A record of the twenty fields that end at its start, of an id that the shell's job table lists.
+/// The table can still list a job that the shell has reaped, whose id another process can hold: the
+/// world's read cuts each record behind its start, and a stop given a start that is not the
+/// record's sends the process nothing, while the record's own start still names a running job. Read
+/// whole, by its own start, the stop ends it. Rejects a `running` that takes a record of twenty
+/// fields for one whose start could not be read, which is any start's, and one that takes it for
+/// no job.
+#[test]
+fn a_listed_job_s_record_of_twenty_fields_is_held_to_its_start_and_another_s_gets_no_signal() {
+    const LISTED: &str = r#"
+sleep 600 >/dev/null 2>&1 &
+child=$!
+start_of "$child" whole
+earlier=$((whole - 1))
+read() {
+    [ "${*: -1}" = stat ] || { builtin read "$@"; return; }
+    builtin read "$@" || true
+    stat="${stat%% "$whole" *} $whole" cut=$(wc -w <<<"${stat##*) }")
+}
+[ "$(jobs -pr)" != "$child" ] || echo "the job table lists the process"
+running "$child" "$earlier" || echo "by another start it is no running job"
+stop "$child" "$child" "$earlier" || true
+echo "a record was cut to ${cut:-no} fields"
+! kill -0 "$child" 2>/dev/null || echo "the process runs on"
+! running "$child" "$whole" || echo "by its own start it is a running job"
+unset -f read
+stop "$child" "$child" "$whole" || true
+kill -0 "$child" 2>/dev/null || echo "read whole, by its own start, the stop ends it"
+kill -KILL %1 2>/dev/null || true
+"#;
+    let (_, output, _) = behind_the_head("listed", LISTED);
+    assert_eq!(
+        output,
+        "the job table lists the process\nby another start it is no running job\n\
+         a record was cut to 20 fields\nthe process runs on\n\
+         by its own start it is a running job\nread whole, by its own start, the stop ends it\n"
     );
 }
 

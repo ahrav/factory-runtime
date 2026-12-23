@@ -1443,7 +1443,7 @@ fn a_resume_refuses_by_the_callers_files_ahead_of_any_connection() {
     std::os::unix::fs::symlink(place.path().join("runs/board"), &link).expect("lay a link");
     let within = fs::canonicalize(place.path()).expect("the place stands");
     let led = format!(
-        "record.json: field `target`: expected a path outside {}/runs",
+        "record.json: field `target`: expected a path outside {}/runs in any letter case",
         within.display()
     );
     refused(&resume(dir.path()), &at(&dir, &led));
