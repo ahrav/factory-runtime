@@ -899,10 +899,15 @@ reading a record changes nothing in the record and grants no use of the runtime.
 file beside `--out`. Where no file stands at `--out` it links the new file there, and looks up
 again where an entry came to stand there meanwhile, 3 lookups at most. Where a file stands there
 it renames the new file over it and keeps that file's access bits and, where the caller may give
-it, its group; a group it cannot give has no more access than others, as has its group where that
-file carries an extended ACL, whose mask its group bits are; neither set-ID bits, nor the sticky
+it, its group; a group it cannot give has no more access than others; where that file carries an
+extended ACL, the new file has its owner's bits alone, so a file of mode 644 comes back 600, and no
+one the ACL denied reads it as one of the others; neither set-ID bits, nor the sticky
 bit, nor an ACL are carried, and where the directory holds a default ACL, the new file holds none
-of its entries. It ends at status 0
+of its entries. The command sees an ACL only where the file system shows it as the attribute
+`system.posix_acl_access`: on a mount whose server keeps a list of another kind, name an output path
+that no such list guards. Where no `/proc` is mounted it cannot ask for one, and every replaced file
+comes back with its owner's bits alone, 600 for 644, with an ACL or none: set the group's or others'
+bits on the file behind the command where they are wanted, or mount `/proc`. It ends at status 0
 once the file stands. A link at `--out` to a file is replaced by a file with its target's bits; a
 link that points to nothing is not replaced, since the writer's link meets its name on each of
 three tries, and `record` ends at status 1 with nothing written; an entry
@@ -966,6 +971,9 @@ An `--out` whose final name begins with `.result-staging-`, in any ASCII case an
 directory, is a name the runtime reserves for its staging files: `record` ends at status 1 ahead
 of any staging with `<out>: a name the runtime reserves for its staging files; no record was
 written; choose a separate output file` and creates nothing.
+Ahead of any connection `record` and `allocation` refuse with that line an `--out` whose final
+name ends in `.<digits>-<digits>.tmp`, in any ASCII case, the form under which either stages its
+file beside `--out`; one that a command that died left there is the operator's to remove.
 Where `--out` ends in the result's name, or in one equal
 to it without regard to case, and it cannot compare the two, as where a parent of either path is
 no directory or its lookup fails, it ends at status 1 with `<out>: not compared with the result:
