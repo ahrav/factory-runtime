@@ -5195,3 +5195,42 @@ async fn an_export_keeps_to_the_directory_a_link_gave_at_its_entry() {
     assert_eq!(contents(&other), before);
     checkpoint::check(&here.join("set")).expect("the set stands in the directory of the entry");
 }
+
+/// Group 4, in a process of its own at umask 022: the first read points the link above both paths
+/// below a directory that cannot be searched, and the set takes the bits that a request file of 640
+/// lends in the directory bound at the entry. By hand: 750 for each directory, 640 for each file.
+/// Rejects modes asked through the destination as given, whose failed look lends the owner's bits
+/// alone, `700 700 600 600`; as root that look does not fail, and the case tells nothing.
+#[tokio::test]
+async fn an_export_asks_its_entry_s_directory_for_the_modes() {
+    use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
+    let Some((work, text)) = child_of("an_export_asks_its_entry_s_directory_for_the_modes") else {
+        return;
+    };
+    rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o022));
+    let record: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let request = work.join("request.json");
+    fs::write(&request, record["request"]["text"].as_str().unwrap()).unwrap();
+    fs::set_permissions(&request, fs::Permissions::from_mode(0o640)).unwrap();
+    let [here, shut, link] = ["here", "shut", "current"].map(|name| work.join(name));
+    fs::create_dir(&here).unwrap();
+    fs::create_dir_all(shut.join("in")).unwrap();
+    fs::set_permissions(&shut, fs::Permissions::from_mode(0o000)).unwrap();
+    symlink(&here, &link).unwrap();
+    let mut first = true;
+    let reads = async || {
+        if std::mem::replace(&mut first, false) {
+            fs::remove_file(&link).unwrap();
+            symlink(shut.join("in"), &link).unwrap();
+        }
+        Ok::<_, String>(text.clone())
+    };
+    let (to, staging) = (link.join("set"), link.join(".set.export"));
+    let ended = checkpoint::export(&to, &staging, reads, |_| false).await;
+    fs::set_permissions(&shut, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(ended, Ok(()));
+    let bits = ["", "files", "record.json", "manifest.json"]
+        .map(|name| fs::metadata(here.join("set").join(name)).unwrap().mode() & 0o777)
+        .map(|bits| format!("{bits:o}"));
+    assert_eq!(bits, ["750", "750", "640", "640"]);
+}
