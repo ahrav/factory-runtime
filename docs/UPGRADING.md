@@ -220,7 +220,9 @@ From the present build to the next one:
    means, that the update's workflow has closed. A build later than v0.1.0 tries a reply with no
    count of tries and no deadline, so there an update whose result's path meets a system error
    stays open past its deadline until the error is cured or the update is ended from outside, and
-   the move waits for it.
+   the move waits for it. An update that has stopped, as the README has it ("Operating a worker",
+   item 8), ends by no answer and no deadline: a termination ends it (item 6 there), with no
+   result, and the move goes on once the engine lists it no more.
 
 3. Ahead of this stop the factory takes each read-out of a closed duty that it needs under the
    present build, by `record`, or by `export` where that build has it, which v0.1.0 has not. Where
@@ -244,8 +246,11 @@ From the present build to the next one:
    last poll, which tells no stopped worker from an idle one whose poll stands, and where it does
    not hold the key of step 4 it keeps a stopped worker in that list for some minutes: the factory
    waits until the list is empty, or finds each entry's process among those it stopped. The
-   runtime has no command that lists either; where the factory cannot read both, the move
-   waits. Where the read finds an update open, the move goes back to step 2: a worker of the
+   runtime's `updates` lists the open updates and gives the worker's last poll in its last line;
+   v0.1.0 has no such command, and none lists the pollers, so the engine's own list of them is read
+   as above. Where the factory cannot read both, the move
+   waits. Where the read finds an update open, the move goes back to step 2: one that has stopped is
+   terminated there, and for any other a worker of the
    present build starts once more, the one exception to the hold above, and carries the update
    to its end, and this step is taken anew. Behind the next build's first poll the same act
    holds: once each update that the next build started has ended, the next build's workers stop,
