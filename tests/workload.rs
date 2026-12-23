@@ -479,6 +479,35 @@ fn a_files_appearance_is_its_change_time_and_not_its_modification_time() {
     assert!(appeared >= ahead, "{appeared:?} stands ahead of {ahead:?}");
 }
 
+/// A former holder's path that holds the notice of this request gives the scripted owner no
+/// appearance of an instruction and no answer due, though the notice's link into place moved the
+/// path's change time; the same path with the holder's instruction gives both, the answer 100 ms
+/// behind the appearance. The two files are the runtime's own texts. Rejects an owner that takes
+/// any file at a holder's path for its instruction, which answers in a former holder's name.
+#[test]
+fn a_former_holders_notice_is_no_instructions_appearance_and_is_owed_no_answer() {
+    use factory_runtime::update::{assignment_instruction, moved_notice, Request, Terms};
+    let request = Request::read(&common::example("request.json")).expect("the example's request");
+    let terms = Terms {
+        accepted_at: SystemTime::UNIX_EPOCH + Duration::from_secs(1_000),
+        successor: "lin".to_owned(),
+        answer_by: true,
+        former: None,
+    };
+    let dir = TempDir::new();
+    let after = Duration::from_millis(100);
+    let read = |text: &str| {
+        let path = dir.write("ada.md", text);
+        let stands = drive::appeared(&path).expect("its change time");
+        let read = (drive::instructed(&path), drive::answer_due(&path, after));
+        (read, stands)
+    };
+    let (noticed, _) = read(&moved_notice(&request, "ada", 2, &terms));
+    assert_eq!(noticed, (None, None), "the notice");
+    let (instructed, at) = read(&assignment_instruction(&request, "ada", 1, &terms));
+    assert_eq!(instructed, (Some(at), Some(at + after)), "the instruction");
+}
+
 /// The drift of the wall clock from the monotonic clock between two readings, by values worked
 /// by hand: a wall clock that went 1 s while the monotonic clock went 1 s drifted none, one that
 /// went 1.5 s drifted 0.5 s, one that went 0.5 s drifted 0.5 s, and one that went 0.2 s back

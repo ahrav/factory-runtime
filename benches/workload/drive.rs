@@ -230,7 +230,7 @@ impl Due {
     /// When this answer comes due by the owner's rule, its instruction standing `after` behind
     /// its appearance; none where the instruction has not appeared.
     fn comes_due(&self) -> Option<SystemTime> {
-        appeared(&self.instruction).ok().map(|at| at + self.after)
+        answer_due(&self.instruction, self.after)
     }
 }
 
@@ -815,6 +815,19 @@ pub fn appeared(path: &Path) -> std::io::Result<SystemTime> {
     Ok(SystemTime::UNIX_EPOCH + Duration::new(seconds, nanos))
 }
 
+/// The moment the instruction at a holder's path appeared; none where no file stands there, or
+/// the notice that the runtime puts in the place of a former holder's, told by its first line.
+pub fn instructed(path: &Path) -> Option<SystemTime> {
+    let at = appeared(path).ok()?;
+    let text = fs::read(path).ok()?;
+    (!text.starts_with(b"# Assignment moved on\n")).then_some(at)
+}
+
+/// When the answer to the instruction at `path` comes due, `after` behind its appearance.
+pub fn answer_due(path: &Path, after: Duration) -> Option<SystemTime> {
+    instructed(path).map(|at| at + after)
+}
+
 /// The run's parameters with the deadlines of its updates' requests, the example's with any
 /// window added, so arms whose deadlines differ compare as differing workloads.
 fn with_deadlines(mut parameters: Value, prepared: &Prepared) -> Value {
@@ -1096,7 +1109,7 @@ pub async fn idle(
     let until = grace_end(Instant::now(), open.update.deadline);
     let instruction = &open.instructions[0].1;
     let appeared = loop {
-        if let Ok(at) = appeared(instruction) {
+        if let Some(at) = instructed(instruction) {
             break at;
         }
         if Instant::now() >= until {
