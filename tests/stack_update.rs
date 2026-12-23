@@ -28,6 +28,9 @@
 //! made delay.
 //! The cases of `stack/killed_writes.rs` hold a write for 4 seconds, and bound the update's end by
 //! 10 or 15 seconds from a worker's kill.
+//! The made delays of `stack/failed_room.rs` are the constants it names, its fourth case's 80
+//! seconds among them, and one second in its first case; its cases bound a wait for a laying or an
+//! application by up to 40 seconds, a failed worker's end by 30 and an update's end by up to 60.
 //! The export's
 //! case holds its applier until it has refused an export over the running application, and ends
 //! with one export that waits out the record's call timeout with its worker stopped. In
@@ -52,6 +55,8 @@ mod effect;
 mod ends;
 #[path = "stack/export.rs"]
 mod export;
+#[path = "stack/failed_room.rs"]
+mod failed_room;
 #[path = "stack/held_path.rs"]
 mod held_path;
 #[path = "stack/interval.rs"]
