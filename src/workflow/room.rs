@@ -9,7 +9,8 @@
 //! which runs on no replay: a history that holds more moves replays, and the record's own step
 //! takes a move beyond the count.
 
-use crate::update::record::Record;
+use crate::update::record::{Record, ATTEMPTS};
+use crate::update::Stage;
 
 /// The bytes at which the pinned server ends a history, its key `limit.historySize.error`.
 const HISTORY_BYTES: usize = 52_428_800;
@@ -25,10 +26,15 @@ const BESIDE_FILE: usize = 2_048;
 /// and the events of the two with their tasks and the transfer's own.
 const MOVE_INPUTS: usize = 2;
 const MOVE_EVENTS: usize = 20;
-/// Working values: what stays free behind the last move, for the further installs, the
-/// applications, the reads, the close and the reply that the update can still open, and for the
-/// answers it takes.
-const REST_INPUTS: usize = 20;
+/// What stays free behind the last move. The inputs are those of the record's longest course:
+/// the last move's install and the handoff's, each with its tries and its laying; under each of
+/// the two versions the reads behind an application that the move left unknown; the applications
+/// of the last version with the reads behind each; the close's install and read and the reply;
+/// and the start's, the resolution's and the first laying's, which no move counts, less the one
+/// by which the last move stands below the count. The bytes, for the answers that the update
+/// takes among others, and the events are working values.
+const REST_INPUTS: usize =
+    2 * (ATTEMPTS + 1) + 2 * ATTEMPTS + ATTEMPTS * (1 + ATTEMPTS) + 3 + 3 - 1;
 const REST_BYTES: usize = 1_048_576;
 const REST_EVENTS: usize = 1_000;
 
@@ -49,13 +55,28 @@ fn held(encoded: usize) -> usize {
     (bytes / (MOVE_INPUTS * input)).min(events / MOVE_EVENTS)
 }
 
+/// The door of `transfer`, its validator's whole judgement: refuses a transfer to `to` that
+/// expects `expect` as `record` refuses it, except one that expects the version a due handoff
+/// would take, and of the rest each one that [`room`] refuses, that exception's among them. So a
+/// caller with a stale version reads the version, also at the count.
+pub fn door(record: &Record, to: &str, expect: u64) -> Result<(), String> {
+    // A handoff that may be due at this task's time, which the validator cannot read, can
+    // still make the expected version stand; the handler judges such a transfer.
+    let behind_handoff = record.handoff_due() && expect == record.version() + 1;
+    match record.refusal(to, expect) {
+        Some(refused) if !behind_handoff => Err(refused),
+        _ => room(record),
+    }
+}
+
 /// Refuses a further move of `record`'s duty where the installs it opened reach the count, a move
 /// whose install was tried again counting for each try, or where those installs, each at a move's
 /// two inputs, and the applications and reads, each at one, reach the inputs of the moves that
 /// the history holds: a holder that answers ahead of each move opens an application and a read
 /// beside each install. The refusal names the limit that refused it, the cap of updates where both
 /// did, with what the record opened, the version the duty stays at, what still moves it and what
-/// remains, and asks for no repeat. The command escapes an apostrophe, so its words hold none.
+/// remains, the answer, the stage it opened or the request's deadline alone, and asks for no repeat.
+/// The command escapes an apostrophe, so its words hold none.
 pub fn room(record: &Record) -> Result<(), String> {
     let file = serde_json::to_string(record.request().file()).expect("two strings encode");
     let held = held(file.len());
@@ -77,12 +98,20 @@ pub fn room(record: &Record) -> Result<(), String> {
         true => "the deadline of the duty alone still moves it, to the successor",
         false => "no deadline moves it on",
     };
+    let remains = match record.stage() {
+        Some(stage @ (Stage::Application | Stage::Verification)) => {
+            format!("the {} that is open", stage.name())
+        }
+        _ => format!("the answer of {}", record.holder().unwrap_or_default()),
+    };
+    let remains = match record.install_spent() {
+        true => "the deadline of the request alone, as the install of that version failed".into(),
+        false => format!("{remains} or the deadline of the request"),
+    };
     Err(format!(
         "no further move: {limit}, and the record opened {installs} installs, {applications} \
          applications and {reads} reads; \
-         the duty stays at version {}, {onward}, and what remains is the answer of {} or the \
-         deadline of the request",
+         the duty stays at version {}, {onward}, and what remains is {remains}",
         record.version(),
-        record.holder().unwrap_or_default(),
     ))
 }

@@ -10,8 +10,23 @@ use super::*;
 use factory_runtime::update::rfc3339;
 use serde_json::{json, Value};
 
+/// The part of a made applier that names its worker: `own_worker` sets `worker` to the id in
+/// `worker.pid` where that is the id of the process that started this applier and still runs at the
+/// read; no shell closes the moment from that read to the signal. Where it is another, it
+/// says so in `unsent`, on which [`Case::signalled`] fails, and ends the applier. The worker starts
+/// an applier with no process between, and `/proc` names the parent that runs now, where a shell
+/// keeps `$PPID` behind its parent's end.
+pub(super) const OWN_WORKER: &str = r#"own_worker() {
+    worker=$(cat worker.pid) parent=$(sed -n 's/^PPid:[[:space:]]*//p' "/proc/$$/status")
+    [ "$worker" = "$parent" ] || {
+        echo "no signal: worker.pid names $worker, and the applier's parent is $parent" >unsent
+        exit 1
+    }
+}
+"#;
+
 /// A made applier: it appends the line with no look, writes its evidence, and then sends its
-/// worker the signal `signal` once, by the process id the case recorded.
+/// worker the signal `signal` once, by [`OWN_WORKER`].
 fn signalling(signal: &str) -> String {
     format!(
         "#!/bin/sh
@@ -21,7 +36,7 @@ target=$(field target \"$1\")
 printf -- '- %s (request %s)\\n' \"$(field change \"$1\")\" \"$(field request \"$1\")\" \\
     >>\"$target/dashboard.md\"
 printf '# Application\\n\\nAppended the line.\\n' >\"$2\"
-[ -e signalled ] || {{ : >signalled; kill -{signal} \"$(cat worker.pid)\"; }}
+{OWN_WORKER}[ -e signalled ] || {{ own_worker; : >signalled; kill -{signal} \"$worker\"; }}
 "
     )
 }
@@ -65,6 +80,17 @@ impl Case {
     pub(super) fn record_worker(&self) {
         let worker = self.worker.as_ref().expect("a worker runs");
         self.dir.write("worker.pid", &worker.child.id().to_string());
+    }
+
+    /// Waits for `mark`, which a made applier makes ahead of its worker's signal, and fails the
+    /// case at `until`, or by the applier's line where it sent none.
+    pub(super) async fn signalled(&self, mark: &str, until: Instant) {
+        while !self.path(mark).is_file() {
+            let unsent = fs::read_to_string(self.path("unsent")).unwrap_or_default();
+            assert_eq!(unsent, "", "the applier signalled no worker");
+            assert!(Instant::now() < until, "{mark} is not there in time");
+            tokio::time::sleep(POLL).await;
+        }
     }
 }
 
@@ -165,14 +191,10 @@ async fn a_delayed_reply_is_read_before_a_retry_and_completes_once() {
     case.wait_for(&format!("assignments/ada/{id}.md"), until)
         .await;
     assert!(case.answer(id, "ada", until).await.success());
-    case.wait_for("signalled", until).await;
+    case.signalled("signalled", until).await;
     tokio::time::sleep(RESUME_AFTER).await;
-    let pid = fs::read_to_string(case.path("worker.pid")).expect("the worker's id");
-    let resumed = Command::new("kill").args(["-CONT", &pid]).status();
-    assert!(
-        resumed.expect("run kill").success(),
-        "the worker was not resumed"
-    );
+    let worker = case.worker.as_ref().expect("a worker runs");
+    worker.signal(Signal::CONT);
 
     let closed = completed_once(&case, id, &mut request, until).await;
     assert_eq!(closed["actions"][0]["reason"], "it missed its heartbeat");
@@ -196,6 +218,7 @@ async fn a_crash_behind_the_effect_is_read_before_a_retry_and_completes_once() {
     case.wait_for(&format!("assignments/ada/{id}.md"), until)
         .await;
     assert!(case.answer(id, "ada", until).await.success());
+    case.signalled("signalled", until).await;
     let worker = case.worker.as_mut().expect("a worker runs");
     let killed = worker.wait(until).await;
     assert!(!killed.success(), "the worker ended with {killed}");
@@ -386,6 +409,101 @@ async fn an_application_past_the_heartbeat_timeout_completes_while_it_heartbeats
         entry("verify", "completed", "present"),
     ];
     assert_eq!(entries(&closed), ran, "{closed}");
+}
+
+/// A made applier that marks nothing: each application appends `line` to the dashboard, where it
+/// holds one, with no request's id, and ends at status 1 with no evidence.
+fn unmarked_applier(line: &str) -> String {
+    let write = match line {
+        "" => String::new(),
+        line => format!("echo '{line}' >>dashboard/dashboard.md\n"),
+    };
+    format!("#!/bin/sh\n{write}exit 1\n")
+}
+
+/// A verifier made for that applier's target, which keeps its instruction: it passes with
+/// `- found: present` where one line is the change as it knows it, and for every other count it
+/// states no finding and ends at status 1. A failed look ends it with no evidence.
+const UNMARKED_VERIFIER: &str = "#!/bin/sh
+set -eu
+field() { sed -n \"s/^- $1: //p\" \"$2\"; }
+dashboard=$(field target \"$1\")/dashboard.md
+count=$(grep -cxF -- \"- $(field change \"$1\")\" \"$dashboard\" || [ $? = 1 ])
+printf '# Verification\\n\\nLines that are the change: %s\\n' \"$count\" >\"$2\"
+[ \"$count\" = 1 ] || exit 1
+printf '\\n- found: present\\n' >>\"$2\"
+";
+
+/// A target whose applier marks no line (issue 133), behind an application that failed. Where
+/// the change landed in a form that the verifier does not know, three reads state no finding, no
+/// second application starts on their word, and the update fails at `application` with `effect`
+/// `unread` and no evidence. Where it landed as the verifier knows it, or an equal line stood
+/// ahead of the request, the first read finds it once and completes the update on that one
+/// application. Each read is handed the words on a target that marks nothing. Rejects the
+/// instruction without them, and a verifier that takes the lack of a line that it knows for
+/// `absent`: a second application starts, and the target holds the change again.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn reads_with_no_finding_over_a_target_that_marks_no_line_start_no_second_application() {
+    let (known, other) = (format!("- {CHANGE}"), format!("* {CHANGE}"));
+    for (id, stood, lands, found) in [
+        ("unmarked-unread", "", other.as_str(), false),
+        ("unmarked-present", "", known.as_str(), true),
+        ("unmarked-stood", known.as_str(), "", true),
+    ] {
+        let case = Case::new(Some(&request(id, 20, 60)), Some(&unmarked_applier(lands))).await;
+        case.dir.write("verify.sh", UNMARKED_VERIFIER);
+        let line = |text: &str| {
+            if text.is_empty() {
+                String::new()
+            } else {
+                format!("{text}\n")
+            }
+        };
+        let laid = format!("{DASHBOARD}{}", line(stood));
+        case.dir.write("dashboard/dashboard.md", &laid);
+        let (_, deadline) = case.deadlines();
+        let (mut request, started, _) = case.request();
+        let until = started + deadline;
+        case.wait_for(&format!("assignments/ada/{id}.md"), until)
+            .await;
+        assert!(case.answer(id, "ada", until).await.success());
+        let status = request.wait(until).await;
+
+        let evidence = |n: usize| case.path(&format!("runs/{id}/verify/attempt-{n}/evidence.md"));
+        let (reads, stated, outcome, effect, named) = if found {
+            let read = entry("verify", "completed", "present");
+            (
+                vec![read],
+                "present",
+                Outcome::Completed,
+                None,
+                Some(evidence(1)),
+            )
+        } else {
+            let failed = Outcome::Failed(Stage::Application);
+            let reads = vec![entry("verify", "failed", ""); 3];
+            (reads, "", failed, Some(Effect::Unread), None)
+        };
+        let closed = read_out(&case, id, |out| out["state"] == "closed", until).await;
+        let actions = [vec![entry("apply", "failed", stated)], reads.clone()].concat();
+        assert_eq!(entries(&closed), actions, "{closed}");
+        assert_eq!(status.success(), found, "request ended with {status}");
+        let result = case.result(id);
+        assert_eq!((result.outcome, result.effect), (outcome, effect));
+        assert_eq!(result.evidence, named);
+        assert_eq!(case.dashboard(), format!("{laid}{}", line(lands)));
+        for n in 1..=reads.len() {
+            let read = fs::read_to_string(evidence(n)).expect("the read's evidence");
+            let count = format!("the change: {}\n", u8::from(found));
+            assert!(read.contains(&count), "{read}");
+            assert_eq!(read.contains("- found: "), found, "{read}");
+            let handed = evidence(n).with_file_name("instruction.md");
+            let handed = fs::read_to_string(handed).expect("the read's instruction");
+            let words = "marks nothing that your read can find, state no finding and end above";
+            assert!(handed.contains(words), "{handed}");
+        }
+    }
 }
 
 /// A made applier: it appends the line with no look and writes its evidence; an instruction with

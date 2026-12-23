@@ -85,15 +85,27 @@ release is a new release, and what repairs a withdrawn record is a new record in
 none does, as at a tag's tree. A reader's check reads `missing` where any row has not five filled
 cells, a version of digits and dots, a full commit id, a subject of this list with a state that it
 takes, and for a kind a row of its release at its commit: a withdrawal misspelled there would name
-no record. That a withdrawn row stays is the maintainers' rule for their own acts, which no test
-holds. No two releases have one commit, so two rows of `release` that name one break the form too.
+no record. A withdrawn row stays by the maintainers' act: each change of the table runs the command
+of "The withdrawal" ahead of its landing, and `cargo test --locked --test status_check` holds that
+command; a read of one view cannot see a row that came back. No two releases have one commit, so
+two rows of `release` that name one break the form too.
 
 `current` says that the project has not withdrawn the release. It names no day until which that
 stands, and how old a release's evidence may be is the reader's to judge.
 
 **The withdrawal.** A change on `main` that does nothing else sets the release's row to
 `withdrawn`, or adds a kind's row, with the issue that holds the reason. The tag stays where it
-is, and the release's text on the review host names the issue.
+is, and the release's text on the review host names the issue. Ahead of the landing of each change
+of the table, this one or a release's row, this command runs at the change's head:
+
+    test "$(git remote get-url origin)" = https://github.com/ahrav/factory-runtime &&
+        git fetch origin +refs/heads/main:refs/remotes/origin/main && sh release/withdrawals.sh
+
+Its first `test` is the tag's, of "Behind the landing", step 2, which says how an `origin` spelled
+otherwise is set. It prints each row that `main` as fetched reads `withdrawn` and that the head's
+table does not hold byte for byte, as where a merge brought the row back to `current`, and ends at
+status 0 only where it compared the two and there is none. Where it prints one, the change takes
+`main` in with that row as `main` holds it and the command runs again, as where `main` moved since.
 
 **A withdrawal's day.** The table types no day. The check prints the table's landing, the commit
 on `main`'s first-parent line that last changed the table, with its committer's date: a row that
@@ -112,7 +124,8 @@ the reader's target, spelled as "The records" gives a row's `platform`, and is c
 byte with the `platform` of the row of each kind asked for;
 with no kind it is compared with nothing. The check reads the repository that git names for the
 reader's directory, as the reader's git is configured, and takes no replacement object. A full ref
-name, one that begins with `refs/`, is read exactly, and a short one by git's rules.
+name, one that begins with `refs/`, is read exactly, and a short one as the remote-tracking branch
+of that name alone, `origin/main` as `refs/remotes/origin/main`.
 The check prints, each instant as the committer's date
 in UTC with the committer:
 
@@ -120,11 +133,15 @@ in UTC with the committer:
 - `status:`, where the release's row reads `current`: the row's issues, where it has any, and the
   table's landing;
 - a line for each kind asked for: its record's path and platform, and the window of the record's
-  run, no older than the commit its row names and no younger than the record's landing;
+  run, no older than the commit its row names and no younger than the record's landing, or, where
+  the landing is dated ahead of that commit, that the two dates bound no run;
 - `fault: <word>: <what was read>` for each fault, where the word is `missing`, `withdrawn` or
   `mismatched`;
 - `result:` last: `current` at status 0, or each fault's word once at status 1. At status 2 no
   check ran, and one line on the standard error says why.
+
+The instants are the dates that the commits themselves state, and they bound nothing where a
+committer's clock was wrong or a date was set by hand; no status rests on one.
 
 A record counts as made at the pinned commit where its commit is that one, or where it is an
 ancestor of it and the two trees differ by files under `release/evidence/v<version>/` alone, as
@@ -147,7 +164,10 @@ is no word of the project.
 
 - The package's version, in `Cargo.toml`, names a release: `<version>`, such as `0.1.0`, the tag
   `v<version>` and the notes `release/notes/v<version>.md`. It is also the build id that a worker
-  registers, so each release changes that id.
+  registers, so each release changes that id: the version alone, or `<version>+<commit>` where the
+  build's environment held the commit in `FACTORY_RUNTIME_COMMIT`. The program reads that variable
+  at compile time, and no build calls Git: whoever builds sets it. `factory-runtime --version` and
+  the worker's line at its start name the same.
 - The contract's version names what the request and result files hold: their `version`, 0,
   which `docs/contract/v0.md` states.
 
@@ -266,6 +286,7 @@ tag and no release.
 
        git clone https://github.com/ahrav/factory-runtime <dir> && cd <dir> &&
            git checkout --detach <commit> && export CARGO_TARGET_DIR="$(mktemp -d)" &&
+           export FACTORY_RUNTIME_COMMIT="$(git rev-parse --verify HEAD)" &&
            export RUSTFLAGS="--remap-path-prefix=$PWD=/factory-runtime --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=$CARGO_TARGET_DIR=/factory-runtime/target" &&
            export CFLAGS="-ffile-prefix-map=$PWD=/factory-runtime -ffile-prefix-map=${CARGO_HOME:-$HOME/.cargo}=/cargo -ffile-prefix-map=$CARGO_TARGET_DIR=/factory-runtime/target" &&
            cargo build --locked && ./check.sh &&
@@ -275,6 +296,11 @@ tag and no release.
    The line needs `objcopy` of GNU binutils, and a path of the clone, of the cargo home and of the
    target directory with no white space, since Cargo splits `RUSTFLAGS` and the C build splits
    `CFLAGS` at it.
+
+   The variable `FACTORY_RUNTIME_COMMIT` gives the build the release's commit, by its full id, so
+   the release's sum is of a build that names it: `cargo build` and the builds of `./check.sh` in
+   the same target directory read the one value, and a build with another value or with none has
+   another sum.
 
    The binary holds the paths of its tree, of the cargo home and of the target directory, and
    `mktemp -d` names the third anew at every run: `RUSTFLAGS` maps the three to fixed names for
@@ -359,7 +385,8 @@ tag and no release.
 5. **The status.** The change on `main` that brings `docs/ADOPTION.md` to the new release's
    records also adds the release's row to `release/status.tsv`, as "The status" has it: the
    version, the commit the tag names, `release`, `current`, and the issues that state a limit of
-   the release or `-`. It also brings the issues of each other current row to what stands then.
+   the release or `-`. It also brings the issues of each other current row to what stands then, and
+   it runs the command of "The withdrawal" at its head ahead of its landing.
    The cut never adds a row, since its tree stands ahead of the tag that a row states; until the
    row stands on `main`, a reader's check reads the release as missing.
 

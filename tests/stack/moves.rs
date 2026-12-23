@@ -21,13 +21,15 @@ impl Case {
     }
 }
 
-/// A quote-dense request at the text's bound encodes to some 393,000 bytes, so its duty has 55
-/// moves, which the case makes one behind another. The 56th is refused at status 1 with the count
+/// A quote-dense request at the text's bound encodes to some 393,000 bytes, so its duty has 49
+/// moves, which the case makes one behind another. The 50th is refused at status 1 with the count
 /// and leaves no event, and so is one that expects the version a due handoff would take, which
-/// the handler would judge. Then the holder's answer completes the update, with its result and
+/// the handler would judge; one that expects a stale version reads the version that stands, as
+/// below the count. Then the holder's answer completes the update, with its result and
 /// the change once. Rejects no count, under which the engine ends the update some moves later
-/// with no reply (issue 127), a refusal by the handler, whose outcome stands in the history, and
-/// a transfer ahead of a due handoff that passes the count by.
+/// with no reply (issue 127), a refusal by the handler, whose outcome stands in the history,
+/// a transfer ahead of a due handoff that passes the count by, and a count judged ahead of the
+/// record.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_duty_moved_to_its_count_is_refused_one_move_more_and_ends_with_its_reply() {
@@ -38,30 +40,36 @@ async fn a_duty_moved_to_its_count_is_refused_one_move_more_and_ends_with_its_re
     let (mut request, started, _) = case.request();
     let until = started + deadline;
     case.instruction(id, "ada", until).await;
-    for version in 1..=55 {
+    for version in 1..=49 {
         let to = HOLDERS[version % 2];
         let status = case.transfer(id, to, version as u64).wait(until).await;
         assert!(status.success(), "move {version}: {}", case.said(to));
     }
-    let holder = HOLDERS[55 % 2];
+    let holder = HOLDERS[49 % 2];
     let laid = read_out(&case, id, at_rest, until).await;
-    assert_eq!(laid["authority_version"], 56);
+    assert_eq!(laid["authority_version"], 50);
     let weight = case.weight(id).await;
-    for expect in [56, 57] {
+    for expect in [50, 51] {
         let mut more = case.transfer(id, "zoe", expect);
         assert_eq!(more.wait(until).await.code(), Some(1));
     }
     let refused = format!(
-        "factory-runtime: request {id}: no further move: under this request a history holds 55 \
+        "factory-runtime: request {id}: no further move: under this request a history holds 49 \
          moves with room for the reply, two applications or reads counted as one, inside the \
          bounds of the engine, 52428800 bytes and 51200 events, and \
-         the record opened 55 installs, 0 applications and 0 reads; the duty stays at version \
-         56, the deadline of the duty alone still moves it, to the successor, and what remains \
+         the record opened 49 installs, 0 applications and 0 reads; the duty stays at version \
+         50, the deadline of the duty alone still moves it, to the successor, and what remains \
          is the answer of {holder} or the deadline of the request\n"
     );
     assert_eq!(case.log("transfer-zoe"), refused.repeat(2));
+    let mut stale = case.transfer(id, "mia", 49);
+    assert_eq!(stale.wait(until).await.code(), Some(1));
+    let stands = format!(
+        "factory-runtime: request {id}: expected version 49, the duty stands at version 50\n"
+    );
+    assert_eq!(case.log("transfer-mia"), stands);
     assert_eq!(case.weight(id).await, weight, "a refusal left an event");
-    case.answer_as(id, holder, 56, until).await;
+    case.answer_as(id, holder, 50, until).await;
     let status = request.wait(until).await;
     assert!(status.success(), "request ended with {status}");
     assert_eq!(case.status(id).await, WorkflowExecutionStatus::Completed);
