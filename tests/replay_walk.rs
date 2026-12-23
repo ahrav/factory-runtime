@@ -17,7 +17,8 @@
 //! that reaches each state in
 //! outline: what the read-out states but the moments and the paths of its entries, with the
 //! actions of an earlier version as a set and those of the present one by their counts, their
-//! last ends and the entries behind the latest application; what the driver waits on; the
+//! last ends and the entries behind the latest application, and what later tasks read of all of
+//! them; what the driver waits on; the
 //! task's time; and the count of messages sent.
 //!
 //! Each task is one line of the walk's trace: the node it starts from, the node it reaches, its
@@ -287,8 +288,12 @@ fn end_of(action: &Open, end: &str) -> Option<Event> {
 /// other: its read-out's state, holder, version and open items; why it took its present
 /// version and whether that version's install returned; of the present version's actions, the
 /// count of each kind, a read's behind the latest application, the count of its failed ends
-/// and its last entry as its kind, its outcome and what it found; and the outcomes of the
-/// earlier versions' applications as a set.
+/// and its last entry as its kind, its outcome and what it found; the outcomes of the
+/// earlier versions' applications as a set; and what later tasks read of every version's
+/// actions: the latest application's version with the version and the finding of the latest read
+/// behind it that stated one, whether an application of unknown end stands with no later
+/// version's install returned, and whether an entry of unknown end stands so or with no such
+/// read behind it; and whose answer counted.
 fn outline(record: &Record, read_out: &str) -> String {
     let out: serde_json::Value = serde_json::from_str(read_out).expect("the read-out is JSON");
     if let Some(ended) = record.result() {
@@ -323,9 +328,29 @@ fn outline(record: &Record, read_out: &str) -> String {
         let installed = v["installed_at"].is_string();
         format!("{} {installed}", v["cause"])
     });
+    let latest = actions.iter().rposition(|a| a["kind"] == "apply");
+    let stated = |from: usize| {
+        let read = |a: &&serde_json::Value| a["kind"] == "verify" && !a["found"].is_null();
+        let read = actions[from..].iter().rev().find(read);
+        read.map(|a| format!("{} {}", a["version"], a["found"]))
+    };
+    let applied = latest.map(|at| (actions[at]["version"].to_string(), stated(at)));
+    let unknown = |a: &serde_json::Value| a["outcome"] == "unknown";
+    let unfenced = |a: &serde_json::Value| {
+        let later = |v: &serde_json::Value| v["version"].as_u64() > a["version"].as_u64();
+        let fences = |v: &serde_json::Value| later(v) && v["installed_at"].is_string();
+        a["kind"] == "apply" && unknown(a) && !versions.iter().any(fences)
+    };
+    let mut entries = actions.iter().enumerate();
+    let owed = entries.any(|(at, a)| unknown(a) && (unfenced(a) || stated(at).is_none()));
     format!(
-        "{} {} {} {version:?}\n{}\n{kinds}\n{before:?}",
-        out["state"], out["holder"], out["authority_version"], out["open"],
+        "{} {} {} {version:?}\n{}\n{kinds}\n{before:?}\n{applied:?} {} {owed} {:?}",
+        out["state"],
+        out["holder"],
+        out["authority_version"],
+        out["open"],
+        actions.iter().any(unfenced),
+        record.answered_by()
     )
 }
 
