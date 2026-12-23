@@ -17,6 +17,10 @@ temporalio-client = { version = "1.4.0", default-features = false, features = ["
 temporalio-common = "1.4.0"
 temporalio-macros = "1.4.0"
 temporalio-sdk = { version = "1.4.0", default-features = false }
+# Each workflow task keeps its own time on a replay (issue #236): with the default the core can replay
+# two tasks as one, at the later one's time. No code names the crate; it stands for this feature alone,
+# at the exact version that temporalio-sdk takes, and moves with that pin at each upgrade.
+temporalio-sdk-core = { version = "=0.13.0", default-features = false, features = ["disable_workflow_task_chunking"] }
 temporalio-workflow = "1.4.0"
 tokio = { version = "1.54.2", features = ["macros", "rt-multi-thread", "signal", "time"] }
 

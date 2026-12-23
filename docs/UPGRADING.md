@@ -49,6 +49,21 @@ to the successor, and the request's fails the update at its open stage, which a 
 `application` for an assignment behind one. An answer sent meanwhile counts from that task, where
 the duty still waits for it.
 
+A run's replay rule is fixed at its first completed workflow task (issue 236). A build ahead of that
+change, v0.1.0 among them, can replay two workflow tasks as one, at the later one's time, on one
+pass over a history and apart on the next, so the record can rule on one answer at two times. This
+build has the engine's library keep each task's own time, and the library records that in the
+history as the run's first task completes. Each later worker follows what stands there, of this
+build or of an earlier one: v0.1.0 holds the same library, which reads the record though it writes
+none. So an update that began under an earlier build keeps that build's rule for its life, also
+under a worker of this build, and can still stop for good, as the README has it ("Operating a
+worker", item 8); an update that began under this build keeps its tasks' own times on the way back
+as well; and an update that has stopped stays stopped under either build. Neither direction lifts
+the rule above: open updates end under the build that started them ahead of the other build's first
+poll, in the move and in its rollback. The stack case
+`limit_an_update_keeps_the_replay_rule_of_the_build_that_began_it` crosses one update each way
+between the head and its base.
+
 An update with a failed attempt does not replay across the merge
 `2b6eb88bc61e66b428e26b524d20dc90c57dcf52` (pull request 140, issue 135), in neither direction:
 one whose history holds an install, an application or a read that ended `failed`, with the next
@@ -171,7 +186,9 @@ above 0 at the rehearsal's step 12, since the head reads out no duty that v0.1.0
 closed at a failed application, and at its run back, at its step 6, a crossing: the worker of v0.1.0
 that takes the update behind the transfer reads the target ahead of no further application and
 waits for the successor's answer, so `request` ends at no status 0 inside the request's deadline,
-with no failed workflow task; the replay's case passes on that pair. A third kind on that pair
+with no failed workflow task; the replay's case passes on that pair. The case that crosses a replay
+rule (`tests/stack/joined_tasks.rs`) fails there at its transfer, which crosses neither way (step
+5 below). A third kind on that pair
 ends with a failed workflow task, and the stage as it stands does not run it: an update that one
 of the two builds moved over an open application or an open verification and that the other then
 took, as above. The stage's two-build case, which is the replay's, moves no update over an open
