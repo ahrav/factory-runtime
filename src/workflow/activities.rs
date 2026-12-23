@@ -972,9 +972,14 @@ fn holder_directory(instruction: &Path) -> Result<(), ActivityError> {
 }
 
 /// The activity reports a non-retryable failure if `dir`, read without following a link, is a
-/// link, and a retryable one where that look fails.
+/// link; where that look fails, [`curable`] tells whether it is tried again.
 fn refuse_link(dir: &Path) -> Result<(), ActivityError> {
-    link_at(dir)?.map_or(Ok(()), Err)
+    match link_at(dir) {
+        Err(e) if !curable(&e) => Err(ActivityError::application(
+            ApplicationFailure::non_retryable(e),
+        )),
+        looked => looked?.map_or(Ok(()), Err),
+    }
 }
 
 /// The non-retryable failure of a `dir` that is a link, read without following it; `None` where
@@ -1252,14 +1257,21 @@ mod tests {
         ];
         let tried: Vec<bool> = kinds.into_iter().map(|e| handed(classified(e))).collect();
         assert_eq!(tried, [false, false, true]);
-        // The test expects a 4096-byte path component to trigger a terminal `lay_instruction`
-        // error.
+        // A 4096-byte path component ends the laying, an application's take and the reply at once,
+        // also where the look for a link at `assignments` or `holds` is what meets it. Rejects a
+        // failed look handed on as an error that is tried again whatever its kind.
         let dir = std::env::temp_dir().join(format!("factory-runtime-long-{}", std::process::id()));
         fs::create_dir(&dir).unwrap();
         let request = request_in(&dir, &format!("{}/result.json", "a".repeat(4096)));
-        let laid = lay_instruction(&request, "ada", 1).expect_err("a name too long");
+        let ends = [
+            lay_instruction(&request, "ada", 1).map_err(classified),
+            assigned(&request, "ada", 1),
+            taken(&request, None).map(drop),
+            replied(&request, &completed()),
+        ];
         fs::remove_dir_all(&dir).unwrap();
-        assert!(!handed(classified(laid)), "a name too long is tried again");
+        let tried = ends.map(|end| handed(end.expect_err("a name too long")));
+        assert_eq!(tried, [false; 4], "a name too long is tried again");
     }
 
     /// A result's directory at the boundary of the longest path that the runner derives under a
