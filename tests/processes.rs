@@ -1210,6 +1210,9 @@ fn the_runner_passes_the_instruction_and_returns_the_evidence() {
 /// A writer that still holds the path of a removed attempt directory must not find a later
 /// run's files there: the numbers go on past the highest that stands, not into a gap. Two gaps
 /// below the highest tell this apart from the lowest free number and from a count of entries.
+/// Three directories laid by hand, the highest of them neither the first nor the last made, tell
+/// it apart from the number of the listing's first or last entry, which leaves a free number
+/// below the highest.
 #[test]
 fn an_attempt_after_a_removed_one_takes_a_number_past_the_highest() {
     let dir = TempDir::new();
@@ -1222,6 +1225,11 @@ fn an_attempt_after_a_removed_one_takes_a_number_past_the_highest() {
     assert_eq!(evidence, dir.path().join("attempt-5/evidence.md"));
     assert!(!dir.path().join("attempt-1").exists());
     assert!(!dir.path().join("attempt-3").exists());
+    for made in [7, 12, 9] {
+        fs::create_dir(dir.path().join(format!("attempt-{made}"))).unwrap();
+    }
+    let evidence = run(&["cp"], "# Copy\n", dir.path()).expect("the run passes");
+    assert_eq!(evidence, dir.path().join("attempt-13/evidence.md"));
 }
 
 #[test]
@@ -2439,6 +2447,23 @@ fn a_command_that_prints_past_the_logs_bound_is_stopped_there() {
         let pid = fs::read_to_string(dir.path().join(name)).expect("the process's id");
         ends(pid.trim(), name);
     }
+}
+
+/// A log of exactly 16,777,216 bytes is inside the bound, which the contract's part 5 states as
+/// "more than": the command fills its log to that length, the runner's line counted, rests for
+/// five looks of the runner's and passes. Rejects a runner that stops a command whose log holds
+/// the bound and no byte more.
+#[test]
+fn a_command_whose_log_holds_the_bound_and_no_more_runs_on() {
+    let dir = TempDir::new();
+    let script = r#"log=${1%/*}/output.log; head -c $((16777216 - $(wc -c <"$log"))) /dev/zero
+        sleep 0.5; echo Filled. >"$1""#;
+    let (stage, limit) = (dir.path().join("stage"), Duration::from_secs(5));
+    let ended = update::run(&words(script), "# Fill\n", &stage, limit, (0o600, 0o700));
+    let log = fs::metadata(stage.join("attempt-1/output.log")).expect("the log stands");
+    assert_eq!(log.len(), 16_777_216);
+    let evidence = ended.expect("a log of the bound's length stops no command");
+    assert_eq!(evidence, stage.join("attempt-1/evidence.md"));
 }
 
 /// A command whose leader a signal ends inside the limit, while a process of its group is at
