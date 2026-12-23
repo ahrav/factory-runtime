@@ -796,14 +796,17 @@ async fn the_whole_run_completes_behind_the_owners_one_answer() {
         !case.answer(id, "ada", until).await.success(),
         "an answer to the closed update was taken"
     );
-    // The first answer's line, on the standard output, says that the server took it and where
+    // The first answer's line, on the standard output, says that the server took it, which is not
+    // yet that it counts, and names the command that shows its verdict, and where
     // to read whose answer counted; the refusal behind the update's end, on the standard error,
     // names the namespace and how the update stands, where the library names its type for an
     // update.
-    let took = "request dashboard-update-1: the server took the answer of ada; it counts where \
-                ada is the duty's present holder at the first version that it held and its \
-                assignment is open when a worker's task reads it, and the result's answered_by \
-                names whose answer counted\n";
+    let took = "request dashboard-update-1: the server took the answer of ada, which is not yet \
+                that it counts: it counts where ada is the duty's present holder at the first \
+                version that it held and its assignment is open when a worker's task reads it; \
+                behind that, `factory-runtime record --request dashboard-update-1 --out -` shows \
+                it under `answers`, counted or refused with its reason, and the result's \
+                answered_by names whose answer counted\n";
     assert_eq!(case.out("answer-ada"), took);
     let ended = format!(
         "factory-runtime: no answer was delivered to request {id}: the namespace {} holds no \

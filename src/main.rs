@@ -140,7 +140,9 @@ another update holds, or under a hold that an ended update left, starts nothing 
 holder or the hold's file to remove, and one whose id's instruction stands beside the result
 starts nothing. Beside the result, the files of a failed application or verification stand
 under runs/<id>/, and any instruction that a failed assignment laid under assignments/.
-answer: prints that the server took the answer; the result's answered_by names whose answer
+answer: status 0 and its line say that the server took the answer, and not that the answer
+counts. Once a worker's task has read it, factory-runtime record --request <id> --out - shows it
+under answers, counted or refused with its reason; the result's answered_by names whose answer
 counted.
 transfer: ends at 0 where the record took the next version and its holder, at 1 where the
 update or the server refused it or no open update of the id stands, and at 3 where no outcome
@@ -1222,8 +1224,8 @@ fn reasons(request: &Request, stage: Stage, effect: Option<Effect>) -> String {
 
 /// Sends one answer in the name `name`, naming the authority version `authority` where given, to
 /// the update of the request `id`. The server's taking it completes nothing: the record judges
-/// it, the result's `answered_by` names whose answer counted, and the line this prints on its
-/// standard output says so.
+/// it and keeps it with its verdict, the result's `answered_by` names whose answer counted, and the
+/// line this prints on its standard output says so, with the command that shows the verdict.
 async fn answer(id: &str, name: &str, authority: Option<u64>) -> Result<ExitCode, String> {
     check_id("id", id).map_err(|e| format!("--request: {e}"))?;
     let (target, client) = connect().await?;
@@ -1242,9 +1244,11 @@ async fn answer(id: &str, name: &str, authority: Option<u64>) -> Result<ExitCode
     say(
         io::stdout(),
         &format!(
-            "request {id}: the server took the answer of {name}; it counts where {name} is the \
-             duty's present holder at {at} and its assignment is open when a worker's task \
-             reads it, and the result's answered_by names whose answer counted"
+            "request {id}: the server took the answer of {name}, which is not yet that it counts: \
+             it counts where {name} is the duty's present holder at {at} and its assignment is \
+             open when a worker's task reads it; behind that, `factory-runtime record --request \
+             {id} --out -` shows it under `answers`, counted or refused with its reason, and the \
+             result's answered_by names whose answer counted"
         ),
     );
     Ok(ExitCode::SUCCESS)
