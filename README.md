@@ -11,7 +11,8 @@ the parts of the runtime built so far, and each release is cut as
 
 The tree holds these parts of the runtime: the seven commands of one dashboard update with its
 record, its transfer, and its checkpoint's export and reader, the two commands of a namespace's
-allocation, the request, result, record, holders and limits' files, the checkpoint's layout, the
+allocation, the read of a namespace's open updates, the request, result, record, holders and
+limits' files, the checkpoint's layout, the
 local process runner, and the local stack with its checks; no command resumes a duty from a
 checkpoint yet. The sections
 "What the runtime owns" and "Design" state what the runtime is built toward, and
@@ -1038,6 +1039,58 @@ there, it takes 600 less them.
 An ACL on the request file leaves the read-out its owner's bits alone, unless the directory of
 `--out` holds a default ACL, as above.
 
+### Every open update in one read
+
+    factory-runtime updates [--prefix <text>]
+
+`updates` prints one JSON object a line for each open update of the namespace, from the engine's
+own record alone: it asks no worker, so it answers with every worker stopped, and it changes
+nothing. With `--prefix` the engine lists only the updates whose id begins with `<text>`. A line
+holds the update's `id`, its `accepted_at` as the record gives it, which is the update's first start
+also behind a reset through the engine's own tools, and `pending`, what the engine
+holds for the update that is not done. An item of `pending` has:
+
+- `kind`: `task` for the update's own next step, which reads its answers and its timers, or the
+  runtime's work by its word: `lay`, `resolve`, `install`, `apply`, `verify` or `reply`; `other`
+  is work that a worker of another build added.
+- `taken`: whether a worker holds it, as the engine counts it: a killed worker holds its item
+  until the engine ends that attempt.
+- `at`: when a task was scheduled; for the runtime's work, when the attempt that a worker holds
+  started, or else when the next attempt is due, which lies ahead between two attempts.
+- `attempt` and `last_failed`, on the runtime's work alone: which of the engine's tries of this one
+  item it is, and whether the try before it failed. The engine tries a `lay`, a `resolve` and a
+  `reply` again; each run of an `install`, an `apply` or a `verify` is an item of its own, so
+  these read 1 and false there, also behind a run that failed. `record` counts those runs in its
+  `actions`, each with how it ended.
+
+The last line holds `updates`, the count of the lines ahead of it; `polled_at`, when a worker last
+asked the engine for a task, or `null`; and `read_at`, the moment of the read by the host's clock.
+A read with no last line is a part, whatever its status. An operator's seven questions of many
+open updates, with what answers each:
+
+1. Which updates are open, and since when: each line, by its `accepted_at`.
+2. What each waits on: `pending` names the runtime's own work, or a `task` that no worker has
+   taken. An empty `pending` means that the update waits for an answer or a timer, and `record`
+   says which; a timer that fired with no worker shows as a `task` that no worker has taken. An
+   update or an activity that was paused through the engine's own tools is listed as any other, and
+   no line says that it is paused.
+3. Whose move it is, and under which version: `record`.
+4. Since when it waits so: the item's `at`.
+5. What takes effect next: `record`.
+6. What stands still out of course: an item with `taken` false whose `at` has passed, and a `lay`,
+   a `resolve` or a `reply` with an `attempt` above 1 and `last_failed` true. An install, an
+   application or a verification that failed before shows in `record` alone.
+7. Whether a worker polls: `polled_at`. One poll stands for up to a minute, so `null` or a moment
+   older than that suggests that no worker waits for a task: the engine reports the polls of one
+   part of its queue, so a worker that polls another part leaves that moment as it stood. A recent
+   one does not tell that one polls now.
+
+The read is a scan and no snapshot: an update that starts or ends meanwhile may be missed, and so
+may one that started a moment ahead of the read, since the engine's list trails its record of a
+start. A last line tells that the list was read to its end. The read ends at the first line that
+standard output does not take, with no last line. Its
+statuses stand in part 7 of [docs/contract/v0.md](docs/contract/v0.md).
+
 ## The export of a checkpoint
 
     factory-runtime export --request dashboard-update-1 --to checkpoint
@@ -1290,6 +1343,7 @@ states no value.
 - The bytes of a result that `request` reads at the result's path: part 6, "`request`".
 - The seconds that `request` waits for its update: part 6, "`request`".
 - A limits' file's `spare_seconds`: part 10.
+- The seconds of each call of `updates` and how many updates it asks about at once: part 7.
 - The call timeout of `transfer` and the count of transfers of one duty: part 6, "`transfer`",
   and "The authority version and the transfer" above.
 - The call timeout of `record`: part 6, "`record`", and "The record" above.
@@ -1372,7 +1426,9 @@ needs the programs of the last two of the prerequisites below, `mkfifo` and `set
 - a second request on the result's path of an open one;
 - two requests on one path at one moment;
 - holds that an ended update or an unknown id left;
-- a checkpoint exported at each safe pause and refused over the running application.
+- a checkpoint exported at each safe pause and refused over the running application;
+- fifty open updates and six closed ones read by `updates`, beside the namespace's allocation,
+  with a worker and with every worker killed.
 
 The cases of the authority version:
 
