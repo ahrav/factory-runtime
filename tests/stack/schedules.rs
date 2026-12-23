@@ -3,7 +3,7 @@
 //! engine, by a gate file, for a process's end, or for its worker's stop as the operating system
 //! reports it, inside the request's deadline from its start, and takes no made delay.
 
-use super::effect::{completed_once, entries, entry};
+use super::effect::{completed_once, entries, entry, OWN_WORKER};
 use super::record::read_out;
 use super::replay::reset;
 use super::*;
@@ -94,7 +94,7 @@ exit \"$status\"
 }
 
 /// A made applier: it records its process id, appends the line with no look, writes its
-/// evidence and notes it, then, once, stops its worker (SIGSTOP) by the id the case recorded,
+/// evidence and notes it, then, once, stops its worker (SIGSTOP) by [`OWN_WORKER`],
 /// waits until each of the worker's threads reads stopped, notes it and ends. Without that wait
 /// the worker could still see its applier end, since kill(2) returns ahead of the stop.
 fn stopping() -> String {
@@ -109,8 +109,8 @@ printf -- '- %s (request %s)\\n' \"$(field change \"$1\")\" \"$(field request \"
 printf '# Application\\n\\nAppended the line.\\n' >\"$2\"
 echo \"apply $(field authority \"$1\") appended\" >>order
 [ ! -e stopped ] || exit 0
+{OWN_WORKER}own_worker
 : >stopped
-worker=$(cat worker.pid)
 kill -STOP \"$worker\"
 stopped() {{
     for stat in /proc/\"$worker\"/task/*/stat; do
@@ -682,6 +682,7 @@ async fn the_worker_killed_between_an_effects_end_and_its_acknowledgement_reads_
 
     case.instruction(id, "ada", until).await;
     case.answer_as(id, "ada", 1, until).await;
+    case.signalled("stopped", until).await;
     case.order(&KILLED[..2], until).await;
     let applier = fs::read_to_string(case.path("applier.pid")).expect("the applier's id");
     ended(applier.trim(), until).await;
