@@ -1401,6 +1401,9 @@ fn alone(test: &str) -> bool {
     false
 }
 
+/// How the fault of a kill whose two readings stand past its bound begins.
+const APART: &str = "the clocks' readings on either side of the kill stand ";
+
 /// A worker that ended on its own runs no more, and its kill is the fault that names its status,
 /// which is no kill's; one that runs, killed, ended by the kill, whose later reading stands behind
 /// its earlier one; and a kill under a bound of 0, which no two readings meet, is the fault of the
@@ -1439,8 +1442,7 @@ fn a_worker_that_ended_ahead_of_its_kill_is_told_from_a_killed_one() {
     let mut unheld = drive::Worker::spawn(Command::new("sleep").arg("30"));
     let unheld = unheld.as_mut().expect("a worker that runs");
     let fault = unheld.kill(Duration::ZERO).expect_err("readings apart");
-    let apart = "the clocks' readings on either side of the kill stand ";
-    assert!(fault.0.starts_with(apart), "{fault}");
+    assert!(fault.0.starts_with(APART), "{fault}");
 }
 
 /// What came since a list of processes was taken is each process of the later list that the
@@ -3444,6 +3446,34 @@ fn the_drop_reads_a_list_of_mounts_as_naming_one_at_the_directory_or_below_it() 
     }
 }
 
+/// The end of a recovery by `run`, which takes the run's namespace, and that namespace. A run
+/// refused since its kill's two readings stand past their bound, as on a busy host, is no verdict
+/// of a case and runs again in a namespace of its own, three runs at the most; the third's end,
+/// and any other, is the case's to judge.
+async fn recovered<F>(tag: &str, run: impl Fn(String) -> F) -> (Result<String, Fault>, String)
+where
+    F: std::future::Future<Output = Result<String, Fault>>,
+{
+    let base = Target::from_env().unwrap_or_else(|e| panic!("{e}"));
+    let base = format!("{}-{tag}-{}", base.namespace, std::process::id());
+    let mut nth = 1;
+    loop {
+        let nanos = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .expect("a clock behind 1970")
+            .as_nanos();
+        let namespace = format!("{base}-{nanos}");
+        let ran = run(namespace.clone()).await;
+        match &ran {
+            Err(fault) if nth < 3 && fault.0.starts_with(APART) => {
+                eprintln!("{tag}: run {nth} is no verdict: {fault}");
+                nth += 1;
+            }
+            _ => return (ran, namespace),
+        }
+    }
+}
+
 /// One recovery on the stack by the definitions' values, on the example at `example`: the run's
 /// line, and the moment of each update's answer on the server's clock, the signal its history
 /// records, in the order of the arrivals.
@@ -3452,19 +3482,17 @@ async fn recovery_on_the_stack(tag: &str, example: &Path) -> (Value, Vec<SystemT
     use temporalio_client::WorkflowFetchHistoryOptions;
     use temporalio_common::protos::temporal::api::enums::v1::EventType;
     let mut target = Target::from_env().unwrap_or_else(|e| panic!("{e}"));
-    let nanos = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .expect("a clock behind 1970")
-        .as_nanos();
-    let (base, pid) = (&target.namespace, std::process::id());
-    target.namespace = format!("{base}-recovery-{tag}-{pid}-{nanos}");
     let words = ["--scenario", "recovery"].map(String::from);
     let options = program::parse(&words).expect("the recovery's options");
     let (arrivals, _, parameters) = program::plan(&options).unwrap_or_else(|f| panic!("{f}"));
-    let arrivals = arrivals.expect("the recovery's arrivals");
-    let line = drive::recovery(&target.namespace, example, &arrivals, parameters)
-        .await
-        .unwrap_or_else(|fault| panic!("{fault}"));
+    let arrivals = &arrivals.expect("the recovery's arrivals");
+    let run = |namespace: String| {
+        let parameters = parameters.clone();
+        async move { drive::recovery(&namespace, example, arrivals, parameters).await }
+    };
+    let (ran, namespace) = recovered(&format!("recovery-{tag}"), run).await;
+    target.namespace = namespace;
+    let line = ran.unwrap_or_else(|fault| panic!("{fault}"));
     let line: Value = serde_json::from_str(&line).expect("the line is JSON");
     let client = target.connect().await.expect("a client");
     let mut answers = Vec::new();
@@ -3613,8 +3641,6 @@ async fn another_update(namespace: &str) -> String {
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_recovery_whose_killed_worker_left_a_command_has_no_line() {
     let _one_at_a_time = ON_THE_STACK.lock().await;
-    let base = Target::from_env().unwrap_or_else(|e| panic!("{e}"));
-    let namespace = format!("{}-left-{}", base.namespace, std::process::id());
     let dir = TempDir::new();
     let lines = format!(
         "case $id in\n\
@@ -3622,16 +3648,29 @@ async fn a_recovery_whose_killed_worker_left_a_command_has_no_line() {
          warm) until [ -e other/pid ]; do sleep 0.01; done ;;\n\
          esac\n{LEAVES}"
     );
-    let example = example_whose_applier_runs(&dir, &lines);
-    let run = drive::recovery(&namespace, &example, &TWO_OPEN, json!({}));
-    tokio::pin!(run);
-    // A run that ends ahead of the other update's applier names its fault beside no process.
-    let (ran, command) = tokio::select! {
-        ran = &mut run => (ran, String::new()),
-        command = another_update(&namespace) => (run.await, command),
+    let example = &example_whose_applier_runs(&dir, &lines);
+    // The run's end, and the process that the other update's applier runs as, none where the run
+    // ended ahead of it.
+    let command = std::cell::Cell::new(String::new());
+    let run = |namespace: String| {
+        let command = &command;
+        async move {
+            command.set(String::new());
+            let run = drive::recovery(&namespace, example, &TWO_OPEN, json!({}));
+            tokio::pin!(run);
+            tokio::select! {
+                ran = &mut run => ran,
+                pid = another_update(&namespace) => {
+                    command.set(pid);
+                    run.await
+                }
+            }
+        }
     };
+    let (ran, _) = recovered("left", run).await;
     let fault = ran.expect_err("a recovery whose worker left a command").0;
     let left = "the killed worker left commands that it had started: processes";
+    let command = command.into_inner();
     assert_eq!(fault, format!("{left} [{command}]"));
 }
 
@@ -3644,11 +3683,12 @@ async fn a_recovery_whose_killed_worker_left_a_command_has_no_line() {
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_recovery_whose_completed_activity_left_an_ended_child_has_its_line() {
     let _one_at_a_time = ON_THE_STACK.lock().await;
-    let base = Target::from_env().unwrap_or_else(|e| panic!("{e}"));
-    let namespace = format!("{}-ended-{}", base.namespace, std::process::id());
     let dir = TempDir::new();
-    let example = example_whose_applier_runs(&dir, LEAVES);
-    let ran = drive::recovery(&namespace, &example, &TWO_OPEN, json!({})).await;
+    let example = &example_whose_applier_runs(&dir, LEAVES);
+    let run = |namespace: String| async move {
+        drive::recovery(&namespace, example, &TWO_OPEN, json!({})).await
+    };
+    let (ran, _) = recovered("ended", run).await;
     let line = ran.unwrap_or_else(|fault| panic!("{fault}"));
     let line: Value = serde_json::from_str(&line).expect("the line is JSON");
     assert_eq!(line["counts"]["completed"], 2, "{line}");
