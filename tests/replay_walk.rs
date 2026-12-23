@@ -49,9 +49,11 @@
 //! walk's own two; the texts that the driver hands the record for an end with no report, a
 //! failed laying and a failed resolution; a laying that the engine ended at its bound; two ends
 //! of activities in one task, two answers in one task, a message that changes nothing beside
-//! another input; a message in the first task; a task at a time between two due moments; a
-//! second transfer taken on one course; courses that differ only in what the outline leaves
-//! out; a transfer that the validator refuses at the door.
+//! another input; a message in the first task; a cancel request of the update; an answer that
+//! names a version that no longer stands, and the reader of an answer's payload; a task at a time
+//! between two due moments, and one at a later timer's due moment with the next one passed over;
+//! a second transfer on one course, one that its handler would refuse among them; courses that
+//! differ only in what the outline leaves out; a transfer that the validator refuses at the door.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -836,7 +838,9 @@ fn timers_alone(wrote: &str, gave: &str) -> bool {
 
 /// Replays `trace` under this build: each line's task from the state this build reached by
 /// the same inputs. Behind a difference of commands the node is not reached, as a worker fails
-/// the task there; behind a difference of a text the replay goes on, as a worker does, and a
+/// the task there; nor behind a timer's other length, which is the replay's own choice, since
+/// the client library checks no timer's duration and a worker goes on. Behind a difference of a
+/// text the replay goes on, as a worker does, and a
 /// later difference of the same kind on the same course is not counted again.
 fn replay(trace: &str) -> Replayed {
     let mut nodes = HashMap::from([(0, Node::accepted(true)), (1, Node::accepted(false))]);

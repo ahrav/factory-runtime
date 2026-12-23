@@ -34,12 +34,17 @@ What is unheld:
   kept line in the same commit. No field of a line carries a cancel or a marker,
   so the cancel of a timer that the record stopped naming passes.
 - The recorded course takes no item at its bound, no timer started again and no
-  failed reply. Four things of the model are held by no value from outside it:
+  failed reply. These things of the model are held by no value from outside it:
   the time to an activity's bound, since the case compares activities by name; a
   wait that the record stopped naming, since a history shows commands and no
   waits; a fired timer that is never forgotten, since the course starts no timer
-  again; and an install that the first task starts from the acceptance's record,
-  since the walk gives no first task with a message.
+  again; an install that the first task starts from the acceptance's record,
+  since the walk gives no first task with a message; and the text of a
+  transfer's outcome and the walk's copy of the validator, since the case
+  compares commands.
+- A line carries what the record names of an activity and the time to its bound,
+  and neither its input, its retry policy nor its heartbeat timeout, so a change
+  of one of these alone moves no digest.
 - A changed reader of a start's input passes: the walk reads its own two
   requests.
 - The rest of what the walk does not reach stands in the head comment of its
