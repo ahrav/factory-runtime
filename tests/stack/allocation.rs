@@ -6,6 +6,7 @@
 //! expectation comes from the commands' statuses and printed lines, the read-out's file and its
 //! mode, texts written here by hand and the allocation's history as the client reads it.
 
+use super::replay::EARLIER;
 use super::transfer::time_of;
 use super::*;
 use factory_runtime::update::rfc3339;
@@ -647,10 +648,6 @@ async fn an_allocation_on_the_duties_queue_is_read_there_and_stops_no_duty() {
     let ended = worker.wait(Instant::now() + Duration::from_secs(20)).await;
     assert!(ended.success(), "the worker ended with {ended}");
 }
-
-/// The variable that names the earlier build's program, which `./check.sh` hands the two-build
-/// case.
-const EARLIER: &str = "FACTORY_RUNTIME_REPLAY_PROGRAM";
 
 /// A read of the allocation leaves a worker of an earlier build at work. The head's worker takes
 /// a first change and stops at its TERM. A worker of the earlier build that `./check.sh` hands,
