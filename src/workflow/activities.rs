@@ -2353,6 +2353,9 @@ mod tests {
                     super::lay(&path, &own, version, &|| 0o640).unwrap();
                 }
                 let laid = fs::metadata(&path).unwrap().permissions().mode() & 0o7777;
+                // The second version's bytes stand, under a list that a plain file of 640 lacks.
+                assert_eq!(fs::read_to_string(&path).unwrap(), own(2));
+                rustix::fs::getxattr_query(&path, "system.posix_acl_access").unwrap();
                 let text = fs::read_to_string(dir.join("request.json")).unwrap();
                 let unasked = lent(crate::update::modes(
                     &dir.join("request.json"),
