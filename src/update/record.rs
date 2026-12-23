@@ -1765,6 +1765,8 @@ impl Record {
     }
 
     /// How a closed record ended, in words; none where a stage is open or the reply is.
+    /// An unread effect is [`crate::checkpoint::next`]'s to name. Where no install behind a resume
+    /// returned or was refused, nothing read the target since, and the words say so.
     pub fn ended(&self) -> Option<String> {
         let stale = self.resumed().filter(|_| self.opened.is_none());
         let unread = match &stale {
@@ -2742,13 +2744,15 @@ pub fn open(record: &Record) -> Vec<Open> {
 /// `open`, and, while the duty is open, each action that reads `unknown` owes nothing by the
 /// writer's own test, `Record::owed`, by which a duty that ends over it does not close: a read
 /// behind it stated the change present or absent, and a later version's install fences it where it
-/// is an application. A closed duty whose reply has ended owes nothing on an earlier attempt.
+/// is an application. A closed duty whose reply has ended, or that a resume ended with no reply,
+/// owes nothing on an earlier attempt.
 /// A safe pause's timers are the request's deadline and the duty's deadline alone. The timer of
 /// a next attempt on the target is no deadline's: a record that keeps it open stands at no safe
 /// pause, and the refusal names that timer, the attempt's kind and its due moment (issue 135).
 /// A laying whose tries the engine ended at their bound is still named: its record stands at no
 /// safe pause until a task reads the deadline that bounds them or stops naming it (issue 154).
-/// An install that spent its attempts waits for nothing. The refusal names the close, the first
+/// An install that spent its attempts waits for nothing. The refusal names the close, with what its
+/// install's end without a return leaves of this record, the first
 /// other item the record keeps open, or the first action that reads `open` or owes.
 pub fn safe_pause(record: &Record) -> Result<(), String> {
     if let Some(Opened::Closing(stage)) = &record.opened {

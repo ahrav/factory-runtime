@@ -1028,7 +1028,9 @@ own record alone: it asks no worker, so it answers with every worker stopped, an
 nothing. With `--prefix` the engine lists only the updates whose id begins with `<text>`. A line
 holds the update's `id`, its `accepted_at` as the record gives it, which is the update's first start
 also behind a reset through the engine's own tools, and `pending`, what the engine
-holds for the update that is not done. An item of `pending` has:
+holds for the update that is not done. For a duty that `resume` started, `accepted_at` is the start
+of the workflow that the resume started; its record keeps the first acceptance, which `record`
+prints and from which both deadlines count. An item of `pending` has:
 
 - `kind`: `task` for the update's own next step, which reads its answers and its timers, or the
   runtime's work by its word: `lay`, `resolve`, `install`, `apply`, `verify` or `reply`; `other`

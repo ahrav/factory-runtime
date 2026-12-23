@@ -439,8 +439,11 @@ returned, the duty ended with no reply: the line names the refused version, and 
 record holds no result and that none follows from that installation
 (`resume::a_refused_install_of_the_raised_version_closes_with_no_reply_and_next_says_which`).
 Where no install behind the resume had returned by the request's deadline, and none was refused,
-the duty ended so as well, and the line says that
-(`resume::a_resume_whose_installs_all_failed_takes_no_further_version_and_ends_with_no_reply`).
+the duty ended so as well, and the line says that, and that the target is read ahead of any
+further request, since no read of it stands behind the resume
+(`resume::a_resume_whose_installs_all_failed_takes_no_further_version_and_ends_with_no_reply`;
+`resume::a_resumed_duty_that_ended_with_no_reply_is_exported_and_next_reads_its_set_back`, for
+both ends behind an export).
 Else the reply ended without a result: the line says that the record holds none, since the reply
 ended without one, and names no cause. It says so also where a file stands at the result's
 path, since a reply can publish its file and end with no acknowledgement of it; the operator
@@ -481,7 +484,12 @@ laying, an application, a verification and a reply, by the export's function). T
 duty that the request's deadline ends over its application reads `closing` until its close's read
 fixes the result, or its close's install ends without returning, which fixes `unread` with no read;
 the duty is then `closed`, and at a safe pause once its reply has ended
-(`none_over_an_unread_effect_says_that_the_target_is_read_first`). Both refuse a closing duty with
+(`none_over_an_unread_effect_says_that_the_target_is_read_first`). For a resumed duty the line tells
+that second end by the record: where no install behind the resume has returned it ends the duty with
+no result and no reply, and else, where the duty closes at the assignment, it fixes the failed
+assignment with nothing stated of the target
+(`resume::a_resumed_duty_that_closes_is_refused_with_what_its_closes_install_can_still_end_in`).
+Both refuse a closing duty with
 the close named
 (`an_export_across_a_change_outside_a_safe_pause_or_of_a_missing_file_leaves_nothing`;
 `a_record_outside_a_safe_pause_is_refused_with_the_open_item_named`, by `next`). A record that

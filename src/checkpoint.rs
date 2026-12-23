@@ -275,7 +275,8 @@ pub fn check(dir: &Path) -> Result<Record, String> {
 /// speaks of the read-out: where the reply ended with no result,
 /// the read-out holds none, and the line says so, with no cause and nothing of the disk; where the
 /// target refused the version that a resume raised, or no install behind a resume had returned by
-/// the request's deadline, the read-out holds none either, and the line says which. Where the
+/// the request's deadline, the read-out holds none either, and the line says which in the words of
+/// [`Record::ended`]. Where the
 /// duty failed with its effect unread, the line says so and that the target is read ahead of any
 /// further request. The line
 /// `revision:` gives the target's revision, or that none was read, and one line `open:` follows
