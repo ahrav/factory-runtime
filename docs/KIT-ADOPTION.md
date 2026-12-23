@@ -71,6 +71,10 @@ the store. A delivery records its release under a per-kit lock before writing
 the subscribers' targets. A new subscriber takes that release on its next
 inspection by the worker. The same inspection repairs a missed delivery.
 A retry of that release also repairs any targets the first delivery missed.
+Pin and inspect consult the store release even if a delivery stopped before
+writing a subscriber's target. When a later release replaces it, the store
+carries the earlier ready time for subscribers still missing that target.
+A subscriber that has exercised the earlier release keeps its own clock.
 
 A complete newer release that fails the subscriber's contract or required
 checks still returns an error. Inspect shows its generation in `incompatible`.

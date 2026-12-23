@@ -567,3 +567,85 @@ exit 1
         assert_eq!(run_pin(&c.command("resolve", 0)), json!(BOTH));
     }
 }
+
+#[test]
+fn a_missed_release_keeps_its_deadline_across_replacement() {
+    use factory_runtime::deployment::{inspect, pin, reconcile, Subscription};
+    for interrupted in [false, true] {
+        let c = Campaign::new();
+        let laggard = Subscription {
+            campaign: "late".into(),
+            kit: "editor".into(),
+        };
+        let dir = c.root.join("subscriptions/late/editor");
+        fs::create_dir_all(&dir).unwrap();
+        let policy = dir.join("policy.json");
+        let valid = r#"{"contract":"v1","checks":["read"]}"#;
+        fs::write(&policy, valid).unwrap();
+        let verifier = c.root.with_file_name("verify");
+        let now = SystemTime::now();
+        let mut first = c.release(1, READ);
+        first["ready_at"] = json!(rfc3339(now - Duration::from_secs(1200)));
+        assert!(distribute(&c, &first));
+        c.command("reconcile", 0);
+        assert!(reconcile(&c.root, &verifier, &laggard).unwrap().ready());
+        let old = pin(&c.root, &laggard).unwrap();
+        let prior = fs::read(dir.join("desired.json")).unwrap();
+        let mut next = c.release(2, BOTH);
+        let overdue = rfc3339(now - Duration::from_secs(900));
+        next["ready_at"] = json!(overdue);
+
+        if interrupted {
+            assert!(distribute(&c, &next));
+            // Restore the last subscriber file from before fan-out. The store
+            // release committed, but this subscriber write never finished.
+            fs::write(dir.join("desired.json"), prior).unwrap();
+        } else {
+            fs::write(&policy, "incomplete").unwrap();
+            assert!(!distribute(&c, &next));
+            fs::write(&policy, valid).unwrap();
+            assert!(pin(&c.root, &laggard).is_err());
+            let missed = inspect(&c.root, &laggard).unwrap();
+            assert!(missed.paused);
+            assert_eq!(missed.desired, 2);
+        }
+        c.command("reconcile", 0);
+        next["generation"] = json!(3);
+        next["ready_at"] = json!(rfc3339(now));
+        assert!(distribute(&c, &next));
+        // A current subscriber keeps its grace period, even though the
+        // lagging one still owes the second generation's work.
+        assert_eq!(c.inspect().oldest, rfc3339(now));
+        c.command("pin", 0);
+        let missed = inspect(&c.root, &laggard).unwrap();
+        assert_eq!(missed.desired, 3);
+        assert_eq!(missed.oldest, overdue);
+        assert!(missed.paused);
+        assert!(pin(&c.root, &laggard).is_err());
+        assert_eq!(run_pin(old.tree.to_str().unwrap()), json!(READ));
+        assert!(reconcile(&c.root, &verifier, &laggard).unwrap().ready());
+        assert_eq!(pin(&c.root, &laggard).unwrap().generation, 3);
+    }
+}
+
+#[test]
+fn a_wave_of_missed_writes_cannot_block_the_next_release() {
+    let c = Campaign::new();
+    // Five hundred maximum-length names plus a complete large release
+    // overflow a single deployment document if each name keeps its own clock.
+    for n in 0..500 {
+        let sub = c.root.join(format!("subscriptions/run{n:093}/editor"));
+        fs::create_dir_all(&sub).unwrap();
+        fs::write(sub.join("policy.json"), "incomplete").unwrap();
+    }
+    let names: Vec<_> = (0..231).map(|n| format!("read-assignment-{n}")).collect();
+    let mut checks = vec!["read"];
+    checks.extend(names.iter().map(String::as_str));
+    let mut release = c.release(1, &checks);
+    assert!(!distribute(&c, &release));
+    c.command("reconcile", 0);
+    release["generation"] = json!(2);
+    assert!(!distribute(&c, &release));
+    c.command("reconcile", 0);
+    assert_eq!(c.inspect().exercised, Some(2));
+}

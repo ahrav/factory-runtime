@@ -4,7 +4,7 @@ pub mod bundle;
 
 use crate::update::{check_id, parse_rfc3339, replace, rfc3339, run, sync, Durable};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, Error, ErrorKind, Read};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -272,9 +272,60 @@ fn selection(dir: &Path) -> io::Result<Selection> {
     Ok(optional(&dir.join("selection.json"))?.unwrap_or_default())
 }
 
-fn desired(dir: &Path, key: &Subscription) -> io::Result<Desired> {
-    let mut target: Desired = read(&dir.join("desired.json"))?;
-    target.validate(key)?;
+impl Desired {
+    fn next(
+        release: Release,
+        current: Option<Self>,
+        local: &Selection,
+        record: &Publications,
+    ) -> Self {
+        let mut oldest = release.ready_at.clone();
+        let seen = current.as_ref().map_or(0, |v| v.release.generation);
+        if let Some(last) = record.distributed.as_ref().filter(|v| seen < v.generation) {
+            oldest = oldest.min(last.ready_at.clone());
+            if let Some(at) = record.missed.get(&seen) {
+                oldest = oldest.min(at.clone());
+            }
+        }
+        let mut incompatible = None;
+        if let Some(previous) = current {
+            if local.exercised.as_ref() != Some(&previous.release) {
+                oldest = oldest.min(previous.oldest);
+                incompatible = previous.incompatible;
+            }
+        }
+        Self {
+            release,
+            oldest,
+            incompatible,
+        }
+    }
+}
+
+// A publisher may have stopped between the store write and this subscriber.
+// Pin and inspect must see the obligation even before a worker repairs the file.
+fn desired(root: &Path, dir: &Path, key: &Subscription, local: &Selection) -> io::Result<Desired> {
+    let record = publications(root, &key.kit)?;
+    let mut current = optional::<Desired>(&dir.join("desired.json"))?;
+    if let Some(seen) = &current {
+        seen.validate(key)?;
+    }
+    if let Some(latest) = &record.distributed {
+        require(
+            current.is_some() || *local == Selection::default(),
+            "missing previous publication",
+        )?;
+        if current
+            .as_ref()
+            .is_none_or(|v| v.release.generation <= latest.generation && &v.release != latest)
+        {
+            if let Some(seen) = &current {
+                latest.follows(&seen.release)?;
+            }
+            current = Some(Desired::next(latest.clone(), current, local, &record));
+        }
+    }
+    let mut target = current.ok_or_else(|| Error::new(ErrorKind::NotFound, "no release"))?;
     if !target
         .release
         .compatible(key, &read(&dir.join("policy.json"))?)?
@@ -291,6 +342,34 @@ fn desired(dir: &Path, key: &Subscription) -> io::Result<Desired> {
 struct Publications {
     distributed: Option<Release>,
     staged: Option<Release>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    missed: BTreeMap<u64, String>,
+}
+
+// All subscribers still on a given target missed the same subsequent
+// distributions. Keep one earliest clock per such generation. Zero means
+// no target yet. A later delivery retires clocks no subscriber still needs.
+fn missed(root: &Path, record: &Publications) -> io::Result<BTreeMap<u64, String>> {
+    let mut overdue = BTreeMap::new();
+    if let Some(last) = &record.distributed {
+        for entry in fs::read_dir(root.join("subscriptions"))? {
+            let Ok(campaign) = entry?.file_name().into_string() else {
+                continue;
+            };
+            let key = Subscription {
+                campaign,
+                kit: last.kit.clone(),
+            };
+            let Ok(dir) = key.dir(root) else { continue };
+            let seen =
+                read::<Desired>(&dir.join("desired.json")).map_or(0, |t| t.release.generation);
+            if seen < last.generation {
+                let at = record.missed.get(&seen).unwrap_or(&last.ready_at);
+                overdue.insert(seen, at.min(&last.ready_at).clone());
+            }
+        }
+    }
+    Ok(overdue)
 }
 
 fn publication_lock(root: &Path, kit: &str) -> io::Result<File> {
@@ -309,17 +388,18 @@ fn publications(root: &Path, kit: &str) -> io::Result<Publications> {
 
 // Hold the kit lock until each attempted subscriber write finishes. Save
 // the release first so a retry or a subscriber scan repairs partial delivery.
-fn record(root: &Path, release: &Release, distribute: bool) -> io::Result<()> {
+fn record(root: &Path, release: &Release, distribute: bool) -> io::Result<Publications> {
     let mut record = publications(root, &release.kit)?;
     if record.distributed.as_ref() == Some(release)
         || (!distribute && record.staged.as_ref() == Some(release))
     {
-        return Ok(());
+        return Ok(record);
     }
     if let Some(previous) = record.staged.as_ref().or(record.distributed.as_ref()) {
         release.follows(previous)?;
     }
     if distribute {
+        record.missed = missed(root, &record)?;
         record.distributed = Some(release.clone());
         record.staged = None;
     } else {
@@ -328,19 +408,23 @@ fn record(root: &Path, release: &Release, distribute: bool) -> io::Result<()> {
     save(
         &root.join(format!("publication-{}.json", release.kit)),
         &record,
-    )
+    )?;
+    Ok(record)
 }
 
-fn reconcile_target(root: &Path, dir: &Path, key: &Subscription) -> io::Result<Desired> {
+fn reconcile_target(
+    root: &Path,
+    dir: &Path,
+    key: &Subscription,
+    local: &Selection,
+) -> io::Result<Desired> {
     let _writer = publication_lock(root, &key.kit)?;
-    if let Some(latest) = publications(root, &key.kit)?.distributed {
-        let current = optional::<Desired>(&dir.join("desired.json"))?;
-        if current.is_none_or(|t| t.release.generation <= latest.generation && t.release != latest)
-        {
-            publish_release(root, key, latest, true)?;
-        }
+    let target = desired(root, dir, key, local)?;
+    let path = dir.join("desired.json");
+    if optional::<Desired>(&path)?.is_none_or(|v| v.release != target.release) {
+        save(&path, &target)?;
     }
-    desired(dir, key)
+    Ok(target)
 }
 
 /// Publish without waiting for an ongoing installation or restarting its
@@ -351,7 +435,7 @@ pub fn publish(root: &Path, key: &Subscription, file: &Path) -> io::Result<()> {
     let release = read(file)?;
     let _writer = publication_lock(root, &key.kit)?;
     require(
-        publish_release(root, key, release, false)?,
+        publish_release(root, key, release, None)?,
         "incompatible release",
     )
 }
@@ -360,27 +444,22 @@ fn publish_release(
     root: &Path,
     key: &Subscription,
     release: Release,
-    sealed: bool,
+    distributed: Option<&Publications>,
 ) -> io::Result<bool> {
     let dir = key.dir(root)?;
     let policy = read(&dir.join("policy.json"))?;
     let compatible = release.compatible(key, &policy)?;
-    let mut incompatible = None;
     let path = dir.join("desired.json");
-    let mut oldest = release.ready_at.clone();
     let local = selection(&dir)?;
-    if let Some(current) = optional::<Desired>(&path)? {
-        current.validate(key)?;
-        release.follows(&current.release)?;
-        if release == current.release {
-            if !sealed {
+    let current = optional::<Desired>(&path)?;
+    if let Some(previous) = &current {
+        previous.validate(key)?;
+        release.follows(&previous.release)?;
+        if release == previous.release {
+            if distributed.is_none() {
                 record(root, &release, false)?;
             }
-            return Ok(compatible && current.incompatible != Some(release.generation));
-        }
-        if local.exercised.as_ref() != Some(&current.release) {
-            oldest = oldest.min(current.oldest);
-            incompatible = current.incompatible;
+            return Ok(compatible && previous.incompatible != Some(release.generation));
         }
     } else {
         require(
@@ -388,29 +467,26 @@ fn publish_release(
             "missing previous publication",
         )?;
     }
-    if !compatible {
-        // Distribute already sealed the tree. For a single publication, a
-        // description without matching bytes must not stop a working caller.
-        if !sealed {
+
+    let staged;
+    let store = if let Some(store) = distributed {
+        store
+    } else {
+        if !compatible {
             let source = root.join("registry").join(&key.kit).join(&release.digest);
             require(
                 bundle::digest(&source)? == release.digest,
                 "bundle digest mismatch",
             )?;
         }
-        incompatible = Some(release.generation);
+        staged = record(root, &release, false)?;
+        &staged
+    };
+    let mut target = Desired::next(release, current, &local, store);
+    if !compatible {
+        target.incompatible = Some(target.release.generation);
     }
-    if !sealed {
-        record(root, &release, false)?;
-    }
-    save(
-        &path,
-        &Desired {
-            release,
-            oldest,
-            incompatible,
-        },
-    )?;
+    save(&path, &target)?;
     Ok(compatible)
 }
 
@@ -429,7 +505,7 @@ pub fn distribute(
     let registry = root.join("registry").join(&release.kit);
     bundle::prepare(tree, &registry, &release.digest)?;
     let _writer = publication_lock(root, &release.kit)?;
-    record(root, &release, true)?;
+    let published = record(root, &release, true)?;
     let mut outcomes = Vec::new();
     for entry in fs::read_dir(subscriptions)? {
         let entry = entry?;
@@ -450,7 +526,7 @@ pub fn distribute(
                 Ok(_) => {}
             }
             require(
-                publish_release(root, &key, release.clone(), true)?,
+                publish_release(root, &key, release.clone(), Some(&published))?,
                 "incompatible release",
             )?;
             Ok(true)
@@ -508,7 +584,7 @@ fn report(key: &Subscription, target: &Desired, local: &Selection) -> io::Result
 pub fn inspect(root: &Path, key: &Subscription) -> io::Result<Observation> {
     let dir = key.dir(root)?;
     let local = selection(&dir)?;
-    let mut observation = report(key, &desired(&dir, key)?, &local)?;
+    let mut observation = report(key, &desired(root, &dir, key, &local)?, &local)?;
     if !observation.paused {
         if let Some(active) = &local.active {
             if !active.compatible(key, &read(&dir.join("policy.json"))?)? {
@@ -533,7 +609,7 @@ pub struct PinnedRelease {
 pub fn pin(root: &Path, key: &Subscription) -> io::Result<PinnedRelease> {
     let dir = key.dir(root)?;
     let local = selection(&dir)?;
-    let target = desired(&dir, key)?;
+    let target = desired(root, &dir, key, &local)?;
     require(
         !report(key, &target, &local)?.paused,
         "kit update pending repair",
@@ -633,8 +709,8 @@ pub fn reconcile(root: &Path, verify: &Path, key: &Subscription) -> io::Result<O
     let dir = key.dir(root)?;
     let _writer = lock(&dir.join("installation.lock"))?;
     let path = dir.join("selection.json");
-    let target = reconcile_target(root, &dir, key)?;
     let mut local = selection(&dir)?;
+    let target = reconcile_target(root, &dir, key, &local)?;
     let mut resumed = local.active != local.exercised;
     let mut release = if resumed {
         local
@@ -750,5 +826,5 @@ pub fn observe(root: &Path, reader: &Path, key: &Subscription) -> io::Result<Obs
         local.used = Some(usage);
         save(&dir.join("selection.json"), &local)?;
     }
-    report(key, &desired(&dir, key)?, &local)
+    report(key, &desired(root, &dir, key, &local)?, &local)
 }
