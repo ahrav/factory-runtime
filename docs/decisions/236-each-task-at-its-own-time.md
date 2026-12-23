@@ -11,8 +11,9 @@ earlier build of the same library, which undoes no other difference between two 
 course that was crossed so completed under this change's own base. So it lifts the rule for no pair
 of builds that every open update ends under the build that started it. `docs/UPGRADING.md` states
 what an installation does about it, and the README's "Operating a worker" how a stopped update
-shows. No way for an operator to carry a stopped update on is decided: the runtime has no command
-for the engine's reset.
+shows. The operator's act for a stopped update is the engine's termination. No way to carry one on
+is promised: the runtime has no command for the engine's reset, and the project promises no outcome
+of one.
 
 **Reason:** the worker keeps no run between tasks (the entry "The worker keeps no run of a workflow
 between tasks"), which rests on each task being judged at its own time. The core's default does not
@@ -25,8 +26,8 @@ needs. Weighed against it: a command of the runtime's own, such as a marker, in 
 would leave none. An earlier build has no such command at its place, so it fails the way back;
 it costs each such task events; and it leaves the same two builds to keep apart, since a history
 written ahead of it holds none. The price of the feature: a direct dependency that no code names
-and that moves with the SDK's pin, and a mode that the core's changelog offers for new workflows
-only.
+and whose exact version is set again by hand at each upgrade of the SDK, and a mode that the core's
+changelog offers for new workflows only.
 
 **What would change it:** an upgrade of the SDK at which the feature goes, becomes the default or
 changes its meaning. The cases of `tests/stack/joined_tasks.rs` tell the last, and Cargo refuses a

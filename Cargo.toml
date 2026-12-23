@@ -17,9 +17,10 @@ temporalio-client = { version = "1.4.0", default-features = false, features = ["
 temporalio-common = "1.4.0"
 temporalio-macros = "1.4.0"
 temporalio-sdk = { version = "1.4.0", default-features = false }
-# Each workflow task keeps its own time on a replay (issue #236): with the default the core can replay
-# two tasks as one, at the later one's time. No code names the crate; it stands for this feature alone,
-# at the exact version that temporalio-sdk takes, and moves with that pin at each upgrade.
+# For this feature alone (issue #236); no code names the crate. With it the core records, at a run's
+# first completed task, the rule that each task is replayed at its own time, and a run keeps the rule
+# that its first task recorded. At each upgrade this exact version is set again by hand to the core
+# version that temporalio-sdk requires, since resolution fails otherwise.
 temporalio-sdk-core = { version = "=0.13.0", default-features = false, features = ["disable_workflow_task_chunking"] }
 temporalio-workflow = "1.4.0"
 tokio = { version = "1.54.2", features = ["macros", "rt-multi-thread", "signal", "time"] }
