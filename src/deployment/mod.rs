@@ -283,7 +283,7 @@ impl Desired {
         let seen = current.as_ref().map_or(0, |v| v.release.generation);
         if let Some(last) = record.distributed.as_ref().filter(|v| seen < v.generation) {
             oldest = oldest.min(last.ready_at.clone());
-            if let Some(at) = record.missed.get(&seen) {
+            if let Some(at) = record.missed_at(seen) {
                 oldest = oldest.min(at.clone());
             }
         }
@@ -344,13 +344,26 @@ struct Publications {
     staged: Option<Release>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     missed: BTreeMap<u64, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    unreadable_before: Option<u64>,
+}
+
+impl Publications {
+    fn missed_at(&self, seen: u64) -> Option<&String> {
+        self.missed.get(&seen).or_else(|| {
+            self.unreadable_before
+                .filter(|before| seen < *before)
+                .and_then(|_| self.missed.get(&0))
+        })
+    }
 }
 
 // All subscribers still on a given target missed the same subsequent
-// distributions. Keep one earliest clock per such generation. Zero means
-// no target yet. A later delivery retires clocks no subscriber still needs.
-fn missed(root: &Path, record: &Publications) -> io::Result<BTreeMap<u64, String>> {
+// distributions. Keep one earliest clock per such generation. Zero covers
+// unreadable targets. A later scan retires clocks no subscriber still needs.
+fn missed(root: &Path, record: &mut Publications) -> io::Result<()> {
     let mut overdue = BTreeMap::new();
+    let mut unreadable_before = None;
     if let Some(last) = &record.distributed {
         for entry in fs::read_dir(root.join("subscriptions"))? {
             let Ok(campaign) = entry?.file_name().into_string() else {
@@ -361,15 +374,28 @@ fn missed(root: &Path, record: &Publications) -> io::Result<BTreeMap<u64, String
                 kit: last.kit.clone(),
             };
             let Ok(dir) = key.dir(root) else { continue };
-            let seen =
-                read::<Desired>(&dir.join("desired.json")).map_or(0, |t| t.release.generation);
+            let seen = match read::<Desired>(&dir.join("desired.json")) {
+                Ok(t) if t.validate(&key).is_ok() => t.release.generation,
+                _ => {
+                    unreadable_before = Some(last.generation);
+                    continue;
+                }
+            };
             if seen < last.generation {
-                let at = record.missed.get(&seen).unwrap_or(&last.ready_at);
+                let at = record.missed_at(seen).unwrap_or(&last.ready_at);
                 overdue.insert(seen, at.min(&last.ready_at).clone());
             }
         }
+        if unreadable_before.is_some() {
+            // The lost target could still owe any earlier missed release.
+            // A caller already on last or newer cannot owe this clock.
+            let at = record.missed.values().min().unwrap_or(&last.ready_at);
+            overdue.insert(0, at.min(&last.ready_at).clone());
+        }
     }
-    Ok(overdue)
+    record.missed = overdue;
+    record.unreadable_before = unreadable_before;
+    Ok(())
 }
 
 fn publication_lock(root: &Path, kit: &str) -> io::Result<File> {
@@ -399,7 +425,7 @@ fn record(root: &Path, release: &Release, distribute: bool) -> io::Result<Public
         release.follows(previous)?;
     }
     if distribute {
-        record.missed = missed(root, &record)?;
+        missed(root, &mut record)?;
         record.distributed = Some(release.clone());
         record.staged = None;
     } else {

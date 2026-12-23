@@ -571,7 +571,7 @@ exit 1
 #[test]
 fn a_missed_release_keeps_its_deadline_across_replacement() {
     use factory_runtime::deployment::{inspect, pin, reconcile, Subscription};
-    for interrupted in [false, true] {
+    for (interrupted, unreadable) in [(false, false), (true, false), (false, true)] {
         let c = Campaign::new();
         let laggard = Subscription {
             campaign: "late".into(),
@@ -612,7 +612,21 @@ fn a_missed_release_keeps_its_deadline_across_replacement() {
         c.command("reconcile", 0);
         next["generation"] = json!(3);
         next["ready_at"] = json!(rfc3339(now));
-        assert!(distribute(&c, &next));
+        if unreadable {
+            // A directory where a file belongs forces a read failure even
+            // under a privileged test runner. Neither local record is usable.
+            for name in ["desired.json", "selection.json"] {
+                fs::rename(dir.join(name), dir.join(format!("{name}.saved"))).unwrap();
+                fs::create_dir(dir.join(name)).unwrap();
+            }
+            assert!(!distribute(&c, &next));
+            for name in ["desired.json", "selection.json"] {
+                fs::remove_dir(dir.join(name)).unwrap();
+                fs::rename(dir.join(format!("{name}.saved")), dir.join(name)).unwrap();
+            }
+        } else {
+            assert!(distribute(&c, &next));
+        }
         // A current subscriber keeps its grace period, even though the
         // lagging one still owes the second generation's work.
         assert_eq!(c.inspect().oldest, rfc3339(now));
@@ -623,8 +637,20 @@ fn a_missed_release_keeps_its_deadline_across_replacement() {
         assert!(missed.paused);
         assert!(pin(&c.root, &laggard).is_err());
         assert_eq!(run_pin(old.tree.to_str().unwrap()), json!(READ));
+        if unreadable {
+            // Restoring the files and publishing again must not erase the
+            // missed clock, even when no worker has repaired the old target.
+            next["generation"] = json!(4);
+            assert!(distribute(&c, &next));
+            assert_eq!(inspect(&c.root, &laggard).unwrap().oldest, overdue);
+            assert!(pin(&c.root, &laggard).is_err());
+            c.command("pin", 0);
+        }
         assert!(reconcile(&c.root, &verifier, &laggard).unwrap().ready());
-        assert_eq!(pin(&c.root, &laggard).unwrap().generation, 3);
+        assert_eq!(
+            pin(&c.root, &laggard).unwrap().generation,
+            if unreadable { 4 } else { 3 }
+        );
     }
 }
 

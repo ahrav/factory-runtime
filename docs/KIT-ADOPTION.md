@@ -74,7 +74,9 @@ A retry of that release also repairs any targets the first delivery missed.
 Pin and inspect consult the store release even if a delivery stopped before
 writing a subscriber's target. When a later release replaces it, the store
 carries the earlier ready time for subscribers still missing that target.
-A subscriber that has exercised the earlier release keeps its own clock.
+If a publisher cannot read the subscriber's previous target, the store keeps
+the earliest possible deadline until it can identify that target. A caller
+already on the preceding release or a newer one keeps its own clock.
 
 A complete newer release that fails the subscriber's contract or required
 checks still returns an error. Inspect shows its generation in `incompatible`.
