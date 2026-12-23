@@ -1473,6 +1473,21 @@ fn a_pending_reply_and_a_spent_one_are_each_read_in_as_what_they_are() {
     assert_eq!(record::open(&read), []);
 }
 
+/// Group 1: the read-out of a duty whose request holds `tell` reads in as itself, and the record
+/// read in tells the allocation as the request says, while the same text without the field reads
+/// in as a duty that tells nothing (issue 106). Rejects a read-in that refuses the field or drops
+/// it.
+#[test]
+fn a_read_out_whose_request_tells_the_allocation_reads_in_as_itself() {
+    let last = r#"\"result\": \"result.json\"}"#;
+    let with = r#"\"result\": \"result.json\", \"tell\": \"allocation\"}"#;
+    for (text, tells) in [(awaiting(), false), (edited(&awaiting(), last, with), true)] {
+        let read = Record::read_in(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+        assert_eq!(read.read_out(), text);
+        assert_eq!(read.request().tells(), tells, "{text}");
+    }
+}
+
 /// Group 1: a text that no record reads out as is refused, with the field where it differs:
 /// `closed` over an open stage, an `authority_version` that no entry of `versions` gives, the
 /// awaited answer taken out of `open`, an unknown field, and a time with an offset in place of
