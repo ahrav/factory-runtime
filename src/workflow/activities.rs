@@ -757,8 +757,9 @@ fn staged(
     }
     let dir = stage_directory(request, stage)?;
     let stood = deepest_standing(request.beside());
-    let modes = request.modes_in(&dir);
     match ridden(bound, limit, |left| {
+        // Asked at each making, as the directory stands then.
+        let modes = request.modes_in(&dir);
         run_numbered(command, instruction, &dir, left, modes, stands)
     }) {
         Ok(evidence) => {
