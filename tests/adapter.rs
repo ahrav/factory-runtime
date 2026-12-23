@@ -303,8 +303,10 @@ fn start_writes_the_request_of_the_dutys_own_line() {
 }
 
 /// Under another release and under another sum each command ends ahead of every act, with an update
-/// under way whose instruction waits for its delivery and whose answer waits to be brought. Rejects
-/// a pin that `start` alone checks, and a release that is compared by its first letters alone.
+/// under way whose instruction waits for its delivery and whose answer waits to be brought; under
+/// another release it names the release also where the profile holds a field of another form.
+/// Rejects a pin that `start` alone checks, a release that is compared by its first letters alone,
+/// and a profile's form that is held ahead of its release.
 #[test]
 fn no_command_acts_on_a_runtime_that_is_not_the_pins() {
     under_each_shell(|shop| {
@@ -326,13 +328,26 @@ fn no_command_acts_on_a_runtime_that_is_not_the_pins() {
             ("sha256", &stated, [&stated, &held]),
         ];
         for (field, value, words) in faults {
-            shop.profile(|profile| profile["runtime"][field] = json!(value));
-            for end in [shop.start(), shop.deliver(), shop.bring()] {
-                refused(&end, 3, &words);
-                assert_eq!(shop.calls(), "");
-                assert!(!shop.path("work").exists());
-                assert!(shop.names("places/ada").is_empty());
-                assert!(shop.names("places/lin").is_empty());
+            // Under another release, also a profile that holds an unknown field.
+            let forms: &[bool] = if field == "release" {
+                &[false, true]
+            } else {
+                &[false]
+            };
+            for other_form in forms {
+                shop.profile(|profile| {
+                    profile["runtime"][field] = json!(value);
+                    if *other_form {
+                        profile["lanes"] = json!(3);
+                    }
+                });
+                for end in [shop.start(), shop.deliver(), shop.bring()] {
+                    refused(&end, 3, &words);
+                    assert_eq!(shop.calls(), "");
+                    assert!(!shop.path("work").exists());
+                    assert!(shop.names("places/ada").is_empty());
+                    assert!(shop.names("places/lin").is_empty());
+                }
             }
         }
 

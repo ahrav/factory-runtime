@@ -60,8 +60,9 @@ inside() { case $1/ in "${2%/}"/*) ;; *) false ;; esac; }
 kept() { out=$("$@" && printf .) && out=${out%?.}; }
 
 # Reads the profile into the variables that the assignments below name, each path absolute against
-# the profile's directory, and refuses a profile of another form by the field's name, a runtime
-# that is not the pin's, and places that would let a holder write where the runtime works.
+# the profile's directory, and refuses a release that is text other than the pin's, ahead of every
+# other field; then a profile of another form by the field's name, a binary that is not the pin's,
+# and places that would let a holder write where the runtime works.
 read_profile() { # <profile>
     # A part of the PATH that is empty or relative finds a tool in the working directory, which is a
     # holder's place later on.
@@ -71,7 +72,7 @@ read_profile() { # <profile>
     own=${out%?.}
     case $own/$1 in *"$NEWLINE"*) refuse "the profile's own path holds a line feed" ;; esac
     profile=$own/${1##*/}
-    values=$(jq -rs --arg own "$own" '
+    values=$(jq -rs --arg own "$own" --arg pin "$RELEASE" '
         def is($kind):
             if $kind == "text" or $kind == "path"
             then type == "string" and length > 0
@@ -89,6 +90,7 @@ read_profile() { # <profile>
         {duty_deadline_seconds: "number", deadline_seconds: "number"} as $pair
         | if length != 1 or (.[0] | type) != "object" then "no one JSON object"
           else .[0] | first(
+            (.runtime | objects | .release | select(is("text") and . != $pin) | {other: .}),
             (select(.profile != 0) | "the field `profile` as another value than 0"),
             faults(""; $pair + {profile: "number", runtime: "object", table: "object",
                 holders: "object", scope: "text", target: "path", places: "path", work: "path"}
@@ -102,6 +104,7 @@ read_profile() { # <profile>
             .)
           end
         | if type == "string" then @sh "fault=\(.)"
+          elif has("other") then @sh "fault= release=\(.other)"
           else @sh "fault= binary=\(.runtime.binary | absolute) release=\(.runtime.release)",
             @sh "sum=\(.runtime.sha256) table=\(.table.file | absolute)",
             @sh "by_duty=\(.table.responsibility) by_role=\(.table.role)",
