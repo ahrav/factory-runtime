@@ -60,6 +60,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use factory_runtime::update::record::{self, Acted, Event, Laying, Open, Read, Reading, Record};
 use factory_runtime::update::{Holding, Request, RequestFile};
 
+#[cfg(test)]
+mod common;
+
 const OWNER: &str = "ada";
 const SUCCESSOR: &str = "lin";
 /// A name that is neither the owner's nor the successor's.
@@ -747,7 +750,7 @@ fn walk(show: Option<usize>) -> Walked {
 /// The kinds of difference between a trace and this build's replay of it: another command; a
 /// timer of the same deadline for another time, every other command equal; another outcome of
 /// a transfer's handler behind equal commands; another read-out of the record behind equal
-/// commands and an equal outcome; an end of something this build does not wait on.
+/// commands; an end of something this build does not wait on.
 const KINDS: [&str; 5] = ["command", "timer", "handler", "record", "end"];
 
 /// The kept line's digest and the kinds it declares, as places in `KINDS`; none for a line of
@@ -771,7 +774,7 @@ fn declared(line: &str) -> Option<(&str, Vec<usize>)> {
 
 /// One difference: its kind, the trace's line, the node its task starts from and the task's
 /// inputs, what the trace states and what this build gave, and this build's read-out behind
-/// the task where the difference is one of a text.
+/// the task where the kind is `record`.
 struct Difference {
     kind: usize,
     line: usize,
@@ -809,10 +812,11 @@ fn timers_alone(wrote: &str, gave: &str) -> bool {
 /// Replays `trace` under this build: each line's task from the state this build reached by
 /// the same inputs. Behind a difference of commands the node is not reached, as a worker fails
 /// the task there; behind a difference of a text the replay goes on, as a worker does, and a
-/// later difference of a text on the same course is not counted again.
+/// later difference of the same kind on the same course is not counted again.
 fn replay(trace: &str) -> Replayed {
     let mut nodes = HashMap::from([(0, Node::accepted(true)), (1, Node::accepted(false))]);
-    let mut differing = std::collections::HashSet::new();
+    // The kinds of text found on the course to each node.
+    let mut texts: HashMap<usize, [bool; 5]> = HashMap::new();
     let mut replayed = Replayed {
         firsts: Vec::new(),
         counts: [0; 5],
@@ -848,45 +852,46 @@ fn replay(trace: &str) -> Replayed {
         let unwaited = input.end.as_ref().is_some_and(|(text, _)| !waits(text));
         let step = node.step(&input);
         let gave_digest = format!("{:016x}", step.digest);
-        let (kind, wrote, gave) = if unwaited {
-            (4, (*end).to_owned(), "no such wait".to_owned())
+        let mut found = Vec::new();
+        if unwaited {
+            found.push((4, (*end).to_owned(), "no such wait".to_owned()));
         } else if step.commands != *commands {
             let kind = usize::from(timers_alone(commands, &step.commands));
-            (kind, (*commands).to_owned(), step.commands.clone())
-        } else if step.outcome != *outcome {
-            (2, (*outcome).to_owned(), step.outcome.clone())
-        } else if gave_digest != *digest {
-            (3, format!("the read-out's digest {digest}"), gave_digest)
+            found.push((kind, (*commands).to_owned(), step.commands.clone()));
         } else {
-            if let Some(child) = reaches {
-                if differing.contains(&parent) {
-                    differing.insert(child);
-                }
-                nodes.insert(child, step.child);
+            if step.outcome != *outcome {
+                found.push((2, (*outcome).to_owned(), step.outcome.clone()));
             }
-            continue;
-        };
-        let text = kind == 2 || kind == 3;
-        if !text || !differing.contains(&parent) {
+            if gave_digest != *digest {
+                found.push((3, format!("the read-out's digest {digest}"), gave_digest));
+            }
+        }
+        let text = |kind: usize| kind == 2 || kind == 3;
+        let goes_on = found.iter().all(|(kind, ..)| text(*kind));
+        let mut known = texts.get(&parent).copied().unwrap_or_default();
+        for (kind, wrote, gave) in found {
+            if std::mem::replace(&mut known[kind], text(kind)) {
+                continue;
+            }
             replayed.counts[kind] += 1;
             if !replayed.firsts.iter().any(|d| d.kind == kind) {
-                let read_out = match text {
-                    true => step.read_out.clone(),
-                    false => String::new(),
+                let read_out = match kind {
+                    3 => step.read_out.clone(),
+                    _ => String::new(),
                 };
                 replayed.firsts.push(Difference {
                     kind,
                     line: number + 1,
                     parent,
-                    inputs,
+                    inputs: inputs.clone(),
                     wrote,
                     gave,
                     read_out,
                 });
             }
         }
-        if let Some(child) = reaches.filter(|_| text) {
-            differing.insert(child);
+        if let Some(child) = reaches.filter(|_| goes_on) {
+            texts.insert(child, known);
             nodes.insert(child, step.child);
         }
     }
@@ -943,7 +948,7 @@ impl Replayed {
 /// `write <path> [line]` writes this build's trace to the path and, where a line is named, the
 /// read-out behind that line's task to `<path>.read-out`; `replay <path>` replays the trace at
 /// the path under this build, writes beside it the kind and the line of the first difference
-/// of each kind and this build's read-out behind the first difference of a text, and ends at 1
+/// of each kind and this build's read-out behind the first of the kind `record`, and ends at 1
 /// where it found a difference.
 #[cfg(not(test))]
 fn main() {
@@ -1012,7 +1017,7 @@ fn the_walk_gives_the_kept_digest() {
         "the walk: {} states, {} tasks, digest {digest}",
         walked.nodes, walked.tasks
     );
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/replay_walk/kept");
+    let path = common::tree().join("tests/replay_walk/kept");
     let kept = std::fs::read_to_string(&path).expect("read tests/replay_walk/kept");
     let line = kept.strip_suffix('\n').expect("the kept line's end");
     let (held, _) = declared(line).unwrap_or_else(|| {
@@ -1110,6 +1115,48 @@ fn a_replay_names_each_planted_difference_by_its_kind() {
             let kept = format!("{:016x}", fnv(FNV_START, first.read_out.as_bytes()));
             assert_eq!(kept, first.gave);
         }
+    }
+}
+
+/// A difference of one kind of text hides none of the other on its course, whichever stands
+/// first and also in one task, and the same kind behind it is counted once. Rejects a replay
+/// that keeps one mark for both kinds, one that reads the read-out behind an equal outcome alone,
+/// and one that counts a kind again on the same course.
+#[test]
+fn a_replay_names_both_kinds_of_text_on_one_course() {
+    let lines: Vec<&str> = walked().trace.lines().take(REPLAYED).collect();
+    let field = |at: usize, place: usize| lines[at].split('\t').nth(place).expect("a field");
+    let reaching = |node| (0..lines.len()).find(|at| field(*at, 1) == node);
+    // A task that takes a transfer, the task that reached its state, and one behind it.
+    let taken =
+        |at: &usize| field(*at, 6).starts_with("accepted") && reaching(field(*at, 1)) == Some(*at);
+    let taken = (0..lines.len()).find(taken).expect("a taken transfer");
+    let ahead = reaching(field(taken, 0)).expect("the task ahead");
+    let behind = (0..lines.len()).find(|at| field(*at, 0) == field(taken, 1));
+    let behind = behind.expect("a task behind");
+    // Each row: the lines whose read-out's digest is changed, and the line that names `record`;
+    // the transfer's outcome is changed in each.
+    for (digests, record) in [
+        (vec![ahead, behind], ahead),
+        (vec![behind], behind),
+        (vec![taken, behind], taken),
+    ] {
+        let mut planted: Vec<String> = lines.iter().map(|line| (*line).to_owned()).collect();
+        planted[taken] = planted[taken].replacen("accepted", "taken", 1);
+        for at in &digests {
+            let kept = planted[*at].len() - 16;
+            planted[*at].replace_range(kept.., &"0".repeat(16));
+        }
+        let replayed = replay(&planted.join("\n"));
+        assert_eq!(replayed.counts, [0, 0, 1, 1, 0], "{}", replayed.report());
+        let line = |kind| {
+            replayed
+                .firsts
+                .iter()
+                .find(|d| d.kind == kind)
+                .map(|d| d.line)
+        };
+        assert_eq!((line(2), line(3)), (Some(taken + 1), Some(record + 1)));
     }
 }
 
