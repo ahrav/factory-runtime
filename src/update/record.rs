@@ -2487,7 +2487,7 @@ struct Opening {
 /// The record behind `event`, which reached it in a task at the workflow's time `at`, read behind
 /// the deadlines that `at` reaches; the end of a laying that stands is read ahead of them, which
 /// lists its instruction and changes no control. An answer is kept with its verdict; a refused
-/// one changes nothing else. A
+/// one changes its group's count and the group's last [`KEPT`] entries, and nothing else. A
 /// transfer that [`Record::refusal`] takes raises the version for its
 /// holder, and a refused one changes nothing. The resolution's return takes its holding under
 /// the first version, or fails the assignment where it found none; a pair that
