@@ -30,13 +30,21 @@ on one update's history, and the standing version at most four, by the engine's 
 updates on one duty.
 
 A duty's moves bound the names, and that bound times three entries is not under the cap: the engine
-takes some 2,000 moves. The stated count is 50 moves, a working value. Under a request at the
-reader's bound, a duty moved 50 times among names of 200 bytes, each version's answer counted and
-its application open at the move, every group at its three beside a count of five digits, and each
-entry of a former holder with its longest reason there, reads out at 1,044,884 bytes, 3,692 under
-the cap; `tests/read_out.rs` works that size and holds it. What else such a record holds, as a
-revision that each read states, longer paths or further attempts, adds to it. Past the cap `record`
-refuses the read-out, as it does for a duty moved 173 times with no answer kept.
+takes some 2,000 moves. The stated count is 50 moves, a working value and no promise, since each
+figure holds for the shape it is worked for: a request at the reader's bound, and a duty moved among
+names of 200 bytes, each version's answer counted and its application open at the move, and every
+group at its three beside a count of five digits.
+
+- Where the refused answers came behind the last version's counted one, 50 moves read out at
+  1,015,802 bytes, and 57 such moves are the most under the cap.
+- Where each entry of a former holder has its longest reason, 50 moves read out at 1,044,884 bytes,
+  3,692 under the cap, and are the most. `tests/read_out.rs` works that size and holds it.
+- Where each read of that record also states a revision of 64 characters, as the example's verifier
+  does, 50 moves read out at 1,049,528 bytes, 952 above the cap, and 49 such moves are the most.
+
+Longer paths and further attempts add to each figure; the rule bounds what answers add and nothing
+else. Past the cap `record` refuses the read-out, as it does for a duty moved 173 times with no
+answer kept.
 
 The read-out prints a moment to the millisecond. At an equal moment of an entry and of the version
 that names its name, the read-in tells the group by the order of one task's step: the handoff ahead
