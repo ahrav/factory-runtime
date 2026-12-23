@@ -9,9 +9,11 @@
 # no evidence or a short one (`set -e`). It calls no model and reaches no network.
 #
 # It reads the dashboard once, into a copy of its own, behind a sync of the dashboard's content
-# by the `sync FILE` of GNU coreutils, so that the bytes that sync covered are durable under the
-# model the README states; a write that lands between the sync and the read is read and not
-# covered. Where that sync fails it ends above status 0 with no evidence. Every evidence
+# and one of the target directory, which holds its name, by the `sync FILE` of GNU coreutils, so
+# that the bytes and the name that those syncs covered are durable under the model the README
+# states, also where an applier was cut between its rename and its own sync of the name; a write
+# or a rename that lands between a sync and the read is read and not covered. Where either sync
+# fails it ends above status 0 with no evidence. Every evidence
 # written behind that read ends with the list item "- revision: <SHA-256 of the bytes read>",
 # followed by "- found: present" where it passes and "- found: absent" where no line ends with
 # "(request <id>)"; it states no finding for any other reading.
@@ -59,8 +61,8 @@ if [ ! -r "$dashboard" ]; then
     printf '# Verification\n\nFailed: the dashboard at `%s` cannot be read.\n' "$dashboard" >"$evidence"
     exit 1
 fi
-# Ahead of the copy's making, so a verifier that is killed in the sync leaves no file behind.
-sync -- "$dashboard"
+# Ahead of the copy's making, so a verifier that is killed in a sync leaves no file behind.
+sync -- "$dashboard" "$target"
 copy=$(mktemp)
 # A relative TMPDIR gives a relative name, which awk, cmp or rm could read as an option or an
 # assignment.

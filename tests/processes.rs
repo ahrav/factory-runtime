@@ -395,16 +395,19 @@ fn the_assignment_gives_the_request_the_change_the_version_and_the_answer_in_its
     }
 }
 
-/// Group 5: the verifier syncs the dashboard's content ahead of its one read of it, with a
-/// stand-in `sync` first on the `PATH`. One that fails ends the verifier above status 0 with no
+/// Group 5: the verifier syncs the dashboard's content, and the directory that holds its name,
+/// ahead of its one read of it, with a stand-in `sync` first on the `PATH` that acts where it is
+/// handed the one or the other. One that fails there ends the verifier above status 0 with no
 /// evidence; one that takes the request's line out of the dashboard and ends at status 0 leaves
-/// the change stated absent. Rejects a read ahead of the sync, which states the line present,
-/// and an ignored status, which writes evidence. What this claims: that the verifier asked for
-/// the sync and read behind it; nothing of the disk behind a loss of power.
+/// the change stated absent. Rejects a verifier that syncs the content alone, which passes over an
+/// applier's rename that a loss of power can undo (pull request 216's C25), a read ahead of either
+/// sync, which states the line present, and an ignored status, which writes evidence. What this
+/// claims: that the verifier asked for both syncs and read behind them; nothing of the disk behind
+/// a loss of power.
 ///
 /// The stand-in lists the verifier's temporary directory, one of the case's own, and finds it
-/// empty: a verifier killed in the sync leaves no file behind (issue #70's C34). Rejects a
-/// verifier that makes its copy's file ahead of the sync.
+/// empty: a verifier killed in a sync leaves no file behind (issue #70's C34). Rejects a
+/// verifier that makes its copy's file ahead of a sync.
 ///
 /// A stand-in `cat` takes the request's line out of the dashboard behind its one read, and the
 /// verdict and the revision stay those of the bytes it read (issue #70's C24). Rejects a verifier
@@ -413,7 +416,6 @@ fn the_assignment_gives_the_request_the_change_the_version_and_the_answer_in_its
 fn the_verifier_reads_the_dashboard_behind_its_sync() {
     let (dir, request) = shipped_request();
     let with_line = format!("{DASHBOARD}{LINE}\n");
-    dir.write("dashboard/dashboard.md", &with_line);
     let verifier = |bin: &Path, vars: &[(&str, &Path)]| {
         run(
             &script_with(bin, vars, &example("verify.sh")),
@@ -421,34 +423,42 @@ fn the_verifier_reads_the_dashboard_behind_its_sync() {
             &dir.path().join("verify"),
         )
     };
-    let bin = stub(&dir, "sync", "#!/bin/sh\nexit 1\n");
-    let failed = failure(verifier(&bin, &[]));
-    assert!(failed.status.code().is_some_and(|code| code > 0));
-    assert!(
-        !failed.evidence.exists(),
-        "no evidence behind a failed sync"
-    );
-
     let temporary = dir.path().join("temporary");
     fs::create_dir(&temporary).expect("create the verifier's temporary directory");
     let listing = dir.path().join("listing");
     let takes = "for last; do :; done\nsed -i '/(request dashboard-update-1)$/d' \"$last\"\n";
-    let lists = format!("#!/bin/sh\nls -A \"$TMPDIR\" >\"$LISTING\"\n{takes}");
-    let bin = stub(&dir, "sync", &lists);
-    let read = failure(verifier(
-        &bin,
-        &[("TMPDIR", &temporary), ("LISTING", &listing)],
-    ));
-    assert_eq!(read.status.code(), Some(1));
-    assert_eq!(dashboard(&dir), DASHBOARD, "the stand-in took the line out");
-    let listed = fs::read_to_string(&listing).expect("read the stand-in's listing");
-    assert_eq!(listed, "", "a temporary file stood at the sync");
-    let text = fs::read_to_string(&read.evidence).expect("read the verifier's evidence");
-    // The SHA-256 of `DASHBOARD`, as `sha256sum` gave it for those bytes when this was written:
-    // the revision and the finding both come from the read behind the sync.
-    let revision = "8428633962ea5c6949e1ac166fed1d862aa8a35d0896ebc70cf999d7b2956509";
-    let items = format!("\n- revision: {revision}\n- found: absent\n");
-    assert!(text.ends_with(&items), "{text}");
+    let content = dir.path().join("dashboard/dashboard.md");
+    for at in [&content, &dir.path().join("dashboard")] {
+        dir.write("dashboard/dashboard.md", &with_line);
+        let vars = [
+            ("AT", at.as_path()),
+            ("DASHBOARD", &content),
+            ("TMPDIR", &temporary),
+            ("LISTING", &listing),
+        ];
+        let acts = |act: &str| {
+            let handed = "for path; do [ ! \"$path\" -ef \"$AT\" ] || handed=1; done";
+            format!("#!/bin/sh\n{handed}\n[ -n \"$handed\" ] || exit 0\n{act}")
+        };
+        let bin = stub(&dir, "sync", &acts("exit 1\n"));
+        let failed = failure(verifier(&bin, &vars));
+        assert!(failed.status.code().is_some_and(|code| code > 0));
+        assert!(!failed.evidence.exists(), "evidence behind a failed sync");
+
+        let lists = "ls -A \"$TMPDIR\" >\"$LISTING\"\nset -- \"$DASHBOARD\"\n";
+        let bin = stub(&dir, "sync", &acts(&format!("{lists}{takes}")));
+        let read = failure(verifier(&bin, &vars));
+        assert_eq!(read.status.code(), Some(1));
+        assert_eq!(dashboard(&dir), DASHBOARD, "the stand-in took the line out");
+        let listed = fs::read_to_string(&listing).expect("read the stand-in's listing");
+        assert_eq!(listed, "", "a temporary file stood at the sync");
+        let text = fs::read_to_string(&read.evidence).expect("read the verifier's evidence");
+        // The SHA-256 of `DASHBOARD`, as `sha256sum` gave it for those bytes when this was
+        // written: the revision and the finding both come from the read behind the sync.
+        let revision = "8428633962ea5c6949e1ac166fed1d862aa8a35d0896ebc70cf999d7b2956509";
+        let items = format!("\n- revision: {revision}\n- found: absent\n");
+        assert!(text.ends_with(&items), "{text}");
+    }
 
     dir.write("dashboard/dashboard.md", &with_line);
     stub(&dir, "sync", "#!/bin/sh\nexit 0\n");
