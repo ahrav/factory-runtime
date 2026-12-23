@@ -197,7 +197,9 @@ counts for nothing and the duty goes to the successor.
 ### `request`, the answer and the result
 
 `request` starts the update and waits for its end, no longer than the request's deadline and 12
-seconds more; an update whose history the engine's limit ended has no reply (issue 127).
+seconds more; an update whose history passes the engine's limit ends with no reply, and a duty's
+moves alone do not take it there, by their count in "The authority version and the transfer"
+(issue 127).
 It refuses, ahead of any start, a request file whose text is larger than
 196,608 bytes (192 KiB) of UTF-8, since each carried form escapes the text again and the engine
 refuses a payload above its limit: measured on a quote-dense request, at 256 KiB the record's
@@ -698,13 +700,29 @@ outcome behind the mark `replayed`, in the past tense; an outcome under the tran
 moves the duty to another holder or version is none of this transfer's and ends it at status 3.
 It ends at status 1 with the reason in one line where the update refused it, with the version it
 was judged at where the handler refused it by value: another version stands, the duty is closed, the duty is unassigned, `--to` holds the duty already or is no name of a
-request's form; at status 1 as well where no open update of the id stands, saying whether it
+request's form, or the duty's moves are spent (below); at status 1 as well where no open update of the id stands,
+saying whether it
 ended by its reply, the engine ended it, or the namespace holds none of the id; and at status 3
 where no outcome came: no connection to the server was made, the server's rate limit held the
 call back, its call timeout of 15 seconds, a working value, passed, or the call ended with
 another error. A sent update is then taken when a worker returns, unless the server lost it,
 and the same command again returns its outcome; `record` shows the version only where it was
-taken. **The bound of updates.** The pinned server takes at most 2,000 transfers of one duty, the
+taken. **The count of a duty's moves.** The engine's bounds limit how often one duty
+moves. Each step's input carries the request's text, and the engine ends an update, with no reply,
+whose history passes 52,428,800 bytes or 51,200 events, so `transfer` refuses a move that would
+leave the update no room for its reply: at status 1, with the limit that refused it, the count of
+moves the request's size leaves or the 2,000 updates below, what the record opened, the version
+the duty stays at, what still moves it and what remains. That count is some 1,380 moves under a
+text that the history carries in 16 KiB, 113 at 192 KiB, and 49 under a text of quotes at the
+reader's bound, whose carried form is twice its bytes; a move is refused where twice the installs
+that the record opened, each further try among them, plus its applications and its reads reach
+twice that count, so a holder that answers ahead of each move leaves about half as many. The
+duty's deadline still hands such a duty to the successor, and the holder's answer completes it,
+but for a version whose install spent its attempts: no answer counts and no transfer moves it on,
+and the refusal names the deadlines alone.
+Under a small request the count is the server's bound of 2,000 updates, compared with the
+installs alone.
+**The bound of updates.** The pinned server takes at most 2,000 transfers of one duty, the
 default of its setting `history.maxTotalUpdates` for the engine's updates of one execution;
 behind them it refuses each further transfer, and `transfer` ends at status 1 with the server's
 message and no word of a repeat, while the duty goes on: its holder's answer and its deadlines
@@ -723,7 +741,7 @@ deadline hands the duty to the successor by the same step, once, at the first wo
 behind that deadline, where the assignment is open, no answer has counted under the present
 version and the successor does not hold it already;
 both deadlines stay as the acceptance set them through every transfer. A transfer that expects
-the version the handoff would take, in a task ahead of the duty's deadline, passes the door and is
+the version the handoff would take, in a task ahead of the duty's deadline, passes the door, below the count of the duty's moves, and is
 refused by value, and that refusal stays its update id's outcome. Once that version stands, by the
 handoff or by another transfer, the same command again reads the record's version once. Where it
 shows the version `--expect` names, the command says so, sends the transfer again under one
@@ -777,7 +795,7 @@ application the next holder is assigned anew and answers under the new version, 
 install's return the verifier reads the target ahead of any application under that version;
 over a verification the target is read again once the install returned, with no second
 application. An install whose attempts are spent leaves the duty `moving`, with nothing started
-under its version, until the request's deadline fails the update, unless a transfer or the
+under its version, until the request's deadline fails the update, unless a transfer, below the count of the duty's moves, or the
 handoff takes a further version first. A refusal at the target ends its entry `refused` and is
 never retried; one under the present version fails its stage.
 
@@ -1095,7 +1113,7 @@ reply where
 the request's deadline is due, or `none` and how a closed duty ended, with the target's revision
 or that none was read, and each item the record keeps open. For a duty that moves to a version
 whose install spent its attempts it names the holder, the version and the failed installs, and
-what moves the duty on: a transfer to another name, or the deadline that moves it with its due
+what moves the duty on: a transfer to another name, below the count of the duty's moves, or the deadline that moves it with its due
 moment. It refuses a set with a file missing or
 changed with that file named, and a record outside a safe pause with the open item named, a
 closing duty, an action of unknown end that no read behind
@@ -1427,6 +1445,8 @@ The cases of the uncertain effect:
 - a failed application over a target that marks no line, whose reads state no finding or find the
   change once;
 - a transfer taken while the verifier runs.
+
+The case of the moves: a duty moved to its count, one move more refused, and the reply behind it.
 
 The cases of the address:
 
