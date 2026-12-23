@@ -331,7 +331,10 @@ between two attempts. The case then holds each build alone, prints one line that
 and that section, and passes over the two crossings and the comparison of the two builds. It reads
 this from the two builds' own runs alone, each of which must have ended well and read as a list;
 else the case fails. On every other pair the crossings must pass: on one whose earlier build holds
-the wait, and on one whose head does not.
+the wait, and on one whose head does not. Two plain tests of the case's module hold this on runs
+written by hand: that the runs of a case are each build alone and the two crossings, and that the
+second case passes over by the two builds' own runs alone, fails where a run did not end well, and
+else compares the result and the list of every run.
 
 ### The wait between two attempts
 
