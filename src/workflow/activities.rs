@@ -2301,10 +2301,10 @@ mod tests {
     /// in one that cannot be looked at. Once its own list, `group::---, mask::r--`, denies its
     /// group, it lends that mask there all the same, 640 and 750: the widening that docs/TRUST.md
     /// states. An instruction, a hold and an attempt under trees that hold no default ACL take 600
-    /// and 700, though the result's directory holds one, and an instruction takes 640 where its
-    /// holder's directory alone does. Rejects the owner's bits for each listed file, a look at the
-    /// request file's own directory or at the result's for an entry made elsewhere, and a failed
-    /// look taken for a default ACL. Skipped where no ACL is kept.
+    /// and 700, though the result's directory holds one and its result takes 640, and an instruction
+    /// takes 640 where its holder's directory alone does. Rejects the owner's bits for each listed
+    /// file, a look at the request file's own directory or at the result's for an entry made
+    /// elsewhere, and a failed look taken for a default ACL. Skipped where no ACL is kept.
     #[test]
     fn a_listed_file_lends_its_mode_where_the_entry_s_directory_holds_a_default_acl() {
         use std::os::unix::fs::PermissionsExt;
@@ -2369,6 +2369,8 @@ mod tests {
                 let request = request_in(dir, "trees/result.json");
                 lay_instruction(&request, "ada", 1).unwrap();
                 hold::take(&request).unwrap();
+                write_result(&request, &completed()).unwrap();
+                let result = read(request.result());
                 let (run, limit) = (noted(dir, 0), Duration::from_secs(10));
                 let ran = staged(&run, &request, APPLY, None, "", limit, &mut None).unwrap();
                 let attempt = ran.unwrap().with_file_name("instruction.md");
@@ -2379,7 +2381,7 @@ mod tests {
                     attempt,
                 ];
                 let under = under.map(|path| format!("{:o}", read(&path))).join(" ");
-                format!("{made}, {plain}, {laid:o}, {unasked}, {denied}, {shared:o}, {under}")
+                format!("{made}, {plain}, {laid:o}, {unasked}, {denied}, {shared:o}, {result:o} {under}")
             };
             return fs::write(dir.join("found"), found).unwrap();
         }
@@ -2396,7 +2398,7 @@ mod tests {
             return eprintln!("acl: {found}");
         }
         let first = "640 750, 600 700, 640, 600 700, 640 750";
-        assert_eq!(found, format!("{first}, 640, 600 600 700 600"));
+        assert_eq!(found, format!("{first}, 640, 640 600 600 700 600"));
     }
 
     /// Under umasks 0200, 0100 and 0400, each in a child, the reply, the laying and a stage each

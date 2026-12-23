@@ -35,7 +35,9 @@ takes only the bits that its mode as a new file and that one's owner bits both h
 directory in which the entry is made, or the deepest above it that stands, holds a default list, the
 file's mode is lent as it reads, and that list names who else reads the entry: so a request file
 whose own list denies its group, inside a directory whose default list admits that group, lends its
-mask. Where that directory cannot be looked at, the owner's bits alone are lent. To share the
+mask; and a `runs`, `assignments` or `holds` that stood ahead of the result directory's default list
+holds none, so its entries take the owner's bits alone. Where that directory cannot be looked at, the
+owner's bits alone are lent. To share the
 entries, the owner gives the request file the mode bits to lend, with no list on it or with a
 default list on the directory in which they are made, or sets the entries' modes afterwards.
 

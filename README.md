@@ -606,7 +606,9 @@ request is its owner's alone; an instruction laid in the place of one with such 
 the bits that its mode as a new file and that one's owner bits both hold. Where the directory in
 which the entry is made, or the deepest above it that stands, holds a default ACL, the file's mode is
 lent as it reads, and that ACL names who else reads the entry: so a request file whose own ACL
-denies its group, inside a directory whose default ACL admits that group, lends its mask. Where that
+denies its group, inside a directory whose default ACL admits that group, lends its mask; and a
+`runs`, `assignments` or `holds` that stood ahead of the result directory's default ACL holds none, so
+its entries take the owner's bits alone. Where that
 directory cannot be looked at, the owner's bits alone are lent. To share the entries, the owner gives
 the request file the mode bits to lend, with no ACL on it or with a default ACL on the directory in
 which they are made, or sets the entries' modes afterwards. A
