@@ -243,6 +243,9 @@ reference workload on a host of 16 cores, as working values.
 - Recovery: 15 seconds to the first workflow task behind the kill that a worker completed, 20
   seconds to the last result.
 
+The worker's CPU time counts the programs that the example's commands start and, under
+`./bench.sh`, the loader's search of the library path that cargo hands the worker.
+
 ## The ladder
 
 The baseline's procedure for the stack's limit: the reference rate, then 4 updates a second
