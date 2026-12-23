@@ -946,7 +946,7 @@ fn a_second_run_of_each_command_does_nothing_twice() {
 }
 
 /// A call of `answer` that does not end is ended at the bound that the script's head states, here
-/// a copy of the script whose bound reads one second and whose kill follows one second behind it,
+/// a copy of the script whose bound reads one second and whose kill follows two seconds behind it,
 /// and one that ends above 0 ends the run: each leaves no receipt, so the next run sends the answer
 /// again. A call that ignores the bound's first signal is killed, and its line names the bound too.
 /// The call runs outside the places. Rejects a call from the holder's place, where the adapter
@@ -958,20 +958,17 @@ fn an_answer_that_fails_or_does_not_end_leaves_no_receipt() {
         assert_eq!(shop.deliver().0, 0);
         shop.write("places/ada/report-7.1.answer", LINE);
         let text = fs::read_to_string(tree().join("adapter/workshop.sh")).expect("the adapter");
-        assert_eq!(text.matches("\nANSWER_SECONDS=30\n").count(), 1);
-        assert_eq!(text.matches(" timeout -k 5 $ANSWER_SECONDS ").count(), 1);
-        let text = text.replace("\nANSWER_SECONDS=30\n", "\nANSWER_SECONDS=1\n");
-        shop.write(
-            "bounded.sh",
-            &text.replace(" timeout -k 5 ", " timeout -k 1 "),
-        );
+        let bounds = "\nANSWER_SECONDS=30\nKILL_SECONDS=5\n";
+        assert_eq!(text.matches(bounds).count(), 1);
+        let text = text.replace(bounds, "\nANSWER_SECONDS=1\nKILL_SECONDS=2\n");
+        shop.write("bounded.sh", &text);
         shop.stand_in("exec sleep 60");
         let end = shop.run_text(&shop.path("bounded.sh"), &["bring", "profile.json", ID]);
-        refused(&end, 1, &["answer", "bound of 1 seconds"]);
+        refused(&end, 1, &["answer", "TERM at 1 seconds", "KILL 2 seconds"]);
         // The shell may say on a line of its own that the bound's process was killed.
         shop.stand_in("trap '' TERM\nexec sleep 60");
         let end = shop.run_text(&shop.path("bounded.sh"), &["bring", "profile.json", ID]);
-        let line = "workshop.sh: the runtime's answer did not end inside its bound of 1 seconds\n";
+        let line = "its bound, TERM at 1 seconds and KILL 2 seconds behind it\n";
         assert_eq!((end.0, end.1.as_str()), (1, ""), "{}", end.2);
         assert!(end.2.ends_with(line), "{}", end.2);
         shop.stand_in("exit 7");

@@ -36,6 +36,7 @@ VERSION=0.1.0
 # Working values: how long one call of `answer` may take, since the pinned release's commands set
 # no bound of their own, and the longest answer file that is read as one.
 ANSWER_SECONDS=30
+KILL_SECONDS=5
 ANSWER_BYTES=256
 NEWLINE='
 '
@@ -327,14 +328,14 @@ bring() { # <profile> <id>
             continue
         }
         cd -- "$home" || refuse "$home does not open"
-        timeout -k 5 $ANSWER_SECONDS "$binary" answer --request "$id" --as "$holder" --authority "$n"
+        timeout -k $KILL_SECONDS $ANSWER_SECONDS "$binary" answer --request "$id" --as "$holder" --authority "$n"
         ended=$?
         case $ended in
         0) ;;
         # The bound's own process is killed with the call that ignores its first signal, and a shell
         # reports that as 128 or as 256 above the signal's number.
         124 | 137 | 265)
-            say "the runtime's answer did not end inside its bound of $ANSWER_SECONDS seconds" >&2
+            say "the runtime's answer did not end inside its bound, TERM at $ANSWER_SECONDS seconds and KILL $KILL_SECONDS seconds behind it" >&2
             exit 1
             ;;
         *)

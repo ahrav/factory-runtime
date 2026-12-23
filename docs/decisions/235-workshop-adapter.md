@@ -11,9 +11,10 @@ every act of every command. A holder's place is another party's directory: the
 adapter follows no link there, replaces nothing and opens each file with no
 wait. It reads an entry's kind by a test of the name ahead of the open, so an
 entry swapped behind the test is read as bytes, through no link.
-`bring` runs the runtime's `answer` under coreutils' `timeout`, at 30 seconds,
+`bring` runs the runtime's `answer` under coreutils' `timeout`, which sends TERM
+at 30 seconds and KILL five seconds behind it,
 and takes an answer file of at most 256 bytes, of which it reads 257 to tell a
-longer one; both are working values. A
+longer one; all three are working values. A
 profile is also refused where its target lies inside the holders' places, and
 an id with a holder's name whose answer line can pass 256 bytes. The
 adapter holds no lock.
