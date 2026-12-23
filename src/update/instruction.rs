@@ -1,5 +1,7 @@
-//! The instructions rendered from a request: the holder's assignment, and the applier's and the
-//! verifier's, Markdown with one list whose items give the request, the target and the change.
+//! The texts that the runtime writes for a request: the applier's and the verifier's instructions,
+//! rendered from the request alone; the holder's assignment and the former holder's notice, rendered
+//! from the request and the record's [`Terms`]; and [`own_file`], which tells a file that the
+//! runtime laid for a holder from every other.
 
 use std::time::{Duration, SystemTime};
 
@@ -66,18 +68,20 @@ pub fn own_file(request: &Request, name: &str, terms: &Terms, bytes: &[u8]) -> O
         return own.then_some(Own::Instruction(version));
     }
     let version = stated(MOVED_TO)?;
-    (moved_notice(request, name, version) == text).then_some(Own::Notice(version))
+    (moved_notice(request, name, version, terms) == text).then_some(Own::Notice(version))
 }
 
 /// The notice that takes the place of `name`'s instruction once the instruction of `version`,
-/// another name's, is laid: the request, that version and the result's path, by which two requests
-/// of one id at two results have two notices, and no command that answers. It names no holder,
+/// another name's, is laid: the request, that version, the result's path and the moment the update
+/// ends, by which two requests of one id, at two results or accepted at two moments, have two
+/// notices, and no command that answers. It names no holder,
 /// since a later version can stand by the time it is read.
-pub fn moved_notice(request: &Request, name: &str, version: u64) -> String {
+pub fn moved_notice(request: &Request, name: &str, version: u64, terms: &Terms) -> String {
     format!(
         "# Assignment moved on\n\nThe duty on the update of request {id} moved on from {name}, so \
          nothing is asked of you here and this file holds no command that answers.\n\n\
-         - request: {id}\n{MOVED_TO}{version}\n- result: {result}\n\nThe record says who holds \
+         - request: {id}\n{MOVED_TO}{version}\n- result: {result}\n- the update ends: {ends}\n\n\
+         The record says who holds \
          the duty now, under which version, and what the update waits for:\n\n    \
          factory-runtime record --request {id} --out -\n\nThe command needs `TEMPORAL_ADDRESS` \
          and `TEMPORAL_NAMESPACE` of the stack that accepted the request. This file is the \
@@ -85,6 +89,7 @@ pub fn moved_notice(request: &Request, name: &str, version: u64) -> String {
          laid for {name} again, it takes this file's place.\n",
         id = request.id(),
         result = request.result().display(),
+        ends = rfc3339(terms.accepted_at + Duration::from_secs(request.deadline_seconds())),
     )
 }
 

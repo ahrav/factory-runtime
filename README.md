@@ -212,7 +212,7 @@ stands. By hand, the owner answers inside the request's `duty_deadline_seconds`,
 shipped request, behind which an answer in `ada`'s name counts for nothing though `answer` ends
 at status 0, or answers as the successor from `assignments/lin/<id>.md` with its
 `--authority 2`. While it waits for the line `- authority: 1` of `ada`'s instruction, since the
-file of a holder that the duty left is a notice with no such line, and while it waits for the
+file of a holder that the duty left can be a notice with no such line, and while it waits for the
 reply, the script
 ends where
 the worker or `request` ends first: it asks for each of the two by a `kill -0` of its own, since a
@@ -251,7 +251,8 @@ and the stages
 leave their files: a failed application or verification leaves each run's instruction and output,
 and the evidence where the run wrote one, under `runs/<id>/` beside the result, and a failed
 assignment, at which no application started, leaves the laid instructions under `assignments/`,
-a former holder's as the notice that took its place,
+a former holder's as the notice that takes its place behind a later instruction, where one was
+written,
 and, where a transfer or the handoff took a version, under `runs/<id>/` that version's install.
 
 ### The verifier's two items
@@ -745,7 +746,7 @@ item `- authority: <n>`, its result's path in
 duty's deadline would hand the duty to another, and the moment of the request's deadline in
 `- the update ends: <moment>`. It sends a holder who comes late to the record first, and gives an
 answer command
-that repeats it in `--authority <n>`. An answer counts while the assignment is open and the
+that repeats the version in `--authority <n>`. An answer counts while the assignment is open and the
 target holds the present version, in the holder's name, under the present version, once a
 version; an answer with no `--authority`
 counts only while the present version is the first its name holds, so a holder that returns

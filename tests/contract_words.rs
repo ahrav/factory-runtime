@@ -129,7 +129,7 @@ fn the_contract_states_what_a_laying_writes_for_a_holder() {
     for rendered in [
         assignment_instruction(&request, "ada", 2, &terms(true)),
         assignment_instruction(&request, "ada", 2, &terms(false)),
-        moved_notice(&request, "ada", 2),
+        moved_notice(&request, "ada", 2, &terms(true)),
     ] {
         assert!(
             blocks.contains(&rendered),

@@ -109,8 +109,9 @@ former holder's notice (part 4 of [the contract's document](contract/v0.md)) and
 either way; and a duty that moves on from a name whose instruction the other build laid leaves that
 file as it is, with its command that answers and no notice, and the record refuses that answer.
 
-Between those two builds the input of a laying differs, and the history of an update still replays
-each way, since a replay compares an activity by its id and its type and reads no input. What does
+Between those two builds the input of a laying differs, and that change stops no history from
+replaying, in either direction, since a replay compares an activity by its id and its type and reads
+no input; what the paragraphs above name still does not replay. What does
 not cross is a laying that stands open there: one that a build ahead of the notice scheduled,
 v0.1.0 among them, fails each attempt that a later build's worker takes, ahead of the activity's
 own code, so that worker prints no line of it. The engine tries it again until the deadline that

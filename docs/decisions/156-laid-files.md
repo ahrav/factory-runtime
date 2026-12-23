@@ -18,10 +18,14 @@ its holder is left with a file that can still read as an instruction: the record
 with the reason, and the paragraph above the answer's command sends it to the record first. A
 notice that a system error fails is tried again with its laying. One function, `own_file`, tells
 what a standing file is of this request's own, and each writer says for itself what it replaces.
+This changes two earlier entries: of "One update holds a result's path, from its take to its reply"
+the list of the instruction's items, and of "A replaced instruction keeps no wider bits than the one
+that stood" the files its rule covers, a notice among them.
 
 The laying's input gains the record's terms: the acceptance, the successor, whether the duty's
 deadline binds the holder, and the former holder. It is a declared break: no path reads the earlier
-form. Histories replay in both directions, since a replay reads no activity's input; a laying of an
+form. The change stops no history from replaying, in either direction, since a replay reads no
+activity's input; a laying of an
 earlier build that is open at the crossing fails each attempt on a later build's worker
 (`docs/UPGRADING.md`). A limit goes with it: a file that an earlier build laid is not the laying's
 own, so a duty that returns to that holder fails at `assignment`, or at `application` where one had

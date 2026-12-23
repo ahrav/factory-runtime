@@ -588,7 +588,7 @@ fn give_notice(
     match (judged, found.get()) {
         (Err(error @ FormatError::Io { .. }), _) => Err(error),
         (Ok(Some(_)), Some(Own::Instruction(n))) if n < version => {
-            let notice = moved_notice(request, former, version);
+            let notice = moved_notice(request, former, version, terms);
             replace(&path, &notice, request.modes().0)
         }
         (Ok(Some(_)), Some(Own::Notice(n))) if n == version => sync_directory(&path),
@@ -2180,7 +2180,8 @@ mod tests {
     /// `answer by` and without it, and the notice of version 2. The instruction of version 3 in the
     /// form that this laying does not write counts as laid and stays. Every other file stays and
     /// ends the laying: each of those with one byte more, an instruction that states another
-    /// successor or was counted from an acceptance a second later, and the notice of version 3 and
+    /// successor or was counted from an acceptance a second later, a notice of version 2 of such an
+    /// acceptance, which another request of the same id left, and the notice of version 3 and
     /// of version 4. The laying is at the terms of a deadline that a task has read. Rejects a
     /// laying that knows the form it writes alone, which fails a duty's return behind the
     /// deadline, one that reads the version or the items and not the bytes, and one that takes any
@@ -2197,7 +2198,7 @@ mod tests {
         };
         let text =
             |version, terms: &Terms| super::assignment_instruction(&request, "ada", version, terms);
-        let notice = |version| moved_notice(&request, "ada", version);
+        let notice = |version| moved_notice(&request, "ada", version, &terms(None));
         let later = Terms {
             accepted_at: terms(None).accepted_at + Duration::from_secs(1),
             ..form(true)
@@ -2209,7 +2210,13 @@ mod tests {
         let own = [text(1, &form(true)), text(1, &form(false)), notice(2)];
         let equal = text(3, &form(true));
         let more = own.iter().chain([&equal]).map(|text| format!("{text}\n"));
-        let others = [text(1, &later), text(1, &other), notice(3), notice(4)];
+        let others = [
+            text(1, &later),
+            text(1, &other),
+            moved_notice(&request, "ada", 2, &later),
+            notice(3),
+            notice(4),
+        ];
         let kept: Vec<String> = more.chain(others).collect();
         let laid = |standing: &String| {
             fs::write(&path, standing).unwrap();
@@ -2324,7 +2331,8 @@ mod tests {
         let notice = format!(
             "# Assignment moved on\n\nThe duty on the update of request update-7 moved on from ada, \
              so nothing is asked of you here and this file holds no command that answers.\n\n\
-             - request: update-7\n- moved to version: 2\n- result: {}/result.json\n\nThe record \
+             - request: update-7\n- moved to version: 2\n- result: {}/result.json\n\
+             - the update ends: 2026-12-20T09:16:00.250Z\n\nThe record \
              says who holds the duty now, under which version, and what the update waits for:\n\n    \
              factory-runtime record --request update-7 --out -\n\nThe command needs \
              `TEMPORAL_ADDRESS` and `TEMPORAL_NAMESPACE` of the stack that accepted the request. \
@@ -2371,7 +2379,10 @@ mod tests {
             ),
             ("the version laid", own(2)),
             ("a higher version", own(3)),
-            ("an earlier notice", moved_notice(&request, "ada", 1)),
+            (
+                "an earlier notice",
+                moved_notice(&request, "ada", 1, &terms(None)),
+            ),
         ];
         let stood = files.map(|(what, text)| {
             fs::write(&path, &text).unwrap();

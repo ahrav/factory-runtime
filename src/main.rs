@@ -600,7 +600,7 @@ async fn request(file: &Path) -> Result<ExitCode, String> {
         Err(_) => return Err(unstarted(id, None)),
     };
     // The request holds both deadlines, so the line says how long the owner has: a caller who
-    // sends the answer by hand reads it nowhere else ahead of the handoff.
+    // sends the answer by hand reads it ahead of the owner's instruction, which states the moment.
     let (laid, owner, successor) = match request.pair() {
         Some(pair) => (
             format!("at {}", request.instruction(&pair.owner).display()),
