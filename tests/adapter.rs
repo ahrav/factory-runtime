@@ -52,7 +52,9 @@ fn search_path() -> String {
 fn under_each_shell(case: impl Fn(&Shop)) {
     let dirs = search_path();
     let stands = |name: &str| std::env::split_paths(&dirs).any(|dir| dir.join(name).is_file());
-    for shell in SHELLS.into_iter().filter(|(name, _)| stands(name)) {
+    // The first shell has to stand, so that no case passes with nothing run.
+    let runs = |name: &str| name == SHELLS[0].0 || stands(name);
+    for shell in SHELLS.into_iter().filter(|(name, _)| runs(name)) {
         println!("under {}", shell.0);
         case(&Shop::new(shell));
     }
@@ -313,10 +315,13 @@ fn no_command_acts_on_a_runtime_that_is_not_the_pins() {
         ];
         for (field, value, words) in faults {
             shop.profile(|profile| profile["runtime"][field] = json!(value));
-            refused(&shop.start(), 3, &words);
-            refused(&shop.deliver(), 3, &words);
-            refused(&shop.bring(), 3, &words);
-            assert!(!shop.path("work").exists());
+            for end in [shop.start(), shop.deliver(), shop.bring()] {
+                refused(&end, 3, &words);
+                assert_eq!(shop.calls(), "");
+                assert!(!shop.path("work").exists());
+                assert!(shop.names("places/ada").is_empty());
+                assert!(shop.names("places/lin").is_empty());
+            }
         }
 
         shop.profile(|_| {});
@@ -719,7 +724,8 @@ fn a_second_run_of_each_command_does_nothing_twice() {
             fs::metadata(shop.path(file)).unwrap().ino(),
             stood.unwrap().ino()
         );
-        shop.calls();
+        let request = format!("request {}\n", shop.path(file).display());
+        assert_eq!(shop.calls(), request, "the second start's own call");
         let duties = shop.read("duties.tsv");
         shop.write("duties.tsv", &duties.replace(CHANGE, "Show nothing"));
         refused(&shop.start(), 3, &["request.json"]);
@@ -782,13 +788,19 @@ fn an_update_that_ended_is_delivered_and_brought_nothing() {
     });
 }
 
-/// A child of a stack case, the leader of a process group that ends with it.
-struct Group(Child);
+/// A child of a stack case, the leader of a process group that ends with it. Once the child is
+/// reaped its number can name another group, so nothing is signalled then.
+struct Group {
+    child: Child,
+    reaped: bool,
+}
 
 impl Drop for Group {
     fn drop(&mut self) {
-        let _ = kill_process_group(Pid::from_child(&self.0), Signal::KILL);
-        let _ = self.0.wait();
+        if !self.reaped {
+            let _ = kill_process_group(Pid::from_child(&self.child), Signal::KILL);
+            let _ = self.child.wait();
+        }
     }
 }
 
@@ -884,13 +896,17 @@ impl Factory {
 fn group(command: &mut Command, namespace: &str) -> Group {
     command.env("TEMPORAL_NAMESPACE", namespace);
     let child = command.stdin(Stdio::null()).process_group(0).spawn();
-    Group(child.expect("the process starts"))
+    Group {
+        child: child.expect("the process starts"),
+        reaped: false,
+    }
 }
 
 /// Waits for `start` to end and returns its status, and fails the case at `until`.
 fn ended(start: &mut Group, until: Instant) -> Option<i32> {
     loop {
-        if let Some(status) = start.0.try_wait().expect("look at the process") {
+        if let Some(status) = start.child.try_wait().expect("look at the process") {
+            start.reaped = true;
             return status.code();
         }
         assert!(Instant::now() < until, "the update did not end in time");
