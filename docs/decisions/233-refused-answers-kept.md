@@ -48,7 +48,13 @@ group at its three beside a count of five digits.
   does, 50 moves read out at 1,049,528 bytes, 952 above the cap, and 49 such moves are the most.
 
 Longer paths and further attempts add to each figure; the rule bounds what answers add and nothing
-else. Past the cap `record` refuses the read-out, as it does for a duty moved 173 times with no
+else. Another count stands beside this one: the validator of `transfer` refuses a move behind which
+the history's bytes would not hold the reply. It binds under large requests, at 49 moves with no
+application for a request at the reader's bound and at about half where each version leaves a counted
+answer and an open application, so `transfer` brings no such duty to 50 moves; the read-out's cap
+binds under small requests, where the validator takes moves up to the engine's 2,000 updates.
+
+Past the cap `record` refuses the read-out, as it does for a duty moved 173 times with no
 answer kept.
 
 The read-out prints a moment to the millisecond. At an equal moment of an entry and of the version
