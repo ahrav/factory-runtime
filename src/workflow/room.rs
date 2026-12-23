@@ -9,7 +9,7 @@
 //! which runs on no replay: a history that holds more moves replays, and the record's own step
 //! takes a move beyond the count.
 
-use crate::update::record::Record;
+use crate::update::record::{Record, ATTEMPTS};
 use crate::update::Stage;
 
 /// The bytes at which the pinned server ends a history, its key `limit.historySize.error`.
@@ -26,10 +26,15 @@ const BESIDE_FILE: usize = 2_048;
 /// and the events of the two with their tasks and the transfer's own.
 const MOVE_INPUTS: usize = 2;
 const MOVE_EVENTS: usize = 20;
-/// Working values: what stays free behind the last move, for the further installs, the
-/// applications, the reads, the close and the reply that the update can still open, and for the
-/// answers it takes.
-const REST_INPUTS: usize = 20;
+/// What stays free behind the last move. The inputs are those of the record's longest course:
+/// the last move's install and the handoff's, each with its tries and its laying; under each of
+/// the two versions the reads behind an application that the move left unknown; the applications
+/// of the last version with the reads behind each; the close's install and read and the reply;
+/// and the start's, the resolution's and the first laying's, which no move counts, less the one
+/// by which the last move stands below the count. The bytes, for the answers that the update
+/// takes among others, and the events are working values.
+const REST_INPUTS: usize =
+    2 * (ATTEMPTS + 1) + 2 * ATTEMPTS + ATTEMPTS * (1 + ATTEMPTS) + 3 + 3 - 1;
 const REST_BYTES: usize = 1_048_576;
 const REST_EVENTS: usize = 1_000;
 

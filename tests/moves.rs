@@ -4,8 +4,8 @@
 //! none comes from the code under test.
 //!
 //! With `A` the bytes of the request's file as it encodes and 2,048 more, a move takes two `A`
-//! and the reserve is 20 `A` and 1,048,576 bytes, so the bytes leave
-//! `(51,380,224 - 20 A) / (2 A)` moves, and the events leave `50,200 / 20 = 2,510`.
+//! and the reserve is 31 `A` and 1,048,576 bytes, so the bytes leave
+//! `(51,380,224 - 31 A) / (2 A)` moves, and the events leave `50,200 / 20 = 2,510`.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -33,14 +33,20 @@ fn request(text: &str) -> Request {
     Request::parse(file).expect("the reader accepts the request")
 }
 
-/// The most quote characters, each `\"` in the file, that a text at the reader's bound of 196,608
-/// bytes holds, with one letter where a byte is left.
-fn quote_dense() -> Request {
-    let left = 196_608 - text("").len();
+/// The most quote characters, each `\"` in the file, that a text of `bytes` bytes holds, 196,608
+/// at the reader's bound, with one letter where a byte is left.
+fn dense(bytes: usize) -> Request {
+    let left = bytes - text("").len();
     let change = "x".repeat(left % 2) + &r#"\""#.repeat(left / 2);
     let text = text(&change);
-    assert_eq!(text.len(), 196_608);
+    assert_eq!(text.len(), bytes);
     request(&text)
+}
+
+/// Such a request of 180,000 bytes, whose file encodes to 359,897: with `A` 361,945 the bytes
+/// leave 40,159,929 / 723,890 = 55.5 moves.
+fn quote_dense() -> Request {
+    dense(180_000)
 }
 
 /// A request whose file encodes to `encoded` bytes, counted by hand: the object of the file
@@ -91,7 +97,10 @@ fn end(record: Record, ended: Acted) -> Record {
             }),
             Open::Verify { number, .. } => Some(Event::Verified {
                 number,
-                ended: Read::Failed(Some(evidence())),
+                ended: match &ended {
+                    Acted::Failed(_) => Read::Failed(None),
+                    _ => Read::Failed(Some(evidence())),
+                },
             }),
             _ => None,
         });
@@ -117,20 +126,20 @@ fn answered(record: Record) -> Record {
 #[test]
 fn the_count_of_moves_is_the_one_worked_by_hand() {
     let table = [
-        // A 2,048: 51,339,264 / 4,096 = 12,533, above the bound of updates.
+        // A 2,048: 51,316,736 / 4,096 = 12,528, above the bound of updates.
         (0, 2_000),
-        // A 12,781: 51,124,604 / 25,562 = 2,000.02.
-        (10_733, 2_000),
-        // A 12,782: 51,124,584 / 25,564 = 1,999.8.
-        (10_734, 1_999),
-        // A 18,432: 51,011,584 / 36,864 = 1,383.8.
-        (16_384, 1_383),
-        // A 67,584: 50,028,544 / 135,168 = 370.1.
-        (65_536, 370),
-        // A 198,656: 47,407,104 / 397,312 = 119.3.
-        (196_608, 119),
-        // A 395,264: 43,474,944 / 790,528 = 54.99, a text that encodes to twice its bytes whole.
-        (393_216, 54),
+        // A 12,746: 50,985,098 / 25,492 = 2,000.04.
+        (10_698, 2_000),
+        // A 12,747: 50,985,067 / 25,494 = 1,999.9.
+        (10_699, 1_999),
+        // A 18,432: 50,808,832 / 36,864 = 1,378.3.
+        (16_384, 1_378),
+        // A 67,584: 49,285,120 / 135,168 = 364.6.
+        (65_536, 364),
+        // A 198,656: 45,221,888 / 397,312 = 113.8.
+        (196_608, 113),
+        // A 395,264: 39,127,040 / 790,528 = 49.5, a text that encodes to twice its bytes whole.
+        (393_216, 49),
     ];
     for (encoded, count) in table {
         assert_eq!(moves(encoded), count, "at {encoded} bytes");
@@ -139,12 +148,12 @@ fn the_count_of_moves_is_the_one_worked_by_hand() {
 
 /// The size that the door reads is the file's as it encodes, to the byte: its path, its text
 /// with each quote escaped, and the object around the two. By the table the bytes hold 2,000
-/// moves at 10,733 bytes and 1,999 at 10,734, so a duty of 1,999 moves has one more under a file
+/// moves at 10,698 bytes and 1,999 at 10,699, so a duty of 1,999 moves has one more under a file
 /// of the first size and none under one of the second. Rejects a size that leaves out the path,
 /// the escapes, the object's own bytes or the 2,048 beside the file.
 #[test]
 fn the_size_is_the_files_as_it_encodes_to_the_byte() {
-    for (encoded, left) in [(10_733, true), (10_734, false)] {
+    for (encoded, left) in [(10_698, true), (10_699, false)] {
         let mut record = Record::accept(encoding_to(encoded), at(0));
         for _ in 0..1_999 {
             record = moved(record);
@@ -153,7 +162,7 @@ fn the_size_is_the_files_as_it_encodes_to_the_byte() {
     }
 }
 
-/// A duty under a quote-dense request at the text's bound moves 55 times: at 54 moves a further
+/// A duty under a quote-dense request of 180,000 bytes moves 55 times: at 54 moves a further
 /// one is taken, and at 55 it is refused with the count, the engine's bounds, what the record
 /// opened, the version that stays, what still moves the duty and what remains, with the record as
 /// it stood. The door gives that refusal to a move that expects the version and to one that
@@ -316,6 +325,41 @@ fn a_holder_that_answers_ahead_of_each_move_spends_the_count_in_half_the_moves()
     assert!(refused.contains(opened), "{refused}");
 }
 
+/// Behind the last move the history still holds the reply on the record's longest course, under a
+/// quote-dense request at the text's bound: that move goes over an open application, then nearly
+/// every step takes its three tries. In the course `m` is a move that the door admits, `!` the
+/// answer, `f` a failed end or a read with no finding, `r` a return or a read of the change absent,
+/// `u` an end unknown and `.` the duty's deadline. Each action that the record names is one input
+/// of the file, and so are the start's and, with no owner, the resolution's: 98 of 49 moves and 31.
+/// Rejects the reserve of 20, whose count of 55 leads to 141 inputs, above the bound.
+#[test]
+fn the_history_holds_the_reply_behind_the_last_move_on_the_longest_course() {
+    let mut record = Record::accept(dense(196_608), at(0));
+    let file = serde_json::to_string(record.request().file()).expect("two strings encode");
+    let course = "mr".repeat(moves(file.len()) - 1) + "!mffrff.ffrffr!fffrfffruffrrf";
+    let (mut inputs, mut seconds) = (record::open(&record), 5);
+    for step in course.chars() {
+        record = match step {
+            'm' if room(&record).is_ok() => moved(record),
+            '!' => answered(record),
+            'f' => end(record, Acted::Failed(None)),
+            'u' => end(record, Acted::Unknown("no report".into())),
+            'r' => returned(record),
+            '.' => record,
+            _ => panic!("the door refuses move {}", record.version()),
+        };
+        seconds = if step == '.' { 20 } else { seconds };
+        record = record::task(record, Vec::new(), at(seconds));
+        let named = record::open(&record).into_iter();
+        let new: Vec<_> = named.filter(|a| !inputs.contains(a)).collect();
+        inputs.extend(new);
+    }
+    inputs.retain(|action| !matches!(action, Open::Timer { .. } | Open::Answer));
+    assert!(matches!(inputs.last(), Some(Open::Reply { .. })));
+    assert!((inputs.len() + 2) * file.len() < 52_428_800 - 1_048_576);
+    assert_eq!(inputs.len() + 2, 98 + 31);
+}
+
 /// Under a small request the engine's bound of 2,000 updates holds the installs alone: an
 /// application and a read beside 1,999 moves leave the next one. Rejects a bound of updates
 /// that counts what is no update.
@@ -331,7 +375,7 @@ fn the_bound_of_updates_counts_the_installs_alone() {
     assert!(room(&moved(record)).is_err());
 }
 
-/// The refusal names the limit that refused it. The request encodes to under 8,146 bytes, where
+/// The refusal names the limit that refused it. The request encodes to under 8,125 bytes, where
 /// the events hold 2,510 moves and the updates 2,000: a holder that answered ahead of each of
 /// 1,255 moves has 1,255 installs, applications and reads, twice 1,255 and 2,510 more, the 5,020
 /// inputs of 2,510 moves, and its refusal says 2,510; a duty of 2,000 installs with none of the

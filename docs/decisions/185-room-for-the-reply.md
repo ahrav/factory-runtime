@@ -4,8 +4,8 @@
 update's history could not hold the rest of the update. The count is worked from the pinned
 server's bounds, 52,428,800 bytes and 51,200 events of one history and 2,000 updates, and from
 the bytes of the request's file as an activity's input carries it: with `A` those bytes and 2,048
-more, a move takes two inputs of `A` and 20 events, and 20 inputs, 1,048,576 bytes and 1,000
-events stay free for what the rest can open and for answers. A move is refused where the installs
+more, a move takes two inputs of `A` and 20 events, and 31 inputs, 1,048,576 bytes and 1,000
+events stay free, the inputs for the longest course of the rest, the bytes for answers. A move is refused where the installs
 that the record opened reach 2,000, or where twice those installs plus the applications and the
 reads that it opened reach twice the moves that the bytes and the events leave. The refusal
 stands in the validator alone: the handler and the record's own step take a move beyond the

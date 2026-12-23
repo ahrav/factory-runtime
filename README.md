@@ -649,7 +649,7 @@ whose history passes 52,428,800 bytes or 51,200 events, so `transfer` refuses a 
 leave the update no room for its reply: at status 1, with the limit that refused it, the count of
 moves the request's size leaves or the 2,000 updates below, what the record opened, the version
 the duty stays at, what still moves it and what remains. That count is some 1,380 moves under a
-text that the history carries in 16 KiB, 119 at 192 KiB, and 55 under a text of quotes at the
+text that the history carries in 16 KiB, 113 at 192 KiB, and 49 under a text of quotes at the
 reader's bound, whose carried form is twice its bytes; a move is refused where twice the installs
 that the record opened, each further try among them, plus its applications and its reads reach
 twice that count, so a holder that answers ahead of each move leaves about half as many. The
