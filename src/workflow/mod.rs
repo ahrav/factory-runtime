@@ -305,13 +305,20 @@ impl DashboardUpdate {
             // the version on, the snapshot's install is one the record no longer names (panel
             // finding C4).
             let named = record::task(accepted, Vec::new(), at);
+            // The duty's deadline binds the snapshot's holder only where the live record, which has
+            // judged this task's messages, still waits for that holder's answer.
+            let mut terms = named.terms();
+            terms.answer_by &= ctx.state(|s| {
+                let live = s.record.as_ref();
+                live.is_ok_and(|live| live.version() == named.version() && live.handoff_due())
+            });
             for action in record::open(&named)
                 .into_iter()
                 .filter(|a| !matches!(a, Open::Install { .. }))
             {
                 if action != Open::Answer {
-                    let (bound, terms) = (named.bound(&action), named.terms());
-                    let begun = begin(ctx, token, &file, &action, bound, terms, at);
+                    let bound = named.bound(&action);
+                    let begun = begin(ctx, token, &file, &action, bound, terms.clone(), at);
                     waiting.push((action.clone(), begun));
                 }
                 started.push(action);

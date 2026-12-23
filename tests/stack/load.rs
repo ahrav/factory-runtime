@@ -145,9 +145,11 @@ async fn a_read_out_on_the_first_task_beside_a_waiting_answer_leaves_the_update_
 /// messages. The read is given with the transfer's version 2, the transfer ends at 0,
 /// and the update completes behind `kai`'s answer under version 2: the owner's answer and the
 /// transfer stand in one task, so no application starts under version 1, the transfer's version
-/// is installed, and the new holder is assigned anew (the parent's D4). Rejects
-/// a read refused, or an update ended, by the transfer in its task, and a read answered ahead of
-/// that transfer.
+/// is installed, and the new holder is assigned anew (the parent's D4). The first task still lays
+/// the owner's instruction, with no `answer by`, since the duty left the owner in that task, and
+/// `kai`'s has one (issue 156). Rejects
+/// a read refused, or an update ended, by the transfer in its task, a read answered ahead of
+/// that transfer, and an owner told to answer by a deadline that hands nothing of its on.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_read_out_on_the_first_task_beside_a_waiting_transfer_is_given() {
@@ -187,6 +189,17 @@ async fn a_read_out_on_the_first_task_beside_a_waiting_transfer_is_given() {
     assert!(signal.is_some_and(|at| at < first));
     let transfer = at(EventType::WorkflowExecutionUpdateAccepted);
     assert_eq!(transfer, Some(first + 1));
+    let layings = history.iter().filter_map(|event| match &event.attributes {
+        Some(Attributes::ActivityTaskScheduledEventAttributes(scheduled)) => {
+            let input = scheduled.input.as_ref()?.payloads.first()?;
+            let input: serde_json::Value = serde_json::from_slice(&input.data).ok()?;
+            let binds = input["terms"]["answer_by"].as_bool()?;
+            Some((input["name"].as_str()?.to_owned(), binds))
+        }
+        _ => None,
+    });
+    let expected = [("ada".to_owned(), false), ("kai".to_owned(), true)];
+    assert_eq!(layings.collect::<Vec<_>>(), expected);
     let accepted = Request::read(&case.path("request.json")).expect("the request reads");
     let carried = serde_json::to_string(accepted.file()).map_or(0, |s| s.len());
     let answer = serde_json::to_string(&read).map_or(0, |s| s.len());
