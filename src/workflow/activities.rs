@@ -2837,6 +2837,35 @@ mod tests {
         assert_eq!(stands.unwrap(), "# Assignment\n");
     }
 
+    /// A notice takes its turn among the layings of the former holder's name: while another holds
+    /// the lock of that holder's directory, the instruction of version 1 stays at its path, and
+    /// once the lock is released the notice of version 2 takes its place. Rejects a notice with no
+    /// turn, which can rename its file over a higher version's instruction that came to stand
+    /// between its read and its rename.
+    #[test]
+    fn a_notice_waits_its_turn_under_the_lock_of_the_former_holders_directory() {
+        let dir = hold_dir("notice-turn");
+        let request = request_in(&dir, "result.json");
+        assigned(&request, "ada", 1).unwrap();
+        let path = request.instruction("ada");
+        let stands = || fs::read_to_string(&path).unwrap();
+        let first = stands();
+        let turn = fs::File::open(path.parent().unwrap()).unwrap();
+        turn.lock().unwrap();
+        let (early, given) = std::thread::scope(|scope| {
+            let giving = scope.spawn(|| give_notice(&request, "ada", 2, &terms(None)));
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            let early = stands();
+            turn.unlock().unwrap();
+            (early, giving.join().unwrap())
+        });
+        let notice = stands();
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(early, first, "the notice did not wait for its turn");
+        given.unwrap();
+        assert!(notice.contains("\n- moved to version: 2\n"), "{notice}");
+    }
+
     /// A regular file standing at the name that cannot be read is reported by the read's error,
     /// not as standing. A directory at the name is no regular file and stands, as the writer's
     /// publication has it.
