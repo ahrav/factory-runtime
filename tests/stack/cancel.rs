@@ -168,10 +168,13 @@ async fn a_cancel_request_ahead_of_the_first_task_leaves_the_reply_alone() {
 /// a transfer to `kai` that expects the version of the due handoff. The first task judges the
 /// message behind the handoff, and the cancel request then fails the assignment. So the reply is
 /// the one activity it schedules, no install of the versions it took runs or is an entry, and
-/// each later task and each read-out replays with no failed task. The transfer reaches the
+/// each later task and each read-out replays with no failed task. The owner's answer is refused
+/// by the handoff's version, whose install has not returned. The transfer reaches the
 /// server in the made delay of 2 seconds ahead of the worker's start. Rejects a first task that
-/// ends the update with no reply or leaves no command (the build ahead of issue 185), and one
-/// that names an install that no driver started.
+/// ends the update with no reply or leaves no command (the build ahead of issue 185), one
+/// that names an install that no driver started, one that drops the answer or judges it behind
+/// the cancel request, whose closed duty would refuse it, and one that records a version under
+/// another cause than its own.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_cancel_request_ahead_of_a_message_over_the_duty_deadline_leaves_the_reply_alone() {
@@ -200,13 +203,21 @@ async fn a_cancel_request_ahead_of_a_message_over_the_duty_deadline_leaves_the_r
         assert_eq!(driver::count(&case.history(id).await, failed), 0);
         let out = record::read_out(&case, id, |_| true, until).await;
         assert_eq!(out.get("actions"), None, "{out}");
-        let versions = transfer::versions(&out);
-        versions.into_iter().map(|(_, holder, _)| holder).collect()
+        out
     };
-    let (answered, moved): (Vec<String>, Vec<String>) = futures::join!(
+    let (answered, moved) = futures::join!(
         course("cancel-ahead-of-answer", false),
         course("cancel-ahead-of-transfer", true)
     );
-    assert_eq!(answered, ["ada", "lin"]);
-    assert_eq!(moved, ["ada", "lin", "kai"]);
+    let taken = [
+        (1, "ada", "accepted"),
+        (2, "lin", "deadline"),
+        (3, "kai", "transfer"),
+    ];
+    assert_eq!(transfer::versions(&answered), transfer::owned(&taken[..2]));
+    assert_eq!(transfer::versions(&moved), transfer::owned(&taken));
+    let refused = ("ada".to_owned(), "refused".to_owned());
+    assert_eq!(transfer::answers(&answered), [refused]);
+    let reason = "the duty moves to version 2, whose install has not returned";
+    assert_eq!(answered["answers"][0]["reason"], reason);
 }
