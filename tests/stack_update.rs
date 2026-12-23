@@ -26,6 +26,7 @@
 //! deadlines lie hours ahead and the 15 seconds in which each of its reads ends. In
 //! `stack/overlapping_reads.rs` the 5 seconds between its readers' start and the example's are a
 //! made delay.
+//! The cases of `stack/joined_tasks.rs` end each wait 15 seconds behind their request's deadline.
 //! The cases of `stack/killed_writes.rs` hold a write for 4 seconds, and bound the update's end by
 //! 10 or 15 seconds from a worker's kill.
 //! The export's
@@ -56,6 +57,8 @@ mod export;
 mod held_path;
 #[path = "stack/interval.rs"]
 mod interval;
+#[path = "stack/joined_tasks.rs"]
+mod joined_tasks;
 #[path = "stack/load.rs"]
 mod load;
 #[path = "stack/memory.rs"]
