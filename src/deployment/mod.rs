@@ -432,8 +432,16 @@ pub fn inspect(root: &Path, key: &Subscription) -> io::Result<Observation> {
     Ok(observation)
 }
 
-/// Pin this invocation to one verified tree. A later selection never edits it.
-pub fn resolve(root: &Path, key: &Subscription) -> io::Result<PathBuf> {
+#[derive(Serialize)]
+pub struct PinnedRelease {
+    pub tree: PathBuf,
+    pub generation: u64,
+    pub digest: String,
+}
+
+/// Take the generation and path from the same selection, even if a later
+/// generation reuses the tree.
+pub fn pin(root: &Path, key: &Subscription) -> io::Result<PinnedRelease> {
     let dir = key.dir(root)?;
     let local = selection(&dir)?;
     let target = desired(&dir, key)?;
@@ -444,17 +452,25 @@ pub fn resolve(root: &Path, key: &Subscription) -> io::Result<PathBuf> {
     verify_selection(root, &dir, key, local.active.as_ref())
 }
 
+pub fn resolve(root: &Path, key: &Subscription) -> io::Result<PathBuf> {
+    Ok(pin(root, key)?.tree)
+}
+
 fn verify_selection(
     root: &Path,
     dir: &Path,
     key: &Subscription,
     active: Option<&Release>,
-) -> io::Result<PathBuf> {
+) -> io::Result<PinnedRelease> {
     let active = active.ok_or_else(|| Error::other("no active release"))?;
     active.validate(key, &read(&dir.join("policy.json"))?)?;
     let tree = root.join("releases").join(&active.digest);
     bundle::verify(&tree, &active.digest)?;
-    Ok(tree)
+    Ok(PinnedRelease {
+        tree,
+        generation: active.generation,
+        digest: active.digest.clone(),
+    })
 }
 
 #[derive(Deserialize)]
@@ -605,7 +621,7 @@ pub fn observe(root: &Path, reader: &Path, key: &Subscription) -> io::Result<Obs
         .exercised
         .as_ref()
         .ok_or_else(|| Error::other("no exercised release"))?;
-    let tree = verify_selection(root, &dir, key, Some(release))?;
+    let tree = verify_selection(root, &dir, key, Some(release))?.tree;
     let usage: Usage = run_adapter(&dir, &tree, reader, key, release, "observe")?;
     let _writer = lock(&dir.join("installation.lock"))?;
     let mut local = selection(&dir)?;

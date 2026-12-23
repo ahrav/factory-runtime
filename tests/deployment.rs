@@ -208,6 +208,7 @@ fn only_a_matching_exercise_releases_new_calls_and_old_pins_stay_valid() {
         assert_eq!(failed.active, Some(1));
         assert_eq!(failed.exercised, Some(1));
         assert!(failed.paused);
+        c.command("pin", 1);
         c.command("resolve", 1);
     }
     c.verifier(".");
@@ -258,7 +259,27 @@ cat "$(dirname "$0")/last-operation" > "$2"
     c.command("observe", 0);
     assert_eq!(c.inspect().used.unwrap().operation, "task-1");
     c.verifier(".");
-    c.publish(&c.release(2, BOTH), 0);
+    // Two generations can use the same executable. Until the second
+    // passes its exercise, the caller must still record the first.
+    let mut next = first.clone();
+    next["generation"] = json!(2);
+    c.publish(&next, 0);
+    let before: Value = serde_json::from_str(&c.command("pin", 0)).unwrap();
+    assert_eq!(
+        before,
+        json!({"tree":pin,"generation":1,"digest":first["digest"]})
+    );
+    c.command("reconcile", 0);
+    let after: Value = serde_json::from_str(&c.command("pin", 0)).unwrap();
+    assert_eq!(
+        after,
+        json!({"tree":pin,"generation":2,"digest":first["digest"]})
+    );
+    executable(&c.root.with_file_name("verify"), reader);
+    c.command("observe", 1);
+    assert!(c.inspect().used.is_none());
+    c.verifier(".");
+    c.publish(&c.release(3, BOTH), 0);
     c.command("reconcile", 0);
     executable(&c.root.with_file_name("verify"), reader);
     c.command("observe", 1);

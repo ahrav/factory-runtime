@@ -88,12 +88,17 @@ history continues in a new run after 512 events or an earlier server suggestion.
 
 ```sh
 factory-runtime kit inspect "$ROOT" sample editor
-pin=$(factory-runtime kit resolve "$ROOT" sample editor) || exit 1
-"$pin/bin/editor" "$job"
+pin=$(factory-runtime kit pin "$ROOT" sample editor) || exit 1
+tree=$(printf '%s\n' "$pin" | jq -er .tree) || exit 1
+KIT_PIN="$pin" "$tree/bin/editor" "$job" || exit 1
 factory-runtime kit observe "$ROOT" "$READER" sample editor
 ```
 
-Resolve once at each job or instruction boundary. Keep the returned absolute
+Pin once at each job or instruction boundary. The JSON record gives the
+`tree`, `generation` and `digest` from one verified selection. Keep that record
+with the job and check the executable it actually loaded. Two generations
+can share a digest, so a separate status query can give the wrong generation.
+Use `kit resolve` when only the path matters. Keep the returned absolute
 path for the lifetime of that operation. An existing job can finish on its
 original tree. Keep the old trees while any such job exists. If resolve fails,
 keep new work queued and check the subscription before retrying.

@@ -25,12 +25,14 @@ const USAGE: &str = "usage:
   factory-runtime kit reconcile ROOT VERIFY CAMPAIGN KIT
   factory-runtime kit inspect ROOT CAMPAIGN KIT
   factory-runtime kit observe ROOT READER CAMPAIGN KIT
+  factory-runtime kit pin ROOT CAMPAIGN KIT
   factory-runtime kit resolve ROOT CAMPAIGN KIT
 Use absolute paths for the trusted directory ROOT and verifier VERIFY.
 Deliver seals TREE, publishes FILE to every local subscriber and notifies their workers.
 Publish records the approved description in FILE for one subscriber. Notify wakes its worker.
 Reconcile and inspect print a JSON observation. Reconcile exits nonzero until the observation is ready.
-Resolve prints the pinned path. Digest prints the tree digest.";
+Pin prints the verified path, generation and digest as JSON. Resolve prints only the path.
+Digest prints the tree digest.";
 
 fn fault(error: io::Error) -> String {
     shown(&format!("kit: {error}"))
@@ -103,6 +105,12 @@ pub(super) fn run(args: &[&str]) -> Result<ExitCode, String> {
         ["inspect", root, campaign, kit] => {
             let key = subscription(campaign, kit);
             return observation(deployment::inspect(Path::new(root), &key), false);
+        }
+        ["pin", root, campaign, kit] => {
+            let pin =
+                deployment::pin(Path::new(root), &subscription(campaign, kit)).map_err(fault)?;
+            let json = serde_json::to_string(&pin).map_err(|e| format!("kit pin: {e}"))?;
+            say(io::stdout(), &json);
         }
         ["resolve", root, campaign, kit] => {
             let path = deployment::resolve(Path::new(root), &subscription(campaign, kit))
