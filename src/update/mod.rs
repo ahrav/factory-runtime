@@ -26,9 +26,10 @@ pub(crate) use instruction::stated_authority;
 pub use instruction::{
     applier_instruction, assignment_instruction, install_instruction, verifier_instruction,
 };
-pub use request::{modes, read_text, Request, RequestFile};
+pub use request::{modes, read_text, umask, Request, RequestFile};
 pub(crate) use request::{usable, APPLY, INSTALL, MAX_DEADLINE_SECONDS, VERIFY};
 pub use result::{names_a_file, staging_name};
-pub(crate) use result::{publish_once, replace, sync_directory};
+pub(crate) use result::{publish_once, replace, standing, sync_directory};
 pub use result::{Effect, Outcome, Stage, UpdateResult, RESULT_BYTES};
+pub(crate) use runner::run_numbered;
 pub use runner::{run, Failure, RunError};

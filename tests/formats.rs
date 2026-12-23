@@ -957,6 +957,41 @@ fn a_request_that_meets_the_runtimes_directories_is_refused_by_check_paths() {
     }
 }
 
+/// The names of the runtime's three directories are the runtime's in any ASCII letter case, since a
+/// directory that folds case gives one entry for each spelling: a `result` so named, a `target`
+/// at or below one so named, and a `result` in a directory so named as `holds` are each refused
+/// by the field, in words that say so. A name that only begins as one of the three stays the
+/// caller's. Rejects a comparison byte by byte on either side or for one of the names, and one of
+/// the names' beginnings alone (pull request 163, round 1's C27).
+#[test]
+fn the_runtimes_directories_are_told_in_any_letter_case() {
+    let dir = TempDir::new();
+    let check = |from: &str, to: &str| {
+        let text = edited(REQUEST, from, &format!(r#""{to}""#));
+        let read = Request::read(&dir.write("request.json", &text)).expect("it reads");
+        read.check_paths()
+    };
+    let (result, target) = (r#""out/result.json""#, r#""board""#);
+    let cases = [
+        (result, "out/Assignments", "result"),
+        (result, "out/RUNS", "result"),
+        (result, "out/holdS", "result"),
+        (result, "out/Holds/result.json", "result"),
+        (target, "out/assignmentS/mira", "target"),
+        (target, "out/Runs", "target"),
+        (target, "out/HOLDS/board", "target"),
+    ];
+    for (from, to, field) in cases {
+        let error = check(from, to).expect_err(to);
+        let told = error.to_string().contains("in any letter case");
+        assert!(told, "{to}: {error}");
+        assert_refused(error, field, to);
+    }
+    for (from, to) in [(result, "out/Runs-notes"), (target, "out/HOLDS-of/board")] {
+        assert!(check(from, to).is_ok(), "{to}");
+    }
+}
+
 #[test]
 fn the_runtimes_directories_are_compared_as_the_paths_resolve() {
     let dir = TempDir::new();
@@ -2420,10 +2455,11 @@ fn name(path: &Path) -> &str {
     path.file_name().and_then(|name| name.to_str()).unwrap()
 }
 
-/// The reader's refusal of the fixture at `path`, a request or a result by its `kind`.
+/// The refusal of the fixture at `path`: a request's by its reader or the check of its paths
+/// behind it, a result's by its reader, by its `kind`.
 fn refusal(kind: &str, path: &Path) -> FormatError {
     let read = match kind {
-        "request" => Request::read(path).map(drop),
+        "request" => Request::read(path).and_then(|request| request.check_paths()),
         _ => UpdateResult::read(path).map(drop),
     };
     read.expect_err(&format!("{} is refused", path.display()))
