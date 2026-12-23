@@ -91,6 +91,23 @@ refused by `resume` as by `next`, ahead of any connection, since the read-in tak
 of an entry; the price is that such a duty, once its installation is lost, is not resumed.
 No released build wrote a checkpoint.
 
+This change was joined as well with the count of a duty's moves (the entry "A duty's
+moves are counted, so that its update keeps room for its reply", issue 185). `transfer`
+is refused at the door by the record first and then by the count, so a transfer that a
+resume holds back reads the resume's line, also at the count. The count over a resumed
+duty stays the record's whole: each install, application and read that was read in from
+the checkpoint and the entry of unknown end that the resume adds, though none of them is
+an event of the resumed workflow's own history. That lets no move through whose reply the
+history could not hold: the record that the resumed start carries, at most 1,048,576
+bytes in a set that `export` wrote, can take from the bytes kept free for answers, and
+takes none of the inputs kept for the rest of the update. The price
+is that a resume gives no moves back. A duty resumed near its count has few moves or none,
+on each later installation too, though its new history has room, and the refusal's line
+counts the resume's entry as an application. While the read behind the resume's install is
+owed, that line names the holder's answer as what remains; an answer sent then is refused,
+and the line stays as it is, since that read ends by itself and the holder's answer is
+what remains behind it.
+
 The record tells the two ends with no reply by its entries: behind the resume's
 own entry of unknown end no install reads `completed`, and one reads `refused` or
 none does. What stays outside is a target that stores exactly the version that

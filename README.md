@@ -720,7 +720,9 @@ duty's deadline still hands such a duty to the successor, and the holder's answe
 but for a version whose install spent its attempts: no answer counts and no transfer moves it on,
 and the refusal names the deadlines alone.
 Under a small request the count is the server's bound of 2,000 updates, compared with the
-installs alone.
+installs alone. A duty that a resume took up is counted with every install, application and read
+that its record holds, those of the installation it left and the application that the resume
+entered among them, so a resume gives it no further moves.
 **The bound of updates.** The pinned server takes at most 2,000 transfers of one duty, the
 default of its setting `history.maxTotalUpdates` for the engine's updates of one execution;
 behind them it refuses each further transfer, and `transfer` ends at status 1 with the server's
