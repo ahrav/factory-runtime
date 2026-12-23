@@ -412,11 +412,17 @@ pub fn staging(to: &Path) -> Result<PathBuf, String> {
     let nanoseconds = moment.map_or(0, |since| since.as_nanos());
     let count = EXPORTS.fetch_add(1, Ordering::Relaxed);
     let suffix = format!(".export-{}-{nanoseconds}-{count}", std::process::id());
-    let cut = name.len().min(255 - 1 - suffix.len());
     let mut staged = OsString::from(".");
-    staged.push(OsStr::from_bytes(&name.as_bytes()[..cut]));
+    staged.push(cut(name, 255 - 1 - suffix.len()));
     staged.push(suffix);
     Ok(to.with_file_name(staged))
+}
+
+/// The first bytes of `name`, `room` at most; of a UTF-8 name whole characters alone.
+pub fn cut(name: &OsStr, room: usize) -> &OsStr {
+    let text = name.to_str();
+    let end = text.map_or(name.len().min(room), |t| t.floor_char_boundary(room));
+    OsStr::from_bytes(&name.as_bytes()[..end])
 }
 
 /// `to` resolved against the working directory once, at an export's start, so every later path

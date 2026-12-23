@@ -7,7 +7,6 @@ use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::future::Future;
 use std::io::{self, ErrorKind, Write};
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -15,7 +14,7 @@ use std::time::{Duration, SystemTime};
 
 use factory_runtime::allocation::record::read_back;
 use factory_runtime::allocation::Limits;
-use factory_runtime::checkpoint::{self, carry};
+use factory_runtime::checkpoint::{self, carry, cut};
 use factory_runtime::connection::Error::Connect;
 use factory_runtime::connection::Target;
 use factory_runtime::lines;
@@ -2219,8 +2218,7 @@ fn publish(out: &Path, name: &OsStr, result: &Path, text: &str) -> Result<bool, 
         .find_map(|n: u64| {
             // The name's first bytes, so that the whole keeps to the 255 bytes of a file name.
             let suffix = format!(".{}-{n}.tmp", std::process::id());
-            let cut = name.len().min(255 - suffix.len());
-            let mut staged = OsStr::from_bytes(&name.as_bytes()[..cut]).to_owned();
+            let mut staged = cut(name, 255 - suffix.len()).to_owned();
             staged.push(suffix);
             (!Request::one_name(Path::new(&staged), result, true)).then_some(())?;
             let staged = out.with_file_name(staged);
@@ -2377,6 +2375,7 @@ mod tests {
     use super::*;
     use factory_runtime::checkpoint::access;
     use std::cell::Cell;
+    use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use std::time::UNIX_EPOCH;
     use temporalio_client::tonic;
@@ -3928,6 +3927,29 @@ mod tests {
         assert_eq!((linked, renamed), (Ok(()), Ok(())));
         assert_eq!(written.as_deref(), Some("{}\n\n"));
         assert_eq!(count, 1, "no staging file stays");
+    }
+
+    /// The export's staging name, and a read-out's as it stands beside `out`, hold whole characters
+    /// alone, whichever byte of a character of four the cut meets, and the first 252 bytes at least;
+    /// a name that is not UTF-8 fills its 255. Rejects a cut at a count of bytes alone, whose name
+    /// a directory that takes UTF-8 alone refuses.
+    #[test]
+    fn a_staging_name_is_cut_between_characters() {
+        let dir = std::env::temp_dir().join(format!("factory-runtime-cut-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        for lead in ["", "r", "rr", "rrr"] {
+            let out = dir.join(format!("{lead}{}", "\u{1f600}".repeat(63)));
+            let made = checkpoint::staging(&out).unwrap();
+            assert!(made.to_str().is_some() && made.file_name().unwrap().len() > 251);
+            MEETS.set(Some(|out| {
+                let mut stand = fs::read_dir(out.parent().unwrap()).unwrap();
+                assert!(stand.all(|entry| entry.unwrap().file_name().to_str().is_some()));
+            }));
+            replace(&out, out.file_name().unwrap(), Path::new(""), "{}\n").unwrap();
+        }
+        fs::remove_dir_all(&dir).unwrap();
+        let bytes = checkpoint::staging(Path::new(OsStr::from_bytes(&[0xff; 255]))).unwrap();
+        assert_eq!(bytes.as_os_str().len(), 255);
     }
 
     /// A writer that refuses its writes, or its flush alone, as a pipe whose reader has closed.
