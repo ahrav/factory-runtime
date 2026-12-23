@@ -1019,8 +1019,8 @@ but `open` the order of its table in part 11:
   that held the duty when the update read them and of all others together: for one in a name, that
   name, of at most 200 bytes, and
   the version where it named one; when; and `counted`, or `refused` with the reason.
-- `refused`: how many answers were refused, `held` for each such name and `others` for all others,
-  each once it is above the 3 that `answers` lists.
+- `refused`: how many answers were refused, `held` for each such name, in the order of `versions`,
+  and `others` for all others, each once it is above the 3 that `answers` lists.
 - `actions`: each install, application and read of the verifier the workflow starts, each one
   attempt: its number, `install`, `apply` or `verify`, its holder and version, its start and
   end, `open`, `completed`, `failed`, `refused`, or `unknown` with the `reason` no report of its

@@ -58,6 +58,7 @@
 //! where the engine's end of them came ahead of that task or in it, gives the reason, else the
 //! reason is that the deadline came ahead of its end.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -570,11 +571,18 @@ impl Answer {
 pub const KEPT: u64 = 3;
 
 /// The count of the refused answers that the record read, by their groups: one for each name that
-/// held the duty when its answer was read, in the order of each name's first one, and one for all
-/// others. The read-out states a count from its group's first dropped entry on.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// held the duty when its answer was read, and one for all others.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Refused {
+    held: BTreeMap<String, u64>,
+    others: u64,
+}
+
+/// The counts of [`Refused`] that the read-out states, each from its group's first dropped entry
+/// on.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Counts {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     held: Vec<Count>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -582,7 +590,7 @@ struct Refused {
 }
 
 /// The count of the refused answers in the name of one that held the duty.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Count {
     name: String,
@@ -592,26 +600,28 @@ struct Count {
 impl Refused {
     /// The count of `group`, from 0 where none stands yet.
     fn of(&mut self, group: Option<&str>) -> &mut u64 {
-        let Some(name) = group else {
-            return self.others.get_or_insert(0);
-        };
-        let at = self.held.iter().position(|row| row.name == name);
-        let at = at.unwrap_or_else(|| {
-            let name = name.to_owned();
-            self.held.push(Count { name, count: 0 });
-            self.held.len() - 1
-        });
-        &mut self.held[at].count
+        match group {
+            Some(name) => self.held.entry(name.to_owned()).or_default(),
+            None => &mut self.others,
+        }
     }
 
-    /// The counts that the read-out states, those above [`KEPT`], or none.
-    fn stated(&self) -> Option<Refused> {
-        let held = self.held.iter().filter(|row| row.count > KEPT);
-        let stated = Refused {
-            held: held.cloned().collect(),
-            others: self.others.filter(|count| *count > KEPT),
+    /// The counts that the read-out states, those above [`KEPT`], or none: the names in the order
+    /// of the first of `versions` that names each as holder.
+    fn stated(&self, versions: &[Version]) -> Option<Counts> {
+        let mut stated = Counts {
+            held: Vec::new(),
+            others: Some(self.others).filter(|count| *count > KEPT),
         };
-        (stated != Refused::default()).then_some(stated)
+        for name in versions.iter().filter_map(|v| v.holder.as_ref()) {
+            let count = self.held.get(name).filter(|count| **count > KEPT);
+            let listed = stated.held.iter().any(|row| row.name == *name);
+            if let (Some(&count), false) = (count, listed) {
+                let name = name.clone();
+                stated.held.push(Count { name, count });
+            }
+        }
+        (stated.others.is_some() || !stated.held.is_empty()).then_some(stated)
     }
 }
 
@@ -908,8 +918,8 @@ impl Record {
     /// whose step, the first's, or whose install, a later one's, returned, and, behind the
     /// assignment, the reading of the duty's deadline as
     /// whether a version by the deadline stands. A refused answer at the very moment of a version
-    /// that names it is told by the order of one task's step, and a count of [`KEPT`] or fewer
-    /// takes its place behind the stated ones. And every moment comes back to the millisecond.
+    /// that names it is told by the order of one task's step. And every moment comes back to the
+    /// millisecond.
     pub fn read_in(text: &str) -> Result<Record, FormatError> {
         let mut fields = Fields::parse(text.as_bytes())?;
         let request = Request::parse(fields.require("request")?)
@@ -1010,7 +1020,7 @@ impl Record {
         let open: Vec<Value> = listed(&mut fields, "open")?;
         let instructions: Vec<Instruction> = listed(&mut fields, "instructions")?;
         let mut answers: Vec<Answer> = listed(&mut fields, "answers")?;
-        let mut refused: Refused = fields.take("refused")?.unwrap_or_default();
+        let counts: Counts = fields.take("refused")?.unwrap_or_default();
         let actions: Vec<Action> = listed(&mut fields, "actions")?;
         let written = fields.take::<Value>("result")?.is_some();
         // What the record derives and the comparison below holds to the record it builds.
@@ -1116,30 +1126,26 @@ impl Record {
             answer.held = record.versions.iter().any(|v| names(v) && ahead(v));
         }
         // Each group lists its last refused answers, `KEPT` of them beside a count and else all.
-        let mut listed = Refused::default();
+        let mut refused = Refused::default();
         for answer in answers.iter().filter(|a| a.verdict == "refused") {
-            *listed.of(answer.group()) += 1;
+            *refused.of(answer.group()) += 1;
         }
-        let counts = listed.held.iter().map(|row| row.count);
-        if counts.chain(listed.others).any(|count| count > KEPT) {
+        if refused.others > KEPT || refused.held.values().any(|count| *count > KEPT) {
             let problem = format!(
                 "more than the last {KEPT} refused answers of one group, as a build ahead of their \
                  counts lists them: export the update again under this build"
             );
             return Err(refuse("answers", problem));
         }
-        // A second count of a name finds its entries taken.
-        let mut full = |row: &Count| std::mem::take(listed.of(Some(&row.name))) == KEPT;
-        let held = refused.held.iter().all(&mut full);
-        if !held || refused.others.is_some() && listed.others.take() != Some(KEPT) {
+        // A second count of a name finds the first in the place of its entries' number.
+        let held = counts.held.iter().map(|row| (Some(&*row.name), row.count));
+        let mut stated = held.chain(counts.others.map(|count| (None, count)));
+        if stated.any(|(group, count)| std::mem::replace(refused.of(group), count) != KEPT) {
             let problem = format!(
                 "expected each count once and beside the last {KEPT} refused answers of its group"
             );
             return Err(refuse("refused", problem));
         }
-        listed.held.retain(|row| row.count > 0);
-        refused.held.append(&mut listed.held);
-        refused.others = refused.others.or(listed.others);
         let counted: Vec<&Answer> = answers.iter().filter(|a| a.verdict == "counted").collect();
         // An answer counts in the name of a version that stood at its moment with its install
         // returned, none behind the request's deadline, naming that version, or none where it is
@@ -1627,7 +1633,7 @@ impl Record {
             open: open(self).iter().map(|a| self.opening(a)).collect(),
             instructions: &self.instructions,
             answers: &self.answers,
-            refused: self.refused.stated(),
+            refused: self.refused.stated(&self.versions),
             actions: &self.actions,
             result: match (&self.result, self.replied) {
                 (Some(ended), Some(true)) => {
@@ -2444,7 +2450,7 @@ struct ReadOut<'a> {
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     answers: &'a [Answer],
     #[serde(skip_serializing_if = "Option::is_none")]
-    refused: Option<Refused>,
+    refused: Option<Counts>,
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     actions: &'a [Action],
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2481,7 +2487,8 @@ struct Opening {
 /// The record behind `event`, which reached it in a task at the workflow's time `at`, read behind
 /// the deadlines that `at` reaches; the end of a laying that stands is read ahead of them, which
 /// lists its instruction and changes no control. An answer is kept with its verdict; a refused
-/// one changes nothing else. A transfer that [`Record::refusal`] takes raises the version for its
+/// one changes nothing else. A
+/// transfer that [`Record::refusal`] takes raises the version for its
 /// holder, and a refused one changes nothing. The resolution's return takes its holding under
 /// the first version, or fails the assignment where it found none; a pair that
 /// `Holding::check` refuses is a resolution that found none. Any other event the record

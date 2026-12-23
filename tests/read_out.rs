@@ -1605,6 +1605,33 @@ fn the_last_moment_behind_a_dropped_answer_is_the_newest_ones() {
     }
 }
 
+/// Group 5: the versions name `ada`, `noor`, `lin` and `noor` again as holder, and `lin`'s first
+/// refused answer comes ahead of `noor`'s, whose comes ahead of `ada`'s: the counts stand as
+/// `ada`, `noor`, `lin`, and the read-out reads in. Rejects counts in the order of each name's
+/// first refused answer, in the order of the names, and a name counted once a version.
+#[test]
+fn the_counts_of_names_stand_in_the_order_of_the_versions() {
+    let four = |name: &str, millis| {
+        let events = vec![answer(name, None); 4];
+        move |record| record::task(record, events, at(millis))
+    };
+    let moves = [
+        (laid("ada", 1), 1000),
+        (transfer("noor", 1), 2000),
+        (transfer("lin", 2), 3000),
+        (transfer("noor", 3), 4000),
+    ];
+    let record = four("lin", 5000)(run(accept(TEXT), &moves));
+    let record = four("ada", 7000)(four("noor", 6000)(record));
+    let count = |name: &str| serde_json::json!({ "name": name, "count": 4 });
+    let held = ["ada", "noor", "lin"].map(count);
+    assert_eq!(
+        value(&record)["refused"],
+        serde_json::json!({ "held": held })
+    );
+    assert_eq!(Record::read_in(&record.read_out()).ok(), Some(record));
+}
+
 /// Group 5: the record of the stated count of 50 moves. The request is a text at the reader's
 /// bound, dense with quotes; the duty passes to 51 names of 200 bytes, each version's answer
 /// counts, and its application is open when the next move comes. Under the last version, ahead of

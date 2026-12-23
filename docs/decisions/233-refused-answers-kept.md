@@ -6,7 +6,9 @@ holder; else, for a name that held nothing then and for an answer in no name, th
 others. It stays there, also where a later move gives its name the duty. Each group keeps the count
 of its refused answers and the last 3 of them, a working value, each as the entry it always was.
 The read-out lists the kept ones in `answers`, in the order of their reading, and states in
-`refused` each count above 3: `held` by name, in the order of each name's first one, and `others`.
+`refused` each count above 3: `held` by name, in the order of the first version that names each as
+holder, and `others`. A name's first refused answer gives no order: a text that lists the last 3 of
+a name does not say when its first came, and the versions do.
 The read-in takes the counts back and refuses a text that lists a fourth refused answer of one
 group, which a build ahead of this one wrote. This changes the sentence "Every answer read is
 kept" of the entry "The record's read-out at version 0, and the verifier's two items".
@@ -49,8 +51,7 @@ answer kept.
 The read-out prints a moment to the millisecond. At an equal moment of an entry and of the version
 that names its name, the read-in tells the group by the order of one task's step: the handoff ahead
 of the answers, a transfer and a resolution's return behind them. Two tasks of one millisecond are
-not told apart. A count of 3 or fewer is not stated, so behind a read-in its name's place among the
-counts is behind the stated ones.
+not told apart.
 
 The rate of answers stays a limit that the README states, with the server's
 `frontend.namespaceRPS` as the operator's bound.
