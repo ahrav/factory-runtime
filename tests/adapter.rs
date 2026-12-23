@@ -540,6 +540,16 @@ fn start_refuses_a_duty_a_holder_a_profile_an_id_and_places_ahead_of_an_act() {
             holds(shop.start(), &[word, "lies inside"]);
         }
         assert!(shop.names("places/ada").is_empty());
+        // A copy of each file that the profile names, inside the places and named through the link.
+        for (at, name) in [
+            ("/runtime/binary", "runtime"),
+            ("/table/file", "duties.tsv"),
+            ("/holders/file", "holders.tsv"),
+        ] {
+            fs::copy(shop.path(name), shop.path("places").join(name)).expect(name);
+            shop.profile(|p| *p.pointer_mut(at).expect(at) = json!(format!("spot/{name}")));
+            holds(shop.start(), &[&at[1..].replace('/', "."), "lies inside"]);
+        }
         // By hand: a directory beside the places whose name begins with theirs lies in none of them.
         shop.profile(|p| {
             p["work"] = json!("places.work");

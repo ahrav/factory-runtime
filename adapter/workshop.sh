@@ -60,6 +60,12 @@ inside() { case $1/ in "${2%/}"/*) ;; *) false ;; esac; }
 # the shell's own substitution drops them.
 kept() { out=$("$@" && printf .) && out=${out%?.}; }
 
+# Refuses a path of the profile, called <what>, that resolves inside the places.
+outside() { # <what> <path>
+    kept readlink -m -- "$2" || refuse "$1, $2, does not resolve"
+    ! inside "$out" "$places" || refuse "$1, $out, lies inside the field \`places\`, $places"
+}
+
 # Reads the profile into the variables that the assignments below name, each path absolute against
 # the profile's directory, and refuses first a release that is text other than the pin's and a
 # binary that is not the stated one; then a profile of another form, by the field's name, and places
@@ -130,12 +136,15 @@ read_profile() { # <profile>
         refuse "the binary $binary has the sha256 ${found%% *}, and the profile states $sum for its build of $RELEASE"
     [ -z "$later" ] || refuse "the profile $1 holds $later"
 
-    kept readlink -m -- "$places" && places=$out && kept readlink -m -- "$work" && work=$out &&
-        kept readlink -m -- "$target" && at=$out || refuse "a path of the profile $1 does not resolve"
+    kept readlink -m -- "$places" && places=$out && kept readlink -m -- "$work" && work=$out ||
+        refuse "a path of the profile $1 does not resolve"
     ! inside "$places" "$work" || refuse "the field \`places\`, $places, lies inside the field \`work\`, $work"
     ! inside "$work" "$places" || refuse "the field \`work\`, $work, lies inside the field \`places\`, $places"
-    ! inside "$at" "$places" || refuse "the field \`target\`, $at, lies inside the field \`places\`, $places"
     ! inside "$own" "$places" || refuse "the profile's directory, $own, lies inside the field \`places\`, $places"
+    outside 'the field `runtime.binary`' "$binary"
+    outside 'the field `table.file`' "$table"
+    outside 'the field `holders.file`' "$holders"
+    outside 'the field `target`' "$target"
 }
 
 # Prints the cell under <column> of the one line of a tab-separated table, the text on the input,
