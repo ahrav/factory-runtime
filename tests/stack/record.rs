@@ -110,6 +110,14 @@ fn instruction(case: &Case, out: &Value, (name, version): (&str, u64), id: &str)
     assert!(file.is_file(), "the instruction's file does not stand");
 }
 
+/// The due moment of the timer of `deadline` that the read-out holds open.
+fn due<'a>(out: &'a Value, deadline: &str) -> &'a str {
+    let open = out["open"].as_array().expect("what is open");
+    let timer = open.iter().find(|item| item["deadline"] == deadline);
+    let due = &timer.expect("the deadline's timer")["due"];
+    due.as_str().expect("a moment")
+}
+
 /// The SHA-256 of the file `path`, as `sha256sum` gives it.
 pub(super) fn sha256(path: &Path) -> String {
     let sum = Command::new("sha256sum")
@@ -177,8 +185,10 @@ fn refused(case: &Case, conflict: &str) {
 }
 
 /// The owner stays silent to the duty's deadline, and the successor's answer brings the result.
-/// Once the successor's instruction is laid, the owner's file is the notice of version 2 and holds
-/// no command that answers. Rejects a handoff that leaves the owner its command (issue 156).
+/// The owner's instruction states the due moments of both timers as the record reads them out, and
+/// the successor's the request's alone. Once the successor's instruction is laid, the owner's file
+/// is the notice of version 2 and holds no command that answers. Rejects a moment counted from the
+/// task and not from the acceptance, and a handoff that leaves the owner its command (issue 156).
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn the_record_reads_out_the_acting_state_during_the_update_and_behind_its_result() {
@@ -202,6 +212,17 @@ async fn the_record_reads_out_the_acting_state_during_the_update_and_behind_its_
     ]);
     assert_eq!(owner["versions"], versions);
     instruction(&case, &owner, ("ada", 1), id);
+    let text = |name: &str| {
+        let file = case.path(&format!("assignments/{name}/{id}.md"));
+        fs::read_to_string(file).expect("the holder's file")
+    };
+    let moments = format!(
+        "\n- answer by: {}, behind which the duty goes to lin\n- the update ends: {}\n",
+        due(&owner, "duty"),
+        due(&owner, "request")
+    );
+    let owners = text("ada");
+    assert!(owners.contains(&moments), "{moments} is not in {owners}");
     let file = case.path("request.json");
     assert_eq!(
         owner["request"]["path"],
@@ -248,12 +269,16 @@ async fn the_record_reads_out_the_acting_state_during_the_update_and_behind_its_
     assert!(evidence.is_file(), "{} does not stand", evidence.display());
     instruction(&case, &successor, ("ada", 1), id);
     instruction(&case, &successor, ("lin", 2), id);
-    let given = fs::read_to_string(case.path("assignments/ada/read-out.md")).unwrap();
+    let given = text("ada");
     let moved = given.contains("\n- moved to version: 2\n");
     assert!(
         moved && !given.contains("factory-runtime answer"),
         "{given}"
     );
+    let ends = format!("\n- the update ends: {}\n", due(&successor, "request"));
+    let successors = text("lin");
+    let binds = successors.contains("- answer by: ");
+    assert!(successors.contains(&ends) && !binds, "{successors}");
     let awaited = serde_json::json!({ "kind": "answer", "name": "lin" });
     let open = successor["open"].as_array().expect("what is open");
     assert!(open.contains(&awaited), "{successor}");

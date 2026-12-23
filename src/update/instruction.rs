@@ -1,10 +1,11 @@
 //! The instructions rendered from a request: the holder's assignment, and the applier's and the
 //! verifier's, Markdown with one list whose items give the request, the target and the change.
 
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
+use super::format::rfc3339;
 use super::request::Request;
 
 /// What a laying takes from the update's record beside the holder's name and version, as the
@@ -45,16 +46,23 @@ impl Own {
 const MOVED_TO: &str = "- moved to version: ";
 
 /// What `bytes`, a file at the path of `name`'s instruction, are of this request's own: exactly
-/// the text of `name`'s instruction or of its notice at the version that the file states, or none.
-/// It is the one judgment of a standing file's bytes. It says nothing of what may replace them.
-pub fn own_file(request: &Request, name: &str, bytes: &[u8]) -> Option<Own> {
+/// the text of `name`'s instruction, in either form, or of its notice at the version that the file
+/// states, or none. It is the one judgment of a standing file's bytes. It says nothing of what may
+/// replace them. `terms` are those of any laying of the update: the acceptance and the successor.
+pub fn own_file(request: &Request, name: &str, terms: &Terms, bytes: &[u8]) -> Option<Own> {
     let text = std::str::from_utf8(bytes).ok()?;
     let stated = |prefix| {
         let item = text.lines().find_map(|line| line.strip_prefix(prefix));
         item.and_then(|n| n.parse::<u64>().ok())
     };
     if let Some(version) = stated("- authority: ") {
-        let own = assignment_instruction(request, name, version) == text;
+        let own = [true, false].into_iter().any(|answer_by| {
+            let form = Terms {
+                answer_by,
+                ..terms.clone()
+            };
+            assignment_instruction(request, name, version, &form) == text
+        });
         return own.then_some(Own::Instruction(version));
     }
     let version = stated(MOVED_TO)?;
@@ -80,19 +88,52 @@ pub fn moved_notice(request: &Request, name: &str, version: u64) -> String {
     )
 }
 
-/// The instruction of `name`, the duty's holder under the authority version `version`: the
-/// request, the change, the version in the list item `- authority: <n>`, the request's result's
-/// path in the item `- result: <path>`, so that two requests of one id and change at two result
-/// paths render two texts, and the command that answers in that name under that version.
-pub fn assignment_instruction(request: &Request, name: &str, version: u64) -> String {
+/// The instruction of `name`, the duty's holder under the authority version `version`, for a
+/// target of every kind. Its list gives the request, the target, the change, the version in the
+/// item `- authority: <n>`, the request's result's path in the item `- result: <path>`, so that two
+/// requests of one id and change at two result paths render two texts, and the moments that the
+/// record counts from the acceptance: `- answer by: ` where the duty's deadline binds the holder,
+/// and `- the update ends: ` always. So a version has two forms. Its fixed words send a holder who
+/// comes late to the record ahead of the command that answers in that name under that version.
+pub fn assignment_instruction(
+    request: &Request,
+    name: &str,
+    version: u64,
+    terms: &Terms,
+) -> String {
+    let moment = |seconds| rfc3339(terms.accepted_at + Duration::from_secs(seconds));
+    let answer_by = match terms.answer_by {
+        true => format!(
+            "- answer by: {}, behind which the duty goes to {}\n",
+            moment(request.duty_deadline_seconds()),
+            terms.successor
+        ),
+        false => String::new(),
+    };
     format!(
-        "# Assignment\n\nYou own the dashboard update of request {id}. Answer once you take the \
-         duty; the update goes on behind your answer.\n\n- request: {id}\n- change: {change}\n\
-         - authority: {version}\n- result: {result}\n\nThe answer:\n\n    factory-runtime answer \
-         --request {id} --as {name} --authority {version}\n",
+        "# Assignment\n\nYou own the update of request {id}. With your answer you take the duty; \
+         the application of the change and its verification follow your answer.\n\n\
+         - request: {id}\n- target: {target}\n- change: {change}\n- authority: {version}\n\
+         - result: {result}\n{answer_by}- the update ends: {ends}\n\nWhere you come to this file \
+         late, read the update's record first, ahead of the answer:\n\n    \
+         factory-runtime record --request {id} --out -\n\nIt says who holds the duty (`holder`), \
+         under which version (`authority_version`), and what the update waits for (`open`). \
+         Where it names another holder, nothing is asked of you.\n\nThe answer:\n\n    \
+         factory-runtime answer --request {id} --as {name} --authority {version}\n\nBoth \
+         commands need `TEMPORAL_ADDRESS` and `TEMPORAL_NAMESPACE` of the stack that accepted \
+         the request. The record's `answers` hold each answer with its verdict, `counted` or \
+         `refused`, and the reason of a refusal; only a counted answer starts the application. \
+         Where no answer counts by the moment the update ends, the update fails at \
+         `assignment`.\n\nThis file is the runtime's: leave its bytes as laid and keep notes \
+         elsewhere. An instruction of this request under a higher version, here or at another \
+         holder's path, takes this one's place. Where the duty comes back to you, its \
+         instruction stands at this path under another `- authority: `; answer with the command \
+         of the file as it then stands.\n",
         id = request.id(),
+        target = request.target().display(),
         change = request.change(),
         result = request.result().display(),
+        ends = moment(request.deadline_seconds()),
     )
 }
 
@@ -101,10 +142,9 @@ pub fn assignment_instruction(request: &Request, name: &str, version: u64) -> St
 /// `- change: <change>`, `- authority: <n>`, in that order, each value written verbatim from the
 /// request. A command reads each value as the text after its prefix.
 pub fn applier_instruction(request: &Request, version: u64) -> String {
-    let opening = "# Apply the change\n\nApply the change to the dashboard target once. Your own \
-         look for the change's line, where you make one, is a look at the side of the target you \
-         write to. Write as evidence what you changed, or that the target held the change \
-         already.";
+    let opening = "# Apply the change\n\nApply the change to the target once. Your own look for \
+         the change's line, where you make one, is a look at the side of the target you write to. \
+         Write as evidence what you changed, or that the target held the change already.";
     format!("{}- authority: {version}\n", render(request, opening))
 }
 

@@ -358,7 +358,7 @@ fn assigned(
     lay_instruction(request, name, version, terms).map_err(classified)?;
     let former = terms.former.as_deref();
     former.map_or(Ok(()), |former| {
-        give_notice(request, former, version).map_err(classified)
+        give_notice(request, former, version, terms).map_err(classified)
     })
 }
 
@@ -530,11 +530,11 @@ fn lay_instruction(
     request: &Request,
     name: &str,
     version: u64,
-    _terms: &Terms,
+    terms: &Terms,
 ) -> Result<(), FormatError> {
     let stood = deepest_standing(request.beside());
     let path = request.instruction(name);
-    let own = |bytes: &[u8]| own_file(request, name, bytes);
+    let own = |bytes: &[u8]| own_file(request, name, terms, bytes);
     standing(&path, &|bytes| {
         own(bytes).is_some_and(|own| own == Own::Instruction(version) || own.version() < version)
     })?;
@@ -545,7 +545,7 @@ fn lay_instruction(
         from: assignments,
         upto: &stood,
     })?;
-    let text = assignment_instruction(request, name, version);
+    let text = assignment_instruction(request, name, version, terms);
     lay(&path, &text, version, &own, &|| request.modes().0)
 }
 
@@ -556,7 +556,12 @@ fn lay_instruction(
 /// back, a notice, a link, and a name that was laid nothing. The replacement is made in the turn
 /// of `former`'s layings, at the bits a replaced instruction takes. A notice of this version that
 /// stands, as behind a try whose last sync failed, has its directory synced again.
-fn give_notice(request: &Request, former: &str, version: u64) -> Result<(), FormatError> {
+fn give_notice(
+    request: &Request,
+    former: &str,
+    version: u64,
+    terms: &Terms,
+) -> Result<(), FormatError> {
     let path = request.instruction(former);
     let owner = path.parent().unwrap_or(Path::new("/"));
     match fs::symlink_metadata(owner) {
@@ -569,7 +574,7 @@ fn give_notice(request: &Request, former: &str, version: u64) -> Result<(), Form
     let _turn = turn(owner)?;
     let found = Cell::new(None);
     let judged = standing(&path, &|bytes| {
-        found.set(own_file(request, former, bytes));
+        found.set(own_file(request, former, terms, bytes));
         found.get().is_some()
     });
     match (judged, found.get()) {
@@ -1105,7 +1110,7 @@ mod tests {
 
     /// The writers and the instruction on [`terms`] with no former holder.
     fn assignment_instruction(request: &Request, name: &str, version: u64) -> String {
-        super::assignment_instruction(request, name, version)
+        super::assignment_instruction(request, name, version, &terms(None))
     }
 
     fn lay_instruction(request: &Request, name: &str, version: u64) -> Result<(), FormatError> {
@@ -1124,7 +1129,7 @@ mod tests {
 
     /// [`super::lay`] of the instruction of `ada` for `request`, at the mode `mode`.
     fn lay_at(request: &Request, version: u64, mode: u32) -> Result<(), FormatError> {
-        let own = |bytes: &[u8]| own_file(request, "ada", bytes);
+        let own = |bytes: &[u8]| own_file(request, "ada", &terms(None), bytes);
         let text = assignment_instruction(request, "ada", version);
         super::lay(&request.instruction("ada"), &text, version, &own, &|| mode)
     }
@@ -2162,6 +2167,65 @@ mod tests {
         }
     }
 
+    /// A later laying finds each file that this request laid for the name, whichever of a version's
+    /// two forms the file has, and puts version 3 in its place: the instruction of version 1 with
+    /// `answer by` and without it, and the notice of version 2. The instruction of version 3 in the
+    /// form that this laying does not write counts as laid and stays. Every other file stays and
+    /// ends the laying: each of those with one byte more, an instruction that states another
+    /// successor or was counted from an acceptance a second later, and the notice of version 3 and
+    /// of version 4. The laying is at the terms of a deadline that a task has read. Rejects a
+    /// laying that knows the form it writes alone, which fails a duty's return behind the
+    /// deadline, one that reads the version or the items and not the bytes, and one that takes any
+    /// notice for an earlier file.
+    #[test]
+    fn a_later_laying_replaces_either_form_of_its_own_earlier_file_and_no_other() {
+        let dir = hold_dir("forms");
+        let request = request_in(&dir, "result.json");
+        let path = request.instruction("ada");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let form = |answer_by| Terms {
+            answer_by,
+            ..terms(None)
+        };
+        let text =
+            |version, terms: &Terms| super::assignment_instruction(&request, "ada", version, terms);
+        let notice = |version| moved_notice(&request, "ada", version);
+        let later = Terms {
+            accepted_at: terms(None).accepted_at + Duration::from_secs(1),
+            ..form(true)
+        };
+        let other = Terms {
+            successor: "lim".into(),
+            ..form(true)
+        };
+        let own = [text(1, &form(true)), text(1, &form(false)), notice(2)];
+        let equal = text(3, &form(true));
+        let more = own.iter().chain([&equal]).map(|text| format!("{text}\n"));
+        let others = [text(1, &later), text(1, &other), notice(3), notice(4)];
+        let kept: Vec<String> = more.chain(others).collect();
+        let laid = |standing: &String| {
+            fs::write(&path, standing).unwrap();
+            let laid = super::lay_instruction(&request, "ada", 3, &form(false));
+            (laid, fs::read_to_string(&path).unwrap())
+        };
+        let replaced = own.each_ref().map(laid);
+        let stood: Vec<_> = kept.iter().map(laid).collect();
+        let counted = laid(&equal);
+        let third = text(3, &form(false));
+        fs::remove_dir_all(&dir).unwrap();
+        assert_ne!(own[0], own[1]);
+        for (laid, stands) in replaced {
+            laid.unwrap();
+            assert_eq!(stands, third);
+        }
+        counted.0.unwrap();
+        assert_eq!(counted.1, equal);
+        for ((laid, stands), kept) in stood.into_iter().zip(kept) {
+            assert!(matches!(laid, Err(FormatError::Stands { .. })), "{kept}");
+            assert_eq!(stands, kept);
+        }
+    }
+
     /// The laying's look for an earlier instruction reads a standing file no further than the
     /// writer's own check of it does: a sparse file of 1 TiB whose head is this request's own
     /// instruction of a lower version ends the laying inside 10 seconds with the file named as
@@ -2246,7 +2310,7 @@ mod tests {
         raised("ada", 3, "lin").unwrap();
         let back = files();
         let late = handed(raised("lin", 2, "ada").expect_err("a later version's notice"));
-        give_notice(&request, "ada", 2).unwrap();
+        give_notice(&request, "ada", 2, &terms(None)).unwrap();
         let behind = files();
         fs::remove_dir_all(&dir).unwrap();
         let notice = format!(
@@ -2292,7 +2356,7 @@ mod tests {
             ("another change", own(1).replace("Add a row", "Remove it")),
             (
                 "another holder",
-                super::assignment_instruction(&request, "kai", 1),
+                super::assignment_instruction(&request, "kai", 1, &terms(None)),
             ),
             ("the version laid", own(2)),
             ("a higher version", own(3)),
