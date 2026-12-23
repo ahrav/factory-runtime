@@ -424,7 +424,8 @@ fn start_refuses_a_duty_a_holder_a_profile_an_id_and_places_ahead_of_an_act() {
         shop.write("duties.tsv", &duties);
 
         type Edit = fn(&mut Value);
-        let edits: [(Edit, &str); 8] = [
+        let edits: [(Edit, &str); 9] = [
+            (|p| p["work"] = json!("work\n"), "`work`"),
             (|p| p["profile"] = json!(1), "`profile`"),
             (
                 |p| drop(p.as_object_mut().map(|p| p.remove("places"))),
@@ -450,6 +451,13 @@ fn start_refuses_a_duty_a_holder_a_profile_an_id_and_places_ahead_of_an_act() {
             shop.profile(edit);
             holds(shop.start(), &[word]);
         }
+        shop.profile(|_| {});
+        fs::create_dir(shop.path("own\n")).expect("make a directory");
+        fs::rename(shop.path("profile.json"), shop.path("own\n/profile.json")).expect("it moves");
+        holds(
+            shop.run(&["start", "own\n/profile.json", "10", ID]),
+            &["line feed"],
+        );
 
         // By hand: the places inside the work directory, the work directory, the target and the
         // profile's own directory inside the places, the first of them through a link.
@@ -519,6 +527,12 @@ fn a_delivery_follows_no_link_and_replaces_nothing_in_a_place() {
         passed(&["places/ada"]);
         assert!(shop.names("places/lin").is_empty());
         fs::remove_file(shop.path("places/ada")).expect("the link goes");
+        // A link to a directory whose name is the place's with a line feed behind it.
+        fs::create_dir(shop.path("places/ada\n")).expect("make a directory");
+        symlink("ada\n", shop.path("places/ada")).expect("lay a link");
+        passed(&["places/ada"]);
+        assert!(shop.names("places/ada\n").is_empty());
+        fs::remove_file(shop.path("places/ada")).expect("the link goes");
         fs::create_dir(shop.path("places/ada")).expect("make the place");
 
         // The link's target holds the very bytes of the instruction, and is no copy in the place.
@@ -572,8 +586,34 @@ fn a_delivery_writes_through_no_entry_at_its_staging_name() {
     });
 }
 
+/// A standing copy whose read fails is not delivered, and an answer file of which one read gives a
+/// part alone is read whole: a `dd` that ends above 0 behind the last byte, and one that gives the
+/// answer line alone of a longer file where the adapter does not ask for a full block.
+#[test]
+fn a_failed_read_and_a_short_one_count_for_nothing() {
+    under_each_shell(|shop| {
+        shop.started();
+        shop.write("places/ada/report-7.1.md", &instruction("ada", 1));
+        let failed = "case $* in *if=report-7.1.md*) dd \"$@\"; exit 1 ;; esac\nexec dd \"$@\"";
+        let end = shop.run_with("dd", failed, &["deliver", "profile.json", ID]);
+        refused(&end, 3, &["report-7.1.md"]);
+        assert!(shop.receipts("delivered").is_empty());
+        assert_eq!(shop.deliver().0, 0);
+
+        shop.write("places/ada/report-7.1.answer", &format!("{LINE}not yet\n"));
+        let short = format!(
+            "case $* in *fullblock*) ;; *) set -- \"$@\" bs={} ;; esac\nexec dd \"$@\"",
+            LINE.len()
+        );
+        let end = shop.run_with("dd", &short, &["bring", "profile.json", ID]);
+        refused(&end, 4, &["report-7.1.answer", "the answer line"]);
+        assert_eq!(shop.calls(), "");
+    });
+}
+
 /// Behind a handoff the runtime leaves the owner's instruction beside the successor's, and one run
-/// carries the successor's alone; and behind a transfer to a third name it carries neither.
+/// carries the successor's alone; behind a transfer to a third name it carries neither, and where
+/// an instruction of the request states no authority it carries none.
 #[test]
 fn a_delivery_carries_the_instruction_of_the_highest_version_alone() {
     under_each_shell(|shop| {
@@ -587,6 +627,11 @@ fn a_delivery_carries_the_instruction_of_the_highest_version_alone() {
         shop.lay("kai", 10);
         shop.lay("ada", 9);
         assert_eq!(shop.deliver(), (0, String::new(), String::new()));
+        assert!(shop.names("places/ada").is_empty());
+        let laid = "work/report-7/run/assignments/kai/report-7.md";
+        let text = instruction("kai", 10).replace("- authority: 10\n", "- authority: ten\n");
+        shop.write(laid, &text);
+        refused(&shop.deliver(), 3, &["kai", "authority"]);
         assert!(shop.names("places/ada").is_empty());
         assert_eq!(shop.calls(), "");
     });

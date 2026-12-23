@@ -37,6 +37,8 @@ VERSION=0.1.0
 # no bound of their own, and the longest answer file that is read as one.
 ANSWER_SECONDS=30
 ANSWER_BYTES=256
+NEWLINE='
+'
 
 usage() {
     echo 'usage: sh adapter/workshop.sh version | start <profile> <responsibility> <id> | deliver <profile> <id> | bring <profile> <id>' >&2
@@ -53,6 +55,9 @@ stands() { [ -e "$1" ] || [ -L "$1" ]; }
 is_plain() { [ -f "$1" ] && [ ! -L "$1" ]; }
 # Whether the resolved path <a> is <b> or lies inside it.
 inside() { case $1/ in "${2%/}"/*) ;; *) false ;; esac; }
+# Puts what a command prints into `out`, with the line feeds kept that end a path it prints, where
+# the shell's own substitution drops them.
+kept() { out=$("$@" && printf .) && out=${out%?.}; }
 
 # Reads the profile into the variables that the assignments below name, each path absolute against
 # the profile's directory, and refuses a profile of another form by the field's name, a runtime
@@ -62,11 +67,15 @@ read_profile() { # <profile>
     # holder's place later on.
     case :${PATH-}: in *:[!/]*) refuse 'the PATH has an empty part or one that is no absolute path' ;; esac
     case $1 in */*) own=${1%/*}/ ;; *) own=. ;; esac
-    [ -f "$1" ] && own=$(cd -P -- "$own" && pwd -P) || refuse "no profile stands at $1"
+    [ -f "$1" ] && out=$(cd -P -- "$own" && pwd -P && printf .) || refuse "no profile stands at $1"
+    own=${out%?.}
+    case $own/$1 in *"$NEWLINE"*) refuse "the profile's own path holds a line feed" ;; esac
     profile=$own/${1##*/}
     values=$(jq -rs --arg own "$own" '
         def is($kind):
-            if $kind == "text" then type == "string" and length > 0 and (explode | all(. != 0))
+            if $kind == "text" or $kind == "path"
+            then type == "string" and length > 0
+                and (explode | all(. != 0 and ($kind == "text" or . != 10)))
             else type == $kind end;
         def faults($at; $kinds):
             . as $object
@@ -82,12 +91,12 @@ read_profile() { # <profile>
           else .[0] | first(
             (select(.profile != 0) | "the field `profile` as another value than 0"),
             faults(""; $pair + {profile: "number", runtime: "object", table: "object",
-                holders: "object", scope: "text", target: "text", places: "text", work: "text"}
+                holders: "object", scope: "text", target: "path", places: "path", work: "path"}
                 + if has("deadlines") then {deadlines: "object"} else {} end),
-            (.runtime | faults("runtime."; {binary: "text", release: "text", sha256: "text"})),
-            (.table | faults("table."; {file: "text", responsibility: "text", role: "text",
+            (.runtime | faults("runtime."; {binary: "path", release: "text", sha256: "text"})),
+            (.table | faults("table."; {file: "path", responsibility: "text", role: "text",
                 successor: "text", change: "text"})),
-            (.holders | faults("holders."; {file: "text", role: "text", holder: "text"})),
+            (.holders | faults("holders."; {file: "path", role: "text", holder: "text"})),
             (.deadlines // {} | . as $all | faults("deadlines."; map_values("object")),
                 (keys_unsorted[] | . as $name | $all[$name] | faults("deadlines.\($name)."; $pair))),
             .)
@@ -112,8 +121,8 @@ read_profile() { # <profile>
     [ "${found%% *}" = "$sum" ] ||
         refuse "the binary $binary has the sha256 ${found%% *}, and the profile states $sum for its build of $RELEASE"
 
-    places=$(readlink -m -- "$places") && work=$(readlink -m -- "$work") &&
-        at=$(readlink -m -- "$target") || refuse "a path of the profile $1 does not resolve"
+    kept readlink -m -- "$places" && places=$out && kept readlink -m -- "$work" && work=$out &&
+        kept readlink -m -- "$target" && at=$out || refuse "a path of the profile $1 does not resolve"
     ! inside "$places" "$work" || refuse "the field \`places\`, $places, lies inside the field \`work\`, $work"
     ! inside "$work" "$places" || refuse "the field \`work\`, $work, lies inside the field \`places\`, $places"
     ! inside "$at" "$places" || refuse "the field \`target\`, $at, lies inside the field \`places\`, $places"
@@ -166,7 +175,7 @@ open_request() { # <profile> <id>
 # Makes the holder's place the working directory. The place is a name of the profile's `places`, and
 # one that is a link leads to another directory than the one of its name.
 enter() { # <holder>
-    cd -P -- "$places/$1" 2>/dev/null && [ "$(pwd -P)" = "$places/$1" ] || {
+    cd -P -- "$places/$1" 2>/dev/null && kept pwd -P && [ "$out" = "$places/$1" ] || {
         say "the place $places/$1 is a link or no directory that opens; it is passed over" >&2
         [ $end -ne 0 ] || end=3
         false
@@ -220,7 +229,7 @@ start() { # <profile> <responsibility> <id>
 
 # Copies the instruction to the name <file> of the working directory, a holder's place, by an
 # exclusive create under a staging name and a link, neither of which replaces an entry. Where the
-# name stands already it counts as delivered if a read that follows no link finds equal bytes.
+# name stands already it counts as delivered if a whole read that follows no link finds equal bytes.
 lay() { # <instruction> <file>
     staging=.$2.staging
     rm -f -- "$staging" 2>/dev/null
@@ -228,8 +237,11 @@ lay() { # <instruction> <file>
         ln -T -- "$staging" "$2" 2>/dev/null
     laid=$?
     rm -f -- "$staging" 2>/dev/null
-    [ $laid -eq 0 ] || { is_plain "$2" &&
-        dd if="$2" bs=65536 iflag=nofollow,nonblock status=none 2>/dev/null | cmp -s -- - "$1"; }
+    # No holder's copy has a name with a dot.
+    [ $laid -eq 0 ] || { is_plain "$2" && bytes=$(wc -c <"$1") &&
+        dd if="$2" of="$own_files/standing.read" bs=$((bytes + 1)) count=1 \
+            iflag=fullblock,nofollow,nonblock status=none 2>/dev/null &&
+        cmp -s -- "$own_files/standing.read" "$1"; }
 }
 
 deliver() { # <profile> <id>
@@ -245,8 +257,10 @@ deliver() { # <profile> <id>
     done
     highest=0
     for instruction in "$home/run/assignments/"*"/$id.md"; do
-        [ -f "$instruction" ] && n=$(version_of "$instruction") || continue
-        [ "${n:-0}" -le $highest ] || highest=$n
+        [ -f "$instruction" ] || continue
+        n=$(version_of "$instruction") || n=''
+        case $n in '' | *[!0-9]*) refuse "$instruction states no one authority; nothing of $id is delivered" ;; esac
+        [ "$n" -le $highest ] || highest=$n
     done
     mkdir -p -- "$home/delivered" || refuse "$home/delivered cannot be written"
     for holder in "$owner" "$successor"; do
@@ -278,7 +292,7 @@ bring() { # <profile> <id>
         if ! is_plain "$file"; then
             cause='is a link or no regular file'
         elif ! dd if="$file" of="$own_files/answer" bs=$((ANSWER_BYTES + 1)) count=1 \
-            iflag=nofollow,nonblock status=none 2>/dev/null; then
+            iflag=fullblock,nofollow,nonblock status=none 2>/dev/null; then
             cause='cannot be read'
         elif [ "$(wc -c <"$own_files/answer")" -gt $ANSWER_BYTES ]; then
             cause="holds more than $ANSWER_BYTES bytes"
