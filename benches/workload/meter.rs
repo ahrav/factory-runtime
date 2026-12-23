@@ -334,7 +334,9 @@ impl Meter {
         let thread = std::thread::spawn(move || {
             let (mut peak, mut sample) = ([0; 3], Instant::now());
             loop {
-                // The end is looked for ahead of the stop, so a finish behind the end reads it.
+                // The stop is read ahead of the look for the end, so a finish behind the end reads
+                // it: a stop read behind the look can be one set behind an end that came since.
+                let stopping = stopped.load(Ordering::SeqCst);
                 if let Some(ended) = end.come() {
                     let after = cpu_ms(roots)?;
                     let behind = SystemTime::now().duration_since(ended).unwrap_or_default();
@@ -344,7 +346,7 @@ impl Meter {
                     }
                     return Ok((after, peak));
                 }
-                if stopped.load(Ordering::SeqCst) {
+                if stopping {
                     return Err(Fault(
                         "the meter's window had not ended at its finish".into(),
                     ));
