@@ -101,9 +101,13 @@ room a replay of the whole history, as a task does, so each `record` of a long u
 one of its tasks costs, and a server with its default matcher serves waiting reads ahead of
 queued tasks: more loops of `record` on long updates than the worker has rooms can hold its tasks
 back past a duty's deadline, so a monitor reads one record at a time. One host's runs of these
-costs, on a worker of one room, stand on issue 122. Beside these 4 rooms the worker serves the
-allocation's one run on a task queue of its own, with the SDK's own slots ("The allocation").
-The worker installs its
+costs, on a worker of one room, stand on issue 122. A room runs no activity: one worker more of
+the SDK in the process takes them all by its polls, up to 100 at once, and on a connection of its
+own. So an attempt, a first one as well, goes to whichever worker of the namespace has a free slot
+and polls, and none comes to the room that scheduled it with that room's completed task, also where
+the server's key `system.enableActivityEagerExecution` stands on, as by default. Beside these the
+worker serves the allocation's one run on a task queue of its own, with the SDK's own slots ("The
+allocation"). The worker installs its
 handlers of SIGTERM, SIGINT and SIGHUP behind its connection, one by one, as part 6 of
 `docs/contract/v0.md` states: once its own handler stands, each of these signals asks it to drain,
 also where it was started with that signal ignored, as `nohup` starts it with SIGHUP. Before then
@@ -132,7 +136,12 @@ loses its outcome. Under systemd that is
 seconds ahead of its kill is too short. The worker reaps its scripts' leaders alone, and not a
 process that a script leaves behind, which a container's first process adopts. Run a reaping init
 as container PID 1, with the worker as its child; forward the stop to the worker alone. The tree
-ships no unit file. A worker that ends by another cause than SIGTERM, SIGINT or SIGHUP starts
+ships no unit file. A room whose run fails stops the whole worker at once, as a signal does: it
+waits for the scripts it runs, reports them and ends at status 1 with the failure's line. Where the
+worker of the activities fails itself, as over polls that the server refuses, by a status such as
+PERMISSION_DENIED, past the 60 seconds for which the SDK sends each again, the rooms serve on until
+its open activities have ended, and what they schedule waits for another worker; the process then
+ends the same way. A worker that ends by another cause than SIGTERM, SIGINT or SIGHUP starts
 nothing again by itself: until a worker of the namespace runs, the update stays open. A worker
 killed over an open
 laying of an instruction or an open reply loses that attempt alone: the engine ends it once 3
@@ -160,9 +169,9 @@ carries, so its memory does not grow with the tasks it handles; a stack case hol
 application is open.
 
 The stop relies on the server's dynamic configuration key
-`frontend.enableCancelWorkerPollsOnShutdown`, which the local stack sets. Each of the worker's
-rooms reads it once,
-at its start, as a capability of its namespace, so the key stands ahead of the workers' start.
+`frontend.enableCancelWorkerPollsOnShutdown`, which the local stack sets. Each room and the
+worker of the activities read it once, at their start, as a capability of its namespace, so the
+key stands ahead of the workers' start.
 Without the key the worker ends its polls at the signal, and an activity task that the engine
 handed to one of them in that moment can be lost: the worker ends at status 0 with the task
 neither run nor given back, and the engine holds the attempt as started for its timeout, 60
@@ -170,15 +179,14 @@ seconds for a script; behind it a verification takes its next attempt where one 
 application, which has one attempt, fails the update with no applier run. With the key the
 server ends the worker's polls, and the worker runs and reports a task that reached it through
 one of them. A task handed out in the moment in which the server ends the polls can still be
-lost, since the SDK takes the first poll of a room that the server ended as the end of that room's
-polls; the worker lets each other room go on to its own end and waits for them all. With the
-key the worker ends once the server has ended the polls of every room and those for the allocation,
-which each asks for in one call that the SDK does not repeat: where the server does not take a
-room's call, that
-room's polls stand until they end by themselves, and the SDK takes the first of them that ends
-with no task, by its expiry as by a cancellation, as the end of that room's stream of activity
-tasks. A task that reached the worker ahead of that end is run, also one that the engine handed
-out behind the signal, and a task that the engine hands to another standing poll of that room
+lost, since the SDK takes the first poll for the activities that the server ended as the end of them
+all. With the key the worker ends once the server has ended the polls of every room, those for the
+activities and those for the allocation,
+which each asks for in one call that the SDK does not repeat: where the server does not take such a
+call, the polls it names stand until they end by themselves, and of those for the activities the SDK
+takes the first that ends with no task, by its expiry as by a cancellation, as the end of them all.
+A task that reached the worker ahead of that end is run, also one that the engine handed
+out behind the signal, and a task that the engine hands to another standing poll for the activities
 behind it is neither run nor given back. A poll that
 ends with an error that the SDK retries is sent again, with no bound, also to a server that
 answers: a stopped worker whose server answers each poll with such an error does not end by
@@ -525,9 +533,9 @@ each from the completion of the
 task that starts it, as it counts an activity's timeout, so a timer carries the same lag as an
 attempt's bound above, and a task that completes late can put the duty's wake behind the
 request's deadline, which then closes the assignment with no turn of the successor. An attempt
-blocked in a file call that never returns keeps the activity slot of the room that runs it, and a
-room whose 25 slots are held starts no activity until the worker is started again, while a room
-with a free slot still does. A directory under `runs` that takes no
+blocked in a file call that never returns keeps its slot of the worker's 100, and a worker whose
+slots are all held starts no activity until it is started again, while another worker of the
+namespace still does. A directory under `runs` that takes no
 name for longer than an action's attempts fails the update at its stage, with the effect that
 the read states, and a command that cannot start is counted as an attempt. An install or a read
 that the record no longer names is left to run: while the update waits for its reply,
