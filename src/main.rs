@@ -4688,10 +4688,27 @@ mod tests {
     /// A new read-out and the export's four entries ask the directory they are made in. By hand, for
     /// a request file whose ACL denies its group: 640 and 750 where that directory alone holds a
     /// default ACL, 600 and 700 where the result's alone does. Rejects a question put to the
-    /// result's directory. Skipped where no ACL is kept.
+    /// result's directory. Skipped where no ACL is kept. The umask, 022, is set in a child: the
+    /// caller's own, at 077, takes the group's bits off the modes of the first row.
     #[test]
     fn a_read_out_and_an_export_ask_the_directory_they_are_made_in() {
         use factory_runtime::update::record::{transition, Event, Laying, Record};
+        const CHILD: &str = "FACTORY_RUNTIME_APART";
+        if std::env::var_os(CHILD).is_none() {
+            let name = "tests::a_read_out_and_an_export_ask_the_directory_they_are_made_in";
+            let child = std::process::Command::new("sh")
+                .args(["-c", r#"umask 022 && exec "$@""#, "sh"])
+                .arg(std::env::current_exe().unwrap())
+                .args(["--exact", name, "--nocapture"])
+                .env(CHILD, "")
+                .output()
+                .unwrap();
+            let printed = String::from_utf8_lossy(&child.stdout);
+            eprint!("{}", String::from_utf8_lossy(&child.stderr));
+            assert!(child.status.success(), "{printed}");
+            assert!(printed.contains("1 passed"), "{printed}");
+            return;
+        }
         let dir = std::path::absolute(std::env::temp_dir()).unwrap();
         let dir = dir.join(format!("factory-runtime-apart-{}", std::process::id()));
         let (path, out) = (dir.join("request.json"), dir.join("out"));
