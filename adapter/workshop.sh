@@ -103,9 +103,9 @@ read_profile() { # <profile>
                 (keys_unsorted[] | . as $name | $all[$name] | faults("deadlines.\($name)."; $pair))),
             .)
           end
-        | if type == "string" then @sh "fault=\(.)"
-          elif has("other") then @sh "fault= release=\(.other)"
-          else @sh "fault= binary=\(.runtime.binary | absolute) release=\(.runtime.release)",
+        | if type == "string" then @sh "other= fault=\(.)"
+          elif has("other") then @sh "other=\(.other)"
+          else @sh "other= fault= binary=\(.runtime.binary | absolute)",
             @sh "sum=\(.runtime.sha256) table=\(.table.file | absolute)",
             @sh "by_duty=\(.table.responsibility) by_role=\(.table.role)",
             @sh "by_successor=\(.table.successor) by_change=\(.table.change)",
@@ -115,10 +115,10 @@ read_profile() { # <profile>
         refuse "the profile $1 cannot be read as JSON"
     # jq quotes each value for the shell, so no text of a profile runs.
     eval "$values"
+    [ -z "$other" ] ||
+        refuse "the profile names the release $other, and this adapter is pinned to $RELEASE"
     [ -z "$fault" ] || refuse "the profile $1 holds $fault"
 
-    [ "$release" = "$RELEASE" ] ||
-        refuse "the profile names the release $release, and this adapter is pinned to $RELEASE"
     [ -f "$binary" ] || refuse "no binary stands at $binary, the profile's field \`runtime.binary\`"
     found=$(sha256sum <"$binary") || refuse "the binary $binary cannot be read"
     [ "${found%% *}" = "$sum" ] ||
