@@ -52,6 +52,11 @@ pub async fn notify(client: &Client, key: Subscription) -> Result<(), &'static s
         })
 }
 
+// The adapter pauses an unconfirmed selection, a failure or a policy refusal.
+fn pending_selection(seen: &Observation) -> bool {
+    !seen.paused && seen.exercised.is_some_and(|n| n < seen.desired)
+}
+
 /// Notices received during an attempt coalesce into one immediate follow-up.
 #[workflow]
 #[derive(Default)]
@@ -86,12 +91,17 @@ impl ReconcileDeployment {
                 .retry_policy(RetryPolicy::builder().maximum_attempts(1).build())
                 .cancellation_token(token.clone())
                 .build();
-            // Temporal records the observation or failure. After either, the next pass
-            // inspects the selection again, including after a timeout of an earlier write.
-            let _ = ctx
+            // The wake for a newer release may have started this very inspection.
+            // Reconfirming an interrupted selection can leave that release waiting.
+            let pending = ctx
                 .execute_activity(DeploymentActivities::inspect, key.clone(), options)
-                .await;
-            if !ctx.state(|state| state.dirty) {
+                .await
+                .as_ref()
+                .is_ok_and(pending_selection);
+            // A history written before this change may already have a scan timer here.
+            let again = ctx.state(|state| state.dirty)
+                || (pending && ctx.patched("deployment-follow-pending-selection"));
+            if !again {
                 let timer = TimerOptions::builder(SCAN)
                     .cancellation_token(token.clone())
                     .build();
@@ -145,6 +155,23 @@ impl DeploymentActivities {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_confirmed_selection_with_a_newer_target_skips_the_scan() {
+        let mut seen: Observation = serde_json::from_value(serde_json::json!({
+            "subscription": {"campaign": "sample", "kit": "editor"},
+            "desired": 3, "installed": 2, "active": 2, "exercised": 2,
+            "exercised_checks": ["read"], "paused": false,
+            "oldest": "2026-01-01T00:00:00.000Z"
+        }))
+        .unwrap();
+        assert!(pending_selection(&seen));
+        seen.paused = true;
+        assert!(!pending_selection(&seen));
+        seen.paused = false;
+        seen.desired = 2;
+        assert!(!pending_selection(&seen));
+    }
 
     #[test]
     fn a_hyphen_in_either_name_cannot_join_two_subscriptions() {
