@@ -507,3 +507,63 @@ fn a_staged_release_reserves_its_generation_without_enrolling_peers() {
         Path::new(&c.command("resolve", 0))
     );
 }
+
+#[test]
+fn an_interrupted_exercise_resumes_only_if_the_policy_still_permits_it() {
+    for tighten in [false, true] {
+        let c = Campaign::new();
+        let mut release = c.release(1, READ);
+        c.publish(&release, 0);
+        c.command("reconcile", 0);
+        let pin = c.command("resolve", 0);
+
+        // Restore exactly the durable selection the verifier saw before
+        // returning anything. This models a worker loss without a timed kill.
+        let dir = c.root.join("subscriptions/sample/editor");
+        executable(
+            &c.root.with_file_name("verify"),
+            r#"#!/bin/sh
+set -eu
+home=$(dirname "$0")
+cp "$home/store/subscriptions/sample/editor/selection.json" "$home/provisional"
+exit 1
+"#,
+        );
+        release["generation"] = json!(2);
+        c.publish(&release, 0);
+        c.command("reconcile", 1);
+        fs::copy(
+            c.temp.path().join("provisional"),
+            dir.join("selection.json"),
+        )
+        .unwrap();
+        c.verifier(".");
+        let interrupted = c.inspect();
+        assert_eq!(interrupted.active, Some(2));
+        assert_eq!(interrupted.exercised, Some(1));
+        assert!(interrupted.paused);
+
+        if tighten {
+            fs::write(
+                dir.join("policy.json"),
+                r#"{"contract":"v1","checks":["read","write"]}"#,
+            )
+            .unwrap();
+        }
+        c.publish(&c.release(3, BOTH), 0);
+        c.command("resolve", 1);
+        if !tighten {
+            c.command("reconcile", 1);
+            assert_eq!(c.inspect().exercised, Some(2));
+        }
+        c.command("reconcile", 0);
+        let ready = c.inspect();
+        assert_eq!(ready.previous, Some(if tighten { 1 } else { 2 }));
+        assert_eq!(ready.exercised, Some(3));
+        assert!(ready.ready());
+        let calls = fs::read_to_string(c.temp.path().join("calls")).unwrap();
+        assert_eq!(calls.lines().count(), if tighten { 2 } else { 3 });
+        assert_eq!(run_pin(&pin), json!(READ));
+        assert_eq!(run_pin(&c.command("resolve", 0)), json!(BOTH));
+    }
+}

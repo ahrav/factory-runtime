@@ -635,11 +635,8 @@ pub fn reconcile(root: &Path, verify: &Path, key: &Subscription) -> io::Result<O
     let path = dir.join("selection.json");
     let target = reconcile_target(root, &dir, key)?;
     let mut local = selection(&dir)?;
-    let resumed = local.active != local.exercised;
-    if !resumed && target.incompatible == Some(target.release.generation) {
-        return report(key, &target, &local);
-    }
-    let release = if resumed {
+    let mut resumed = local.active != local.exercised;
+    let mut release = if resumed {
         local
             .active
             .clone()
@@ -647,7 +644,6 @@ pub fn reconcile(root: &Path, verify: &Path, key: &Subscription) -> io::Result<O
     } else {
         target.release.clone()
     };
-    release.validate(key, &read(&dir.join("policy.json"))?)?;
     require(
         release.generation <= target.release.generation
             && (release.generation != target.release.generation || release == target.release)
@@ -657,6 +653,23 @@ pub fn reconcile(root: &Path, verify: &Path, key: &Subscription) -> io::Result<O
                 .is_none_or(|old| old.generation < release.generation || old == &release),
         "selection and target do not agree",
     )?;
+    let policy = read(&dir.join("policy.json"))?;
+    if resumed && !release.compatible(key, &policy)? {
+        // Policy changed while the exercise was interrupted. Roll back before
+        // trying its successor and keep callers paused until an exercise passes.
+        local.failed = Some(release.generation);
+        local.active.clone_from(&local.exercised);
+        local.activated_at = None;
+        save(&path, &local)?;
+        resumed = false;
+        release.clone_from(&target.release);
+    }
+    if !resumed {
+        if target.incompatible == Some(target.release.generation) {
+            return report(key, &target, &local);
+        }
+        release.validate(key, &policy)?;
+    }
 
     let cache = root.join("releases");
     let source = root.join("registry").join(&key.kit).join(&release.digest);
@@ -684,7 +697,7 @@ pub fn reconcile(root: &Path, verify: &Path, key: &Subscription) -> io::Result<O
         save(&path, &local)?;
     }
     // A crash while the probe runs leaves an unconfirmed selection. The
-    // next pass exercises it again before looking at any newer release.
+    // next pass retries it first if policy still permits it.
     if let Err(error) = exercise(&dir, &tree, verify, key, &release) {
         local.active.clone_from(&local.exercised);
         local.activated_at = None;

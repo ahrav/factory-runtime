@@ -125,8 +125,11 @@ that clock. A later successful exercise clears the pause on this subscription.
 Other campaign holds still apply.
 
 The worker verifies the sealed tree before and after each exercise. On
-interruption, the next pass checks the existing selection and repeats any
-unfinished exercise before taking newer work. Run
+interruption, the next pass checks the existing selection and repeats an
+unfinished exercise before taking newer work if the policy still permits it.
+If the policy has changed and forbids that exercise, the worker restores the
+last exercised selection, keeps calls paused and tries a compatible successor.
+Run
 `kit reconcile ROOT VERIFY CAMPAIGN KIT` for the same single pass offline.
 It returns zero only when the current target has passed.
 
