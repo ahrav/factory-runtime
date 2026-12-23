@@ -478,7 +478,8 @@ fn url_rest(text: &str, word: &str) -> bool {
 /// that is no regular file, a link among them; one that does not read as text; those of
 /// `text_faults`:
 /// each heading it lacks, a first version under `Release` or a first commit under `Run` other
-/// than the row's, each other full commit id under `Run it again`, and each private path; and
+/// than the row's, each other full commit id under `Run it again`, each private path, and a NUL
+/// byte anywhere, which the shell drops as the reader's check reads a record; and
 /// those of `form_faults`: a platform or a table under `Commands` that is not in its form.
 fn record_faults(
     tree: &Path,
@@ -633,6 +634,9 @@ fn text_faults(text: &str, name: &str, version: &str, commit: &str) -> Vec<Strin
         faults.push(format!(
             "{name} holds {private:?}, a path under a home or a temporary directory"
         ));
+    }
+    if text.contains('\0') {
+        faults.push(format!("{name} holds a NUL byte"));
     }
     faults
 }
@@ -1140,6 +1144,10 @@ fn a_records_readers_find_its_private_paths_and_its_first_version_and_commit() {
         let other = format!("checks.md: the first commit under Run is not {row}");
         assert_eq!(faults(&example(&release)), [other]);
     }
+    // The shell drops a NUL byte as the reader's check reads a record, and this line is a fence
+    // there: a failed row behind it would read `current`.
+    let nul = record("v0.1.0", &format!("{row}\n\0```"), "");
+    assert_eq!(faults(&nul), ["checks.md holds a NUL byte"]);
     // A line that begins with a span of three backquotes, closed on it, opens no fence.
     let span = format!("```cargo``` runs it.\n{}", record("v0.1.0", &row, ""));
     assert_eq!(faults(&span), Vec::<String>::new());

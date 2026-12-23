@@ -37,7 +37,8 @@ counts in the form below, and the cases by name that the kind rests on; `Run it 
 command from an
 anonymous clone at that commit on the README's prerequisites, and what a reader compares; and
 `What this record does not show`. It holds no output as it was printed, no name of a host, an
-account or a session, no path under a home or a temporary directory, and no measured figure. The
+account or a session, no path under a home or a temporary directory, and no measured figure. It
+holds no NUL byte, since the reader's check reads a record through the shell, which drops one. The
 table beside the records, `records.tsv`, has the columns that `docs/ADOPTION.md` states, and a
 row's kind is one of the five kinds whose records this repository writes, each with the name of
 its record: local checks, `checks.md`; recovery, `recovery.md`; rollback, `rollback.md`; budgets,
