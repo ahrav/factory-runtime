@@ -2,7 +2,7 @@
 //! takes a mode bit from a directory that the update writes in, ahead of the request or from the
 //! answer on, for some seconds or for good, with no interposed call, no privilege and no made
 //! delay but the refusal's own; and writes that the writer's own rule refuses, where the case
-//! lays an entry at a publication's name behind the request's start; and one case lowers the
+//! lays an entry at a publication's name behind the request's start; and two cases lower the
 //! worker's own soft limit of open files to 0 for 4 seconds. Each case reads what
 //! `request` says beside what the update left. The first increment's cases refuse no write: they
 //! pass an application that ends for good at one refusal ahead of its applier's start, a reply
@@ -130,7 +130,7 @@ async fn completes_behind(id: &str, dir: &str, closed: Closed) {
             return;
         }
     }
-    let (mut request, started, _) = case.request();
+    let (request, started, _) = case.request();
     let until = started + deadline;
     if let Closed::Ahead(seconds) = closed {
         tokio::time::sleep_until((started + Duration::from_secs(seconds)).into()).await;
@@ -151,9 +151,17 @@ async fn completes_behind(id: &str, dir: &str, closed: Closed) {
         case.answer(id, "ada", until).await
     };
     assert!(answered.success(), "answer ended with {answered}");
+    completed_once(&case, id, request, until).await;
+}
+
+/// The end that the shape of groups 1 to 3 holds, behind the owner's answer: `request` ends at
+/// status 0 by `until`, the update ends `completed` with one result, the change once in the
+/// target and one start of the applier, and the record holds one application and one read, each
+/// `completed`.
+async fn completed_once(case: &Case, id: &str, mut request: Process, until: Instant) {
     let status = request.wait(until).await;
 
-    let told = told_by(&case, "request");
+    let told = told_by(case, "request");
     assert!(
         status.success(),
         "request ended with {status} and said {told:?}"
@@ -161,10 +169,10 @@ async fn completes_behind(id: &str, dir: &str, closed: Closed) {
     let result = case.result(id);
     assert_eq!(result.outcome, Outcome::Completed);
     assert_eq!(case.dashboard(), format!("{DASHBOARD}{}\n", line(id)));
-    let starts = said(&case, "applications.log");
+    let starts = said(case, "applications.log");
     assert_eq!(starts, "started\n", "the applier did not start once");
     assert_eq!(case.status(id).await, WorkflowExecutionStatus::Completed);
-    let closed = read_out(&case, id, |out| out["state"] == "closed", until).await;
+    let closed = read_out(case, id, |out| out["state"] == "closed", until).await;
     let ended: Vec<[String; 2]> = (entries(&closed).into_iter())
         .map(|[kind, outcome, _]| [kind, outcome])
         .collect();
@@ -175,7 +183,7 @@ async fn completes_behind(id: &str, dir: &str, closed: Closed) {
     // of an action whose refused makings were ridden out inside its one attempt. Rejects a
     // worker that writes a line for each refused making.
     let lines = case.worker_log(1, until).await;
-    let behind = lines.strip_prefix(&serves(&case));
+    let behind = lines.strip_prefix(&serves(case));
     let behind = behind.unwrap_or_else(|| panic!("the start's line: {lines}"));
     let tried_again = |line: &&str| {
         ["lay", "reply"].iter().any(|write| {
@@ -476,6 +484,33 @@ async fn a_worker_that_can_open_no_file_for_4_seconds_behind_a_transfer_holds_th
          reads its actions as {installs:?} and waits for {}",
         out["open"]
     );
+}
+
+/// Group 3 at an application (an outside reader's case): the worker can open no file from just
+/// ahead of the owner's answer to 4 seconds behind it, the case's one made delay, inside a duty
+/// of 20 seconds and a request of 60. The application's attempt takes the hold of the result's
+/// path ahead of its first making, and the take opens the hold and the result's directory. The
+/// case holds the shape of [`completes_behind`]: the application rides out the want of a
+/// descriptor inside its one attempt, as an install rides out its refused making (the parent
+/// specification's D4), and the applier starts once. Rejects an application that ends its
+/// attempt at its take with no applier started, which the record counts as one of the three and
+/// behind which it holds a further entry; three such takes end the update at `application`.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_worker_that_can_open_no_file_for_4_seconds_behind_the_answer_starts_the_applier_once() {
+    let id = &format!("no-descriptor-application-{}", std::process::id());
+    let case = counting(id, 20, 60).await;
+    let (_, deadline) = case.deadlines();
+    let (request, started, _) = case.request();
+    let until = started + deadline;
+    case.wait_for(&format!("assignments/ada/{id}.md"), until)
+        .await;
+    case.worker_may_open(Some(0));
+    let answered = case.answer(id, "ada", until).await;
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    case.worker_may_open(None);
+    assert!(answered.success(), "answer ended with {answered}");
+    completed_once(&case, id, request, until).await;
 }
 
 /// Waits for the update's history to hold `activities` completed activities, and fails the case
