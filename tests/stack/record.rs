@@ -20,8 +20,8 @@ use factory_runtime::update::rfc3339;
 use serde_json::{json, Value};
 use temporalio_common::protos::temporal::api::failure::v1::failure::FailureInfo;
 
-/// The record's fields in the order of the parent's table (D1).
-const FIELDS: [&str; 14] = [
+/// The record's fields in the order of the contract's table (part 11).
+const FIELDS: [&str; 15] = [
     "version",
     "request",
     "accepted_at",
@@ -34,6 +34,7 @@ const FIELDS: [&str; 14] = [
     "open",
     "instructions",
     "answers",
+    "refused",
     "actions",
     "result",
 ];

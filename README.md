@@ -590,6 +590,12 @@ shared-writable directory is no place for a request, as [docs/TRUST.md](docs/TRU
 The hold of a result's path is held to the runtime's own second request, and to no party that swaps a
 name in `holds`.
 
+The rate of answers is a stated limit, and the runtime bounds none: some hundreds of answers a
+second to one update, in any names, hold its tasks back at the server while they come, so an answer
+given in time can be read behind the duty's deadline. The operator's bound is the key
+`frontend.namespaceRPS` of the server's dynamic configuration, which bounds the requests of the
+namespace and of no single update.
+
 The mode of the request file decides who else on the host reads what the runtime writes for the
 request, and only while that file holds the accepted request's bytes: a new file takes the
 request file's read and write bits with owner read and no execute bit, and a new directory takes
@@ -750,8 +756,8 @@ version; an answer with no `--authority`
 counts only while the present version is the first its name holds, so a holder that returns
 under a later version answers with it. Any other answer, a message that is no answer of this
 form, that gives its name or its version twice or whose name holds more than 200 bytes among them,
-changes nothing but its own entry in
-the record, which states the reason; the
+changes nothing but what the record keeps of the refused answers, the entry that states its reason
+among it ("The record"); the
 one input that still fails a workflow task is a payload the SDK takes as a reference to
 external storage, which it refuses ahead of every handler. A
 delivered answer or transfer, or a laid instruction, completes nothing by itself. `answer` refuses
@@ -964,8 +970,9 @@ link followed, as one file of one link, which tells a published result and no pe
 refused: a name that the file system's folding joins to a pending result's and lowercasing does
 not, such as another normal form of a letter, and the entry the worker writes where its process
 reads that path to another directory, as through a per-process link. Part 11 of
-[the contract's document](docs/contract/v0.md) states the read-out in a table for the object and
-one for each list, with each field's type, when it is written and its fixed words, and five
+[the contract's document](docs/contract/v0.md) states the read-out in a table for the object,
+one for each list and one for `refused`, with each field's type, when it is written and its fixed
+words, and five
 fixtures under `docs/contract/v0/record` hold one read-out of each state. In short, a field that
 holds nothing is left out,
 every time is RFC 3339 in UTC to the millisecond, and every list keeps the order of its events,
@@ -1008,8 +1015,12 @@ but `open` the order of its table in part 11:
   that bounds the laying's tries, it lists the laying as `failed`, as it does a laying whose
   tries the engine ended ahead of that task, with the last try's error. The record tells
   a task by its time, so it reads two tasks at one moment as one (part 11 of the contract).
-- `answers`: each answer the update read: for one in a name, that name, of at most 200 bytes, and
+- `answers`: each answer that counted, and the last 3 refused ones, a working value, in each name
+  that held the duty when the update read them and of all others together: for one in a name, that
+  name, of at most 200 bytes, and
   the version where it named one; when; and `counted`, or `refused` with the reason.
+- `refused`: how many answers were refused, `held` for each such name and `others` for all others,
+  each once it is above the 3 that `answers` lists.
 - `actions`: each install, application and read of the verifier the workflow starts, each one
   attempt: its number, `install`, `apply` or `verify`, its holder and version, its start and
   end, `open`, `completed`, `failed`, `refused`, or `unknown` with the `reason` no report of its

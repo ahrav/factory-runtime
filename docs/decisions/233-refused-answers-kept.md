@@ -1,0 +1,51 @@
+## 2026-12-23: A duty's record keeps each counted answer, and of the refused ones a count and the last three of each group
+
+**Decision:** the record keeps each answer that counted, whole. A refused answer joins one group
+when the record reads it: its name's own, where a version the record holds then names it as
+holder; else, for a name that held nothing then and for an answer in no name, the one group of all
+others. It stays there, also where a later move gives its name the duty. Each group keeps the count
+of its refused answers and the last 3 of them, a working value, each as the entry it always was.
+The read-out lists the kept ones in `answers`, in the order of their reading, and states in
+`refused` each count above 3: `held` by name, in the order of each name's first one, and `others`.
+The read-in takes the counts back and refuses a text that lists a fourth refused answer of one
+group, which a build ahead of this one wrote. This changes the sentence "Every answer read is
+kept" of the entry "The record's read-out at version 0, and the verifier's two items".
+
+The rule is the record's own step and reads the record alone: which answer counts, each reason,
+the result, every command and every message stay, so a history written before replays to the
+bounded read-out. A step reads no name above 200 bytes, which the answer's decoder holds, and no
+reason beyond the record's own words and the decoder's for an answer in no name, each short, so
+nothing is cut.
+
+**Reason:** any client of the namespace can send an answer in any name, and some 5,200 refused
+ones put a record's read-out past its cap of 1,048,576 bytes for good, so that no command read the
+update (issue 221). A count for every name would leave that way open to a flood over many names;
+one count for all would let a stranger's flood drop the owner's own refused answer.
+
+In bytes as the query's answer carries them, worked by hand from the form: a name adds at most
+2,097, three entries of at most 609 and its count of 270; all others add at most 5,460; an answer
+that counted adds 341, one a version. A duty that no transfer moves so holds at most 10,359 bytes
+of answers, whatever is sent, while a group's count has at most five digits, by the engine's limits
+on one update's history, and the standing version at most four, by the engine's bound of 2,000
+updates on one duty.
+
+A duty's moves bound the names, and that bound times three entries is not under the cap: the engine
+takes some 2,000 moves. The stated count is 50 moves, a working value. Under a request at the
+reader's bound, a duty moved 50 times among names of 200 bytes, each version's answer counted and
+its application open at the move, every group at its three beside a count of five digits, and each
+entry of a former holder with its longest reason there, reads out at 1,044,884 bytes, 3,692 under
+the cap; `tests/read_out.rs` works that size and holds it. What else such a record holds, as a
+revision that each read states, longer paths or further attempts, adds to it. Past the cap `record`
+refuses the read-out, as it does for a duty moved 173 times with no answer kept.
+
+The read-out prints a moment to the millisecond. At an equal moment of an entry and of the version
+that names its name, the read-in tells the group by the order of one task's step: the handoff ahead
+of the answers, a transfer and a resolution's return behind them. Two tasks of one millisecond are
+not told apart. A count of 3 or fewer is not stated, so behind a read-in its name's place among the
+counts is behind the stated ones.
+
+The rate of answers stays a limit that the README states, with the server's
+`frontend.namespaceRPS` as the operator's bound.
+
+**What would change it:** a factory that needs a dropped answer's own entry, a duty moved more
+often than the stated count among as long names, or a read-out in parts.

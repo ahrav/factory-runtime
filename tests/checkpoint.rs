@@ -28,6 +28,8 @@
 //! refusal at the target of an install and of an application, each as its history writes it.
 //! Issue 154's entries, a failed laying's and a resolution's, read in as a history writes them,
 //! and each other form of them is refused.
+//! Issue 233's counts of refused answers read in as the record kept them, and a list that holds a
+//! fourth refused answer of one group is refused.
 //! Four known kinds of text that no history writes are
 //! read in today, and the case lists them. The walk of
 //! `tests/transitions.rs` holds the round trip at every record it reaches.
@@ -100,7 +102,7 @@ use factory_runtime::checkpoint;
 use factory_runtime::update::record::{
     self, Acted, Event, Laying, Open, Read, Reading, Record, Stated,
 };
-use factory_runtime::update::{parse_rfc3339, Stage};
+use factory_runtime::update::{parse_rfc3339, Holding, Stage};
 
 const REQUEST: &str = r#"  "request": {
     "path": "/updates/request.json",
@@ -3482,6 +3484,147 @@ fn a_checkpoint_whose_instruction_states_no_outcome_is_refused() {
         dir.path().display()
     );
     refused(&next(dir.path(), &[]), &line);
+}
+
+/// Group 1, the counts of refused answers (issue 233): the records of five courses read in as they
+/// were: each reads out as its text, and what a further task reads falls into the same groups. The
+/// owner's one refused answer
+/// under a stranger's five; a former holder's five on both sides of a move; a stranger's five ahead
+/// of its move, the last in the transfer's own task, and four behind it; the successor's three
+/// ahead of the handoff and one in the handoff's task, which is its own; and, for an address that
+/// resolves behind the duty's deadline, one of the owner's and one of the successor's in the
+/// resolution's task, which are the others', and three of each behind it. Rejects a read-in that
+/// loses a count, and one that tells the group of an answer of a version's own task in another
+/// order than the step's.
+#[test]
+fn counts_of_refused_answers_read_in_as_the_record_kept_them() {
+    let answers = |name: &str, authority, count| -> Vec<Event> {
+        let name = Ok(name.to_owned());
+        vec![Event::Answer { name, authority }; count]
+    };
+    let to_noor = || Event::Transfer {
+        to: "noor".to_owned(),
+        expect: 1,
+    };
+    let resolved = Event::Resolved(Ok(Holding {
+        owner: "noor".to_owned(),
+        successor: "sol".to_owned(),
+    }));
+    let unresolved = unassigned("unassigned", &[list("open", &[REQUEST_TIMER, RESOLVE])]);
+    let both = |count| [answers("noor", None, count), answers("sol", None, count)].concat();
+    let owners = [
+        ("05", answers("ada", Some(2), 1)),
+        ("06", answers("noor", None, 5)),
+    ];
+    let formers = [
+        ("05", answers("ada", None, 4)),
+        ("06", vec![to_noor()]),
+        ("07", answers("ada", None, 2)),
+    ];
+    let strangers = [
+        ("05", answers("noor", None, 4)),
+        ("06", [answers("noor", None, 1), vec![to_noor()]].concat()),
+        ("07", answers("noor", None, 4)),
+    ];
+    let successors = [
+        ("05", answers("lin", None, 3)),
+        ("20", answers("lin", None, 1)),
+    ];
+    let addressed = [("20", [both(1), vec![resolved]].concat()), ("21", both(3))];
+    let courses = [
+        (awaiting(), Vec::from(owners)),
+        (awaiting(), Vec::from(formers)),
+        (awaiting(), Vec::from(strangers)),
+        (awaiting(), Vec::from(successors)),
+        (unresolved, Vec::from(addressed)),
+    ];
+    // What a further task reads falls into the same groups behind the read-in as ahead of it.
+    let further = |record: Record| {
+        let names = ["ada", "noor", "lin", "sol"];
+        let events = names.map(|name| answers(name, None, 3)).concat();
+        record::task(record, events, moment("2026-01-01T00:00:22.000Z")).read_out()
+    };
+    for (start, tasks) in courses {
+        let start = Record::read_in(&start).expect("the start reads in");
+        let record = tasks.into_iter().fold(start, |record, (second, events)| {
+            let at = moment(&format!("2026-01-01T00:00:{second}.000Z"));
+            record::task(record, events, at)
+        });
+        let text = record.read_out();
+        let read = Record::read_in(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+        assert_eq!(read.read_out(), text);
+        assert_eq!(further(read), further(record), "behind {text}");
+    }
+}
+
+/// Group 1, the break that the counts of refused answers make in the read-in (issue 233): the
+/// awaited answer's record with four refused answers of one stranger listed, as a build ahead of
+/// the counts wrote it, is refused in one line that names the export under this build, by `next`
+/// and by an export of such a read-out, which leaves nothing beside its directory. The last three
+/// beside a count of 4 read in, and each count that no record states is refused: one beside two
+/// entries, one of a name with no entry of its own, one given twice, and one of 3.
+/// Rejects a read-in that takes a full list, and one that takes a count on trust.
+#[tokio::test]
+async fn a_fourth_listed_refused_answer_of_a_group_is_refused() {
+    let entry = |name: &str, second: &str| {
+        let entry = r#"    {
+      "name": "noor",
+      "at": "2026-01-01T00:00:05.000Z",
+      "verdict": "refused",
+      "reason": "the duty is ada's"
+    }"#;
+        let entry = entry.replace("noor", name);
+        entry.replace(":05.000Z", &format!(":{second}.000Z"))
+    };
+    let behind = |name: &str, seconds: &[&str], counts: &str| {
+        let laid = list("instructions", &[ADA_LAID]);
+        let entries: Vec<String> = seconds.iter().map(|second| entry(name, second)).collect();
+        let entries: Vec<&str> = entries.iter().map(String::as_str).collect();
+        let answers = list("answers", &entries);
+        edited(&awaiting(), &laid, &format!("{laid},\n{answers}{counts}"))
+    };
+    let problem = "field `answers`: more than the last 3 refused answers of one group, as a build \
+        ahead of their counts lists them: export the update again under this build";
+    let earlier = behind("noor", &["05", "06", "07", "08"], "");
+    let dir = checkpoint(&earlier, &[ADA_MD]);
+    let line = format!("{}/record.json: {problem}", dir.path().display());
+    refused(&next(dir.path(), &[]), &line);
+    let work = TempDir::new();
+    let text = lay(&work, &earlier, &[ADA_MD]);
+    let staging = checkpoint::staging(&work.path().join("checkpoint")).expect("a name");
+    let stood = contents(work.path());
+    let exported = run_export(&work, &staging, vec![text.clone(), text], None).await;
+    let line = format!("the record as read does not read in: {problem}");
+    assert_eq!(exported, Err(line));
+    assert_eq!(contents(work.path()), stood);
+
+    let last = ["06", "07", "08"];
+    let others = ",\n  \"refused\": {\n    \"others\": 4\n  }";
+    let adas = r#",
+  "refused": {
+    "held": [
+      {
+        "name": "ada",
+        "count": 4
+      }
+    ]
+  }"#;
+    let row = "      {\n        \"name\": \"ada\",\n        \"count\": 4\n      }";
+    for text in [behind("noor", &last, others), behind("ada", &last, adas)] {
+        Record::read_in(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+    }
+    let twice = edited(adas, row, &format!("{row},\n{row}"));
+    let unwritten = [
+        ("refused", behind("noor", &last[1..], others)),
+        ("refused", behind("noor", &last, adas)),
+        ("refused", behind("ada", &last, &twice)),
+        // The record read in states no count of 3, so the texts part at the comma ahead of it.
+        ("answers", behind("noor", &last, &edited(others, "4", "3"))),
+    ];
+    for (field, text) in unwritten {
+        let refusal = Record::read_in(&text).expect_err(&text);
+        assert_eq!(refusal.field(), Some(field), "{refusal}\n{text}");
+    }
 }
 
 /// Group 3, a duty whose installs are spent, by the export's function and the built binary. The

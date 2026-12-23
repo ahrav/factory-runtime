@@ -11,7 +11,8 @@
 //! refusal at the target, spent
 //! installs, two entries of one name, a laying behind the task that stopped naming it, a
 //! resolution that found no holder, a laying that the engine ended at its bound, one that
-//! failed for good and a read open ahead of a laying and an awaited answer. Every
+//! failed for good, a read open ahead of a laying and an awaited answer, and counts of refused
+//! answers. Every
 //! field name and every fixed word that a read-out holds stands in its list's table, in the
 //! table's order, each open entry holds fields its kind's row names, each held by one entry of
 //! that kind at least, and every field and every
@@ -38,6 +39,12 @@
 //! Group 4, the sizes: one quote-dense request at the reader's bound on its text, with fixed
 //! paths, names and record state, against ceilings on its carried form and on its read-out at the
 //! acceptance as a query's encoded answer. Rejects a format that grows either.
+//!
+//! Group 5, what a record keeps of the answers it reads: each one that counted, and of the refused
+//! ones a count and the last three for each name that held the duty and for all others together;
+//! 7,000 refused answers, in one name or in 7,000, leave a record that reads out under the cap,
+//! and so does the record of a duty moved 50 times with every entry and count that such answers
+//! can leave.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -376,6 +383,33 @@ fn reading() -> Record {
     run(held(), &[(transfer("lin", 1), 3000), (installed, 4000)])
 }
 
+/// The owner's instruction laid at 1 s; a stranger answers four times to 1.4 s, one answer in no
+/// name follows at 1.5 s, and the stranger's fifth stands in the task of the transfer that gives
+/// it the duty at 3 s, which reads its answers first; behind that task the stranger answers four
+/// times to 3.4 s, and a second answer in no name comes at 3.5 s.
+fn strangers() -> Record {
+    let noor = |millis| (answer("noor", None), millis);
+    let nobody = |millis| {
+        let event = Event::Answer {
+            name: Err("the answer repeats its name".to_owned()),
+            authority: None,
+        };
+        (event, millis)
+    };
+    let ahead = [
+        (laid("ada", 1), 1000),
+        noor(1100),
+        noor(1200),
+        noor(1300),
+        noor(1400),
+        nobody(1500),
+    ];
+    let moved = vec![answer("noor", None), transfer("noor", 1)];
+    let moved = record::task(run(accept(TEXT), &ahead), moved, at(3000));
+    let behind = [noor(3100), noor(3200), noor(3300), noor(3400), nobody(3500)];
+    run(moved, &behind)
+}
+
 /// The read-out of `record` as a JSON value.
 fn value(record: &Record) -> Value {
     serde_json::from_str(&record.read_out()).expect("a read-out is JSON")
@@ -493,13 +527,14 @@ fn part_tables(number: u8) -> (BTreeMap<String, Table>, Table, Table, Columns) {
 type Columns = BTreeMap<(String, String), (String, String)>;
 
 /// The objects of the read-out `out` by list: the top-level object under the empty name, then
-/// each entry of each list.
+/// each entry of each list, then the counts of `refused` under its name.
 fn objects(out: &Value) -> Vec<(&'static str, &Value)> {
     let mut objects = vec![("", out)];
     for list in ["versions", "instructions", "answers", "actions", "open"] {
         let entries = out[list].as_array().map(Vec::as_slice).unwrap_or_default();
         objects.extend(entries.iter().map(|entry| (list, entry)));
     }
+    objects.extend(out.get("refused").map(|counts| ("refused", counts)));
     objects
 }
 
@@ -559,8 +594,8 @@ const WORD_TABLES: [(&str, &str); 7] = [
 
 /// The fields of each object of the read-out `text`, in the order the text holds them, by its
 /// list, with the empty string for the top-level object. The read-out indents the top-level
-/// fields by two spaces and the fields inside `request` or `result` by four. Each list entry
-/// opens with a brace at four spaces, and its fields start at six.
+/// fields by two spaces and the fields inside `request`, `refused` or `result` by four. Each list
+/// entry opens with a brace at four spaces, and its fields start at six.
 fn orders(text: &str) -> Vec<(String, Vec<String>)> {
     let mut objects = vec![(String::new(), Vec::new())];
     for line in text.lines() {
@@ -590,7 +625,8 @@ fn orders(text: &str) -> Vec<(String, Vec<String>)> {
 /// `unlisted` returns one string per table violation in `text`, and records each list's fields
 /// and their fixed words in `held`. Each object's fields stand in its table in the table's
 /// order, and each fixed word in its field's row. The `request` fields match the `request` row
-/// exactly, including order. Each open entry holds fields its kind's row names, each of which
+/// exactly, including order. Each count of `refused` holds the fields that the `held` row names.
+/// Each open entry holds fields its kind's row names, each of which
 /// some entry of that kind holds, and the
 /// entries follow the `Kind` table's order. The `deadline` row orders the timers: `request`, then
 /// `duty`, then `attempt`. The result's fields stand in part 3's table.
@@ -624,6 +660,13 @@ fn unlisted(
             "request: {request:?}, and its row is {:?}",
             row("", "request")
         ));
+    }
+    let counts = out["refused"]["held"].as_array().into_iter().flatten();
+    let count = BTreeSet::from_iter(row("refused", "held"));
+    for entry in counts.filter_map(Value::as_object) {
+        if entry.keys().cloned().collect::<BTreeSet<_>>() != count {
+            faults.push(format!("refused.held: {entry:?}, and its row is {count:?}"));
+        }
     }
     let deadlines = row("open", "deadline");
     let rank = |entry: &Value| {
@@ -693,7 +736,7 @@ fn unlisted(
 }
 
 /// The courses beside the fixtures, each named by what it reaches that the five do not.
-fn courses() -> [(&'static str, Record); 14] {
+fn courses() -> [(&'static str, Record); 15] {
     [
         ("an awaited answer with its laying", accept(TEXT)),
         ("an open reply", replying()),
@@ -712,6 +755,7 @@ fn courses() -> [(&'static str, Record); 14] {
         ),
         ("a read behind an application of unknown end", unreported()),
         ("a read ahead of a laying and an awaited answer", reading()),
+        ("counts of refused answers", strangers()),
     ]
 }
 
@@ -751,7 +795,11 @@ fn each_name_and_word_of_a_read_out_stands_in_its_table() {
         unwritten.is_empty(),
         "named and written by no course: {unwritten:#?}"
     );
-    assert_eq!(tables.len(), 6, "a table for the object and for each list");
+    assert_eq!(
+        tables.len(),
+        7,
+        "a table for the object, for each list and for the counts"
+    );
     assert!(
         kinds.len() == 8,
         "a row for each kind of open entry: {kinds:?}"
@@ -1181,4 +1229,467 @@ fn an_answer_at_the_cap_is_given_and_one_encoded_byte_above_it_is_refused() {
         let expected = if refused { Err(refusal) } else { Ok(text) };
         assert!(given == expected, "at {bytes} bytes: {:?}", given.err());
     }
+}
+
+/// The read-out of a duty that the owner holds, its instruction laid at 1 s and its answer
+/// awaited, up to its `answers`.
+const AWAITING: &str = r#"{
+  "version": 0,
+  "request": {
+    "path": "/updates/request.json",
+    "text": "{\"version\": 0, \"id\": \"form-1\", \"scope\": \"reports\", \"responsibility\": \"board\", \"target\": \"board\", \"change\": \"Add a row\", \"owner\": \"ada\", \"successor\": \"lin\", \"duty_deadline_seconds\": 20, \"deadline_seconds\": 120, \"result\": \"result.json\"}"
+  },
+  "accepted_at": "2027-01-01T00:00:00.000Z",
+  "state": "held",
+  "holder": "ada",
+  "authority_version": 1,
+  "versions": [
+    {
+      "version": 1,
+      "holder": "ada",
+      "cause": "accepted",
+      "at": "2027-01-01T00:00:00.000Z"
+    }
+  ],
+  "successor": "lin",
+  "open": [
+    {
+      "kind": "timer",
+      "deadline": "request",
+      "due": "2027-01-01T00:02:00.000Z"
+    },
+    {
+      "kind": "timer",
+      "deadline": "duty",
+      "due": "2027-01-01T00:00:20.000Z"
+    },
+    {
+      "kind": "answer",
+      "name": "ada"
+    }
+  ],
+  "instructions": [
+    {
+      "to": "ada",
+      "version": 1,
+      "file": "/updates/assignments/ada/form-1.md",
+      "at": "2027-01-01T00:00:01.000Z",
+      "outcome": "laid"
+    }
+  ],
+"#;
+
+/// The owner's instruction laid at 1 s, then `first`, then 7,000 answers that name no version,
+/// the `n`th in the name `name(n)`, from 1.5 s on, one a millisecond and each in a task of its
+/// own, which leaves what the record keeps open as it stood.
+fn flooded(first: &[(Event, u64)], name: impl Fn(u64) -> String) -> Record {
+    let mut record = run(run(accept(TEXT), &[(laid("ada", 1), 1000)]), first);
+    let open = record::open(&record);
+    for n in 0..7_000 {
+        record = run(record, &[(answer(&name(n), None), 1500 + n)]);
+        assert_eq!(record::open(&record), open, "behind the flood's answer {n}");
+    }
+    record
+}
+
+/// Group 5: a stranger answers 7,000 times in one name that holds nothing, the last at 8.499 s.
+/// The record reads out under the cap, with the last three answers and the count of all. Rejects
+/// a record that keeps every answer it reads, whose read-out the cap refuses.
+#[test]
+fn a_record_that_read_seven_thousand_refused_answers_still_reads_out() {
+    let kept = r#"  "answers": [
+    {
+      "name": "noor",
+      "at": "2027-01-01T00:00:08.497Z",
+      "verdict": "refused",
+      "reason": "the duty is ada's"
+    },
+    {
+      "name": "noor",
+      "at": "2027-01-01T00:00:08.498Z",
+      "verdict": "refused",
+      "reason": "the duty is ada's"
+    },
+    {
+      "name": "noor",
+      "at": "2027-01-01T00:00:08.499Z",
+      "verdict": "refused",
+      "reason": "the duty is ada's"
+    }
+  ],
+  "refused": {
+    "others": 7000
+  }
+}
+"#;
+    let read = capped(flooded(&[], |_| "noor".to_owned()).read_out());
+    assert_eq!(read, Ok(format!("{AWAITING}{kept}")));
+}
+
+/// Group 5: the same count over 7,000 names, `noor-0` to `noor-6999`, of one answer each: the
+/// names share one count and its last three. Rejects a count and three for every name.
+#[test]
+fn seven_thousand_names_of_one_refused_answer_each_share_one_count() {
+    let kept = r#"  "answers": [
+    {
+      "name": "noor-6997",
+      "at": "2027-01-01T00:00:08.497Z",
+      "verdict": "refused",
+      "reason": "the duty is ada's"
+    },
+    {
+      "name": "noor-6998",
+      "at": "2027-01-01T00:00:08.498Z",
+      "verdict": "refused",
+      "reason": "the duty is ada's"
+    },
+    {
+      "name": "noor-6999",
+      "at": "2027-01-01T00:00:08.499Z",
+      "verdict": "refused",
+      "reason": "the duty is ada's"
+    }
+  ],
+  "refused": {
+    "others": 7000
+  }
+}
+"#;
+    let read = capped(flooded(&[], |n| format!("noor-{n}")).read_out());
+    assert_eq!(read, Ok(format!("{AWAITING}{kept}")));
+}
+
+/// Group 5: the owner's answer at 1.2 s names version 2 and is refused, and 7,000 answers in
+/// another name behind it leave it whole. Rejects one count and three for all refused answers.
+#[test]
+fn the_owners_refused_answer_stands_behind_a_flood_in_another_name() {
+    let kept = r#"  "answers": [
+    {
+      "name": "ada",
+      "version": 2,
+      "at": "2027-01-01T00:00:01.200Z",
+      "verdict": "refused",
+      "reason": "the answer names version 2, and the duty stands at version 1"
+    },
+    {
+      "name": "noor",
+      "at": "2027-01-01T00:00:08.497Z",
+      "verdict": "refused",
+      "reason": "the duty is ada's"
+    },
+    {
+      "name": "noor",
+      "at": "2027-01-01T00:00:08.498Z",
+      "verdict": "refused",
+      "reason": "the duty is ada's"
+    },
+    {
+      "name": "noor",
+      "at": "2027-01-01T00:00:08.499Z",
+      "verdict": "refused",
+      "reason": "the duty is ada's"
+    }
+  ],
+  "refused": {
+    "others": 7000
+  }
+}
+"#;
+    let owners = [(answer("ada", Some(2)), 1200)];
+    let read = capped(flooded(&owners, |_| "noor".to_owned()).read_out());
+    assert_eq!(read, Ok(format!("{AWAITING}{kept}")));
+}
+
+/// The read-out of a duty that a transfer at 3 s moves from the owner to `noor`, whose install
+/// has not returned, up to its `answers`.
+const MOVING: &str = r#"{
+  "version": 0,
+  "request": {
+    "path": "/updates/request.json",
+    "text": "{\"version\": 0, \"id\": \"form-1\", \"scope\": \"reports\", \"responsibility\": \"board\", \"target\": \"board\", \"change\": \"Add a row\", \"owner\": \"ada\", \"successor\": \"lin\", \"duty_deadline_seconds\": 20, \"deadline_seconds\": 120, \"result\": \"result.json\"}"
+  },
+  "accepted_at": "2027-01-01T00:00:00.000Z",
+  "state": "moving",
+  "holder": "noor",
+  "authority_version": 2,
+  "versions": [
+    {
+      "version": 1,
+      "holder": "ada",
+      "cause": "accepted",
+      "at": "2027-01-01T00:00:00.000Z"
+    },
+    {
+      "version": 2,
+      "holder": "noor",
+      "cause": "transfer",
+      "at": "2027-01-01T00:00:03.000Z"
+    }
+  ],
+  "successor": "lin",
+  "open": [
+    {
+      "kind": "timer",
+      "deadline": "request",
+      "due": "2027-01-01T00:02:00.000Z"
+    },
+    {
+      "kind": "timer",
+      "deadline": "duty",
+      "due": "2027-01-01T00:00:20.000Z"
+    },
+    {
+      "kind": "install",
+      "evidence": "/updates/runs/form-1/install"
+    }
+  ],
+  "instructions": [
+    {
+      "to": "ada",
+      "version": 1,
+      "file": "/updates/assignments/ada/form-1.md",
+      "at": "2027-01-01T00:00:01.000Z",
+      "outcome": "laid"
+    }
+  ],
+"#;
+
+/// Group 5: the owner's answer counts at 2 s and is delivered three times more ahead of the
+/// transfer at 3 s and twice behind it. The counted one stands whole beside the last three
+/// refused ones, and the count of the refused ones spans the move. Rejects a count by version,
+/// and a counted answer dropped among the refused ones of its name.
+#[test]
+fn a_former_holders_count_spans_the_move_beside_its_counted_answer() {
+    let kept = r#"  "answers": [
+    {
+      "name": "ada",
+      "at": "2027-01-01T00:00:02.000Z",
+      "verdict": "counted"
+    },
+    {
+      "name": "ada",
+      "at": "2027-01-01T00:00:02.300Z",
+      "verdict": "refused",
+      "reason": "an answer counted already"
+    },
+    {
+      "name": "ada",
+      "at": "2027-01-01T00:00:03.100Z",
+      "verdict": "refused",
+      "reason": "the duty is noor's"
+    },
+    {
+      "name": "ada",
+      "at": "2027-01-01T00:00:03.200Z",
+      "verdict": "refused",
+      "reason": "the duty is noor's"
+    }
+  ],
+  "refused": {
+    "held": [
+      {
+        "name": "ada",
+        "count": 5
+      }
+    ]
+  },
+  "actions": [
+    {
+      "number": 1,
+      "kind": "apply",
+      "holder": "ada",
+      "version": 1,
+      "started_at": "2027-01-01T00:00:02.000Z",
+      "ended_at": "2027-01-01T00:00:03.000Z",
+      "outcome": "unknown",
+      "reason": "the duty moved while it was open"
+    },
+    {
+      "number": 2,
+      "kind": "install",
+      "holder": "noor",
+      "version": 2,
+      "started_at": "2027-01-01T00:00:03.000Z",
+      "outcome": "open"
+    }
+  ]
+}
+"#;
+    let ada = |millis| (answer("ada", None), millis);
+    let ahead = [
+        (laid("ada", 1), 1000),
+        ada(2000),
+        ada(2100),
+        ada(2200),
+        ada(2300),
+    ];
+    let behind = [(transfer("noor", 1), 3000), ada(3100), ada(3200)];
+    let record = run(run(accept(TEXT), &ahead), &behind);
+    assert_eq!(record.read_out(), format!("{MOVING}{kept}"));
+}
+
+/// Group 5: a stranger answers four times and once more in the task of the transfer that gives
+/// it the duty at 3 s, which reads its answers first, and four times behind that task. The first
+/// five stay the others', with an answer in no name on each side of the move, and the last four
+/// are the name's own. Rejects a group told by the name's holding at the read-out, which files
+/// the first five anew at the move.
+#[test]
+fn a_strangers_answers_ahead_of_its_move_stay_the_others() {
+    let kept = r#"  "answers": [
+    {
+      "at": "2027-01-01T00:00:01.500Z",
+      "verdict": "refused",
+      "reason": "the answer repeats its name"
+    },
+    {
+      "name": "noor",
+      "at": "2027-01-01T00:00:03.000Z",
+      "verdict": "refused",
+      "reason": "the duty is ada's"
+    },
+    {
+      "name": "noor",
+      "at": "2027-01-01T00:00:03.200Z",
+      "verdict": "refused",
+      "reason": "the duty moves to version 2, whose install has not returned"
+    },
+    {
+      "name": "noor",
+      "at": "2027-01-01T00:00:03.300Z",
+      "verdict": "refused",
+      "reason": "the duty moves to version 2, whose install has not returned"
+    },
+    {
+      "name": "noor",
+      "at": "2027-01-01T00:00:03.400Z",
+      "verdict": "refused",
+      "reason": "the duty moves to version 2, whose install has not returned"
+    },
+    {
+      "at": "2027-01-01T00:00:03.500Z",
+      "verdict": "refused",
+      "reason": "the answer repeats its name"
+    }
+  ],
+  "refused": {
+    "held": [
+      {
+        "name": "noor",
+        "count": 4
+      }
+    ],
+    "others": 7
+  },
+  "actions": [
+    {
+      "number": 1,
+      "kind": "install",
+      "holder": "noor",
+      "version": 2,
+      "started_at": "2027-01-01T00:00:03.000Z",
+      "outcome": "open"
+    }
+  ]
+}
+"#;
+    assert_eq!(strangers().read_out(), format!("{MOVING}{kept}"));
+}
+
+/// Group 5: four refused answers in the owner's name, and four in a stranger's, the last of each
+/// at 5 s: the record's last moment is 5 s. Rejects a record that keeps a group's first three.
+#[test]
+fn the_last_moment_behind_a_dropped_answer_is_the_newest_ones() {
+    for refused in [answer("ada", Some(2)), answer("noor", None)] {
+        let course = [2000, 3000, 4000, 5000].map(|millis| (refused.clone(), millis));
+        assert_eq!(run(accept(TEXT), &course).last_moment(), at(5000));
+    }
+}
+
+/// Group 5: the record of the stated count of 50 moves. The request is a text at the reader's
+/// bound, dense with quotes; the duty passes to 51 names of 200 bytes, each version's answer
+/// counts, and its application is open when the next move comes. Under the last version, ahead of
+/// its answer, 10,000 answers in each earlier name and in the standing one, each naming the
+/// greatest version, and 10,000 in a name of 200 control characters are refused, so every group
+/// stands at its three with a count of five digits. The bytes are worked by hand as the query's
+/// answer carries them: a line's own, one more for each quote and backslash, and two for its end.
+/// The record is not at every term's bound: an answer that names no version, in a name that held
+/// the duty before and has it again, takes 13 bytes more than a former holder's here. What a name
+/// or the others add stays inside these terms, whatever is sent, while a group's count has at most
+/// five digits, by the engine's limits on one update's history, and the standing version at most
+/// four, by the engine's bound of 2,000 updates on one duty. Rejects a fourth kept entry of a
+/// group.
+#[test]
+fn the_record_of_fifty_moves_reads_out_at_its_worked_bytes_under_the_cap() {
+    let name = |n: usize| format!("{n:03}{}", "a".repeat(197));
+    let report = |stage: &str, attempt: usize| {
+        PathBuf::from(format!(
+            "/updates/runs/form-1/{stage}/attempt-{attempt}/evidence.md"
+        ))
+    };
+    let refusals = |name: String| vec![answer(&name, Some(u64::MAX)); 10_000];
+    let text = TEXT
+        .replace("Add a row", &format!("x{}", r#"\""#.repeat(97_994)))
+        .replace("\"ada\"", &format!("\"{}\"", name(1)))
+        .replace("\"lin\"", &format!("\"{}\"", name(999)));
+    assert_eq!(text.len(), 196_608);
+    let mut tasks: Vec<Vec<Event>> = Vec::new();
+    for version in 1..=51 {
+        // The first version opens its application alone, and each later one an install, a read and
+        // an application.
+        if version > 1 {
+            tasks.push(vec![transfer(&name(version), version as u64 - 1)]);
+            tasks.push(vec![Event::Installed {
+                number: 3 * version - 4,
+                ended: Acted::Completed(report("install", version - 1)),
+            }]);
+        }
+        tasks.push(vec![laid(&name(version), version as u64)]);
+        if version == 51 {
+            tasks.extend((1..=51).map(name).map(refusals));
+            tasks.push(refusals("\u{1}".repeat(200)));
+        }
+        tasks.push(vec![answer(&name(version), Some(version as u64))]);
+        if version > 1 {
+            let absent = Reading {
+                evidence: report("verify", version - 1),
+                revision: None,
+                found: Some("absent".to_owned()),
+            };
+            tasks.push(vec![Event::Verified {
+                number: 3 * version - 3,
+                ended: Read::Failed(Some(absent)),
+            }]);
+        }
+    }
+    let record = (0..)
+        .zip(tasks)
+        .fold(accept(&text), |record, (millis, events)| {
+            record::task(record, events, at(millis))
+        });
+    // The request's text takes three bytes more for each quote and backslash of it, 38 around its
+    // fields' names and values and two for each quote of its change. The object's own lines, with
+    // the request's timer and the application in `open`, take 899 bytes beside it.
+    let head = 899 + 196_608 + 3 * (38 + 2 * 97_994);
+    // Each list below: its brackets, its entries, the digits of the numbers they state, and the
+    // comma that its last entry leaves out. The versions 1 to 51 have 93 digits, 2 to 51 have 92
+    // and 1 to 50 have 91, as the attempts have; the actions 1 to 150 have 342.
+    let versions = 25 + 339 + 50 * 393 + 92 - 1;
+    let instructions = 29 + 51 * 586 + 93 - 1;
+    // An entry of a name of 200 bytes takes 337 bytes and its version's digits where it counted.
+    // Refused, naming the version 18446744073709551615, it takes 382 bytes and its reason's: 214
+    // of `the duty is <name>'s`, and 80 of the standing name's, which states both versions. One of
+    // 200 control characters, six bytes each and a backslash's one more, takes 1,582 and the 214.
+    let kept = 51 * 337 + 93 + 50 * 3 * (382 + 214) + 3 * (382 + 80) + 3 * (1_582 + 214);
+    let answers = 24 + kept - 1;
+    // The brackets of `refused` and `held` take 49 bytes, a name's count 270 and the others' 23.
+    let refused = 49 + 51 * 270 - 1 + 23;
+    // An install takes 527 bytes, a read 552 and an application left `unknown` 534, each beside its
+    // digits, and the open application 398.
+    let digits = 342 + 92 + 92 + 91 + 91 + 91;
+    let actions = 23 + 50 * (527 + 552 + 534) + digits + 398 - 1;
+    let worked = head + versions + instructions + answers + refused + actions;
+    assert_eq!(worked, 1_044_884);
+    let read = capped(record.read_out()).expect("under the cap");
+    let carried = serde_json::to_string(&read).expect("a string encodes");
+    assert_eq!(carried.len(), worked);
 }
