@@ -177,8 +177,8 @@ const ANSWERED: Duration = Duration::from_secs(5);
 /// hands the application to a poll, and only a worker with a free slot polls. Once the case gives
 /// `ada` its turn, the first worker ends at status 1 and each of the 4 updates completes, its
 /// applier run. Rejects failed rooms that keep their polls, where each room holds a laying for
-/// `ada` in all but 19 runs of 10,000, counted by hand as 4 times the product of (76-i)/(100-i)
-/// for i from 0 to 23: the engine hands them the applications, which no code runs, and each
+/// `ada` in all but 13 runs of 10,000, counted by hand as 4 times the product of (76-i)/(100-i)
+/// for i from 0 to 24: the engine hands them the applications, which no code runs, and each
 /// update fails at `application` with no applier run.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
@@ -429,7 +429,8 @@ const REFUSED: Duration = Duration::from_secs(80);
 /// A failure of the activities' worker itself, which the process does not bound: its rooms serve
 /// on until its open commands have ended. The worker reaches the server by a relay, which refuses
 /// each call of the connection opened last, the one of the activities' worker, while a laying
-/// waits for its turn; the run of the activities' worker fails once its polls were refused for
+/// waits for its turn, so no poll of it can take an attempt; the run of the activities' worker
+/// fails once its polls were refused for
 /// their 60 seconds. 80 seconds on, the worker still runs, its rooms serve a new update up to its
 /// laying, and no worker takes that laying; once the held one has its turn, the worker ends at
 /// status 1 with the line of the failed polls, and the new laying still waits for another

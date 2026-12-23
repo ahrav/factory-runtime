@@ -471,8 +471,9 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
         async move {
             // A failed run of a room returns at once and stops the other rooms and the activities'
             // worker, which waits for its commands as at a signal. A failed run of the activities'
-            // worker returns behind its own open commands, and the rooms serve until then. The
-            // process reports the first error once all of them have ended.
+            // worker returns behind its own open commands, which hear no word of the engine
+            // meanwhile, and the rooms serve until then. The process reports the first error once
+            // all of them have ended.
             if let Err(e) = run_to_end(w, stop).await {
                 failed.borrow_mut().get_or_insert(e);
                 halts.iter().for_each(|halt| halt());

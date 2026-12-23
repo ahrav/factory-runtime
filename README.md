@@ -136,12 +136,16 @@ loses its outcome. Under systemd that is
 seconds ahead of its kill is too short. The worker reaps its scripts' leaders alone, and not a
 process that a script leaves behind, which a container's first process adopts. Run a reaping init
 as container PID 1, with the worker as its child; forward the stop to the worker alone. The tree
-ships no unit file. A room whose run fails stops the whole worker at once, as a signal does: it
-waits for the scripts it runs, reports them and ends at status 1 with the failure's line. Where the
-worker of the activities fails itself, as over polls that the server refuses, by a status such as
-PERMISSION_DENIED, past the 60 seconds for which the SDK sends each again, the rooms serve on until
-its open activities have ended, and what they schedule waits for another worker; the process then
-ends the same way. A worker that ends by another cause than SIGTERM, SIGINT or SIGHUP starts
+ships no unit file. A room whose run fails stops the other rooms and the worker of the activities
+at once, as a signal does: the process waits for the scripts it runs, reports them and ends at
+status 1 with the failure's line, and an application handed out in that moment can be lost as at a
+signal (below), its update then failed with no applier run. Where the worker of the activities fails
+itself, as over polls that the server refuses, by a status such as PERMISSION_DENIED, past the 60
+seconds for which the SDK sends each again, the process ends so behind that worker's open
+activities. Until then the rooms serve on, and what they schedule waits for another worker, but for
+an attempt that a poll out at the failure still takes, which nothing runs; and an open action hears
+no word of the engine, so one that has started no script can start it behind its update's end,
+inside its own 60 seconds. A worker that ends by another cause than SIGTERM, SIGINT or SIGHUP starts
 nothing again by itself: until a worker of the namespace runs, the update stays open. A worker
 killed over an open
 laying of an instruction or an open reply loses that attempt alone: the engine ends it once 3
