@@ -476,7 +476,7 @@ async fn crossing(id: &'static str, first: Hands<'_>, second: Hands<'_>) -> bool
 
 /// A LIMIT, not a promise (docs/UPGRADING.md): a run keeps the replay rule that its first
 /// completed task recorded. An update that began under an earlier build with no such record still
-/// stops under the head, and one that began under the head goes on under the earlier build. What
+/// stops under the head, and one that began under the head goes on under the base's build. What
 /// is expected of each is read from its own history, so the case holds as well for a pair whose
 /// earlier build records the rule, where both go on. Rejects a head that records no rule. With no
 /// earlier program the case passes over itself.

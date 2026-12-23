@@ -6,9 +6,13 @@ that `Cargo.lock` holds for the SDK (`=0.13.0`), for its one feature
 leaves none. The core records the rule at a run's first completed task, and each later replay of
 that run follows the record, so the rule holds for each update that begins under this build. An
 update that began under an earlier build keeps that build's rule for its life and can still stop;
-one that has stopped stays stopped; and one that began under this build completes under the
-earlier build. `docs/UPGRADING.md` states what an installation does about it, and the README's
-"Operating a worker" how a stopped update shows.
+one that has stopped stays stopped; and one that began under this build keeps its rule under an
+earlier build of the same library, which undoes no other difference between two builds: the one
+course that was crossed so completed under this change's own base. So it lifts the rule for no pair
+of builds that every open update ends under the build that started it. `docs/UPGRADING.md` states
+what an installation does about it, and the README's "Operating a worker" how a stopped update
+shows. No way for an operator to carry a stopped update on is decided: the runtime has no command
+for the engine's reset.
 
 **Reason:** the worker keeps no run between tasks (the entry "The worker keeps no run of a workflow
 between tasks"), which rests on each task being judged at its own time. The core's default does not
@@ -23,10 +27,6 @@ it costs each such task events; and it leaves the same two builds to keep apart,
 written ahead of it holds none. The price of the feature: a direct dependency that no code names
 and that moves with the SDK's pin, and a mode that the core's changelog offers for new workflows
 only.
-
-**What it does not decide:** a way for an operator to carry a stopped update on; the runtime has no
-command for the engine's reset. It lifts the rule for no pair of builds that every open update ends
-under the build that started it.
 
 **What would change it:** an upgrade of the SDK at which the feature goes, becomes the default or
 changes its meaning. The cases of `tests/stack/joined_tasks.rs` tell the last, and Cargo refuses a

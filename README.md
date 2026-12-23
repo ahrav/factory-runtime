@@ -1161,16 +1161,17 @@ what a checkpoint carries, each line, and what a safe pause is.
    part 7).
 8. **An update that stopped.** An update that began under a build ahead of the change of issue 236,
    v0.1.0 among them, can stop for good: each later workflow task of it fails, and the engine tries
-   it again without end. An update that began under this build does not stop so
+   it again without end. An update that began under this build does not stop so under its workers
    ([docs/UPGRADING.md](docs/UPGRADING.md)). The worker says nothing. The update stays running past
    its deadline; `request` and `record` end at status 3 with a worker running; and a `transfer` may
    have ended at status 0 with its line that the duty moves. The engine's history of the update
    holds the failed tasks, each with `[TMPRL1100] Nondeterminism error`. A termination (item 6) ends
-   it with no result. The engine's own reset, to the completion of the task that took the counted
-   answer, carried one such update on to its result in one run of the search on issue 236 and in
-   one more of its repair. Its limits: a reset to the transfer's own task stops again; the `request`
-   that waits ends at status 3; an action behind that point stays done at the target, while the
-   new run's record does not hold it; and the runtime has no command for a reset.
+   it with no result. The engine's own reset, to the completion of the last task ahead of the
+   transfer's, which had taken the new holder's counted answer, carried one such update on to its
+   result in one run of the search on issue 236 and in one more of its repair. Its limits: a reset
+   to the transfer's own task stops again; the `request` that waits ends at status 3; an action
+   behind that point stays done at the target, while the new run's record does not hold it; and the
+   runtime has no command for a reset.
 
 ## The allocation
 

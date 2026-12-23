@@ -1,11 +1,11 @@
 # Versions and licenses
 
 The pinned versions of the components that the runtime builds and runs on, each with its license.
-`./check.sh` looks up each pin of the tree in this document as the string between backquotes,
-and ends above status 0 with the pin named where a pin of the tree is missing here. The pins
-stand in the tree in one place each: the toolchain in `rust-toolchain.toml`, the SDK's crates in
-`Cargo.lock`, and the server's version, the sums of its two Linux archives and the PostgreSQL
-major at the head of `check.sh`.
+`./check.sh` looks up each pin of the tree in this document as the string between backquotes, the
+SDK's core apart, and ends above status 0 with the pin named where such a pin is missing here. The
+pins stand in the tree in one place each: the toolchain in `rust-toolchain.toml`, the SDK's crates
+in `Cargo.lock`, the core's in `Cargo.toml` as well, and the server's version, the sums of its two
+Linux archives and the PostgreSQL major at the head of `check.sh`.
 
 | Component | Pin | License | Read from | OSI name |
 |---|---|---|---|---|
