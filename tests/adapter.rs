@@ -726,19 +726,25 @@ fn two_deliveries_at_once_leave_one_whole_copy() {
 
 /// A standing copy whose read fails is not delivered, a copy whose write fails leaves no name in
 /// the place, and an answer file of which one read gives a part alone is read whole: a `dd` that
-/// ends above 0 behind the last byte, one that may write no byte to its staging name, and one that
-/// gives the answer line alone of a longer file where the adapter does not ask for a full block.
+/// ends above 0 behind the last byte, one that may write one block of 512 or of 1,024 bytes to its
+/// staging name, and one that gives the answer line alone of a longer file where the adapter does
+/// not ask for a full block.
 #[test]
 fn a_failed_read_and_a_short_one_count_for_nothing() {
     under_each_shell(|shop| {
         shop.started();
-        // A file of no byte is the largest that this `dd` may write, and the signal of the limit is
-        // ignored, so its write fails behind its create.
-        let full = "case $* in *of=.report*) trap '' XFSZ; ulimit -f 0 ;; esac\nexec dd \"$@\"";
+        // The file's limit is below the instruction's 2,000 letters and above the line of `dd`,
+        // which a shell may keep in a file, and the signal of the limit is ignored, so the write
+        // fails behind its create.
+        let laid = "work/report-7/run/assignments/ada/report-7.md";
+        let long = instruction("ada", 1).replace(CHANGE, &"a".repeat(2000));
+        shop.write(laid, &long);
+        let full = "case $* in *of=.report*) trap '' XFSZ; ulimit -f 1 ;; esac\nexec dd \"$@\"";
         let end = shop.run_with("dd", full, &["deliver", "profile.json", ID]);
         refused(&end, 3, &["report-7.1.md", "cannot be written"]);
         assert!(shop.names("places/ada").is_empty());
         assert!(shop.receipts("delivered").is_empty());
+        shop.lay("ada", 1);
         shop.write("places/ada/report-7.1.md", &instruction("ada", 1));
         let failed = "case $* in *if=report-7.1.md*) dd \"$@\"; exit 1 ;; esac\nexec dd \"$@\"";
         let end = shop.run_with("dd", failed, &["deliver", "profile.json", ID]);
