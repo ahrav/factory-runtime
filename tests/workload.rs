@@ -2543,6 +2543,39 @@ fn a_comparison_compares_no_arms_whose_workloads_differ() {
     }
 }
 
+/// Two arms that start another count of updates at one rate are not compared, and the refusal
+/// names both counts. At 416.7 a second over 593 s the interval is 2399809 ns, of which 247103 span
+/// the window with 3327 ns over and 247102 do not, so 247103 updates start; a revision that counts
+/// the 247103.1 of rate times seconds up starts 247104. The same two arms with one count compare.
+/// Rejects arms held to the identifier, the scenario and the parameters alone.
+#[test]
+fn arms_that_start_another_count_at_one_rate_are_not_compared() {
+    let compared = |base_starts: u64| {
+        let dir = TempDir::new();
+        let line = |started: u64| {
+            let mut line = run_line(416.7, json!({"latency_p95_ms": 5})).expect("a line");
+            line["counts"]["started"] = json!(started);
+            line["counts"]["completed"] = json!(started);
+            Some(line)
+        };
+        let head = arm(&dir, "head", &[line(rules::arrivals(416.7, 593))]);
+        let base = arm(&dir, "base", &[line(base_starts)]);
+        let base = base.to_str().expect("a path").to_owned();
+        let args = ["--runs", "1", "--base", "0abc", "--base-run", &base];
+        reported(&head, &args)
+    };
+    let refused = compared(247_104).expect_err("arms of two counts");
+    let counts = [
+        "and starts 247104 updates, against ",
+        " and 247103); no figure",
+    ];
+    for count in counts {
+        assert!(refused.contains(count), "{refused}");
+    }
+    let report = compared(247_103).expect("arms of one count");
+    assert_eq!(row(&report, "latency_p95_ms").last(), Some(&"inconclusive"));
+}
+
 /// A program `name` in `dir` that runs the shell script `script`. The program is copied by a
 /// process of its own, so no process of the tests holds it open when it starts.
 fn stand_in(dir: &Path, name: &str, script: &str) -> std::path::PathBuf {

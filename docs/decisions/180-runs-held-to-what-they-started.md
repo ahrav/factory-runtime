@@ -3,7 +3,8 @@
 **Decision:** the harness reads what a run did from what the run itself laid
 and started. The interval between two arrivals is 1/rate seconds rounded up
 to the whole nanosecond, and the count of arrivals is the count of the
-schedule's moments ahead of the window's end, with no margin. The run's
+schedule's moments ahead of the window's end, with no margin. Two arms of a
+comparison that started another count of updates are not compared. The run's
 parameters are read from every update's request, which comes from the run's
 own copy of the example, which holds the request's text also where the
 example holds a link, and two updates whose deadlines differ are a fault.
@@ -28,7 +29,8 @@ could go behind it. A process whose command has ended is no descendant of
 the worker, so its CPU time stood in no group. The
 identifier stays, since no run at the definitions' values starts at another
 moment or sends another count, and each other rule refuses a run or brings
-the code to a sentence that the definitions held already.
+the code to a sentence that the definitions held already. At a rate where the
+count does move, the count that each line holds tells the two arms apart.
 
 **What would change it:** a worker that lays an instruction or a result as
 anything but a regular file; an example whose scripts leave a process

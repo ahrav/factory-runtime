@@ -259,12 +259,16 @@ pub fn whole(line: &Value, first: Option<&Value>) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether two runs' lines may be compared: each holds its workload's identifier, its scenario and
-/// its parameters, and the three are equal.
+/// Whether two runs' lines may be compared: each holds its workload's identifier, its scenario, its
+/// parameters and its count of started updates, and the four are equal. Two revisions whose rules
+/// of the schedule differ can start another count at one rate, which the other three do not tell.
 pub fn comparable(one: &Value, other: &Value) -> bool {
-    ["workload", "scenario", "parameters"]
+    ["/workload", "/scenario", "/parameters", "/counts/started"]
         .iter()
-        .all(|key| !one[key].is_null() && one[key] == other[key])
+        .all(|at| match (one.pointer(at), other.pointer(at)) {
+            (Some(one), Some(other)) => !one.is_null() && one == other,
+            _ => false,
+        })
 }
 
 /// The reading of one judged figure of a comparison.

@@ -241,7 +241,8 @@ is refused by name. The two arms run by turns on one stack, and the arm that goe
 from pair to pair. Each arm runs on its own revision's harness, and one line of JSON for each
 run is all that passes between them: the workload's identifier, the scenario with its
 parameters, the counts and each figure by name. Arms are compared only where the identifier,
-the scenario and its parameters are equal.
+the scenario, its parameters and the count of started updates are equal: two revisions whose
+schedules round otherwise can start another count at one rate.
 
 A comparison judges the two delays by their medians and their p95, the CPU time for each
 verified completion and over the idle window, the peak memory and the two recovery times, where

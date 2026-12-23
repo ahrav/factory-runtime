@@ -323,15 +323,17 @@ pub fn reported(head: &Path, options: &Options) -> Result<String, String> {
     let first = &lines[0].1;
     if let Some((arm, differs)) = lines.iter().find(|(_, line)| !comparable(line, first)) {
         return Err(format!(
-            "the arms' workloads differ ({} runs {} {} with {}, against {} {} with {}); \
-             no figure is compared",
+            "the arms' workloads differ ({} runs {} {} with {} and starts {} updates, against {} {} \
+             with {} and {}); no figure is compared",
             arm.name(),
             differs["workload"],
             differs["scenario"],
             differs["parameters"],
+            differs["counts"]["started"],
             first["workload"],
             first["scenario"],
-            first["parameters"]
+            first["parameters"],
+            first["counts"]["started"]
         ));
     }
     let mut text = format!(
