@@ -22,7 +22,8 @@
 //! of 1 second, with two bounds of its own: the 10 seconds past its first case's request
 //! deadline and the 20 seconds in which its second request lays its instruction, and the seconds
 //! for which the cases of refused writes close a directory or let the worker open no file, and
-//! the interval cases' faults. In
+//! the interval cases' faults, and in `stack/updates.rs` the 60 seconds of a case whose requests'
+//! deadlines lie hours ahead and the 15 seconds in which each of its reads ends. In
 //! `stack/overlapping_reads.rs` the 5 seconds between its readers' start and the example's are a
 //! made delay.
 //! The cases of `stack/killed_writes.rs` hold a write for 4 seconds, and bound the update's end by
@@ -79,6 +80,8 @@ mod signals;
 mod threads;
 #[path = "stack/transfer.rs"]
 mod transfer;
+#[path = "stack/updates.rs"]
+mod updates;
 
 #[path = "stack/killed_writes.rs"]
 mod killed_writes;
