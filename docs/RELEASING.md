@@ -121,9 +121,10 @@ row of `records.tsv` names there:
     git --no-replace-objects log -1 --first-parent --format=%ct <the view> -- \
         release/evidence/v<version>/<record>
 
-The first is the instant its run is no older than, and the second the one it is no younger than. A
-later change of the record's words moves the second and never the first, so an age is held to
-the first.
+By the dates that the two commits state, the first is the instant its run is no older than, and the
+second the one it is no younger than; where the landing is dated ahead of the commit, they bound no
+run. A later change of the record's words moves the second and never the first, so an age is held
+to the first.
 
 **The withdrawal.** A change on `main` that does nothing else sets the release's row to
 `withdrawn`, or adds a kind's row, with the issue that holds the reason. The tag stays where it
