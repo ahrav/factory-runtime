@@ -2168,7 +2168,7 @@ const TRIES: usize = 3;
 /// nothing stands there, it is created at the file mode that [`modes`] gives for the request file
 /// and the text that the record `text` names, which is 600 less the umask's bits for a text that
 /// names none, as an allocation's read-out. An entry that is no regular file, such as a
-/// directory or a socket, is refused. No staging name is the final name of `result`, and an
+/// directory or a socket, is refused. No staging name is the final name of `result` in any case; an
 /// empty `result`, as an allocation's, names none and takes no request file from `text`.
 fn replace(out: &Path, name: &OsStr, result: &Path, text: &str) -> Result<(), String> {
     for _ in 0..TRIES {
@@ -2206,7 +2206,7 @@ fn publish(out: &Path, name: &OsStr, result: &Path, text: &str) -> Result<bool, 
             let cut = name.len().min(255 - suffix.len());
             let mut staged = OsStr::from_bytes(&name.as_bytes()[..cut]).to_owned();
             staged.push(suffix);
-            (Some(staged.as_os_str()) != result.file_name()).then_some(())?;
+            (!Request::one_name(Path::new(&staged), result, true)).then_some(())?;
             let staged = out.with_file_name(staged);
             let mut options = File::options();
             options.write(true).create_new(true);
@@ -3766,16 +3766,18 @@ mod tests {
 
     /// Where the result's final name is the first staging name, no file stands at it while the
     /// record is linked at `out`, nor while it is renamed over the record that stands. Rejects a
-    /// staging name taken with no regard to the result's (the later review's finding on `publish`).
+    /// staging name taken with no regard to the result's (the later review's finding on `publish`),
+    /// and one that is the result's but for its case, which a directory can fold.
     #[test]
     fn replace_stages_no_file_at_the_result_s_name() {
         let dir = std::env::temp_dir().join(format!("factory-runtime-skip-{}", std::process::id()));
         fs::create_dir(&dir).unwrap();
-        let result = dir.join(format!("record.json.{}-0.tmp", std::process::id()));
+        let staged = dir.join(format!("record.json.{}-0.tmp", std::process::id()));
+        let folded = staged.with_extension("TMP");
         let out = dir.join("record.json");
-        for _ in 0..2 {
-            WATCHED.set(Some(result.clone()));
-            replace(&out, OsStr::new("record.json"), &result, "{}\n").unwrap();
+        for result in [&staged, &staged, &folded, &folded] {
+            WATCHED.set(Some(staged.clone()));
+            replace(&out, OsStr::new("record.json"), result, "{}\n").unwrap();
         }
         fs::remove_dir_all(&dir).unwrap();
     }
