@@ -121,7 +121,7 @@ pub(super) fn owned(entries: &[(u64, &str, &str)]) -> Vec<(u64, String, String)>
 /// awaited answer, and its duty is not moving, which a failed install leaves it (the second review
 /// round, C18): two read-outs taken while a laying, a stage, a wait for an attempt or the reply
 /// runs can straddle its end.
-fn at_rest(out: &Value) -> bool {
+pub(super) fn at_rest(out: &Value) -> bool {
     let rest =
         |e: &Value| e["kind"] == "answer" || e["kind"] == "timer" && e["deadline"] != "attempt";
     let mut open = out["open"].as_array().into_iter().flatten();
@@ -354,12 +354,13 @@ pub(super) fn time_of(event: &HistoryEvent) -> SystemTime {
 /// Group 5's fixture: a first worker takes the acceptance, which arms the timers, and lays the
 /// owner's instruction, and is killed; the messages of `way` are sent, its timers fire, and a
 /// second worker starts, whose first task holds a transfer to `kai` that expects version 1
-/// (2 for `Way::Behind`). It returns the record at rest behind the task, or none where the
-/// history does not show the timer's firing and the messages in that one task, which it
-/// reports: such a run does not count. A transfer that ends with no outcome, or one that expects
-/// the handoff's version and is refused, is no arrangement that was not shown: the case fails
-/// on it, as on any status but its way's behind the duty's deadline, read ahead of the history.
-async fn one_task(case: &mut Case, id: &str, way: Way, far: Instant) -> Option<Value> {
+/// (2 for `Way::Behind`). It returns the record at rest behind the task. A run whose history does
+/// not show the timer's firing and the messages in that one task fails the case with the history's
+/// events named, and ahead of that look, where an answer goes with the transfer, so does one whose
+/// history holds an accepted update: the transfer, refused at the door, leaves none (issue 144, C30
+/// of the later round). A transfer that ends at any status but its way's behind the duty's
+/// deadline, one with no outcome among them, fails the case ahead of the history.
+async fn one_task(case: &mut Case, id: &str, way: Way, far: Instant) -> Value {
     case.instruction(id, "ada", far).await;
     case.reached(id, EventType::WorkflowTaskCompleted, 2, far)
         .await;
@@ -403,6 +404,11 @@ async fn one_task(case: &mut Case, id: &str, way: Way, far: Instant) -> Option<V
     let task = &events[from..to];
     let count = |kind| task.iter().filter(|e| e.event_type() == kind).count();
     let signals = usize::from(matches!(way, Way::AnswerFirst | Way::TransferFirst));
+    let kinds: Vec<EventType> = events.iter().map(|e| e.event_type()).collect();
+    assert!(
+        signals == 0 || !kinds.contains(&EventType::WorkflowExecutionUpdateAccepted),
+        "{id}: the transfer passed the door: {kinds:?}"
+    );
     let taken = |kind| {
         let at = events.iter().position(|e| e.event_type() == kind);
         at.is_some_and(|at| ends.iter().rposition(|&end| end < at) == Some(tasks))
@@ -417,11 +423,11 @@ async fn one_task(case: &mut Case, id: &str, way: Way, far: Instant) -> Option<V
         } else {
             taken(EventType::WorkflowExecutionUpdateAccepted)
         };
-    if !shown {
-        eprintln!("{id}: the history does not show the messages and the timer in one task");
-        return None;
-    }
-    Some(read_out(case, id, at_rest, far).await)
+    assert!(
+        shown,
+        "{id}: the history does not show the messages and the timer in one task: {kinds:?}"
+    );
+    read_out(case, id, at_rest, far).await
 }
 
 /// Group 5 (a) to (c): the task reads the duty's deadline first, so the duty stands at version 2
@@ -436,9 +442,7 @@ async fn one_task_hands_the_duty_on(id: &str, way: Way) {
     let (_, deadline) = case.deadlines();
     let (_request, started, _) = case.request();
     let far = started + deadline;
-    let Some(out) = one_task(&mut case, id, way, far).await else {
-        return;
-    };
+    let out = one_task(&mut case, id, way, far).await;
     let standing = "expected version 1, the duty stands at version 2";
     assert!(case.said("kai").contains(standing), "{}", case.said("kai"));
     let handoff = owned(&[(1, "ada", "accepted"), (2, "lin", "deadline")]);
@@ -447,12 +451,6 @@ async fn one_task_hands_the_duty_on(id: &str, way: Way) {
     assert!(instruction.contains("- authority: 2\n"), "{instruction}");
     if way != Way::Duty {
         assert_eq!(answers(&out), [("ada".to_owned(), "refused".to_owned())]);
-        let accepted = EventType::WorkflowExecutionUpdateAccepted;
-        let events = case.history(id).await;
-        assert!(
-            events.iter().all(|e| e.event_type() != accepted),
-            "the transfer passed the door"
-        );
     } else {
         let status = case.transfer(id, "kai", 2).wait(far).await;
         assert!(status.success(), "{}", case.said("kai"));
@@ -495,9 +493,7 @@ async fn one_task_with_a_transfer_and_both_timers() {
     let mut case = Case::new(Some(&request(id, 4, 6)), None).await;
     let (mut request, started, _) = case.request();
     let far = started + 2 * STICKY;
-    let Some(out) = one_task(&mut case, id, Way::Both, far).await else {
-        return;
-    };
+    let out = one_task(&mut case, id, Way::Both, far).await;
     assert!(
         case.said("kai").contains("the duty is closed"),
         "{}",
@@ -523,9 +519,7 @@ async fn one_task_with_a_transfer_that_expects_the_handoffs_version() {
     let (_, deadline) = case.deadlines();
     let (_request, started, _) = case.request();
     let far = started + deadline;
-    let Some(out) = one_task(&mut case, id, Way::Behind, far).await else {
-        return;
-    };
+    let out = one_task(&mut case, id, Way::Behind, far).await;
     assert!(case.said("kai").contains("version 3, moving to kai"));
     let moved = [
         (1, "ada", "accepted"),
@@ -541,8 +535,8 @@ async fn one_task_with_a_transfer_that_expects_the_handoffs_version() {
 /// answer completes the update. Rejects a first task that also schedules the install its
 /// acceptance names, of version 2, which the record no longer names (panel finding C4). A run
 /// whose history does not show the transfer in the first task, which starts behind the duty's
-/// deadline and ahead of the request's, is reported on the error stream and passes with nothing
-/// more checked, as group 5's cases do: there the install of version 2 is the record's own.
+/// deadline and ahead of the request's, fails with the history's events named: there the install
+/// of version 2 is the record's own.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_first_task_behind_the_handoff_installs_the_records_version_alone() {
@@ -577,10 +571,11 @@ async fn a_first_task_behind_the_handoff_installs_the_records_version_alone() {
         .map(time_of)
         .expect("a started task");
     let behind = first >= time_of(&events[0]) + duty && first < time_of(&events[0]) + deadline;
-    if events[..accepted].iter().filter(|e| completed(e)).count() != 1 || !behind {
-        eprintln!("{id}: the history does not show the transfer in the first task");
-        return;
-    }
+    let kinds: Vec<EventType> = events.iter().map(|e| e.event_type()).collect();
+    assert!(
+        events[..accepted].iter().filter(|e| completed(e)).count() == 1 && behind,
+        "{id}: the history does not show the transfer in the first task: {kinds:?}"
+    );
     let installs: Vec<Option<u64>> = (events.iter())
         .filter_map(|e| match &e.attributes {
             Some(Attributes::ActivityTaskScheduledEventAttributes(scheduled))

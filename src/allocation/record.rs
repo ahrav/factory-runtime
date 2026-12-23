@@ -641,10 +641,10 @@ impl Record {
 
     /// Takes `ruling` of `key` at `at`: each transfer an unsettled move; the ask that many leads
     /// under the next numbers, each owing its ask's laying under the standing `instructions`; each
-    /// retirement; and D5's moment of spare, none behind a task without spare or behind the key's
-    /// last retirement, this task's behind an ask or a retirement where spare holds, and else the
-    /// one that stood, with the end of its span where that is later than `at` and fits a moment;
-    /// and the rest of the ruling as it is.
+    /// retirement; and D5's moment of spare, none behind a task where spare does not hold or holds
+    /// no more behind the ruling's transfers for the leads that remain, this task's behind an ask or
+    /// a retirement where it does, and else the one that stood, with the end of its span where that
+    /// is later than `at` and fits a moment; and the rest of the ruling as it is.
     fn take(&mut self, key: Key, ruling: Ruling, at: SystemTime) {
         let (scope, responsibility) = key.clone();
         for change in ruling.transfers {
@@ -677,10 +677,8 @@ impl Record {
             }
         }
         let stood = self.keys.get(&key).and_then(|ruled| ruled.kept.spare_since);
-        // Spare needs an asked lead: behind the key's last retirement it holds there no more.
-        let asked = |l: &Lead| l.key() == key && l.number.is_some() && l.retired_at.is_none();
-        let spare = ruling.spare && self.leads.iter().any(asked);
-        let spare_since = match (spare, ruling.ask > 0 || !ruling.retirements.is_empty()) {
+        let restarts = ruling.ask > 0 || !ruling.retirements.is_empty();
+        let spare_since = match (ruling.spare_stands, restarts) {
             (false, _) => None,
             (true, true) => Some(at),
             (true, false) => stood.or(Some(at)),
