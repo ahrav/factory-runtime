@@ -54,12 +54,12 @@ pub enum RunError {
     /// The command did not start for want of a resource of the system (`EAGAIN`, `ENOMEM`,
     /// `EMFILE`, `ENFILE`, or `EPERM` from the C library's start of a process at its start). The
     /// runner removed the attempt's output log, its instruction and its directory, so nothing of
-    /// the attempt reads as a start, and a run made again leaves no directory for each refusal.
+    /// the attempt reads as a start, and a run made again leaves no directory for each refusal; a
+    /// log that could not go stays, with one line of the program and the reason behind its first.
     Unavailable(io::Error),
     /// The command cannot start: it holds no word, or its start failed for another reason, as
-    /// a program that does not stand or may not be run, or for want of a resource where the
-    /// runner could not remove the log. Where the attempt's output log stands, it holds, behind
-    /// the runner's first line, one line with the program and the reason.
+    /// a program that does not stand or may not be run. Where the attempt's output log stands, it
+    /// holds, behind the runner's first line, one line with the program and the reason.
     Unstartable(io::Error),
     /// The command started and the runner lost it: its look at the command's end failed, the
     /// limit's timer did not start, the host refused its signal at the limit and the command then
@@ -172,7 +172,7 @@ impl std::error::Error for RunError {}
 /// want of a resource it removes the log, and where a command of at least one word does not
 /// start for any other cause, it writes there, as it can, one line of the program and the cause,
 /// with no argument, and returns [`RunError::Unstartable`], so a log that stands names an attempt
-/// whose command started or cannot start. The runner
+/// whose command started or cannot start, or one whose log could not go. The runner
 /// syncs none of the attempt's files or directories for a caller of this function, its
 /// `output.log` never; the crate's activities have an install's and an application's instruction
 /// synced ahead of the start, by `run_numbered`. Making the evidence durable is the
@@ -390,13 +390,15 @@ fn unstarted(output: File, path: &Path, program: &OsStr, error: io::Error) -> Ru
         Errno::NFILE,
         Errno::PERM,
     ];
-    if Errno::from_io_error(&error).is_some_and(|errno| wanting.contains(&errno))
-        && fs::remove_file(path).is_ok()
-    {
+    let wants = Errno::from_io_error(&error).is_some_and(|errno| wanting.contains(&errno));
+    if wants && fs::remove_file(path).is_ok() {
         return RunError::Unavailable(error);
     }
     let named = Path::new(program).display();
     let _ = writeln!(&output, "the runner did not start {named}: {error}");
+    if wants {
+        return RunError::Unavailable(error);
+    }
     RunError::Unstartable(error)
 }
 

@@ -22,7 +22,8 @@
 //! so a cancel request leaves both deadlines standing.
 //!
 //! A transfer is one update with no wait inside it. Its validator refuses at the door what the
-//! record refuses as the earlier messages of its task left it, which leaves no event; its handler
+//! record refuses as the earlier messages of its task left it, and a move behind which the
+//! update's history could not hold its reply ([`room`]), which leaves no event; its handler
 //! compares again behind its own task's deadlines, and raises the version in the same step or
 //! refuses it by value.
 //!
@@ -50,7 +51,8 @@
 //! address, an entry that stands at a publication's name, a link where the runtime expects its
 //! directory, and another's hold on the result's path or an entry at that path behind a laying's
 //! take, so that at one result path at most one update lays, applies and writes; a system error
-//! on the runtime's own files is tried again. Where the engine ends
+//! on the runtime's own files is tried again. A laying and a reply heartbeat under
+//! the heartbeat timeout, so a worker's death ends the attempt in its hands. Where the engine ends
 //! the tries at their bound, the timer of that bound ends the stage or the holder's turn: the
 //! driver holds the resolution's end back, and hands a laying's end on as one at its bound, with
 //! its last error, which the record keeps for the task that reads that bound's deadline. An action
@@ -61,7 +63,7 @@
 //! end and where the command's limit ends, also behind a close's step that ended at its bound: the
 //! limit is what is left of the attempt's 60 seconds when the making that starts the command
 //! begins, counted on the runner's own timer from behind the command's start; the time of an
-//! application's take of its hold, ahead of its first making, is not taken off. An application so
+//! application's take of its hold, ahead of its first making, is taken off. An application so
 //! stopped ends `unknown`, since it can have changed the target in part. What that signal reaches
 //! and what the worker waits for, the doc of [`crate::update::run`] states. An install's and an
 //! application's command starts behind the syncs of its instruction, which are part of a making of
@@ -69,9 +71,13 @@
 
 mod activities;
 mod allocation;
+mod room;
 
 pub use activities::Activities;
-pub use allocation::{read_allocation, send_change, Allocation, Change, Standing, ALLOCATION_ID};
+pub use allocation::{
+    read_allocation, send_change, Allocation, Change, Standing, ALLOCATION_ID, ALLOCATION_QUEUE,
+};
+pub use room::{door, moves, room};
 
 use std::error::Error;
 use std::future::{poll_fn, Future};
@@ -101,7 +107,7 @@ use crate::update::record::{self, Acted, Event, Laying, Open, Read, Reading, Rec
 use crate::update::{Request, RequestFile, Stage};
 use activities::{Act, Assignment, Reply};
 
-/// The task queue on which the worker polls and the commands start the update and the allocation.
+/// The task queue on which the worker polls for the update's tasks and the commands start it.
 pub const TASK_QUEUE: &str = "factory-runtime-dashboard-update";
 
 /// The handle of an update that [`start`] started.
@@ -164,11 +170,11 @@ fn json_data(input: &RawValue) -> Option<Vec<u8>> {
 /// A working value: how long one attempt of an activity may run. `Activities::install`,
 /// `Activities::apply` and `Activities::verify` have the runner signal their command's group at
 /// what is left of it when the making that starts the command begins, the time of an application's
-/// take of its hold not taken off, counted from behind the command's start; the command line names
+/// take of its hold taken off, counted from behind the command's start; the command line names
 /// it to its caller.
 pub const ACTIVITY_TIMEOUT: Duration = Duration::from_secs(60);
-/// A working value: how long an install or a read may go with no heartbeat that the engine
-/// records.
+/// A working value: how long an install, a read, a laying or a reply may go with no heartbeat
+/// that the engine records.
 const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(3);
 /// A working value: how long an application may go with no heartbeat that the engine records.
 /// The engine counts a pause of its own, of its database or of the worker's link to it, as that
@@ -354,8 +360,9 @@ impl DashboardUpdate {
         }
     }
 
-    /// Refuses at the door a transfer that the record refuses as the earlier messages of its
-    /// task left it, except one that expects the version a due handoff would take.
+    /// Refuses at the door what [`door`] refuses of the record as the earlier messages of its
+    /// task left it: what the record refuses, except a transfer that expects the version a due
+    /// handoff would take, and a move that [`room`] refuses, that exception's among them.
     #[update_validator(transfer)]
     pub fn admit(
         &self,
@@ -363,13 +370,7 @@ impl DashboardUpdate {
         input: &Transfer,
     ) -> Result<(), Box<dyn Error + Send + Sync>> {
         let record = self.record.as_ref().map_err(|refused| refused.clone())?;
-        // A handoff that may be due at this task's time, which the validator cannot read, can
-        // still make the expected version stand; the handler judges such a transfer.
-        let behind_handoff = record.handoff_due() && input.expect == record.version() + 1;
-        match record.refusal(&input.to, input.expect) {
-            Some(refused) if !behind_handoff => Err(refused.into()),
-            _ => Ok(()),
-        }
+        Ok(door(record, &input.to, input.expect)?)
     }
 
     /// Judges a transfer behind the deadlines of its own task, and in the same step raises the
@@ -556,7 +557,13 @@ fn begin<'a>(
     if bound.is_some_and(|due| due <= at) {
         return Box::pin(std::future::pending());
     }
-    let options_at = |attempt| options(attempt, DOUBLING, bound, at, token);
+    // The options of a laying and of a reply: a write whose worker died ends its attempt at the
+    // heartbeat timeout, and the engine's next goes to a worker that runs.
+    let options_at = |attempt| {
+        let mut options = options(attempt, DOUBLING, bound, at, token);
+        options.heartbeat_timeout = Some(HEARTBEAT_TIMEOUT);
+        options
+    };
     let acts = |closing, heartbeat| acts(closing, heartbeat, token);
     match action.clone() {
         Open::Timer { deadline, due } => {
@@ -704,12 +711,12 @@ fn why(error: &ActivityExecutionError) -> String {
 /// `acted` reads how an install or an application ended: its evidence where the activity
 /// returned, else what its attempt's failure details carry, a refusal, a failure or an end with
 /// no report; a failure whose details carry nothing, or carry a completion, is a failure, with
-/// the evidence it names; an attempt that the engine ended with no report of the activity's ends
-/// `unknown`.
+/// the evidence it names; an attempt that the engine ended with no report of the activity's, or
+/// whose details do not decode, ends `unknown`.
 fn acted(ended: Result<PathBuf, ActivityExecutionError>) -> Acted {
     match ended {
         Ok(evidence) => Acted::Completed(evidence),
-        Err(error) => match unreported(&error) {
+        Err(error) => match unreported::<Acted>(&error) {
             Some(reason) => Acted::Unknown(reason),
             None => match reported(&error) {
                 Some(Acted::Completed(evidence)) => Acted::Failed(Some(evidence)),
@@ -721,13 +728,13 @@ fn acted(ended: Result<PathBuf, ActivityExecutionError>) -> Acted {
 
 /// `read` reads how a read of the verifier ended: what its evidence states where the activity
 /// returned; `unknown` where the engine ended the attempt with no report of the activity's, or
-/// where its failure details carry the runner's stop at its bound; else a failure, with what
-/// its evidence states where the details carry that.
+/// where its failure details carry the runner's stop at its bound or do not decode; else a
+/// failure, with what its evidence states where the details carry that.
 fn read(ended: Result<Reading, ActivityExecutionError>) -> Read {
     match ended {
         Ok(reading) => Read::Passed(reading),
-        Err(error) => match (unreported(&error), reported(&error)) {
-            (Some(reason), _) | (None, Some(Acted::Unknown(reason))) => Read::Unknown(reason),
+        Err(error) => match (unreported::<Reading>(&error), reported(&error)) {
+            (_, Some(Acted::Unknown(reason))) | (Some(reason), _) => Read::Unknown(reason),
             _ => Read::Failed(reported(&error)),
         },
     }
@@ -735,10 +742,11 @@ fn read(ended: Result<Reading, ActivityExecutionError>) -> Read {
 
 /// Why an attempt ended with no report of its activity, where it did: its bound passed, it
 /// missed its heartbeat or it never started, or the engine ended it otherwise. An application
-/// failure is the activity's own report.
-fn unreported(error: &ActivityExecutionError) -> Option<String> {
+/// failure is the activity's own report, but for one whose details are there and are no `T`.
+fn unreported<T: DeserializeOwned + 'static>(error: &ActivityExecutionError) -> Option<String> {
     let reason = match error.cause() {
-        Some(IncomingError::Application(_)) => return None,
+        Some(IncomingError::Application(failure)) if failure.details::<T>().is_ok() => return None,
+        Some(IncomingError::Application(_)) => "its report could not be read",
         Some(IncomingError::Timeout(timeout)) => match timeout.timeout_type() {
             TimeoutType::Heartbeat => "it missed its heartbeat",
             TimeoutType::ScheduleToStart => "it never started",

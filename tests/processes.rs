@@ -280,11 +280,8 @@ fn the_instructions_give_the_request_the_target_and_the_change() {
     for item in [
         "`- revision: `",
         "`- found: present`",
-        "`- found: absent`",
         "passes with `present`",
         "fails with `absent`",
-        "a complete read of the target finds no line",
-        "a read that would show a change which an applier of this request handed to the target",
         "a side of the target that can lag behind an applier's write",
         "for every other reading state no finding",
         "no later line takes its place",
@@ -292,6 +289,64 @@ fn the_instructions_give_the_request_the_target_and_the_change() {
     ] {
         assert!(verify.contains(item), "{item} is not stated: {verify}");
     }
+}
+
+/// The verifier's instruction asks for no kind of target and no mark that every target leaves
+/// (issue 133): it holds the two ruled sentences whole and ends with its list, and it says
+/// "dashboard" nowhere. The other three instructions are, byte for byte, what `c50101ca`
+/// rendered for the same request, copied from its output, since this change is the verifier's
+/// alone. Rejects the text at that commit, under which
+/// a complete read of a target that marks no line states the change absent, an item added to the
+/// verifier's list, and the word "dashboard" taken out of the assignment or the applier's
+/// instruction with the verifier's.
+#[test]
+fn the_verifiers_instruction_fits_a_target_that_marks_no_line_and_the_other_three_stand() {
+    let dir = TempDir::new();
+    dir.write(
+        "request.json",
+        r#"{"version": 0, "id": "board-7", "scope": "reports", "responsibility": "board",
+            "target": "/srv/board", "change": "Show the count of builds", "owner": "ada",
+            "successor": "lin", "duty_deadline_seconds": 5, "deadline_seconds": 30,
+            "result": "/srv/out/result.json"}"#,
+    );
+    let request = Request::read(&dir.path().join("request.json")).expect("the request reads");
+    let verify = verifier_instruction(&request);
+    for ruled in [
+        "# Verify the change\n\nRead the target yourself and check that it holds the change once. ",
+        " or `- found: absent` only on a read that would show a change which an applier of this \
+         request handed to the target, where a complete read of the target finds the change of \
+         this request nowhere: in a target that marks a change's line as the example's does, no \
+         line that ends with `(request <id>)`, the request's id in it; where the target's applier \
+         marks nothing that your read can find, state no finding and end above status 0; over a \
+         side of the target that can lag behind ",
+    ] {
+        assert!(verify.contains(ruled), "{ruled} is not stated: {verify}");
+    }
+    assert!(!verify.contains("dashboard"), "{verify}");
+    let list = "no later line takes its place.\n\n- request: board-7\n- target: /srv/board\n\
+                - change: Show the count of builds\n";
+    assert!(verify.ends_with(list), "{verify}");
+    assert_eq!(
+        assignment_instruction(&request, "ada", 1),
+        "# Assignment\n\nYou own the dashboard update of request board-7. Answer once you take \
+         the duty; the update goes on behind your answer.\n\n- request: board-7\n- change: Show \
+         the count of builds\n- authority: 1\n- result: /srv/out/result.json\n\nThe answer:\n\n    \
+         factory-runtime answer --request board-7 --as ada --authority 1\n"
+    );
+    assert_eq!(
+        applier_instruction(&request, 1),
+        "# Apply the change\n\nApply the change to the dashboard target once. Your own look for \
+         the change's line, where you make one, is a look at the side of the target you write to. \
+         Write as evidence what you changed, or that the target held the change already.\n\n\
+         - request: board-7\n- target: /srv/board\n- change: Show the count of builds\n\
+         - authority: 1\n"
+    );
+    assert_eq!(
+        install_instruction(&request, 2),
+        "# Install the version\n\nStore the authority version for the request at the target, and \
+         change nothing else. Write as evidence the version stored.\n\n- request: board-7\n\
+         - target: /srv/board\n- authority: 2\n"
+    );
 }
 
 #[test]
@@ -531,16 +586,18 @@ fn sum(path: &Path) -> String {
 }
 
 /// The verifier's revision and finding are of the one copy it takes: a stand-in for `cat`, by
-/// which the verifier takes that copy, takes the request's line out of the dashboard behind it,
-/// and the verifier passes with the sum of the bytes that held the line. Rejects a verifier that
-/// sums or scans the dashboard again, whose two items speak of two readings.
+/// which the verifier takes that copy, takes the request's line out of the dashboard behind it
+/// and puts a NUL byte in, and the verifier passes with the sum of the bytes that held the line.
+/// Rejects a verifier that sums or scans the dashboard again, or looks there again for a NUL
+/// byte, whose items speak of two readings.
 #[test]
 fn a_dashboard_changed_behind_the_verifiers_copy_leaves_both_items_on_the_copy() {
     let (dir, request) = shipped_request();
     let path = dir.write("dashboard/dashboard.md", &format!("{DASHBOARD}{LINE}\n"));
     let copied = sum(&path);
     let changes = "#!/bin/sh\n\"$REAL_CAT\" \"$@\" || exit 1\n\
-                   exec sed -i '/(request dashboard-update-1)$/d' \"$TARGET\"\n";
+                   sed -i '/(request dashboard-update-1)$/d' \"$TARGET\" || exit 1\n\
+                   printf '\\000\\n' >>\"$TARGET\"\n";
     let bin = stub(&dir, "cat", changes);
     let real_cat = on_path("cat");
     let vars = [("TARGET", path.as_path()), ("REAL_CAT", &real_cat)];
@@ -550,7 +607,8 @@ fn a_dashboard_changed_behind_the_verifiers_copy_leaves_both_items_on_the_copy()
         &dir.path().join("verify"),
     )
     .expect("the verifier passes");
-    assert_eq!(dashboard(&dir), DASHBOARD, "the stand-in took the line out");
+    let changed = format!("{DASHBOARD}\0\n");
+    assert_eq!(dashboard(&dir), changed, "the stand-in changed the target");
     let text = fs::read_to_string(evidence).expect("read the verifier's evidence");
     let items = format!("\n- revision: {copied}\n- found: present\n");
     assert!(text.ends_with(&items), "{text}");
@@ -749,6 +807,68 @@ fn the_removal_of_stage_files_takes_no_option_of_the_shell() {
     }
 }
 
+/// The removal takes the files under the applier's two prefixes in the target directory and no
+/// other entry, on an application as on an install: a caller's hidden file whose name holds
+/// `-stage.` behind another prefix, and a file under a stage prefix in a directory of the target,
+/// stand behind the run with their bytes. A directory under a stage prefix, which the removal
+/// cannot take, stands as well with the file it holds: the run passes and makes its change, and
+/// its log names the directory. Rejects a removal by a wider pattern, one that descends below
+/// the target, one that takes a directory with what it holds, one whose failure ends the run or
+/// reaches no log, and an application that removes nothing.
+#[test]
+fn the_removal_takes_the_files_of_its_two_prefixes_in_the_target_and_no_other_entry() {
+    let (dir, request) = shipped_request();
+    let unremoved = ".authority-stage.kept";
+    for made in ["archive", unremoved] {
+        fs::create_dir(dir.path().join("dashboard").join(made)).expect("create a directory");
+    }
+    let kept = [
+        ".review-stage.notes",
+        "archive/.dashboard-stage.notes",
+        ".authority-stage.kept/notes",
+    ];
+    let left = [".authority-stage.left", ".dashboard-stage.left"];
+    for name in kept.iter().chain(&left) {
+        dir.write(&format!("dashboard/{name}"), "a file\n");
+    }
+    let evidence = apply(&dir, &request, "apply").expect("the applier passes");
+    let version = "dashboard-update-1.authority";
+    let lock = "dashboard.lock";
+    let names = [unremoved, kept[0], "archive", version, lock, "dashboard.md"];
+    assert_eq!(target_names(&dir), names);
+    for name in kept {
+        let text = fs::read_to_string(dir.path().join("dashboard").join(name));
+        assert_eq!(text.ok().as_deref(), Some("a file\n"), "{name}");
+    }
+    assert_eq!(dashboard(&dir), format!("{DASHBOARD}{LINE}\n"));
+    let log = fs::read_to_string(evidence.with_file_name("output.log")).expect("read the log");
+    assert!(log.contains(unremoved), "{log}");
+}
+
+/// A target whose path crosses a symbolic link and then goes up, `link/../dashboard`, is the
+/// directory that holds the applier's lock: the removal takes the stage file there, and leaves the
+/// one in the directory that the same path names with `link/..` struck from its text, whose lock
+/// the applier does not hold. Rejects a removal behind a `cd` that reads `..` in the path's text.
+#[test]
+fn the_removal_takes_a_stage_file_where_the_lock_stands_behind_a_link_and_a_parent() {
+    let (dir, _) = shipped_request();
+    fs::create_dir_all(dir.path().join("behind/board")).expect("create the link's directory");
+    std::os::unix::fs::symlink("behind/board", dir.path().join("link")).expect("make the link");
+    fs::create_dir(dir.path().join("behind/dashboard")).expect("create the target");
+    dir.write("behind/dashboard/dashboard.md", DASHBOARD);
+    let left = "dashboard/.authority-stage.left";
+    let behind = dir.write(&format!("behind/{left}"), "a file\n");
+    let other = dir.write(left, "a file\n");
+    let shipped = fs::read_to_string(example("request.json")).expect("read the shipped request");
+    let text = shipped.replace("\"dashboard\"", "\"link/../dashboard\"");
+    let request = Request::read(&dir.write("request.json", &text)).expect("the request reads");
+    act(&dir, &install_instruction(&request, 1), "install").expect("the install passes");
+    let lock = dir.path().join("behind/dashboard/dashboard.lock");
+    assert!(lock.exists(), "the lock stands in the target");
+    assert!(!behind.exists(), "the target's stage file stays");
+    assert!(other.exists(), "another directory's stage file is gone");
+}
+
 /// A last line with no newline is another writer's whole line, whatever it holds: one that ends
 /// with another request's marker and is a prefix of this request's line stays whole, and both
 /// verifiers pass (the second review round, C3, and the hosted reviewer's run). Rejects an
@@ -919,8 +1039,10 @@ fn a_failed_look_at_the_stored_version_fails_with_nothing_written() {
 /// instruction whose version holds a letter, a sign or 19 digits ends at status 2 with no
 /// evidence, and over a stored version that is no whole number, as no run of the applier leaves
 /// it, an application and an install end at status 1 with no evidence; the dashboard's bytes and
-/// what is stored stand as they were. Rejects a compare that fails open on a value it cannot
-/// read, which makes the change under no version, and a stored value read as 0.
+/// what is stored stand as they were. A version of 18 digits, the most one has, is admitted and
+/// stored, and the one below it is then refused at status 3. Rejects a compare that fails open on
+/// a value it cannot read, which makes the change under no version, a stored value read as 0, and
+/// a bound one digit short, which refuses a version the contract admits.
 #[test]
 fn a_version_that_is_no_whole_number_admits_nothing() {
     let (dir, request) = shipped_request();
@@ -936,6 +1058,13 @@ fn a_version_that_is_no_whole_number_admits_nothing() {
         assert_eq!(dashboard(&dir), DASHBOARD, "{version}");
         assert_eq!(stored(&dir, id), None, "{version}");
     }
+    let (most, below) = (999_999_999_999_999_999, 999_999_999_999_999_998);
+    let other = other_request(&dir, "dashboard-update-2");
+    act(&dir, &install_instruction(&other, most), "most").expect("the install passes");
+    assert_eq!(stored(&dir, other.id()), Some(format!("{most}\n")));
+    let refused = failure(act(&dir, &install_instruction(&other, below), "below"));
+    assert_eq!(refused.status.code(), Some(3), "{below}");
+    assert_eq!(stored(&dir, other.id()), Some(format!("{most}\n")));
     dir.write(&format!("dashboard/{id}.authority"), "two\n");
     for instruction in [stated, install_instruction(&request, 1)] {
         let failed = failure(act(&dir, &instruction, "stored"));
@@ -1031,6 +1160,139 @@ fn the_scripts_refuse_an_instruction_that_names_no_request() {
         }
     }
     assert_eq!(dashboard(&dir), DASHBOARD);
+}
+
+/// Each script takes the first item of each name, on a last line with no line break as well, and
+/// takes no value from its environment. Rejects a script that takes a name's last item, which
+/// would act on the second target; one that passes over a last line with no line break, which
+/// would find no version or no change; and one that takes a value its environment holds for an
+/// item of the instruction, which would act on that value.
+#[test]
+fn the_scripts_read_the_first_item_of_each_name_from_the_instruction_alone() {
+    let (dir, _) = shipped_request();
+    let target = dir.path().join("dashboard");
+    let elsewhere = dir.path().join("elsewhere");
+    let other = Path::new("other");
+    let held = [
+        ("id", other),
+        ("target", elsewhere.as_path()),
+        ("change", other),
+        ("authority", other),
+    ];
+    let first = format!("- request: first-1\n- target: {}", target.display());
+    let second = format!("- request: second-2\n- target: {}", elsewhere.display());
+    let scripts = [
+        (
+            "apply.sh",
+            format!(
+                "{first}\n- change: The first change\n{second}\n- change: Another\n- authority: 0"
+            ),
+        ),
+        (
+            "verify.sh",
+            format!("{first}\n{second}\n- change: The first change"),
+        ),
+    ];
+    for (name, instruction) in &scripts {
+        let command = script_with(&dir.path().join("none"), &held, &example(name));
+        run(&command, instruction, &dir.path().join(name))
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+    }
+    assert_eq!(
+        dashboard(&dir),
+        format!("{DASHBOARD}- The first change (request first-1)\n")
+    );
+}
+
+/// An item's value is the text behind its name to the line's end, as the line holds it. Rejects a
+/// script that finds an item inside another item's value, which would act on that request or
+/// target; one that trims a value's trailing blanks, which would write or expect another line;
+/// and one that drops a carriage return, which would act on an instruction with CRLF line ends.
+#[test]
+fn the_scripts_take_an_items_value_as_its_line_holds_it() {
+    let (dir, _) = shipped_request();
+    let change = "- request: other-2, then - target: elsewhere \t ";
+    let instruction = format!(
+        "- change: {change}\n- request: first-1\n- target: {}\n- authority: 0\n",
+        dir.path().join("dashboard").display()
+    );
+    let line = format!("{DASHBOARD}- {change} (request first-1)\n");
+    for name in ["apply.sh", "verify.sh"] {
+        run(
+            &script(&example(name)),
+            &instruction,
+            &dir.path().join(name),
+        )
+        .unwrap_or_else(|error| panic!("{name}: {error}"));
+        assert_eq!(dashboard(&dir), line, "{name}");
+    }
+    // With the carriage return in each value, the applier refuses the id and the verifier finds
+    // no dashboard; an empty instruction names nothing.
+    let crlf = instruction.replace('\n', "\r\n");
+    for (name, instruction, status) in [
+        ("apply.sh", crlf.as_str(), 2),
+        ("verify.sh", crlf.as_str(), 1),
+        ("apply.sh", "", 2),
+        ("verify.sh", "", 2),
+    ] {
+        let failed = failure(run(
+            &script(&example(name)),
+            instruction,
+            &dir.path().join(name),
+        ));
+        assert_eq!(
+            failed.status.code(),
+            Some(status),
+            "{name}: {instruction:?}"
+        );
+        assert_eq!(dashboard(&dir), line, "{name}: {instruction:?}");
+    }
+}
+
+/// Each script reads an item's bytes alike under a UTF-8 locale and under C: a backslash stays,
+/// and a line ends at its newline whatever byte stands ahead of it. Rejects a script whose `read`
+/// takes no `-r`, which would write another change for the backslash inside one and join the next
+/// line to a change that ends on one; and one that reads under its caller's locale, where bash
+/// under UTF-8 joins the next line to one that ends on an unfinished character, here the first
+/// byte of two.
+#[test]
+fn the_scripts_read_an_items_bytes_alike_in_each_locale() {
+    let changes: [&[u8]; 3] = [br"Show C:\builds", br"Show the path \", b"Show the caf\xc3"];
+    for (locale, change) in ["C.UTF-8", "C"]
+        .into_iter()
+        .flat_map(|locale| changes.map(|change| (locale, change)))
+    {
+        let (dir, _) = shipped_request();
+        let behind = format!(
+            "\n- request: first-1\n- target: {}\n- authority: 0\n",
+            dir.path().join("dashboard").display()
+        );
+        let instruction = dir.path().join("instruction.md");
+        fs::write(
+            &instruction,
+            [b"- change: ", change, behind.as_bytes()].concat(),
+        )
+        .expect("write the instruction");
+        let expected = [DASHBOARD.as_bytes(), b"- ", change, b" (request first-1)\n"].concat();
+        for name in ["apply.sh", "verify.sh"] {
+            let held = [("LC_ALL", Path::new(locale))];
+            let words = script_with(&dir.path().join("none"), &held, &example(name));
+            // The runner takes an instruction of text alone, so the script starts directly.
+            let ended = std::process::Command::new(&words[0])
+                .args(&words[1..])
+                .args([&instruction, &dir.path().join(name)])
+                .output()
+                .expect("start the script");
+            let case = format!("{name}, {locale}, {}", change.escape_ascii());
+            assert!(ended.status.success(), "{case}: {ended:?}");
+            let read = fs::read(dir.path().join("dashboard/dashboard.md")).expect("read it");
+            assert_eq!(
+                read.escape_ascii().to_string(),
+                expected.escape_ascii().to_string(),
+                "{case}"
+            );
+        }
+    }
 }
 
 #[test]

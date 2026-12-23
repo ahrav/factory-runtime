@@ -10,6 +10,7 @@
 //! entry. Each run has its own id, namespace and
 //! directory, and each wait ends at the latest at the request's deadline from its start.
 
+use super::effect::OWN_WORKER;
 use super::record::read_out;
 use super::replay::{answer, checked, completed_by, reset, EARLIER};
 use super::transfer::{answers, owned, versions};
@@ -23,11 +24,9 @@ use temporalio_common::protos::temporal::api::enums::v1::TaskQueueKind;
 /// which compares the stated version with the stored one and stores an admitted one, and ends at
 /// that applier's status where it is above 0. Behind status 0 an instruction that holds a change
 /// appends the request's line with no look at the target; behind its first append, which it marks
-/// by the file `appended`, it keeps the instruction as `late.md` and kills the worker whose process
-/// id and start stand in `worker.pid`, and fails where that number names another process. So a
-/// second admitted application shows as a second line.
-const APPLIER: &str = r#"#!/bin/sh
-set -eu
+/// by the file `appended`, it keeps the instruction as `late.md` and kills the worker that started
+/// it, by [`OWN_WORKER`]. So a second admitted application shows as a second line.
+const APPLIER: &str = r#"set -eu
 here=$(dirname "$0")
 field() { sed -n "s/^- $1: //p" "$2" | head -n 1; }
 sed '/^- change: /d' "$1" >"$here/install-$$.md"
@@ -38,10 +37,9 @@ change=$(field change "$1")
 [ -n "$change" ] || exit 0
 printf -- '- %s (request %s)\n' "$change" "$(field request "$1")" >>"$(field target "$1")/dashboard.md"
 [ ! -e "$here/appended" ] || exit 0
-: >"$here/appended"
 cp -- "$1" "$here/late.md"
-read -r worker began <"$here/worker.pid"
-[ "$(cut -d' ' -f22 "/proc/$worker/stat")" = "$began" ]
+own_worker
+: >"$here/appended"
 kill -KILL "$worker"
 "#;
 
@@ -109,7 +107,8 @@ async fn bounded<T>(
 /// One run: `first` carries the update `id` to the owner's answer and dies in its application,
 /// `second` to its result behind a transfer to the successor.
 async fn run(id: &str, first: &Path, second: &Path) {
-    let case = Case::without_worker(Some(&request(id, 20, 30)), Some(APPLIER)).await;
+    let applier = format!("#!/bin/sh\n{OWN_WORKER}{APPLIER}");
+    let case = Case::without_worker(Some(&request(id, 20, 30)), Some(&applier)).await;
     let start = |program: &Path, name: &str, args: &[&str]| {
         Process::start(program, name, case.dir.path(), &case.namespace, args)
     };
@@ -136,6 +135,7 @@ async fn run(id: &str, first: &Path, second: &Path) {
     );
 
     // 3. The applier changes the target and kills its worker.
+    case.signalled("appended", until).await;
     let status = worker.wait(until).await;
     assert!(
         !status.success(),
