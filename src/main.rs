@@ -3481,7 +3481,7 @@ mod tests {
             listed(&out.with_file_name("kept"));
             std::os::unix::fs::symlink("kept", out).unwrap();
         };
-        meeting("link", linked, |_| (), 0o600);
+        meeting("linked", linked, |_| (), 0o600);
         let shut = |out: &Path| {
             listed(out);
             fs::set_permissions(out, fs::Permissions::from_mode(0o060)).unwrap();
