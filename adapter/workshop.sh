@@ -60,9 +60,9 @@ inside() { case $1/ in "${2%/}"/*) ;; *) false ;; esac; }
 kept() { out=$("$@" && printf .) && out=${out%?.}; }
 
 # Reads the profile into the variables that the assignments below name, each path absolute against
-# the profile's directory, and refuses a release that is text other than the pin's, ahead of every
-# other field; then a profile of another form by the field's name, a binary that is not the pin's,
-# and places that would let a holder write where the runtime works.
+# the profile's directory, and refuses first a release that is text other than the pin's and a
+# binary that is not the stated one; then a profile of another form, by the field's name, and places
+# that would let a holder write where the runtime works. A text with a control character is none.
 read_profile() { # <profile>
     # A part of the PATH that is empty or relative finds a tool in the working directory, which is a
     # holder's place later on.
@@ -76,7 +76,7 @@ read_profile() { # <profile>
         def is($kind):
             if $kind == "text" or $kind == "path"
             then type == "string" and length > 0
-                and (explode | all(. != 0 and ($kind == "text" or . != 10)))
+                and (explode | all(. > 31 and (. < 127 or . > 159)))
             else type == $kind end;
         def faults($at; $kinds):
             . as $object
@@ -88,30 +88,34 @@ read_profile() { # <profile>
                   else empty end);
         def absolute: if startswith("/") then . else $own + "/" + . end;
         {duty_deadline_seconds: "number", deadline_seconds: "number"} as $pair
-        | if length != 1 or (.[0] | type) != "object" then "no one JSON object"
-          else .[0] | first(
+        | .[0] as $profile
+        | if length != 1 or ($profile | type) != "object" then {fault: "no one JSON object"}
+          else $profile | first(
             (.runtime | objects | .release | select(is("text") and . != $pin) | {other: .}),
-            (select(.profile != 0) | "the field `profile` as another value than 0"),
+            (({runtime} | faults(""; {runtime: "object"})), (.runtime
+                | faults("runtime."; {binary: "path", release: "text", sha256: "text"})) | {fault: .}),
+            (first((select(.profile != 0) | "the field `profile` as another value than 0"),
             faults(""; $pair + {profile: "number", runtime: "object", table: "object",
                 holders: "object", scope: "text", target: "path", places: "path", work: "path"}
                 + if has("deadlines") then {deadlines: "object"} else {} end),
-            (.runtime | faults("runtime."; {binary: "path", release: "text", sha256: "text"})),
             (.table | faults("table."; {file: "path", responsibility: "text", role: "text",
                 successor: "text", change: "text"})),
             (.holders | faults("holders."; {file: "path", role: "text", holder: "text"})),
-            (.deadlines // {} | . as $all | faults("deadlines."; map_values("object")),
+            (.deadlines // {} | . as $all | (keys_unsorted[] | select(is("text") | not)
+                    | "a name in the field `deadlines` as no text"),
+                faults("deadlines."; map_values("object")),
                 (keys_unsorted[] | . as $name | $all[$name] | faults("deadlines.\($name)."; $pair))),
-            .)
+            "") | {later: .}))
           end
-        | if type == "string" then @sh "other= fault=\(.)"
-          elif has("other") then @sh "other=\(.other)"
-          else @sh "other= fault= binary=\(.runtime.binary | absolute)",
-            @sh "sum=\(.runtime.sha256) table=\(.table.file | absolute)",
+        | @sh "other=\(.other // "") fault=\(.fault // "") later=\(.later // "")",
+          (select(has("later")) | $profile
+            | @sh "binary=\(.runtime.binary | absolute) sum=\(.runtime.sha256)"),
+          (select(.later == "") | $profile | @sh "table=\(.table.file | absolute)",
             @sh "by_duty=\(.table.responsibility) by_role=\(.table.role)",
             @sh "by_successor=\(.table.successor) by_change=\(.table.change)",
             @sh "holders=\(.holders.file | absolute) held_role=\(.holders.role)",
             @sh "held_by=\(.holders.holder) target=\(.target | absolute)",
-            @sh "places=\(.places | absolute) work=\(.work | absolute)" end' <"$profile") ||
+            @sh "places=\(.places | absolute) work=\(.work | absolute)")' <"$profile") ||
         refuse "the profile $1 cannot be read as JSON"
     # jq quotes each value for the shell, so no text of a profile runs.
     eval "$values"
@@ -123,6 +127,7 @@ read_profile() { # <profile>
     found=$(sha256sum <"$binary") || refuse "the binary $binary cannot be read"
     [ "${found%% *}" = "$sum" ] ||
         refuse "the binary $binary has the sha256 ${found%% *}, and the profile states $sum for its build of $RELEASE"
+    [ -z "$later" ] || refuse "the profile $1 holds $later"
 
     kept readlink -m -- "$places" && places=$out && kept readlink -m -- "$work" && work=$out &&
         kept readlink -m -- "$target" && at=$out || refuse "a path of the profile $1 does not resolve"

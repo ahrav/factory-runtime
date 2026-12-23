@@ -303,10 +303,10 @@ fn start_writes_the_request_of_the_dutys_own_line() {
 }
 
 /// Under another release and under another sum each command ends ahead of every act, with an update
-/// under way whose instruction waits for its delivery and whose answer waits to be brought; under
-/// another release it names the release also where the profile holds a field of another form.
+/// under way whose instruction waits for its delivery and whose answer waits to be brought, also
+/// where the profile holds another field that is refused; a release of two lines is no release.
 /// Rejects a pin that `start` alone checks, a release that is compared by its first letters alone,
-/// and a profile's form that is held ahead of its release.
+/// and a profile's form that is held ahead of its release or of its binary's sum.
 #[test]
 fn no_command_acts_on_a_runtime_that_is_not_the_pins() {
     under_each_shell(|shop| {
@@ -322,22 +322,18 @@ fn no_command_acts_on_a_runtime_that_is_not_the_pins() {
         );
         let stated = "1".repeat(64);
         let held = sum(&shop.path("runtime"));
-        let faults: [(&str, &str, [&str; 2]); 3] = [
+        let faults: [(&str, &str, [&str; 2]); 4] = [
             ("release", "v0.2.0", ["v0.2.0", "v0.1.0"]),
             ("release", "v0.1.01", ["v0.1.01", "to v0.1.0\n"]),
             ("sha256", &stated, [&stated, &held]),
+            ("release", "v0.1.0\n", ["`runtime.release`", "no text"]),
         ];
         for (field, value, words) in faults {
-            // Under another release, also a profile that holds an unknown field.
-            let forms: &[bool] = if field == "release" {
-                &[false, true]
-            } else {
-                &[false]
-            };
-            for other_form in forms {
+            // Also a profile that holds an unknown field.
+            for other_form in [false, true] {
                 shop.profile(|profile| {
                     profile["runtime"][field] = json!(value);
-                    if *other_form {
+                    if other_form {
                         profile["lanes"] = json!(3);
                     }
                 });
@@ -469,8 +465,10 @@ fn start_refuses_a_duty_a_holder_a_profile_an_id_and_places_ahead_of_an_act() {
         shop.write("duties.tsv", &duties);
 
         type Edit = fn(&mut Value);
-        let edits: [(Edit, &str); 9] = [
+        let edits: [(Edit, &str); 11] = [
             (|p| p["work"] = json!("work\n"), "`work`"),
+            (|p| p["table"]["role"] = json!("a\u{1b}b"), "`table.role`"),
+            (|p| p["deadlines"] = json!({"1\n": {}}), "`deadlines`"),
             (|p| p["profile"] = json!(1), "`profile`"),
             (
                 |p| drop(p.as_object_mut().map(|p| p.remove("places"))),
