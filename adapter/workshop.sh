@@ -326,7 +326,9 @@ bring() { # <profile> <id>
         ended=$?
         case $ended in
         0) ;;
-        124 | 137)
+        # The bound's own process is killed with the call that ignores its first signal, and a shell
+        # reports that as 128 or as 256 above the signal's number.
+        124 | 137 | 265)
             say "the runtime's answer did not end inside its bound of $ANSWER_SECONDS seconds" >&2
             exit 1
             ;;
