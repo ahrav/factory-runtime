@@ -8,8 +8,9 @@ parameters are read from every update's request, which comes from the run's
 own copy of the example, and two updates whose deadlines differ are a fault.
 An instruction, a result and a target are read only where the entry at the
 name is itself a regular file; any other entry is a fault. The recovery's
-owner reads the arrival window's end on the monotonic clock in each pass, so
-no answer goes from that moment on. An event of a history with no time
+owner reads the arrival window's end on the monotonic clock in each pass, and
+holds its answers from that moment until the recovery ends the hold behind
+the kill, when they go. An event of a history with no time
 counts inside an idle window; at the kill a scheduling with none counts as
 scheduled and an end with none ends nothing; and a workflow task or a
 reply's completion with none leaves the run with no line. A child of the

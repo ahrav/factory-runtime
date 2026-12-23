@@ -1048,7 +1048,7 @@ fn a_run_whose_updates_differ_in_a_deadline_is_a_fault_that_names_the_second() {
     }
 }
 
-/// The owner sends no answer from the arrival window's end on, whether its hold is set or not:
+/// The owner holds its answers from the arrival window's end on, whether its flag is set or not:
 /// unheld it sends 1 ms ahead of the end, and holds at the end and 1 ms behind it. Held, it holds
 /// ahead of the end as well, and with no end given and no hold it sends. Rejects an owner held by
 /// its flag alone, which a timer sets behind the end.
