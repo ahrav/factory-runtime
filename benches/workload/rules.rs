@@ -65,9 +65,13 @@ pub fn arrivals(rate: f64, seconds: u64) -> u64 {
 }
 
 /// The interval between two arrivals at `rate` a second, which is above 0: 1/rate seconds, rounded
-/// up to the whole nanosecond.
+/// up to the whole nanosecond. The quotient is rounded to a float ahead of its ceiling, so one just
+/// above a whole number can reach it as that number; the product of the two, rounded once, tells,
+/// at each interval under 2^53 nanoseconds.
 pub fn interval(rate: f64) -> Duration {
-    Duration::from_nanos((1e9 / rate).ceil() as u64)
+    let nanos = (1e9 / rate).ceil();
+    let short = nanos.mul_add(rate, -1e9) < 0.0;
+    Duration::from_nanos((nanos as u64).saturating_add(u64::from(short)))
 }
 
 /// The moment of the `k`-th send, the first being 0, counted from the run's start.

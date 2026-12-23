@@ -1051,14 +1051,31 @@ fn the_kth_send_stands_k_intervals_behind_the_start() {
 /// The arrivals of a window are the schedule's moments ahead of its end, in whole nanoseconds, the
 /// interval being 1/rate seconds rounded up to one: 30 at 3 a second over 10 s, 3 at 0.3 and 70 at
 /// 7, where the send behind the last stands at or behind the window's end and the last ahead of it.
-/// At a rate a hair above 0.01 a second the eleventh moment, 50 ns ahead of the end of 1000 s, is an
-/// arrival. The values of the definitions keep their counts. Rejects an interval rounded to the
-/// nearest nanosecond, whose thirty-first moment at 3 a second stands inside the window, and a
-/// count with a margin, which drops the eleventh.
+/// At a rate a hair above 0.01 a second the eleventh moment, 40 ns ahead of the end of 1000 s, is an
+/// arrival. At a rate a hair above 3, whose 1/rate stands under a billionth of a nanosecond above
+/// 333333333 ns, the interval is 333333334 ns and the arrivals of 1 s are 3. The values of the
+/// definitions keep their counts and their intervals. Rejects an interval rounded to the nearest
+/// nanosecond, whose thirty-first moment at 3 a second stands inside the window, the ceiling of a
+/// quotient already rounded down to a whole number, which gives 4 arrivals there, and a count with a
+/// margin, which drops the eleventh.
 #[test]
 fn a_windows_arrivals_are_the_moments_of_its_schedule_ahead_of_its_end() {
     let window = Duration::from_secs(10);
     assert_eq!(rules::arrivals(0.0100000000005, 1_000), 11);
+    let rounded = [
+        (3.000000003, 333_333_334),
+        (0.0100000000005, 99_999_999_996),
+        (3.0, 333_333_334),
+        (0.3, 3_333_333_334),
+        (7.0, 142_857_143),
+        (1.0, 1_000_000_000),
+        (8.0, 125_000_000),
+    ];
+    for (rate, nanos) in rounded {
+        let interval = rules::interval(rate);
+        assert_eq!(interval, Duration::from_nanos(nanos), "{rate} a second");
+    }
+    assert_eq!(rules::arrivals(3.000000003, 1), 3);
     for (rate, count) in [(3.0, 30), (0.3, 3), (7.0, 70)] {
         assert_eq!(rules::arrivals(rate, 10), count, "{rate} a second");
         let interval = rules::interval(rate);
@@ -1100,6 +1117,44 @@ fn the_owner_holds_its_answers_at_the_windows_end() {
     assert!(holds(false, end + ms), "behind the end");
     assert!(holds(true, end - ms), "held ahead of the end");
     assert!(!drive::holds(false, None, end), "no end and no hold");
+}
+
+/// A pass of the owner that the window's end falls inside decides on no answer from that end on,
+/// and the answer it left goes once the hold ends: of two answers due, the pass is held in its call
+/// of the first one's send until the end has passed, and calls no other over several looks, and the
+/// second goes behind the hold's end. Rejects a pass that reads the end once, at its start, which
+/// answers the second behind the end, one that asks the hold's flag alone, and a hold's end that
+/// keeps the window's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pass_that_the_windows_end_falls_inside_answers_no_more_until_the_hold_ends() {
+    use std::sync::mpsc;
+    let dir = TempDir::new();
+    let instruction = dir.write("instruction.md", "");
+    let (deciding, decided) = mpsc::channel();
+    let (go, first) = mpsc::channel::<()>();
+    let owner = drive::Owner::start(move |id, _| {
+        let _ = deciding.send(id);
+        // The first call waits for the test; the test ends the wait of every later one.
+        let _ = first.recv_timeout(Duration::from_secs(10));
+        async { None }
+    });
+    // Held while the two are owed, so that one pass finds both due.
+    owner.hold(true);
+    for id in ["u-1", "u-2"] {
+        let open = update(&dir, id, None, 0);
+        owner.owe(&open, "ada", &instruction, Duration::ZERO);
+    }
+    let end = std::time::Instant::now() + Duration::from_secs(1);
+    owner.hold_from(end);
+    let next = |wait| decided.recv_timeout(wait).ok();
+    assert_eq!(next(Duration::from_secs(5)).as_deref(), Some("u-1"));
+    std::thread::sleep(end.saturating_duration_since(std::time::Instant::now()));
+    go.send(()).expect("the pass waits");
+    let more = next(Duration::from_millis(200));
+    assert_eq!(more, None, "an answer decided on behind the window's end");
+    drop(go);
+    owner.hold(false);
+    assert_eq!(next(Duration::from_secs(5)).as_deref(), Some("u-2"));
 }
 
 /// A send more than the bound behind its moment is late; one at the bound, or ahead of its
@@ -1647,7 +1702,9 @@ fn a_process_that_a_script_left_behind_is_a_fault_where_the_window_ends() {
     let [(child, _)] = left[..] else {
         panic!("one process left: {left:?}");
     };
-    let what = "a script of the run left processes behind at the window's end";
+    let what =
+        "processes that no worker of the run holds stand at the window's end, left by a script \
+                or by a command stopped at its limit";
     let fault = Fault(format!("{what}: processes [{child}]"));
     assert_eq!(window(&leaves), Err(fault));
 }
@@ -1997,7 +2054,8 @@ fn a_workflow_closes_at_its_close_and_an_idle_window_holds_no_timer_or_activity(
 }
 
 /// An event with no time is passed by at no reading: a timer fired or an activity scheduled with
-/// none leaves an idle window not quiet; an activity scheduled with none stands open, and so does
+/// none, the owner's assignment among them, leaves an idle window not quiet; an activity scheduled
+/// with none stands open, and so does
 /// one whose completion has none; a first workflow task or a reply's completion with none leaves
 /// its update with no times, and the run that holds it with no line. Rejects a reading that skips
 /// such an event, under which the window reads quiet, the kill's audit passes the activity, and the
@@ -2026,6 +2084,10 @@ fn an_event_with_no_time_is_not_quiet_ends_nothing_and_gives_no_times() {
     assert!(!quiet(Some(untimed(bare(9, 0, TimerFired)))), "a timer");
     let successors = untimed(event(9, 0, assign()));
     assert!(!quiet(Some(successors.clone())), "an activity");
+    let mut owners = waits.clone();
+    owners[0].event_time = None;
+    let read = drive::quiet(&owners, made::at(2_000), made::at(62_000));
+    assert!(!read, "the owner's assignment");
     let open = |events: &[HistoryEvent]| drive::open_at(events, made::at(3_000));
     assert!(!open(&waits), "an activity completed");
     assert!(open(&[successors]), "a scheduling with no time");
@@ -2381,6 +2443,40 @@ fn a_runs_requests_are_read_from_its_copy_of_the_example() {
     write(&named, 20, 120);
     write(&copy, 30, 300);
     assert_eq!(read(), [Some(30), Some(300)], "the copy edited");
+}
+
+/// The run's copy of an example holds the request itself where the example holds a link at its
+/// name, and every other link as the link it is: a relative link to a file beside the example and a
+/// link by the whole path both give the text that the file held at the copy, also once that file has
+/// another. A link to a directory is an error. Rejects a copy that lays the link, under which the
+/// relative one leads nowhere from the run's directory and the other to the file as it now stands.
+#[test]
+fn a_runs_copy_holds_the_request_that_a_link_of_the_example_leads_to() {
+    use std::os::unix::fs::symlink;
+    let dir = TempDir::new();
+    let beside = dir.write("beside.json", "");
+    let links = [Path::new("../beside.json"), beside.as_path()];
+    for (n, link) in links.into_iter().enumerate() {
+        fs::write(&beside, "{\"change\": \"at the copy\"}").expect("the request");
+        let example = dir.path().join(format!("example-{n}"));
+        fs::create_dir(&example).expect("the example");
+        symlink(link, example.join("request.json")).expect("the request's link");
+        symlink("data", example.join("other")).expect("another link");
+        fs::create_dir(dir.path().join(format!("run-{n}"))).expect("the run's directory");
+        let copy = dir.path().join(format!("run-{n}/example"));
+        drive::copy_for_run(&example, &copy).expect("the copy");
+        fs::write(&beside, "{\"change\": \"behind it\"}").expect("another request");
+        let laid = fs::read_to_string(copy.join("request.json")).expect("the run's request");
+        assert_eq!(laid, "{\"change\": \"at the copy\"}", "{link:?}");
+        let other = fs::read_link(copy.join("other")).expect("the other link");
+        assert_eq!(other, Path::new("data"));
+    }
+    let example = dir.path().join("example-2");
+    fs::create_dir(&example).expect("the example");
+    symlink(".", example.join("request.json")).expect("a link to a directory");
+    let refused = drive::copy_for_run(&example, &dir.path().join("run-2"));
+    let why = refused.expect_err("no request").to_string();
+    assert_eq!(why, "it is no regular file");
 }
 
 /// The figures a comparison judges, with their worse sides, and those it judges none of.
@@ -3788,6 +3884,7 @@ async fn a_recovery_whose_killed_worker_left_a_command_has_no_line() {
     let arrivals = drive::Arrivals { count: 2, interval: Duration::ZERO, window: second, answer: second };
     let ran = drive::recovery(&target.namespace, &example, &arrivals, json!({})).await;
     let fault = ran.expect_err("a recovery whose worker left a command").0;
-    let left = "the killed worker left commands that it had started: processes [";
+    let left = "processes that no worker of the run holds stand behind the killed worker's end, \
+                commands that it had started or what an earlier command left: processes [";
     assert!(fault.starts_with(left), "{fault}");
 }

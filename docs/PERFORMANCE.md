@@ -187,11 +187,12 @@ completion, that is each `completed` update; in `idle` over the window, from the
 the instruction, which must come within 50 ms of its appearance, to the window's end. A timer
 that fires or an activity scheduled inside the idle window, as a duty deadline shorter than the
 instruction's latency gives, makes the run invalid; the owner's assignment, which laid the
-instruction, is ahead of the window whatever its stamp reads, since a file's change time is the
-kernel's coarse clock and can stand up to a tick ahead of the server's stamp of it.
-A process that a script of the run left behind is no descendant of the worker once its script
-has ended, so no group's readings hold it, and one that is the run's own child at a window's end
-makes the run invalid.
+instruction, is ahead of the window whatever its stamp reads, where it has one, since a file's
+change time is the kernel's coarse clock and can stand up to a tick ahead of the server's stamp of
+it.
+A process that a script of the run left behind, or one of a command that the worker stopped at its
+limit, is no descendant of the worker once its command has ended, so no group's readings hold it,
+and one that is the run's own child at a window's end makes the run invalid.
 The meter's bound holds the time of the readings at both ends of a window: the first takes no
 longer, and the lead of `load` to its first arrival follows it; the last returns no further
 behind the window's end, in `load` the meter's own sight of the last result; else the run is

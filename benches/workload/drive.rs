@@ -198,8 +198,8 @@ pub fn left_behind() -> Result<Vec<(u32, u64)>, Fault> {
 }
 
 /// Refuses a run in which a process of [`left_behind`] stands, which the fault names behind
-/// `what`. Behind a killed worker's reap it is a command that the worker had started, so an activity
-/// ran on it at the kill, whatever the histories record.
+/// `what`. The listing tells that the process is the run's own child and no worker of it, and not
+/// which command started it or when.
 pub fn none_left(what: &str) -> Result<(), Fault> {
     let left: Vec<u32> = left_behind()?.into_iter().map(|(pid, _)| pid).collect();
     if left.is_empty() {
@@ -209,12 +209,16 @@ pub fn none_left(what: &str) -> Result<(), Fault> {
 }
 
 /// The readings of `meter`'s window, each group's CPU time in milliseconds and its peak memory in
-/// MiB; a fault where a process that a script of the run left behind stands behind the window's
-/// end, by [`none_left`]: once its script ends it is no descendant of the worker, so the worker's
-/// group leaves its CPU time and its memory out.
+/// MiB; a fault where a process that no worker of the run holds stands behind the window's end, by
+/// [`none_left`]: one that a script left behind, or one of a command that the worker stopped at its
+/// limit. Once its command ends it is no descendant of the worker, so the worker's group leaves its
+/// CPU time and its memory out.
 pub fn read_window(meter: Meter) -> Result<([f64; 3], [f64; 3]), Fault> {
     let readings = meter.finish()?;
-    none_left("a script of the run left processes behind at the window's end")?;
+    none_left(
+        "processes that no worker of the run holds stand at the window's end, left by a script or \
+         by a command stopped at its limit",
+    )?;
     Ok(readings)
 }
 
@@ -383,10 +387,14 @@ impl Owner {
                 }
                 let mut dues = looked.lock().expect("the owner's list");
                 // Read behind the lock, so a hold that came while this pass waited for it holds
-                // this pass as well, and the recovery's settle, which reads behind the window's
-                // end, reads no answer that goes behind its reading.
-                let (held, end) = *holding.lock().expect("the owner's hold");
-                if holds(held, end, Instant::now()) {
+                // this pass as well, and again ahead of each answer, so a pass that the window's
+                // end falls inside decides on none from it on. The recovery's settle, which reads
+                // behind that end, so reads no answer that is decided on behind its reading.
+                let stopped = || {
+                    let (held, end) = *holding.lock().expect("the owner's hold");
+                    holds(held, end, Instant::now())
+                };
+                if stopped() {
                     continue;
                 }
                 // Read behind the lock, so a hold ended meanwhile sends what the settle read due.
@@ -401,6 +409,9 @@ impl Owner {
                         None
                     });
                     if at.is_some_and(|at| now >= at) {
+                        if stopped() {
+                            break;
+                        }
                         due.answered = true;
                         let answer = send(due.id.clone(), due.name.clone());
                         let failing = failing.clone();
@@ -437,15 +448,15 @@ impl Owner {
     }
 
     /// Holds the owner's answers from now on, or ends the hold, one from a window's end as well.
-    fn hold(&self, on: bool) {
+    pub fn hold(&self, on: bool) {
         *self.held.lock().expect("the owner's hold") = (on, None);
         if !on {
             self.wake.notify_one();
         }
     }
 
-    /// Holds the owner's answers from the arrival window's end `end` on.
-    fn hold_from(&self, end: Instant) {
+    /// Holds the owner's answers from the arrival window's end `end` on, and not ahead of it.
+    pub fn hold_from(&self, end: Instant) {
         *self.held.lock().expect("the owner's hold") = (false, Some(end));
     }
 
@@ -642,7 +653,7 @@ impl Driver {
             clocks: Some(Clocks::watch(clocks)),
         };
         let copy = driver.work.0.join(EXAMPLE);
-        copy_example(&example, &copy)
+        copy_for_run(&example, &copy)
             .map_err(|e| Fault(format!("the example's directory was not copied: {e}")))?;
         driver.start_worker()?;
         Ok(driver)
@@ -886,6 +897,22 @@ pub fn copy_example(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Copies the example `from` to the run's new directory `to` by [`copy_example`], its request as a
+/// regular file also where the example holds a link at its name: the link is followed from the
+/// example's own directory, once, so each update of the run is laid from one text.
+pub fn copy_for_run(from: &Path, to: &Path) -> std::io::Result<()> {
+    copy_example(from, to)?;
+    let request = to.join("request.json");
+    if fs::symlink_metadata(&request).is_ok_and(|entry| entry.is_symlink()) {
+        let source = fs::canonicalize(from.join("request.json"))?;
+        plain(&source)?;
+        let text = fs::read(&source)?;
+        fs::remove_file(&request)?;
+        fs::write(&request, text)?;
+    }
+    Ok(())
+}
+
 /// The request of the update `id`, by [`laid_request`], from the copy of the example in the run's
 /// directory `work`, which an edit of the example the caller named does not reach.
 pub fn copied_request(work: &Path, id: &str, later: u64) -> Result<String, String> {
@@ -1016,9 +1043,10 @@ pub fn closed(events: &[HistoryEvent]) -> bool {
 /// Whether the history holds no timer that fired and no activity scheduled behind `from` and at
 /// or ahead of `to`: the workflow waited, as it does on an answer, over that time. One with no time
 /// counts inside it. The owner's assignment, the history's first scheduling of an assignment, laid
-/// the instruction whose appearance is `from`, so its scheduling is ahead of the window whatever
-/// its stamp reads: a file's change time is the kernel's coarse clock, which can stand ahead of the
-/// server's stamp of that scheduling. A history with no assignment scheduled is not quiet.
+/// the instruction whose appearance is `from`, so its scheduling, where it has a time, is ahead of
+/// the window whatever its stamp reads: a file's change time is the kernel's coarse clock, which can
+/// stand ahead of the server's stamp of that scheduling. A history with no assignment scheduled is
+/// not quiet.
 pub fn quiet(events: &[HistoryEvent], from: SystemTime, to: SystemTime) -> bool {
     let assign = ActivityDefinition::name(&Activities::assign);
     let owners = events.iter().find(|event| {
@@ -1031,9 +1059,8 @@ pub fn quiet(events: &[HistoryEvent], from: SystemTime, to: SystemTime) -> bool 
     };
     !events.iter().any(|event| {
         let kind = event.event_type();
-        let inside = at(event).is_none_or(|t| t > from && t <= to);
-        inside
-            && event.event_id != owners.event_id
+        let inside = |t| event.event_id != owners.event_id && t > from && t <= to;
+        at(event).is_none_or(inside)
             && matches!(
                 kind,
                 EventType::TimerFired | EventType::ActivityTaskScheduled
@@ -1400,8 +1427,9 @@ pub async fn idle(
 /// of the settle finds every update settled, by [`unsettled`], so every update open at the kill is
 /// open in its assignment and no activity is open on the worker. Then the worker is killed by its
 /// process id, the next one starts at once, and the owner answers again. It returns the run's
-/// line, none where the kill's moment is not known, by [`Worker::kill`], or the killed worker left
-/// a command, or a history shows an activity open over the kill, or an answer owed to an update
+/// line, none where the kill's moment is not known, by [`Worker::kill`], or a process that no worker
+/// holds stands behind the killed worker's end, by [`none_left`], or a history shows an activity
+/// open over the kill, or an answer owed to an update
 /// open at it came due behind it. The settle waits for each such answer to come due, so the owner
 /// sends them in its first pass behind the kill.
 pub async fn recovery(
@@ -1453,7 +1481,10 @@ pub async fn recovery(
             "the worker ended ahead of its kill, {status}"
         )));
     }
-    none_left("the killed worker left commands that it had started")?;
+    none_left(
+        "processes that no worker of the run holds stand behind the killed worker's end, commands \
+         that it had started or what an earlier command left",
+    )?;
     drop(old);
     let mut updates: Vec<Update> = prepared.into_iter().map(|p| p.update).collect();
     driver.wait(&updates, until).await?;
