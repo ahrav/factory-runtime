@@ -945,6 +945,8 @@ fn a_second_run_of_each_command_does_nothing_twice() {
 /// a copy of the script whose bound reads one second and whose kill follows one second behind it,
 /// and one that ends above 0 ends the run: each leaves no receipt, so the next run sends the answer
 /// again. A call that ignores the bound's first signal is killed, and its line names the bound too.
+/// The call runs outside the places. Rejects a call from the holder's place, where the adapter
+/// stands when it has read the answer.
 #[test]
 fn an_answer_that_fails_or_does_not_end_leaves_no_receipt() {
     under_each_shell(|shop| {
@@ -971,10 +973,13 @@ fn an_answer_that_fails_or_does_not_end_leaves_no_receipt() {
         shop.stand_in("exit 7");
         refused(&shop.bring(), 1, &["answer", "status 7"]);
         assert!(shop.receipts("brought").is_empty());
-        shop.stand_in("");
+        // The runtime works in no directory that a holder writes in, the places among them.
+        shop.stand_in(&format!("pwd -P >'{}'", shop.path("where").display()));
         assert_eq!(shop.bring().0, 0);
         assert_eq!(shop.receipts("brought"), ["ada.1"]);
         assert_eq!(shop.calls(), CALL.repeat(4));
+        let at = shop.read("where");
+        assert!(!Path::new(&at).starts_with(shop.path("places")), "{at}");
     });
 }
 
