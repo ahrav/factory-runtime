@@ -587,7 +587,7 @@ fn sync_evidence(evidence: &Path, stood: &Path) -> Result<(), FormatError> {
 /// limit `limit`, which the activities give as `ACTIVITY_TIMEOUT`, less the time that [`ridden`]
 /// rode out ahead of the start, holds for the command alone: the runner counts it from behind the
 /// command's start and, where it ends, sends SIGKILL to the command's group. The syncs behind the
-/// command have no bound of their own.
+/// command, and those ahead of it, have no bound of their own.
 ///
 /// The stage comes with `bound`, the moment by which its attempt's command must start, from
 /// [`deadline`], and whether the engine let the attempt go: a call that begins at or behind that
@@ -1294,7 +1294,8 @@ mod tests {
                 }
             };
             let made = fs::read_dir(request.runs().join(stage)).map_or(0, |d| d.count());
-            let quick = begun.elapsed() < MAKING_AGAIN;
+            // A row whose command ran syncs on the host's disk, at whatever speed that has.
+            let quick = over == 0 || begun.elapsed() < MAKING_AGAIN;
             ends.push((ran.is_ok(), starts(&dir), made, quick));
         }
         fs::remove_dir_all(&base).unwrap();
@@ -1579,7 +1580,8 @@ mod tests {
     /// run's end and the path of the attempt's `output.log`, and no line of the command's output,
     /// which stands in that log; behind an evidence sync that failed it holds the same, with the
     /// sync's error and its path first. Each whole message is written by hand (issue #81).
-    /// Rejects a message that carries the runner's display with its last lines at either place,
+    /// An action's stage and a verification word theirs in a function each, so each is held.
+    /// Rejects a message that carries the runner's display with its last lines at any of these places,
     /// and one that names no log.
     #[test]
     fn a_failed_runs_message_names_its_end_and_its_log_and_no_line_of_its_output() {
@@ -1594,34 +1596,40 @@ mod tests {
             r#"echo a-line; ln -s "$0" "$1"; exit 3"#,
             r#"echo a-line; echo Done. >"$1"; exit 3"#,
         ];
-        let messages = scripts.map(|script| {
-            let command = ["sh", "-c", script].map(String::from);
-            let limit = ACTIVITY_TIMEOUT;
-            match run_stage(&command, &request, APPLY, None, "# Stage\n", limit, Ok) {
-                Err(ActivityError::Application(failure)) => failure.source_error().to_string(),
-                other => panic!("expected an application failure, found {other:?}"),
-            }
-        });
-        let attempts = [1, 2, 3].map(|n| dir.join(format!("runs/update-7/apply/attempt-{n}")));
-        let logs = attempts.clone().map(|attempt| attempt.join("output.log"));
-        let printed = logs.clone().map(|log| fs::read_to_string(log).unwrap());
+        for stage in [APPLY, VERIFY] {
+            let messages = scripts.map(|script| {
+                let command = ["sh", "-c", script].map(String::from);
+                let limit = ACTIVITY_TIMEOUT;
+                let ended = match stage {
+                    APPLY => run_applier(&command, &request, stage, None, "# Stage\n", limit),
+                    _ => run_stage(&command, &request, stage, None, "# Stage\n", limit, Ok),
+                };
+                match ended {
+                    Err(ActivityError::Application(failure)) => failure.source_error().to_string(),
+                    other => panic!("expected an application failure, found {other:?}"),
+                }
+            });
+            let attempts = [1, 2, 3].map(|n| request.runs().join(format!("{stage}/attempt-{n}")));
+            let logs = attempts.clone().map(|attempt| attempt.join("output.log"));
+            let printed = logs.clone().map(|log| fs::read_to_string(log).unwrap());
+            let [first, second, third] =
+                logs.map(|log| format!("; its output stands in {}", log.display()));
+            let end = "the process ended with exit status: 3";
+            let evidence = attempts[1].join("evidence.md");
+            let sync = "expected a regular file: the syncs reach no name behind a link";
+            let expected = [
+                format!("{end} and wrote no evidence{first}"),
+                format!("{}: {sync}; the run: {end}{second}", evidence.display()),
+                format!("{end}{third}"),
+            ];
+            assert_eq!(messages, expected);
+            // The runner's own first line stands ahead of the output.
+            let outputs = printed
+                .iter()
+                .map(|log| log.split_once('\n').map(|(_, output)| output));
+            assert_eq!(outputs.collect::<Vec<_>>(), [Some("a-line\n"); 3]);
+        }
         fs::remove_dir_all(&dir).unwrap();
-        let [first, second, third] =
-            logs.map(|log| format!("; its output stands in {}", log.display()));
-        let end = "the process ended with exit status: 3";
-        let evidence = attempts[1].join("evidence.md");
-        let sync = "expected a regular file: the syncs reach no name behind a link";
-        let expected = [
-            format!("{end} and wrote no evidence{first}"),
-            format!("{}: {sync}; the run: {end}{second}", evidence.display()),
-            format!("{end}{third}"),
-        ];
-        assert_eq!(messages, expected);
-        // The runner's own first line stands ahead of the output.
-        let outputs = printed
-            .iter()
-            .map(|log| log.split_once('\n').map(|(_, output)| output));
-        assert_eq!(outputs.collect::<Vec<_>>(), [Some("a-line\n"); 3]);
     }
 
     /// The worker's line for a failed attempt, each written by hand (issue #156). A laying's
@@ -2134,8 +2142,7 @@ mod tests {
     #[test]
     fn lay_replaces_its_own_earlier_instruction_alone() {
         let fixture = order::Fixture::new("ver");
-        let dir = &fixture.0;
-        let request = request_in(dir, "result.json");
+        let request = fixture.request("result.json");
         let path = request.instruction("ada");
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         let own = |version| assignment_instruction(&request, "ada", version);

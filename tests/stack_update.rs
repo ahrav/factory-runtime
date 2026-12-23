@@ -211,7 +211,7 @@ impl Process {
     }
 
     /// The process's number and its start, one line, as a made applier reads them to
-    /// signal that process and no later one of its number.
+    /// look for that process ahead of its signal.
     fn recorded(&self) -> String {
         let pid = Pid::from_child(&self.child);
         let start = start_of(pid).unwrap_or_else(|| panic!("{} is gone", self.name));
@@ -1681,6 +1681,15 @@ async fn a_stop_over_an_open_application(id: &str, signal: Signal) {
     );
     // The stopped worker said its two lines and no other.
     assert_eq!(case.log("worker"), format!("{}{STOPS}", serves(&case)));
+    // The engine holds no open application behind the worker's end and ahead of the second
+    // worker's start, so it took the first one's report. Rejects a worker that ends at status 0
+    // with its application unreported, over which the second reads the change and completes.
+    let apply = ActivityDefinition::name(&Activities::apply);
+    let open = signals::attempt(&case, id, apply).await;
+    assert_eq!(
+        open, None,
+        "the worker ended with no report of its application"
+    );
     drop(worker);
     case.start_worker();
     let status = request.wait(until).await;
@@ -2177,6 +2186,25 @@ fn a_number_that_names_a_process_of_another_start_is_sent_nothing() {
     let ended = other.try_wait().ok().flatten();
     let _ = other.kill();
     assert_eq!(ended, None, "another process was signalled");
+}
+
+/// A made applier's look at its worker, as a child of this process: over this process's number with
+/// another start it ends at status 1 and says so in `unsent`, and with the true start it goes on to
+/// its signal, here a file. Rejects a look at the number alone, and one that refuses each start.
+#[test]
+fn a_made_applier_signals_no_process_of_its_workers_number_and_another_start() {
+    let dir = TempDir::new();
+    let script = format!("set -eu\n{}own_worker\n: >signal\n", effect::OWN_WORKER);
+    let own = rustix::process::getpid();
+    let start = start_of(own).expect("this process's start");
+    let ends = [format!("{start}0"), start].map(|start| {
+        dir.write("worker.pid", &format!("{} {start}\n", own.as_raw_nonzero()));
+        let mut shell = Command::new("sh");
+        let ended = shell.args(["-c", &script]).current_dir(dir.path()).status();
+        let marks = ["unsent", "signal"].map(|name| fs::remove_file(dir.path().join(name)).is_ok());
+        (ended.expect("sh runs").code(), marks)
+    });
+    assert_eq!(ends, [(Some(1), [true, false]), (Some(0), [false, true])]);
 }
 
 /// The one directory that the script made in its `TMPDIR`, the example's copy.

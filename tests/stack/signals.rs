@@ -314,7 +314,7 @@ echo \"$$ $(cut -d' ' -f22 /proc/$$/stat)\" > applier.pid
 sh -c 'echo started >> member.log
 i=0; while [ ! -e gate ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i + 1)); done
 echo went on >> member.log' &
-until [ -e member.log ]; do sleep 0.05; done
+until [ -s member.log ]; do sleep 0.05; done
 exec sh apply.sh \"$1\" \"$2\"
 ";
 

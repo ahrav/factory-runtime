@@ -7,7 +7,9 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// A directory of its own under the system's temporary directory, removed when dropped.
+/// A directory of its own under the system's temporary directory, removed when dropped. The process
+/// id in its name picks a candidate alone: `create_dir` refuses a name that stands, and the next
+/// number is taken.
 pub struct TempDir(PathBuf);
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -75,7 +77,7 @@ pub fn start_of(pid: Pid) -> Option<String> {
 }
 
 /// Sends `signal` to the process `pid` that started at `start`, or says that its number names it
-/// no longer.
+/// no longer. The number can still pass to another process between that look and the signal.
 pub fn signal_started(pid: Pid, start: &str, signal: Signal) -> rustix::io::Result<()> {
     if start_of(pid).as_deref() == Some(start) {
         return kill_process(pid, signal);

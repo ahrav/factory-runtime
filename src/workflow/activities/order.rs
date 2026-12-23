@@ -8,8 +8,8 @@
 //! and `reply` the levels above the result's directory that it created; the publication syncs,
 //! fresh, the staging file, then (behind the link) its directory, and for an equal file that
 //! stands, that file, then its directory. A file's sync goes through the handle that wrote or
-//! read it where the function holds one: the publication's files do, shown as `<path> by handle`,
-//! and an attempt's instruction, and a stage's evidence, which its command wrote, does not.
+//! read it where the function holds one: the publication's files and an attempt's instruction do,
+//! shown as `<path> by handle`, and a stage's evidence, which its command wrote, does not.
 //!
 //! What these tests claim: that each sync was called, in that order, ahead of the function's
 //! return, and that a failed sync fails the function. They claim nothing of the disk behind a
@@ -191,7 +191,11 @@ impl StageLists {
 
     /// How many syncs of `stage` by `list` stand ahead of its command's start.
     fn ahead(list: &[&str], stage: &str) -> usize {
-        StageLists::of(list, stage).len() - list.len()
+        if stage == VERIFY {
+            0
+        } else {
+            list.len()
+        }
     }
 }
 
@@ -405,22 +409,28 @@ fn a_failed_sync_fails_the_stage_and_its_next_attempt_syncs_every_level_again() 
 }
 
 /// An install's and an application's command starts behind the last sync of its instruction
-/// (issue 190): at that sync the instruction stands with its bytes, and a command that says at once
-/// that it started has said nothing 0.2 seconds, the case's made delay, later. Rejects a runner that
-/// starts the command beside those syncs, over which a loss of power can leave a version or a
-/// change at the target that no file of the duty states.
+/// (issue 190): at that sync, and at the first, the instruction's own, the instruction stands with
+/// its bytes, and a command that says at once
+/// that it started has said nothing 0.2 seconds, the case's made delay, behind the last. Rejects a
+/// runner that starts the command beside those syncs, over which a loss of power can leave a version
+/// or a change at the target that no file of the duty states, and one that writes the bytes behind
+/// their file's sync.
 #[test]
 fn an_acting_command_starts_behind_the_syncs_of_its_instruction() {
     for name in [INSTALL, APPLY] {
         let fixture = Fixture::new("start");
         let request = fixture.request("result.json");
         let started = fixture.0.join("started");
-        let script = format!(": >'{}'; printf 'Done.\\n' >\"$2\"", started.display());
-        let command = ["sh", "-c", &script, "stage"].map(str::to_owned);
+        let script = ": >\"$0\"; printf 'Done.\\n' >\"$2\"";
+        let marker = started.to_str().unwrap();
+        let command = ["sh", "-c", script, marker].map(str::to_owned);
         let instruction = request.runs().join(name).join("attempt-1/instruction.md");
         let seen = std::rc::Rc::new(std::cell::RefCell::new(None));
         let (note, watched) = (seen.clone(), started.clone());
+        let written = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let (first, path) = (written.clone(), instruction.clone());
         recorder::start(None, None);
+        recorder::at_next_call(move || *first.borrow_mut() = fs::read_to_string(path).ok());
         recorder::on(
             StageLists::ahead(STAGE_LISTS[0].first, name) - 1,
             move || {
@@ -433,8 +443,44 @@ fn an_acting_command_starts_behind_the_syncs_of_its_instruction() {
         recorder::take();
         assert!(ended.is_ok(), "{name}: {ended:?}");
         let laid = Some("# Act\n".to_owned());
+        assert_eq!(
+            *written.borrow(),
+            laid,
+            "{name}: at the instruction's own sync"
+        );
         assert_eq!(*seen.borrow(), Some((laid, false)), "{name}");
         assert!(started.exists(), "{name}: the command ran");
+    }
+}
+
+/// A sync ahead of the start that fails once is ridden out inside the attempt, whose allowance
+/// stands 10 seconds on: the next making takes the same number, syncs its own instruction and every
+/// directory again, up to the deepest that stood ahead of the first making, which made the
+/// result's, and the command, which counts its starts outside the attempt, starts once.
+/// Rejects a stage that ends at the failed sync, a next making that takes another number or whose
+/// walk ends at what the first one made, and a runner that starts the command behind the failed sync
+/// as well.
+#[test]
+fn a_failed_sync_ahead_of_the_start_is_made_again_inside_the_attempt() {
+    let lists = &STAGE_LISTS[1];
+    let last = StageLists::ahead(lists.first, APPLY) - 1;
+    for (name, k) in [(INSTALL, 0), (INSTALL, last), (APPLY, 0), (APPLY, last)] {
+        let fixture = Fixture::new("ridden");
+        let request = fixture.request(lists.result);
+        let starts = fixture.0.join("starts");
+        let script = "echo started >>\"$0\"; printf 'Done.\\n' >\"$2\"";
+        let command = ["sh", "-c", script, starts.to_str().unwrap()].map(str::to_owned);
+        let until = Instant::now() + Duration::from_secs(10);
+        let gone = || false;
+        let bound = Some(Bound { until, gone: &gone });
+        recorder::start(Some(k), None);
+        let ended = run_applier(&command, &request, name, bound, "", ACTIVITY_TIMEOUT);
+        let calls = fixture.paths(&recorder::take());
+        let list = StageLists::of(lists.first, name);
+        assert_eq!(calls, [&list[..=k], &list[..]].concat(), "{name}, call {k}");
+        let evidence = request.runs().join(name).join("attempt-1/evidence.md");
+        assert_eq!(ended.ok(), Some(evidence), "{name}, call {k}");
+        assert_eq!(fs::read_to_string(&starts).unwrap(), "started\n", "{name}");
     }
 }
 
