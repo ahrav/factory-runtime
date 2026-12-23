@@ -40,8 +40,8 @@ What is unheld:
   waits; a fired timer that is never forgotten, since the course starts no timer
   again; an install that the first task starts from the acceptance's record,
   since the walk gives no first task with a message; and the text of a
-  transfer's outcome and the walk's copy of the validator, since the case
-  compares commands.
+  transfer's outcome, since the case compares commands. Which transfers reach
+  the handler is no model's: the walk asks the validator's own function.
 - A line carries what the record names of an activity and the time to its bound,
   and neither its input, its retry policy nor its heartbeat timeout, so a change
   of one of these alone moves no digest.

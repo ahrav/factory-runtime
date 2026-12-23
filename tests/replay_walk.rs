@@ -44,7 +44,8 @@
 //!
 //! The model of the driver below follows `start_named`, `begin` and the first task of `run` in
 //! `src/workflow/mod.rs`; one case holds it, on one course, to the commands of a history that
-//! a worker wrote on a stack. What the walk does not reach: the driver's own code and the
+//! a worker wrote on a stack. Which transfers reach the handler is the validator's own
+//! judgement, `door`. What the walk does not reach: the driver's own code and the
 //! client library's matching of a command to an event; the reader of a request, but for the
 //! walk's own two; the texts that the driver hands the record for an end with no report, a
 //! failed laying and a failed resolution; a laying that the engine ended at its bound; two ends
@@ -62,6 +63,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use factory_runtime::update::record::{self, Acted, Event, Laying, Open, Read, Reading, Record};
 use factory_runtime::update::{Holding, Request, RequestFile};
+use factory_runtime::workflow::door;
 
 #[cfg(test)]
 mod common;
@@ -527,10 +529,10 @@ fn ends(action: &Open) -> &'static [&'static str] {
     }
 }
 
-/// Whether the workflow's validator lets the transfer reach its handler.
+/// Whether the workflow's validator lets the transfer reach its handler: the validator's own
+/// judgement.
 fn admitted(record: &Record, to: &str, expect: u64) -> bool {
-    let behind_handoff = record.handoff_due() && expect == record.version() + 1;
-    record.refusal(to, expect).is_none() || behind_handoff
+    door(record, to, expect).is_ok()
 }
 
 impl Input {
