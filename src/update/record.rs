@@ -29,7 +29,8 @@
 //! attempt, and the record counts them (D5): [`ATTEMPTS`] of each kind under a version, a read
 //! counted behind the latest application. An entry ends once: `completed`, `refused` or
 //! `failed` by the runner's report, or `unknown` where no report came, its bound passed, its
-//! heartbeat missed, or the duty moved or ended while it was open, and where its report tells no
+//! heartbeat missed, or the duty moved or ended while it was open, where the workflow cannot read
+//! its report's details, and where its report tells no
 //! end of its command's group: a run stopped at its limit or lost, and an application whose
 //! signal to that group was refused at its end, but for one that ended at status 3 with evidence,
 //! which stays `refused`; a later end counts for
