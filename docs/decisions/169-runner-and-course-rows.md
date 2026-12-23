@@ -4,15 +4,18 @@
 `output.log` every 100 milliseconds and, above 16,777,216 bytes (16 MiB), sends
 SIGKILL to the command's group as at the limit. The run ends by an error of its own,
 `RunError::Overran`, and the attempt ends `unknown`, as one stopped at its
-limit, for the reason "it was stopped at its output's bound": the target is
-read before any retry. Both numbers are working values, for the maintainers to
-adopt or replace: the bound is 80 times the largest log of the repository's own
-cases, to the next power of two. A command can write past the bound until the
-next look, and a process that left the group is held to no bound. The look asks
-for the log's size with no sync of its attributes, so a network file system
-can answer it from what the host holds; a call that the kernel itself holds back
-holds the look back as well, and the kill at the limit behind it. The stop is
-the runner's own; every wait and retry of the update stays the engine's.
+limit, for the reason "it was stopped at its output's bound". Behind an
+application that ended so, the target is read ahead of any further application;
+what follows an install or a read that ended so is the rule that part 5 of the
+contract and `docs/decisions/30-read-before-retry.md` give them. Both numbers
+are working values, for the maintainers to adopt or replace: the bound is 80
+times the largest log of the repository's own cases, to the next power of two.
+A command can write past the bound until the next look, and a process that left
+the group is held to no bound. The look asks for the log's size with no sync of
+its attributes, so a network file system can answer it from what the host holds;
+a call that the kernel itself holds back holds the look back as well, and the
+kill at the limit behind it. The stop is the runner's own; every wait and retry
+of the update stays the engine's.
 
 The example's verifier syncs the dashboard ahead of making its copy's file, so
 one that is killed in the sync leaves nothing behind. The stand-in programs of
@@ -30,8 +33,10 @@ Eight rows end as limits, stated here:
 - Issue 17, round 1's C56: the applier's look goes on to the dashboard's end
   behind the first match.
 - Issue 17, round 2's C55: each run lists its stage's directory to number its
-  attempt, at most 3 attempts of a kind under each authority version of the
-  update.
+  attempt. Under each authority version of the update an install and an
+  application each take at most 3 attempts; reads count behind the latest
+  application alone, at most 3 behind each, so the reads' directory can take
+  more than 3 under one version.
 - Issue 17, round 2's C62: a failure's tail splits its whole window of 16 KiB
   into lines to give the last 20.
 - Issue 33, round 1's C19 and round 2's C34, one limit: every
