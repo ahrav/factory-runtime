@@ -1,6 +1,8 @@
 //! The binary `factory-runtime`: the worker, the request, the answer, the transfer and the record
 //! of one dashboard update, the writer and the reader of a checkpoint, the change and the
-//! read-out of a namespace's allocation, and the read of a namespace's open updates.
+//! read-out of a namespace's allocation, the read of a namespace's open updates and kit adoption.
+
+mod kit_commands;
 
 use std::cmp::Ordering;
 use std::ffi::OsStr;
@@ -199,8 +201,7 @@ fn main() -> ExitCode {
         return refuse_usage("an argument is not UTF-8 text");
     };
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    // `main` handles `next` and `--version` before Tokio starts. `TOKIO_WORKER_THREADS=0` would
-    // make Tokio panic at startup.
+    // Local commands need no Tokio runtime. TOKIO_WORKER_THREADS=0 would panic at startup.
     let ran = match args.as_slice() {
         ["--version"] => {
             say(
@@ -212,7 +213,8 @@ fn main() -> ExitCode {
         ["next", "--from", dir] => next(Path::new(dir), None),
         ["next", "--from", dir, "--at", at] => next(Path::new(dir), Some(at)),
         ["next" | "--version", ..] => return refuse_usage(&usage_fault(&args)),
-        _ => serve(&args),
+        ["kit", rest @ ..] => kit_commands::run(rest),
+        _ => serve(commands(&args)),
     };
     match ran {
         Ok(code) => code,
@@ -220,15 +222,15 @@ fn main() -> ExitCode {
     }
 }
 
-/// Runs every command but `next` and `--version` on a runtime that it ends waiting no longer than
+/// Runs a command on a runtime that it ends waiting no longer than
 /// `SHUTDOWN_TIMEOUT` for its blocking threads, so a host lookup that hangs keeps no command alive
 /// past the end it has printed, and the threads that end at once have ended ahead of the process.
-fn serve(args: &[&str]) -> Result<ExitCode, String> {
+fn serve(command: impl Future<Output = Result<ExitCode, String>>) -> Result<ExitCode, String> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .expect("build the runtime");
-    let ran = runtime.block_on(commands(args));
+    let ran = runtime.block_on(command);
     runtime.shutdown_timeout(SHUTDOWN_TIMEOUT);
     ran
 }
@@ -327,6 +329,34 @@ fn usage_fault(args: &[&str]) -> String {
     }
 }
 
+/// Both workers install the signal handlers only after connecting to the namespace.
+async fn worker_connection() -> Result<(Target, Client, impl Future<Output = ()>), String> {
+    // Under such a umask each laying and reply would meet its refused mode at every attempt.
+    if let Some(umask) = umask().filter(|umask| umask & 0o700 != 0) {
+        return Err(format!(
+            "the worker's umask {umask:04o} takes the owner's bits {:04o} off the files and \
+             directories it creates: start it under one that leaves them, as 0022 or 0077",
+            umask & 0o700
+        ));
+    }
+    let (target, client) = connect().await?;
+    let mut terminate = stop_signal(SignalKind::terminate())?;
+    let mut interrupt = stop_signal(SignalKind::interrupt())?;
+    let mut hangup = stop_signal(SignalKind::hangup())?;
+    // A handler in place of an inherited ignore of SIGCHLD, under which the kernel would reap
+    // each command's leader ahead of the runner's wait; it stays for the process's life.
+    let _ = signal(SignalKind::child()).map_err(|e| format!("no handler of SIGCHLD: {e}"))?;
+    lines::open().map_err(|e| format!("no thread for the worker's lines: {e}"))?;
+    let stop = async move {
+        tokio::select! {
+            _ = terminate.recv() => {}
+            _ = interrupt.recv() => {}
+            _ = hangup.recv() => {}
+        }
+    };
+    Ok((target, client, stop))
+}
+
 /// Registers the workflow and its activities on the task queue, and the allocation on a queue of
 /// its own, each on a worker of the engine's, and runs both until SIGTERM, SIGINT or
 /// SIGHUP reaches that signal's handler, then polls for no new task, though a standing poll
@@ -351,28 +381,9 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
         Some(file) => Holders::read(file).map_err(|e| located(file, e))?,
         None => Holders::default(),
     };
-    // Under such a umask each laying and reply would meet its refused mode at every attempt.
-    if let Some(umask) = umask().filter(|umask| umask & 0o700 != 0) {
-        return Err(format!(
-            "the worker's umask {umask:04o} takes the owner's bits {:04o} off the files and \
-             directories it creates: start it under one that leaves them, as 0022 or 0077",
-            umask & 0o700
-        ));
-    }
-    let (target, client) = connect().await?;
-    let mut terminate = stop_signal(SignalKind::terminate())?;
-    let mut interrupt = stop_signal(SignalKind::interrupt())?;
-    let mut hangup = stop_signal(SignalKind::hangup())?;
-    // A handler in place of an inherited ignore of SIGCHLD, under which the kernel would reap
-    // each command's leader ahead of the runner's wait; it stays for the process's life.
-    let _ = signal(SignalKind::child()).map_err(|e| format!("no handler of SIGCHLD: {e}"))?;
-    lines::open().map_err(|e| format!("no thread for the worker's lines: {e}"))?;
+    let (target, client, signal) = worker_connection().await?;
     let stop = async move {
-        tokio::select! {
-            _ = terminate.recv() => {}
-            _ = interrupt.recv() => {}
-            _ = hangup.recv() => {}
-        }
+        signal.await;
         // The wait for a running command can last its attempt's limit.
         lines::say(&format!(
             "the worker stops: it takes no new task and waits for the commands it runs, each of \
@@ -460,11 +471,15 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
     let duties = rooms.map(|_| failed.take().map_or(Ok(()), Err));
     let end = allocation.shutdown_handle();
     let ran = both(duties, run_to_end(allocation, stop), end).await;
+    Ok(worker_exit(ran))
+}
+
+fn worker_exit(ran: Result<(), WorkerRunError>) -> ExitCode {
     if let Err(e) = &ran {
         lines::say(&format!("the worker stopped: {e}"));
     }
     lines::written(LINE_WAIT);
-    Ok(ExitCode::from(u8::from(ran.is_err())))
+    ExitCode::from(u8::from(ran.is_err()))
 }
 
 /// Runs `worker` to its own end or, once `stop` comes, through its drain. Not by the library's

@@ -1,0 +1,583 @@
+//! A subscription chooses a complete release. Only a trusted factory adapter
+//! can prove that the selected program performed all required operations.
+pub mod bundle;
+
+use crate::update::{check_id, parse_rfc3339, replace, rfc3339, run, sync, Durable};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use std::collections::BTreeSet;
+use std::fs::{self, File};
+use std::io::{self, Error, ErrorKind, Read};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+const DEADLINE: Duration = Duration::from_secs(600);
+const PROBE: Duration = Duration::from_secs(45);
+const MAX_DOCUMENT: u64 = 64 * 1024;
+
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Subscription {
+    pub campaign: String,
+    pub kit: String,
+}
+
+fn require(ok: bool, why: &'static str) -> io::Result<()> {
+    if ok {
+        Ok(())
+    } else {
+        Err(Error::new(ErrorKind::InvalidData, why))
+    }
+}
+
+fn name(value: &str) -> bool {
+    value.len() <= 96 && check_id("name", value).is_ok()
+}
+
+impl Subscription {
+    pub fn validate(&self) -> io::Result<()> {
+        require(
+            name(&self.campaign) && name(&self.kit),
+            "invalid subscription",
+        )
+    }
+
+    fn dir(&self, root: &Path) -> io::Result<PathBuf> {
+        self.validate()?;
+        trusted(root, false)?;
+        let mut dir = root.to_owned();
+        for component in ["subscriptions", &self.campaign, &self.kit] {
+            dir.push(component);
+            trusted(&dir, false)?;
+        }
+        Ok(dir)
+    }
+}
+
+fn trusted(path: &Path, executable: bool) -> io::Result<()> {
+    require(
+        path.is_absolute()
+            && fs::canonicalize(path)? == path
+            && path
+                .to_str()
+                .is_some_and(|s| !s.chars().any(char::is_control)),
+        "expected an absolute path without links",
+    )?;
+    let metadata = fs::symlink_metadata(path)?;
+    let kind = if executable {
+        metadata.is_file() && metadata.mode() & 0o100 != 0
+    } else {
+        metadata.is_dir()
+    };
+    require(
+        kind && metadata.uid() == rustix::process::getuid().as_raw()
+            && metadata.mode() & 0o022 == 0,
+        "expected a trusted owner and mode",
+    )
+}
+
+pub fn validate_worker(root: &Path, verify: &Path) -> io::Result<()> {
+    trusted(root, false)?;
+    trusted(verify, true)?;
+    require(
+        !verify.starts_with(root),
+        "the verifier must be separate from the release store",
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Policy {
+    contract: String,
+    checks: BTreeSet<String>,
+}
+
+/// The contract identifies the interface, configuration and state this release supports.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Release {
+    kit: String,
+    contract: String,
+    generation: u64,
+    digest: String,
+    ready_at: String,
+    checks: BTreeSet<String>,
+}
+
+impl Release {
+    fn complete(&self) -> io::Result<()> {
+        require(
+            name(&self.kit)
+                && name(&self.contract)
+                && self.generation > 0
+                && self.digest.len() == 64
+                && self
+                    .digest
+                    .bytes()
+                    .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+                && !self.checks.is_empty()
+                && serde_json::to_vec(self)?.len() < MAX_DOCUMENT as usize / 5
+                && self.checks.iter().all(|s| name(s))
+                && parse_rfc3339(&self.ready_at).is_some_and(|t| t <= SystemTime::now()),
+            "incomplete or future release",
+        )
+    }
+
+    fn validate(&self, key: &Subscription, policy: &Policy) -> io::Result<()> {
+        self.complete()?;
+        require(
+            self.kit == key.kit
+                && self.contract == policy.contract
+                && !policy.checks.is_empty()
+                && self.checks.is_superset(&policy.checks),
+            "incompatible release",
+        )
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Desired {
+    release: Release,
+    oldest: String,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Selection {
+    installed: Option<Release>,
+    activated_at: Option<String>,
+    exercised_at: Option<String>,
+    active: Option<Release>,
+    previous: Option<Release>,
+    exercised: Option<Release>,
+    failed: Option<u64>,
+    #[serde(default)]
+    used: Option<Usage>,
+}
+
+/// Read back by the campaign adapter from an ordinary operation.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Usage {
+    pub subscription: Subscription,
+    pub generation: u64,
+    pub loaded: String,
+    pub capability: String,
+    pub operation: String,
+    pub observed_at: String,
+}
+
+/// A bounded report for the history. Each generation belongs to this subscription.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Observation {
+    pub subscription: Subscription,
+    pub activated_at: Option<String>,
+    pub exercised_at: Option<String>,
+    pub desired: u64,
+    pub installed: Option<u64>,
+    pub active: Option<u64>,
+    pub previous: Option<u64>,
+    pub exercised: Option<u64>,
+    pub exercised_digest: Option<String>,
+    pub exercised_checks: BTreeSet<String>,
+    pub used: Option<Usage>,
+    pub failed: Option<u64>,
+    pub paused: bool,
+    pub oldest: String,
+}
+
+impl Observation {
+    pub fn ready(&self) -> bool {
+        !self.paused && self.active == Some(self.desired) && self.exercised == self.active
+    }
+}
+
+fn read<T: DeserializeOwned>(path: &Path) -> io::Result<T> {
+    require(
+        path.symlink_metadata()?.is_file(),
+        "expected a regular file",
+    )?;
+    let mut bytes = Vec::new();
+    File::open(path)?
+        .take(MAX_DOCUMENT + 1)
+        .read_to_end(&mut bytes)?;
+    require(
+        bytes.len() as u64 <= MAX_DOCUMENT,
+        "oversized deployment document",
+    )?;
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+fn save(path: &Path, value: &impl Serialize) -> io::Result<()> {
+    let body = serde_json::to_string(value)?;
+    require(
+        body.len() as u64 <= MAX_DOCUMENT,
+        "oversized deployment document",
+    )?;
+    replace(path, &body, 0o600).map_err(Error::other)
+}
+
+fn optional<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
+    match read(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        result => result.map(Some),
+    }
+}
+
+fn lock(path: &Path) -> io::Result<File> {
+    let handle = File::options()
+        .append(true)
+        .create(true)
+        .mode(0o600)
+        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+        .open(path)?;
+    require(handle.metadata()?.is_file(), "invalid lock")?;
+    handle.lock()?;
+    Ok(handle)
+}
+
+fn selection(dir: &Path) -> io::Result<Selection> {
+    Ok(optional(&dir.join("selection.json"))?.unwrap_or_default())
+}
+
+fn desired(dir: &Path, key: &Subscription) -> io::Result<Desired> {
+    let target: Desired = read(&dir.join("desired.json"))?;
+    target
+        .release
+        .validate(key, &read(&dir.join("policy.json"))?)?;
+    require(
+        parse_rfc3339(&target.oldest).is_some() && target.oldest <= target.release.ready_at,
+        "incorrect publication clock",
+    )?;
+    Ok(target)
+}
+
+/// Publish without waiting for an ongoing installation or restarting its
+/// ten minute clock. Every release must still cover the earlier checks.
+pub fn publish(root: &Path, key: &Subscription, file: &Path) -> io::Result<()> {
+    publish_release(root, key, read(file)?)
+}
+
+fn publish_release(root: &Path, key: &Subscription, release: Release) -> io::Result<()> {
+    let dir = key.dir(root)?;
+    let _writer = lock(&dir.join("publication.lock"))?;
+    let policy = read(&dir.join("policy.json"))?;
+    release.validate(key, &policy)?;
+    let path = dir.join("desired.json");
+    let mut oldest = release.ready_at.clone();
+    let local = selection(&dir)?;
+    if let Some(current) = optional::<Desired>(&path)? {
+        current.release.validate(key, &policy)?;
+        require(
+            parse_rfc3339(&current.oldest).is_some() && current.oldest <= current.release.ready_at,
+            "incorrect publication clock",
+        )?;
+        if release == current.release {
+            return Ok(());
+        }
+        require(
+            release.generation > current.release.generation
+                && release.checks.is_superset(&current.release.checks),
+            "stale, conflicting or incomplete generation",
+        )?;
+        if local.exercised.as_ref() != Some(&current.release) {
+            oldest = oldest.min(current.oldest);
+        }
+    } else {
+        require(
+            local == Selection::default(),
+            "missing previous publication",
+        )?;
+    }
+    save(&path, &Desired { release, oldest })
+}
+
+/// Seal one build and publish to each local subscriber. Return failures per
+/// subscription so a bad policy cannot prevent other campaigns from updating.
+pub fn distribute(
+    root: &Path,
+    tree: &Path,
+    file: &Path,
+) -> io::Result<Vec<(Subscription, io::Result<()>)>> {
+    trusted(root, false)?;
+    let release: Release = read(file)?;
+    release.complete()?;
+    let subscriptions = root.join("subscriptions");
+    trusted(&subscriptions, false)?;
+    let registry = root.join("registry").join(&release.kit);
+    bundle::prepare(tree, &registry, &release.digest)?;
+    let mut outcomes = Vec::new();
+    for entry in fs::read_dir(subscriptions)? {
+        let entry = entry?;
+        let campaign = entry
+            .file_name()
+            .into_string()
+            .map_err(|_| Error::other("invalid campaign name"))?;
+        let key = Subscription {
+            campaign,
+            kit: release.kit.clone(),
+        };
+        let result = (|| {
+            key.validate()?;
+            trusted(&entry.path(), false)?;
+            match entry.path().join(&release.kit).symlink_metadata() {
+                Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
+                Err(e) => return Err(e),
+                Ok(_) => {}
+            }
+            publish_release(root, &key, release.clone())?;
+            Ok(true)
+        })();
+        if !matches!(result, Ok(false)) {
+            outcomes.push((key, result.map(|_| ())));
+        }
+    }
+    require(!outcomes.is_empty(), "no subscriptions for this kit")?;
+    Ok(outcomes)
+}
+
+fn report(key: &Subscription, target: &Desired, local: &Selection) -> io::Result<Observation> {
+    let number = |r: &Option<Release>| r.as_ref().map(|r| r.generation);
+    let oldest = parse_rfc3339(&target.oldest).ok_or_else(|| Error::other("missing clock"))?;
+    let late = oldest.elapsed().unwrap_or_default() >= DEADLINE;
+    let confirmed =
+        local.active.is_some() && local.exercised == local.active && local.exercised_at.is_some();
+    let current = local.active.as_ref() == Some(&target.release);
+    if let Some(active) = &local.active {
+        require(
+            active.generation < target.release.generation || current,
+            "active release conflicts with the target",
+        )?;
+    }
+    Ok(Observation {
+        subscription: key.clone(),
+        activated_at: local.activated_at.clone(),
+        exercised_at: local.exercised_at.clone(),
+        desired: target.release.generation,
+        installed: number(&local.installed),
+        active: number(&local.active),
+        previous: number(&local.previous),
+        exercised: number(&local.exercised),
+        exercised_digest: local.exercised.as_ref().map(|r| r.digest.clone()),
+        exercised_checks: local
+            .exercised
+            .as_ref()
+            .map(|r| r.checks.clone())
+            .unwrap_or_default(),
+        used: local.used.clone(),
+        failed: local.failed,
+        paused: !confirmed || local.failed.is_some() || (!current && late),
+        oldest: target.oldest.clone(),
+    })
+}
+
+pub fn inspect(root: &Path, key: &Subscription) -> io::Result<Observation> {
+    let dir = key.dir(root)?;
+    let local = selection(&dir)?;
+    let observation = report(key, &desired(&dir, key)?, &local)?;
+    if !observation.paused {
+        verify_selection(root, &dir, key, local.active.as_ref())?;
+    }
+    Ok(observation)
+}
+
+/// Pin this invocation to one verified tree. A later selection never edits it.
+pub fn resolve(root: &Path, key: &Subscription) -> io::Result<PathBuf> {
+    let dir = key.dir(root)?;
+    let local = selection(&dir)?;
+    let target = desired(&dir, key)?;
+    require(
+        !report(key, &target, &local)?.paused,
+        "kit update pending repair",
+    )?;
+    verify_selection(root, &dir, key, local.active.as_ref())
+}
+
+fn verify_selection(
+    root: &Path,
+    dir: &Path,
+    key: &Subscription,
+    active: Option<&Release>,
+) -> io::Result<PathBuf> {
+    let active = active.ok_or_else(|| Error::other("no active release"))?;
+    active.validate(key, &read(&dir.join("policy.json"))?)?;
+    let tree = root.join("releases").join(&active.digest);
+    bundle::verify(&tree, &active.digest)?;
+    Ok(tree)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Proof {
+    subscription: Subscription,
+    generation: u64,
+    loaded: String,
+    passed: BTreeSet<String>,
+}
+
+fn run_adapter<T: DeserializeOwned>(
+    dir: &Path,
+    tree: &Path,
+    verify: &Path,
+    key: &Subscription,
+    release: &Release,
+    purpose: &str,
+) -> io::Result<T> {
+    let request = serde_json::json!({
+        "subscription": key,
+        "generation": release.generation,
+        "tree": tree,
+        "checks": release.checks,
+        "purpose": purpose,
+    });
+    let evidence = run(
+        &[verify],
+        &request.to_string(),
+        &dir.join("checks"),
+        PROBE,
+        (0o600, 0o700),
+    )
+    .map_err(|_| Error::other(format!("kit {purpose} failed")))?;
+    let proof = read(&evidence)?;
+    bundle::verify(tree, &release.digest)?;
+    sync(Durable::File {
+        path: &evidence,
+        handle: None,
+    })
+    .map_err(Error::other)?;
+    sync(Durable::Directories {
+        from: evidence.parent().unwrap(),
+        upto: dir,
+    })
+    .map_err(Error::other)?;
+    Ok(proof)
+}
+
+fn exercise(
+    dir: &Path,
+    tree: &Path,
+    verify: &Path,
+    key: &Subscription,
+    release: &Release,
+) -> io::Result<()> {
+    let proof: Proof = run_adapter(dir, tree, verify, key, release, "exercise")?;
+    require(
+        proof.subscription == *key
+            && proof.generation == release.generation
+            && proof.loaded == release.digest
+            && proof.passed == release.checks,
+        "kit exercise did not cover this selection",
+    )
+}
+
+/// One serialized pass. Publications use a different lock so the current
+/// activation can finish while newer generations arrive.
+pub fn reconcile(root: &Path, verify: &Path, key: &Subscription) -> io::Result<Observation> {
+    validate_worker(root, verify)?;
+    let dir = key.dir(root)?;
+    let _writer = lock(&dir.join("installation.lock"))?;
+    let path = dir.join("selection.json");
+    let target = desired(&dir, key)?;
+    let mut local = selection(&dir)?;
+    let resumed = local.active != local.exercised;
+    let release = if resumed {
+        local
+            .active
+            .clone()
+            .ok_or_else(|| Error::other("missing selection"))?
+    } else {
+        target.release.clone()
+    };
+    release.validate(key, &read(&dir.join("policy.json"))?)?;
+    require(
+        release.generation <= target.release.generation
+            && (release.generation != target.release.generation || release == target.release)
+            && local
+                .exercised
+                .as_ref()
+                .is_none_or(|old| old.generation < release.generation || old == &release),
+        "selection and target do not agree",
+    )?;
+
+    let cache = root.join("releases");
+    let source = root.join("registry").join(&key.kit).join(&release.digest);
+    let tree = match bundle::prepare(&source, &cache, &release.digest) {
+        Ok(tree) => tree,
+        Err(error) => {
+            local.failed = Some(release.generation);
+            if resumed {
+                local.active.clone_from(&local.exercised);
+                local.activated_at = None;
+            }
+            save(&path, &local)?;
+            return Err(error);
+        }
+    };
+    if local.exercised.as_ref() == Some(&release) && local.failed.is_none() {
+        return report(key, &target, &local);
+    }
+    if !resumed {
+        local.installed = Some(release.clone());
+        save(&path, &local)?;
+        local.previous.clone_from(&local.active);
+        local.active = Some(release.clone());
+        local.activated_at = Some(rfc3339(SystemTime::now()));
+        save(&path, &local)?;
+    }
+    // A crash while the probe runs leaves an unconfirmed selection. The
+    // next pass exercises it again before looking at any newer release.
+    if let Err(error) = exercise(&dir, &tree, verify, key, &release) {
+        local.active.clone_from(&local.exercised);
+        local.activated_at = None;
+        local.failed = Some(release.generation);
+        save(&path, &local)?;
+        return Err(error);
+    }
+    local.used = None;
+    local.exercised = Some(release);
+    local.exercised_at = Some(rfc3339(SystemTime::now()));
+    local.failed = None;
+    save(&path, &local)?;
+    inspect(root, key)
+}
+
+/// Read back an operation the campaign has already performed. Do not hold up
+/// activation while the adapter finds the operation in the campaign record.
+pub fn observe(root: &Path, reader: &Path, key: &Subscription) -> io::Result<Observation> {
+    validate_worker(root, reader)?;
+    let dir = key.dir(root)?;
+    let snapshot = selection(&dir)?;
+    let release = snapshot
+        .exercised
+        .as_ref()
+        .ok_or_else(|| Error::other("no exercised release"))?;
+    let tree = verify_selection(root, &dir, key, Some(release))?;
+    let usage: Usage = run_adapter(&dir, &tree, reader, key, release, "observe")?;
+    let _writer = lock(&dir.join("installation.lock"))?;
+    let mut local = selection(&dir)?;
+    require(
+        local.exercised == snapshot.exercised
+            && local.active == local.exercised
+            && usage.subscription == *key
+            && usage.generation == release.generation
+            && usage.loaded == release.digest
+            && name(&usage.operation)
+            && release.checks.contains(&usage.capability)
+            && parse_rfc3339(&usage.observed_at).is_some_and(|t| t <= SystemTime::now())
+            && local
+                .exercised_at
+                .as_ref()
+                .is_some_and(|at| *at <= usage.observed_at)
+            && local
+                .used
+                .as_ref()
+                .is_none_or(|last| last.observed_at <= usage.observed_at),
+        "operation does not match the exercised release",
+    )?;
+    if local.used.as_ref() != Some(&usage) {
+        local.used = Some(usage);
+        save(&dir.join("selection.json"), &local)?;
+    }
+    report(key, &desired(&dir, key)?, &local)
+}

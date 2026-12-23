@@ -1,0 +1,157 @@
+# Continuous kit adoption
+
+A publisher releases a complete tree. Each subscribed campaign has one desired
+generation. A Temporal workflow starts an attempt on notification, finishes an
+attempt already underway and then takes the latest compatible generation.
+The workflow uses the deployment queue. Dashboard workers keep their own queue.
+
+## What a campaign provides once
+
+Use one store per Temporal namespace. Every deployment worker polling that queue
+must see the same store, including the same locks and absolute paths, and run
+the same trusted verifier. A host with its own cache and subscriptions uses its
+own namespace. This version relies on the publisher to transfer the artifact to
+each store and retry a failed delivery. There is no cross-host file service here.
+
+Give the service account a real private directory on a filesystem with atomic
+rename, file locks and directory sync. The account and adapters are trusted.
+Keep the registry, cache and subscription records under that account alone.
+The publisher accepts approved releases only. A digest detects a changed tree.
+It gives no permission to run it. Put the trusted verifier and ordinary job
+reader outside the store. They must be executable files owned by the account.
+Keep jobs, campaign settings, checkpoints, mutable state and logs outside the
+release. The tool never modifies those inputs.
+
+A campaign chooses a contract and mandatory checks before subscribing. Names
+contain only ASCII letters, digits, underscores and hyphens, up to 96 bytes.
+Use one physical absolute path for the root and each adapter, without symlinks.
+Use the existing local stack or a configured namespace. Export
+`TEMPORAL_ADDRESS` and `TEMPORAL_NAMESPACE` as for the dashboard worker.
+For a new subscription named `sample/editor` run the following once.
+
+```sh
+umask 077
+mkdir -p "$ROOT/subscriptions/sample/editor"
+printf '%s\n' '{"contract":"v1","checks":["read"]}' >"$ROOT/subscriptions/sample/editor/policy.json"
+factory-runtime kit notify sample editor
+```
+
+The first notice starts the workflow even before a release exists. It retries
+inspection on its timer. Run the deployment worker under the same process
+management as other workers.
+
+```sh
+factory-runtime kit worker "$ROOT" "$VERIFY"
+```
+
+
+## One call per release
+
+Finish the build before computing its digest. Keep the source unchanged until
+publication finishes. Include programs, prompts and runtime dependencies.
+The adapter checks that the programs work together. A tree may contain files
+and directories only. The digest covers names, contents, empty directories
+and whether each regular file is executable.
+
+```sh
+digest=$(factory-runtime kit digest "$TREE")
+jq -n --arg digest "$digest" --arg now "$(date -u +%FT%T.000Z)" \
+  '{kit:"editor",contract:"v1",generation:1,digest:$digest,
+    ready_at:$now,checks:["read"]}' >"$FILE"
+factory-runtime kit deliver "$ROOT" "$TREE" "$FILE"
+```
+
+Use the actual ready time in UTC with three fractional digits. Keep this file
+for retries. Deliver seals one copy under `registry/KIT/DIGEST`, records the
+desired version for each subscriber, and sends notices. A nonzero exit can
+mean partial delivery. Retry the same file and tree. A duplicate publication
+is harmless. A new generation must exceed the previous one and retain all
+previous checks. A conflicting reuse of a generation is refused.
+
+A subscriber that rejects the contract keeps its prior target. The publisher
+must keep this refusal outstanding and send the incompatible change to its
+owner. Check the contract before changing state. Breaking migrations,
+supervisor replacement, and campaign-specific permissions remain separate
+operations. A release that requires earlier migrations cannot skip them.
+
+For a single staged release, `kit publish ROOT CAMPAIGN KIT FILE` writes
+one target and `kit notify CAMPAIGN KIT` starts or wakes its workflow. Every
+started workflow checks again after 30 seconds even without a notice. Workflow
+history continues in a new run after 512 events or an earlier server suggestion.
+
+## Selection and use
+
+```sh
+factory-runtime kit inspect "$ROOT" sample editor
+pin=$(factory-runtime kit resolve "$ROOT" sample editor) || exit 1
+"$pin/bin/editor" "$job"
+factory-runtime kit observe "$ROOT" "$READER" sample editor
+```
+
+Resolve once at each job or instruction boundary. Keep the returned absolute
+path for the lifetime of that operation. An existing job can finish on its
+original tree. Keep the old trees while any such job exists. If resolve fails,
+keep new work queued and check the subscription before retrying.
+
+Inspect reports the desired generation, the copy installed in the host cache,
+the active selection, the previous version and the last successful exercise.
+An active generation awaiting its exercise is provisional. The selection
+stays paused until the verifier passes. A missing build or a failed check
+blocks new work on this subscription. On a failed check the previous
+exercised version is selected again. Existing pins remain usable. If a
+compatible publication is still outstanding ten minutes after the earliest
+unserved publication, resolution also stops. A new publication cannot restart
+that clock. A later successful exercise clears the pause on this subscription.
+Other campaign holds still apply.
+
+The worker verifies the sealed tree before and after each exercise. On
+interruption, the next pass checks the existing selection and repeats any
+unfinished exercise before taking newer work. Run
+`kit reconcile ROOT VERIFY CAMPAIGN KIT` for the same single pass offline.
+It returns zero only when the current target has passed.
+
+## Adapter contract
+
+Each trusted command receives two paths, an instruction file and the path to
+write its JSON evidence file. It has 45 seconds. It must tolerate a repeated
+call, wait for its own children, return zero only on success, and keep all
+exercise outputs separate from campaign data. The instruction has these fields.
+
+```json
+{"subscription":{"campaign":"sample","kit":"editor"},"generation":1,
+ "tree":"/store/releases/DIGEST","checks":["read"],"purpose":"exercise"}
+```
+
+The verifier invokes the selected operation with an isolated input. It must
+independently check the executable or instructions it consumed and the
+result. Echoing the request cannot establish what ran. The evidence names
+the exact subscription, generation, digest and all checks passed.
+
+```json
+{"subscription":{"campaign":"sample","kit":"editor"},"generation":1,
+ "loaded":"DIGEST","passed":["read"]}
+```
+
+The reader receives the same form with purpose `observe`. It reads the
+ordinary job's result, including the identity of the code actually loaded.
+It must fail when the result is absent, stale or from the exercise. The reader
+runs no product job. Its evidence adds the job id, capability and observed
+time. Use the actual lowercase SHA-256 in place of `DIGEST` throughout.
+
+```json
+{"subscription":{"campaign":"sample","kit":"editor"},"generation":1,
+ "loaded":"DIGEST","capability":"read","operation":"job-7",
+ "observed_at":"2026-12-23T12:34:56.789Z"}
+```
+
+Inspect shows the last matching ordinary receipt in `used`. A successful
+exercise alone leaves it empty. A job from an older generation cannot claim
+use of a newer one, even if they have the same tree. Bind any finding to the
+receipt, observed version, capability and failure signature. When a newer
+correction is outstanding, finish its deployment and obtain a new observation
+before opening duplicate work.
+
+For the transition from isolated exercises to a live campaign, follow the
+factory's [adoption requirements](ADOPTION.md). The model assumes a trusted
+adapter and a durable store. A loss of that store requires restoring the
+campaign's complete records. The Temporal history does not recreate its files.

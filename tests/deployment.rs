@@ -1,0 +1,323 @@
+//! The ordinary installer and its caller, with no server. The probe runs the
+//! selected executable. Its output names the checks that executable supports.
+
+mod common;
+
+use common::TempDir;
+use factory_runtime::deployment::Observation;
+use factory_runtime::update::rfc3339;
+use serde_json::{json, Value};
+use std::fs::{self, Permissions};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, SystemTime};
+
+const READ: &[&str] = &["read"];
+const BOTH: &[&str] = &["read", "write"];
+const VERIFY: &str = r#"#!/bin/sh
+set -eu
+tree=$(jq -er 'select(.purpose == "exercise") | .tree' "$1")
+passed=$("$tree/run")
+echo "$passed" >> "$(dirname "$0")/calls"
+jq --argjson passed "$passed" '
+  {subscription, generation, loaded:(.tree | split("/") | last), passed:$passed}
+  | FILTER' "$1" > "$2"
+"#;
+
+fn executable(path: &Path, script: &str) {
+    fs::write(path, script).unwrap();
+    fs::set_permissions(path, Permissions::from_mode(0o700)).unwrap();
+}
+
+struct Campaign {
+    temp: TempDir,
+    root: PathBuf,
+}
+
+impl Campaign {
+    fn new() -> Self {
+        let temp = TempDir::new();
+        let root = temp.path().canonicalize().unwrap().join("store");
+        let subscription = root.join("subscriptions/sample/editor");
+        fs::create_dir_all(&subscription).unwrap();
+        for dir in [&root, &subscription] {
+            fs::set_permissions(dir, Permissions::from_mode(0o700)).unwrap();
+        }
+        fs::write(
+            subscription.join("policy.json"),
+            r#"{"contract":"v1","checks":["read"]}"#,
+        )
+        .unwrap();
+        let campaign = Self { temp, root };
+        campaign.verifier(".");
+        campaign
+    }
+
+    fn verifier(&self, filter: &str) {
+        executable(
+            &self.root.with_file_name("verify"),
+            &VERIFY.replace("FILTER", filter),
+        );
+    }
+
+    fn command(&self, action: &str, expected: i32) -> String {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_factory-runtime"));
+        cmd.args(["kit", action]);
+        if action == "digest" {
+            cmd.arg(self.root.join("source"));
+        } else {
+            cmd.arg(&self.root);
+            if matches!(action, "reconcile" | "observe") {
+                cmd.arg(self.root.with_file_name("verify"));
+            }
+            cmd.args(["sample", "editor"]);
+            if action == "publish" {
+                cmd.arg(self.temp.path().join("release"));
+            }
+        }
+        let output = cmd.output().unwrap();
+        assert_eq!(output.status.code(), Some(expected), "{cmd:?}: {output:?}");
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .trim_end()
+            .to_owned()
+    }
+
+    fn release(&self, generation: u64, checks: &[&str]) -> Value {
+        let source = self.root.join("source");
+        fs::create_dir(&source).unwrap();
+        let supported = json!(checks);
+        executable(
+            &source.join("run"),
+            &format!("#!/bin/sh\necho '{supported}'\n"),
+        );
+        let digest = self.command("digest", 0);
+        let registry = self.root.join("registry/editor");
+        fs::create_dir_all(&registry).unwrap();
+        fs::rename(source, registry.join(&digest)).unwrap();
+        json!({"kit":"editor","contract":"v1","generation":generation,"digest":digest,
+               "checks":supported,"ready_at":rfc3339(SystemTime::now())})
+    }
+
+    fn publish(&self, release: &Value, expected: i32) {
+        self.temp.write("release", &release.to_string());
+        self.command("publish", expected);
+    }
+
+    fn inspect(&self) -> Observation {
+        serde_json::from_str(&self.command("inspect", 0)).unwrap()
+    }
+}
+
+impl Drop for Campaign {
+    fn drop(&mut self) {
+        // Allow TempDir to remove the read-only copies of the one-file releases.
+        for cache in ["releases", "registry/editor"] {
+            let Ok(entries) = fs::read_dir(self.root.join(cache)) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let _ = fs::set_permissions(entry.path(), Permissions::from_mode(0o700));
+            }
+        }
+    }
+}
+
+#[test]
+fn publishing_keeps_one_cumulative_target() {
+    let c = Campaign::new();
+    let current = c.release(3, BOTH);
+    c.publish(&current, 0);
+    c.publish(&current, 0);
+    for (generation, field, value) in [
+        (2, "checks", json!(BOTH)),
+        (3, "digest", json!("a".repeat(64))),
+        (4, "checks", json!(READ)),
+        (4, "contract", json!("v2")),
+        (4, "ready_at", json!("2021-02-29T00:00:00.000Z")),
+        (4, "ready_at", json!("2999-01-01T00:00:00.000Z")),
+    ] {
+        let mut other = current.clone();
+        other["generation"] = json!(generation);
+        other[field] = value;
+        c.publish(&other, 1);
+    }
+    let pending = c.inspect();
+    assert_eq!(pending.desired, 3);
+    assert_eq!(pending.installed, None);
+    assert!(pending.paused);
+    c.command("resolve", 1);
+    c.command("reconcile", 0);
+    assert!(c.inspect().ready());
+}
+
+#[test]
+fn a_new_target_does_not_restart_the_ten_minute_clock() {
+    let c = Campaign::new();
+    let mut release = c.release(1, READ);
+    let now = SystemTime::now();
+    release["ready_at"] = json!(rfc3339(now - Duration::from_secs(1500)));
+    c.publish(&release, 0);
+    c.command("reconcile", 0);
+    let overdue = rfc3339(now - Duration::from_secs(601));
+    release["generation"] = json!(2);
+    release["ready_at"] = json!(overdue);
+    c.publish(&release, 0);
+    release["generation"] = json!(3);
+    release["ready_at"] = json!(rfc3339(now));
+    c.publish(&release, 0);
+    let pending = c.inspect();
+    assert_eq!(pending.oldest, overdue);
+    assert!(pending.paused);
+    c.command("resolve", 1);
+    c.command("reconcile", 0);
+    assert_eq!(c.inspect().exercised, Some(3));
+    c.command("resolve", 0);
+}
+
+fn run_pin(path: &str) -> Value {
+    let result = Command::new(Path::new(path).join("run")).output().unwrap();
+    assert!(result.status.success());
+    serde_json::from_slice(&result.stdout).unwrap()
+}
+
+#[test]
+fn only_a_matching_exercise_releases_new_calls_and_old_pins_stay_valid() {
+    let c = Campaign::new();
+    let first = c.release(1, READ);
+    c.publish(&first, 0);
+    c.command("reconcile", 0);
+    c.command("reconcile", 0);
+    let calls = c.temp.path().join("calls");
+    assert_eq!(fs::read_to_string(&calls).unwrap(), "[\"read\"]\n");
+    let old = c.command("resolve", 0);
+    c.publish(&c.release(2, BOTH), 0);
+    assert_eq!(c.command("resolve", 0), old);
+    for wrong in [
+        ".generation = 1",
+        ".subscription.campaign = \"other\"",
+        &format!(".loaded = {}", first["digest"]),
+        ".passed = [\"read\", \"other\"]",
+    ] {
+        c.verifier(wrong);
+        c.command("reconcile", 1);
+        let failed = c.inspect();
+        assert_eq!(failed.failed, Some(2));
+        assert_eq!(failed.installed, Some(2));
+        assert_eq!(failed.active, Some(1));
+        assert_eq!(failed.exercised, Some(1));
+        assert!(failed.paused);
+        c.command("resolve", 1);
+    }
+    c.verifier(".");
+    c.command("reconcile", 0);
+    let ready = c.inspect();
+    assert!(ready.ready());
+    assert_eq!(ready.previous, Some(1));
+    assert_eq!(ready.failed, None);
+    assert_eq!(run_pin(&c.command("resolve", 0)), json!(BOTH));
+    assert_eq!(run_pin(&old), json!(READ));
+}
+
+#[test]
+fn an_exercise_and_a_path_do_not_prove_ordinary_use() {
+    let c = Campaign::new();
+    let first = c.release(1, READ);
+    c.publish(&first, 0);
+    c.command("reconcile", 0);
+    let pin = c.command("resolve", 0);
+    assert!(c.inspect().used.is_none());
+
+    // This caller consults its own old job record. Neither the selection
+    // request nor its generation is sufficient to generate a record.
+    let reader = r#"#!/bin/sh
+set -eu
+jq -e '.purpose == "observe"' "$1" >/dev/null
+cat "$(dirname "$0")/last-operation" > "$2"
+"#;
+    executable(&c.root.with_file_name("verify"), reader);
+    c.command("observe", 1);
+    assert_eq!(run_pin(&pin), json!(READ));
+    let receipt = json!({"subscription":{"campaign":"sample","kit":"editor"},
+        "generation":1,"loaded":first["digest"],"capability":"read","operation":"task-1",
+        "observed_at":rfc3339(SystemTime::now())});
+    for (field, value) in [
+        ("observed_at", json!("2000-01-01T00:00:00.000Z")),
+        ("capability", json!("write")),
+        ("loaded", json!("e".repeat(64))),
+        ("generation", json!(2)),
+    ] {
+        let mut wrong = receipt.clone();
+        wrong[field] = value;
+        c.temp.write("last-operation", &wrong.to_string());
+        c.command("observe", 1);
+        assert!(c.inspect().used.is_none());
+    }
+    c.temp.write("last-operation", &receipt.to_string());
+    c.command("observe", 0);
+    assert_eq!(c.inspect().used.unwrap().operation, "task-1");
+    c.verifier(".");
+    c.publish(&c.release(2, BOTH), 0);
+    c.command("reconcile", 0);
+    executable(&c.root.with_file_name("verify"), reader);
+    c.command("observe", 1);
+    assert!(c.inspect().used.is_none());
+}
+
+#[test]
+fn one_publication_reaches_compatible_campaigns_and_reports_each_refusal() {
+    use factory_runtime::deployment::distribute;
+    use std::collections::BTreeMap;
+    let c = Campaign::new();
+    let release = c.release(4, BOTH);
+    let source = c.root.join("source");
+    let registry = c
+        .root
+        .join("registry/editor")
+        .join(release["digest"].as_str().unwrap());
+    fs::rename(&registry, &source).unwrap();
+    let file = c.temp.write("release", &release.to_string());
+    let subscriptions = c.root.join("subscriptions");
+    for (name, contract) in [
+        ("second/editor", "v1"),
+        ("third/editor", "other"),
+        ("fourth/other", "v1"),
+    ] {
+        let dir = subscriptions.join(name);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("policy.json"),
+            json!({"contract":contract,"checks":READ}).to_string(),
+        )
+        .unwrap();
+    }
+    for _ in 0..2 {
+        let deliveries: BTreeMap<_, _> = distribute(&c.root, &source, &file)
+            .unwrap()
+            .into_iter()
+            .map(|(key, result)| (key.campaign, result.is_ok()))
+            .collect();
+        assert_eq!(
+            deliveries,
+            BTreeMap::from([
+                ("sample".to_string(), true),
+                ("second".to_string(), true),
+                ("third".to_string(), false)
+            ])
+        );
+    }
+    assert!(!subscriptions.join("third/editor/desired.json").exists());
+    let first = fs::read(subscriptions.join("sample/editor/desired.json")).unwrap();
+    assert_eq!(
+        first,
+        fs::read(subscriptions.join("second/editor/desired.json")).unwrap()
+    );
+    executable(&source.join("run"), "#!/bin/sh\nexit 1\n");
+    c.command("reconcile", 0);
+    assert_eq!(run_pin(&c.command("resolve", 0)), json!(BOTH));
+    let active = c.command("resolve", 0);
+    fs::set_permissions(&active, Permissions::from_mode(0o700)).unwrap();
+    c.command("resolve", 1);
+    c.command("inspect", 1);
+}

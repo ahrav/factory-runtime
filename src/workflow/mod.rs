@@ -70,12 +70,14 @@
 
 mod activities;
 mod allocation;
+mod deployment;
 mod room;
 
 pub use activities::Activities;
 pub use allocation::{
     read_allocation, send_change, Allocation, Change, Standing, ALLOCATION_ID, ALLOCATION_QUEUE,
 };
+pub use deployment::{notify, DeploymentActivities, ReconcileDeployment, DEPLOYMENT_QUEUE};
 pub use room::{door, moves, room};
 
 use std::error::Error;
