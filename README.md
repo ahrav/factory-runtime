@@ -612,7 +612,10 @@ it; where such a directory holds no default ACL of its own, a request file that 
 whose ACL cannot be asked for, lends its owner's bits alone there. Where the directory that is asked
 cannot be looked at, the owner's bits alone are lent. To share the entries, the owner gives
 the request file the mode bits to lend, with no ACL on it or with a default ACL on the directory in
-which they are made, or sets the entries' modes afterwards. A
+which they are made, or sets the entries' modes afterwards.
+The ACLs meant are the POSIX ones that the file system shows as the attributes
+`system.posix_acl_access` and `system.posix_acl_default`. One of another kind is not seen, and
+[The record](#the-record) says what an operator does there. A
 mode to be handed that lacks owner `rwx` for a
 directory the worker creates in, or owner read for a file it reads back, as the umask 0200, 0100
 or 0400 of its thread leaves it, fails the operation ahead of that entry, with the path, the mode
