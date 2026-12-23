@@ -9,6 +9,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 fn command<S: AsRef<OsStr>>(args: &[S]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_factory-runtime"));
@@ -34,6 +35,7 @@ const USAGE: &str = "usage:
   factory-runtime next --from <dir> [--at <time>]
   factory-runtime allocate --file <f> --expect <n>
   factory-runtime allocation --out <file>
+  factory-runtime updates [--prefix <text>]
   factory-runtime --help
   factory-runtime --version
 The server is the one TEMPORAL_ADDRESS names, in the namespace TEMPORAL_NAMESPACE names; the
@@ -46,8 +48,8 @@ heartbeat each second and a heartbeat timeout, counted from the last heartbeat t
 recorded, of 30 seconds for an application and of 3 for an install or a read,
 each run for up to 60 seconds; the
 worker sends SIGKILL to the process group of a run that reaches its 60 seconds, less what earlier
-makings of its attempt took, and of a run whose command ends, and waits with no deadline for its own
-process alone, SIGCHLD ignored or not. Behind a run that failed, the next of its kind starts 1 second
+makings of its attempt and an application's take of its hold took, and of a run whose command ends,
+and waits with no deadline for its own process alone, SIGCHLD ignored or not. Behind a run that failed, the next of its kind starts 1 second
 later, and 2 seconds behind the second such failure; a read that states no finding counts as failed,
 so an update over a target that shows a change up to about 3 seconds late completes on a later read.
 Behind an application that failed or whose end the update did
@@ -94,6 +96,10 @@ where it still stands at n, no connection came or no value came in 15 seconds, a
 it stands at another version, at n+1 with other limits, or has ended, and where the server holds
 no such namespace.
 allocation: writes the allocation's read-out, and waits up to 15 seconds for one.
+updates: prints one JSON line for each open update of the namespace, or for each whose id begins
+with <text>, and then a last line with their count, without which the lines are a part of them. It
+asks the engine alone, so it needs no worker. It ends at 3 where a call got no answer in 15 seconds
+or was refused for its rate.
 ";
 
 fn request(from: &str, to: &str) -> (TempDir, String) {
@@ -361,6 +367,57 @@ fn request_refuses_an_id_whose_instruction_stands_beside_the_result() {
     assert!(stderr.contains(&named), "{stderr}");
 }
 
+/// Where `request` cannot look for a standing instruction of its id, it ends at 3 ahead of any
+/// connection, with the path and the system's error, and starts nothing: at `assignments` where
+/// the directory cannot be listed, and at the candidate where an owner's directory in it takes no
+/// search. A tree that does not stand and a regular file beside the owners' directories, under
+/// which no instruction can stand, pass that look: the command goes on to its connection and
+/// names the variable that is not set. Rejects a failed look read as no instruction, behind which
+/// `request` starts an update of an id whose earlier instruction would have an owner answer for
+/// this change (issue 147, C19), and a look that refuses every tree but a whole one.
+#[test]
+fn request_refuses_an_id_whose_instructions_cannot_be_looked_up() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, file) = request(r#""ada""#, r#""ada""#);
+    let assignments = dir.path().join("assignments");
+    let owner = assignments.join("noor");
+    let unset = |case: &str| {
+        let output = run(&["request", &file]);
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert_eq!(output.status.code(), Some(3), "{case}");
+        assert!(stderr.contains("TEMPORAL_ADDRESS"), "{case}: {stderr}");
+    };
+    unset("no tree");
+    fs::create_dir_all(&owner).expect("lay an owner's directory");
+    dir.write("assignments/notes", "a file of the operator's\n");
+    unset("a file beside the owners'");
+    let server = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
+    server
+        .set_nonblocking(true)
+        .expect("a listener that does not wait");
+    let address = server.local_addr().expect("its address").to_string();
+    let candidate = owner.join("dashboard-update-1.md");
+    for (closed, mode, named) in [
+        (&assignments, 0o300, &assignments),
+        (&owner, 0o600, &candidate),
+    ] {
+        fs::set_permissions(closed, fs::Permissions::from_mode(mode)).expect("close it");
+        let denied =
+            fs::read_dir(named).is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied);
+        let output = denied.then(|| run_at(&address, &["request", &file]));
+        fs::set_permissions(closed, fs::Permissions::from_mode(0o700)).expect("open it");
+        let Some(output) = output else {
+            eprintln!("mode {mode:o} binds nothing here: case passed over");
+            return;
+        };
+        assert!(server.accept().is_err(), "request connected to the server");
+        assert_eq!(output.status.code(), Some(3));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let line = format!("factory-runtime: {}: Permission denied", named.display());
+        assert!(stderr.starts_with(&line), "{stderr}");
+    }
+}
+
 /// An entry at the hold's path that reads as no hold is named, with what it is not, ahead of any
 /// connection: a file of other bytes, and another request's result under `holds/result.json/`,
 /// which stays. Rejects advice to remove the entry whatever it is.
@@ -537,17 +594,18 @@ fn a_misuse_is_named_on_the_last_line_behind_the_usage() {
         "sh",
         "verify.sh",
     ];
-    let cases: [(Vec<&OsStr>, &str); 16] = [
+    let updates = "updates takes [--prefix <text>]";
+    let cases: [(Vec<&OsStr>, &str); 20] = [
         (vec![], "no command was given"),
         (
             vec![OsStr::new("deliver")],
             "`deliver` is none of the commands worker, request, answer, transfer, record, export, \
-             next, allocate and allocation",
+             next, allocate, allocation and updates",
         ),
         (
             vec![OsStr::new("de\nliver")],
             "`de\\nliver` is none of the commands worker, request, answer, transfer, record, \
-             export, next, allocate and allocation",
+             export, next, allocate, allocation and updates",
         ),
         (vec![not_utf8], "an argument is not UTF-8 text"),
         (unquoted.map(OsStr::new).to_vec(), worker),
@@ -593,6 +651,18 @@ fn a_misuse_is_named_on_the_last_line_behind_the_usage() {
                 .to_vec(),
             "next takes --from <dir> [--at <time>]",
         ),
+        (words("updates --prefix"), updates),
+        (words("updates north_"), updates),
+        // `%` stands for any text in a store's comparison, and no text begins every id.
+        (
+            words("updates --prefix north%"),
+            "--prefix: field `prefix`: expected ASCII letters, digits, - and _ alone, found \
+             \"north%\"",
+        ),
+        (
+            ["updates", "--prefix", ""].map(OsStr::new).to_vec(),
+            "--prefix: field `prefix`: expected ASCII letters, digits, - and _ alone, found \"\"",
+        ),
         (
             ["--help", "extra"].map(OsStr::new).to_vec(),
             "the call for help takes no argument",
@@ -629,6 +699,7 @@ fn each_listed_command_is_one_the_binary_takes() {
         "next",
         "allocate",
         "allocation",
+        "updates",
     ] {
         let output = run(&[word, "--mistyped", "x"]);
         assert_eq!(output.status.code(), Some(2), "{word}");
@@ -695,12 +766,16 @@ fn the_version_is_told_ahead_of_the_runtimes_start() {
     assert!(misuse.stderr.starts_with(b"usage:"), "{misuse:?}");
 }
 
-/// The two options of `worker` and of `answer` are taken in either order: each command goes on
+/// The two options of `worker` and of `answer` are taken in either order, and `updates` with its
+/// option, of every kind of character that an id holds, or without: each command goes on
 /// to the connection, which the unset address ends at status 1. Rejects a command that takes
-/// the options in the usage's order alone, which ends at status 2.
+/// the options in the usage's order alone, which ends at status 2, and a prefix's rule narrower
+/// than an id's.
 #[test]
 fn the_options_of_a_command_are_taken_in_either_order() {
-    let cases: [&[&str]; 6] = [
+    let cases: [&[&str]; 8] = [
+        &["updates"],
+        &["updates", "--prefix", "_North-1"],
         &["worker", "--apply", "true", "--verify", "true"],
         &["worker", "--verify", "true", "--apply", "true"],
         &["answer", "--request", "an-id", "--as", "ada"],
@@ -801,8 +876,9 @@ fn request_refuses_a_file_far_above_the_texts_bound_with_no_read_of_it_whole() {
 
 /// An unknown word prints the usage at status 2, and the usage names every command the binary
 /// takes, once each, in this order: the commands of issue 22, the transfer of issue 28, the export
-/// of issue 51, the reader of issue 40 and the allocation's two commands of issue 102, and then the
-/// calls for help and for the version. Rejects a usage that leaves out a command a merge brought.
+/// of issue 51, the reader of issue 40, the allocation's two commands of issue 102 and the read of
+/// the open updates of issue 191, and then the calls for help and for the version. Rejects a usage
+/// that leaves out a command a merge brought.
 #[test]
 fn an_unknown_subcommand_prints_the_usage_and_ends_at_status_2() {
     let output = run(&["deliver"]);
@@ -824,6 +900,7 @@ fn an_unknown_subcommand_prints_the_usage_and_ends_at_status_2() {
         "next",
         "allocate",
         "allocation",
+        "updates",
         "--help",
         "--version",
     ];
@@ -950,6 +1027,62 @@ fn worker_refuses_a_holders_file_it_cannot_read_at_its_start() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(stderr.contains(named) && stderr.contains(file), "{stderr}");
         assert!(!stderr.contains("TEMPORAL_"), "{stderr}");
+    }
+}
+
+/// A worker whose umask takes off an owner bit that the runtime needs on its own entries ends at
+/// status 1 at its start, with one line that names the umask and the bits, and makes no
+/// connection to a server that listens; under 0022 and 0077 it goes on and connects. Each umask
+/// is set in a shell that becomes the worker. Rejects a worker that starts under 0200, where a
+/// laying and a reply meet a refused mode at every attempt, a reply with no end (issue 107); a
+/// check of the owner's write bit alone; and one that refuses a umask of group and other bits.
+#[test]
+fn a_worker_whose_umask_takes_an_owner_bit_ends_at_its_start_with_no_connection() {
+    // Whether a worker under `umask` connected to a server of its own, inside 20 seconds and
+    // ahead of its end, and how it ended, by its own end or the case's kill behind that.
+    let started = |umask: &str| {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
+        let waits = server.set_nonblocking(true);
+        waits.expect("a listener that does not wait");
+        let mut worker = Command::new("sh")
+            .args(["-c", r#"umask "$1" && shift && exec "$@""#, "sh", umask])
+            .arg(env!("CARGO_BIN_EXE_factory-runtime"))
+            .args(["worker", "--apply", "sh a", "--verify", "sh v"])
+            .env("TEMPORAL_ADDRESS", server.local_addr().unwrap().to_string())
+            .env("TEMPORAL_NAMESPACE", "default")
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("start the worker");
+        let until = Instant::now() + Duration::from_secs(20);
+        let mut ended = false;
+        let mut connected = false;
+        while !connected && !ended && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+            ended = worker.try_wait().expect("look at the worker").is_some();
+            connected = server.accept().is_ok();
+        }
+        let _ = worker.kill();
+        (
+            connected,
+            worker.wait_with_output().expect("the worker's end"),
+        )
+    };
+    for (umask, bits) in [("0200", "0200"), ("0500", "0500"), ("0777", "0700")] {
+        let (connected, output) = started(umask);
+        assert!(!connected, "{umask}: the worker connected");
+        assert_eq!(output.status.code(), Some(1), "{umask}");
+        let line = format!(
+            "factory-runtime: the worker's umask {umask} takes the owner's bits {bits} off the \
+             files and directories it creates: start it under one that leaves them, as 0022 or \
+             0077\n"
+        );
+        assert_eq!(String::from_utf8_lossy(&output.stderr), line, "{umask}");
+    }
+    for umask in ["0022", "0077"] {
+        let (connected, output) = started(umask);
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(connected, "{umask}: the worker made no connection: {said}");
     }
 }
 

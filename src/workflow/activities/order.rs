@@ -11,7 +11,8 @@
 //!
 //! What these tests claim: that each sync was called, in that order, ahead of the function's
 //! return, and that a failed sync fails the function. They claim nothing of the disk behind a
-//! loss of power; no test cuts power.
+//! loss of power; no test cuts power. The eight assignment and reply sequences call the inner
+//! writers directly; they do not check the activity order through the hold take and release.
 
 use super::ends::reported_by;
 use super::*;
@@ -20,19 +21,15 @@ use crate::update::Outcome;
 use serde_json::{json, Value};
 use std::os::unix::fs::MetadataExt;
 
-/// A directory of its own under the system's temporary directory, removed on drop.
-struct Fixture(PathBuf);
+/// A directory of its own under the system's temporary directory, removed on drop: it is the first
+/// of its names that this call creates.
+pub(super) struct Fixture(pub(super) PathBuf);
 
 impl Fixture {
-    fn new(name: &str) -> Fixture {
+    pub(super) fn new(name: &str) -> Fixture {
         let base = std::path::absolute(std::env::temp_dir()).unwrap();
         let dir = (0..)
-            .map(|n| {
-                base.join(format!(
-                    "factory-runtime-order-{}-{name}-{n}",
-                    std::process::id()
-                ))
-            })
+            .map(|n| base.join(format!("factory-runtime-order-{name}-{n}")))
             .find(|dir| match fs::create_dir(dir) {
                 Ok(()) => true,
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => false,
@@ -43,7 +40,7 @@ impl Fixture {
     }
 
     /// A request of id `update-7` whose result is `result`, read from a file in the fixture.
-    fn request(&self, result: &str) -> Request {
+    pub(super) fn request(&self, result: &str) -> Request {
         let path = self.0.join("request.json");
         let text = format!(
             r#"{{"version": 0, "id": "update-7", "scope": "reports", "responsibility": "board",
@@ -135,7 +132,7 @@ fn stage_within(
     let read_behind = std::cell::Cell::new(None);
     let read = |evidence| {
         read_behind.set(Some(recorder::noted()));
-        evidence
+        Ok(evidence)
     };
     let ended = run_stage(command, request, stage, None, "# Stage\n", limit, read);
     let calls = recorder::take();

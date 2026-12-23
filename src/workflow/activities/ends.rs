@@ -195,12 +195,14 @@ fn a_run_stopped_at_its_outputs_bound_ends_unknown() {
 /// A run that the runner lost behind its start, where its look at the command's end failed, the
 /// limit's timer did not start, its signal at the limit was refused and the command then ended, or
 /// the wait for its process failed, ends `unknown`, an install's and an application's by the
-/// applier's end and a read's by the stage's end alike, for the reason that names the loss: what
+/// applier's end and a read's by the stage's end alike, for the reason that names the loss, and so
+/// where the loss comes through the stage's own function, `staged`, from a run whose look at its
+/// command's end is refused (`waitid`, here with EPERM; issue 144, pull request 140's C34): what
 /// its command's group did and can still do to the target is not known, so behind such an
 /// application no further one may start. Rejects a
 /// lost run handed on with no details, which the record reads `failed`, behind which a read
 /// that finds the change absent starts a further application while the lost group writes (the
-/// window's ruling H).
+/// window's ruling H), and a stage that hands a loss on ahead of the two ends.
 #[test]
 fn a_run_the_runner_lost_ends_unknown() {
     let lost = || RunError::Lost(std::io::Error::from_raw_os_error(10));
@@ -217,6 +219,95 @@ fn a_run_the_runner_lost_ends_unknown() {
         read(Err(reported_by(read_by))),
         Read::Unknown(reason.to_owned())
     );
+    let (dir, request) = request_in_a_directory("lost");
+    let (command, limit) = (["true".to_owned()], ACTIVITY_TIMEOUT);
+    let (applied, verified) = refusing(&[(calls::WAITID, EPERM)], false, || {
+        let applied = run_applier(&command, &request, APPLY, None, "", limit);
+        let verified = run_stage(&command, &request, VERIFY, None, "", limit, reading);
+        (applied, verified)
+    });
+    fs::remove_dir_all(&dir).unwrap();
+    let applied = acted(applied.map_err(reported_by));
+    assert_eq!(applied, Acted::Unknown(reason.to_owned()));
+    let verified = read(verified.map_err(reported_by));
+    assert_eq!(verified, Read::Unknown(reason.to_owned()));
+}
+
+/// An attempt whose failure carries a report that does not decode ends not known, an install's
+/// or an application's and a read's alike, with the reason that the report could not be read:
+/// here a number, and for a read also a report of another kind, an application's failure. A
+/// failure with no details stays a failed end, and a verifier's reading that states `absent`
+/// stays that reading. Rejects a report that was not read taken for none, behind which the
+/// record counts the attempt `failed` and lets a further application start beside the first
+/// (issue 144, pull request 140's C35).
+#[test]
+fn a_report_that_does_not_decode_ends_unknown_and_no_report_stays_a_failure() {
+    let details = |details: Option<Acted>, number: Option<u32>| {
+        let failure = ApplicationFailure::builder("the attempt failed");
+        let failure = match number {
+            Some(number) => failure.details(number).build(),
+            None => failure.maybe_details(details).build(),
+        };
+        reported_by(ActivityError::application(failure))
+    };
+    let unread = "its report could not be read".to_owned();
+    let number = || details(None, Some(7));
+    assert_eq!(acted(Err(number())), Acted::Unknown(unread.clone()));
+    let other = details(Some(Acted::Failed(None)), None);
+    for ended in [number(), other] {
+        assert_eq!(read(Err(ended)), Read::Unknown(unread.clone()));
+    }
+    assert_eq!(acted(Err(details(None, None))), Acted::Failed(None));
+    assert_eq!(read(Err(details(None, None))), Read::Failed(None));
+    let absent = Reading {
+        revision: None,
+        found: Some("absent".to_owned()),
+        evidence: PathBuf::from("/evidence.md"),
+    };
+    let failure = ApplicationFailure::builder("the read failed").details(absent.clone());
+    let stated = reported_by(ActivityError::application(failure.build()));
+    assert_eq!(read(Err(stated)), Read::Failed(Some(absent)));
+}
+
+/// A read whose evidence cannot be read ends as a failed attempt that states nothing, behind the
+/// verifier's pass (status 0) and behind its failure (status 1) alike: the evidence passed the
+/// runner's check and its syncs, and is gone once the stage reads it. The message names its path.
+/// Where it stands, the failure's details decode as the reading. A failed run's message ends with
+/// its own failure, the status and the log, whether or not its evidence reads.
+/// Rejects a pass over evidence
+/// that the worker did not read, which completes the update behind a completed application,
+/// details of another form, over which an `absent` allows no further application, and a failed
+/// run that ends by the read's error alone, which names neither its status nor its log.
+#[test]
+fn a_read_whose_evidence_cannot_be_read_ends_failed_with_no_items() {
+    let gone = |evidence: PathBuf| {
+        fs::remove_file(&evidence).unwrap();
+        reading(evidence)
+    };
+    let script = "printf -- '- revision: r1\\n- found: absent\\n' >\"$2\"; exit ";
+    for (status, stands) in [(0, false), (1, false), (1, true)] {
+        let fixture = order::Fixture::new("unread");
+        let request = fixture.request("result.json");
+        let command = ["sh", "-c", &format!("{script}{status}"), "verify"].map(str::to_owned);
+        let read_by = if stands { reading } else { gone };
+        let (text, limit) = ("# Verify\n", ACTIVITY_TIMEOUT);
+        let ended = run_stage(&command, &request, VERIFY, None, text, limit, read_by);
+        let failed = reported_by(ended.expect_err("the read failed"));
+        let evidence = request.runs().join(VERIFY).join("attempt-1/evidence.md");
+        let names = why(&failed).starts_with(evidence.to_str().unwrap());
+        assert_eq!(names, !stands, "{status}: {}", why(&failed));
+        let log = evidence.with_file_name("output.log");
+        let own = "the process ended with exit status: 1; its output stands in";
+        let own = format!("{own} {}", log.display());
+        let keeps = why(&failed).ends_with(&own);
+        assert_eq!(keeps, status == 1, "{status}: {}", why(&failed));
+        let stated = stands.then(|| Reading {
+            revision: Some("r1".to_owned()),
+            found: Some("absent".to_owned()),
+            evidence,
+        });
+        assert_eq!(read(Err(failed)), Read::Failed(stated), "{status}");
+    }
 }
 
 /// At the bound, a laying's reason is the application failure's message under the timeout, or the
@@ -254,6 +345,7 @@ mod calls {
     pub const WAIT4: u32 = 260;
     pub const KILL: u32 = 129;
     pub const CLONE: u32 = 220;
+    pub const UNLINK: u32 = 35;
     pub const CLONE3: u32 = 435;
     pub const SECCOMP: i64 = 277;
 }
@@ -264,14 +356,17 @@ mod calls {
     pub const WAIT4: u32 = 61;
     pub const KILL: u32 = 62;
     pub const CLONE: u32 = 56;
+    pub const UNLINK: u32 = 87;
     pub const CLONE3: u32 = 435;
     pub const SECCOMP: i64 = 317;
 }
 
-/// The errors the filter returns: a refusal, no child, no resource, a bad argument, no call.
+/// The errors the filter returns: a refusal, no child, no resource, no access, a bad argument, no
+/// call.
 const EPERM: u32 = 1;
 const ECHILD: u32 = 10;
 const EAGAIN: u32 = 11;
+const EACCES: u32 = 13;
 const EINVAL: u32 = 22;
 const ENOSYS: u32 = 38;
 
@@ -653,6 +748,51 @@ fn a_run_lost_behind_its_start_is_made_once() {
         std::io::ErrorKind::PermissionDenied,
         "{error}"
     );
+}
+
+/// A start that the host refuses for want of a resource (`clone` refused here with EAGAIN) ends
+/// as such a refusal also where the runner cannot remove the attempt's output log (its removal
+/// refused with EACCES), and the riding-out makes the run again inside the same attempt: the
+/// second making, with no filter, starts the command, and the application ends `completed`. The
+/// log that stays holds, behind the runner's first line, the one line of the program and the
+/// reason, whose number the C library
+/// gives. Rejects a runner that reads the refusal as a command that cannot start, behind which
+/// the attempt ends `failed` with no command run (issue 144, round 1's C21).
+#[test]
+fn a_start_refused_for_want_of_a_resource_whose_log_stays_is_made_again() {
+    let (dir, _) = request_in_a_directory("log-stays");
+    let refused = [
+        (calls::CLONE3, ENOSYS),
+        (calls::CLONE, EAGAIN),
+        (calls::UNLINK, EACCES),
+    ];
+    let until = Instant::now() + Duration::from_secs(10);
+    let gone = || false;
+    let (mut makings, mut first) = (0, None);
+    let bound = Some(Bound { until, gone: &gone });
+    let ran = ridden(bound, ACTIVITY_TIMEOUT, |left| {
+        makings += 1;
+        let name = format!("log-{makings}");
+        let making = || run_in(&dir, &name, "echo done > \"$2\"", left);
+        if makings > 1 {
+            return making();
+        }
+        let ended = refusing(&refused, false, making);
+        first = Some(format!("{ended:?}"));
+        ended
+    });
+    let log = fs::read_to_string(dir.join("attempt-1/output.log"));
+    fs::remove_dir_all(&dir).unwrap();
+    let first = first.expect("a first making");
+    assert!(first.starts_with("Err(Unavailable("), "{first}");
+    assert_eq!(makings, 2, "the makings inside the attempt");
+    let ended = acted(applier_end(APPLY, ran).map_err(reported_by));
+    assert_eq!(ended, Acted::Completed(dir.join("attempt-2/evidence.md")));
+    let log = log.expect("the log that could not go");
+    let line = format!("the runner did not start {}: ", dir.join("log-1").display());
+    let (own, log) = log.split_once('\n').expect("the runner's first line");
+    assert!(own.starts_with("the runner: "), "{own}");
+    assert!(log.starts_with(&line) && log.lines().count() == 1, "{log}");
 }
 
 /// Decision 2 of issue #126, at the leader's end: where the runner's signal to the group behind

@@ -7,9 +7,10 @@
 # Beside dashboard.md the target keeps, for each request id, the highest version the applier
 # admitted, in the file <id>.authority (none reads as 0). The applier takes an exclusive flock
 # of dashboard.lock beside them, which the kernel releases once no process of its holder holds
-# the file open, so a killed holder leaves no lock behind. Under that lock it compares the
+# the file open, so a killed holder leaves no lock behind. Under that lock it removes the stage
+# files that a stopped run left, a failed removal being no failure of the run, and compares the
 # instruction's version with the stored one: a lower one ends it at status 3, with evidence of
-# both versions, and leaves the target and the stored version as they were. Else, for a version
+# both versions, and leaves the dashboard and the stored version as they were. Else, for a version
 # above 0, it writes the version anew in a file of its own, renames it onto <id>.authority, and
 # syncs that file and its
 # name in the target directory, a failed write, rename or sync failing the applier; an install
@@ -18,7 +19,13 @@
 # stands there already, so applying twice changes the target once, and ends at status 0. The
 # names dashboard.lock, <id>.authority and those that begin .authority-stage. or
 # .dashboard-stage. in the target
-# directory are the applier's own: no request, result or record's file may take one.
+# directory are the applier's own: no request, result or record's file may take one, and a file
+# at one of the last two is removed by the next run.
+#
+# A replaced dashboard keeps its mode bits, and no access list, owner or group: where the old one
+# had an access list, the new one's group bits are that list's mask, which can give the owning
+# group more than the list gave it. The stored version is read whole and as the shell gives it,
+# with no NUL byte and no line end behind the number.
 #
 # An instruction that names no request, target or version, a request id outside ASCII letters,
 # digits, - and _, a version that is no whole number of at most 18 digits, a target with no
@@ -37,15 +44,20 @@ set -eu
 instruction=$1
 evidence=$2
 
-# The value of the instruction's list item "- <name>: <value>".
-field() {
-    sed -n "s/^- $1: //p" "$instruction" | head -n 1
-}
-
-id=$(field request)
-target=$(field target)
-change=$(field change)
-authority=$(field authority)
+# The values of the instruction's list items "- <name>: <value>", the first item of each name.
+# The shell reads them itself in one pass, so no process starts for them; an instruction that
+# does not read leaves each value empty.
+# Under the C locale `read` ends a line at its newline behind an unfinished character as well.
+unset id target change authority
+while LC_ALL=C IFS= read -r item || [ -n "$item" ]; do
+    case $item in
+    '- request: '*) [ -n "${id+set}" ] || id=${item#'- request: '} ;;
+    '- target: '*) [ -n "${target+set}" ] || target=${item#'- target: '} ;;
+    '- change: '*) [ -n "${change+set}" ] || change=${item#'- change: '} ;;
+    '- authority: '*) [ -n "${authority+set}" ] || authority=${item#'- authority: '} ;;
+    esac
+done <"$instruction" || true
+id=${id-} target=${target-} change=${change-} authority=${authority-}
 if [ -z "$id" ] || [ -z "$target" ] || [ -z "$authority" ]; then
     echo "apply.sh: the instruction names no request, target or version" >&2
     exit 2
@@ -75,6 +87,13 @@ fi
 # The lock stands from here to the applier's end, held by file descriptor 9.
 exec 9>>"$target/dashboard.lock"
 flock 9
+
+# Each run makes its stage files and renames or removes them under the lock, so one that stands
+# here is a stopped run's. find matches the two prefixes byte for byte, whatever the options of the
+# shell that runs this script do to a pattern, and names a listing that fails in the log. cd -P
+# resolves the target's path as the lock's open does, where a ".." follows a symbolic link.
+(cd -P -- "$target" && LC_ALL=C find . -maxdepth 1 \
+    \( -name '.authority-stage.*' -o -name '.dashboard-stage.*' \) -exec rm -f -- {} +) || :
 
 # The stored version is read by its own path where that names an entry, a link that leads nowhere
 # among them. Where it names none, the target's listing, one escaped name a line whatever
