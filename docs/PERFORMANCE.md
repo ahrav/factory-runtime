@@ -127,8 +127,9 @@ or sets another.
   kill by more than the files' tick, since that update had ended by then; one ahead by no more
   reads as at the kill, which is read on the clock itself where a file's change time is read on
   the kernel's coarse one. So is a run whose worker had ended
-  ahead of its kill, or ended by anything but the signal KILL, or left a command that it had
-  started behind its end, and one in which the history of any update, one with its reply or its
+  ahead of its kill, or ended by anything but the signal KILL, or left behind its end a command
+  that ran under it at the kill, where a process that an ended command had left to the run by then
+  does not count, and one in which the history of any update, one with its reply or its
   result as well, shows an activity open at the kill: scheduled by the later of the kill's two
   readings and not ended by the earlier. An activity with a started attempt that was retried, or
   that the server timed out, counts open until the start-to-close timeout behind its last

@@ -18,7 +18,8 @@ use std::time::{Duration, SystemTime};
 
 use common::TempDir;
 use factory_runtime::connection::Target;
-use factory_runtime::update::{Outcome, Stage};
+use factory_runtime::update::{Outcome, Request, Stage};
+use factory_runtime::workflow;
 use program::{drive, meter, record, rules};
 use record::{line, Fault, Kind, Run, Times, Update, Window};
 use rules::{Ended, Reading, Worse};
@@ -1574,6 +1575,9 @@ fn alone(test: &str) -> bool {
     false
 }
 
+/// How the fault of a kill whose two readings stand past its bound begins.
+const APART: &str = "the clocks' readings on either side of the kill stand ";
+
 /// A worker that ended on its own runs no more, and its kill is the fault that names its status,
 /// which is no kill's; one that runs, killed, ended by the kill, whose later reading stands behind
 /// its earlier one; and a kill under a bound of 0, which no two readings meet, is the fault of the
@@ -1612,15 +1616,31 @@ fn a_worker_that_ended_ahead_of_its_kill_is_told_from_a_killed_one() {
     let mut unheld = drive::Worker::spawn(Command::new("sleep").arg("30"));
     let unheld = unheld.as_mut().expect("a worker that runs");
     let fault = unheld.kill(Duration::ZERO).expect_err("readings apart");
-    let apart = "the clocks' readings on either side of the kill stand ";
-    assert!(fault.0.starts_with(apart), "{fault}");
+    assert!(fault.0.starts_with(APART), "{fault}");
+}
+
+/// What came since a list of processes was taken is each process of the later list that the
+/// earlier does not hold by its id and its start time both: one of another id, and one that took
+/// an ended one's id and so started later. One that both hold, and one that is gone, did not
+/// come. Rejects a comparison by the id alone or by the start alone, each of which passes a
+/// command that the killed worker left.
+#[test]
+fn a_process_came_since_a_list_that_does_not_hold_its_id_with_its_start() {
+    let ahead = [(10, 500), (11, 500), (12, 600)];
+    let behind = [(10, 500), (12, 700), (13, 500)];
+    assert_eq!(drive::came_since(&ahead, &behind), [12, 13]);
+    assert_eq!(drive::came_since(&ahead, &ahead), [0u32; 0]);
+    assert_eq!(drive::came_since(&[], &behind), [10, 12, 13]);
 }
 
 /// A command that a killed worker started and left is a fault of the run, read behind the
 /// worker's reap: a stand-in of a worker whose `sleep` runs on behind its kill leaves it, where a
-/// stand-in that started nothing leaves none, and a worker that runs is not counted. The test
-/// runs in a process of its own that reaps its orphans, as a run does. Rejects a recovery that
-/// reads the histories alone, which record no command that runs on behind its attempt's end.
+/// stand-in that started nothing leaves none, and a worker that runs is not counted. A child that
+/// ended ahead of each kill and that the run has not reaped, as a completed activity's command
+/// leaves, is no fault and is not named, where one of the killed worker's that ended is both. The
+/// test runs in a process of its own that reaps its orphans, as a run does. Rejects a recovery
+/// that reads the histories alone, which record no command that runs on behind its attempt's end,
+/// one that counts every child of the run, and one that passes an ended child by.
 #[test]
 fn a_command_that_a_killed_worker_left_is_a_fault_of_the_run() {
     use std::process::Command;
@@ -1636,26 +1656,45 @@ fn a_command_that_a_killed_worker_left_is_a_fault_of_the_run() {
         drive::Worker::spawn(worker).expect("a stand-in")
     };
     let bound = Duration::from_secs(60);
-    let what = "the killed worker left commands that it had started";
-    let _next = spawned("exec sleep 30");
+    let ended = |pid: u32| {
+        let stat = fs::read_to_string(format!("/proc/{pid}/stat"));
+        stat.expect("a child not reaped").contains(") Z")
+    };
+    // The first child that `list` gives, once it stands, ended where `ends` asks it.
+    let first = |list: &dyn Fn() -> Vec<u32>, ends: bool| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(&pid) = list().first().filter(|pid| !ends || ended(**pid)) {
+                return pid;
+            }
+            assert!(std::time::Instant::now() < deadline, "no command started");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let listed = || drive::left_behind().expect("the run's children");
+    // The inner shell ends at once, so its own child is the run's, and ends unreaped.
+    let _next = spawned("(sleep 0.2 &); exec sleep 30");
+    first(&|| listed().iter().map(|(pid, _)| *pid).collect(), true);
     let mut idle = spawned("exec sleep 30");
+    let stood = listed();
     idle.kill(bound).expect("its kill");
     idle.reap().expect("its end");
-    assert_eq!(drive::none_left(what), Ok(()));
-    let mut busy = spawned("sleep 32 & wait");
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    let command = loop {
-        let started = meter::descendants(busy.id()).expect("the processes");
-        if let Some(&command) = started.first() {
-            break command;
-        }
-        assert!(std::time::Instant::now() < deadline, "no command started");
-        std::thread::sleep(Duration::from_millis(10));
-    };
-    busy.kill(bound).expect("its kill");
-    busy.reap().expect("its end");
-    let fault = Fault(format!("{what}: processes [{command}]"));
-    assert_eq!(drive::none_left(what), Err(fault));
+    assert_eq!(drive::none_left(&stood), Ok(()));
+    let left = "the killed worker left commands that it had started: processes";
+    // A shell that turns into `sleep` reaps no child, so the second one's ended command stands.
+    for (script, ends) in [
+        ("sleep 32 & wait", false),
+        ("sleep 0.2 & exec sleep 30", true),
+    ] {
+        let mut busy = spawned(script);
+        let of = || meter::descendants(busy.id()).expect("the processes");
+        let command = first(&of, ends);
+        let stood = listed();
+        busy.kill(bound).expect("its kill");
+        busy.reap().expect("its end");
+        let fault = Fault(format!("{left} [{command}]"));
+        assert_eq!(drive::none_left(&stood), Err(fault), "{script}");
+    }
 }
 
 /// A process that a script left behind is a fault of the run where its window ends, since its CPU
@@ -3790,6 +3829,34 @@ fn the_drop_reads_a_list_of_mounts_as_naming_one_at_the_directory_or_below_it() 
     }
 }
 
+/// The end of a recovery by `run`, which takes the run's namespace, and that namespace. A run
+/// refused since its kill's two readings stand past their bound, as on a busy host, is no verdict
+/// of a case and runs again in a namespace of its own, three runs at the most; the third's end,
+/// and any other, is the case's to judge.
+async fn recovered<F>(tag: &str, run: impl Fn(String) -> F) -> (Result<String, Fault>, String)
+where
+    F: std::future::Future<Output = Result<String, Fault>>,
+{
+    let base = Target::from_env().unwrap_or_else(|e| panic!("{e}"));
+    let base = format!("{}-{tag}-{}", base.namespace, std::process::id());
+    let mut nth = 1;
+    loop {
+        let nanos = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .expect("a clock behind 1970")
+            .as_nanos();
+        let namespace = format!("{base}-{nanos}");
+        let ran = run(namespace.clone()).await;
+        match &ran {
+            Err(fault) if nth < 3 && fault.0.starts_with(APART) => {
+                eprintln!("{tag}: run {nth} is no verdict: {fault}");
+                nth += 1;
+            }
+            _ => return (ran, namespace),
+        }
+    }
+}
+
 /// One recovery on the stack by the definitions' values, on the example at `example`: the run's
 /// line, and the moment of each update's answer on the server's clock, the signal its history
 /// records, in the order of the arrivals.
@@ -3798,19 +3865,17 @@ async fn recovery_on_the_stack(tag: &str, example: &Path) -> (Value, Vec<SystemT
     use temporalio_client::WorkflowFetchHistoryOptions;
     use temporalio_common::protos::temporal::api::enums::v1::EventType;
     let mut target = Target::from_env().unwrap_or_else(|e| panic!("{e}"));
-    let nanos = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .expect("a clock behind 1970")
-        .as_nanos();
-    let (base, pid) = (&target.namespace, std::process::id());
-    target.namespace = format!("{base}-recovery-{tag}-{pid}-{nanos}");
     let words = ["--scenario", "recovery"].map(String::from);
     let options = program::parse(&words).expect("the recovery's options");
     let (arrivals, _, parameters) = program::plan(&options).unwrap_or_else(|f| panic!("{f}"));
-    let arrivals = arrivals.expect("the recovery's arrivals");
-    let line = drive::recovery(&target.namespace, example, &arrivals, parameters)
-        .await
-        .unwrap_or_else(|fault| panic!("{fault}"));
+    let arrivals = &arrivals.expect("the recovery's arrivals");
+    let run = |namespace: String| {
+        let parameters = parameters.clone();
+        async move { drive::recovery(&namespace, example, arrivals, parameters).await }
+    };
+    let (ran, namespace) = recovered(&format!("recovery-{tag}"), run).await;
+    target.namespace = namespace;
+    let line = ran.unwrap_or_else(|fault| panic!("{fault}"));
     let line: Value = serde_json::from_str(&line).expect("the line is JSON");
     let client = target.connect().await.expect("a client");
     let mut answers = Vec::new();
@@ -3827,6 +3892,19 @@ async fn recovery_on_the_stack(tag: &str, example: &Path) -> (Value, Vec<SystemT
     (line, answers)
 }
 
+/// A copy in `dir` of the shipped example, whose applier runs `lines` at each call, with the
+/// request's id in `id` and the change, empty in an install, in `change`, ahead of its work.
+fn example_whose_applier_runs(dir: &TempDir, lines: &str) -> std::path::PathBuf {
+    let example = dir.path().join("example");
+    drive::copy_example(&common::example(""), &example).expect("the copy");
+    let applier = fs::read_to_string(example.join("apply.sh")).expect("the applier");
+    let install = "\nif [ -z \"$change\" ]; then\n";
+    assert_eq!(applier.matches(install).count(), 1, "the install's branch");
+    let applier = applier.replacen(install, &format!("\n{lines}{install}"), 1);
+    fs::write(example.join("apply.sh"), applier).expect("the changed applier");
+    example
+}
+
 /// The recovery's last result counts the recovery of the updates open at the kill, and not the
 /// scripted owner's delay: an answer to an update open at the kill goes at the kill, and an
 /// applier that takes 0.4 s more for each application moves the last result by its part of it.
@@ -3841,14 +3919,7 @@ async fn the_recoverys_last_result_reads_the_recovery_and_not_the_owners_delay()
     let _one_at_a_time = ON_THE_STACK.lock().await;
     let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/dashboard-update");
     let dir = TempDir::new();
-    let slowed = dir.path().join("slowed");
-    drive::copy_example(&shipped, &slowed).expect("the copy");
-    let applier = fs::read_to_string(slowed.join("apply.sh")).expect("the applier");
-    let install = "\nif [ -z \"$change\" ]; then\n";
-    assert_eq!(applier.matches(install).count(), 1, "the install's branch");
-    let sleeps = format!("\n[ -z \"$change\" ] || sleep {SLOWED}{install}");
-    let applier = applier.replacen(install, &sleeps, 1);
-    fs::write(slowed.join("apply.sh"), applier).expect("the slowed applier");
+    let slowed = example_whose_applier_runs(&dir, &format!("[ -z \"$change\" ] || sleep {SLOWED}"));
     let mut read = Vec::new();
     for (tag, example) in [("shipped", &shipped), ("slowed", &slowed)] {
         let (line, mut answers) = recovery_on_the_stack(tag, example).await;
@@ -3891,33 +3962,118 @@ async fn the_recoverys_last_result_reads_the_recovery_and_not_the_owners_delay()
     assert!(faults.is_empty(), "{}", faults.join("; "));
 }
 
-/// A recovery whose killed worker left a command that it had started has no line: on the stack,
-/// an applier that leaves a `sleep 33` behind each of its calls, the warm update's among them,
-/// ends a recovery of two updates, both open in their assignment at the kill, with the fault of
-/// what was left. What the applier leaves becomes a child of the test's process, which the run's
-/// end stops. Rejects a recovery that does not list what its killed worker left, which gives such
-/// a run its line.
+/// What an applier leaves in its own group at its end, which the worker's runner then kills: an
+/// ended child of the run's process, which no one reaps until the run's end.
+const LEAVES: &str = "sleep 33 </dev/null >/dev/null 2>&1 &";
+
+/// The run of the cases of what stands under the run at the kill: two updates at once, both open
+/// in their assignment at it, so the warm update alone has had its applier run.
+const TWO_OPEN: drive::Arrivals = drive::Arrivals {
+    count: 2,
+    interval: Duration::ZERO,
+    window: Duration::from_secs(1),
+    answer: Duration::from_secs(1),
+};
+
+/// Starts the update `other` on the worker of the run of `namespace`, once the run has one, from
+/// a request in the run's directory, answers it, and gives the process id that its applier writes
+/// to `other/pid`.
+async fn another_update(namespace: &str) -> String {
+    let mut target = Target::from_env().unwrap_or_else(|e| panic!("{e}"));
+    target.namespace = namespace.to_owned();
+    let stands = |path: std::path::PathBuf| async move {
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        while !path.exists() {
+            let late = std::time::Instant::now() >= deadline;
+            assert!(!late, "{} does not stand", path.display());
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        path
+    };
+    let run = std::env::temp_dir().join(namespace);
+    stands(run.join("warm/request.json")).await;
+    let other = run.join("other");
+    let text = fs::read_to_string(common::example("request.json")).expect("read");
+    let request = drive::laid_request(&text, "other", 0).expect("the request");
+    fs::create_dir_all(other.join("dashboard")).expect("its target");
+    fs::write(other.join("dashboard/dashboard.md"), "# Dashboard\n").expect("its dashboard");
+    fs::write(other.join("request.json"), request).expect("its request");
+    let request = Request::read(&other.join("request.json")).expect("its request reads");
+    let name = request.pair().expect("its pair").owner.clone();
+    let client = target.connect().await.expect("a client");
+    let started = workflow::start(&client, request).await;
+    started.expect("the other update starts");
+    stands(other.join("assignments").join(&name).join("other.md")).await;
+    let answered = workflow::answer(&client, "other", name, None).await;
+    answered.expect("the other update's answer goes");
+    let pid = fs::read_to_string(stands(other.join("pid")).await);
+    pid.expect("the applier's id").trim().to_owned()
+}
+
+/// A recovery whose killed worker left a command that it had started has no line, and the fault
+/// names that command alone. On the stack, an update that is none of the run's, `other`, is on
+/// the run's worker as well, so no history that the recovery reads tells of it: its applier
+/// writes its process id and sleeps 33 s, and the warm update's applier waits for that id, so the
+/// sleep stands from ahead of the arrivals to the run's end and the applier runs at the kill. The
+/// warm update's applier has left an ended child under the run by then, which the fault does not
+/// name. A command that a completed application left in a session of its own would not do: it is
+/// the run's child from the application's end on, and so ahead of the kill. Rejects a recovery
+/// that does not list what its killed worker left, which gives such a run its line, and one that
+/// takes every child of the run for the killed worker's.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_recovery_whose_killed_worker_left_a_command_has_no_line() {
     let _one_at_a_time = ON_THE_STACK.lock().await;
-    let mut target = Target::from_env().unwrap_or_else(|e| panic!("{e}"));
-    target.namespace = format!("{}-left-{}", target.namespace, std::process::id());
-    let (dir, shipped) = (TempDir::new(), common::example(""));
-    let example = dir.path().join("example");
-    drive::copy_example(&shipped, &example).expect("the copy");
-    let applier = fs::read_to_string(example.join("apply.sh")).expect("the applier");
-    let install = "\nif [ -z \"$change\" ]; then\n";
-    assert_eq!(applier.matches(install).count(), 1, "the install's branch");
-    let leaves = format!("\nsleep 33 </dev/null >/dev/null 2>&1 &{install}");
-    let applier = applier.replacen(install, &leaves, 1);
-    fs::write(example.join("apply.sh"), applier).expect("the applier that leaves a command");
-    let second = Duration::from_secs(1);
-    #[rustfmt::skip]
-    let arrivals = drive::Arrivals { count: 2, interval: Duration::ZERO, window: second, answer: second };
-    let ran = drive::recovery(&target.namespace, &example, &arrivals, json!({})).await;
+    let dir = TempDir::new();
+    let lines = format!(
+        "case $id in\n\
+         other) echo $$ >other/pid.new && mv other/pid.new other/pid && sleep 33 ;;\n\
+         warm) until [ -e other/pid ]; do sleep 0.01; done ;;\n\
+         esac\n{LEAVES}"
+    );
+    let example = &example_whose_applier_runs(&dir, &lines);
+    // The run's end, and the process that the other update's applier runs as, none where the run
+    // ended ahead of it.
+    let command = std::cell::Cell::new(String::new());
+    let run = |namespace: String| {
+        let command = &command;
+        async move {
+            command.set(String::new());
+            let run = drive::recovery(&namespace, example, &TWO_OPEN, json!({}));
+            tokio::pin!(run);
+            tokio::select! {
+                ran = &mut run => ran,
+                pid = another_update(&namespace) => {
+                    command.set(pid);
+                    run.await
+                }
+            }
+        }
+    };
+    let (ran, _) = recovered("left", run).await;
     let fault = ran.expect_err("a recovery whose worker left a command").0;
-    let left = "processes that no worker of the run holds stand behind the killed worker's end, \
-                commands that it had started or what an earlier command left: processes [";
-    assert!(fault.starts_with(left), "{fault}");
+    let left = "the killed worker left commands that it had started: processes";
+    let command = command.into_inner();
+    assert_eq!(fault, format!("{left} [{command}]"));
+}
+
+/// A recovery with no command on its worker at the kill has its line, though a completed
+/// activity ahead of it left a child of the run's process: on the stack, each applier leaves a
+/// `sleep 33` in its own group, which the worker's runner kills at the applier's end, so the warm
+/// update's stands ended and not reaped at the kill. Rejects a recovery that takes every child of
+/// the run for what its killed worker left, which refuses each run of such an example.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_recovery_whose_completed_activity_left_an_ended_child_has_its_line() {
+    let _one_at_a_time = ON_THE_STACK.lock().await;
+    let dir = TempDir::new();
+    let example = &example_whose_applier_runs(&dir, LEAVES);
+    let run = |namespace: String| async move {
+        drive::recovery(&namespace, example, &TWO_OPEN, json!({})).await
+    };
+    let (ran, _) = recovered("ended", run).await;
+    let line = ran.unwrap_or_else(|fault| panic!("{fault}"));
+    let line: Value = serde_json::from_str(&line).expect("the line is JSON");
+    assert_eq!(line["counts"]["completed"], 2, "{line}");
+    assert_eq!(line["counts"]["open_at_kill"], 2, "{line}");
 }

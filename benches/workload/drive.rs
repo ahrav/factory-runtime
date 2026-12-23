@@ -197,29 +197,42 @@ pub fn left_behind() -> Result<Vec<(u32, u64)>, Fault> {
     Ok(left)
 }
 
-/// Refuses a run in which a process of [`left_behind`] stands, which the fault names behind
-/// `what`. The listing tells that the process is the run's own child and no worker of it, and not
-/// which command started it or when.
-pub fn none_left(what: &str) -> Result<(), Fault> {
-    let left: Vec<u32> = left_behind()?.into_iter().map(|(pid, _)| pid).collect();
+/// The ids of the processes of `behind` that do not stand in `ahead`, each told by its id and its
+/// start time, since the kernel gives an ended process's id again.
+pub fn came_since(ahead: &[(u32, u64)], behind: &[(u32, u64)]) -> Vec<u32> {
+    let since = behind.iter().filter(|process| !ahead.contains(process));
+    since.map(|(pid, _)| *pid).collect()
+}
+
+/// Refuses a recovery whose killed worker, once reaped, left a command that it had started: an
+/// activity ran on it at the kill, whatever the histories record. A child of the run that stood in
+/// `ahead`, the list of [`left_behind`] right ahead of the kill, is what an ended command had left
+/// by then; one that came since is the kill's, ended or not, since it can have ended by this look.
+pub fn none_left(ahead: &[(u32, u64)]) -> Result<(), Fault> {
+    let left = came_since(ahead, &left_behind()?);
     if left.is_empty() {
         return Ok(());
     }
-    Err(Fault(format!("{what}: processes {left:?}")))
+    Err(Fault(format!(
+        "the killed worker left commands that it had started: processes {left:?}"
+    )))
 }
 
 /// The readings of `meter`'s window, each group's CPU time in milliseconds and its peak memory in
-/// MiB; a fault where a process that no worker of the run holds stands behind the window's end, by
-/// [`none_left`]: one that a script left behind, or one of a command that the worker stopped at its
-/// limit. Once its command ends it is no descendant of the worker, so the worker's group leaves its
-/// CPU time and its memory out.
+/// MiB; a fault where a process of [`left_behind`] stands behind the window's end: one that a script
+/// left behind, or one of a command that the worker stopped at its limit, which the listing does not
+/// tell apart. Once its command ends it is no descendant of the worker, so the worker's group leaves
+/// its CPU time and its memory out.
 pub fn read_window(meter: Meter) -> Result<([f64; 3], [f64; 3]), Fault> {
     let readings = meter.finish()?;
-    none_left(
-        "processes that no worker of the run holds stand at the window's end, left by a script or \
-         by a command stopped at its limit",
-    )?;
-    Ok(readings)
+    let left = came_since(&[], &left_behind()?);
+    if left.is_empty() {
+        return Ok(readings);
+    }
+    Err(Fault(format!(
+        "processes that no worker of the run holds stand at the window's end, left by a script or by \
+         a command stopped at its limit: processes {left:?}"
+    )))
 }
 
 /// Stops each process of the run that outlived its worker: each of [`left_behind`] goes, with the
@@ -1427,9 +1440,8 @@ pub async fn idle(
 /// of the settle finds every update settled, by [`unsettled`], so every update open at the kill is
 /// open in its assignment and no activity is open on the worker. Then the worker is killed by its
 /// process id, the next one starts at once, and the owner answers again. It returns the run's
-/// line, none where the kill's moment is not known, by [`Worker::kill`], or a process that no worker
-/// holds stands behind the killed worker's end, by [`none_left`], or a history shows an activity
-/// open over the kill, or an answer owed to an update
+/// line, none where the kill's moment is not known, by [`Worker::kill`], or the killed worker left
+/// a command, or a history shows an activity open over the kill, or an answer owed to an update
 /// open at it came due behind it. The settle waits for each such answer to come due, so the owner
 /// sends them in its first pass behind the kill.
 pub async fn recovery(
@@ -1467,6 +1479,7 @@ pub async fn recovery(
         tokio::time::sleep(POLL).await;
     }
     let mut old = driver.worker.take().expect("the run's worker");
+    let stood = left_behind()?;
     let (ahead, kill) = old.kill(Duration::from_millis(KILL_MS))?;
     let open: Vec<usize> = (0..prepared.len())
         .filter(|&at| !prepared[at].update.result.exists())
@@ -1481,10 +1494,7 @@ pub async fn recovery(
             "the worker ended ahead of its kill, {status}"
         )));
     }
-    none_left(
-        "processes that no worker of the run holds stand behind the killed worker's end, commands \
-         that it had started or what an earlier command left",
-    )?;
+    none_left(&stood)?;
     drop(old);
     let mut updates: Vec<Update> = prepared.into_iter().map(|p| p.update).collect();
     driver.wait(&updates, until).await?;

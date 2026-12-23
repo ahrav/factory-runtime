@@ -11,8 +11,9 @@ has ended. One that the server timed out, and an activity that was retried,
 stand open until the start-to-close timeout behind the last attempt's start.
 An end with no attempt's start recorded ends the activity, which holds while
 the runtime retries no activity that starts a command.
-A command that the killed worker left running is a fault whatever the
-histories record. The first reading of a meter's window takes no more than 50
+A command that ran under the worker at its kill is a fault whatever the
+histories record; a process that an ended command had left to the run by
+then is none. The first reading of a meter's window takes no more than 50
 ms, and the last returns no more than 50 ms behind the window's end; the idle
 window, with that bound behind it, ends ahead of both of its request's
 deadlines. An answer that the server refused as sent to no open workflow is
