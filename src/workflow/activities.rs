@@ -2302,9 +2302,12 @@ mod tests {
     /// group, it lends that mask there all the same, 640 and 750: the widening that docs/TRUST.md
     /// states. An instruction, a hold and an attempt under trees that hold no default ACL take 600
     /// and 700, though the result's directory holds one and its result takes 640, and an instruction
-    /// takes 640 where its holder's directory alone does. Rejects the owner's bits for each listed
+    /// takes 640 where its holder's directory alone does. A look that fails at a standing `runs`
+    /// with none, below a directory that holds one, lends 600 and 700 of a listed file and of a
+    /// plain one of 644. Rejects the owner's bits for each listed
     /// file, a look at the request file's own directory or at the result's for an entry made
-    /// elsewhere, and a failed look taken for a default ACL. Skipped where no ACL is kept.
+    /// elsewhere, a failed look taken for a default ACL or for none, and one that asks the
+    /// directory above. Skipped where no ACL is kept.
     #[test]
     fn a_listed_file_lends_its_mode_where_the_entry_s_directory_holds_a_default_acl() {
         use std::os::unix::fs::PermissionsExt;
@@ -2381,7 +2384,18 @@ mod tests {
                     attempt,
                 ];
                 let under = under.map(|path| format!("{:o}", read(&path))).join(" ");
-                format!("{made}, {plain}, {laid:o}, {unasked}, {denied}, {shared:o}, {result:o} {under}")
+                // A look at `runs` fails while its parent, which holds a default ACL, gives no search.
+                let set = |path: &Path, bits| {
+                    fs::set_permissions(path, fs::Permissions::from_mode(bits)).unwrap();
+                };
+                let unlooked = || lent(request.modes_in(&dir.join("trees/runs")));
+                set(&dir.join("trees"), 0o600);
+                let listed = unlooked();
+                rustix::fs::removexattr(&file, "system.posix_acl_access").unwrap();
+                set(&file, 0o644);
+                let unlooked = format!("{listed} {}", unlooked());
+                set(&dir.join("trees"), 0o700);
+                format!("{made}, {plain}, {laid:o}, {unasked}, {denied}, {shared:o}, {result:o} {under}, {unlooked}")
             };
             return fs::write(dir.join("found"), found).unwrap();
         }
@@ -2398,7 +2412,13 @@ mod tests {
             return eprintln!("acl: {found}");
         }
         let first = "640 750, 600 700, 640, 600 700, 640 750";
-        assert_eq!(found, format!("{first}, 640, 640 600 600 700 600"));
+        // The look of root does not fail, and `runs` holds no default ACL: a plain file's bits stand.
+        let root = rustix::process::geteuid().is_root();
+        let unlooked = ["600 700 600 700", "600 700 644 755"][root as usize];
+        assert_eq!(
+            found,
+            format!("{first}, 640, 640 600 600 700 600, {unlooked}")
+        );
     }
 
     /// Under umasks 0200, 0100 and 0400, each in a child, the reply, the laying and a stage each

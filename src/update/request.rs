@@ -1,6 +1,5 @@
 //! The request file: one dashboard update, as the requester wrote it.
 
-use super::durable::deepest_standing;
 use super::format::{check_id, holds_string, refuse, Fields, FormatError};
 use super::holders::Holding;
 use super::result::{holds_result, names_a_file, STAGING};
@@ -457,10 +456,14 @@ impl Request {
     }
 
     /// [`Request::modes`] of an entry made in `dir`, or where that does not stand in the deepest
-    /// directory above it, whose default ACL each one made below it takes.
+    /// directory above it, whose default ACL each one made below it takes. The walk up ends at a
+    /// look that fails for another reason than absence, so that [`modes`] asks that directory.
     pub(crate) fn modes_in(&self, dir: &Path) -> (u32, u32) {
-        let dir = deepest_standing(dir);
-        modes(Path::new(&self.file.path), Some(&self.file.text), &dir)
+        let none = |e: io::Error| e.kind() == io::ErrorKind::NotFound;
+        let mut up = dir.ancestors();
+        let dir = up.find(|at| !fs::metadata(at).is_err_and(none));
+        let dir = dir.unwrap_or(Path::new("/"));
+        modes(Path::new(&self.file.path), Some(&self.file.text), dir)
     }
 
     /// Makes `dir` and each directory missing above it at this request's directory mode, as one
