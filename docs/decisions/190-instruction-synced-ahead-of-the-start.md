@@ -5,14 +5,24 @@ runner syncs the attempt's `instruction.md` through the handle that wrote it,
 then each directory from the attempt's up to the result's and on up to the
 deepest that stood ahead of the attempt, and starts the command behind the
 last of them. A sync that fails is a refused making of the attempt's files: no
-command started, the runner removes what it made, and the attempt makes its
-files again a second later while its allowance stands, so the failed sync takes
-no number of an attempt. The syncs take none of the command's limit. The
+command started, the runner removes the files it made and the attempt's
+directory where the system lets it and nothing else stands there, and the
+attempt makes its files again a second later while its allowance stands, so the
+failed sync takes no number of an attempt whose directory went. The syncs of
+the making that starts the command take
+none of its limit; an earlier making's time, its syncs and the wait behind it,
+is taken off. The
 crate's activities ask for them; the public `run` syncs nothing, as before.
 
 The signals of the stack's cases go to a process by its number and its start,
 read again just ahead of the signal, and a record in `/proc` that cannot be
 read fails a case where it read as an ended process.
+
+The walk takes the name of the deepest directory that stood, and of each one
+above it, as durable. One that an earlier attempt created and left unsynced, or
+that another update makes meanwhile, stands and is not made so by it: the
+README's condition, that every directory on the result's path stood, durable,
+ahead of the update, holds for this start as for each end.
 
 Limits that stay, by the row that names each:
 

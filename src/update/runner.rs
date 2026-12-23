@@ -172,7 +172,8 @@ impl std::error::Error for RunError {}
 /// want of a resource it removes the log, and where a command of at least one word does not
 /// start for any other cause, it writes there, as it can, one line of the program and the cause,
 /// with no argument, and returns [`RunError::Unstartable`], so a log that stands names an attempt
-/// whose command started or cannot start, or one whose log could not go. The runner
+/// whose command started or cannot start, one whose log could not go, or one whose worker ended
+/// ahead of the start. The runner
 /// syncs none of the attempt's files or directories for a caller of this function, its
 /// `output.log` never; the crate's activities have an install's and an application's instruction
 /// synced ahead of the start, by `run_numbered`. Making the evidence durable is the
@@ -242,12 +243,15 @@ pub fn run<S: AsRef<OsStr>>(
 /// stands behind it, and what `stands` held where the run left none: so over the makings of one
 /// caller's attempt it names the last whose directory stands.
 ///
-/// Where `upto` names a directory at or above `dir`, the command starts behind the syncs of its
+/// Where `upto` names a directory at or above `dir`, spelled as `dir`'s absolute path, the command
+/// starts behind the syncs of its
 /// instruction: of `instruction.md`, through the handle that wrote it, then of each directory from
 /// the attempt's up to `upto`. So a loss of power leaves no effect of the command whose
-/// instruction no file states, under the model of `super::durable`. A sync that fails ends the run
+/// instruction no file states, under the model of `super::durable` and where the names of `upto`
+/// and of each directory above it are durable already, which this run neither makes so nor can tell. A
+/// sync that fails ends the run
 /// as [`RunError::Io`]: no command started, and the runner removed the attempt's files and its
-/// directory. The syncs count in no limit of the command.
+/// directory where the system lets it. The syncs count in no limit of the command.
 pub(crate) fn run_numbered<S: AsRef<OsStr>>(
     command: &[S],
     instruction: &str,

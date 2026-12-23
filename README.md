@@ -113,14 +113,16 @@ each signal follows the disposition the worker inherited: the default ends the w
 an inherited ignore, as `nohup`'s
 of SIGHUP, drops the signal, and the worker goes on to connect and to poll. A draining worker
 polls for no new task, though a poll that stands at the signal can still hand it a task that the
-engine handed out behind the signal, which it runs; it waits for the scripts it runs, reports them
+engine handed out behind the signal, which it runs, but for a workflow task that it no longer takes
+in (below); it waits for the scripts it runs, reports them
 and ends at status 0 once that ends, which a worker in a namespace that the server does not hold
 never reaches. It takes SIGCHLD from an inherited ignore, so that each script's process is left to
 its wait: a worker that is to outlive its terminal is started in a session of its own, as `setsid`
 starts it, where no hangup of the terminal reaches it. The stop goes to the worker's process
 alone, and whoever sends it waits longer than 60 seconds, the most that a script's limit (below)
-can be, before it kills, with time behind the script for the worker's syncs and its report, which
-have no bound of their own. That
+can be, before it kills, with time for the worker's syncs, behind
+each script and ahead of an install's and an application's as well, and for its
+report, which have no bound of their own. That
 grace does not lengthen the engine's attempt: its 60 seconds run from the attempt's start, ahead
 of the script's, and hold the dispatch, an application's take of its hold on the result's path
 (below), the syncs and the report as well, so the engine can refuse the report of a script that
@@ -189,7 +191,8 @@ answer at all, a stopped worker does not end by itself either. One idle worker w
 ended in half a minute in the measurement of pull request #99, which bounds no worker: one inside
 an assignment's or a reply's activity runs no script either. The stopper's kill ends such a
 worker. The key does not keep a workflow task from a loss: one that the engine handed the worker in the
-moment of the signal, and that the worker had not taken in, can be neither run nor given back, and
+moment of the signal or behind it, and that the worker did not take in, can be neither run nor
+given back, and
 the update then stands until that task's
 timeout, 10 seconds by the server's default, which the runtime does not set, and a worker's next
 poll behind it, so an answer sent inside a duty can be read behind the duty's deadline, where it
@@ -317,7 +320,8 @@ making or take, and behind each wait, the worker reads its own allowance and the
 that its last heartbeat's answer brought, one heartbeat a second; so a command can start about a
 second, and more where that answer is late, behind its update's end, and a result that reads
 `unread` covers it. The last of
-these checks stands ahead of the making of the attempt's files, so a making that takes long can
+these checks stands ahead of the making of the attempt's files, with the syncs ahead of the
+command's start, so a making that takes long can
 start its command behind the allowance or an update's end. Ended at once, with the runner's report: a
 name too long for
 the file system, a link where the runtime expects its directory, and a program that does not
@@ -591,7 +595,12 @@ alone. The local stack that `./check.sh` starts authenticates no client. The wor
 example's scripts act in the directories a request names, the runtime's three trees beside the
 result (`assignments`, `runs` and `holds`) among them, with the worker's own permissions, so
 those directories are writable by the worker's user and by parties it trusts alone; a
-shared-writable directory is no place for a request, as [docs/TRUST.md](docs/TRUST.md) states.
+shared-writable directory is no place for a request, as [docs/TRUST.md](docs/TRUST.md) states. The
+same
+holds for the worker's temporary directory, `TMPDIR` or else `/tmp`, in which the example's
+verifier keeps its copy of the dashboard: on a host with other users, start the worker with
+`TMPDIR` at a directory that only its
+user can write, below none that others can write.
 The hold of a result's path is held to the runtime's own second request, and to no party that swaps a
 name in `holds`.
 
@@ -636,12 +645,14 @@ directory from its attempt's up to the result's; each directory from `assignment
 result's, then the laid instruction and its directory; the result and its directory. The command
 of an install or of an application starts behind syncs as well: its attempt's `instruction.md`, then
 each directory from the attempt's up to the result's, and on up to the deepest that stood ahead of
-the attempt, so a loss of power leaves at the target no version and no change that no file of the
-duty states; a verification's command starts behind none. A stage whose
-command leaves its evidence as a symbolic link fails its attempt ahead of every sync, since the
+the attempt; a verification's command starts behind none. A stage whose
+command leaves its evidence as a symbolic link fails its attempt ahead of every sync behind the
+command, since the
 walk reaches the link's name alone. The example's verifier syncs the dashboard's content ahead of
 its one read of it. So where every directory on the result's path stood, durable, ahead of the
-update, each file an end names is reachable behind a loss of power under the model. The update's
+update, each file an end names is reachable behind a loss of power under the model, and that loss
+leaves at the target no version and no change that no file of the duty states. The end of
+this section names the directories of that path whose names stay open. The update's
 own state, who holds the duty and what is open, is the engine's history, whose durability is the
 Temporal server's and its database's and no promise of the runtime; the stack that `./check.sh`
 starts is removed when the command ends.
@@ -651,7 +662,9 @@ taken on trust for the host's file system and disk. A write that a loss of power
 call can leave part of its bytes; no end names such a file, since each end comes behind the sync
 that follows the write. The `output.log` that a failed stage's message names is synced by no step,
 so a loss of power can take it. A sync of an attempt's own files that fails ahead of a command's
-start starts nothing, and those files are made again as behind any refused making (above); any
+start starts nothing, and those files are made again as behind any refused making (above), whose
+removal no step syncs, so a
+loss of power can bring back the directory of a making that started nothing; any
 other that fails fails its attempt with an error that names the path, but
 for one in an application's take, which is ridden out as above while the attempt allows it; that
 failure names no file as its end; it can leave its file visible, with its durability
@@ -1158,8 +1171,8 @@ what a checkpoint carries, each line, and what a safe pause is.
 2. **A worker's restart.** Stop it by SIGTERM, SIGINT or SIGHUP, sent to its process alone: it polls
    for no new task, reports the scripts it runs and ends at status 0 where that drain completes ("The
    worker and its stop"). Wait for that end ahead of any
-   kill: a script's limit is at most 60 seconds, and the worker's syncs and report behind it have no
-   bound. An
+   kill: a script's limit is at most 60 seconds, and the worker's syncs, behind it and ahead of
+   an install or an application, and its report have no bound. An
    open update waits for the next worker of the namespace, which replays its history: its
    instructions and the answers the server took stand, and a deadline that passed meanwhile takes
    effect in that worker's first task on it. A worker that is killed loses the outcome of the

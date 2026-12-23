@@ -335,7 +335,8 @@ fn usage_fault(args: &[&str]) -> String {
 /// are installed one by one behind the connection, and each signal keeps its inherited disposition
 /// until its own stands. The runner sends SIGKILL to a command's group where the command's limit
 /// ends, and a command whose wait stays open keeps the drain open; an attempt
-/// has its allowance, and the syncs behind a command have no bound of their own. It reads the
+/// has its allowance, and the syncs behind a command, and ahead of an install's or an
+/// application's, have no bound of their own. It reads the
 /// holders file at `holders` once,
 /// ahead of its connection, and ends above status 0 where the file cannot be read by its rules.
 /// It says on its standard error that it serves, ahead of its first poll, with the build it is,
