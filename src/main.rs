@@ -2517,10 +2517,52 @@ mod tests {
         assert_eq!(failed("request", &line), ExitCode::from(3));
     }
 
+    /// The client library's error of a cancelled end, which it alone can make: its own wait for the
+    /// end, over a client whose one call answers with that end as the history's close.
+    fn cancelled() -> WorkflowGetResultError {
+        use temporalio_common::protos::temporal::api::history::v1::History;
+        use temporalio_common::protos::temporal::api::workflowservice::v1::GetWorkflowExecutionHistoryResponse as Page;
+        #[derive(Clone)]
+        struct Closed;
+        impl temporalio_client::NamespacedClient for Closed {
+            fn namespace(&self) -> String {
+                "default".to_owned()
+            }
+            fn identity(&self) -> String {
+                "test".to_owned()
+            }
+        }
+        impl WorkflowService for Closed {
+            fn get_workflow_execution_history(
+                &mut self,
+                _: tonic::Request<GetWorkflowExecutionHistoryRequest>,
+            ) -> futures::future::BoxFuture<'_, Result<tonic::Response<Page>, tonic::Status>>
+            {
+                let end = Attributes::WorkflowExecutionCanceledEventAttributes(Default::default());
+                let close = HistoryEvent {
+                    attributes: Some(end),
+                    ..Default::default()
+                };
+                let events = vec![close];
+                let page = Page {
+                    history: Some(History { events }),
+                    ..Default::default()
+                };
+                async { Ok(tonic::Response::new(page)) }.boxed()
+            }
+        }
+        let update = temporalio_client::WorkflowExecutionInfo::builder();
+        let update = update.namespace("default").workflow_id("update-7").build();
+        let handle = WorkflowHandle::<_, DashboardUpdate>::new(Closed, update);
+        let end = handle.get_result(Default::default());
+        futures::executor::block_on(end).expect_err("a cancelled end")
+    }
+
     /// `request` tells an end of the update from a failure to observe it. Behind an end it reads
     /// the result's path: no result there, or another request's result with its id, ends it at 3
     /// by `failed`, its own result behind its reply at 0 or 1 by the outcome, and any result
-    /// behind a failed end at 3. Behind a transport error of the wait, and at the wait's limit, it
+    /// behind a failed, a cancelled or a timed-out end at 3, by a line that names that end.
+    /// Behind a transport error of the wait, and at the wait's limit, it
     /// ends at 3, the outcome not known, but for its own result once the engine gives its reply as
     /// completed (issue 219), which it asks for beside a result of its id alone.
     /// Rejects a `request` that reads the server's silence as an end with no reply, which an
@@ -2577,6 +2619,9 @@ mod tests {
         result("update-7", "completed");
         let completed = asked(Some(Ok(())), None);
         let failed_workflow = asked(ended(), None).expect_err("a failed end");
+        let cancelled = asked(Some(Err(cancelled())), None).expect_err("a cancelled end");
+        let timed_out = Some(Err(WorkflowGetResultError::TimedOut));
+        let timed_out = asked(timed_out, None).expect_err("a timed-out end");
         // As a termination whose details name a storage that this client does not have.
         let details = temporalio_common::data_converters::PayloadConversionError::WrongEncoding;
         let unread = Some(Err(WorkflowGetResultError::PayloadConversion(details)));
@@ -2631,6 +2676,11 @@ mod tests {
             dir.join("result.json").display()
         );
         assert_eq!(failed_workflow, ended);
+        for (line, how) in [(cancelled, "cancelled"), (timed_out, "timed out")] {
+            let expected = ended.replace("failed: /r: File name too long", how);
+            assert_eq!(line, expected);
+            assert_eq!(super::failed("request", &line), ExitCode::from(3));
+        }
         assert!(
             other.contains("is the result of request update-8"),
             "{other}"
