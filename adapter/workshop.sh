@@ -336,7 +336,7 @@ bring() { # <profile> <id>
             ;;
         esac
         printf '' >"$home/brought/$receipt" || refuse "the receipt of $holder's answer cannot be written"
-        say "brought the answer of $holder under authority $n"
+        say "brought the answer of $holder to the request $id under authority $n"
     done
     exit $end
 }

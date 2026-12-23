@@ -907,8 +907,9 @@ fn only_the_holders_own_plain_answer_line_is_brought() {
 }
 
 /// Each command again over the same files, the holder having taken its copy away between two
-/// deliveries: one request file, one copy and one call of `answer`. A second `start` reaches the
-/// runtime, whose refusal it is, and one of another change does not.
+/// deliveries: one request file, one copy and one call of `answer`, whose line names the request,
+/// the holder and the version. A second `start` reaches the runtime, whose refusal it is, and one
+/// of another change does not.
 #[test]
 fn a_second_run_of_each_command_does_nothing_twice() {
     under_each_shell(|shop| {
@@ -932,7 +933,9 @@ fn a_second_run_of_each_command_does_nothing_twice() {
         assert_eq!(shop.deliver(), (0, String::new(), String::new()));
         assert!(shop.names("places/ada").is_empty());
         shop.write("places/ada/report-7.1.answer", LINE);
-        assert_eq!(shop.bring().0, 0);
+        let line =
+            "workshop.sh: brought the answer of ada to the request report-7 under authority 1\n";
+        assert_eq!(shop.bring(), (0, line.to_owned(), String::new()));
         assert_eq!(shop.bring(), (0, String::new(), String::new()));
         assert_eq!(shop.calls(), CALL);
     });
