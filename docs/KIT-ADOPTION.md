@@ -68,9 +68,14 @@ mean partial delivery. Retry the same file and tree. A duplicate publication
 is harmless. A new generation must exceed the previous one and retain all
 previous checks. A conflicting reuse of a generation is refused.
 
-A subscriber that rejects the contract keeps its prior target. The publisher
-must keep this refusal outstanding and send the incompatible change to its
-owner. Check the contract before changing state. Breaking migrations,
+A complete newer release that fails the subscriber's contract or required
+checks still returns an error. Inspect shows its generation in `incompatible`.
+That subscription immediately refuses new calls. Existing pins stay valid.
+The next compatible cumulative generation must pass its exercise to clear
+the refusal. Stale, conflicting or incomplete descriptions leave the target
+unchanged. For a single incompatible publication the registry must already
+hold the matching tree. Send a refusal to the owner of the incompatible
+change. Check the contract before changing state. Breaking migrations,
 supervisor replacement, and campaign-specific permissions remain separate
 operations. A release that requires earlier migrations cannot skip them.
 

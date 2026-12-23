@@ -134,7 +134,7 @@ fn publishing_keeps_one_cumulative_target() {
         (2, "checks", json!(BOTH)),
         (3, "digest", json!("a".repeat(64))),
         (4, "checks", json!(READ)),
-        (4, "contract", json!("v2")),
+        (4, "kit", json!("other")),
         (4, "ready_at", json!("2021-02-29T00:00:00.000Z")),
         (4, "ready_at", json!("2999-01-01T00:00:00.000Z")),
     ] {
@@ -307,7 +307,14 @@ fn one_publication_reaches_compatible_campaigns_and_reports_each_refusal() {
             ])
         );
     }
-    assert!(!subscriptions.join("third/editor/desired.json").exists());
+    let third = factory_runtime::deployment::Subscription {
+        campaign: "third".into(),
+        kit: "editor".into(),
+    };
+    let blocked = factory_runtime::deployment::inspect(&c.root, &third).unwrap();
+    assert_eq!(blocked.incompatible, Some(4));
+    assert!(blocked.paused);
+    assert!(factory_runtime::deployment::resolve(&c.root, &third).is_err());
     let first = fs::read(subscriptions.join("sample/editor/desired.json")).unwrap();
     assert_eq!(
         first,
@@ -320,4 +327,55 @@ fn one_publication_reaches_compatible_campaigns_and_reports_each_refusal() {
     fs::set_permissions(&active, Permissions::from_mode(0o700)).unwrap();
     c.command("resolve", 1);
     c.command("inspect", 1);
+}
+
+#[test]
+fn a_refused_release_blocks_only_new_calls_until_a_compatible_exercise() {
+    let c = Campaign::new();
+    let first = c.release(2, READ);
+    c.publish(&first, 0);
+    c.command("reconcile", 0);
+    let pin = c.command("resolve", 0);
+
+    let mut refused = c.release(3, BOTH);
+    refused["contract"] = json!("v2");
+    for (field, value) in [
+        ("generation", json!(1)),
+        ("generation", json!(2)),
+        ("kit", json!("another")),
+        ("checks", json!(["write"])),
+        ("digest", json!("invalid")),
+        ("digest", json!("a".repeat(64))),
+    ] {
+        let mut invalid = refused.clone();
+        invalid[field] = value;
+        c.publish(&invalid, 1);
+        assert_eq!(c.command("resolve", 0), pin);
+    }
+
+    for _ in 0..2 {
+        c.publish(&refused, 1);
+        c.command("resolve", 1);
+        c.command("reconcile", 1);
+        let blocked = c.inspect();
+        assert!(blocked.paused);
+        assert_eq!(blocked.active, Some(2));
+        assert_eq!(blocked.desired, 3);
+        assert_eq!(blocked.incompatible, Some(3));
+        assert_eq!(blocked.installed, Some(2));
+        assert_eq!(run_pin(&pin), json!(READ));
+    }
+    c.publish(&first, 1);
+    let mut fixed = refused;
+    fixed["contract"] = json!("v1");
+    c.publish(&fixed, 1);
+    fixed["generation"] = json!(4);
+    c.publish(&fixed, 0);
+    assert_eq!(c.inspect().incompatible, Some(3));
+    c.command("resolve", 1);
+    c.command("reconcile", 0);
+    assert_eq!(c.inspect().incompatible, None);
+    assert!(c.inspect().ready());
+    assert_eq!(run_pin(&c.command("resolve", 0)), json!(BOTH));
+    assert_eq!(run_pin(&pin), json!(READ));
 }

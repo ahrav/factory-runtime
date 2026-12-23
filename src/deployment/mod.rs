@@ -123,15 +123,20 @@ impl Release {
         )
     }
 
-    fn validate(&self, key: &Subscription, policy: &Policy) -> io::Result<()> {
+    fn compatible(&self, key: &Subscription, policy: &Policy) -> io::Result<bool> {
         self.complete()?;
         require(
             self.kit == key.kit
-                && self.contract == policy.contract
+                && name(&policy.contract)
                 && !policy.checks.is_empty()
-                && self.checks.is_superset(&policy.checks),
-            "incompatible release",
-        )
+                && policy.checks.iter().all(|s| name(s)),
+            "invalid subscription policy or kit",
+        )?;
+        Ok(self.contract == policy.contract && self.checks.is_superset(&policy.checks))
+    }
+
+    fn validate(&self, key: &Subscription, policy: &Policy) -> io::Result<()> {
+        require(self.compatible(key, policy)?, "incompatible release")
     }
 }
 
@@ -140,6 +145,23 @@ impl Release {
 struct Desired {
     release: Release,
     oldest: String,
+    // A replacement must pass its exercise before calls can resume.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    incompatible: Option<u64>,
+}
+
+impl Desired {
+    fn validate(&self, key: &Subscription, policy: &Policy) -> io::Result<()> {
+        require(
+            self.release.compatible(key, policy)?
+                || self.incompatible == Some(self.release.generation),
+            "incompatible release",
+        )?;
+        require(
+            parse_rfc3339(&self.oldest).is_some() && self.oldest <= self.release.ready_at,
+            "incorrect publication clock",
+        )
+    }
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -183,6 +205,7 @@ pub struct Observation {
     pub exercised_checks: BTreeSet<String>,
     pub used: Option<Usage>,
     pub failed: Option<u64>,
+    pub incompatible: Option<u64>,
     pub paused: bool,
     pub oldest: String,
 }
@@ -243,38 +266,37 @@ fn selection(dir: &Path) -> io::Result<Selection> {
 
 fn desired(dir: &Path, key: &Subscription) -> io::Result<Desired> {
     let target: Desired = read(&dir.join("desired.json"))?;
-    target
-        .release
-        .validate(key, &read(&dir.join("policy.json"))?)?;
-    require(
-        parse_rfc3339(&target.oldest).is_some() && target.oldest <= target.release.ready_at,
-        "incorrect publication clock",
-    )?;
+    target.validate(key, &read(&dir.join("policy.json"))?)?;
     Ok(target)
 }
 
 /// Publish without waiting for an ongoing installation or restarting its
 /// ten minute clock. Every release must still cover the earlier checks.
 pub fn publish(root: &Path, key: &Subscription, file: &Path) -> io::Result<()> {
-    publish_release(root, key, read(file)?)
+    publish_release(root, key, read(file)?, false)
 }
 
-fn publish_release(root: &Path, key: &Subscription, release: Release) -> io::Result<()> {
+fn publish_release(
+    root: &Path,
+    key: &Subscription,
+    release: Release,
+    sealed: bool,
+) -> io::Result<()> {
     let dir = key.dir(root)?;
     let _writer = lock(&dir.join("publication.lock"))?;
     let policy = read(&dir.join("policy.json"))?;
-    release.validate(key, &policy)?;
+    let compatible = release.compatible(key, &policy)?;
+    let mut incompatible = None;
     let path = dir.join("desired.json");
     let mut oldest = release.ready_at.clone();
     let local = selection(&dir)?;
     if let Some(current) = optional::<Desired>(&path)? {
-        current.release.validate(key, &policy)?;
-        require(
-            parse_rfc3339(&current.oldest).is_some() && current.oldest <= current.release.ready_at,
-            "incorrect publication clock",
-        )?;
+        current.validate(key, &policy)?;
         if release == current.release {
-            return Ok(());
+            return require(
+                current.incompatible != Some(release.generation),
+                "incompatible release",
+            );
         }
         require(
             release.generation > current.release.generation
@@ -283,6 +305,7 @@ fn publish_release(root: &Path, key: &Subscription, release: Release) -> io::Res
         )?;
         if local.exercised.as_ref() != Some(&current.release) {
             oldest = oldest.min(current.oldest);
+            incompatible = current.incompatible;
         }
     } else {
         require(
@@ -290,7 +313,27 @@ fn publish_release(root: &Path, key: &Subscription, release: Release) -> io::Res
             "missing previous publication",
         )?;
     }
-    save(&path, &Desired { release, oldest })
+    if !compatible {
+        // Distribute already sealed the tree. For a single publication, a
+        // description without matching bytes must not stop a working caller.
+        if !sealed {
+            let source = root.join("registry").join(&key.kit).join(&release.digest);
+            require(
+                bundle::digest(&source)? == release.digest,
+                "bundle digest mismatch",
+            )?;
+        }
+        incompatible = Some(release.generation);
+    }
+    save(
+        &path,
+        &Desired {
+            release,
+            oldest,
+            incompatible,
+        },
+    )?;
+    require(compatible, "incompatible release")
 }
 
 /// Seal one build and publish to each local subscriber. Return failures per
@@ -326,7 +369,7 @@ pub fn distribute(
                 Err(e) => return Err(e),
                 Ok(_) => {}
             }
-            publish_release(root, &key, release.clone())?;
+            publish_release(root, &key, release.clone(), true)?;
             Ok(true)
         })();
         if !matches!(result, Ok(false)) {
@@ -350,6 +393,9 @@ fn report(key: &Subscription, target: &Desired, local: &Selection) -> io::Result
             "active release conflicts with the target",
         )?;
     }
+    let incompatible = target
+        .incompatible
+        .filter(|g| local.exercised.as_ref().is_none_or(|r| r.generation <= *g));
     Ok(Observation {
         subscription: key.clone(),
         activated_at: local.activated_at.clone(),
@@ -367,7 +413,11 @@ fn report(key: &Subscription, target: &Desired, local: &Selection) -> io::Result
             .unwrap_or_default(),
         used: local.used.clone(),
         failed: local.failed,
-        paused: !confirmed || local.failed.is_some() || (!current && late),
+        incompatible,
+        paused: !confirmed
+            || incompatible.is_some()
+            || local.failed.is_some()
+            || (!current && late),
         oldest: target.oldest.clone(),
     })
 }
@@ -481,6 +531,9 @@ pub fn reconcile(root: &Path, verify: &Path, key: &Subscription) -> io::Result<O
     let target = desired(&dir, key)?;
     let mut local = selection(&dir)?;
     let resumed = local.active != local.exercised;
+    if !resumed && target.incompatible == Some(target.release.generation) {
+        return report(key, &target, &local);
+    }
     let release = if resumed {
         local
             .active
