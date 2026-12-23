@@ -100,7 +100,7 @@ use temporalio_sdk::{
 };
 
 use crate::update::record::{self, Acted, Event, Laying, Open, Read, Reading, Record};
-use crate::update::{Request, RequestFile, Stage};
+use crate::update::{Request, RequestFile, Stage, Terms};
 use activities::{Act, Assignment, Reply};
 
 /// The task queue on which the worker polls for the update's tasks and the commands start it.
@@ -310,8 +310,9 @@ impl DashboardUpdate {
                 .filter(|a| !matches!(a, Open::Install { .. }))
             {
                 if action != Open::Answer {
-                    let bound = named.bound(&action);
-                    waiting.push((action.clone(), begin(ctx, token, &file, &action, bound, at)));
+                    let (bound, terms) = (named.bound(&action), named.terms());
+                    let begun = begin(ctx, token, &file, &action, bound, terms, at);
+                    waiting.push((action.clone(), begun));
                 }
                 started.push(action);
             }
@@ -462,11 +463,12 @@ fn start_named<'a>(
     waiting: &mut Vec<(Open, Pending<'a>)>,
     at: SystemTime,
 ) -> Option<Vec<Open>> {
-    let (named, bounds, file) = ctx.state(|s| {
+    let (named, bounds, file, terms) = ctx.state(|s| {
         let record = s.record.as_ref().ok()?;
         let named = record::open(record);
         let bounds: Vec<_> = named.iter().map(|action| record.bound(action)).collect();
-        Some((named, bounds, record.request().file().clone()))
+        let file = record.request().file().clone();
+        Some((named, bounds, file, record.terms()))
     })?;
     // A timer that ended while the record still names it is started again for its due moment.
     started.retain(|action| {
@@ -476,7 +478,8 @@ fn start_named<'a>(
         if !started.contains(action) {
             started.push(action.clone());
             if *action != Open::Answer {
-                waiting.push((action.clone(), begin(ctx, token, &file, action, bound, at)));
+                let begun = begin(ctx, token, &file, action, bound, terms.clone(), at);
+                waiting.push((action.clone(), begun));
             }
         }
     }
@@ -545,13 +548,15 @@ async fn next_task(
 /// reply's failure as its cause. A resolution whose tries the engine ended at its bound hands the
 /// record no end, and a laying hands it its last error; neither starts where its bound has come
 /// at `at`, as a timeout of 0 would read as none: the timer of that bound, which the record names
-/// beside it, ends the stage or the holder's turn.
+/// beside it, ends the stage or the holder's turn. A laying's input takes `terms`, the record's as
+/// it named the action.
 fn begin<'a>(
     ctx: &'a WorkflowContext<DashboardUpdate>,
     token: &WorkflowCancellationToken,
     file: &RequestFile,
     action: &Open,
     bound: Option<SystemTime>,
+    terms: Terms,
     at: SystemTime,
 ) -> Pending<'a> {
     let file = file.clone();
@@ -583,6 +588,7 @@ fn begin<'a>(
                 file,
                 name: name.clone(),
                 version,
+                terms,
             };
             let laid =
                 ctx.execute_activity(Activities::assign, input, options_at(ACTIVITY_TIMEOUT));

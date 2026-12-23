@@ -1,15 +1,83 @@
 //! The instructions rendered from a request: the holder's assignment, and the applier's and the
 //! verifier's, Markdown with one list whose items give the request, the target and the change.
 
+use std::time::SystemTime;
+
+use serde::{Deserialize, Serialize};
+
 use super::request::Request;
 
-/// The version an instruction's text states in its first list item `- authority: <n>`, where it
-/// states a whole number there.
-pub(crate) fn stated_authority(text: &str) -> Option<u64> {
-    let item = text
-        .lines()
-        .find_map(|line| line.strip_prefix("- authority: "));
-    item.and_then(|n| n.parse().ok())
+/// What a laying takes from the update's record beside the holder's name and version, as the
+/// record stands at the task that opens the laying.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Terms {
+    /// The acceptance, from which both deadlines count.
+    pub accepted_at: SystemTime,
+    /// Whom the duty's deadline hands the duty to. A former holder's file can name it also where
+    /// `answer_by` is false, so it stands in every laying's input.
+    pub successor: String,
+    /// Whether the duty's deadline binds the holder: no task has read it, and the successor is
+    /// another name.
+    pub answer_by: bool,
+    /// Who held the duty ahead of this version, where a transfer or the handoff took it.
+    pub former: Option<String>,
+}
+
+/// A file at the path of a name's instruction that is this request's own, with the version it
+/// states.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Own {
+    /// The name's instruction under this version.
+    Instruction(u64),
+    /// The notice that the duty moved on from the name to this version.
+    Notice(u64),
+}
+
+impl Own {
+    pub fn version(self) -> u64 {
+        match self {
+            Own::Instruction(version) | Own::Notice(version) => version,
+        }
+    }
+}
+
+/// The prefix of the notice's item for the version that took the duty on.
+const MOVED_TO: &str = "- moved to version: ";
+
+/// What `bytes`, a file at the path of `name`'s instruction, are of this request's own: exactly
+/// the text of `name`'s instruction or of its notice at the version that the file states, or none.
+/// It is the one judgment of a standing file's bytes. It says nothing of what may replace them.
+pub fn own_file(request: &Request, name: &str, bytes: &[u8]) -> Option<Own> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let stated = |prefix| {
+        let item = text.lines().find_map(|line| line.strip_prefix(prefix));
+        item.and_then(|n| n.parse::<u64>().ok())
+    };
+    if let Some(version) = stated("- authority: ") {
+        let own = assignment_instruction(request, name, version) == text;
+        return own.then_some(Own::Instruction(version));
+    }
+    let version = stated(MOVED_TO)?;
+    (moved_notice(request, name, version) == text).then_some(Own::Notice(version))
+}
+
+/// The notice that takes the place of `name`'s instruction once the instruction of `version`,
+/// another name's, is laid: the request, that version and the result's path, by which two requests
+/// of one id at two results have two notices, and no command that answers. It names no holder,
+/// since a later version can stand by the time it is read.
+pub fn moved_notice(request: &Request, name: &str, version: u64) -> String {
+    format!(
+        "# Assignment moved on\n\nThe duty on the update of request {id} moved on from {name}, so \
+         nothing is asked of you here and this file holds no command that answers.\n\n\
+         - request: {id}\n{MOVED_TO}{version}\n- result: {result}\n\nThe record says who holds \
+         the duty now, under which version, and what the update waits for:\n\n    \
+         factory-runtime record --request {id} --out -\n\nThe command needs `TEMPORAL_ADDRESS` \
+         and `TEMPORAL_NAMESPACE` of the stack that accepted the request. This file is the \
+         runtime's: leave its bytes as laid and keep notes elsewhere. Where the duty comes back \
+         to {name}, an instruction takes this file's place.\n",
+        id = request.id(),
+        result = request.result().display(),
+    )
 }
 
 /// The instruction of `name`, the duty's holder under the authority version `version`: the

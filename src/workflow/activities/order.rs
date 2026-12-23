@@ -426,7 +426,7 @@ struct Sequence {
 }
 
 fn assign(request: &Request) -> Result<(), FormatError> {
-    lay_instruction(request, "ada", 1)
+    lay_instruction(request, "ada", 1, &super::tests::terms(None))
 }
 
 fn instruction_path(request: &Request) -> PathBuf {

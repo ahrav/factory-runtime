@@ -177,6 +177,8 @@ fn refused(case: &Case, conflict: &str) {
 }
 
 /// The owner stays silent to the duty's deadline, and the successor's answer brings the result.
+/// Once the successor's instruction is laid, the owner's file is the notice of version 2 and holds
+/// no command that answers. Rejects a handoff that leaves the owner its command (issue 156).
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn the_record_reads_out_the_acting_state_during_the_update_and_behind_its_result() {
@@ -246,6 +248,12 @@ async fn the_record_reads_out_the_acting_state_during_the_update_and_behind_its_
     assert!(evidence.is_file(), "{} does not stand", evidence.display());
     instruction(&case, &successor, ("ada", 1), id);
     instruction(&case, &successor, ("lin", 2), id);
+    let given = fs::read_to_string(case.path("assignments/ada/read-out.md")).unwrap();
+    let moved = given.contains("\n- moved to version: 2\n");
+    assert!(
+        moved && !given.contains("factory-runtime answer"),
+        "{given}"
+    );
     let awaited = serde_json::json!({ "kind": "answer", "name": "lin" });
     let open = successor["open"].as_array().expect("what is open");
     assert!(open.contains(&awaited), "{successor}");
