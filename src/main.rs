@@ -2211,9 +2211,9 @@ fn publish(out: &Path, name: &OsStr, result: &Path, text: &str) -> Result<bool, 
     };
     // Where nothing stands at `out`: the request file's path and text as the record carries them.
     let record = serde_json::from_str::<serde_json::Value>(text).unwrap_or_default();
-    let request = Path::new(record["request"]["path"].as_str().unwrap_or_default());
     let duty = !result.as_os_str().is_empty();
-    let said = record["request"]["text"].as_str().filter(|_| duty);
+    let named = |field| record["request"][field].as_str().filter(|_| duty);
+    let (request, said) = (Path::new(named("path").unwrap_or("")), named("text"));
     let (staged, mut file) = (0..)
         .find_map(|n: u64| {
             // The name's first bytes, so that the whole keeps to the 255 bytes of a file name.
@@ -3788,9 +3788,14 @@ mod tests {
             fs::remove_file(&out).unwrap();
             assert_eq!(found, (record.clone(), written, modes), "{text:?}");
         }
-        // An allocation's read-out names no result: the file that its text names lends it nothing.
+        // An allocation's read-out names no result: the file that its text names lends it nothing,
+        // and no open of it is seen.
+        use rustix::fs::inotify::{add_watch, init, CreateFlags, WatchFlags};
+        let opens = init(CreateFlags::NONBLOCK).unwrap();
+        add_watch(&opens, &path, WatchFlags::OPEN).unwrap();
         replace(&out, OsStr::new("record.json"), Path::new(""), &record).unwrap();
-        assert_eq!(mode(&out), 0o600);
+        let seen = io::Read::read(&mut File::from(opens), &mut [0; 512]).map_err(|e| e.kind());
+        assert_eq!((mode(&out), seen), (0o600, Err(ErrorKind::WouldBlock)));
     }
 
     /// Where the result's final name is the first staging name, no file stands at it while the
