@@ -4685,6 +4685,58 @@ mod tests {
         assert_eq!(bytes.as_os_str().len(), 255);
     }
 
+    /// A new read-out and the export's four entries ask the directory they are made in. By hand, for
+    /// a request file whose ACL denies its group: 640 and 750 where that directory alone holds a
+    /// default ACL, 600 and 700 where the result's alone does. Rejects a question put to the
+    /// result's directory. Skipped where no ACL is kept.
+    #[test]
+    fn a_read_out_and_an_export_ask_the_directory_they_are_made_in() {
+        use factory_runtime::update::record::{transition, Event, Laying, Record};
+        let dir = std::path::absolute(std::env::temp_dir()).unwrap();
+        let dir = dir.join(format!("factory-runtime-apart-{}", std::process::id()));
+        let (path, out) = (dir.join("request.json"), dir.join("out"));
+        let user = rustix::process::getuid().as_raw();
+        // `user::rwx, user:<the caller>:r-x, group::---, mask::r-x, other::---`, for all three.
+        let words = [2, 0x7_0001, !0, 0x5_0002, user, 4, !0, 0x5_0010, !0, 32, !0];
+        let acl: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let none = rustix::fs::XattrFlags::empty();
+        for (shared, bits, dirs) in [("out", 0o640, 0o750), ("result", 0o600, 0o700)] {
+            fs::create_dir_all(dir.join("result/assignments/ada")).unwrap();
+            fs::create_dir(&out).unwrap();
+            let text = r#"{"version": 0, "id": "a", "scope": "s", "responsibility": "b", "target": "t",
+                "change": "c", "owner": "ada", "successor": "lin", "duty_deadline_seconds": 5,
+                "deadline_seconds": 30, "result": "result/r.json"}"#;
+            fs::write(&path, text).unwrap();
+            if let Err(e) = rustix::fs::setxattr(&path, "system.posix_acl_access", &acl, none) {
+                fs::remove_dir_all(&dir).unwrap();
+                return eprintln!("acl: skipped: no ACL here: {e}");
+            }
+            rustix::fs::setxattr(dir.join(shared), "system.posix_acl_default", &acl, none).unwrap();
+            let request = Request::read(&path).unwrap();
+            fs::write(request.instruction("ada"), "").unwrap();
+            let laid = Event::Laid {
+                name: "ada".to_owned(),
+                version: 1,
+                ended: Laying::Laid,
+            };
+            let record = transition(Record::accept(request, UNIX_EPOCH), &laid, UNIX_EPOCH);
+            let text = record.read_out();
+            let result = record.request().result();
+            replace(&out.join("r"), OsStr::new("r"), result, &text).unwrap();
+            let read = async || Ok::<_, String>(text.clone());
+            let (to, staging) = (out.join("set"), out.join(".set"));
+            let export = checkpoint::export(&to, &staging, read, |_| false);
+            futures::executor::block_on(export).unwrap();
+            let mode = |entry| fs::metadata(out.join(entry)).unwrap().mode() & 0o777;
+            assert_eq!(
+                ["r", "set/record.json", "set/manifest.json"].map(mode),
+                [bits; 3]
+            );
+            assert_eq!(["set", "set/files"].map(mode), [dirs; 2]);
+            fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
     /// A writer that refuses its writes, or its flush alone, as a pipe whose reader has closed.
     struct Closed(bool);
 
