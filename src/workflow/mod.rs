@@ -29,7 +29,8 @@
 //!
 //! A transfer is one update with no wait inside it. Its validator refuses at the door what the
 //! record refuses as the earlier messages of its task left it, and every transfer ahead of the
-//! version that a resume owes, which leaves no event; it passes one that expects the version
+//! version that a resume owes, and a move behind which the update's history could not hold its
+//! reply ([`room`]), which leaves no event; below the count it passes one that expects the version
 //! which a due handoff would take. Its handler compares again behind its own
 //! task's deadlines, and raises the version in the same step or refuses it by value.
 //!
@@ -76,11 +77,13 @@
 
 mod activities;
 mod allocation;
+mod room;
 
 pub use activities::Activities;
 pub use allocation::{
     read_allocation, send_change, Allocation, Change, Standing, ALLOCATION_ID, ALLOCATION_QUEUE,
 };
+pub use room::{door, moves, room};
 
 use std::error::Error;
 use std::future::{poll_fn, Future};
@@ -499,6 +502,10 @@ impl DashboardUpdate {
         }
     }
 
+    /// Refuses at the door what [`door`] refuses of the record as the earlier messages of its
+    /// task left it: every transfer while a resume owes its raise; what the record refuses, except
+    /// a transfer that expects the version a due handoff would take; and a move that [`room`]
+    /// refuses, that exception's among them.
     #[update_validator(transfer)]
     pub fn admit(
         &self,
@@ -506,10 +513,7 @@ impl DashboardUpdate {
         input: &Transfer,
     ) -> Result<(), Box<dyn Error + Send + Sync>> {
         let record = self.record.as_ref().map_err(|refused| refused.clone())?;
-        match record.admission(&input.to, input.expect) {
-            Some(refused) => Err(refused.into()),
-            None => Ok(()),
-        }
+        Ok(door(record, &input.to, input.expect)?)
     }
 
     /// Judges a transfer behind the deadlines of its own task, and in the same step raises the

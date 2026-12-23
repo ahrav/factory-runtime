@@ -67,6 +67,8 @@ mod interval;
 mod load;
 #[path = "stack/memory.rs"]
 mod memory;
+#[path = "stack/moves.rs"]
+mod moves;
 #[path = "stack/outage.rs"]
 mod outage;
 #[path = "stack/overlapping_reads.rs"]
@@ -2028,11 +2030,7 @@ async fn a_request_one_byte_above_the_texts_bound_is_refused_ahead_of_any_start(
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_quote_dense_request_at_the_texts_bound_gets_its_reply() {
     let id = "text-at-bound";
-    let short = request(id, 20, 120);
-    let room = TEXT_BOUND - short.replace(CHANGE, "").len();
-    let change = format!("{}{}", "x".repeat(room % 2), r#"\""#.repeat(room / 2));
-    let text = short.replace(CHANGE, &change);
-    assert_eq!(text.len(), TEXT_BOUND);
+    let text = quote_dense(&request(id, 20, 120));
     let case = Case::new(Some(&text), None).await;
     let (_, deadline) = case.deadlines();
     let (mut request, started, _) = case.request();
@@ -2064,6 +2062,16 @@ async fn a_quote_dense_request_at_the_texts_bound_gets_its_reply() {
     let board = case.dashboard();
     let lines = board.lines().filter(|line| line.ends_with(&marker)).count();
     assert_eq!(lines, 1, "the target holds the change other than once");
+}
+
+/// The request `short` with quote characters for its change, each `\"` in the file, up to the
+/// text's bound: the plain text that encodes to the most bytes.
+fn quote_dense(short: &str) -> String {
+    let room = TEXT_BOUND - short.replace(CHANGE, "").len();
+    let change = format!("{}{}", "x".repeat(room % 2), r#"\""#.repeat(room / 2));
+    let text = short.replace(CHANGE, &change);
+    assert_eq!(text.len(), TEXT_BOUND);
+    text
 }
 
 /// A request that the reader accepts and `check_paths` refuses fails in its activities with

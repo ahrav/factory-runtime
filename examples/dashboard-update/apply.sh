@@ -36,15 +36,20 @@ set -eu
 instruction=$1
 evidence=$2
 
-# The value of the instruction's list item "- <name>: <value>".
-field() {
-    sed -n "s/^- $1: //p" "$instruction" | head -n 1
-}
-
-id=$(field request)
-target=$(field target)
-change=$(field change)
-authority=$(field authority)
+# The values of the instruction's list items "- <name>: <value>", the first item of each name.
+# The shell reads them itself in one pass, so no process starts for them; an instruction that
+# does not read leaves each value empty.
+# Under the C locale `read` ends a line at its newline behind an unfinished character as well.
+unset id target change authority
+while LC_ALL=C IFS= read -r item || [ -n "$item" ]; do
+    case $item in
+    '- request: '*) [ -n "${id+set}" ] || id=${item#'- request: '} ;;
+    '- target: '*) [ -n "${target+set}" ] || target=${item#'- target: '} ;;
+    '- change: '*) [ -n "${change+set}" ] || change=${item#'- change: '} ;;
+    '- authority: '*) [ -n "${authority+set}" ] || authority=${item#'- authority: '} ;;
+    esac
+done <"$instruction" || true
+id=${id-} target=${target-} change=${change-} authority=${authority-}
 if [ -z "$id" ] || [ -z "$target" ] || [ -z "$authority" ]; then
     echo "apply.sh: the instruction names no request, target or version" >&2
     exit 2
