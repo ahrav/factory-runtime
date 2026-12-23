@@ -900,15 +900,23 @@ fn an_unknown_subcommand_prints_the_usage_and_ends_at_status_2() {
 
 /// An `--out` that ends with `/` or `/.` names a directory: `record` ends at status 1 with one
 /// line that names it, with no server named, and leaves the directory as it was, also where it
-/// stands. Rejects a refusal behind the connection, which names the missing server instead, and a
+/// stands. An `--out` that ends in `..` gets the same line. Rejects a refusal behind the
+/// connection, which names the missing server instead, a
 /// path whose end is dropped, which would write the record at the directory's name (issue 65, W5
-/// and W6; issue 107, pull request 86's first run C4).
+/// and W6; issue 107, pull request 86's first run C4), and other words for a path that ends in
+/// `..`.
 #[test]
 fn a_record_to_a_path_that_names_a_directory_is_refused_ahead_of_any_connection() {
     let dir = TempDir::new();
     fs::create_dir(dir.path().join("kept")).expect("lay the directory");
     let base = dir.path().to_str().expect("a UTF-8 path");
-    for end in ["kept/", "kept/.", "record.json/", "record.json/."] {
+    for end in [
+        "kept/",
+        "kept/.",
+        "record.json/",
+        "record.json/.",
+        "kept/..",
+    ] {
         let out = format!("{base}/{end}");
         let output = run(&["record", "--request", "dashboard-update-1", "--out", &out]);
         assert_eq!(output.status.code(), Some(1), "{end}");
