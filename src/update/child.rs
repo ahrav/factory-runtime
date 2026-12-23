@@ -83,3 +83,19 @@ fn a_root_that_the_parent_did_not_make_is_none() {
     assert_eq!(named("/42/elsewhere"), None);
     assert_eq!(handed(None, 42), None);
 }
+
+/// A child whose name matches no case runs none, and its run ends at status 0: [`ran_once`] does
+/// not take it for a case that passed, and takes the child of a case that ran. Rejects a parent's
+/// half that asks the child's status alone, under which a case whose child names no case passes
+/// with nothing compared.
+#[test]
+fn a_child_that_ran_no_case_is_not_taken_for_one_that_passed() {
+    let base = std::path::absolute(std::env::temp_dir()).unwrap();
+    let dir = base.join(format!("factory-runtime-no-case-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let ran = "a_root_that_the_parent_did_not_make_is_none";
+    let [none, one] = ["no_such_case", ran].map(|name| run(module_path!(), name, "022", &dir));
+    fs::remove_dir_all(&dir).unwrap();
+    assert!(none.status.success() && !ran_once(&none), "{none:?}");
+    assert!(ran_once(&one), "{one:?}");
+}

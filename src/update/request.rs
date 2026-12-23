@@ -701,9 +701,14 @@ mod tests {
     /// the rule's error, by which `record --out` writes nothing. The rule is handed as the error
     /// here; the result's own name is told with no rule read, and a name that differs by more
     /// than case is another. A directory of `/proc`, whose file system does not support the
-    /// attribute's call, gives such an error, which names it. Rejects an unsupported call read as
+    /// attribute's call, gives such an error, which names it. A directory whose attribute's call
+    /// answers on one of the four file systems that the attribute settles, as tmpfs at `/dev/shm`
+    /// on a kernel that answers it there, tells its rule, by this case's own reading of that
+    /// directory. Rejects an
+    /// unsupported call read as
     /// a directory that does not fold case, as on `main` at 51ea7db, under which the read-out can
-    /// take the pending reply's place (pull request 86, round C3), and a rule read for every name.
+    /// take the pending reply's place (pull request 86, round C3), a rule read for every name,
+    /// and a rule told for no directory, which refuses a name on ext4 that `main` writes.
     #[test]
     fn a_name_equal_but_for_case_is_not_told_where_the_folding_rule_is_not_read() {
         let base = std::path::absolute(std::env::temp_dir()).unwrap();
@@ -741,6 +746,24 @@ mod tests {
             let told = [0, 0x4000_0000].map(|flags| folding(flags, held_by));
             assert_eq!(told, [clear, Some(true)], "{held_by:#x}");
         }
+        // What the kernel answers for each of these directories, read here: the attribute where
+        // its call answers and it is set or the file system is one of the four, else no rule.
+        let mut told = 0;
+        for dir in ["/dev/shm", "/run", "/tmp", "/"].map(Path::new) {
+            let Ok(open) = fs::File::open(dir) else {
+                continue;
+            };
+            let held_by = rustix::fs::fstatfs(&open).unwrap().f_type;
+            let four = [0xef53, 0xf2f5_2010, 0x0102_1994, 0x9123_683e].contains(&held_by);
+            let set =
+                rustix::fs::ioctl_getflags(&open).map(|flags| flags.bits() & 0x4000_0000 != 0);
+            let rule = set.ok().filter(|set| *set || four);
+            assert_eq!(folds(dir).ok(), rule, "{dir:?}");
+            told += usize::from(rule.is_some());
+        }
+        if told == 0 {
+            eprintln!("no directory here tells its folding rule: that half passed over");
+        }
     }
 
     /// A request at 644 that is reached through a link of a process's own gives 600 and 700, by
@@ -751,7 +774,9 @@ mod tests {
     /// it, the file gives 644 and 755 at umask 022. Rejects the bits of the file that such a link
     /// names in the process that asks, 644 and 755 in each row, which can be wider than the
     /// submitter's (pull request 92, round C4), a look at the path's own text, which passes the
-    /// link in the directory, and a refusal of every link.
+    /// link in the directory, and a refusal of every link. A request read at `/dev/stdin` gives
+    /// its makers 600 and 700 by `Request::modes`, and 644 and 755 read at the file's own path,
+    /// which rejects modes that a request takes with no look for such a link.
     #[test]
     fn a_request_path_through_a_link_of_a_processs_own_lends_no_bits() {
         let name = "a_request_path_through_a_link_of_a_processs_own_lends_no_bits";
@@ -796,6 +821,17 @@ mod tests {
         assert!(passes_proc(&dir.join("plain"), &refused));
         assert!(!passes_proc(&dir.join("stdin"), &refused));
         assert!(of_a_process(&dir.join("gone")), "a failed `read_link`");
+        // The file holds a request's text from here on, as each maker of its entries asks.
+        let text = r#"{"version": 0, "id": "update-7", "scope": "reports",
+            "responsibility": "board", "target": "board", "change": "Add a row",
+            "duty_deadline_seconds": 5, "deadline_seconds": 30, "result": "result.json"}"#;
+        fs::write(&request, text).unwrap();
+        let read = |path: &Path| {
+            let (path, text) = (path.to_str().unwrap().into(), text.into());
+            Request::parse(RequestFile { path, text }).unwrap().modes()
+        };
+        assert_eq!(read(Path::new("/dev/stdin")), (0o600, 0o700));
+        assert_eq!(read(&request), (0o644, 0o755));
     }
 
     /// The mask is the calling thread's own: in a process at umask 022 a request at 644 gives 644

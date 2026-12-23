@@ -1529,7 +1529,9 @@ mod tests {
     /// seconds on, ends the stage with `<path> is a link`: the refused look is ridden out as a
     /// refused making is, and nothing stands behind the link. Rejects one look ahead of the
     /// riding-out that takes a failed look for no link, behind which the third making follows the
-    /// link and starts the command there (the review round's finding C10).
+    /// link and starts the command there (the review round's finding C10). The refused look itself
+    /// is an error that names the path, by [`link_at`], which reads `assignments` and `holds` as
+    /// well: that rejects a failed look read as no link wherever it is asked.
     #[test]
     fn a_link_behind_a_look_that_is_refused_at_first_fails_the_stage_with_nothing_behind_it() {
         use std::os::unix::fs::PermissionsExt;
@@ -1548,6 +1550,10 @@ mod tests {
             eprintln!("mode 600 closes no directory to search here: case passed over");
             return;
         }
+        let unseen = link_at(&link).expect_err("a look that the system refuses");
+        let named = format!("{}: ", link.display());
+        assert!(unseen.to_string().starts_with(&named), "{unseen}");
+        assert_eq!(unseen.kind(), std::io::ErrorKind::PermissionDenied);
         let opening = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(1500));
             fs::set_permissions(&runs, fs::Permissions::from_mode(0o755)).unwrap();

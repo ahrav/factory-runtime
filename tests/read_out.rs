@@ -1237,8 +1237,13 @@ fn moved(moves: u64) -> Record {
 /// instructions, the first's and one a move, no answer and 2,000 installs. The read-out leaves
 /// out no more than it must: what it holds stands within 1,024 bytes of the cap, more than the
 /// largest entry and the counts take. Two reads are equal, and the duty at 200 moves reads out
-/// whole. Rejects a trimming that drops a newest entry, a count of what was kept, one that
-/// empties a list where room is left, and a refusal of such a record (issue 127).
+/// whole. The cap is held to the byte at counts of three digits, which the lists leave out at
+/// the cap, and of four, at half of it: over four steps from each, a cap of the answer's own
+/// bytes gives the same read-out and a cap one byte lower leaves out one entry more. Rejects a
+/// trimming that drops a
+/// newest entry, a count of what was kept, one that
+/// empties a list where room is left, a refusal of such a record (issue 127), and a count's
+/// digits measured short, under which such a read-out can stand above the cap.
 #[test]
 fn a_duty_moved_2000_times_reads_out_with_its_newest_entries_and_the_counts_left_out() {
     let record = moved(2000);
@@ -1257,6 +1262,21 @@ fn a_duty_moved_2000_times_reads_out_with_its_newest_entries_and_the_counts_left
         assert!(both, "{list}: {left} of {whole} left out");
     }
     assert_eq!(record.read_out_within(CAP), read);
+    for (cap, least) in [(CAP, 100), (CAP / 2, 1000)] {
+        let mut at = record.read_out_within(cap);
+        let left = holds_the_newest(&at, &whole);
+        let digits = [left[0], left[1], left[3]].map(|count| (least..10 * least).contains(&count));
+        assert_eq!(digits, [true; 3], "{left:?}");
+        let gone = left.iter().sum::<usize>();
+        for further in 1..=4 {
+            let bytes = answered(&at);
+            assert_eq!(record.read_out_within(bytes), at, "{further} further");
+            at = record.read_out_within(bytes - 1);
+            assert!(answered(&at) < bytes, "{further} further");
+            let counts = holds_the_newest(&at, &whole);
+            assert_eq!(counts.iter().sum::<usize>(), gone + further, "{counts:?}");
+        }
+    }
     let short = moved(200);
     assert_eq!(short.read_out_within(CAP), short.read_out());
 }
@@ -1310,16 +1330,31 @@ fn a_read_out_is_whole_up_to_its_cap_and_leaves_entries_out_above_it() {
 
 /// A read-out that leaves entries out is no checkpoint: the read-in refuses it by `left_out`,
 /// ahead of the lists that would not hold together, and says that a checkpoint needs the whole
-/// record. Rejects a refusal by the first version or an unknown field, which names no cause.
+/// record, whichever lists left entries out: the versions, the instructions and the installs of
+/// the duty moved 2,000 times, the answers alone behind one answer in a long name, and all four
+/// of a closed duty held to 100 bytes. Rejects a refusal by the first version or an unknown
+/// field, which names no cause, and a read-in that asks `left_out` for one list alone, which
+/// reads a text that left out another's entries on as a checkpoint's.
 #[test]
 fn the_read_in_refuses_a_read_out_that_leaves_entries_out() {
-    let refused = Record::read_in(&moved(2000).read_out_within(CAP)).unwrap_err();
-    assert_eq!(refused.field(), Some("left_out"));
-    let said = refused.to_string();
-    assert!(
-        said.contains("a checkpoint needs the whole record"),
-        "{said}"
-    );
+    let long = (answer(&"\"".repeat(300_000), None), 60);
+    let records = [
+        (moved(2000), CAP, [true, true, false, true]),
+        (run(moved(2), &[long]), CAP, [false, false, true, false]),
+        (closed(), 100, [true; 4]),
+    ];
+    for (record, cap, lists) in records {
+        let text = record.read_out_within(cap);
+        let left = holds_the_newest(&text, &record.read_out());
+        assert_eq!(left.map(|count| count > 0), lists);
+        let refused = Record::read_in(&text).unwrap_err();
+        assert_eq!(refused.field(), Some("left_out"), "{lists:?}");
+        let said = refused.to_string();
+        assert!(
+            said.contains("a checkpoint needs the whole record"),
+            "{said}"
+        );
+    }
 }
 
 /// Group 3, the answer's cap of 1,048,576 bytes, each size worked by hand: a text travels as a

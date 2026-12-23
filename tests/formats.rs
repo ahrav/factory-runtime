@@ -1295,15 +1295,20 @@ fn an_output_in_a_directory_named_as_a_tree_begins_is_outside_and_in_the_tree_in
 
 /// `Request::one_name` with the directory's rule given as a value: `Record.json` is the result
 /// `record.json` under a rule that folds case and another name under one that does not, and a
-/// name that differs by more than case is another under both. On a directory, a second hard link
+/// name that differs by more than case is another under both. Two names whose letters outside
+/// ASCII differ in case, `RÉSUMÉ.json` and `résumé.json`, are one under a rule that folds case,
+/// by `str::to_lowercase`. On a directory, a second hard link
 /// to a result that stands is another entry of the same file and is taken. Rejects a comparison
-/// that ignores the rule or folds more than case, and an entry told by its file alone.
+/// that ignores the rule or folds more than case, one of ASCII letters alone, under which the
+/// guard reads no rule for such a pair, and an entry told by its file alone.
 #[test]
 fn a_name_the_directory_folds_onto_the_results_is_its_entry_and_a_hard_link_is_not() {
     let (result, folded) = (Path::new("out/record.json"), Path::new("out/Record.json"));
     assert!(Request::one_name(folded, result, true) && !Request::one_name(folded, result, false));
     let other = Path::new("out/Report.json");
     assert!(!Request::one_name(other, result, true) && !Request::one_name(other, result, false));
+    let (wide, lower) = (Path::new("out/RÉSUMÉ.json"), Path::new("out/résumé.json"));
+    assert!(Request::one_name(wide, lower, true) && !Request::one_name(wide, lower, false));
     let dir = TempDir::new();
     fs::create_dir(dir.path().join("out")).expect("lay out");
     let request = Request::read(&dir.write("request.json", REQUEST)).expect("it reads");
