@@ -9,6 +9,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 fn command<S: AsRef<OsStr>>(args: &[S]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_factory-runtime"));
@@ -46,8 +47,8 @@ heartbeat each second and a heartbeat timeout, counted from the last heartbeat t
 recorded, of 30 seconds for an application and of 3 for an install or a read,
 each run for up to 60 seconds; the
 worker sends SIGKILL to the process group of a run that reaches its 60 seconds, less what earlier
-makings of its attempt took, and of a run whose command ends, and waits with no deadline for its own
-process alone, SIGCHLD ignored or not. Behind a run that failed, the next of its kind starts 1 second
+makings of its attempt and an application's take of its hold took, and of a run whose command ends,
+and waits with no deadline for its own process alone, SIGCHLD ignored or not. Behind a run that failed, the next of its kind starts 1 second
 later, and 2 seconds behind the second such failure; a read that states no finding counts as failed,
 so an update over a target that shows a change up to about 3 seconds late completes on a later read.
 Behind an application that failed or whose end the update did
@@ -90,8 +91,9 @@ next: reads the checkpoint directory --from names with no server and prints the 
 action at --at, a time of the form YYYY-MM-DDTHH:MM:SS.mmmZ, the present moment by default.
 allocate: sends the limits' file <f> as a change of the namespace's allocation that expects its
 version <n>, and ends at 0 where the allocation stands at n+1 with the file's limits, at 3
-where it still stands at n or no value came in 15 seconds, and at 1 where it stands at another
-version, at n+1 with other limits, or has ended.
+where it still stands at n, no connection came or no value came in 15 seconds, and at 1 where
+it stands at another version, at n+1 with other limits, or has ended, and where the server holds
+no such namespace.
 allocation: writes the allocation's read-out, and waits up to 15 seconds for one.
 ";
 
@@ -358,6 +360,57 @@ fn request_refuses_an_id_whose_instruction_stands_beside_the_result() {
         laid.display()
     );
     assert!(stderr.contains(&named), "{stderr}");
+}
+
+/// Where `request` cannot look for a standing instruction of its id, it ends at 3 ahead of any
+/// connection, with the path and the system's error, and starts nothing: at `assignments` where
+/// the directory cannot be listed, and at the candidate where an owner's directory in it takes no
+/// search. A tree that does not stand and a regular file beside the owners' directories, under
+/// which no instruction can stand, pass that look: the command goes on to its connection and
+/// names the variable that is not set. Rejects a failed look read as no instruction, behind which
+/// `request` starts an update of an id whose earlier instruction would have an owner answer for
+/// this change (issue 147, C19), and a look that refuses every tree but a whole one.
+#[test]
+fn request_refuses_an_id_whose_instructions_cannot_be_looked_up() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, file) = request(r#""ada""#, r#""ada""#);
+    let assignments = dir.path().join("assignments");
+    let owner = assignments.join("noor");
+    let unset = |case: &str| {
+        let output = run(&["request", &file]);
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert_eq!(output.status.code(), Some(3), "{case}");
+        assert!(stderr.contains("TEMPORAL_ADDRESS"), "{case}: {stderr}");
+    };
+    unset("no tree");
+    fs::create_dir_all(&owner).expect("lay an owner's directory");
+    dir.write("assignments/notes", "a file of the operator's\n");
+    unset("a file beside the owners'");
+    let server = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
+    server
+        .set_nonblocking(true)
+        .expect("a listener that does not wait");
+    let address = server.local_addr().expect("its address").to_string();
+    let candidate = owner.join("dashboard-update-1.md");
+    for (closed, mode, named) in [
+        (&assignments, 0o300, &assignments),
+        (&owner, 0o600, &candidate),
+    ] {
+        fs::set_permissions(closed, fs::Permissions::from_mode(mode)).expect("close it");
+        let denied =
+            fs::read_dir(named).is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied);
+        let output = denied.then(|| run_at(&address, &["request", &file]));
+        fs::set_permissions(closed, fs::Permissions::from_mode(0o700)).expect("open it");
+        let Some(output) = output else {
+            eprintln!("mode {mode:o} binds nothing here: case passed over");
+            return;
+        };
+        assert!(server.accept().is_err(), "request connected to the server");
+        assert_eq!(output.status.code(), Some(3));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let line = format!("factory-runtime: {}: Permission denied", named.display());
+        assert!(stderr.starts_with(&line), "{stderr}");
+    }
 }
 
 /// An entry at the hold's path that reads as no hold is named, with what it is not, ahead of any
@@ -952,6 +1005,62 @@ fn worker_refuses_a_holders_file_it_cannot_read_at_its_start() {
     }
 }
 
+/// A worker whose umask takes off an owner bit that the runtime needs on its own entries ends at
+/// status 1 at its start, with one line that names the umask and the bits, and makes no
+/// connection to a server that listens; under 0022 and 0077 it goes on and connects. Each umask
+/// is set in a shell that becomes the worker. Rejects a worker that starts under 0200, where a
+/// laying and a reply meet a refused mode at every attempt, a reply with no end (issue 107); a
+/// check of the owner's write bit alone; and one that refuses a umask of group and other bits.
+#[test]
+fn a_worker_whose_umask_takes_an_owner_bit_ends_at_its_start_with_no_connection() {
+    // Whether a worker under `umask` connected to a server of its own, inside 20 seconds and
+    // ahead of its end, and how it ended, by its own end or the case's kill behind that.
+    let started = |umask: &str| {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
+        let waits = server.set_nonblocking(true);
+        waits.expect("a listener that does not wait");
+        let mut worker = Command::new("sh")
+            .args(["-c", r#"umask "$1" && shift && exec "$@""#, "sh", umask])
+            .arg(env!("CARGO_BIN_EXE_factory-runtime"))
+            .args(["worker", "--apply", "sh a", "--verify", "sh v"])
+            .env("TEMPORAL_ADDRESS", server.local_addr().unwrap().to_string())
+            .env("TEMPORAL_NAMESPACE", "default")
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("start the worker");
+        let until = Instant::now() + Duration::from_secs(20);
+        let mut ended = false;
+        let mut connected = false;
+        while !connected && !ended && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+            ended = worker.try_wait().expect("look at the worker").is_some();
+            connected = server.accept().is_ok();
+        }
+        let _ = worker.kill();
+        (
+            connected,
+            worker.wait_with_output().expect("the worker's end"),
+        )
+    };
+    for (umask, bits) in [("0200", "0200"), ("0500", "0500"), ("0777", "0700")] {
+        let (connected, output) = started(umask);
+        assert!(!connected, "{umask}: the worker connected");
+        assert_eq!(output.status.code(), Some(1), "{umask}");
+        let line = format!(
+            "factory-runtime: the worker's umask {umask} takes the owner's bits {bits} off the \
+             files and directories it creates: start it under one that leaves them, as 0022 or \
+             0077\n"
+        );
+        assert_eq!(String::from_utf8_lossy(&output.stderr), line, "{umask}");
+    }
+    for umask in ["0022", "0077"] {
+        let (connected, output) = started(umask);
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(connected, "{umask}: the worker made no connection: {said}");
+    }
+}
+
 /// Runs the binary with `args` on the server at `address`, in the namespace `default`.
 fn run_at(address: &str, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_factory-runtime"))
@@ -1034,10 +1143,12 @@ fn allocate_refuses_a_limits_file_by_the_field_name_with_no_connection() {
     }
 }
 
-/// `allocate` at a local port where nothing listens ends at 3 with the line of no outcome, for a
-/// change that expects version 0 and one that expects version 1, and `allocation` there ends at 1
+/// `allocate` at a local port where nothing listens ends at 3, for a change that expects version 0
+/// and one that expects version 1, with the line that the change has no outcome, the connection's
+/// own cause with the address and the server the commands need, and `allocation` there ends at 1
 /// with the connection's line and nothing written; at an address that is no `host:port`,
-/// `allocate` ends at 1 with the address's refusal. Rejects a failed connection read as the
+/// `allocate` ends at 1 with the address's refusal. Rejects a failed connection told as 15 seconds
+/// that no one spent, which sends the caller to a worker; a failed connection read as the
 /// allocation's refusal of a change, at 1, also one read as no allocation, which a change that
 /// expects 1 would take for version 0, and a malformed address read as no outcome, which the same
 /// command again never settles.
@@ -1053,12 +1164,15 @@ fn allocate_with_no_connection_ends_at_3_with_no_outcome() {
         dir.path().join("out.json"),
     );
     let address = nothing_listens().to_string();
-    let line =
-        "factory-runtime: no outcome in 15s; the same command again or allocation settles it\n";
+    let line = format!(
+        "factory-runtime: the change has no outcome: no connection to the Temporal server at \
+         {address}: Connection refused (os error 111); the commands need a server that listens at \
+         the address TEMPORAL_ADDRESS names; the same command again or allocation settles it\n"
+    );
     for expect in ["0", "1"] {
         let output = run_at(&address, &["allocate", "--file", file, "--expect", expect]);
         let stderr = String::from_utf8_lossy(&output.stderr);
-        assert_eq!((output.status.code(), stderr.as_ref()), (Some(3), line));
+        assert_eq!((output.status.code(), stderr.as_ref()), (Some(3), &*line));
         assert!(output.stdout.is_empty());
     }
     let output = run_at(

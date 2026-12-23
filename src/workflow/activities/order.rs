@@ -11,7 +11,8 @@
 //!
 //! What these tests claim: that each sync was called, in that order, ahead of the function's
 //! return, and that a failed sync fails the function. They claim nothing of the disk behind a
-//! loss of power; no test cuts power.
+//! loss of power; no test cuts power. The eight assignment and reply sequences call the inner
+//! writers directly; they do not check the activity order through the hold take and release.
 
 use super::*;
 use crate::update::recorder::{self, Call};
