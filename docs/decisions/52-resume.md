@@ -26,6 +26,16 @@ raises has installs of its own, which the version that stands has no more. An ol
 application of unknown end that no install fenced still owes, and so does the mark
 of a resume whose own installs are spent: such a duty is at no safe pause.
 
+This changes the entry "`next` reads a duty whose installs are spent" (2026-12-22,
+issue 165), which stays as written. Spent installs alone are no safe pause: where an
+older application of unknown end that no install fenced still owes, or the mark of a
+resume whose own installs are spent, `next` and `export` refuse the duty with that
+entry named. And what that entry names as what would change it has come: the resume
+takes a duty whose installs are spent and none of whose entries owes anything up at
+its assignment, under the next authority version. The line that `next` prints for such
+a duty still names what moves the duty in its own course, since a resume is a start on
+another installation, whose own lines say whether it takes the set.
+
 A resume takes a duty up at its assignment, and refuses one that stands in the
 verification. A transfer inside the wait between two reads, whose installs then
 fail three times, leaves a duty there at a safe pause; `export` and `next` take that
