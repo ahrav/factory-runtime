@@ -1642,9 +1642,9 @@ fn the_counts_of_names_stand_in_the_order_of_the_versions() {
 /// The record is not at every term's bound: an answer that names no version, in a name that held
 /// the duty before and has it again, takes 13 bytes more than a former holder's here. What a name
 /// or the others add stays inside these terms, whatever is sent, while a group's count has at most
-/// five digits, by the engine's limits on one update's history, and the standing version at most
-/// four, by the engine's bound of 2,000 updates on one duty. Rejects a fourth kept entry of a
-/// group.
+/// five digits, by the engine's bound of 10,000 signals to one update, which leaves no two groups
+/// such a count, and the standing version at most four, by its bound of 2,000 updates on one duty.
+/// Rejects a fourth kept entry of a group.
 #[test]
 fn the_record_of_fifty_moves_reads_out_at_its_worked_bytes_under_the_cap() {
     let name = |n: usize| format!("{n:03}{}", "a".repeat(197));

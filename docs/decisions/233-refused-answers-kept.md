@@ -29,8 +29,9 @@ one count for all would let a stranger's flood drop the owner's own refused answ
 In bytes as the query's answer carries them, worked by hand from the form: a name adds at most
 2,097, three entries of at most 609 and its count of 270; all others add at most 5,460; an answer
 that counted adds 341, one a version. A duty that no transfer moves so holds at most 10,359 bytes
-of answers, whatever is sent, while a group's count has at most five digits, by the engine's limits
-on one update's history, and the standing version at most four, by the engine's bound of 2,000
+of answers, whatever is sent, while a group's count has at most five digits and the standing version
+at most four. Both are the engine's bounds and none of the rule's: the pinned server, v1.32.4, takes
+10,000 signals to one update, answers among them, and refuses each further one, and it takes 2,000
 updates on one duty.
 
 A duty's moves bound the names, and that bound times three entries is not under the cap: the engine
