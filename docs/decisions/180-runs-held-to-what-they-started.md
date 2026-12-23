@@ -1,0 +1,31 @@
+## 2026-12-23: A run of the workload is held to the schedule, the deadlines, the entries and the processes that it started with
+
+**Decision:** the harness reads what a run did from what the run itself laid
+and started. The interval between two arrivals is 1/rate seconds rounded up
+to the whole nanosecond, and the count of arrivals is the count of the
+schedule's moments ahead of the window's end, with no margin. The run's
+parameters are read from every update's request, which comes from the run's
+own copy of the example, and two updates whose deadlines differ are a fault.
+An instruction, a result and a target are read only where the entry at the
+name is itself a regular file; any other entry is a fault. The recovery's
+owner reads the arrival window's end on the monotonic clock in each pass, so
+no answer goes from that moment on. An event of a history with no time
+counts inside an idle window; at the kill a scheduling with none counts as
+scheduled and an end with none ends nothing; and a workflow task or a
+reply's completion with none leaves the run with no line. A child of the
+run's process that is no worker of it, where a meter's window ends, is a
+fault. The workload's identifier stays `dashboard-update-2`.
+
+**Reason:** each of these let a run print a figure over something other than
+what it started. An interval rounded to the nearest nanosecond can put one
+moment more inside the window than the run sends, and a margin can drop one.
+A timer that set the owner's hold went behind the window's end, so an answer
+could go behind it. A process that a script left behind is no descendant of
+the worker once its script ends, so its CPU time stood in no group. The
+identifier stays, since no run at the definitions' values starts at another
+moment or sends another count, and each other rule refuses a run or brings
+the code to a sentence that the definitions held already.
+
+**What would change it:** a worker that lays an instruction or a result as
+anything but a regular file; an example whose scripts leave a process
+running by design; or a server that records an event with no time.

@@ -51,8 +51,9 @@ does not read, leaves the run with no figure.
 One update ahead of the arrivals warms each run, must complete, and stands outside the figures;
 its workflow closes ahead of any reading.
 
-Arrivals are open: one update starts each 1/rate seconds from the run's start, whatever the
-replies do. A start that the server accepts later than the bound behind its moment makes the
+Arrivals are open: one update starts each 1/rate seconds from the run's start, that interval
+rounded up to the whole nanosecond, whatever the replies do.
+A start that the server accepts later than the bound behind its moment makes the
 run invalid, since the delays count from the acceptance: a start held back on its way, in the
 client as well, is as late as one sent late.
 
@@ -185,6 +186,9 @@ that fires or an activity scheduled inside the idle window, as a duty deadline s
 instruction's latency gives, makes the run invalid; the owner's assignment, which laid the
 instruction, is ahead of the window whatever its stamp reads, since a file's change time is the
 kernel's coarse clock and can stand up to a tick ahead of the server's stamp of it.
+A process that a script of the run left behind is no descendant of the worker once its script
+has ended, so no group's readings hold it, and one that is the run's own child at a window's end
+makes the run invalid.
 The meter's bound holds the time of the readings at both ends of a window: the first takes no
 longer, and the lead of `load` to its first arrival follows it; the last returns no further
 behind the window's end, in `load` the meter's own sight of the last result; else the run is
