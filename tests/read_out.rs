@@ -43,8 +43,8 @@
 //! Group 5, what a record keeps of the answers it reads: each one that counted, and of the refused
 //! ones a count and the last three for each name that held the duty and for all others together;
 //! 7,000 refused answers, in one name or in 7,000, leave a record that reads out under the cap,
-//! and so does the record of a duty moved 50 times with every entry and count that such answers
-//! can leave.
+//! and so does the record of a duty moved 50 times in one stated shape, whose bytes are worked by
+//! hand.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;

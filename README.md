@@ -926,8 +926,12 @@ require the key, and the local stack does not set it. A record whose answer,
 the record as one JSON string, holds more than 1,048,576 bytes cannot be read out: where the
 refusal reaches `record`, or a worker of an earlier build returns such an answer, it ends at
 status 1 with that size and the cap and writes nothing. Each transfer
-adds an entry to three of the record's lists, so the read-out of a duty moved many hundreds of
-times passes that cap, and `record` then ends at status 1 while the update itself goes on and
+adds an entry to three of the record's lists, and each former holder can keep 3 refused answers and
+their count, so the read-out of a duty moved many hundreds of
+times passes that cap, and that of a large request's duty behind some tens of moves
+(the decision that a record keeps a count and the last three of its refused answers, in
+`docs/DECISIONS.md` or `docs/decisions/`, works three sizes); `record` then ends at status 1
+while the update itself goes on and
 completes, a limit of this build that a later change lifts; one host's runs stand on issue 127.
 A read that
 meets an open task travels, answer or refusal, in that task's message, and the update goes on where
@@ -1084,7 +1088,8 @@ what a checkpoint carries, each line, and what a safe pause is.
    `tried no more` marks one that no try cures; `install`, `apply` and `verify` are the scripts',
    numbered by the attempt's directory `runs/<id>/<what>/attempt-<n>` beside the result, whose
    `output.log` holds what the script printed behind one line with the worker's process id and
-   working directory. `record` shows each action's outcome and each refused answer's reason. Part 6
+   working directory. `record` shows each action's outcome and the reason of each refused answer that
+   it lists, the last 3 of each group ("The record"). Part 6
    of the contract names the attempts that write no line and the lines that are lost: read `record`
    and the update's history at the engine there.
 2. **A worker's restart.** Stop it by SIGTERM, SIGINT or SIGHUP, sent to its process alone: it polls
