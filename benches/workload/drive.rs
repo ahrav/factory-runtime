@@ -195,10 +195,19 @@ pub fn left_behind() -> Result<Vec<(u32, u64)>, Fault> {
     Ok(left)
 }
 
+/// The ids of the processes of `behind` that do not stand in `ahead`, each told by its id and its
+/// start time, since the kernel gives an ended process's id again.
+pub fn came_since(ahead: &[(u32, u64)], behind: &[(u32, u64)]) -> Vec<u32> {
+    let since = behind.iter().filter(|process| !ahead.contains(process));
+    since.map(|(pid, _)| *pid).collect()
+}
+
 /// Refuses a recovery whose killed worker, once reaped, left a command that it had started: an
-/// activity ran on it at the kill, whatever the histories record.
-pub fn none_left() -> Result<(), Fault> {
-    let left: Vec<u32> = left_behind()?.into_iter().map(|(pid, _)| pid).collect();
+/// activity ran on it at the kill, whatever the histories record. A child of the run that stood in
+/// `ahead`, the list of [`left_behind`] right ahead of the kill, is what an ended command had left
+/// by then; one that came since is the kill's, ended or not, since it can have ended by this look.
+pub fn none_left(ahead: &[(u32, u64)]) -> Result<(), Fault> {
+    let left = came_since(ahead, &left_behind()?);
     if left.is_empty() {
         return Ok(());
     }
@@ -1395,6 +1404,7 @@ pub async fn recovery(
         tokio::time::sleep(POLL).await;
     }
     let mut old = driver.worker.take().expect("the run's worker");
+    let stood = left_behind()?;
     let (ahead, kill) = old.kill(Duration::from_millis(KILL_MS))?;
     let open: Vec<usize> = (0..prepared.len())
         .filter(|&at| !prepared[at].update.result.exists())
@@ -1409,7 +1419,7 @@ pub async fn recovery(
             "the worker ended ahead of its kill, {status}"
         )));
     }
-    none_left()?;
+    none_left(&stood)?;
     drop(old);
     let mut updates: Vec<Update> = prepared.into_iter().map(|p| p.update).collect();
     driver.wait(&updates, until).await?;
