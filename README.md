@@ -1049,7 +1049,7 @@ but `open` the order of its table in part 11:
   tries the engine ended ahead of that task, with the last try's error. The record tells
   a task by its time, so it reads two tasks at one moment as one (part 11 of the contract).
 - `answers`: each answer that counted, and the last 3 refused ones, a working value, in each name
-  that held the duty when the update read them and of all others together: for one in a name, that
+  that held the duty ahead of their reading and of all others together: for one in a name, that
   name, of at most 200 bytes, and
   the version where it named one; when; and `counted`, or `refused` with the reason.
 - `refused`: how many answers were refused, `held` for each such name, in the order of `versions`,

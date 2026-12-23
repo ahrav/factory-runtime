@@ -3595,11 +3595,11 @@ fn a_checkpoint_whose_instruction_states_no_outcome_is_refused() {
 /// owner's one refused answer
 /// under a stranger's five; a former holder's five on both sides of a move; a stranger's five ahead
 /// of its move, the last in the transfer's own task, and four behind it; the successor's three
-/// ahead of the handoff and one in the handoff's task, which is its own; and, for an address that
-/// resolves behind the duty's deadline, one of the owner's and one of the successor's in the
+/// ahead of the handoff and one in the handoff's task, which are the others'; and, for an address
+/// that resolves behind the duty's deadline, one of the owner's and one of the successor's in the
 /// resolution's task, which are the others', and three of each behind it. Rejects a read-in that
-/// loses a count, and one that tells the group of an answer of a version's own task in another
-/// order than the step's.
+/// loses a count, and one that tells the group of an answer of a version's own task otherwise than
+/// the step.
 #[test]
 fn counts_of_refused_answers_read_in_as_the_record_kept_them() {
     let answers = |name: &str, authority, count| -> Vec<Event> {
@@ -3728,6 +3728,76 @@ async fn a_fourth_listed_refused_answer_of_a_group_is_refused() {
     for (field, text) in unwritten {
         let refusal = Record::read_in(&text).expect_err(&text);
         assert_eq!(refusal.field(), Some(field), "{refusal}\n{text}");
+    }
+}
+
+/// Group 1, an answer in the printed millisecond of the version that gives its name the duty (the
+/// panel's C1 on issue 233), by two roads. A stranger answers three times; a transfer's task gives
+/// it the duty 100 microseconds into a millisecond, and a later task reads its fourth answer 600
+/// microseconds further on. An address resolves to its owner, and what a read's own pass hands the
+/// workflow at that task's time is the end of the owner's laying and four of its answers. Each
+/// record reads in and reads out as its text, and the second, at a safe pause, exports a set that
+/// reads in, twice with the same text. Rejects a group told by the order in which the step
+/// took the version and the answer, which the text does not state: the read-in then finds a fourth
+/// entry of a group, or a count beside none, and refuses a set that this build wrote.
+#[tokio::test]
+async fn an_answer_in_the_millisecond_of_its_names_version_reads_in() {
+    let answers = |name: &str, authority, count| -> Vec<Event> {
+        let name = Ok(name.to_owned());
+        vec![Event::Answer { name, authority }; count]
+    };
+    let to_noor = Event::Transfer {
+        to: "noor".to_owned(),
+        expect: 1,
+    };
+    let resolved = Event::Resolved(Ok(Holding {
+        owner: "noor".to_owned(),
+        successor: "sol".to_owned(),
+    }));
+    let laid = Event::Laid {
+        name: "noor".to_owned(),
+        version: 1,
+        ended: Laying::Laid,
+    };
+    let unresolved = unassigned("unassigned", &[list("open", &[REQUEST_TIMER, RESOLVE])]);
+    let at = moment("2026-01-01T00:00:06.000Z");
+    let micros = |count| at + std::time::Duration::from_micros(count);
+    let tasks = [
+        (
+            micros(0) - std::time::Duration::from_secs(1),
+            answers("noor", None, 3),
+        ),
+        (micros(100), vec![to_noor]),
+        (micros(700), answers("noor", None, 1)),
+    ];
+    let pass = [vec![laid], answers("noor", Some(2), 4)].concat();
+    let courses = [
+        (awaiting(), Vec::from(tasks)),
+        (unresolved, vec![(at, vec![resolved]), (at, pass)]),
+    ];
+    let mut last = String::new();
+    for (start, tasks) in courses {
+        let start = Record::read_in(&start).expect("the start reads in");
+        let record = (tasks.into_iter()).fold(start, |record, (at, events)| {
+            record::task(record, events, at)
+        });
+        let text = record.read_out();
+        let read = Record::read_in(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+        assert_eq!(read.read_out(), text);
+        assert!(text.contains("\"others\": 4"), "{text}");
+        last = text;
+    }
+    let instruction = ("/updates/assignments/noor/form-1.md", "noor.md", "noor's\n");
+    let work = TempDir::new();
+    let text = lay(&work, &last, &[instruction]);
+    let set = work.path().join("checkpoint");
+    let staging = checkpoint::staging(&set).expect("a name");
+    for export in ["the first export", "the second export"] {
+        let exported = run_export(&work, &staging, vec![text.clone(); 2], None).await;
+        assert_eq!(exported, Ok(()), "{export}");
+        let read = checkpoint::check(&set).expect(export);
+        assert_eq!(read.read_out(), text, "{export}");
+        fs::remove_dir_all(&set).expect("remove the set");
     }
 }
 

@@ -553,8 +553,8 @@ struct Answer {
     verdict: Word,
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<String>,
-    /// Whether a version named its name as holder when the record read it, which tells its group
-    /// for good. It is not read out: [`Record::read_in`] tells it again from the versions.
+    /// Whether its name has a group of its own by [`Record::own`], which tells it for good. It is
+    /// not read out: [`Record::read_in`] tells it again from the versions.
     #[serde(skip)]
     held: bool,
 }
@@ -571,7 +571,7 @@ impl Answer {
 pub const KEPT: u64 = 3;
 
 /// The count of the refused answers that the record read, by their groups: one for each name that
-/// held the duty when its answer was read, and one for all others. A count at its largest value,
+/// [`Record::own`] gives a group of its own, and one for all others. A count at its largest value,
 /// from which a record read in can go on, means at least so many.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Refused {
@@ -918,8 +918,7 @@ impl Record {
     /// comes back as none, the moment that named the present laying as that of the last version
     /// whose step, the first's, or whose install, a later one's, returned, and, behind the
     /// assignment, the reading of the duty's deadline as
-    /// whether a version by the deadline stands. A refused answer at the very moment of a version
-    /// that names it is told by the order of one task's step. And every moment comes back to the
+    /// whether a version by the deadline stands. And every moment comes back to the
     /// millisecond.
     pub fn read_in(text: &str) -> Result<Record, FormatError> {
         let mut fields = Fields::parse(text.as_bytes())?;
@@ -1111,20 +1110,9 @@ impl Record {
         if let Some(long) = named.filter_map(overlong).next() {
             return Err(refuse("answers", format!("an answer in {long}")));
         }
-        // An answer's group is told as the step told it: the name's own where a version that names
-        // it was taken ahead of the answer's task, or by the handoff of that task, which reads its
-        // answers behind the handoff and ahead of a transfer and of a resolution's return, which
-        // can hand the duty on by the deadline in its own step.
-        let resolved = record.versions.first();
-        let resolved = resolved.filter(|_| record.request.pair().is_none());
-        let resolved = resolved.map(|first| first.at.0);
+        // An answer's group is told by the step's own rule, which reads what the text prints.
         for answer in &mut answers {
-            let Moment(at) = answer.at;
-            let ahead = |v: &Version| {
-                v.at.0 < at || v.at.0 == at && v.cause != "transfer" && resolved != Some(at)
-            };
-            let names = |v: &Version| v.holder.is_some() && v.holder == answer.name;
-            answer.held = record.versions.iter().any(|v| names(v) && ahead(v));
+            answer.held = record.own(answer.name.as_deref(), answer.at);
         }
         // Each group lists its last refused answers, `KEPT` of them beside a count and else all.
         let mut refused = Refused::default();
@@ -2014,6 +2002,22 @@ impl Record {
         }
     }
 
+    /// Whether a refused answer in `name` at `at` is of its name's own group: a version that names
+    /// it stands at an earlier millisecond, or is the first of the request's pair, which stands
+    /// ahead of every task. The rule reads milliseconds, the form's own, so the read-in, which has
+    /// no finer moment and no order of two tasks in one, gives every answer the group that the step
+    /// gave it, and no version taken later changes it.
+    fn own(&self, name: Option<&str>, at: Moment) -> bool {
+        let millis = |Moment(at): Moment| {
+            let since = at.duration_since(SystemTime::UNIX_EPOCH);
+            since.map_or(0, |since| since.as_millis())
+        };
+        let paired = self.request.pair().is_some();
+        let ahead = |v: &Version| paired && v.version == FIRST || millis(v.at) < millis(at);
+        let names = |v: &Version| v.holder.as_deref() == name;
+        name.is_some() && self.versions.iter().any(|v| names(v) && ahead(v))
+    }
+
     /// Reads an answer in `name` that names `authority` at `at`, and keeps it with its verdict.
     /// It counts where D3 and D8 let it, and then makes the application due, which [`task`]
     /// opens in the driver's step behind the task's messages; any other answer is refused with
@@ -2026,7 +2030,7 @@ impl Record {
                 .iter()
                 .find(|v| v.holder.as_deref() == Some(name))
         };
-        let held = name.is_ok_and(|name| first(name).is_some());
+        let held = self.own(name.ok(), Moment(at));
         let reason = match (&self.opened, self.holder.as_deref(), name, authority) {
             (None | Some(Opened::Closing(_)), ..) => Some("the duty is closed".to_owned()),
             (_, _, Err(nobody), _) => Some(nobody.to_owned()),

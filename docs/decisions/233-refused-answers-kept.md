@@ -1,8 +1,9 @@
 ## 2026-12-23: A duty's record keeps each counted answer, and of the refused ones a count and the last three of each group
 
 **Decision:** the record keeps each answer that counted, whole. A refused answer joins one group
-when the record reads it: its name's own, where a version the record holds then names it as
-holder; else, for a name that held nothing then and for an answer in no name, the one group of all
+when the record reads it: its name's own, where a version that names it as holder stands at an
+earlier millisecond than the answer, or is the first of the request's pair; else, for a name that
+held nothing then and for an answer in no name, the one group of all
 others. It stays there, also where a later move gives its name the duty. Each group keeps the count
 of its refused answers and the last 3 of them, a working value, each as the entry it always was.
 The read-out lists the kept ones in `answers`, in the order of their reading, and states in
@@ -57,10 +58,11 @@ binds under small requests, where the validator takes moves up to the engine's 2
 Past the cap `record` refuses the read-out, as it does for a duty moved 173 times with no
 answer kept.
 
-The read-out prints a moment to the millisecond. At an equal moment of an entry and of the version
-that names its name, the read-in tells the group by the order of one task's step: the handoff ahead
-of the answers, a transfer and a resolution's return behind them. Two tasks of one millisecond are
-not told apart.
+The read-out prints a moment to the millisecond, and nothing tells the order of two tasks in one,
+nor of a task and of what a read in a pass of its own hands the workflow at that task's time. So the
+step reads the millisecond as well: an answer in the very millisecond of the version that first gives
+its name the duty is of all others', also where the task read it behind that version. The read-in
+tells each group by the same rule, so it takes back every read-out that the record writes.
 
 The rate of answers stays a limit that the README states, with the server's
 `frontend.namespaceRPS` as the operator's bound.

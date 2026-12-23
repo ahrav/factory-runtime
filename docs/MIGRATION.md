@@ -105,10 +105,11 @@ holds each entry to the others, and refuses a text by the field where one does n
   (in `tests/transitions.rs`,
   `an_answer_in_a_longer_name_than_a_holders_is_in_nobodys_name`); no more than the last 3 refused
   answers of one group are listed, an entry's group being its name's own where a version that names
-  it was taken ahead of the entry's task, and else the one of all others; of a version and an
-  entry at one moment, the handoff stands ahead of the task's answers, and a transfer and a
-  resolution's return behind them (`a_fourth_listed_refused_answer_of_a_group_is_refused`,
-  `counts_of_refused_answers_read_in_as_the_record_kept_them`); each counted answer is in the
+  it stands at an earlier millisecond than the entry, or is the first of the request's pair, and
+  else the one of all others, as the record's own step tells it
+  (`a_fourth_listed_refused_answer_of_a_group_is_refused`,
+  `counts_of_refused_answers_read_in_as_the_record_kept_them`,
+  `an_answer_in_the_millisecond_of_its_names_version_reads_in`); each counted answer is in the
   name of a version that stood at its moment, behind
   the return of that version's install where it is a later one, naming that version or none
   where it is the first its name holds, and none behind the request's deadline; a later counted
