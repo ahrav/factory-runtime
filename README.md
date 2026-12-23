@@ -36,8 +36,10 @@ the address `TEMPORAL_ADDRESS` names and holds the namespace `TEMPORAL_NAMESPACE
 command of the runtime starts a server or registers a namespace. A worker's stop relies on one key
 of that server's dynamic configuration, which "The worker and its stop" below names. The
 prerequisites of
-`./check.sh` under "Checks" below are the example's as well. In one shell, from the repository's
-root,
+`./check.sh` under "Checks" below are the example's as well. Its two scripts, `apply.sh` and
+`verify.sh`, need a POSIX shell and the host's GNU programs: a shell that runs its own applets in
+their place, as a busybox shell does, ends the applier at its listing of the target. In one shell,
+from the repository's root,
 
     ./check.sh stack
 
