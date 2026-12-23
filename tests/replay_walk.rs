@@ -1120,12 +1120,15 @@ fn a_replay_names_each_planted_difference_by_its_kind() {
 /// result. What each task commanded is read from the events behind its completion:
 /// `TimerStarted` with the deadline its duration tells, the request's 120 seconds ahead of
 /// the duty's 20 and 1 second for the wait; `ActivityTaskScheduled` with its activity's name;
-/// `WorkflowExecutionCompleted`. An activity whose end a task took is over: event 9,
-/// `ActivityTaskCompleted`, ends the owner's laying of event 7 ahead of task 2, and event 37 the
-/// third name's of event 35 ahead of task 7, and no later task schedules or awaits either again.
-/// Rejects a model that starts what the record names in another
-/// order than the driver does, one that starts the next install in the task of the failed
-/// end, and one that leaves out the laying's end, a task which commands nothing.
+/// `WorkflowExecutionCompleted`. The wait's length is that timer's start-to-fire time, and the
+/// tasks' moments, chosen by hand, stand off the whole second, so that a length counted from
+/// the task and one counted from the acceptance differ. An activity whose end a task took is
+/// over: event 9, `ActivityTaskCompleted`, ends the owner's laying of event 7 ahead of task 2,
+/// and event 37 the third name's of event 35 ahead of task 7, and no later task schedules or
+/// awaits either again. Rejects a model that starts what the record names in another order than
+/// the driver does, one that starts the next install in the task of the failed end, one that
+/// leaves out the laying's end, a task which commands nothing, and one that counts the wait's
+/// length from the acceptance.
 #[test]
 fn the_model_gives_the_commands_of_a_recorded_history() {
     type Waited = fn(&Open) -> bool;
@@ -1145,15 +1148,15 @@ fn the_model_gives_the_commands_of_a_recorded_history() {
     let course: [Task; 11] = [
         (0, None, None, &["timer Request", "timer Duty", "assign"]),
         (0, None, Some((lay, "done")), &[]),
-        (0, Some(transfer), None, &["install"]),
-        (0, None, Some((install, "failed")), &["timer Attempt"]),
-        (1000, None, None, &["install"]),
-        (1000, None, Some((install, "completed")), &["assign"]),
-        (1000, None, Some((lay, "done")), &[]),
-        (1000, Some(answer), None, &["apply"]),
-        (1000, None, Some((apply, "completed")), &["verify"]),
-        (1000, None, Some((verify, "present")), &["reply"]),
-        (1000, None, Some((reply, "done")), &["complete"]),
+        (500, Some(transfer), None, &["install"]),
+        (500, None, Some((install, "failed")), &["timer Attempt"]),
+        (1500, None, None, &["install"]),
+        (1500, None, Some((install, "completed")), &["assign"]),
+        (1500, None, Some((lay, "done")), &[]),
+        (1500, Some(answer), None, &["apply"]),
+        (1500, None, Some((apply, "completed")), &["verify"]),
+        (1500, None, Some((verify, "present")), &["reply"]),
+        (1500, None, Some((reply, "done")), &["complete"]),
     ];
     let mut node = Node::accepted(true);
     for (number, (at, message, end, recorded)) in course.into_iter().enumerate() {
