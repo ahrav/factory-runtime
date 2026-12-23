@@ -747,7 +747,8 @@ behind that deadline, where the assignment is open, no answer has counted under 
 version and the successor does not hold it already;
 that one task reads the deadline, so where it finds an application or a verification open, it hands
 nothing on, then or later: a holder that a later transfer over the open application names holds
-the duty until a further transfer moves it or the duty ends, at the request's deadline at the
+the duty until a further transfer, below the count of the duty's moves, moves it or the duty ends,
+at the request's deadline at the
 latest. A duty with no holder yet leaves the deadline to the task of its
 resolution's return;
 both deadlines stay as the acceptance set them through every transfer. A transfer that expects
