@@ -698,6 +698,70 @@ fn a_resume_whose_installs_all_failed_takes_no_further_version_and_ends_with_no_
     ends_with_no_reply(&resumed(&awaiting(), "10", &course), 2, NO_RETURN);
 }
 
+/// The two ends of a resumed duty with no reply, a refused install and no install returned by the
+/// request's deadline, are exported by the export's own function, and `next` reads each set back
+/// with the end named: over the second it says that the target is read first, and over the first
+/// it does not. Rejects an export that asks a closed duty with no result what the resume's
+/// application owes, and a `next` that calls such a duty completed or its reply ended.
+#[tokio::test]
+async fn a_resumed_duty_that_ended_with_no_reply_is_exported_and_next_reads_its_set_back() {
+    let course = [(None, "118.500"), (failure(2), "119.250"), (None, "120")];
+    let unreturned = resumed(&awaiting(), "118", &course).read_out();
+    let raised = "version 2, which the resume raised; the record holds no result, and none \
+        follows from this installation";
+    for (text, why, read) in [
+        (refused_resume(), REFUSED, ""),
+        (unreturned, NO_RETURN, READ_FIRST),
+    ] {
+        let work = TempDir::new();
+        let text = lay(&work, &text, &[ADA_MD, INSTALLED_MD]);
+        let set = work.path().join("checkpoint");
+        let staging = checkpoint::staging(&set).expect("a name");
+        let exported = run_export(&work, &staging, vec![text.clone(), text], None).await;
+        assert_eq!(exported, Ok(()));
+        let line = format!(
+            "request: form-1\nnext: none {}/result.json; {why} {raised}{read}\n\
+             revision: none read\n",
+            work.path().display()
+        );
+        printed(&next(&set, &[]), &line);
+    }
+}
+
+/// A resumed duty that closes is at no safe pause, and the line says what the end of its close's
+/// install without a return does. Resumed behind the request's deadline, 120 s, it ends with no
+/// result and no reply, since no install behind the resume has returned. Where that deadline comes
+/// over the settling read, behind the return at 10.75 s, it fixes the failed assignment, which
+/// states nothing of the target. Rejects a line that says `unread` of either, as of a close over
+/// an application, and one that tells a resumed duty's close by its stage alone.
+#[test]
+fn a_resumed_duty_that_closes_is_refused_with_what_its_closes_install_can_still_end_in() {
+    let returns = [
+        (None, "10.500"),
+        (Some(installed(2, returned())), "10.750"),
+        (None, "120"),
+    ];
+    for (start, history, ends) in [
+        (
+            "125",
+            &[(None, "125.500")][..],
+            "which ends the duty with no result and no reply",
+        ),
+        (
+            "10",
+            &returns,
+            "which fixes the failed assignment with nothing stated of the target",
+        ),
+    ] {
+        let line = format!(
+            "the duty closes at the assignment: its close's read fixes the result, or its close's \
+             install ends without returning, {ends}"
+        );
+        let closing = resumed(&awaiting(), start, history);
+        assert_eq!(record::safe_pause(&closing), Err(line));
+    }
+}
+
 /// An install of a resumed duty ends `unknown` with the text of the resume's own mark as its
 /// reason, which the record takes from any driver. The duty keeps version 2, the retry of that
 /// install opens while attempts are left, and a transfer is refused with the install named; behind
