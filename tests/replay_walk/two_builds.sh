@@ -23,6 +23,11 @@
 set -euo pipefail
 # A command that fails outside a condition is a failure of the script's own, not a difference.
 trap 'exit 2' ERR
+# The tree laid is the printed commit's: the git variables that check.sh clears, replacement refs
+# off, as its stage has them, and no option of tar from the caller.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_COMMON_DIR GIT_SHALLOW_FILE \
+    GIT_GRAFT_FILE TAR_OPTIONS
+export GIT_NO_REPLACE_OBJECTS=1
 
 [ $# -eq 2 ] || { echo "usage: $0 <earlier commit> <later commit>" >&2; exit 2; }
 repo=$(cd "$(dirname "$0")/../.." && pwd)
