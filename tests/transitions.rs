@@ -57,10 +57,12 @@
 //! and holds the same holder, version and due handoff, and the same counted answer, result and
 //! reply, and [`record::safe_pause`] passes it exactly where the rule read from the read-out's
 //! own JSON does, where `open` holds the deadlines' timers and the answer alone, no timer of a
-//! next attempt, and no `outcome` reads `open`.
+//! next attempt, no `outcome` reads `open`, and, while the duty is open, no entry of unknown end
+//! owes a read or a fence.
 //! This relation is between two outputs of the code under test. Rejects a read-in that drops an
 //! entry or takes a derived field on trust, one that refuses a record a transfer or a handoff
-//! made, and a predicate that passes a closed duty with an entry that reads `open`. Group 3
+//! made, a predicate that passes a closed duty with an entry that reads `open`, and one that
+//! refuses a closed duty for an earlier attempt of unknown end. Group 3
 //! holds the same relation at each record of its course, the unassigned and the resolved ones.
 //!
 //! Group 2, one task's events: the deadlines first by the task's time, then the answers, the
@@ -1484,7 +1486,9 @@ fn read_in_holds(record: &Record, out: &Value) -> Result<(), String> {
         let fenced = action["kind"] != "apply" || versions.iter().any(fence);
         action["outcome"] == "unknown" && !(stated && fenced)
     };
-    let settled = |action: &Value| action["outcome"] != "open" && !owes(action);
+    // A closed duty owes nothing on an earlier attempt, whatever its end reads.
+    let closed = out["state"] == "closed";
+    let settled = |action: &Value| action["outcome"] != "open" && (closed || !owes(action));
     let paused = out["state"] != "closing" && waits && actions.iter().all(settled);
     if record::safe_pause(record).is_ok() != paused {
         return Err("D4: the safe pause is not the one the read-out's JSON gives".to_owned());
@@ -2571,8 +2575,13 @@ fn an_answer_while_the_duty_moves_is_refused_by_its_name_ahead_of_the_install() 
 /// Group 2: an end that names an entry which an earlier event of its own batch opened is passed
 /// over, since the driver starts an entry behind the task that opened it: the application's
 /// passed end opens the read 2, and that read's passed end in the same batch leaves it open,
-/// where the same end in a later batch completes the update. Rejects a batch whose own first end
-/// makes its second one count, which completes an update whose target nothing read.
+/// where the same end in a later batch completes the update. So for each kind of entry: a
+/// transfer opens the install 1, whose return in the same batch leaves the duty moving, as that
+/// return does in the task whose handoff opened the install, and behind a failed application
+/// the read that states the change absent opens the application 3, whose passed end in the same
+/// batch leaves it open. Rejects a batch whose own first end
+/// makes its second one count, which completes an update whose target nothing read, holds a
+/// duty under a version that nothing installed, or verifies an application that nothing started.
 #[test]
 fn an_end_of_an_entry_that_its_own_batch_opened_is_passed_over() {
     let applying = record::task(accepted(), vec![answer(OWNER)], at(1));
@@ -2592,6 +2601,44 @@ fn an_end_of_an_entry_that_its_own_batch_opened_is_passed_over() {
     assert_eq!(record::open(&batch)[1..], [open]);
     let later = record::task(batch, vec![read], at(3));
     assert_eq!(later.result(), Some(&Ok(evidence("present"))));
+
+    let returned = installed(1, Acted::Completed(application()));
+    let moved = vec![transfer(STRANGER, 1), returned.clone()];
+    let batch = record::task(accepted(), moved, at(1));
+    let alone = record::task(accepted(), vec![transfer(STRANGER, 1)], at(1));
+    assert_eq!(batch, alone);
+    assert_eq!(read_out(&batch)["state"], "moving");
+    let later = record::task(batch, vec![returned.clone()], at(2));
+    assert_eq!(read_out(&later)["state"], "held");
+    // The handoff of a task at the duty's deadline opens the install 1 as a transfer does.
+    let handed = record::task(accepted(), vec![returned], at(DUTY_SECONDS));
+    let silent = record::task(accepted(), Vec::new(), at(DUTY_SECONDS));
+    assert_eq!(handed, silent);
+    assert_eq!(read_out(&handed)["state"], "moving");
+
+    // The application 1 failed at 2 s, so the next one is due a second later, behind the read 2.
+    let applying = record::task(accepted(), vec![answer(OWNER)], at(1));
+    let failed = Event::Applied {
+        number: 1,
+        ended: Acted::Failed(None),
+    };
+    let reading = record::task(applying, vec![failed], at(2));
+    let absent = verified(2, reads()[2].clone());
+    let applied = Event::Applied {
+        number: 3,
+        ended: Acted::Completed(application()),
+    };
+    let both = vec![absent.clone(), applied.clone()];
+    let batch = record::task(reading.clone(), both, at(4));
+    let alone = record::task(reading, vec![absent], at(4));
+    assert_eq!(batch, alone);
+    let open = Open::Apply {
+        number: 3,
+        version: 1,
+    };
+    assert_eq!(record::open(&batch)[1..], [open]);
+    let later = record::task(batch, vec![applied], at(5));
+    assert_eq!(later.stage(), Some(Stage::Verification));
 }
 
 /// Group 2: an acceptance is refused by `deadline_seconds` where 2 seconds, the longest wait for
@@ -3238,30 +3285,37 @@ fn an_answer_is_an_object_with_a_name_and_an_optional_whole_number_version() {
 }
 
 /// Group 2: an answer in a name of 201 bytes, one above a holder's bound, is an answer in
-/// nobody's name: its entry is `refused` with that reason and no name, and the read-out holds the
-/// name nowhere, in letters of one byte or of two; one of 200 bytes keeps its name and is refused
-/// as the owner's duty. Of a checkpoint that an earlier build wrote with such a name, the read-in
-/// refuses the answer by its list. Rejects a name of any length kept in the record, by which
-/// sixteen answers held a read-out above its cap.
+/// nobody's name, whether or not it names a version: its entry is `refused` with that reason and
+/// no name, and the read-out holds the name nowhere, in letters of one byte or of two; one of
+/// 200 bytes keeps its name and is refused as the owner's duty. Of a checkpoint that an earlier
+/// build wrote with such a name, the read-in refuses the answer by its list, the second answer
+/// of the list as the first. Rejects a name of any length kept in the record, by which sixteen
+/// answers held a read-out above its cap, a bound held to an answer that names a version alone,
+/// and a read-in that holds the list's first answer alone to it.
 #[test]
 fn an_answer_in_a_longer_name_than_a_holders_is_in_nobodys_name() {
-    let judged = |name: &str| {
-        let sent = json!({ "name": name, "authority": 1 }).to_string();
+    let judged = |sent: Value| {
+        let sent = sent.to_string();
         record::task(accepted(), vec![Event::answer_of(sent.as_bytes())], at(1))
     };
     let moment = "1970-01-12T13:46:41.250Z";
     for name in ["k".repeat(201), format!("{}k", "é".repeat(100))] {
-        let record = judged(&name);
-        let kept = json!([{
-            "at": moment,
-            "verdict": "refused",
-            "reason": "the answer gives a name of 201 bytes: expected at most 200",
-        }]);
-        assert_eq!(read_out(&record)["answers"], kept);
-        assert!(!record.read_out().contains(&name), "{}", record.read_out());
+        for sent in [
+            json!({ "name": name, "authority": 1 }),
+            json!({ "name": name }),
+        ] {
+            let record = judged(sent);
+            let kept = json!([{
+                "at": moment,
+                "verdict": "refused",
+                "reason": "the answer gives a name of 201 bytes: expected at most 200",
+            }]);
+            assert_eq!(read_out(&record)["answers"], kept);
+            assert!(!record.read_out().contains(&name), "{}", record.read_out());
+        }
     }
     let longest = "k".repeat(200);
-    let text = judged(&longest).read_out();
+    let text = judged(json!({ "name": longest, "authority": 1 })).read_out();
     let read = Record::read_in(&text).expect("a name of 200 bytes reads in");
     let kept = json!([{
         "name": longest,
@@ -3273,6 +3327,12 @@ fn an_answer_in_a_longer_name_than_a_holders_is_in_nobodys_name() {
     assert_eq!(read_out(&read)["answers"], kept);
     let long = text.replace(&longest, &"k".repeat(201));
     let refused = Record::read_in(&long).expect_err("a name of 201 bytes");
+    assert_eq!(refused.field(), Some("answers"), "{refused}");
+    let first = judged(json!({ "name": STRANGER }));
+    let text = record::task(first, vec![answer(&longest)], at(2)).read_out();
+    Record::read_in(&text).expect("a second name of 200 bytes reads in");
+    let long = text.replace(&longest, &"k".repeat(201));
+    let refused = Record::read_in(&long).expect_err("a second name of 201 bytes");
     assert_eq!(refused.field(), Some("answers"), "{refused}");
 }
 

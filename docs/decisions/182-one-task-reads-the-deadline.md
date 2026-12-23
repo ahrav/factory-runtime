@@ -3,7 +3,8 @@
 **Decision:** the duty's deadline stays as the record reads it, once, by the first task at or
 behind it that finds a stage open and the duty with a holder. Where that task finds no assignment
 open, it hands nothing on, then or later: a holder that a later transfer over the open application
-names holds the duty until a further transfer moves it or the duty ends, at the request's deadline
+names holds the duty until a further transfer, below the count of the duty's moves, moves it or the
+duty ends, at the request's deadline
 at the latest. A duty that no name holds yet leaves the
 deadline to the task of its resolution's return. The version that the handoff takes carries the
 moment of the task that read the deadline, at or behind the due moment, and not that moment
