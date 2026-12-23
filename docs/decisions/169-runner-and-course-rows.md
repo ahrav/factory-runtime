@@ -14,11 +14,17 @@ A command can write past the bound until the next look, and a process that left
 the group is held to no bound. The look asks for the log's size with no sync of
 its attributes, so a network file system can answer it from what the host holds;
 a call that the kernel itself holds back holds the look back as well, and the
-kill at the limit behind it. The stop is the runner's own; every wait and retry
-of the update stays the engine's.
+kill at the limit behind it. Where the host has no `statx`, the look reads as
+inside the bound, so the log's bound is not held there and the limit is. The
+stop is the runner's own; every wait and retry of the update stays the engine's.
 
-The example's verifier syncs the dashboard ahead of making its copy's file, so
-one that is killed in the sync leaves nothing behind. The stand-in programs of
+The example's verifier syncs the target directory, which holds the dashboard's
+name, as well as the dashboard's content, which alone it synced by the entry "An
+end that names a file stands behind the syncs of that file and of its names": an
+applier that was cut between its rename and its own sync leaves a name that a
+loss of power can undo. It ends above status 0 with no evidence where either
+sync fails, and makes both ahead of making its copy's file, so one that is
+killed in a sync leaves nothing behind. The stand-in programs of
 `tests/processes.rs` stand under Cargo's directory for a test's files, which
 runs files where the system's temporary directory runs none.
 
