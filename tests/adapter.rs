@@ -203,8 +203,8 @@ impl Shop {
 
     /// The calls that the stand-in recorded so far, which are then forgotten.
     fn calls(&self) -> String {
-        let calls = fs::read_to_string(self.path("calls")).unwrap_or_default();
-        let _ = fs::remove_file(self.path("calls"));
+        let calls = standing(fs::read_to_string(self.path("calls"))).unwrap_or_default();
+        standing(fs::remove_file(self.path("calls")));
         calls
     }
 
@@ -224,7 +224,7 @@ impl Shop {
 
     /// The entries of a directory of the factory in order, none where it does not stand.
     fn names(&self, dir: &str) -> Vec<String> {
-        let entries = fs::read_dir(self.path(dir)).into_iter().flatten();
+        let entries = standing(fs::read_dir(self.path(dir))).into_iter().flatten();
         let mut names: Vec<String> = entries
             .map(|entry| entry.expect("an entry").file_name())
             .map(|name| name.into_string().expect("a UTF-8 name"))
@@ -249,6 +249,14 @@ fn instruction(name: &str, n: u8) -> String {
          The answer:\n\n    \
          factory-runtime answer --request {ID} --as {name} --authority {n}\n"
     )
+}
+
+/// What a look at a path found, or nothing where nothing stands; another error fails the case.
+fn standing<T>(look: std::io::Result<T>) -> Option<T> {
+    match look {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        look => Some(look.expect("the look fails by absence alone")),
+    }
 }
 
 /// The sha256 of a file, as `sha256sum` prints it.
