@@ -1120,9 +1120,12 @@ fn a_replay_names_each_planted_difference_by_its_kind() {
 /// result. What each task commanded is read from the events behind its completion:
 /// `TimerStarted` with the deadline its duration tells, the request's 120 seconds ahead of
 /// the duty's 20 and 1 second for the wait; `ActivityTaskScheduled` with its activity's name;
-/// `WorkflowExecutionCompleted`. Rejects a model that starts what the record names in another
+/// `WorkflowExecutionCompleted`. An activity whose end a task took is over: event 9,
+/// `ActivityTaskCompleted`, ends the owner's laying of event 7 ahead of task 2, and event 37 the
+/// third name's of event 35 ahead of task 7, and no later task schedules or awaits either again.
+/// Rejects a model that starts what the record names in another
 /// order than the driver does, one that starts the next install in the task of the failed
-/// end, and one that leaves out a task which commands nothing.
+/// end, and one that leaves out the laying's end, a task which commands nothing.
 #[test]
 fn the_model_gives_the_commands_of_a_recorded_history() {
     type Waited = fn(&Open) -> bool;
@@ -1163,8 +1166,12 @@ fn the_model_gives_the_commands_of_a_recorded_history() {
             at,
             message,
             then: None,
-            end,
+            end: end.clone(),
         });
+        // By the history the item that ended is over, so the record names it no more.
+        let named = record::open(&step.child.record);
+        let ended = |(text, _): (String, String)| named.iter().any(|action| item(action) == text);
+        assert!(!end.is_some_and(ended), "task {} left out", number + 1);
         // A command as the history's events name it: a timer by its deadline, an activity by
         // its name, the workflow's end.
         let kind = |command: &str| {
