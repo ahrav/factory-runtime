@@ -61,9 +61,12 @@ inside() { case $1/ in "${2%/}"/*) ;; *) false ;; esac; }
 kept() { out=$("$@" && printf .) && out=${out%?.}; }
 
 # Refuses a path of the profile, called <what>, that resolves inside the places.
+# Each directory of the path as given is held to it too, up to the profile's own, which is real.
 outside() { # <what> <path>
+    case $2 in /*) ;; *) kept pwd -P && set -- "$1" "$out/$2" || refuse "$1, $2, does not resolve" ;; esac
     kept readlink -m -- "$2" || refuse "$1, $2, does not resolve"
     ! inside "$out" "$places" || refuse "$1, $out, lies inside the field \`places\`, $places"
+    case ${2%/*} in '' | "$own") ;; *) outside "$1" "${2%/*}" ;; esac
 }
 
 # Reads the profile into the variables that the assignments below name, each path absolute against
@@ -136,20 +139,17 @@ read_profile() { # <profile>
         refuse "the binary $binary has the sha256 ${found%% *}, and the profile states $sum for its build of $RELEASE"
     [ -z "$later" ] || refuse "the profile $1 holds $later"
 
+    given=$work
     kept readlink -m -- "$places" && places=$out && kept readlink -m -- "$work" && work=$out ||
         refuse "a path of the profile $1 does not resolve"
     ! inside "$places" "$work" || refuse "the field \`places\`, $places, lies inside the field \`work\`, $work"
-    ! inside "$work" "$places" || refuse "the field \`work\`, $work, lies inside the field \`places\`, $places"
+    outside 'the field `work`' "$given"
     ! inside "$own" "$places" || refuse "the profile's directory, $own, lies inside the field \`places\`, $places"
-    outside "the profile's own file" "$profile"
+    outside "the profile's own file" "$1"
     outside 'the field `runtime.binary`' "$binary"
     outside 'the field `table.file`' "$table"
     outside 'the field `holders.file`' "$holders"
-    # Each directory of the target's path as well, so that no link in a place leads to it.
-    at=$target
-    while [ -n "$at" ]; do
-        outside 'the field `target`' "$at" && at=${at%/*}
-    done
+    outside 'the field `target`' "$target"
 }
 
 # Prints the cell under <column> of the one line of a tab-separated table, the text on the input,

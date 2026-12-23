@@ -558,9 +558,26 @@ fn start_refuses_a_duty_a_holder_a_profile_an_id_and_places_ahead_of_an_act() {
         holds(shop.start(), &["the profile's own file", "lies inside"]);
         fs::remove_file(shop.path("profile.json")).expect("the link goes");
         // A holder's link that leads out of the places again.
-        symlink(shop.path("board"), shop.path("places/out")).expect("lay a link");
-        shop.profile(|p| p["target"] = json!("spot/out/report"));
-        holds(shop.start(), &["`target`", "lies inside"]);
+        symlink("..", shop.path("places/out")).expect("lay a link");
+        for (at, name) in [
+            ("/target", "board"),
+            ("/work", "work"),
+            ("/runtime/binary", "runtime"),
+            ("/table/file", "duties.tsv"),
+            ("/holders/file", "holders.tsv"),
+        ] {
+            shop.profile(|p| *p.pointer_mut(at).expect(at) = json!(format!("spot/out/{name}")));
+            let field = format!("the field `{}`", at[1..].replace('/', "."));
+            holds(shop.start(), &[&field, "inside the field `places`"]);
+        }
+        shop.profile(|_| {});
+        for own in [
+            "places/out/profile.json",
+            &shop.path("spot/out/profile.json").display().to_string(),
+        ] {
+            let end = shop.run(&["start", own, "10", ID]);
+            holds(end, &["the profile's own file", "the field `places`"]);
+        }
         // By hand: a directory beside the places whose name begins with theirs lies in none of them.
         shop.profile(|p| {
             p["work"] = json!("places.work");
