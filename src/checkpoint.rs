@@ -438,7 +438,7 @@ pub fn resolved(to: &Path) -> Result<PathBuf, String> {
 /// renames `staging` to `to`. The two directories, `record.json` and the manifest are created at
 /// the modes that the request file lends in the directory above `to`, by `Request::modes_in`.
 /// Each copy takes its file's access bits and group by [`carry`].
-/// A copy whose bits, read back from it ahead of its first byte, are wider than those is refused.
+/// An entry whose bits, read back ahead of its content, are wider than those is refused.
 ///
 /// Each file is synced as it is written, `files/` and `staging` ahead of the manifest, `staging`
 /// again ahead of the rename, and the directory of `to`, opened ahead of the rename, behind it.
@@ -511,10 +511,12 @@ async fn stage_and_rename(
         }
         Ok(())
     };
+    granted(staging, dirs, fs::metadata(staging))?;
     durable(&staging.join("record.json"), text.as_bytes(), mode)?;
     let files = staging.join("files");
     let made = fs::DirBuilder::new().mode(dirs).create(&files);
     made.map_err(|e| fault(&files, e))?;
+    granted(&files, dirs, fs::metadata(&files))?;
     let mut entries = Vec::new();
     for (place, path) in record.files().into_iter().enumerate() {
         let name = path.file_name().map(OsStr::to_string_lossy);
@@ -637,6 +639,21 @@ fn within(target: &Path, asked: u32, read: u32) -> Result<(), String> {
     Ok(())
 }
 
+/// Refuses the new entry `path`, whose `meta` is read back ahead of its content, where group or
+/// others hold a read or write bit outside `mode`, as a file system that keeps no access bits can
+/// grant it; an execute bit there opens no content.
+fn granted(path: &Path, mode: u32, meta: io::Result<fs::Metadata>) -> Result<(), String> {
+    let meta = meta.map_err(|e| fault(path, e))?;
+    let read = meta.mode();
+    #[cfg(test)]
+    let read = read | if tests::wider(path, &meta) { 0o004 } else { 0 };
+    let wider = "the file system gave the entry wider access bits than the export asked for";
+    if read & 0o066 & !mode != 0 {
+        return Err(fault(path, wider));
+    }
+    Ok(())
+}
+
 /// Whether the open `file` carries an extended access ACL; a file system that keeps none gives
 /// `false`. `/proc` answers for a handle opened with no right to read as well; where it does not
 /// stand no ACL can be asked for, and this gives `true`, since one can have denied a reader.
@@ -707,6 +724,7 @@ fn created(path: &Path, mode: u32) -> Result<File, String> {
 /// Creates the file `path` at `mode` with `bytes` and syncs it, refusing a name that stands.
 fn durable(path: &Path, bytes: &[u8], mode: u32) -> Result<(), String> {
     let mut file = created(path, mode)?;
+    granted(path, mode, file.metadata())?;
     file.write_all(bytes).map_err(|e| fault(path, e))?;
     kept(path, &file)
 }
@@ -747,6 +765,8 @@ mod tests {
         static READING: Cell<Option<u32>> = const { Cell::new(None) };
         /// A handle of the copy whose mode was read in [`READING`]'s place.
         static HELD: RefCell<Option<File>> = const { RefCell::new(None) };
+        /// The last name of an entry of the set's own that reads as others' on this thread.
+        static WIDER: Cell<Option<&str>> = const { Cell::new(None) };
         /// Where the lookup of an ACL on this thread finds `/proc`.
         pub(super) static PROC: Cell<&str> = const { Cell::new("/proc") };
     }
@@ -757,6 +777,14 @@ mod tests {
         HELD.set(Some(copy.try_clone().unwrap()));
         Some(mode)
     }
+    /// Whether a test has the file system grant others the entry `path`, which is empty by then.
+    pub(super) fn wider(path: &Path, meta: &fs::Metadata) -> bool {
+        let wider = WIDER.get().is_some_and(|name| path.ends_with(name));
+        let empty = || fs::read_dir(path).map_or(meta.len() == 0, |mut held| held.next().is_none());
+        assert!(!wider || empty(), "{} holds content", path.display());
+        wider
+    }
+
     /// The read-out of a record at a safe pause that names three files, laid in `work`: `ada`'s
     /// instruction, `lin`'s behind the duty's deadline, and the evidence of the install of the
     /// version the handoff took.
@@ -924,6 +952,34 @@ mod tests {
         let line = "the file system gave the copy wider access bits than the export asked for";
         assert_eq!(ended, Err(fault(&copy, line)));
         assert_eq!((written, left), (Some(0), [false, false]));
+    }
+
+    /// Where the file system grants the staging directory, `files/`, `record.json` or the manifest
+    /// others' read bit that the export did not ask for, each stood in for in turn, the
+    /// export refuses that entry by its path while it is empty, and leaves no set and no staging
+    /// directory. Rejects an entry whose bits are not read back, or only behind its content.
+    #[test]
+    fn an_export_refuses_an_entry_of_its_own_read_wider_than_asked_while_it_is_empty() {
+        let id = std::process::id();
+        let work = std::env::temp_dir().join(format!("factory-runtime-granted-{id}"));
+        fs::create_dir(&work).unwrap();
+        let (to, staging, text) = (work.join("set"), work.join(".set.export"), laid(&work));
+        let ends = [".set.export", "files", "record.json", "manifest.json"].map(|name| {
+            WIDER.set(Some(name));
+            let read = async || Ok::<_, String>(text.clone());
+            let ended = futures::executor::block_on(export(&to, &staging, read, |_| false));
+            WIDER.set(None);
+            (ended.unwrap_err(), to.exists() || staging.exists())
+        });
+        fs::remove_dir_all(&work).unwrap();
+        let line = "the file system gave the entry wider access bits than the export asked for";
+        let refused = |entry: PathBuf| (fault(&entry, line), false);
+        let of = |name| refused(staging.join(name));
+        let own = [of("files"), of("record.json"), of("manifest.json")];
+        assert_eq!(
+            (&ends[0], &ends[1..]),
+            (&refused(staging.clone()), &own[..])
+        );
     }
 
     /// A copy of a file of 0640 gets 0600 where its group stays another, and 0640 carried, by hand
