@@ -793,6 +793,30 @@ fn the_removal_takes_the_files_of_its_two_prefixes_in_the_target_and_no_other_en
     assert!(log.contains(unremoved), "{log}");
 }
 
+/// A target whose path crosses a symbolic link and then goes up, `link/../dashboard`, is the
+/// directory that holds the applier's lock: the removal takes the stage file there, and leaves the
+/// one in the directory that the same path names with `link/..` struck from its text, whose lock
+/// the applier does not hold. Rejects a removal behind a `cd` that reads `..` in the path's text.
+#[test]
+fn the_removal_takes_a_stage_file_where_the_lock_stands_behind_a_link_and_a_parent() {
+    let (dir, _) = shipped_request();
+    fs::create_dir_all(dir.path().join("behind/board")).expect("create the link's directory");
+    std::os::unix::fs::symlink("behind/board", dir.path().join("link")).expect("make the link");
+    fs::create_dir(dir.path().join("behind/dashboard")).expect("create the target");
+    dir.write("behind/dashboard/dashboard.md", DASHBOARD);
+    let left = "dashboard/.authority-stage.left";
+    let behind = dir.write(&format!("behind/{left}"), "a file\n");
+    let other = dir.write(left, "a file\n");
+    let shipped = fs::read_to_string(example("request.json")).expect("read the shipped request");
+    let text = shipped.replace("\"dashboard\"", "\"link/../dashboard\"");
+    let request = Request::read(&dir.write("request.json", &text)).expect("the request reads");
+    act(&dir, &install_instruction(&request, 1), "install").expect("the install passes");
+    let lock = dir.path().join("behind/dashboard/dashboard.lock");
+    assert!(lock.exists(), "the lock stands in the target");
+    assert!(!behind.exists(), "the target's stage file stays");
+    assert!(other.exists(), "another directory's stage file is gone");
+}
+
 /// A last line with no newline is another writer's whole line, whatever it holds: one that ends
 /// with another request's marker and is a prefix of this request's line stays whole, and both
 /// verifiers pass (the second review round, C3, and the hosted reviewer's run). Rejects an
