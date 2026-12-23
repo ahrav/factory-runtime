@@ -16,8 +16,10 @@ course inside its bounds: the duty's deadline 2 seconds and the request's 4
 seconds behind the acceptance, at most one transfer that the record takes, at
 most 40 tasks, in one task at most two messages, or one with one end of an
 activity, and 400,000 states in all, past which the walk fails. It goes on from
-the first course that reaches a state in outline. It starts no engine, no store
-and no timer.
+the first course that reaches a state in outline and drops a state reached
+again; one case takes each hundredth line of the trace and, where it reaches a
+state again, holds the state dropped, one task further, to the state kept for
+it. It starts no engine, no store and no timer.
 `tests/replay_walk/two_builds.sh <earlier> <later>` builds the walk for two
 commits, replays each one's trace under the other, and names each kind of
 difference with its shortest course.
@@ -47,6 +49,11 @@ What is unheld:
   of one of these alone moves no digest.
 - A changed reader of a start's input passes: the walk reads its own two
   requests.
+- The outline: a state that differs from the kept one in what the outline
+  leaves out is dropped. The case of the dropped states holds a part of them one
+  task further, by the kinds of the commands, the outcome and the next outline;
+  what a state so dropped gives two tasks on, and the states the case does not
+  take, are held by no case.
 - The rest of what the walk does not reach stands in the head comment of its
   file, a laying that the engine ended at its bound among it.
 

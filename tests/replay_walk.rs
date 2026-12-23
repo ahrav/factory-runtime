@@ -19,7 +19,9 @@
 //! actions of an earlier version as a set and those of the present one by their counts, their
 //! last ends and the entries behind the latest application, and what later tasks read of all of
 //! them; what the driver waits on; the
-//! task's time; and the count of messages sent.
+//! task's time; and the count of messages sent. A state that the walk reaches again it drops;
+//! `a_dropped_state_goes_on_as_the_kept_one` holds a part of those, one task further, to the
+//! states kept for them.
 //!
 //! Each task is one line of the walk's trace: the node it starts from, the node it reaches, its
 //! inputs, the commands the driver gives in their order (a timer with its deadline and
@@ -714,15 +716,19 @@ fn inputs_of(node: &Node) -> Vec<Input> {
     inputs
 }
 
-/// What a walk gave: its trace with the digest and the counts, and the read-out behind the task
-/// of the line asked for.
+/// What a walk gave: its trace with the digest and the count of tasks, the states it kept, each
+/// state that it reached again by a line whose number `DROPPED` divides, with the place of the
+/// state kept for it, and the read-out behind the task of the line asked for.
 struct Walked {
     trace: String,
     digest: u64,
-    nodes: usize,
+    nodes: Vec<Node>,
+    #[cfg_attr(not(test), expect(dead_code, reason = "a case alone reads it"))]
+    dropped: Vec<(usize, Node)>,
     tasks: usize,
     shown: Option<String>,
 }
+const DROPPED: usize = 100;
 
 /// Walks every course breadth first and writes each task as a line: the node it starts
 /// from, the node it reaches or `-` where its course ends, the inputs' three fields, the
@@ -735,6 +741,7 @@ fn walk(show: Option<usize>) -> Walked {
     let mut seen: HashMap<String, usize> = keys.zip(0..).collect();
     let (mut trace, mut tasks, mut at) = (String::new(), 0, 0);
     let mut shown = None;
+    let mut dropped = Vec::new();
     while at < nodes.len() {
         let node = nodes[at].clone();
         for input in inputs_of(&node) {
@@ -754,6 +761,8 @@ fn walk(show: Option<usize>) -> Walked {
                             "the walk passed its bound of {STATES} states"
                         );
                         nodes.push(step.child);
+                    } else if tasks % DROPPED == 0 {
+                        dropped.push((child, step.child));
                     }
                     child.to_string()
                 }
@@ -770,7 +779,8 @@ fn walk(show: Option<usize>) -> Walked {
     Walked {
         digest: fnv(FNV_START, trace.as_bytes()),
         trace,
-        nodes: nodes.len(),
+        nodes,
+        dropped,
         tasks,
         shown,
     }
@@ -995,7 +1005,9 @@ fn main() {
             }
             println!(
                 "the walk: {} states, {} tasks, digest {:016x}",
-                walked.nodes, walked.tasks, walked.digest
+                walked.nodes.len(),
+                walked.tasks,
+                walked.digest
             );
         }
         ["replay", path] => {
@@ -1046,7 +1058,8 @@ fn the_walk_gives_the_kept_digest() {
     let digest = format!("{:016x}", walked.digest);
     println!(
         "the walk: {} states, {} tasks, digest {digest}",
-        walked.nodes, walked.tasks
+        walked.nodes.len(),
+        walked.tasks
     );
     let path = common::tree().join("tests/replay_walk/kept");
     let kept = std::fs::read_to_string(&path).expect("read tests/replay_walk/kept");
@@ -1082,6 +1095,61 @@ fn a_kept_line_has_one_form() {
         assert_eq!(declared(&format!("{digest} none")), None, "{digest}");
     }
     assert_eq!(declared("00c50101caf3847e"), None);
+}
+
+/// A command as a history's events name it: a timer by its deadline, an activity by its name,
+/// the workflow's end.
+#[cfg(test)]
+fn kind(command: &str) -> String {
+    let mut words = command.split(' ');
+    match (words.next(), words.next()) {
+        (Some("timer"), Some(deadline)) => format!("timer {deadline}"),
+        (Some("Lay"), _) => "assign".to_owned(),
+        (Some("complete"), _) => "complete".to_owned(),
+        (Some(activity), _) => activity.to_lowercase(),
+        (None, _) => String::new(),
+    }
+}
+
+/// A state that the walk reached again and dropped goes on as the state it kept for it: each
+/// next task of the one gives the commands of the other's by their kinds and the same outcome,
+/// and leaves a state of the same outline or ends its course alike. Held one task further, for
+/// the state behind each line whose number `DROPPED` divides and that reaches a state named
+/// before, and for no others. Rejects an outline that leaves out a fact which a later task
+/// reads: the one that held no earlier version's entries fails here.
+#[test]
+fn a_dropped_state_goes_on_as_the_kept_one() {
+    let walked = walked();
+    let mut named = std::collections::HashSet::new();
+    let again = |(number, line): &(usize, &str)| {
+        let reached = line.split('\t').nth(1).expect("the node a line reaches");
+        !named.insert(reached.to_owned()) && reached != "-" && (number + 1) % DROPPED == 0
+    };
+    let again = walked.trace.lines().enumerate().filter(again).count();
+    assert!(again > 0, "no state was reached again");
+    assert_eq!(walked.dropped.len(), again);
+    for (kept, dropped) in &walked.dropped {
+        let kept = &walked.nodes[*kept];
+        // The bound of a course's tasks counts the shortest course, which is the kept state's.
+        let dropped = Node {
+            tasks: kept.tasks,
+            ..dropped.clone()
+        };
+        let goes_on = |node: &Node| -> Vec<_> {
+            let task = |input: &Input| {
+                let step = node.step(input);
+                let commands: Vec<String> = step.commands.split("; ").map(kind).collect();
+                let reached = (!step.leaf).then(|| step.child.key(&step.read_out));
+                (input.at, commands, step.outcome, reached)
+            };
+            inputs_of(node).iter().map(task).collect()
+        };
+        let (ours, theirs) = (goes_on(kept), goes_on(&dropped));
+        assert_eq!(ours.len(), theirs.len());
+        for (ours, theirs) in ours.iter().zip(&theirs) {
+            assert_eq!(ours, theirs);
+        }
+    }
 }
 
 /// The replay of this build's own trace finds nothing, and a line changed by hand is named by
@@ -1298,18 +1366,6 @@ fn the_model_gives_the_commands_of_a_recorded_history() {
         let named = record::open(&step.child.record);
         let ended = |(text, _): (String, String)| named.iter().any(|action| item(action) == text);
         assert!(!end.is_some_and(ended), "task {} left out", number + 1);
-        // A command as the history's events name it: a timer by its deadline, an activity by
-        // its name, the workflow's end.
-        let kind = |command: &str| {
-            let mut words = command.split(' ');
-            match (words.next(), words.next()) {
-                (Some("timer"), Some(deadline)) => format!("timer {deadline}"),
-                (Some("Lay"), _) => "assign".to_owned(),
-                (Some("complete"), _) => "complete".to_owned(),
-                (Some(activity), _) => activity.to_lowercase(),
-                (None, _) => String::new(),
-            }
-        };
         let commands = step.commands.split("; ").filter(|command| *command != "-");
         let commanded: Vec<String> = commands.map(kind).collect();
         assert_eq!(
