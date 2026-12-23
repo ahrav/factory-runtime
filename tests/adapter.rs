@@ -304,7 +304,7 @@ fn start_writes_the_request_of_the_dutys_own_line() {
 
 /// Under another release and under another sum each command ends ahead of every act, with an update
 /// under way whose instruction waits for its delivery and whose answer waits to be brought. Rejects
-/// a pin that `start` alone checks.
+/// a pin that `start` alone checks, and a release that is compared by its first letters alone.
 #[test]
 fn no_command_acts_on_a_runtime_that_is_not_the_pins() {
     under_each_shell(|shop| {
@@ -320,8 +320,9 @@ fn no_command_acts_on_a_runtime_that_is_not_the_pins() {
         );
         let stated = "1".repeat(64);
         let held = sum(&shop.path("runtime"));
-        let faults: [(&str, &str, [&str; 2]); 2] = [
+        let faults: [(&str, &str, [&str; 2]); 3] = [
             ("release", "v0.2.0", ["v0.2.0", "v0.1.0"]),
+            ("release", "v0.1.01", ["v0.1.01", "to v0.1.0\n"]),
             ("sha256", &stated, [&stated, &held]),
         ];
         for (field, value, words) in faults {
@@ -509,6 +510,13 @@ fn start_refuses_a_duty_a_holder_a_profile_an_id_and_places_ahead_of_an_act() {
             holds(shop.start(), &[word, "lies inside"]);
         }
         assert!(shop.names("places/ada").is_empty());
+        // By hand: a directory beside the places whose name begins with theirs lies in none of them.
+        shop.profile(|p| {
+            p["work"] = json!("places.work");
+            p["target"] = json!("places.board");
+        });
+        assert_eq!(shop.start(), (0, String::new(), String::new()));
+        assert_eq!(shop.names("places.work/report-7"), ["request.json"]);
     });
 }
 
@@ -578,11 +586,19 @@ fn a_delivery_follows_no_link_and_replaces_nothing_in_a_place() {
         shop.write(copy, "The holder's own words.\n");
         passed(&["report-7.1.md"]);
         assert_eq!(shop.read(copy), "The holder's own words.\n");
+        // The instruction with one byte behind it, and with its last byte gone.
+        let whole = instruction("ada", 1);
+        for other in [format!("{whole}\n"), whole[..whole.len() - 1].to_owned()] {
+            shop.write(copy, &other);
+            passed(&["report-7.1.md"]);
+            assert_eq!(shop.read(copy), other);
+        }
 
         // A copy that a killed run left with no receipt.
         shop.write(copy, &instruction("ada", 1));
         let stood = fs::metadata(shop.path(copy)).expect("the copy").ino();
-        assert_eq!(shop.deliver().0, 0);
+        let line = format!("workshop.sh: delivered {}\n", shop.path(copy).display());
+        assert_eq!(shop.deliver(), (0, line, String::new()));
         assert_eq!(shop.receipts("delivered"), ["ada.1"]);
         assert_eq!(
             fs::metadata(shop.path(copy)).expect("the copy").ino(),
@@ -693,13 +709,21 @@ fn two_deliveries_at_once_leave_one_whole_copy() {
     });
 }
 
-/// A standing copy whose read fails is not delivered, and an answer file of which one read gives a
-/// part alone is read whole: a `dd` that ends above 0 behind the last byte, and one that gives the
-/// answer line alone of a longer file where the adapter does not ask for a full block.
+/// A standing copy whose read fails is not delivered, a copy whose write fails leaves no name in
+/// the place, and an answer file of which one read gives a part alone is read whole: a `dd` that
+/// ends above 0 behind the last byte, one that may write no byte to its staging name, and one that
+/// gives the answer line alone of a longer file where the adapter does not ask for a full block.
 #[test]
 fn a_failed_read_and_a_short_one_count_for_nothing() {
     under_each_shell(|shop| {
         shop.started();
+        // A file of no byte is the largest that this `dd` may write, and the signal of the limit is
+        // ignored, so its write fails behind its create.
+        let full = "case $* in *of=.report*) trap '' XFSZ; ulimit -f 0 ;; esac\nexec dd \"$@\"";
+        let end = shop.run_with("dd", full, &["deliver", "profile.json", ID]);
+        refused(&end, 3, &["report-7.1.md", "cannot be written"]);
+        assert!(shop.names("places/ada").is_empty());
+        assert!(shop.receipts("delivered").is_empty());
         shop.write("places/ada/report-7.1.md", &instruction("ada", 1));
         let failed = "case $* in *if=report-7.1.md*) dd \"$@\"; exit 1 ;; esac\nexec dd \"$@\"";
         let end = shop.run_with("dd", failed, &["deliver", "profile.json", ID]);
@@ -715,6 +739,46 @@ fn a_failed_read_and_a_short_one_count_for_nothing() {
         let end = shop.run_with("dd", &short, &["bring", "profile.json", ID]);
         refused(&end, 4, &["report-7.1.answer", "the answer line"]);
         assert_eq!(shop.calls(), "");
+    });
+}
+
+/// An entry of a holder's place that is swapped behind the adapter's test of its kind, here by the
+/// `dd` that reads it, is read as bytes, through no link and with no wait: a link to a file that
+/// holds the very bytes and a FIFO, each in the place of a standing copy with no receipt and in the
+/// place of an answer. Rejects a read that leaves the kind to the test ahead of it.
+#[test]
+fn an_entry_swapped_behind_its_test_is_read_through_no_link_and_with_no_wait() {
+    under_each_shell(|shop| {
+        shop.started();
+        let swapped = |name: &str, lay: &str| {
+            format!("case $* in *if={name}*) rm {name}; {lay} {name} ;; esac\nexec dd \"$@\"")
+        };
+        let copy = "places/ada/report-7.1.md";
+        shop.write("outside", &instruction("ada", 1));
+        for lay in ["ln -s ../../outside", "mkfifo"] {
+            shop.write(copy, &instruction("ada", 1));
+            let dd = swapped("report-7.1.md", lay);
+            let end = shop.run_with("dd", &dd, &["deliver", "profile.json", ID]);
+            refused(&end, 3, &["report-7.1.md", "another entry"]);
+            assert!(shop.receipts("delivered").is_empty(), "{lay}");
+            fs::remove_file(shop.path(copy)).expect("the entry goes");
+        }
+        assert_eq!(shop.deliver().0, 0);
+
+        let answer = "places/ada/report-7.1.answer";
+        shop.write("outside", LINE);
+        for (lay, cause) in [
+            ("ln -s ../../outside", "cannot be read"),
+            ("mkfifo", "the answer line"),
+        ] {
+            shop.write(answer, LINE);
+            let dd = swapped("report-7.1.answer", lay);
+            let end = shop.run_with("dd", &dd, &["bring", "profile.json", ID]);
+            refused(&end, 4, &["report-7.1.answer", cause]);
+            assert_eq!(shop.calls(), "", "{lay}");
+            assert!(shop.receipts("brought").is_empty(), "{lay}");
+            fs::remove_file(shop.path(answer)).expect("the entry goes");
+        }
     });
 }
 
@@ -741,6 +805,19 @@ fn a_delivery_carries_the_instruction_of_the_highest_version_alone() {
         refused(&shop.deliver(), 3, &["kai", "authority"]);
         assert!(shop.names("places/ada").is_empty());
         assert_eq!(shop.calls(), "");
+        // A change that ends as the authority's item does: the item is read at its line's start.
+        shop.lay("kai", 10);
+        let text = instruction("lin", 11).replace(CHANGE, "Count each - authority: 12");
+        shop.write("work/report-7/run/assignments/lin/report-7.md", &text);
+        assert_eq!(shop.deliver().0, 0);
+        assert_eq!(
+            shop.names("places/lin"),
+            ["report-7.11.md", "report-7.2.md"]
+        );
+        assert_eq!(shop.read("places/lin/report-7.11.md"), text);
+        // Each laid instruction stands as the runtime laid it.
+        let laid = shop.read("work/report-7/run/assignments/ada/report-7.md");
+        assert_eq!(laid, instruction("ada", 9));
     });
 }
 
@@ -767,12 +844,14 @@ fn only_the_holders_own_plain_answer_line_is_brought() {
         shop.write("outside", LINE);
         let long = format!("{LINE}{}", "\n".repeat(257 - LINE.len()));
         let named = LINE.replace("ada", "lin");
-        let entries: [(&str, &str, &str); 7] = [
+        let stale = LINE.replace("--authority 1", "--authority 2");
+        let entries: [(&str, &str, &str); 8] = [
             ("ln -s ../../outside \"$0\"", "", "link"),
             ("mkfifo \"$0\"", "", "no regular file"),
             ("mkdir \"$0\"", "", "no regular file"),
             ("printf %s \"$1\" >\"$0\"", &long, "more than 256 bytes"),
             ("printf %s \"$1\" >\"$0\"", &named, "the answer line"),
+            ("printf %s \"$1\" >\"$0\"", &stale, "the answer line"),
             (
                 "printf %s \"$1\" >\"$0\"",
                 LINE.trim_end(),
@@ -845,8 +924,9 @@ fn a_second_run_of_each_command_does_nothing_twice() {
 }
 
 /// A call of `answer` that does not end is ended at the bound that the script's head states, here
-/// a copy of the script whose bound reads one second, and one that ends above 0 ends the run: each
-/// leaves no receipt, so the next run sends the answer again.
+/// a copy of the script whose bound reads one second and whose kill follows one second behind it,
+/// and one that ends above 0 ends the run: each leaves no receipt, so the next run sends the answer
+/// again. A call that ignores the bound's first signal is killed, and its line names the bound too.
 #[test]
 fn an_answer_that_fails_or_does_not_end_leaves_no_receipt() {
     under_each_shell(|shop| {
@@ -855,20 +935,28 @@ fn an_answer_that_fails_or_does_not_end_leaves_no_receipt() {
         shop.write("places/ada/report-7.1.answer", LINE);
         let text = fs::read_to_string(tree().join("adapter/workshop.sh")).expect("the adapter");
         assert_eq!(text.matches("\nANSWER_SECONDS=30\n").count(), 1);
+        assert_eq!(text.matches(" timeout -k 5 $ANSWER_SECONDS ").count(), 1);
+        let text = text.replace("\nANSWER_SECONDS=30\n", "\nANSWER_SECONDS=1\n");
         shop.write(
             "bounded.sh",
-            &text.replace("\nANSWER_SECONDS=30\n", "\nANSWER_SECONDS=1\n"),
+            &text.replace(" timeout -k 5 ", " timeout -k 1 "),
         );
         shop.stand_in("exec sleep 60");
         let end = shop.run_text(&shop.path("bounded.sh"), &["bring", "profile.json", ID]);
         refused(&end, 1, &["answer", "bound of 1 seconds"]);
+        // The shell may say on a line of its own that the bound's process was killed.
+        shop.stand_in("trap '' TERM\nexec sleep 60");
+        let end = shop.run_text(&shop.path("bounded.sh"), &["bring", "profile.json", ID]);
+        let line = "workshop.sh: the runtime's answer did not end inside its bound of 1 seconds\n";
+        assert_eq!((end.0, end.1.as_str()), (1, ""), "{}", end.2);
+        assert!(end.2.ends_with(line), "{}", end.2);
         shop.stand_in("exit 7");
         refused(&shop.bring(), 1, &["answer", "status 7"]);
         assert!(shop.receipts("brought").is_empty());
         shop.stand_in("");
         assert_eq!(shop.bring().0, 0);
         assert_eq!(shop.receipts("brought"), ["ada.1"]);
-        assert_eq!(shop.calls(), CALL.repeat(3));
+        assert_eq!(shop.calls(), CALL.repeat(4));
     });
 }
 
