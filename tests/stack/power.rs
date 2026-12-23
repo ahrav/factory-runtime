@@ -148,7 +148,7 @@ fn a_processs_start_time_is_read_behind_its_name() {
 
 /// Sends the worker `(pid, start)` SIGTERM where that process id still names the process that
 /// started then, and waits for the recorder and the worker to end.
-async fn end(mut recorder: Process, (pid, start): (i32, u64)) {
+pub(super) async fn end(mut recorder: Process, (pid, start): (i32, u64)) {
     let ended = recorder.child.try_wait().expect("look at the recorder");
     assert!(
         ended.is_none(),

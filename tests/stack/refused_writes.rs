@@ -1049,17 +1049,15 @@ async fn a_worker_killed_on_the_last_task_leaves_request_its_results_status() {
     let (mut request, started, _) = case.request();
     let until = started + deadline + REPLY_MARGIN;
     case.wait_for("result.json", until).await;
-    let mut first = case.worker.take().expect("the first worker");
+    let first = case.worker.take().expect("the first worker");
+    let worker = super::power::worker(&first);
     case.start_worker();
     // A made delay behind the second worker's line, which it writes ahead of its first poll.
     case.worker_log(2, until).await;
     tokio::time::sleep(Duration::from_secs(1)).await;
     let second = case.worker.take().expect("the second worker");
     second.signal(Signal::STOP);
-    let worker = Pid::from_raw(super::power::worker(&first).0).expect("a process id");
-    kill_process(worker, Signal::TERM).expect("SIGTERM");
-    let ended = first.wait(until).await;
-    assert!(ended.success(), "the first worker ended with {ended}");
+    super::power::end(first, worker).await;
     let handed = |events: &[HistoryEvent]| {
         count(events, EventType::WorkflowTaskStarted)
             > count(events, EventType::WorkflowTaskCompleted)
