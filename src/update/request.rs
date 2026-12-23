@@ -227,6 +227,7 @@ impl Request {
     /// have a distinct name within its resolved parent directory. The resolved `target` must lie
     /// outside the three trees formed by joining that parent with each reserved name. These rules
     /// resolve the paths in the file system, so they stand outside the reader, behind it.
+    /// They tell each name in any ASCII letter case, since a directory can fold its spellings.
     ///
     /// Where `result` holds a `..`, its path up to and including the last `..` must be a
     /// directory that stands: the file system reads `sub/..` as nothing while `sub` does not
@@ -263,26 +264,34 @@ impl Request {
             }
         }
         let beside = resolved(self.beside());
-        if beside.file_name() == Some(HOLDS.as_ref()) {
+        let named = |at: &Path, dir: &Path, name: &str| {
+            let first = at.strip_prefix(dir).ok().and_then(|at| at.iter().next());
+            first.is_some_and(|first| first.eq_ignore_ascii_case(name))
+        };
+        let above = beside.parent().unwrap_or(&beside);
+        if named(&beside, above, HOLDS) {
             return Err(refuse(
                 "result",
-                format!("expected a directory other than {HOLDS}, where the runtime lays holds"),
+                format!("expected a directory other than the runtime's {HOLDS} in any letter case"),
             ));
         }
         let result = beside.join(self.result.file_name().unwrap_or_default());
         let target = resolved(&self.target);
         for name in [ASSIGNMENTS, RUNS, HOLDS] {
             let tree = beside.join(name);
-            if result == tree {
+            if named(&result, &beside, name) {
                 return Err(refuse(
                     "result",
-                    format!("expected a name other than {name}, a directory of the runtime"),
+                    format!("expected a name other than the runtime's {name} in any letter case"),
                 ));
             }
-            if Self::tree_of(&target, &beside) == Some(name) {
+            if named(&target, &beside, name) {
                 return Err(refuse(
                     "target",
-                    format!("expected a path outside {}", tree.display()),
+                    format!(
+                        "expected a path outside {} in any letter case",
+                        tree.display()
+                    ),
                 ));
             }
         }
@@ -428,14 +437,26 @@ impl Request {
     }
 
     /// The first instruction of this id that stands under `assignments/` beside the result, under
-    /// any name, as a directory listing gives the names; `None` where none stands or the
-    /// directory cannot be listed.
-    pub fn standing_instruction(&self) -> Option<PathBuf> {
-        let names = fs::read_dir(self.beside().join(ASSIGNMENTS)).ok()?;
-        let file = format!("{}.md", self.id);
-        names
-            .filter_map(|name| Some(name.ok()?.path().join(&file)))
-            .find(|path| path.symlink_metadata().is_ok())
+    /// any name, as a directory listing gives the names; `None` where none stands, also with no
+    /// such directory. A listing, an entry or a look at a candidate that fails otherwise is that
+    /// path's error; under an entry that is no directory none can stand.
+    pub fn standing_instruction(&self) -> Result<Option<PathBuf>, FormatError> {
+        use io::ErrorKind::{NotADirectory, NotFound};
+        let tree = self.assignments();
+        let names = match fs::read_dir(&tree) {
+            Err(e) if e.kind() == NotFound => return Ok(None),
+            names => names.map_err(|e| FormatError::io(&tree, e))?,
+        };
+        for name in names {
+            let name = name.map_err(|e| FormatError::io(&tree, e))?;
+            let path = name.path().join(format!("{}.md", self.id));
+            match path.symlink_metadata() {
+                Ok(_) => return Ok(Some(path)),
+                Err(e) if matches!(e.kind(), NotFound | NotADirectory) => {}
+                Err(e) => return Err(FormatError::io(&path, e)),
+            }
+        }
+        Ok(None)
     }
 
     /// The modes of a new file and of a new directory of this request: [`modes`] of its file and
@@ -539,9 +560,10 @@ pub(crate) fn usable(path: &Path, mode: u32, owner: u32) -> Result<(), FormatErr
     Err(FormatError::io(path, denied))
 }
 
-/// The calling thread's umask, as `/proc/thread-self/status` states it at this call: a thread can
-/// hold a file-system context, and so a umask, of its own.
-fn umask() -> Option<u32> {
+/// The calling thread's umask, read and not set, as `/proc/thread-self/status` states it at this
+/// call: a thread can hold a file-system context, and so a umask, of its own. `None` where that
+/// status gives none.
+pub fn umask() -> Option<u32> {
     umask_in(&fs::read("/proc/thread-self/status").unwrap_or_default())
 }
 

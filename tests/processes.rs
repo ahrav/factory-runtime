@@ -283,11 +283,8 @@ fn the_instructions_give_the_request_the_target_and_the_change() {
     for item in [
         "`- revision: `",
         "`- found: present`",
-        "`- found: absent`",
         "passes with `present`",
         "fails with `absent`",
-        "a complete read of the target finds no line",
-        "a read that would show a change which an applier of this request handed to the target",
         "a side of the target that can lag behind an applier's write",
         "for every other reading state no finding",
         "no later line takes its place",
@@ -295,6 +292,64 @@ fn the_instructions_give_the_request_the_target_and_the_change() {
     ] {
         assert!(verify.contains(item), "{item} is not stated: {verify}");
     }
+}
+
+/// The verifier's instruction asks for no kind of target and no mark that every target leaves
+/// (issue 133): it holds the two ruled sentences whole and ends with its list, and it says
+/// "dashboard" nowhere. The other three instructions are, byte for byte, what `c50101ca`
+/// rendered for the same request, copied from its output, since this change is the verifier's
+/// alone. Rejects the text at that commit, under which
+/// a complete read of a target that marks no line states the change absent, an item added to the
+/// verifier's list, and the word "dashboard" taken out of the assignment or the applier's
+/// instruction with the verifier's.
+#[test]
+fn the_verifiers_instruction_fits_a_target_that_marks_no_line_and_the_other_three_stand() {
+    let dir = TempDir::new();
+    dir.write(
+        "request.json",
+        r#"{"version": 0, "id": "board-7", "scope": "reports", "responsibility": "board",
+            "target": "/srv/board", "change": "Show the count of builds", "owner": "ada",
+            "successor": "lin", "duty_deadline_seconds": 5, "deadline_seconds": 30,
+            "result": "/srv/out/result.json"}"#,
+    );
+    let request = Request::read(&dir.path().join("request.json")).expect("the request reads");
+    let verify = verifier_instruction(&request);
+    for ruled in [
+        "# Verify the change\n\nRead the target yourself and check that it holds the change once. ",
+        " or `- found: absent` only on a read that would show a change which an applier of this \
+         request handed to the target, where a complete read of the target finds the change of \
+         this request nowhere: in a target that marks a change's line as the example's does, no \
+         line that ends with `(request <id>)`, the request's id in it; where the target's applier \
+         marks nothing that your read can find, state no finding and end above status 0; over a \
+         side of the target that can lag behind ",
+    ] {
+        assert!(verify.contains(ruled), "{ruled} is not stated: {verify}");
+    }
+    assert!(!verify.contains("dashboard"), "{verify}");
+    let list = "no later line takes its place.\n\n- request: board-7\n- target: /srv/board\n\
+                - change: Show the count of builds\n";
+    assert!(verify.ends_with(list), "{verify}");
+    assert_eq!(
+        assignment_instruction(&request, "ada", 1),
+        "# Assignment\n\nYou own the dashboard update of request board-7. Answer once you take \
+         the duty; the update goes on behind your answer.\n\n- request: board-7\n- change: Show \
+         the count of builds\n- authority: 1\n- result: /srv/out/result.json\n\nThe answer:\n\n    \
+         factory-runtime answer --request board-7 --as ada --authority 1\n"
+    );
+    assert_eq!(
+        applier_instruction(&request, 1),
+        "# Apply the change\n\nApply the change to the dashboard target once. Your own look for \
+         the change's line, where you make one, is a look at the side of the target you write to. \
+         Write as evidence what you changed, or that the target held the change already.\n\n\
+         - request: board-7\n- target: /srv/board\n- change: Show the count of builds\n\
+         - authority: 1\n"
+    );
+    assert_eq!(
+        install_instruction(&request, 2),
+        "# Install the version\n\nStore the authority version for the request at the target, and \
+         change nothing else. Write as evidence the version stored.\n\n- request: board-7\n\
+         - target: /srv/board\n- authority: 2\n"
+    );
 }
 
 #[test]
@@ -1564,9 +1619,81 @@ fn a_failure_carries_20_long_lines_whole() {
     assert_eq!(lines.last(), Some(&format!("line 40 {zeros}").as_str()));
 }
 
+/// The first line of an attempt's `output.log` is the runner's, with this process's id, which
+/// starts the command, and its working directory, by hand; the command's output follows it whole.
+/// A failure's last output is the command's alone: nothing for a silent command, both lines of
+/// one that talks, and what is left behind a shell that truncates the log as it opens
+/// `/dev/stderr`, which takes the runner's line with the rest. Rejects a runner that leaves its
+/// line out, one whose failure carries it, and one that cuts the command's output by that
+/// line's length.
+#[test]
+fn an_attempts_log_begins_with_the_runners_line_and_a_failure_carries_the_commands_alone() {
+    let dir = TempDir::new();
+    let first = format!(
+        "the runner: the worker's process {}, in the working directory {}\n",
+        std::process::id(),
+        std::env::current_dir().unwrap().display()
+    );
+    let said = |failure: Failure| (fs::read_to_string(&failure.log).unwrap(), failure.output);
+    let silent = said(failure(run(&words("exit 3"), "# Fail\n", dir.path())));
+    assert_eq!(silent, (first.clone(), String::new()));
+    let truncating = words("echo one; echo two >/dev/stderr; exit 3");
+    let left = said(failure(run(&truncating, "# Fail\n", dir.path())));
+    assert_eq!(left, ("two\n".to_owned(), "two".to_owned()));
+    let talking = words("echo one; echo two >&2; exit 3");
+    let talked = said(failure(run(&talking, "# Fail\n", dir.path())));
+    assert_eq!(
+        talked,
+        (format!("{first}one\ntwo\n"), "one\ntwo".to_owned())
+    );
+}
+
+/// Tells this test binary, run again as a child, the stage's directory of a run that it makes
+/// from the working directory it was started in.
+const MADE_CWD: &str = "FACTORY_RUNTIME_TEST_MADE_CWD";
+
+/// The runner's line names its working directory with each control character escaped, so it
+/// stays the log's first line: a child that works in a directory whose name holds a line feed
+/// and an escape runs a silent command, and its log is that one line, written here by hand with
+/// the child's process id. Rejects a line that names the directory as it stands, whose line
+/// feed ends the runner's line early and opens a second one in the log.
+#[test]
+fn the_runners_line_names_a_working_directory_with_its_control_characters_escaped() {
+    if let Some(stage) = std::env::var_os(MADE_CWD) {
+        let _ = run(&words("exit 3"), "# Fail\n", Path::new(&stage));
+        std::process::exit(3);
+    }
+    let dir = TempDir::new();
+    // The kernel names a working directory by its resolved path.
+    let root = fs::canonicalize(dir.path()).expect("resolve the case's directory");
+    let cwd = root.join("a\nb\u{1b}c");
+    fs::create_dir(&cwd).expect("make the working directory");
+    let stage = root.join("stage");
+    let mut child = std::process::Command::new(std::env::current_exe().expect("this test binary"))
+        .args([
+            "--exact",
+            "the_runners_line_names_a_working_directory_with_its_control_characters_escaped",
+        ])
+        .env(MADE_CWD, &stage)
+        .current_dir(&cwd)
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .expect("run this test again as a child");
+    let pid = child.id();
+    let status = child.wait().expect("wait for the child");
+    assert_eq!(status.code(), Some(3), "the child ended with {status}");
+    let log = fs::read_to_string(stage.join("attempt-1/output.log")).expect("read the log");
+    let first = format!(
+        "the runner: the worker's process {pid}, in the working directory {}/a\\nb\\u{{1b}}c\n",
+        root.display()
+    );
+    assert_eq!(log, first);
+}
+
 /// A command that cannot start ends with its reason: one with no word reaches no start and lays
-/// nothing, and a program that does not stand leaves in the attempt's output log one line with
-/// the program and the cause, and no argument. A directory that cannot be made is a system error
+/// nothing, and a program that does not stand leaves in the attempt's output log, behind the
+/// runner's first line, one with the program and the cause, and no argument. A directory that
+/// cannot be made is a system error
 /// ahead of the start. Rejects a run that cannot start read as a refused write, which the
 /// application tries again, and a log that holds no reason (issue 58's line on a command that did
 /// not start).
@@ -1593,7 +1720,8 @@ fn a_run_that_cannot_start_keeps_its_reason_in_its_log() {
         "the runner did not start {}: No such file or directory (os error 2)\n",
         missing.display()
     );
-    assert_eq!(said, told);
+    let behind_the_first = said.split_once('\n').map(|(_, rest)| rest);
+    assert_eq!(behind_the_first, Some(told.as_str()));
     assert!(matches!(
         run(&["true"], "# Nothing\n", Path::new("")),
         Err(RunError::Io(_))
