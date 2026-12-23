@@ -52,9 +52,24 @@ pub async fn notify(client: &Client, key: Subscription) -> Result<(), &'static s
         })
 }
 
-// The adapter pauses an unconfirmed selection, a failure or a policy refusal.
-fn pending_selection(seen: &Observation) -> bool {
-    !seen.paused && seen.exercised.is_some_and(|n| n < seen.desired)
+// A pause blocks new jobs. It must not delay a compatible successor to an
+// older selection that has already passed its exercise.
+fn follow_up_patch(seen: &Observation) -> Option<&'static str> {
+    if seen.active? >= seen.desired
+        || seen.active != seen.exercised
+        || seen.exercised_at.is_none()
+        || seen.failed.is_some()
+        || seen.incompatible.is_some()
+    {
+        return None;
+    }
+    // An older history can contain the first patch and still have a scan
+    // timer after an overdue exercise. Keep the two decisions distinct.
+    Some(if seen.paused {
+        "deployment-follow-overdue-selection"
+    } else {
+        "deployment-follow-pending-selection"
+    })
 }
 
 /// Notices received during an attempt coalesce into one immediate follow-up.
@@ -96,11 +111,11 @@ impl ReconcileDeployment {
             let pending = ctx
                 .execute_activity(DeploymentActivities::inspect, key.clone(), options)
                 .await
+                .ok()
                 .as_ref()
-                .is_ok_and(pending_selection);
-            // A history written before this change may already have a scan timer here.
-            let again = ctx.state(|state| state.dirty)
-                || (pending && ctx.patched("deployment-follow-pending-selection"));
+                .and_then(follow_up_patch);
+            let again =
+                ctx.state(|state| state.dirty) || pending.is_some_and(|patch| ctx.patched(patch));
             if !again {
                 let timer = TimerOptions::builder(SCAN)
                     .cancellation_token(token.clone())
@@ -161,16 +176,29 @@ mod tests {
         let mut seen: Observation = serde_json::from_value(serde_json::json!({
             "subscription": {"campaign": "sample", "kit": "editor"},
             "desired": 3, "installed": 2, "active": 2, "exercised": 2,
+            "exercised_at": "2026-01-01T00:00:01.000Z",
             "exercised_checks": ["read"], "paused": false,
             "oldest": "2026-01-01T00:00:00.000Z"
         }))
         .unwrap();
-        assert!(pending_selection(&seen));
+        let fresh = follow_up_patch(&seen).unwrap();
         seen.paused = true;
-        assert!(!pending_selection(&seen));
-        seen.paused = false;
+        let overdue = follow_up_patch(&seen).unwrap();
+        assert_ne!(fresh, overdue);
+        seen.failed = Some(3);
+        assert_eq!(follow_up_patch(&seen), None);
+        seen.failed = None;
+        seen.incompatible = Some(3);
+        assert_eq!(follow_up_patch(&seen), None);
+        seen.incompatible = None;
+        seen.active = Some(1);
+        assert_eq!(follow_up_patch(&seen), None);
+        seen.active = Some(2);
         seen.desired = 2;
-        assert!(!pending_selection(&seen));
+        assert_eq!(follow_up_patch(&seen), None);
+        seen.desired = 3;
+        seen.exercised_at = None;
+        assert_eq!(follow_up_patch(&seen), None);
     }
 
     #[test]
