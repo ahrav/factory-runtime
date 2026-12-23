@@ -83,7 +83,7 @@ came in 15 seconds, which the same command again returns.
 record: writes the update's record as a worker returns it, to standard output where --out is -,
 and waits up to 15 seconds for one and then up to 15 for the engine's word of the update; it
 ends at 1 where the engine ended the update with no reply, and at 3 where no connection, no
-record or no such word came.
+answer for the namespace, no record or no such word came.
 export: writes the checkpoint directory --to names, which must not stand, at a safe pause of
 the update, and refuses outside one, as while the update waits for its next run behind one that
 failed.

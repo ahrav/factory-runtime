@@ -151,7 +151,7 @@ came in 15 seconds, which the same command again returns.
 record: writes the update's record as a worker returns it, to standard output where --out is -,
 and waits up to 15 seconds for one and then up to 15 for the engine's word of the update; it
 ends at 1 where the engine ended the update with no reply, and at 3 where no connection, no
-record or no such word came.
+answer for the namespace, no record or no such word came.
 export: writes the checkpoint directory --to names, which must not stand, at a safe pause of
 the update, and refuses outside one, as while the update waits for its next run behind one that
 failed.
@@ -1870,7 +1870,7 @@ fn came(answer: Option<Result<String, WorkflowQueryError>>) -> Result<String, Un
 /// Where no record came it writes nothing: at 1 where the update refused the read, as its
 /// reader's refusal of the request's file or its record's answer above the workflow's
 /// `READ_OUT_CAP`, and where the namespace holds no update of the id; and at 3 where no connection
-/// to the server was made, with the connection's line and no word of the update, where no worker
+/// was made or, but for a not-found, the question for the namespace failed, where no worker
 /// gave it in `RECORD_TIMEOUT`, or the call ended with another error, saying that a running worker
 /// returns the record and whether the engine ended the update. A read-out above the cap that a
 /// worker of an earlier build returned is refused by its size as well. Where the record carries
@@ -1889,7 +1889,11 @@ async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
         Err(e @ Connect(..)) => return Ok(finish((3, Some(e.to_string())))),
         connected => connected.map_err(|e| e.to_string())?,
     };
-    hold_namespace(&target, &client).await?;
+    let asked = ask_namespace(&target, &client).await;
+    let missing = matches!(&asked, Err(status) if status.code() == Code::NotFound);
+    if let Err(why) = held(&target, asked) {
+        return Ok(finish((if missing { 1 } else { 3 }, Some(why))));
+    }
     let (answer, standing) = in_turn(record_query(&client, id), || {
         ask_standing(&client, id, RECORD_TIMEOUT)
     })

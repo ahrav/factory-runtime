@@ -449,6 +449,45 @@ async fn an_allocation_that_no_worker_answers_writes_no_read_out() {
     case.names_none();
 }
 
+/// `record` where the server took the connection and answered the question for the namespace by
+/// another status than a not-found ends at 3 with the line of that answer; in that namespace,
+/// which the server does not hold, it ends at 1 with the line that says so. Neither prints a
+/// record or writes an entry at or beside `--out`. Rejects a failed question reported at 1, which
+/// a script reads as the engine's end of the update or as no update of the id, and a namespace
+/// that the server does not hold read at 3, which the same command again never settles.
+#[test]
+#[ignore = "needs the stack that ./check.sh starts"]
+fn a_record_with_no_answer_for_its_namespace_ends_at_3_and_writes_nothing() {
+    let dir = TempDir::new();
+    let namespace = support::namespace("unconfirmed-record");
+    let (relay, server) = (first_answer_alone(true).to_string(), address());
+    let failed = format!(
+        "factory-runtime: the server at {relay} did not confirm the namespace {namespace}: The \
+         operation was cancelled\n"
+    );
+    let missing = format!(
+        "factory-runtime: the server at {server} holds no namespace {namespace}, and the runtime \
+         creates none: register the namespace on the server, or name one it holds in \
+         TEMPORAL_NAMESPACE\n"
+    );
+    for (at, status, line) in [(relay, 3, failed), (server, 1, missing)] {
+        let ended = Command::new(env!("CARGO_BIN_EXE_factory-runtime"))
+            .args(["record", "--request", "an-id", "--out", "record.json"])
+            .current_dir(dir.path())
+            .env("TEMPORAL_ADDRESS", at)
+            .env("TEMPORAL_NAMESPACE", &namespace)
+            .output()
+            .expect("run the binary");
+        let printed = [ended.stdout, ended.stderr].map(|text| String::from_utf8(text).unwrap());
+        assert_eq!(
+            (ended.status.code(), printed),
+            (Some(status), ["".into(), line])
+        );
+    }
+    let left = fs::read_dir(dir.path()).expect("read the directory");
+    assert_eq!(left.count(), 0, "an entry stands beside --out");
+}
+
 /// An allocation that ended. With the worker at work on a duty that `request` started, and no
 /// change sent, `allocation` ends at 1 with no allocation standing; the first change starts the
 /// allocation, whose history opens with that change's signal on a queue other than the duties'.

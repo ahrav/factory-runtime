@@ -5,7 +5,10 @@ the server was made, with the connection's line as it was and nothing written.
 This adds a case to the statuses of `record` in the entry "What `record` and
 `transfer` say of an update that the engine ended or the server does not hold"
 (`153-ends-of-record-and-transfer.md`), whose others stand. It changes `record`
-alone: the two other reads, `export` and `allocation`, stay at 1.
+alone: the two other reads, `export` and `allocation`, stay at 1. It ends at 3
+as well where the server took the connection and answered the question for the
+namespace by another status than not-found, while a namespace that the server
+does not hold is the caller's misnaming and stays at 1.
 
 **Reason:** a `request` that the server's absence ends names `record` as the
 next step, and status 1 of `record` is a word about the update: the engine
