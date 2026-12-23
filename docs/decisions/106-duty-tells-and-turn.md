@@ -11,6 +11,13 @@ brings, and nothing else follows.
 The signal takes a token of its own, so a cancel request drops no later tell. A request without
 the field sends no command it did not send before.
 
+A telling duty's move is weighed with its tells in the count of moves that the landed entry
+`docs/decisions/185-room-for-the-reply.md` states: three a move, each its summary, 1,024 bytes and
+five events, and half as many for each input of the reserve. Such a duty is refused a move sooner,
+with room for its reply. Without the weight the engine ended it with no reply behind fewer moves
+than the count allowed, which breaks the promise that a telling duty ends as the same request
+without the field does.
+
 The allocation's workflow takes a tell as it takes a change: one JSON payload that reads as a
 summary, with no member that a summary does not hold, goes to the record's `task`, and any other
 changes nothing. It checks no field of a

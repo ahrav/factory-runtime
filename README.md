@@ -724,6 +724,9 @@ but for a version whose install spent its attempts: no answer counts and no tran
 and the refusal names the deadlines alone.
 Under a small request the count is the server's bound of 2,000 updates, compared with the
 installs alone.
+A duty that tells the allocation has fewer moves, since each move writes its summary three times:
+1,434 under a small request, and 41 under a scope of 180,000 letters, where the same request
+without `tell` has 125.
 **The bound of updates.** The pinned server takes at most 2,000 transfers of one duty, the
 default of its setting `history.maxTotalUpdates` for the engine's updates of one execution;
 behind them it refuses each further transfer, and `transfer` ends at status 1 with the server's
@@ -1276,7 +1279,8 @@ The duty then sends its summary, who holds it, under which version and in which 
 states, in each task that changes it, the last in the task that fixes the result; the field takes
 no other value, and a duty whose request lacks it tells nothing and is not counted. The duty waits
 on nothing for it: its deadlines, its transitions and its result are those of the same request
-without the field, also where no allocation stands, where the allocation has ended and where the
+without the field, but for its lower count of moves, also where no allocation stands, where the
+allocation has ended and where the
 engine refuses the tell, and the only trace is the signal in the duty's own history with the task
 that its outcome brings. Both count toward the server's limits of that history, 51,200 events and
 50 MiB, and a tell on its way toward the 2,000 signals that one workflow may have undelivered; a
