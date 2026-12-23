@@ -2169,7 +2169,7 @@ const TRIES: usize = 3;
 /// and the text that the record `text` names, which is 600 less the umask's bits for a text that
 /// names none, as an allocation's read-out. An entry that is no regular file, such as a
 /// directory or a socket, is refused. No staging name is the final name of `result`, and an
-/// empty `result` names none.
+/// empty `result`, as an allocation's, names none and takes no request file from `text`.
 fn replace(out: &Path, name: &OsStr, result: &Path, text: &str) -> Result<(), String> {
     for _ in 0..TRIES {
         if publish(out, name, result, text)? {
@@ -2197,7 +2197,8 @@ fn publish(out: &Path, name: &OsStr, result: &Path, text: &str) -> Result<bool, 
     // Where nothing stands at `out`: the request file's path and text as the record carries them.
     let record = serde_json::from_str::<serde_json::Value>(text).unwrap_or_default();
     let request = Path::new(record["request"]["path"].as_str().unwrap_or_default());
-    let said = record["request"]["text"].as_str();
+    let duty = !result.as_os_str().is_empty();
+    let said = record["request"]["text"].as_str().filter(|_| duty);
     let (staged, mut file) = (0..)
         .find_map(|n: u64| {
             // The name's first bytes, so that the whole keeps to the 255 bytes of a file name.
@@ -3625,7 +3626,7 @@ mod tests {
         );
         let found = [Some(0o400), Some(0o666), None].map(|mode| {
             RIVAL.set(mode);
-            replace(&out, OsStr::new("record.json"), Path::new(""), &text).unwrap();
+            replace(&out, OsStr::new("record.json"), Path::new("r"), &text).unwrap();
             let (meta, written) = (fs::metadata(&out).unwrap(), fs::read_to_string(&out));
             let count = fs::read_dir(&dir).unwrap().count();
             fs::remove_file(&out).unwrap();
@@ -3684,7 +3685,7 @@ mod tests {
         let found: Vec<_> = texts
             .map(|text| {
                 fs::remove_file(&out).unwrap();
-                replace(&out, OsStr::new("record.json"), Path::new(""), text).unwrap();
+                replace(&out, OsStr::new("record.json"), Path::new("r"), text).unwrap();
                 let written = fs::read_to_string(&out).unwrap();
                 let mode = fs::metadata(&out).unwrap().mode() & 0o7777;
                 (
@@ -3753,11 +3754,14 @@ mod tests {
         for (text, written, modes) in rows {
             fs::write(&path, &text).unwrap();
             fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
-            replace(&out, OsStr::new("record.json"), Path::new(""), &record).unwrap();
+            replace(&out, OsStr::new("record.json"), Path::new("r"), &record).unwrap();
             let found = (fs::read_to_string(&out).unwrap(), mode(&out), older.modes());
             fs::remove_file(&out).unwrap();
             assert_eq!(found, (record.clone(), written, modes), "{text:?}");
         }
+        // An allocation's read-out names no result: the file that its text names lends it nothing.
+        replace(&out, OsStr::new("record.json"), Path::new(""), &record).unwrap();
+        assert_eq!(mode(&out), 0o600);
     }
 
     /// Where the result's final name is the first staging name, no file stands at it while the
