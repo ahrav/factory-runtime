@@ -187,6 +187,11 @@ version_of() { # <instruction>
     sed -n 's/^- authority: \([1-9][0-9]\{0,17\}\)$/\1/p' "$1"
 }
 
+# The answer line that ends an instruction.
+answer_line() { # <id> <holder> <n>
+    printf 'factory-runtime answer --request %s --as %s --authority %s\n' "$1" "$2" "$3"
+}
+
 start() { # <profile> <responsibility> <id>
     read_profile "$1"
     is_name "$3" || refuse "the id $3 is no name of 1 to 200 ASCII letters, digits, - and _"
@@ -205,6 +210,10 @@ start() { # <profile> <responsibility> <id>
     for holder in "$owner" "$successor"; do
         is_name "$holder" ||
             refuse "the holder $holder is no name of 1 to 200 ASCII letters, digits, - and _"
+        # The longest authority that version_of reads; the substitution drops the line feed.
+        line=$(answer_line "$id" "$holder" 999999999999999999)
+        [ $((${#line} + 1)) -le $ANSWER_BYTES ] ||
+            refuse "the answer line of $holder for $id can take $((${#line} + 1)) bytes, and \`bring\` takes at most $ANSWER_BYTES"
     done
     scratch
     jq --argjson version "$CONTRACT" --arg id "$id" --arg duty "$duty" --arg target "$target" \
@@ -228,14 +237,17 @@ start() { # <profile> <responsibility> <id>
 }
 
 # Copies the instruction to the name <file> of the working directory, a holder's place, by an
-# exclusive create under a staging name and a link, neither of which replaces an entry. Where the
-# name stands already it counts as delivered if a whole read that follows no link finds equal bytes.
+# exclusive create under a staging name of this run's own and a link, neither of which replaces an
+# entry. The run removes the staging name where its own create made it and in no other case: a name
+# that stands there, as a run that died can leave it, has the place passed over. Where <file>
+# stands already it counts as delivered if a whole read that follows no link finds equal bytes.
 lay() { # <instruction> <file>
-    staging=.$2.staging
-    rm -f -- "$staging" 2>/dev/null
-    dd if="$1" of="$staging" bs=65536 conv=excl oflag=nofollow status=none 2>/dev/null &&
-        ln -T -- "$staging" "$2" 2>/dev/null
-    laid=$?
+    staging=.$2.$$.staging made='' laid=1
+    trouble=$(dd if="$1" of="$staging" bs=65536 conv=excl oflag=nofollow status=none 2>&1) && made=1 laid=0
+    # A write that failed is behind the create, a failed open is not.
+    case $trouble in *'error writing'*) made=1 ;; esac
+    [ -n "$made" ] || return 1
+    [ $laid -ne 0 ] || ln -T -- "$staging" "$2" 2>/dev/null || laid=1
     rm -f -- "$staging" 2>/dev/null
     # No holder's copy has a name with a dot.
     [ $laid -eq 0 ] || { is_plain "$2" && bytes=$(wc -c <"$1") &&
@@ -270,6 +282,9 @@ deliver() { # <profile> <id>
         if lay "$own_files/$holder" "$id.$n.md"; then
             printf '' >"$home/delivered/$holder.$n" || refuse "the receipt of $holder's delivery cannot be written"
             say "delivered $places/$holder/$id.$n.md"
+        elif [ -z "$made" ]; then
+            say "$places/$holder/$staging stands or cannot be made; the place is passed over" >&2
+            end=3
         else
             say "$places/$holder/$id.$n.md holds another entry or cannot be written; it is passed over" >&2
             end=3
@@ -286,8 +301,7 @@ bring() { # <profile> <id>
         receipt=${receipt##*/}
         holder=${receipt%.*} n=${receipt##*.} file=$id.${receipt##*.}.answer
         [ ! -e "$home/brought/$receipt" ] && enter "$holder" && stands "$file" || continue
-        printf 'factory-runtime answer --request %s --as %s --authority %s\n' "$id" "$holder" "$n" \
-            >"$own_files/line" || refuse "$own_files cannot be written"
+        answer_line "$id" "$holder" "$n" >"$own_files/line" || refuse "$own_files cannot be written"
         cause=''
         if ! is_plain "$file"; then
             cause='is a link or no regular file'

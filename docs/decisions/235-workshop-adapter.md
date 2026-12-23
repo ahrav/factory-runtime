@@ -14,7 +14,8 @@ entry swapped behind the test is read as bytes, through no link.
 `bring` runs the runtime's `answer` under coreutils' `timeout`, at 30 seconds,
 and takes an answer file of at most 256 bytes, of which it reads 257 to tell a
 longer one; both are working values. A
-profile is also refused where its target lies inside the holders' places. The
+profile is also refused where its target lies inside the holders' places, and
+an id with a holder's name whose answer line can pass 256 bytes. The
 adapter holds no lock.
 
 **Reason:** the shell reaches a pinned release by its commands and files alone,
@@ -23,11 +24,17 @@ binary states no version, and two builds of one source differ, so a sum that
 the factory recorded is what can be checked. The release's commands set no
 bound of their own, so a server that does not answer would hold a run. A holder
 who can write in the target reaches a finding of issue 12. An answer sent twice
-counts once. Two runs of `deliver` at once share one staging name: they can
-leave no copy until the next run, and a run killed meanwhile can leave a cut
-copy with a receipt.
+counts once. Two runs of `deliver` at once leave one whole copy.
+D8 of the design note (issue 234) had each run remove one staging name for all
+runs and make it anew, so a run could remove or link another's file: a pair
+left no copy, and a killed run an empty one with a receipt. D8's sentence now
+reads: the staging name is the run's own, by its process id, and the run that
+made it alone removes it. A name that a killed run left stays in the place, and
+a run of the same process id, as on another host over a shared place, passes the
+place over at status 3 until it is removed.
 
 **What would change it:** a release whose binary states its version, which adds
 that word to the check; a factory whose runs overlap, which asks for a lock; a
 holder's place whose files need a program that reads the kind of the file it
-opened; or an id and a holder's name whose answer line passes 256 bytes.
+opened; or a factory whose ids and holders' names need an answer line above 256
+bytes.

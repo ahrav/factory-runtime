@@ -178,6 +178,17 @@ impl Shop {
         (status, text(output.stdout), text(output.stderr))
     }
 
+    /// The words that run the adapter under the case's shell, for a text of the shell.
+    fn command(&self) -> String {
+        let adapter = tree().join("adapter/workshop.sh");
+        format!(
+            "{} {} '{}'",
+            self.shell.0,
+            self.shell.1.join(" "),
+            adapter.display()
+        )
+    }
+
     fn start(&self) -> End {
         self.run(&["start", "profile.json", "10", ID])
     }
@@ -417,6 +428,19 @@ fn start_refuses_a_duty_a_holder_a_profile_an_id_and_places_ahead_of_an_act() {
         shop.write("duties.tsv", &duties.replace("\tdeputy\tShow", "\t\tShow"));
         holds(shop.start(), &["nothing under next", "10"]);
         shop.write("holders.tsv", "holder\trole\nlin\tdeputy\nada\treporter\n");
+        // By hand: the line's own words and its line feed take 53 bytes and the longest authority
+        // 18, so 185 letters of an id and a holder's name reach 256 bytes, and one more passes them.
+        shop.write("duties.tsv", &duties);
+        let near = "a".repeat(182);
+        let over = shop.run(&["start", "profile.json", "10", &format!("{near}a")]);
+        holds(over, &["ada", "257 bytes", "256"]);
+        shop.write("holders.tsv", "holder\trole\nlind\tdeputy\nada\treporter\n");
+        let over = shop.run(&["start", "profile.json", "10", &near]);
+        holds(over, &["lind", "257 bytes", "256"]);
+        shop.write("holders.tsv", "holder\trole\nlin\tdeputy\nada\treporter\n");
+        assert_eq!(shop.run(&["start", "profile.json", "10", &near]).0, 0);
+        shop.calls();
+        fs::remove_dir_all(shop.path("work")).expect("the work directory goes");
         shop.write("duties.tsv", &duties.replace(CHANGE, ""));
         holds(shop.start(), &["nothing under outcome", "10"]);
         let mut latin = duties.replace(CHANGE, "Pr@fung").into_bytes();
@@ -567,27 +591,105 @@ fn a_delivery_follows_no_link_and_replaces_nothing_in_a_place() {
     });
 }
 
-/// A link and a FIFO at the staging name are removed unread and unwritten, and the delivery goes on.
+/// A link and a FIFO at the run's own staging name stay as they were, unwritten and unremoved, and
+/// the place is passed over; a wrapper that becomes the adapter, and so keeps its process id, lays
+/// them. The next run, of another id, delivers. Rejects a removal of a name that the run did not
+/// make.
 #[test]
-fn a_delivery_writes_through_no_entry_at_its_staging_name() {
+fn a_delivery_passes_over_a_place_whose_staging_name_stands() {
     under_each_shell(|shop| {
         shop.started();
         shop.write("outside", "As it was.\n");
-        let staging = shop.path("places/ada/.report-7.1.md.staging");
         for lay in ["ln -s ../../outside", "mkfifo"] {
-            let laid = Command::new("sh")
-                .args(["-c", &format!("{lay} \"$0\"")])
-                .arg(&staging)
-                .status();
-            assert!(laid.expect("sh runs").success());
-            let (status, _, errors) = shop.deliver();
-            assert_eq!((status, errors.as_str()), (0, ""), "{lay}");
-            assert_eq!(shop.names("places/ada"), ["report-7.1.md"]);
-            assert_eq!(shop.read("places/ada/report-7.1.md"), instruction("ada", 1));
+            let name = "places/ada/.report-7.1.md.$$.staging";
+            let text = format!("{lay} \"{name}\"\nexec {} \"$@\"\n", shop.command());
+            shop.write("behind.sh", &text);
+            let words = ["deliver", "profile.json", ID];
+            let end = shop.run_text(&shop.path("behind.sh"), &words);
+            refused(&end, 3, &["places/ada/.report-7.1.md.", ".staging stands"]);
+            assert_eq!(
+                shop.names("places/ada").len(),
+                1,
+                "{lay}: the entry stays alone"
+            );
             assert_eq!(shop.read("outside"), "As it was.\n");
-            fs::remove_file(shop.path("places/ada/report-7.1.md")).expect("the copy goes");
-            fs::remove_file(shop.path("work/report-7/delivered/ada.1")).expect("it stood");
+            assert!(shop.receipts("delivered").is_empty());
+            fs::remove_dir_all(shop.path("places/ada")).expect("the place goes");
+            fs::create_dir(shop.path("places/ada")).expect("make the place");
         }
+        assert_eq!(shop.deliver().0, 0);
+        assert_eq!(shop.names("places/ada"), ["report-7.1.md"]);
+        assert_eq!(shop.read("places/ada/report-7.1.md"), instruction("ada", 1));
+    });
+}
+
+/// Two deliveries of one instruction that overlap at the staging step, each run's tools held where
+/// the other's step falls. In the first schedule the second run stands ahead of its create while
+/// the first links, and is through it when the first removes its staging name; in the second the
+/// first run stands ahead of its link while the second is killed behind its create. Rejects one
+/// staging name for both, under which the first leaves no copy and the second an empty one with a
+/// receipt.
+#[test]
+fn two_deliveries_at_once_leave_one_whole_copy() {
+    under_each_shell(|shop| {
+        shop.started();
+        let real = search_path();
+        let tool = |run: &str, name: &str, body: &str| {
+            fs::create_dir_all(shop.path(run)).expect("make a directory");
+            let wait = "until_stands() { until [ -e \"$at/$1\" ]; do sleep 0.01; done; }";
+            let head = format!("PATH='{real}' at='{}'", shop.path("").display());
+            shop.program(&format!("{run}/{name}"), &format!("{head}\n{wait}\n{body}"));
+        };
+        let path = |run: &str| format!("{}:{real}", shop.path(run).display());
+        let deliver = format!("{} deliver \"$at/profile.json\" {ID}", shop.command());
+        let words = ["deliver", "profile.json", ID];
+        let adapter = tree().join("adapter/workshop.sh");
+        let whole = || {
+            assert_eq!(shop.read("places/ada/report-7.1.md"), instruction("ada", 1));
+            assert_eq!(shop.receipts("delivered"), ["ada.1"]);
+        };
+
+        let second = format!("PATH='{}' {deliver} >\"$at/second\" 2>&1", path("two"));
+        let link = format!(
+            "{{ {second}; echo $? >\"$at/ended\"; }} &\nuntil_stands creates\n\
+             ln \"$@\"; end=$?; : >\"$at/linked\"; exit $end"
+        );
+        tool("one", "ln", &link);
+        let remove = "[ -e \"$at/linked\" ] || exec rm \"$@\"\nuntil_stands created\n\
+                      rm \"$@\"; : >\"$at/removed\"";
+        tool("one", "rm", remove);
+        let create = "case $* in *of=.report*) ;; *) exec dd \"$@\" ;; esac\n: >\"$at/creates\"\n\
+                      until_stands linked\ndd \"$@\"; end=$?; : >\"$at/created\"; exit $end";
+        tool("two", "dd", create);
+        tool("two", "ln", "until_stands removed\nexec ln \"$@\"");
+        let (end, _, errors) = shop.run_on(&path("one"), &adapter, &words);
+        let until = Instant::now() + Duration::from_secs(20);
+        while fs::read_to_string(shop.path("ended")).map_or(true, |text| text.is_empty()) {
+            assert!(Instant::now() < until, "the second run did not end");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!((end, errors.as_str()), (0, ""));
+        assert_eq!(shop.read("ended"), "0\n", "{}", shop.read("second"));
+        whole();
+        assert_eq!(shop.names("places/ada"), ["report-7.1.md"]);
+
+        fs::remove_file(shop.path("places/ada/report-7.1.md")).expect("the copy goes");
+        fs::remove_file(shop.path("work/report-7/delivered/ada.1")).expect("it stood");
+        let killed = format!(
+            "PATH='{}' setsid -w {deliver} >\"$at/second\" 2>&1",
+            path("killed")
+        );
+        tool("held", "ln", &format!("{killed}\nexec ln \"$@\""));
+        let empty = "case $* in *of=.report*) dd \"$@\" if=/dev/null; kill -KILL 0 ;; esac\n\
+                     exec dd \"$@\"";
+        tool("killed", "dd", empty);
+        assert_eq!(shop.run_on(&path("held"), &adapter, &words).0, 0);
+        whole();
+        assert_eq!(
+            shop.names("places/ada").len(),
+            2,
+            "the killed run's name stays"
+        );
     });
 }
 
