@@ -232,13 +232,14 @@ at status 1 where it reads `failed` with the failed stage; a failed result says 
 the target holds in its `effect` alone, which a failed application or verification states,
 below. It ends at status 3, no outcome of its run, where the update ended with no result of its
 own at that path or the engine ended it with no reply, whatever result stands there, and then it
-says what stands there; where it saw no end of it inside its wait or the server gave no answer to
-the wait, and then it says where the result will stand; and where it started no update or its
-start got no answer. Where a result of its `id` stands at the path when that wait ends with no end
-seen, `request` reads its own update's history at the engine once, for 12 seconds at the most: once
-the reply has completed there, the result is this run's, and `request` ends at its status, 0 or 1,
-and says on standard error that the engine had not closed the update inside the wait; else it ends
-at status 3 and does not take the result as this run's, since the same file started in another
+says what stands there; where its wait saw no end of the update, and where the wait got no word of
+the update from the server: with no result of its `id` at the path, it then says where the result
+will stand; and where it started no update or its start got no answer. Where one of its `id` stands
+there in either case, `request` reads its own update's history at the engine once, for 12 seconds at
+the most: where the reply has completed there, it ends at the status that the result states, 0 or 1,
+and says on standard error that the engine had not closed the update inside the wait, or gave the
+wait no word of its end; where it has not, or the read gives no word in that time, it ends at status
+3 and says that the result is not taken as this run's, since the same file started in another
 namespace writes at the same path. A termination behind that wait changes nothing of the status that
 a result gave: a script that must know the engine's own end reads it at the engine. The same
 file asks again: a later `request` of it starts nothing, ends at status 3, and says whether the
