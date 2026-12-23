@@ -742,7 +742,7 @@ adopting factory's to decide.
 Each holder's instruction states the request, the target and the change, its version in the list
 item `- authority: <n>`, its result's path in
 `- result: <path>`, the moment by which its holder answers in `- answer by: <moment>` where the
-duty's deadline would hand the duty to another, and the moment at which the update ends in
+duty's deadline would hand the duty to another, and the moment of the request's deadline in
 `- the update ends: <moment>`. It sends a holder who comes late to the record first, and gives an
 answer command
 that repeats it in `--authority <n>`. An answer counts while the assignment is open and the
@@ -765,7 +765,8 @@ with no answer due while the target is read again; a laying
 replaces a standing file only where its bytes are exactly this request's own instruction for that
 holder at a lower version, or the notice of one, and is refused by any other, one of a higher
 version among them; one
-that ends for good, as at such a refusal, fails the update at once at `assignment`. Behind the
+that ends for good, as at such a refusal, fails the update at once at `assignment`, or at
+`application` where one had started. Behind the
 instruction of a version that a transfer or the handoff took, the laying puts a notice in the place
 of the former holder's own instruction: it names the request and that version, holds no answer
 command and points to the record; any other file there stays as it is. A workflow

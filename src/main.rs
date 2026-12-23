@@ -1245,7 +1245,7 @@ async fn answer(id: &str, name: &str, authority: Option<u64>) -> Result<ExitCode
         io::stdout(),
         &format!(
             "request {id}: the server took the answer of {name}, which is not yet that it counts: \
-             it counts where {name} is the duty's present holder at {at} and its assignment is \
+             it counts only where {name} is the duty's present holder at {at} and its assignment is \
              open when a worker's task reads it; behind that, `factory-runtime record --request \
              {id} --out -` shows it under `answers`, counted or refused with its reason, and the \
              result's answered_by names whose answer counted"

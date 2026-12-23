@@ -13,7 +13,9 @@ the verdict; the status stays.
 
 The laying of a version that a transfer or the handoff took puts, behind its instruction, a notice
 in the place of the former holder's file, only where that file is exactly this request's own
-instruction for that name under a lower version. Any other entry there stays and fails nothing. A
+instruction for that name under a lower version. Any other entry there stays and fails nothing, and
+its holder is left with a file that can still read as an instruction: the record refuses its answer
+with the reason, and the paragraph above the answer's command sends it to the record first. A
 notice that a system error fails is tried again with its laying. One function, `own_file`, tells
 what a standing file is of this request's own, and each writer says for itself what it replaces.
 
@@ -22,7 +24,8 @@ deadline binds the holder, and the former holder. It is a declared break: no pat
 form. Histories replay in both directions, since a replay reads no activity's input; a laying of an
 earlier build that is open at the crossing fails each attempt on a later build's worker
 (`docs/UPGRADING.md`). A limit goes with it: a file that an earlier build laid is not the laying's
-own, so a duty that returns to that holder fails at `assignment`, and one that leaves it leaves no
+own, so a duty that returns to that holder fails at `assignment`, or at `application` where one had
+started, and one that leaves it leaves no
 notice.
 
 **Reason:** holders who read the file alone could not tell what they were asked for, until when,

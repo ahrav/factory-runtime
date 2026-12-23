@@ -802,7 +802,7 @@ async fn the_whole_run_completes_behind_the_owners_one_answer() {
     // names the namespace and how the update stands, where the library names its type for an
     // update.
     let took = "request dashboard-update-1: the server took the answer of ada, which is not yet \
-                that it counts: it counts where ada is the duty's present holder at the first \
+                that it counts: it counts only where ada is the duty's present holder at the first \
                 version that it held and its assignment is open when a worker's task reads it; \
                 behind that, `factory-runtime record --request dashboard-update-1 --out -` shows \
                 it under `answers`, counted or refused with its reason, and the result's \

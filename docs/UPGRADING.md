@@ -103,7 +103,8 @@ build's `request` on that path starts nothing until the file is removed, as its 
 worker of an earlier build takes no lock of `holds`, so the fence that keeps a late removal off a
 later request's hold stands for a directory once every worker that uses it runs this build. An
 instruction that one of the two builds laid is another entry to the other, so a duty moved back to
-a name that held it under the other build fails at `assignment`. So it is between a build with a
+a name that held it under the other build fails at `assignment`, or at `application` where one had
+started. So it is between a build with a
 former holder's notice (part 4 of [the contract's document](contract/v0.md)) and one ahead of it,
 either way; and a duty that moves on from a name whose instruction the other build laid leaves that
 file as it is, with its command that answers and no notice, and the record refuses that answer.
@@ -113,11 +114,14 @@ each way, since a replay compares an activity by its id and its type and reads n
 not cross is a laying that stands open there: one that a build ahead of the notice scheduled,
 v0.1.0 among them, fails each attempt that a later build's worker takes, ahead of the activity's
 own code, so that worker prints no line of it. The engine tries it again until the deadline that
-bounds it: at the duty's the successor's instruction is laid and the update goes on, and at the
-request's the update fails. A laying that v0.1.0 scheduled has 3 tries and no such bound, and
-behind the last the update fails at once at its open stage. The other way an earlier build's
+bounds it, and there the update goes on as behind any laying with no file: the duty's deadline hands
+the duty to the successor, and the request's fails the update. A laying that v0.1.0 scheduled has 3
+tries and no such bound, and behind the last the update fails at once at its open stage, unless the
+duty moved on first. The other way an earlier build's
 worker takes a later build's laying, passes over what it does not know, and lays its own words with
-no notice. The two-build stage below shows none of this, since no laying is open at its crossing.
+no notice; where the later build had laid its own words there already and the laying had not ended,
+the earlier build's worker refuses that file and the update fails at its open stage. The two-build
+stage below shows none of this, since no laying is open at its crossing.
 
 v0.1.0 holds a request's paths to `assignments` and `runs` alone, and a later build to `holds` as
 well: where an update that v0.1.0 took has `holds` as its result's name or its result's

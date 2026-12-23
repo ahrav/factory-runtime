@@ -81,8 +81,8 @@ pub fn moved_notice(request: &Request, name: &str, version: u64) -> String {
          the duty now, under which version, and what the update waits for:\n\n    \
          factory-runtime record --request {id} --out -\n\nThe command needs `TEMPORAL_ADDRESS` \
          and `TEMPORAL_NAMESPACE` of the stack that accepted the request. This file is the \
-         runtime's: leave its bytes as laid and keep notes elsewhere. Where the duty comes back \
-         to {name}, an instruction takes this file's place.\n",
+         runtime's: leave its bytes as laid and keep notes elsewhere. Where an instruction is \
+         laid for {name} again, it takes this file's place.\n",
         id = request.id(),
         result = request.result().display(),
     )
@@ -123,10 +123,12 @@ pub fn assignment_instruction(
          commands need `TEMPORAL_ADDRESS` and `TEMPORAL_NAMESPACE` of the stack that accepted \
          the request. The record's `answers` hold each answer with its verdict, `counted` or \
          `refused`, and the reason of a refusal; only a counted answer starts the application. \
-         Where no answer counts by the moment the update ends, the update fails at \
-         `assignment`.\n\nThis file is the runtime's: leave its bytes as laid and keep notes \
+         Where no answer counts by the moment the update ends, the update fails, at \
+         `assignment` where no application started.\n\nThis file is the runtime's: leave its \
+         bytes as laid and keep notes \
          elsewhere. An instruction of this request under a higher version, here or at another \
-         holder's path, takes this one's place. Where the duty comes back to you, its \
+         holder's path, takes this one's place. Where the duty comes back to you with an answer \
+         due, its \
          instruction stands at this path under another `- authority: `; answer with the command \
          of the file as it then stands.\n",
         id = request.id(),

@@ -361,10 +361,11 @@ fn the_verifiers_instruction_fits_a_target_that_marks_no_line_and_the_other_thre
              accepted the request. The record's `answers` hold each answer with its verdict, \
              `counted` or `refused`, and the reason of a refusal; only a counted answer starts \
              the application. Where no answer counts by the moment the update ends, the update \
-             fails at `assignment`.\n\n\
+             fails, at `assignment` where no application started.\n\n\
              This file is the runtime's: leave its bytes as laid and keep notes elsewhere. An \
              instruction of this request under a higher version, here or at another holder's \
-             path, takes this one's place. Where the duty comes back to you, its instruction \
+             path, takes this one's place. Where the duty comes back to you with an answer due, \
+             its instruction \
              stands at this path under another `- authority: `; answer with the command of the \
              file as it then stands.\n"
         )

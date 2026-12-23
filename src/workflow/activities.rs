@@ -2329,7 +2329,7 @@ mod tests {
              factory-runtime record --request update-7 --out -\n\nThe command needs \
              `TEMPORAL_ADDRESS` and `TEMPORAL_NAMESPACE` of the stack that accepted the request. \
              This file is the runtime's: leave its bytes as laid and keep notes elsewhere. Where \
-             the duty comes back to ada, an instruction takes this file's place.\n",
+             an instruction is laid for ada again, it takes this file's place.\n",
             dir.display()
         );
         assert_eq!(given[0], notice);
