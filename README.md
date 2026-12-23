@@ -1218,10 +1218,14 @@ what a checkpoint carries, each line, and what a safe pause is.
      in pages. The first completed workflow task there says which rule the update keeps: its
      `sdkMetadata.coreUsedFlags` holds 5 where each task is replayed at its own time, and an update
      whose list lacks 5 can stop.
-   - **What to do: terminate it** (item 6), which ends it with no result; `record` gives no record of
-     it behind that either. Then read the target, where what its commands did stands, and have the
-     caller send the change anew under a new `id`. The ended update still holds its result's path, so
-     the new request names another `result`, or waits for the removal that `request`'s line names.
+   - **What to do.** First rule out an update that a worker of another build took: its tasks fail
+     alike, and it has a way back, a worker of the build that started or moved it
+     ([docs/UPGRADING.md](docs/UPGRADING.md), "Two builds serve one queue"). One that still fails
+     under that build has stopped: **terminate it** (item 6), which ends it with no result; `record`
+     gives no record of it behind that either. Then read the target, where what its commands did
+     stands, and have the caller send the change anew under a new `id`. The ended update still holds
+     its result's path, so the new request names another `result`, or waits for the removal that
+     `request`'s line names.
    - **The engine's own reset** has no command in the runtime, and the project promises no outcome of
      one. Its point would be the completion of the workflow task that stands right ahead of the
      transfer's own task; a reset to the transfer's own task stops again. What it gives depends on
