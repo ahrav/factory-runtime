@@ -120,14 +120,11 @@ read_profile() { # <profile>
     ! inside "$own" "$places" || refuse "the profile's directory, $own, lies inside the field \`places\`, $places"
 }
 
-# Prints the cell under <column> of the one line of a tab-separated table whose cell under <by> is
-# <text>, compared as text; where there is no such one cell, it prints the cause and ends at 1.
-cell() { # <file> <by> <text> <column>
-    [ -f "$1" ] || {
-        printf '%s\n' "no table stands at $1"
-        return 1
-    }
-    BY=$2 TEXT=$3 COLUMN=$4 awk -F '\t' '
+# Prints the cell under <column> of the one line of a tab-separated table, the text on the input,
+# whose cell under <by> is <text>, compared as text; where there is no such one cell, or it is
+# empty, it prints the cause and ends at 1.
+cell() { # <file, by name alone> <by> <text> <column>
+    TABLE=$1 BY=$2 TEXT=$3 COLUMN=$4 awk -F '\t' '
         NR == 1 {
             for (i = 1; i <= NF; i++) {
                 if (($i "") == ENVIRON["BY"]) { by = i; bys++ }
@@ -137,13 +134,13 @@ cell() { # <file> <by> <text> <column>
         }
         bys == 1 && ($by "") == ENVIRON["TEXT"] { lines++; found = $column }
         END {
-            missing = bys != 1 ? ENVIRON["BY"] : columns != 1 ? ENVIRON["COLUMN"] : ""
-            if (bys != 1 || columns != 1) found = "has no one column " missing
-            else if (lines != 1) found = "holds " lines + 0 " lines with " ENVIRON["TEXT"] " under " ENVIRON["BY"]
+            if (bys != 1 || columns != 1) why = "has no one column " ENVIRON[bys != 1 ? "BY" : "COLUMN"]
+            else if (lines != 1) why = "holds " lines + 0 " lines with " ENVIRON["TEXT"] " under " ENVIRON["BY"]
+            else if (found == "") why = "holds nothing under " ENVIRON["COLUMN"] " for " ENVIRON["TEXT"]
             else { print found; exit }
-            print "the table " FILENAME " " found
+            print "the table " ENVIRON["TABLE"] " " why
             exit 1
-        }' "$1"
+        }'
 }
 
 # Makes a directory of this run's own beside the request, removed at the run's end.
@@ -185,11 +182,17 @@ start() { # <profile> <responsibility> <id>
     read_profile "$1"
     is_name "$3" || refuse "the id $3 is no name of 1 to 200 ASCII letters, digits, - and _"
     duty=$2 id=$3 home=$work/$3
-    role=$(cell "$table" "$by_duty" "$duty" "$by_role") || refuse "$role"
-    next=$(cell "$table" "$by_duty" "$duty" "$by_successor") || refuse "$next"
-    change=$(cell "$table" "$by_duty" "$duty" "$by_change") || refuse "$change"
-    owner=$(cell "$holders" "$held_role" "$role" "$held_by") || refuse "$owner"
-    successor=$(cell "$holders" "$held_role" "$next" "$held_by") || refuse "$successor"
+    # One read of each file, so that every cell is of one edition of it.
+    [ -f "$table" ] && duties=$(cat <"$table") || refuse "no table that reads stands at $table"
+    [ -f "$holders" ] && held=$(cat <"$holders") || refuse "no table that reads stands at $holders"
+    role=$(printf '%s\n' "$duties" | cell "$table" "$by_duty" "$duty" "$by_role") || refuse "$role"
+    next=$(printf '%s\n' "$duties" | cell "$table" "$by_duty" "$duty" "$by_successor") || refuse "$next"
+    change=$(printf '%s\n' "$duties" | cell "$table" "$by_duty" "$duty" "$by_change") || refuse "$change"
+    owner=$(printf '%s\n' "$held" | cell "$holders" "$held_role" "$role" "$held_by") || refuse "$owner"
+    successor=$(printf '%s\n' "$held" | cell "$holders" "$held_role" "$next" "$held_by") || refuse "$successor"
+    # jq writes another character for each byte that is no UTF-8 text.
+    [ "$(jq -rn --arg change "$change" '$change')" = "$change" ] ||
+        refuse "the cell of $table under $by_change for $duty cannot be carried as UTF-8 text"
     for holder in "$owner" "$successor"; do
         is_name "$holder" ||
             refuse "the holder $holder is no name of 1 to 200 ASCII letters, digits, - and _"

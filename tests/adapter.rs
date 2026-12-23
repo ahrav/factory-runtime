@@ -96,21 +96,35 @@ impl Shop {
     }
 
     /// Lays a stand-in for the runtime that records its words and then runs `behavior`, and the
-    /// profile that names it. A process of its own writes the program, so that no case that starts
-    /// a process meanwhile holds it open for a write when the adapter runs it.
+    /// profile that names it.
     fn stand_in(&self, behavior: &str) {
         let calls = self.path("calls");
-        let text = format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" >>'{}'\n{behavior}\n",
-            calls.display()
-        );
-        let laid = Command::new("sh")
-            .args(["-c", "printf %s \"$1\" >\"$0\" && chmod +x \"$0\""])
-            .args([self.path("runtime").as_os_str(), text.as_ref()])
-            .status()
-            .expect("sh runs");
-        assert!(laid.success());
+        let record = format!("printf '%s\\n' \"$*\" >>'{}'", calls.display());
+        self.program("runtime", &format!("{record}\n{behavior}"));
         self.profile(|_| {});
+    }
+
+    /// Lays a program of the shell. A process of its own writes it, so that no case that starts a
+    /// process meanwhile holds it open for a write when the adapter runs it.
+    fn program(&self, name: &str, body: &str) {
+        let laid = Command::new("sh")
+            .args([
+                "-c",
+                "printf '#!/bin/sh\\n%s\\n' \"$1\" >\"$0\" && chmod +x \"$0\"",
+            ])
+            .args([self.path(name).as_os_str(), body.as_ref()])
+            .status();
+        assert!(laid.expect("sh runs").success());
+    }
+
+    /// Runs the adapter with `body` in the place of the program `tool`, whose own `PATH` is the
+    /// cases'.
+    fn run_with(&self, tool: &str, body: &str, words: &[&str]) -> End {
+        let real = search_path();
+        fs::create_dir_all(self.path("tools")).expect("make a directory");
+        self.program(&format!("tools/{tool}"), &format!("PATH='{real}'\n{body}"));
+        let path = format!("{}:{real}", self.path("tools").display());
+        self.run_on(&path, &tree().join("adapter/workshop.sh"), words)
     }
 
     /// Writes the factory's profile for the runtime that stands, with `edit` made to it.
@@ -336,14 +350,8 @@ fn no_command_looks_its_tools_up_in_a_holders_place() {
     under_each_shell(|shop| {
         shop.started();
         shop.write("places/ada/report-7.1.answer", LINE);
-        let laid = Command::new("sh")
-            .args([
-                "-c",
-                "printf '#!/bin/sh\\n: >\"%s\"\\n' \"$1\" >\"$0\" && chmod +x \"$0\"",
-            ])
-            .args([shop.path("places/ada/rm"), shop.path("ran")])
-            .status();
-        assert!(laid.expect("sh runs").success());
+        let ran = format!(": >'{}'", shop.path("ran").display());
+        shop.program("places/ada/rm", &ran);
         let (real, adapter) = (search_path(), tree().join("adapter/workshop.sh"));
         for path in [
             format!(":{real}"),
@@ -397,7 +405,23 @@ fn start_refuses_a_duty_a_holder_a_profile_an_id_and_places_ahead_of_an_act() {
             shop.write("holders.tsv", &format!("holder\trole\n{lines}"));
             holds(shop.start(), &words);
         }
+        // A duty with no successor and a duty with no change, beside a person who holds no role; and
+        // a change in another encoding, whose third letter is no UTF-8 text.
+        let duties = shop.read("duties.tsv");
+        shop.write("holders.tsv", "holder\trole\nkai\t\nada\treporter\n");
+        shop.write("duties.tsv", &duties.replace("\tdeputy\tShow", "\t\tShow"));
+        holds(shop.start(), &["nothing under next", "10"]);
         shop.write("holders.tsv", "holder\trole\nlin\tdeputy\nada\treporter\n");
+        shop.write("duties.tsv", &duties.replace(CHANGE, ""));
+        holds(shop.start(), &["nothing under outcome", "10"]);
+        let mut latin = duties.replace(CHANGE, "Pr@fung").into_bytes();
+        latin
+            .iter_mut()
+            .filter(|b| **b == b'@')
+            .for_each(|b| *b = 0xfc);
+        fs::write(shop.path("duties.tsv"), latin).expect("write the table");
+        holds(shop.start(), &["outcome", "UTF-8"]);
+        shop.write("duties.tsv", &duties);
 
         type Edit = fn(&mut Value);
         let edits: [(Edit, &str); 8] = [
@@ -448,6 +472,22 @@ fn start_refuses_a_duty_a_holder_a_profile_an_id_and_places_ahead_of_an_act() {
             holds(shop.start(), &[word, "lies inside"]);
         }
         assert!(shop.names("places/ada").is_empty());
+    });
+}
+
+/// A table and a holders' file that are replaced while `start` runs, here by the first run of
+/// `awk`, give a request of the edition that stood at the start. Rejects a read for each cell.
+#[test]
+fn start_takes_every_cell_from_one_read_of_each_file() {
+    under_each_shell(|shop| {
+        let edit = "sed -i 's/Show the/Hide the/' duties.tsv\nsed -i 's/ada/kai/' holders.tsv";
+        let words = ["start", "profile.json", "10", ID];
+        let end = shop.run_with("awk", &format!("{edit}\nexec awk \"$@\""), &words);
+        assert_eq!(end, (0, String::new(), String::new()));
+        assert!(shop.read("duties.tsv").contains("Hide the"));
+        let request = Request::read(&shop.path("work/report-7/request.json")).expect("it reads");
+        assert_eq!(request.change(), CHANGE);
+        assert_eq!(request.pair().expect("a pair").owner, "ada");
     });
 }
 
