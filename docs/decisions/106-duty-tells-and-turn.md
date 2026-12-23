@@ -16,6 +16,10 @@ summary, with no member that a summary does not hold, goes to the record's `task
 changes nothing. It checks no field of a
 summary against another, since a duty's own workflow is the one sender in the runtime; the server
 takes no signal whose input holds more than 2 MiB.
+The reader of the carried form checks that form's `version` and its members, the limits by the
+limits' reader, and none of the record's own rules (an asked lead's instruction directory, a
+move's source, a key or a lead's number that stands twice), since the record a run reads is the
+one the run ahead of it wrote, and another needs a party that writes the engine's history.
 
 The allocation's history turns, by the engine's own continue-as-new, at a task that brings a
 change or a tell and at which the engine suggests a new history: at 4,096 events or 4 MiB by the
