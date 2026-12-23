@@ -1162,16 +1162,35 @@ what a checkpoint carries, each line, and what a safe pause is.
 8. **An update that stopped.** An update that began under a build ahead of the change of issue 236,
    v0.1.0 among them, can stop for good: each later workflow task of it fails, and the engine tries
    it again without end. An update that began under this build does not stop so under its workers
-   ([docs/UPGRADING.md](docs/UPGRADING.md)). The worker says nothing. The update stays running past
-   its deadline; `request` and `record` end at status 3 with a worker running; and a `transfer` may
-   have ended at status 0 with its line that the duty moves. The engine's history of the update
-   holds the failed tasks, each with `[TMPRL1100] Nondeterminism error`. A termination (item 6) ends
-   it with no result. The engine's own reset, to the completion of the last task ahead of the
-   transfer's, which had taken the new holder's counted answer, carried one such update on to its
-   result in one run of the search on issue 236 and in one more of its repair. Its limits: a reset
-   to the transfer's own task stops again; the `request` that waits ends at status 3; an action
-   behind that point stays done at the target, while the new run's record does not hold it; and the
-   runtime has no command for a reset.
+   ([docs/UPGRADING.md](docs/UPGRADING.md)). It stays running past both of its deadlines.
+   - **How it shows.** `updates` lists it with a `task` whose `taken` is true and whose `at` moves on
+     at each of the engine's tries, so it reads as a task in a worker's hands. `request` ends at
+     status 3, and a `transfer` may have ended at status 0 with its line that the duty moves.
+     `record` ends at status 3 with the engine's words `Workflow Task in failed state`, or at some
+     tries with the line that no worker gave the record in 15 seconds; the end of either line, which
+     names a running worker, does not help here, since a worker runs. The worker's log can hold lines
+     of the update's last commands; it holds no line of the stop.
+   - **Where to read it.** The update's history at the engine holds the failed workflow tasks, each
+     with `[TMPRL1100] Nondeterminism error`. The engine's own command-line tool reads it, which the
+     local stack does not bring, and so does the engine's HTTP interface, which that stack serves two
+     ports above the server's: `GET /api/v1/namespaces/<namespace>/workflows/<id>/history`, a long one
+     in pages. The first completed workflow task there says which rule the update keeps: its
+     `sdkMetadata.coreUsedFlags` holds 5 where each task is replayed at its own time, and an update
+     whose list lacks 5 can stop.
+   - **What to do: terminate it** (item 6), which ends it with no result; `record` gives no record of
+     it behind that either. Then read the target, where what its commands did stands, and have the
+     caller send the change anew under a new `id`. The ended update still holds its result's path, so
+     the new request names another `result`, or waits for the removal that `request`'s line names.
+   - **The engine's own reset** has no command in the runtime, and the project promises no outcome of
+     one. Its point would be the completion of the workflow task that stands right ahead of the
+     transfer's own task; a reset to the transfer's own task stops again. What it gives depends on
+     the hour. Ahead of both deadlines the new run took the transfer again and went on. Past the
+     request's deadline the new run reads that deadline first and ends the update `failed`: an answer
+     that had counted reads `refused` in the new record; a command that was open at that point runs
+     again at the target, where the example's stored version refuses it; and a transfer that is
+     applied again is left with no outcome, so the same `transfer` again ends at status 3. At either
+     hour a `request` that still waits ends at status 3, and an action behind that point stays done
+     at the target, while the new run's record does not hold it.
 
 ## The allocation
 
