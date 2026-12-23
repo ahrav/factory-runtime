@@ -2571,8 +2571,13 @@ fn an_answer_while_the_duty_moves_is_refused_by_its_name_ahead_of_the_install() 
 /// Group 2: an end that names an entry which an earlier event of its own batch opened is passed
 /// over, since the driver starts an entry behind the task that opened it: the application's
 /// passed end opens the read 2, and that read's passed end in the same batch leaves it open,
-/// where the same end in a later batch completes the update. Rejects a batch whose own first end
-/// makes its second one count, which completes an update whose target nothing read.
+/// where the same end in a later batch completes the update. So for each kind of entry: a
+/// transfer opens the install 1, whose return in the same batch leaves the duty moving, as that
+/// return does in the task whose handoff opened the install, and behind a failed application
+/// the read that states the change absent opens the application 3, whose passed end in the same
+/// batch leaves it open. Rejects a batch whose own first end
+/// makes its second one count, which completes an update whose target nothing read, holds a
+/// duty under a version that nothing installed, or verifies an application that nothing started.
 #[test]
 fn an_end_of_an_entry_that_its_own_batch_opened_is_passed_over() {
     let applying = record::task(accepted(), vec![answer(OWNER)], at(1));
@@ -2592,6 +2597,44 @@ fn an_end_of_an_entry_that_its_own_batch_opened_is_passed_over() {
     assert_eq!(record::open(&batch)[1..], [open]);
     let later = record::task(batch, vec![read], at(3));
     assert_eq!(later.result(), Some(&Ok(evidence("present"))));
+
+    let returned = installed(1, Acted::Completed(application()));
+    let moved = vec![transfer(STRANGER, 1), returned.clone()];
+    let batch = record::task(accepted(), moved, at(1));
+    let alone = record::task(accepted(), vec![transfer(STRANGER, 1)], at(1));
+    assert_eq!(batch, alone);
+    assert_eq!(read_out(&batch)["state"], "moving");
+    let later = record::task(batch, vec![returned.clone()], at(2));
+    assert_eq!(read_out(&later)["state"], "held");
+    // The handoff of a task at the duty's deadline opens the install 1 as a transfer does.
+    let handed = record::task(accepted(), vec![returned], at(DUTY_SECONDS));
+    let silent = record::task(accepted(), Vec::new(), at(DUTY_SECONDS));
+    assert_eq!(handed, silent);
+    assert_eq!(read_out(&handed)["state"], "moving");
+
+    // The application 1 failed at 2 s, so the next one is due a second later, behind the read 2.
+    let applying = record::task(accepted(), vec![answer(OWNER)], at(1));
+    let failed = Event::Applied {
+        number: 1,
+        ended: Acted::Failed(None),
+    };
+    let reading = record::task(applying, vec![failed], at(2));
+    let absent = verified(2, reads()[2].clone());
+    let applied = Event::Applied {
+        number: 3,
+        ended: Acted::Completed(application()),
+    };
+    let both = vec![absent.clone(), applied.clone()];
+    let batch = record::task(reading.clone(), both, at(4));
+    let alone = record::task(reading, vec![absent], at(4));
+    assert_eq!(batch, alone);
+    let open = Open::Apply {
+        number: 3,
+        version: 1,
+    };
+    assert_eq!(record::open(&batch)[1..], [open]);
+    let later = record::task(batch, vec![applied], at(5));
+    assert_eq!(later.stage(), Some(Stage::Verification));
 }
 
 /// Group 2: an acceptance is refused by `deadline_seconds` where 2 seconds, the longest wait for
