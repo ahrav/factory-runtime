@@ -550,6 +550,11 @@ fn start_refuses_a_duty_a_holder_a_profile_an_id_and_places_ahead_of_an_act() {
             shop.profile(|p| *p.pointer_mut(at).expect(at) = json!(format!("spot/{name}")));
             holds(shop.start(), &[&at[1..].replace('/', "."), "lies inside"]);
         }
+        shop.profile(|_| {});
+        fs::rename(shop.path("profile.json"), shop.path("places/profile.json")).expect("it moves");
+        symlink("places/profile.json", shop.path("profile.json")).expect("lay a link");
+        holds(shop.start(), &["the profile's own file", "lies inside"]);
+        fs::remove_file(shop.path("profile.json")).expect("the link goes");
         // By hand: a directory beside the places whose name begins with theirs lies in none of them.
         shop.profile(|p| {
             p["work"] = json!("places.work");

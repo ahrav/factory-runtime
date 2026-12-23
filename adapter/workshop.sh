@@ -141,6 +141,7 @@ read_profile() { # <profile>
     ! inside "$places" "$work" || refuse "the field \`places\`, $places, lies inside the field \`work\`, $work"
     ! inside "$work" "$places" || refuse "the field \`work\`, $work, lies inside the field \`places\`, $places"
     ! inside "$own" "$places" || refuse "the profile's directory, $own, lies inside the field \`places\`, $places"
+    outside "the profile's own file" "$profile"
     outside 'the field `runtime.binary`' "$binary"
     outside 'the field `table.file`' "$table"
     outside 'the field `holders.file`' "$holders"
