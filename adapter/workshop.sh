@@ -145,7 +145,11 @@ read_profile() { # <profile>
     outside 'the field `runtime.binary`' "$binary"
     outside 'the field `table.file`' "$table"
     outside 'the field `holders.file`' "$holders"
-    outside 'the field `target`' "$target"
+    # Each directory of the target's path as well, so that no link in a place leads to it.
+    at=$target
+    while [ -n "$at" ]; do
+        outside 'the field `target`' "$at" && at=${at%/*}
+    done
 }
 
 # Prints the cell under <column> of the one line of a tab-separated table, the text on the input,

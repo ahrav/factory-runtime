@@ -289,6 +289,8 @@ fn start_writes_the_request_of_the_dutys_own_line() {
             let own = json!({"duty_deadline_seconds": 30, "deadline_seconds": 90});
             profile["deadlines"] = json!({"10": own});
         });
+        // A link of the factory's own, which the request names as the profile does.
+        symlink("wall", shop.path("board")).expect("lay a link");
         assert_eq!(shop.start(), (0, String::new(), String::new()));
         let file = shop.path("work/report-7/request.json");
         // The file's own text: the reader resolves the result's path.
@@ -555,6 +557,10 @@ fn start_refuses_a_duty_a_holder_a_profile_an_id_and_places_ahead_of_an_act() {
         symlink("places/profile.json", shop.path("profile.json")).expect("lay a link");
         holds(shop.start(), &["the profile's own file", "lies inside"]);
         fs::remove_file(shop.path("profile.json")).expect("the link goes");
+        // A holder's link that leads out of the places again.
+        symlink(shop.path("board"), shop.path("places/out")).expect("lay a link");
+        shop.profile(|p| p["target"] = json!("spot/out/report"));
+        holds(shop.start(), &["`target`", "lies inside"]);
         // By hand: a directory beside the places whose name begins with theirs lies in none of them.
         shop.profile(|p| {
             p["work"] = json!("places.work");

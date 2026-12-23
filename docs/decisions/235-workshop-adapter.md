@@ -15,7 +15,10 @@ entry swapped behind the test is read as bytes, through no link.
 at 30 seconds and KILL five seconds behind it,
 and takes an answer file of at most 256 bytes, of which it reads 257 to tell a
 longer one; all three are working values. A
-profile is also refused where its target lies inside the holders' places, and
+profile is refused where the places lie inside the work directory, where the
+work directory or the profile's real directory lies inside the places, where a
+binary, a table or a holders' file resolves inside them, and where a target lies
+inside them by its path as given or as it resolves (D11 of issue 234); so is
 an id with a holder's name whose answer line can pass 256 bytes. The
 adapter holds no lock.
 
