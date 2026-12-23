@@ -283,6 +283,10 @@ fn start_writes_the_request_of_the_dutys_own_line() {
         });
         assert_eq!(shop.start(), (0, String::new(), String::new()));
         let file = shop.path("work/report-7/request.json");
+        // The file's own text: the reader resolves the result's path.
+        let text: Value =
+            serde_json::from_str(&shop.read("work/report-7/request.json")).expect("JSON");
+        assert_eq!(text["result"], "run/result.json");
         let request = Request::read(&file).expect("the runtime's reader takes the request");
         assert_eq!(request.id(), "report-7");
         assert_eq!(request.scope(), "reports");
@@ -299,6 +303,11 @@ fn start_writes_the_request_of_the_dutys_own_line() {
         assert_eq!(request.result(), shop.path("work/report-7/run/result.json"));
         assert_eq!(shop.calls(), format!("request {}\n", file.display()));
         assert_eq!(shop.names("work/report-7"), ["request.json"]);
+        // The first duty has no pair of its own there, and takes the profile's two figures.
+        assert_eq!(shop.run(&["start", "profile.json", "1e1", "look-1"]).0, 0);
+        let request = Request::read(&shop.path("work/look-1/request.json")).expect("it reads");
+        assert_eq!(request.duty_deadline_seconds(), 20);
+        assert_eq!(request.deadline_seconds(), 120);
     });
 }
 
