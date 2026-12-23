@@ -1085,10 +1085,14 @@ fn a_kept_line_has_one_form() {
 }
 
 /// The replay of this build's own trace finds nothing, and a line changed by hand is named by
-/// its kind at its line: another command, a timer for another time, another outcome of a
+/// its kind at its line, once: another command, a timer for another time, another outcome of a
 /// transfer, another digest of the read-out, and an end of something this build does not wait
-/// on. Rejects a replay that passes over one of the five, and one that reads a timer's other
-/// length as another command.
+/// on. The report names the course to a difference, written here by hand for a request with its
+/// pair and for one with none, and the replay reaches no task behind a difference that is no
+/// text's, and every task behind a text's. All of it over the trace's first `REPLAYED` lines.
+/// Rejects a replay that passes over one of the five, one that reads a timer's other length as
+/// another command, one that goes on behind another command or stops behind another text, and a
+/// report that names another course or no course.
 #[test]
 fn a_replay_names_each_planted_difference_by_its_kind() {
     let walked = walked();
@@ -1103,29 +1107,54 @@ fn a_replay_names_each_planted_difference_by_its_kind() {
     assert_eq!(equal.counts, [0; 5], "{}", equal.report());
     assert_eq!((equal.tasks, equal.unreached), (lines.len(), 0));
 
-    // Each plant: the fields of the first line it fits, changed; the end is the fifth field, the
-    // commands the sixth, the outcome the seventh, the digest the eighth.
-    type Plant = (usize, fn(&[&str]) -> bool, fn(&mut Vec<String>));
+    // Each plant: the fields of the first line it fits, changed, and where written the course
+    // that the report names; the end is the fifth field, the commands the sixth, the outcome
+    // the seventh, the digest the eighth. The first task that commands a laying alone stands
+    // behind the install's end at the duty's deadline; the first that ends a resolution stands
+    // behind the first task of the request with no pair.
+    type Plant = (
+        usize,
+        fn(&[&str]) -> bool,
+        fn(&mut Vec<String>),
+        &'static str,
+    );
     let plants: [Plant; 5] = [
         (
             0,
             |fields| fields[5].starts_with("Lay "),
             |fields| fields[5] = "Resolve".to_owned(),
+            "this course:\n    task 1: at +2000ms, message -, end -\n    task 2: at +2000ms, \
+             message -, end Install { number: 1, version: 2, closing: false } = completed\n  \
+             the trace states: Resolve\n  this build gives: Lay { name: \"lin\", version: 2 } \
+             within 2000ms",
         ),
         (
             1,
             |fields| fields[5].starts_with("timer "),
             |fields| fields[5] = fields[5].replacen("ms", "9ms", 1),
+            "",
         ),
-        (2, |fields| fields[6] != "-", |fields| fields[6].push('.')),
-        (3, |_| true, |fields| fields[7] = "0".repeat(16)),
+        (
+            2,
+            |fields| fields[6] != "-",
+            |fields| fields[6].push('.'),
+            "",
+        ),
+        (3, |_| true, |fields| fields[7] = "0".repeat(16), ""),
         (
             4,
-            |fields| fields[4].starts_with("Lay "),
-            |fields| fields[4] = "Resolve = found".to_owned(),
+            |fields| fields[4].starts_with("Resolve "),
+            |fields| fields[4] = "Install = completed".to_owned(),
+            "this course:\n    the request names no pair\n    task 1: at +0ms, message -, end -\n    \
+             task 2: at +0ms, message -, end Install = completed\n  the trace states: Install = \
+             completed\n  this build gives: no such wait",
         ),
     ];
-    for (kind, fits, change) in plants {
+    // Whether a line is the first that names the state it reaches, and a field of a line.
+    let node = |line: &str, place: usize| line.split('\t').nth(place).map(str::to_owned);
+    let mut named = std::collections::HashSet::new();
+    let reaches: Vec<bool> = lines.iter().map(|l| named.insert(node(l, 1))).collect();
+    for (kind, fits, change, course) in plants {
         let fits = |line: &&str| fits(&line.split('\t').collect::<Vec<_>>());
         let at = lines.iter().position(fits).expect("a line the plant fits");
         let mut fields: Vec<String> = lines[at].split('\t').map(str::to_owned).collect();
@@ -1140,6 +1169,22 @@ fn a_replay_names_each_planted_difference_by_its_kind() {
             "{}",
             replayed.report()
         );
+        let mut once = [0; 5];
+        once[kind] = 1;
+        assert_eq!(replayed.counts, once, "{}", replayed.report());
+        assert!(replayed.report().ends_with(course), "{}", replayed.report());
+        // The tasks that the replay does not reach, counted from the lines alone: those of a
+        // state that the planted task, where its difference is no text's, or such a task
+        // reached first. A command's plant and a timer's stand ahead of such tasks.
+        let (mut lost, mut behind) = (Vec::new(), 0);
+        for (number, line) in lines.iter().enumerate().skip(at) {
+            let unreached = lost.contains(&node(line, 0));
+            behind += usize::from(unreached);
+            if reaches[number] && (unreached || number == at && kind != 2 && kind != 3) {
+                lost.push(node(line, 1));
+            }
+        }
+        assert_eq!((replayed.unreached, behind > 0), (behind, kind < 2));
         // Behind a difference of a text the replay keeps this build's read-out, whose digest
         // is the one it gave.
         if kind == 3 {
