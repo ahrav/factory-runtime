@@ -337,7 +337,9 @@ and the worker's line on its standard error hold the command's end and that file
 line of the output ("Operating a worker").
 The log has a bound: while a script runs, the worker reads the log's length every 100
 milliseconds, and above 16,777,216 bytes, both working values, it sends SIGKILL to the script's
-group as at its limit. A script can write past the bound until the next look.
+group as at its limit. A script can write past the bound until the next look. The look asks the
+host for the log's length with no sync of the file's attributes, and where the host does not answer
+the look, the SIGKILL at the script's limit waits behind it as well.
 When a script has run to its limit, the worker sends SIGKILL to the process group of the applier or
 the verifier. The limit is what is left of the attempt's 60 seconds when the making that starts the
 script begins, the time that earlier makings of the same attempt rode out and that an
