@@ -1,0 +1,41 @@
+## 2026-12-23: What a laid file tells its holder, and the notice a former holder is left
+
+**Decision:** the assignment's instruction is one text for every holder and for a target of every
+kind. Its list gains the target, `- answer by: <moment>, behind which the duty goes to
+<successor>` and `- the update ends: <moment>`, both moments counted from the acceptance as the
+record counts them. `answer by` stands only where the duty's deadline binds the holder, so a version
+has two forms, and a laying takes either for its own. Its words say that the answer takes the duty
+and that the application and the verification follow it, send a holder who comes late to the record
+ahead of the answer's command, and say where each verdict stands and what takes the file's place.
+The applier's text says "the target" as the verifier's does. The line of `answer` and its usage say
+that status 0 is the server's taking and not the record's counting, and name the command that shows
+the verdict; the status stays.
+
+The laying of a version that a transfer or the handoff took puts, behind its instruction, a notice
+in the place of the former holder's file, only where that file is exactly this request's own
+instruction for that name under a lower version. Any other entry there stays and fails nothing. A
+notice that a system error fails is tried again with its laying. One function, `own_file`, tells
+what a standing file is of this request's own, and each writer says for itself what it replaces.
+
+The laying's input gains the record's terms: the acceptance, the successor, whether the duty's
+deadline binds the holder, and the former holder. It is a declared break: no path reads the earlier
+form. Histories replay in both directions, since a replay reads no activity's input; a laying of an
+earlier build that is open at the crossing fails each attempt on a later build's worker
+(`docs/UPGRADING.md`). A limit goes with it: a file that an earlier build laid is not the laying's
+own, so a duty that returns to that holder fails at `assignment`, and one that leaves it leaves no
+notice.
+
+**Reason:** holders who read the file alone could not tell what they were asked for, until when,
+or whether an answer that the server took had counted, and read "answer once you take the duty" two
+ways. A former holder kept a command whose answer the record refuses. The input carries the
+successor in every laying, and not only where `answer by` stands: behind the deadline a laying still
+meets files that name it, and a request with no pair states it nowhere else. The notice comes behind
+the instruction, so a former holder's directory that takes no write keeps the present one from
+nothing. It names no holder, since a later version can stand by the time it is read. A foreign file
+at the former holder's path fails no laying, since a silent holder's own notes would else end the
+duty that the handoff exists to save.
+
+**What would change it:** holders that take their duty from the record and need no file; a release
+that promises to carry open updates across builds, which asks a reader of the earlier input and of
+the earlier texts; or a laying that is shown to run on behind a handoff often enough to put a
+command back behind its notice.

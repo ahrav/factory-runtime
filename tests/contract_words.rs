@@ -1,20 +1,23 @@
-//! The instructions that the worker hands an applier, held to the words of
+//! The instructions that the worker hands an applier and lays for a holder, held to the words of
 //! `docs/contract/v0.md`, part 4. The expected text is the document's own: each block of the
 //! document that is indented by four spaces and opens with a Markdown heading is an instruction
 //! as the contract states it, with `<id>`, `<target>`, `<change>` and `<n>` where the request's
-//! id, its absolute target, its change and the authority version stand.
+//! id, its absolute target, its change and the authority version stand, and in a holder's file
+//! `<name>`, `<result>`, `<successor>` and each item's `<moment>`.
 //!
 //! An adopter writes an applier against that document and reads no source. So a list item or a
 //! second instruction that the code hands the applier and the document does not state is a
 //! fault of the release: an applier that reads the stated items alone fails where the other
-//! instruction reaches it.
+//! instruction reaches it. A holder's reader takes its file's items and paragraphs the same way.
 
 mod common;
 
 use factory_runtime::update::{
-    applier_instruction, install_instruction, verifier_instruction, Request,
+    applier_instruction, assignment_instruction, install_instruction, moved_notice,
+    verifier_instruction, Request, Terms,
 };
 use std::fs;
+use std::time::{Duration, UNIX_EPOCH};
 
 /// A file of the tree under test, by its path from the top directory.
 fn tree(path: &str) -> std::path::PathBuf {
@@ -91,6 +94,48 @@ fn the_contract_states_the_instruction_of_an_install() {
         "docs/contract/v0.md states no instruction equal to the one an install hands the \
          applier:\n{rendered}"
     );
+}
+
+/// What a laying writes for a holder is a text of part 4: the instruction with its item
+/// `- answer by: `, the same block with that item's line taken out, which is the version's other
+/// form, and the former holder's notice. The two moments are the shipped request's 20 and 120
+/// seconds behind the made acceptance, 1970's first moment, written by hand. Rejects a document
+/// left as it was behind a change of an item, a paragraph or their order, and one that states one
+/// of the three alone.
+#[test]
+fn the_contract_states_what_a_laying_writes_for_a_holder() {
+    let request = shipped_request();
+    let terms = |answer_by| Terms {
+        accepted_at: UNIX_EPOCH + Duration::ZERO,
+        successor: "lin".into(),
+        answer_by,
+        former: None,
+    };
+    let filled = |block: &String| {
+        let block = block
+            .replace("by: <moment>", "by: 1970-01-01T00:00:20.000Z")
+            .replace("ends: <moment>", "ends: 1970-01-01T00:02:00.000Z")
+            .replace("<successor>", "lin")
+            .replace("<name>", "ada")
+            .replace("<result>", &request.result().display().to_string());
+        written(&block, &request, 2)
+    };
+    let mut blocks: Vec<String> = stated().iter().map(filled).collect();
+    let unbound = |block: &String| {
+        let lines = block.split_inclusive('\n');
+        lines.filter(|l| !l.starts_with("- answer by: ")).collect()
+    };
+    blocks.extend(blocks.iter().map(unbound).collect::<Vec<String>>());
+    for rendered in [
+        assignment_instruction(&request, "ada", 2, &terms(true)),
+        assignment_instruction(&request, "ada", 2, &terms(false)),
+        moved_notice(&request, "ada", 2),
+    ] {
+        assert!(
+            blocks.contains(&rendered),
+            "docs/contract/v0.md states no text equal to the one laid for a holder:\n{rendered}"
+        );
+    }
 }
 
 /// The heading and paragraph of a read's instruction, which the worker hands the verifier's
