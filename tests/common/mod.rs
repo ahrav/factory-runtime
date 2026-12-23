@@ -1,6 +1,7 @@
 //! Support for the tests: temporary directories and the shipped example's files.
 #![allow(dead_code, reason = "each test crate uses a part of it")]
 
+use rustix::process::{kill_process, Pid, Signal};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -46,6 +47,22 @@ impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+/// When the process `pid` started, which a later process of its number does not share.
+pub fn start_of(pid: Pid) -> Option<String> {
+    let stat = fs::read_to_string(format!("/proc/{}/stat", pid.as_raw_nonzero())).ok()?;
+    let fields = stat.rsplit_once(')')?.1;
+    fields.split_whitespace().nth(19).map(str::to_owned)
+}
+
+/// Kills the process `pid` that started at `start`, or says that its number names it no longer.
+pub fn kill_started(pid: Pid, start: &str) -> rustix::io::Result<()> {
+    if start_of(pid).as_deref() == Some(start) {
+        return kill_process(pid, Signal::KILL);
+    }
+    println!("the number {pid:?} no longer names that process: nothing sent");
+    Ok(())
 }
 
 /// The tree under test: the package's directory as Cargo names it to the running test. Cargo

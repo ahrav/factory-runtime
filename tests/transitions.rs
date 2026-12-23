@@ -57,10 +57,12 @@
 //! and holds the same holder, version and due handoff, and the same counted answer, result and
 //! reply, and [`record::safe_pause`] passes it exactly where the rule read from the read-out's
 //! own JSON does, where `open` holds the deadlines' timers and the answer alone, no timer of a
-//! next attempt, and no `outcome` reads `open`.
+//! next attempt, no `outcome` reads `open`, and, while the duty is open, no entry of unknown end
+//! owes a read or a fence.
 //! This relation is between two outputs of the code under test. Rejects a read-in that drops an
 //! entry or takes a derived field on trust, one that refuses a record a transfer or a handoff
-//! made, and a predicate that passes a closed duty with an entry that reads `open`. Group 3
+//! made, a predicate that passes a closed duty with an entry that reads `open`, and one that
+//! refuses a closed duty for an earlier attempt of unknown end. Group 3
 //! holds the same relation at each record of its course, the unassigned and the resolved ones.
 //!
 //! Group 2, one task's events: the deadlines first by the task's time, then the answers, the
@@ -1479,7 +1481,9 @@ fn read_in_holds(record: &Record, out: &Value) -> Result<(), String> {
         let fenced = action["kind"] != "apply" || versions.iter().any(fence);
         action["outcome"] == "unknown" && !(stated && fenced)
     };
-    let settled = |action: &Value| action["outcome"] != "open" && !owes(action);
+    // A closed duty owes nothing on an earlier attempt, whatever its end reads.
+    let closed = out["state"] == "closed";
+    let settled = |action: &Value| action["outcome"] != "open" && (closed || !owes(action));
     let paused = out["state"] != "closing" && waits && actions.iter().all(settled);
     if record::safe_pause(record).is_ok() != paused {
         return Err("D4: the safe pause is not the one the read-out's JSON gives".to_owned());

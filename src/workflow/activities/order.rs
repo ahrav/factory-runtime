@@ -19,19 +19,15 @@ use crate::update::recorder::{self, Call};
 use crate::update::Outcome;
 use std::os::unix::fs::MetadataExt;
 
-/// A directory of its own under the system's temporary directory, removed on drop.
-struct Fixture(PathBuf);
+/// A directory of its own under the system's temporary directory, removed on drop: it is the first
+/// of its names that this call creates.
+pub(super) struct Fixture(pub(super) PathBuf);
 
 impl Fixture {
-    fn new(name: &str) -> Fixture {
+    pub(super) fn new(name: &str) -> Fixture {
         let base = std::path::absolute(std::env::temp_dir()).unwrap();
         let dir = (0..)
-            .map(|n| {
-                base.join(format!(
-                    "factory-runtime-order-{}-{name}-{n}",
-                    std::process::id()
-                ))
-            })
+            .map(|n| base.join(format!("factory-runtime-order-{name}-{n}")))
             .find(|dir| match fs::create_dir(dir) {
                 Ok(()) => true,
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => false,
@@ -42,7 +38,7 @@ impl Fixture {
     }
 
     /// A request of id `update-7` whose result is `result`, read from a file in the fixture.
-    fn request(&self, result: &str) -> Request {
+    pub(super) fn request(&self, result: &str) -> Request {
         let path = self.0.join("request.json");
         let text = format!(
             r#"{{"version": 0, "id": "update-7", "scope": "reports", "responsibility": "board",
@@ -123,7 +119,7 @@ fn stage(request: &Request, stage: &str, command: &[String], fail: Option<usize>
     let read_behind = std::cell::Cell::new(None);
     let read = |evidence| {
         read_behind.set(Some(recorder::noted()));
-        evidence
+        Ok(evidence)
     };
     let limit = ACTIVITY_TIMEOUT;
     let ended = run_stage(command, request, stage, None, "# Stage\n", limit, read);
