@@ -1145,8 +1145,13 @@ fn an_object_of_other_bytes_than_its_id_names_ends_at_status_2() {
         let id = |name: &str| world.git(ANYONE, &["rev-parse", name]);
         let (named, other) = (id(&format!("HEAD:{file}")), id("HEAD:other"));
         world.plant(&named, &other, packed);
-        let given = world.git(ANYONE, &["cat-file", "-s", &named]);
-        assert_eq!(given, (sound.len() + 1).to_string(), "{file}: planted");
+        let given = command("git", world.dir.path())
+            .args(["cat-file", "blob", &named])
+            .output()
+            .expect("git runs");
+        let (code, bytes) = (given.status.code(), given.stdout);
+        let planted = format!("{sound}\n").into_bytes();
+        assert_eq!((code, bytes, given.stderr), (Some(0), planted, Vec::new()));
         let due = format!(
             "status.sh: this clone's store gives other bytes for {file} than the tree names\n"
         );
