@@ -68,7 +68,8 @@ fn each_workflow_keeps_the_rules_of_the_trust_boundary() {
 
 #[test]
 fn each_broken_rule_is_seen() {
-    let (_, whole) = workflows().remove(0);
+    let path = common::tree().join(".github/workflows/checks.yml");
+    let whole = fs::read_to_string(path).expect("the workflow");
     let first = |start: &str| {
         let line = whole
             .lines()

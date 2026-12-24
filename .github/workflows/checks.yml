@@ -1,6 +1,7 @@
-# The README's checks on each pull request, in parts that run side by side. The three checks and
-# `./check.sh cases` are together what `./check.sh` runs. docs/TRUST.md, "Hosted CI", says what
-# these jobs are trusted with, and tests/workflows.rs holds the rules it states.
+# The README's checks on each pull request, in parts that run side by side. The
+# three checks and `./check.sh cases` are together what `./check.sh` runs.
+# docs/TRUST.md, "Hosted CI", says what these jobs are trusted with, and
+# tests/workflows.rs holds the rules it states.
 name: checks
 
 on:
@@ -12,7 +13,8 @@ on:
 permissions:
   contents: read
 
-# A new head ends the runs of the one before it. Each commit of main keeps its own run.
+# A new head ends the runs of the one before it. Each commit of main keeps its
+# own run.
 concurrency:
   group: checks-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
@@ -29,7 +31,9 @@ jobs:
         with:
           persist-credentials: false
       - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      - run: >-
+          cargo clippy --workspace --all-targets --all-features --locked
+          -- -D warnings
 
   tests:
     runs-on: ubuntu-24.04-arm
@@ -38,13 +42,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Every target that `cargo test --workspace` runs but the walks of the transitions.
+      # Every target that `cargo test --workspace` runs but the walks of the
+      # transitions.
       - run: |
-          rest=$(cargo metadata --no-deps --format-version 1 --locked |
+          targets=$(cargo metadata --no-deps --format-version 1 --locked |
             jq -r '.packages[].targets[] | select(.kind == ["test"]) | .name' |
-            sort -u | grep -vx transitions | sed 's/^/--test /')
-          [ -n "$rest" ]
-          cargo test --workspace --all-features --locked --lib --bins --examples $rest --no-fail-fast
+            sort -u | grep -vx transitions)
+          mapfile -t rest <<<"$targets"
+          cargo test --workspace --all-features --locked --no-fail-fast \
+            --lib --bins --examples "${rest[@]/#/--test=}"
       - run: cargo test --workspace --all-features --locked --doc
 
   walks:
@@ -67,8 +73,9 @@ jobs:
           persist-credentials: false
       - name: PostgreSQL 19 and strace
         run: |
-          sudo mkdir -p /etc/postgresql-common/createcluster.d
-          echo 'create_main_cluster = false' | sudo tee /etc/postgresql-common/createcluster.d/none.conf
+          conf=/etc/postgresql-common/createcluster.d
+          sudo mkdir -p "$conf"
+          echo 'create_main_cluster = false' | sudo tee "$conf/none.conf"
           sudo apt-get update -q
           sudo apt-get install -qy postgresql-common strace
           sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
