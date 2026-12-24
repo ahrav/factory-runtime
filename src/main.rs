@@ -2195,8 +2195,8 @@ const TRIES: usize = 3;
 /// nothing stands there, it is created at the file mode that [`modes`] gives for the request file
 /// and the text that the record `text` names, which is 600 less the umask's bits for a text that
 /// names none, as an allocation's read-out. An entry that is no regular file, such as a
-/// directory or a socket, is refused. No staging name is the final name of `result`, and an
-/// empty `result` names none.
+/// directory or a socket, is refused. No staging name equals the final name of `result` without
+/// regard to ASCII letter case, and an empty `result` names none.
 fn replace(out: &Path, name: &OsStr, result: &Path, text: &str) -> Result<(), String> {
     for _ in 0..TRIES {
         if publish(out, name, result, text)? {
@@ -2225,7 +2225,8 @@ fn publish(out: &Path, name: &OsStr, result: &Path, text: &str) -> Result<bool, 
         .find_map(|n: u64| {
             let mut staged = name.to_owned();
             staged.push(format!(".{}-{n}.tmp", std::process::id()));
-            (Some(staged.as_os_str()) != result.file_name()).then_some(())?;
+            let same = |last| staged.eq_ignore_ascii_case(last);
+            (!result.file_name().is_some_and(same)).then_some(())?;
             let staged = out.with_file_name(staged);
             let mut options = File::options();
             options.write(true).create_new(true);
@@ -4414,6 +4415,26 @@ mod tests {
         let out = dir.join("record.json");
         for _ in 0..2 {
             WATCHED.set(Some(result.clone()));
+            replace(&out, OsStr::new("record.json"), &result, "{}\n").unwrap();
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Where the result's final name is the first staging name in another ASCII letter case, which a
+    /// directory that folds case holds as one entry, no file stands at that staging name while the
+    /// record is linked at `out`, nor while it is renamed over the record that stands. It watches
+    /// the name that `publish` would take, so it holds on a directory that folds no case as well.
+    /// Rejects a staging name told from the result's by its exact bytes (issue #186).
+    #[test]
+    fn replace_stages_no_file_at_the_result_s_name_in_another_letter_case() {
+        let pid = std::process::id();
+        let dir = std::env::temp_dir().join(format!("factory-runtime-skip-case-{pid}"));
+        fs::create_dir(&dir).unwrap();
+        let result = dir.join(format!("RECORD.JSON.{pid}-0.TMP"));
+        let staged = dir.join(format!("record.json.{pid}-0.tmp"));
+        let out = dir.join("record.json");
+        for _ in 0..2 {
+            WATCHED.set(Some(staged.clone()));
             replace(&out, OsStr::new("record.json"), &result, "{}\n").unwrap();
         }
         fs::remove_dir_all(&dir).unwrap();
