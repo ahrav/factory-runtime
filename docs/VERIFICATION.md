@@ -122,6 +122,9 @@ cannot pass for one that holds. The case fails on the tree ahead of the ordered 
   host's file system and disk, and a sync that returned 0 is taken as kept.
 - A call is one step, so no write is torn and no file stands in part, which `fsync(2)` does not
   promise; `evidence` asks for text, not for the whole text.
+- No rule reads an attempt's `instruction.md`. That it stands with its bytes ahead of a change of
+  the target is held by the order of the calls alone, in the unit tests of
+  `src/workflow/activities/order.rs`.
 - At most one chosen change, with the changes that made the directories on its path, is turned
   away from an end, the two changes of a rename inside one directory counting as one; a state
   that needs two such choices is not built.
