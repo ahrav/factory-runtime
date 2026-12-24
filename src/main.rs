@@ -72,11 +72,10 @@ use tokio::signal::unix::{signal, Signal, SignalKind};
 /// behind further reads of another update; the case of `tests/stack/read_under_way.rs` with more
 /// reads than rooms counts on more reads than this.
 const ROOMS: usize = 4;
-/// How many activities the worker runs at once, split among its rooms, 25 each: the number of the
-/// SDK's default, set here. The workflow starts no local activity and the worker serves no Nexus
-/// task; their slots take the same share.
+/// How many activities the worker runs at once, all on the one worker of the SDK that takes them
+/// beside the rooms, which take none: the number of the SDK's default, set here.
 const ACTIVITY_SLOTS: usize = 100;
-const _: () = assert!(ROOMS > 0 && ACTIVITY_SLOTS.is_multiple_of(ROOMS));
+const _: () = assert!(ROOMS > 0);
 /// A working value: how long `record` and `export` wait for a worker to answer each query.
 const RECORD_TIMEOUT: Duration = Duration::from_secs(15);
 /// A working value: how long `transfer` waits for its outcome. A workflow task that a killed
@@ -437,15 +436,16 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
         apply.join(" "),
         verify.join(" ")
     );
-    let share = FixedSizeSlotSupplier::new(ACTIVITY_SLOTS / ROOMS);
+    // The SDK's tuner asks for a supplier of each kind of task: a kind that a worker never takes
+    // gets one slot, which stays free.
+    let one = FixedSizeSlotSupplier::new(1);
     let runtime = Runtime::from_current_tokio(Default::default())
         .map_err(|e| format!("no worker runtime: {e}"))?;
+    // A room takes workflow tasks and no activity, so it polls for none: a room whose run failed
+    // has no open command to wait for and no poll that an attempt can reach.
     let options = WorkerOptions::new(TASK_QUEUE)
         .register_workflow::<TargetUpdate>()
         .map_err(|e| format!("the workflow did not register: {e}"))?
-        .register_activities(Activities::new(apply, verify, holders))
-        // An activity heartbeats each interval, and the worker sends each heartbeat in that time.
-        .max_heartbeat_throttle_interval(HEARTBEAT_INTERVAL)
         // A named build id: without one the SDK checksums the whole executable at each start.
         .deployment_options(WorkerDeploymentOptions::from_build_id(version))
         // No run is kept between tasks (issue #122). A query's pass over a kept run hands the
@@ -457,10 +457,26 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
         // waits in the room for the eviction alone, and the others on the server.
         .tuner(
             TunerHolder::builder()
-                .workflow_task_slot_supplier(FixedSizeSlotSupplier::new(1))
-                .activity_task_slot_supplier(share)
-                .local_activity_task_slot_supplier(share)
-                .nexus_task_slot_supplier(share)
+                .workflow_task_slot_supplier(one)
+                .activity_task_slot_supplier(one)
+                .local_activity_task_slot_supplier(one)
+                .nexus_task_slot_supplier(one)
+                .build(),
+        )
+        .build();
+    // The activities' worker holds no run of a workflow, and takes each attempt by a poll: the
+    // engine hands none to a room with the completion of the task that scheduled it.
+    let activities = WorkerOptions::new(TASK_QUEUE)
+        .register_activities(Activities::new(apply, verify, holders))
+        // An activity heartbeats each interval, and the worker sends each heartbeat in that time.
+        .max_heartbeat_throttle_interval(HEARTBEAT_INTERVAL)
+        .deployment_options(options.deployment_options.clone())
+        .tuner(
+            TunerHolder::builder()
+                .workflow_task_slot_supplier(one)
+                .activity_task_slot_supplier(FixedSizeSlotSupplier::new(ACTIVITY_SLOTS))
+                .local_activity_task_slot_supplier(one)
+                .nexus_task_slot_supplier(one)
                 .build(),
         )
         .build();
@@ -474,13 +490,17 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
         .max_cached_workflows(options.max_cached_workflows)
         .build();
     let mut workers = Vec::new();
-    for room in 0..ROOMS {
-        // The SDK takes one worker of a task queue on a connection.
-        let client = match room {
+    for (n, options) in std::iter::repeat_n(options, ROOMS)
+        .chain([activities])
+        .enumerate()
+    {
+        // The SDK takes one room of a task queue on a connection, and the activities' worker has
+        // one of its own as well.
+        let client = match n {
             0 => client.clone(),
             _ => target.connect().await.map_err(|e| e.to_string())?,
         };
-        let worker = Worker::new(&runtime, client, options.clone());
+        let worker = Worker::new(&runtime, client, options);
         workers.push(worker.map_err(|e| format!("no worker: {e}"))?);
     }
     let allocation = Worker::new(&runtime, client, allocation);
@@ -489,18 +509,21 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
     lines::written(LINE_WAIT);
     let halts: Vec<_> = workers.iter().map(Worker::shutdown_handle).collect();
     let (stop, failed) = (stop.shared(), std::cell::RefCell::new(None));
-    let rooms = futures::future::join_all(workers.into_iter().map(|w| {
+    let served = futures::future::join_all(workers.into_iter().map(|w| {
         let (stop, halts, failed) = (stop.clone(), &halts, &failed);
         async move {
-            // A room that fails stops the others, which wait for their commands as at a signal,
-            // and the worker reports the first room's error once every room has ended.
+            // A failed run of a room returns at once and stops the other rooms and the activities'
+            // worker, which waits for its commands as at a signal. A failed run of the activities'
+            // worker returns behind its own open commands, which hear no word of the engine
+            // meanwhile, and the rooms serve until then. The process reports the first error once
+            // all of them have ended.
             if let Err(e) = run_to_end(w, stop).await {
                 failed.borrow_mut().get_or_insert(e);
                 halts.iter().for_each(|halt| halt());
             }
         }
     }));
-    let duties = rooms.map(|_| failed.take().map_or(Ok(()), Err));
+    let duties = served.map(|_| failed.take().map_or(Ok(()), Err));
     let end = allocation.shutdown_handle();
     let ran = both(duties, run_to_end(allocation, stop), end).await;
     Ok(worker_exit(ran))
