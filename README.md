@@ -1715,7 +1715,8 @@ The cases of the allocation's leads:
   started again while the spare span's timer stands, and a retirement behind its duties' installs;
 - an ask that no one answers: the timer retires its lead, the next one takes the waiting duty, and
   behind the span the empty lead goes ahead of the last asked one;
-- an allocation that an earlier build wrote, whose open ask this build lays at its next task;
+- an allocation that an earlier build wrote, whose open ask this build lays at its next task, or, where
+  that build takes no limits of this one, which reads out at version 0;
 - an ask that the file system refuses, whose lead retires: the retirement stands alone;
 - a carried move whose limits or whose duty the first task behind it ends, which is not sent.
 
