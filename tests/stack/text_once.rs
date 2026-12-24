@@ -47,8 +47,19 @@ async fn a_moved_updates_history_holds_the_requests_text_once_and_each_activity_
     assert_eq!(result.outcome, Outcome::Completed);
     assert_eq!(case.dashboard(), format!("{DASHBOARD}{}\n", line(id)));
 
+    let history = case.history(id).await;
+    let accepted = history[0].event_time.as_ref().expect("an event's time");
+    let (seconds, nanos) = (accepted.seconds, accepted.nanos);
+    // The duty's successor is `lin` throughout, and no task has read its deadline.
+    let laying = |name: &str, version: u64, former: &str| {
+        format!(
+            "{{\"name\":\"{name}\",\"version\":{version},\"terms\":{{\"accepted_at\":\
+             {{\"secs_since_epoch\":{seconds},\"nanos_since_epoch\":{nanos}}},\
+             \"successor\":\"lin\",\"answer_by\":true,\"former\":{former}}}}}"
+        )
+    };
     let mut inputs: Vec<(String, String)> = Vec::new();
-    for event in case.history(id).await {
+    for event in history {
         if let Some(Attributes::ActivityTaskScheduledEventAttributes(scheduled)) = event.attributes
         {
             let kind = scheduled.activity_type.expect("the activity's type").name;
@@ -69,11 +80,11 @@ async fn a_moved_updates_history_holds_the_requests_text_once_and_each_activity_
         ActivityDefinition::name(&Activities::reply),
     ];
     let expected = [
-        (assign, r#"{"name":"ada","version":1}"#.to_owned()),
+        (assign, laying("ada", 1, "null")),
         (install, r#"{"version":2}"#.to_owned()),
-        (assign, r#"{"name":"bo","version":2}"#.to_owned()),
+        (assign, laying("bo", 2, "\"ada\"")),
         (install, r#"{"version":3}"#.to_owned()),
-        (assign, r#"{"name":"cy","version":3}"#.to_owned()),
+        (assign, laying("cy", 3, "\"bo\"")),
         (apply, r#"{"version":3}"#.to_owned()),
         (verify, String::new()),
         (replies, reply.to_string()),

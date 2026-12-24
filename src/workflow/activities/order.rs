@@ -694,7 +694,7 @@ fn a_parent_left_unsynced_by_a_killed_worker_is_synced_by_each_start_take_and_la
         assert_eq!(calls, list, "a take that links: {linked}");
     }
     recorder::start(None, None);
-    lay_instruction(&request, "ada", 1).unwrap();
+    assign(&request).unwrap();
     let calls = fixture.paths(&recorder::take());
     assert_eq!(calls, whole(&ASSIGN_CREATED_AGAIN), "a laying");
 }
@@ -909,7 +909,7 @@ struct Sequence {
 }
 
 fn assign(request: &Request) -> Result<(), FormatError> {
-    lay_instruction(request, "ada", 1)
+    lay_instruction(request, "ada", 1, &super::tests::terms(None))
 }
 
 fn instruction_path(request: &Request) -> PathBuf {

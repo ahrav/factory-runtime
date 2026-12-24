@@ -19,7 +19,8 @@ const HISTORY_EVENTS: usize = 51_200;
 /// The updates that the pinned server takes for one workflow, its key `history.maxTotalUpdates`.
 const UPDATES: usize = 2_000;
 
-/// A working value: the most bytes of one activity's input: a name, a version and the path of the
+/// A working value: the most bytes of one activity's input: a name, a version and a laying's
+/// terms, which hold two names more, or the path of the
 /// evidence that a reply names. An install's output is its evidence path as well, once a move,
 /// which stands inside this too but under a very deep directory.
 const INPUT: usize = 2_048;
