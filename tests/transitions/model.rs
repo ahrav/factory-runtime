@@ -441,8 +441,8 @@ fn ends_once(b: &Duty, (event, t): (&Event, SystemTime), a: &Duty) -> Result<(),
 /// by a transfer that expected the standing version, by the duty's handoff, once, while the
 /// read-out names the duty's timer, or by a close that is owed, once, at the request's deadline
 /// or at an end that can leave the duty unsettled; `moving` becomes `held` by its
-/// install's return alone, and a returned install's mark stays; `closing` is left for
-/// `closed` alone, and `closed` never.
+/// install's return alone, which alone marks a version, and a returned install's mark stays;
+/// `closing` is left for `closed` alone, and `closed` never.
 fn guards(b: &Duty, (event, t): (&Event, SystemTime), a: &Duty) -> Result<(), &'static str> {
     let (was, now) = (list(b.out, "versions"), list(a.out, "versions"));
     let kept = |(w, n): (&Value, &Value)| {
@@ -510,6 +510,15 @@ fn guards(b: &Duty, (event, t): (&Event, SystemTime), a: &Duty) -> Result<(), &'
         (State::Closed, later) => later != State::Closed,
         _ => false,
     };
+    // A mark that the step sets: on a version it adds, or on one that stood without it.
+    let marked = |(at, n): (usize, &Value)| {
+        let own = returned && n["version"] == a.version;
+        let set = |w: &Value| w["installed_at"].is_null() && !own;
+        !n["installed_at"].is_null() && was.get(at).is_none_or(set)
+    };
+    if !illegal && now.iter().enumerate().any(marked) {
+        return Err("a version is marked by another step than its own install's return");
+    }
     match illegal {
         true => Err(
             "a duty moves, is held, or leaves closing or closed other than as D2 and the table say",
@@ -1689,7 +1698,23 @@ mod steps {
         let third = put(moving(KAI, "transfer", 5), "/versions/1/version", json!(3));
         let third = put(third, "/authority_version", json!(3));
         let rises = "a version does not rise by one, in the step's task";
+        let marks = "a version is marked by another step than its own install's return";
+        let kai = put(returned(), "/actions", json!([]));
         vec![
+            refused(
+                "a transfer that marks the version it adds and opens no install",
+                held(),
+                (transfer(), 5),
+                put(kai, "/versions/1/installed_at", when(5)),
+                (S2, marks),
+            ),
+            refused(
+                "a standing version marked by the duty's timer",
+                held(),
+                (due(), 5),
+                put(held(), "/versions/0/installed_at", when(5)),
+                (S2, marks),
+            ),
             changes(
                 "a version's number changed",
                 "/versions/0/version",
