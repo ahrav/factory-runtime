@@ -145,13 +145,15 @@ the later build's file: the later build takes the earlier one's instruction for 
 Between those two builds the input of a laying differs, and that change stops no history from
 replaying, in either direction, since a replay compares an activity by its id and its type and reads
 no input; what the paragraphs above name still does not replay. What does
-not cross is a laying that stands open there: one that a build ahead of the notice scheduled,
-v0.1.0 among them, fails each attempt that a later build's worker takes, ahead of the activity's
+not cross is a laying that stands open there: one that a build ahead of the notice and behind the
+change of the engine's names scheduled fails each attempt that a later build's worker takes, ahead
+of the activity's
 own code, so that worker prints no line of it. The engine tries it again until the deadline that
 bounds it, and there the update goes on as behind any laying with no file: the duty's deadline hands
-the duty to the successor, and the request's fails the update. A laying that v0.1.0 scheduled has 3
-tries and no such bound, and behind the last the update fails at once at its open stage, unless the
-duty moved on first. The other way an earlier build's
+the duty to the successor, and the request's fails the update. A laying that v0.1.0 or another
+build ahead of that change scheduled stands on the other task queue, where no worker of a build
+with the notice takes it: its update waits, with no failed task, until a worker of its own group
+runs again, as this section says of the engine's names above. The other way an earlier build's
 worker takes a later build's laying, passes over what it does not know, and lays its own words with
 no notice; where the later build had laid its own words there already and the laying had not ended,
 the earlier build's worker refuses that file and the update fails at its open stage. The two-build

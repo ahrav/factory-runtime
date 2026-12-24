@@ -9,6 +9,9 @@
 //! second instruction that the code hands the applier and the document does not state is a
 //! fault of the release: an applier that reads the stated items alone fails where the other
 //! instruction reaches it. A holder's reader takes its file's items and paragraphs the same way.
+//!
+//! Beside them, what `docs/UPGRADING.md` says of a laying that stands open where two builds
+//! cross, held to the task queue that a worker of this build polls.
 
 mod common;
 
@@ -16,6 +19,7 @@ use factory_runtime::update::{
     applier_instruction, assignment_instruction, install_instruction, moved_notice,
     verifier_instruction, Request, Terms,
 };
+use factory_runtime::workflow::TASK_QUEUE;
 use std::fs;
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -155,4 +159,42 @@ fn the_contract_states_the_instruction_of_a_read() {
         "docs/contract/v0.md states no heading and paragraph equal to the ones a read hands the \
          verifier:\n{opening}"
     );
+}
+
+/// The upgrade guide gives a laying that stands open where two builds cross to no worker that
+/// cannot take it. A worker of this build polls [`TASK_QUEUE`] alone for an update's tasks, and
+/// v0.1.0 scheduled its layings on `factory-runtime-dashboard-update`, written here by hand from
+/// that release's source, so no worker of a build that reads the laying's terms takes a laying of
+/// v0.1.0. In the guide's paragraph on the laying's input, each sentence that names v0.1.0
+/// therefore names the task queue that keeps its laying from a later build's worker, and one
+/// does. Rejects a guide in which a later build's worker fails a laying that v0.1.0 scheduled,
+/// or spends its tries, where the update waits with no failed task.
+#[test]
+fn the_upgrade_guide_gives_a_later_builds_worker_no_laying_of_another_queue() {
+    let earlier = "factory-runtime-dashboard-update";
+    assert_ne!(TASK_QUEUE, earlier, "both groups of builds poll one queue");
+    let guide = fs::read_to_string(tree("docs/UPGRADING.md")).expect("read the upgrade guide");
+    for queue in [TASK_QUEUE, earlier] {
+        assert!(
+            guide.contains(&format!("`{queue}`")),
+            "docs/UPGRADING.md does not name the task queue {queue}"
+        );
+    }
+    let paragraph = guide
+        .split("\n\n")
+        .find(|paragraph| paragraph.starts_with("Between those two builds the input of a laying"))
+        .expect("the guide's paragraph on the laying's input");
+    let paragraph = paragraph.split_whitespace().collect::<Vec<_>>().join(" ");
+    let named: Vec<&str> = paragraph
+        .split(". ")
+        .filter(|sentence| sentence.contains("v0.1.0"))
+        .collect();
+    assert!(!named.is_empty(), "no sentence names v0.1.0: {paragraph}");
+    for sentence in named {
+        assert!(
+            sentence.contains("task queue"),
+            "docs/UPGRADING.md gives a laying of v0.1.0 to a later build's worker, which polls \
+             {TASK_QUEUE} alone: {sentence}"
+        );
+    }
 }
