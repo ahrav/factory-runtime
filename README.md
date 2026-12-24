@@ -242,8 +242,8 @@ the target holds in its `effect` alone, which a failed application or verificati
 below. A line at status 1 of `request`, `answer`, `transfer` or `record` that names the request
 opens with one of six words, `stale`, `early`, `same`, `ended`, `unknown` and `invalid`, by which a
 script tells what comes next, and ends with that next step; part 6 of
-[the contract](docs/contract/v0.md) states the words and the two lines that take none. It ends at
-status 3, no outcome of its run, where the update ended with no result of its
+[the contract](docs/contract/v0.md) states the words and the two lines that take none. `request`
+ends at status 3, no outcome of its run, where the update ended with no result of its
 own at that path or the engine ended it with no reply, whatever result stands there, and then it
 says what stands there; where its wait saw no end of the update, and where the wait got no word of
 the update from the server: with no result of its `id` at the path, it then says where the result
@@ -255,9 +255,8 @@ wait no word of its end; where it has not, or the read gives no word in that tim
 3 and says that the result is not taken as this run's, since the same file started in another
 namespace writes at the same path. The server bounds how many such waits of one namespace each of
 its frontends holds at once, 1,200 by the default of its setting `frontend.namespaceCount`: a
-`request` whose wait it refuses past that bound ends at status 3, as one that saw no end or got no
-word of it, and its update goes on. A termination behind that wait changes nothing of the status
-that
+`request` whose wait it refuses past that bound ends as one whose wait saw no end or got no word of
+it, and its update goes on. A termination behind that wait changes nothing of the status that
 a result gave: a script that must know the engine's own end reads it at the engine. The same
 file asks again: a later `request` of it starts nothing, ends at status 3, and says whether the
 update of its id is open or how it ended, behind a failed assignment or an `effect` of `absent`
