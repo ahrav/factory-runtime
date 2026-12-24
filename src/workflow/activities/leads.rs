@@ -92,8 +92,9 @@ impl LeadActivities {
 /// takes the modes that the worker's umask leaves.
 ///
 /// A directory above the deepest one that the worker may not open is one it cannot sync, and is
-/// passed over there, since a factory can lay `instructions` in such a one itself; the name of a
-/// directory that the laying made in it by an earlier try is then not known to be durable.
+/// passed over there, since a factory can lay `instructions` in such a one itself. A directory
+/// that the laying made and whose name it could not sync is taken away again, so a try behind a
+/// failed one does not take it for the factory's; behind a killed worker it can.
 fn laid(file: &Path, text: &str) -> Result<(), FormatError> {
     let own = file.parent().unwrap_or(Path::new("/"));
     let stood = deepest_standing(own);
@@ -111,7 +112,7 @@ fn laid(file: &Path, text: &str) -> Result<(), FormatError> {
     let missing: Vec<&Path> = own.ancestors().take_while(|dir| *dir != stood).collect();
     for dir in missing.into_iter().rev() {
         fs::create_dir_all(dir).map_err(|e| FormatError::io(dir, e))?;
-        synced(dir)?;
+        synced(dir).inspect_err(|_| drop(fs::remove_dir(dir)))?;
     }
     publish_once(file, text, 0o666, &|bytes| bytes == text.as_bytes()).map(drop)
 }
@@ -187,9 +188,11 @@ mod tests {
             let first = laid(&file, "ask\n");
             let mut synced = recorder::take();
             synced.truncate(failed);
-            recorder::start(None, None);
+            recorder::start(None, Some(&file));
             let second = laid(&file, "ask\n");
-            synced.extend(recorder::take());
+            let own = file.parent().unwrap();
+            let ahead = |call: &recorder::Call| !call.stands || call.path == own;
+            synced.extend(recorder::take().into_iter().filter(ahead));
             fs::remove_dir_all(&top).unwrap();
             second.unwrap();
             for holds in ["", "for-leads", "for-leads/leads", "for-leads/leads/1"] {

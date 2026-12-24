@@ -28,8 +28,8 @@ ask appears behind it.
 
 At most 1,000 items run at once, half of the 2,000 pending activities past which the pinned server
 fails a workflow task at every try; the record names the others again at each end. A run's first
-task reads its events ahead of what the carried record names, so a move whose limits those events
-take away is not sent.
+task reads the record at its own time, with its events, ahead of any start, so a carried move whose
+limits or whose duty has gone since the turn is not sent.
 
 One timer stands. The record's due moment moves with each duty that comes and goes, so a timer that
 is due no later than the one named goes on, and only a later one is cancelled for it: a wake

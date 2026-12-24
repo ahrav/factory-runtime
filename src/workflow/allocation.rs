@@ -129,7 +129,9 @@ impl Allocation {
     /// open with its input whole, for a worker whose build reads it; it is read here and in no
     /// `init`, a panic of which the library leaves uncaught, so that it ends the worker.
     ///
-    /// Then starts what the record names open, waits for the next task, applies what it brought by
+    /// Then reads the record at the first task's time with the events that task brought, so that
+    /// nothing is started that they or a deadline have ended since the turn. From there it starts
+    /// what the record names open, waits for the next task, applies what it brought by
     /// `task` at the task's time, and turns the history where the engine suggests it and
     /// [`carried`] gives the record, ahead of any further start. A task with no
     /// time panics, which fails the task and leaves the run open; core stamps each task's time from
@@ -139,17 +141,14 @@ impl Allocation {
         let ctx = &*ctx;
         let begun = begun(&input, ctx.info().continued_from_run_id().is_some());
         let record = begun.unwrap_or_else(|e| panic!("the carried record does not read: {e}"));
-        ctx.state_mut(|s| s.record = record);
         let now = || {
             ctx.workflow_time()
                 .expect("the engine stamps each task's time")
         };
+        ctx.state_mut(|s| s.record = task(record, std::mem::take(&mut s.events), now()));
         let (mut started, mut drives) = (Vec::new(), false);
         loop {
-            // Behind a turn the first task can bring events, which are read ahead of what the
-            // carried record names, so that a move whose limits they take away is not sent.
-            let read = |s: &Self| s.events.is_empty().then(|| open(&s.record));
-            let named = ctx.state(read).unwrap_or_default();
+            let named = ctx.state(|s| open(&s.record));
             let asked = || ctx.patched(&format!("{DRIVER}-{}", ctx.history_length()));
             drives = drives || (!named.is_empty() && asked());
             if drives {
@@ -255,10 +254,12 @@ fn start<'a>(
 /// runs is not begun again. One timer stands: one that is due no later than the named one goes on,
 /// since its wake decides nothing and the task behind it starts the one then named, and a later one
 /// is cancelled for it. The ask of a retired lead that is still tried is cancelled, and the
-/// retirement begins once that ask has ended, so no ask is laid behind a retirement. An item past
+/// retirement begins once that ask has ended, so no ask is laid behind a retirement. An activity past
 /// [`AT_ONCE`] waits for an end, whose task names it again.
 fn plan(standing: &[&Open], named: Vec<Open>) -> (Vec<Open>, Vec<Open>) {
     let (mut begins, mut cancels) = (Vec::new(), Vec::new());
+    let activity = |item: &&Open| !matches!(item, Open::Timer { .. });
+    let running = standing.iter().copied().filter(activity).count();
     for item in named {
         let stands = |s: &&Open| match (s, &item) {
             (Open::Timer { due: stood }, Open::Timer { due }) => stood <= due,
@@ -273,7 +274,7 @@ fn plan(standing: &[&Open], named: Vec<Open>) -> (Vec<Open>, Vec<Open>) {
             _ => false,
         };
         let ahead = standing.iter().find(yields).map(|s| (*s).clone());
-        let full = standing.len() + begins.len() >= AT_ONCE;
+        let full = running + begins.iter().filter(activity).count() >= AT_ONCE;
         if matches!(item, Open::Timer { .. }) || (ahead.is_none() && !full) {
             begins.push(item);
         }
@@ -569,7 +570,7 @@ mod tests {
         assert_eq!(plan(&[], all.clone()), (all[..1_000].to_vec(), none()));
         let runs: Vec<&Open> = all[10..1_000].iter().collect();
         let named = [vec![timer(5)], all[10..].to_vec()].concat();
-        let more = [vec![timer(5)], all[1_000..1_009].to_vec()].concat();
+        let more = [vec![timer(5)], all[1_000..1_010].to_vec()].concat();
         assert_eq!(plan(&runs, named), (more, none()));
     }
 

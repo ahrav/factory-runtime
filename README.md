@@ -1675,7 +1675,9 @@ The cases of the allocation's leads:
 
 - six duties over two named leads: a move, one ask, an adapter's answer, a worker killed and
   started again while the spare span's timer stands, and a retirement behind its duties' installs;
-- an allocation that an earlier build wrote, whose open ask this build lays at its next task.
+- an allocation that an earlier build wrote, whose open ask this build lays at its next task;
+- an ask that the file system refuses, whose lead retires: the retirement stands alone;
+- a carried move whose limits or whose duty the first task behind it ends, which is not sent.
 
 The cases of the address:
 

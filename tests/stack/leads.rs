@@ -417,7 +417,13 @@ async fn a_run_that_an_earlier_build_wrote_has_its_open_item_carried_out_at_its_
     let mut worker = case.serve(first);
     let args = ["allocate", "--file", "limits.json", "--expect", "0"];
     let mut allocate = Process::start(first, "allocate", case.dir.path(), &case.namespace, &args);
-    if !allocate.wait(until).await.success() {
+    let allocated = allocate.wait(until).await;
+    if !allocated.success() {
+        assert_eq!(
+            allocated.code(),
+            Some(2),
+            "allocate failed, and is a command of the build"
+        );
         println!("the earlier build started no allocation");
         drop(worker);
         worker = case.serve(head);
@@ -507,43 +513,63 @@ async fn an_ask_that_could_not_be_laid_does_not_follow_its_retirement() {
     assert_eq!(count(&events, EventType::ActivityTaskCanceled), 1);
 }
 
-/// A run that starts from a carried record with a move open, as one behind a turn does, and whose
-/// first task brings a change that takes the key's limits away: the task reads the change first,
-/// and no transfer is sent, while the move stays unsettled in the read-out. Rejects a driver that
-/// starts what the carried record names ahead of its first task's events, which sends a move
-/// under limits that the factory has withdrawn.
+/// Two runs that start from a carried record with a move open, as one behind a turn does. The first
+/// task of one brings a change that takes the key's limits away: the move stays unsettled in the
+/// read-out and is not sent. The other's brings nothing, and stands behind the deadline of each
+/// duty that the record counts: the move goes with its duty, and is not sent either. Rejects a
+/// driver that starts what the carried record names ahead of its first task's events and
+/// deadlines, which sends a move under limits that the factory has withdrawn.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
-async fn a_carried_move_is_not_sent_where_the_first_task_takes_its_limits_away() {
-    let mut case = Case::allocating("carried-move").await;
-    let until = Instant::now() + BOUND;
-    let path = case.path("limits.json").display().to_string();
-    let limits = |text: &str, expect| (path.clone(), text.to_owned(), expect);
-    let (at, tells) = (
-        SystemTime::now(),
-        [(1, "ada"), (2, "ada"), (3, "ada"), (4, "kai")],
-    );
-    let tells = tells.map(|(number, holder)| Event::Tell(told(number, holder, 1, 3600)));
-    let (path, text, expect) = limits(LIMITS, 0);
-    let events = [vec![Event::Change { path, text, expect }], tells.to_vec()].concat();
-    let record = record::task(Record::default(), events, at);
-    let moves = record::open(&record).into_iter();
-    assert_eq!(moves.filter(|o| matches!(o, Open::Move(_))).count(), 1);
-    let none = r#"{"version": 0, "instructions": "for-leads", "limits": []}"#;
-    let (path, text, expect) = limits(none, 1);
-    let change = serde_json::json!({ "path": path, "text": text, "expect": expect });
-    let started = case.client.signal_with_start_workflow(
-        Allocation::run,
-        payload(record.carry().to_string()),
-        Allocation::change,
-        payload(change.to_string()),
-        WorkflowStartOptions::new(ALLOCATION_QUEUE, ALLOCATION_ID).build(),
-    );
-    within(until, started).await.expect("start the carried run");
-    case.start_worker();
-    let (_, out) = case
-        .read_until(until, |out| out["allocation_version"] == 2)
-        .await;
-    assert_eq!(opened(&out, "move").len(), 1);
-    assert_eq!(sent(&case.quiet(until).await), []);
+async fn a_carried_move_is_not_sent_where_its_first_task_ends_its_ground() {
+    for overdue in [false, true] {
+        let name = if overdue {
+            "carried-overdue"
+        } else {
+            "carried-ungranted"
+        };
+        let mut case = Case::allocating(name).await;
+        let until = Instant::now() + BOUND;
+        let path = case.path("limits.json").display().to_string();
+        let lasts = if overdue { 1 } else { 3600 };
+        let tells = [("ada", 1), ("ada", 2), ("ada", 3), ("kai", 4)];
+        let mut events = vec![Event::Change {
+            path: path.clone(),
+            text: LIMITS.to_owned(),
+            expect: 0,
+        }];
+        events.extend(tells.map(|(holder, n)| Event::Tell(told(n, holder, 1, lasts))));
+        let record = record::task(Record::default(), events, SystemTime::now());
+        let moves = record::open(&record).into_iter();
+        assert_eq!(moves.filter(|o| matches!(o, Open::Move(_))).count(), 1);
+        let input = payload(record.carry().to_string());
+        let options = WorkflowStartOptions::new(ALLOCATION_QUEUE, ALLOCATION_ID).build();
+        if overdue {
+            let started = case.client.start_workflow(Allocation::run, input, options);
+            within(until, started).await.expect("start the carried run");
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        } else {
+            let none = r#"{"version": 0, "instructions": "for-leads", "limits": []}"#;
+            let change = serde_json::json!({ "path": path, "text": none, "expect": 1 });
+            let change = payload(change.to_string());
+            let started = case.client.signal_with_start_workflow(
+                Allocation::run,
+                input,
+                Allocation::change,
+                change,
+                options,
+            );
+            within(until, started).await.expect("start the carried run");
+        }
+        case.start_worker();
+        let (_, out) = case.read_until(until, |_| true).await;
+        let version = if overdue { 1 } else { 2 };
+        let stood = (&out["allocation_version"], opened(&out, "move").len());
+        assert_eq!(
+            stood,
+            (&Value::from(version), usize::from(!overdue)),
+            "{name}"
+        );
+        assert_eq!(sent(&case.quiet(until).await), [], "{name}");
+    }
 }
