@@ -580,8 +580,8 @@ the read states, and a command that cannot start is counted as an attempt. An in
 that the record no longer names is left to run: while the update waits for its reply,
 such an attempt can still make its files and start its command once a refused directory opens,
 inside its bound. A laying that the record no longer names is cancelled: a try that waits is never
-made, an attempt in flight runs to its end, and the next holder's instruction waits for that end,
-up to the attempt's 60 seconds (parts 4 and 5 of the contract). A write that hangs has these
+made, an attempt in flight runs on, and the next holder's instruction waits for the end that the
+engine records of it, at the attempt's own timeouts at the latest (parts 4 and 5 of the contract). A write that hangs has these
 limits at the hold, read and not run, and so has
 one whose worker is stopped, or cut from the engine, past the heartbeat timeout: an attempt
 that hangs while it removes its hold, or while an application puts its hold's line written again in
@@ -888,7 +888,7 @@ the list item `- authority: <n>`, and one with no change is an install. A versio
 or the handoff takes is installed at the target by the applier's command first: until that
 install has returned the duty is `moving`, and no instruction is laid, no answer counts and no
 application starts under the version; behind its return the duty is `held` and the holder's
-instruction is laid, or, where the version moved meanwhile, the present version's install runs;
+instruction is laid, once a cancelled laying of the update has ended, or, where the version moved meanwhile, the present version's install runs;
 behind a transfer over an open verification no instruction is laid, and the new holder holds the
 duty under that version, with no answer due, while the target is read again.
 An application or a verification that is open when the duty moves is left to run: its entry in

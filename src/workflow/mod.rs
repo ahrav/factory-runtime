@@ -9,7 +9,8 @@
 //! the task's jobs, in which a task's signals stand ahead of its updates: the server sequences an
 //! update behind the history events of the task that takes it, and a replay rebuilds the updates
 //! from the events behind those. The driver hands the ends of timers and activities to the
-//! record last, starts what the record keeps open and waits for nothing else. Every wait, retry
+//! record last, starts what the record keeps open and waits for nothing else but the end of a laying
+//! that it cancelled (`start_named`). Every wait, retry
 //! and timeout of the workflow is Temporal's, and each further attempt of an action on the target
 //! is an entry the record opens: each wait is a timer or an activity that the record names, and
 //! only the methods of [`Activities`] touch files and processes; inside one attempt of an action
@@ -64,8 +65,9 @@
 //! driver holds the resolution's end back, and hands a laying's end on as one at its bound, with
 //! its last error, which the record keeps for the task that reads that bound's deadline. An action
 //! that the record no longer names is left to run, but for a laying, which the workflow cancels: an
-//! attempt of it in flight runs to its end, a try that waits is never made, and the laying of a
-//! later version begins behind that end. The end of either counts for nothing.
+//! attempt of it in flight runs on in its worker, a try that waits is never made, and the laying of
+//! a later version begins behind the end that the engine records. The end of either counts for
+//! nothing.
 //!
 //! The worker sends SIGKILL to the process group of an applier or a verifier at the command's
 //! end and where the command's limit ends, also behind a close's step that ended at its bound: the
@@ -670,8 +672,9 @@ fn tell(ctx: &WorkflowContext<TargetUpdate>) {
 /// behind `at`, since the task read the deadlines `at` reaches, but for one that waits for the
 /// return of a resume's install, which starts nothing.
 ///
-/// A laying that the record no longer names is cancelled and waited for to its end, and none
-/// starts ahead of that end: a later try of it would lay its instruction behind the look by which
+/// A laying that the record no longer names is cancelled and waited for to its end as the engine
+/// records it, and no other starts ahead of that end, for which neither the reply nor the
+/// workflow's end waits: a later try of it would lay its instruction behind the look by which
 /// the next version's laying leaves its holder a notice. One that the first task starts, `first`,
 /// and a message of that task stops naming is cancelled by the next task, since a cancel in the
 /// task that starts it would take the start back.

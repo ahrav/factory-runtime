@@ -212,7 +212,8 @@ and lays for the next holder behind its end; the earlier build's holds no cancel
 install's return. Each task of such an update fails on the other build's worker, open or closed, so
 the rule above holds for it: it ends under the build that started it, and its read-outs are taken
 there. A history in which each laying ended ahead of what moved the update on, or in the task of it,
-replays on both as far as this change goes.
+replays on both as far as this change goes, and so does one whose first task started a laying and
+moved past it, where that laying ended ahead of the next task or in it.
 
 v0.1.0 holds a request's paths to `assignments` and `runs` alone, and a later build to `holds` as
 well: where an update that v0.1.0 took has `holds` as its result's name or its result's
