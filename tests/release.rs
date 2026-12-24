@@ -205,8 +205,8 @@ fn package_version(tree: &Path) -> String {
 }
 
 /// The files that a release holds by path, as `docs/RELEASING.md` lists them under "What a
-/// release holds", its records aside, stand in the tree, the notes of the package's version among
-/// them: a cut that moves the version and leaves its notes unwritten fails here.
+/// release holds", stand in the tree, the notes of the package's version among them: a cut that
+/// moves the version and leaves its notes unwritten fails here.
 #[test]
 fn the_files_of_a_release_stand_with_the_notes_of_the_packages_version() {
     let tree = tree();
@@ -886,6 +886,48 @@ fn row_faults(text: &str, rows: &[Vec<String>]) -> Vec<String> {
         (!cell.is_some_and(|cell| record_paths(cell).contains(&path.as_str()))).then_some(fault)
     });
     faults.collect()
+}
+
+/// `newest_fault` holds the version that the table of kinds of `docs/ADOPTION.md` names to the
+/// newest directory of records of `tree`, by its numbers: none where no directory stands. An older
+/// directory is held to its own table alone, by `evidence_faults`. A directory whose name is no
+/// version is the newest only where no other stands.
+fn newest_fault(tree: &Path) -> Option<String> {
+    let version = |dir: &str| {
+        let numbers = dir.strip_prefix('v')?.split('.');
+        numbers.map(|part| part.parse::<u32>().ok()).collect()
+    };
+    let dirs = evidence(tree).unwrap_or_else(|fault| panic!("{fault}"));
+    let (newest, _) = (dirs.into_iter().filter(|(_, is_dir)| *is_dir))
+        .max_by_key(|(dir, _)| -> Option<Vec<u32>> { version(dir) })?;
+    let text = adoption(tree).unwrap_or_else(|fault| panic!("{fault}"));
+    let version = kinds_table(&text).0;
+    let named = version.map_or("no version".to_owned(), |version| format!("v{version}"));
+    let fault = format!("the table of kinds is of {named}, and the newest records are {newest}'s");
+    (named != newest).then_some(fault)
+}
+
+/// The table of kinds of `docs/ADOPTION.md` is of the newest release whose records stand. By hand,
+/// on trees of the case: of records of 0.9.0 and of 0.10.0 the second are the newest, by number and
+/// not by letter, whatever the document's table names, and a tree with no records passes.
+#[test]
+fn the_table_of_kinds_is_of_the_newest_release_with_records() {
+    assert_eq!(newest_fault(&tree()), None, "{ADOPTION}");
+    let fault = |dirs: &[&str], version: &str| {
+        let scratch = TempDir::new();
+        for dir in dirs {
+            let dir = scratch.path().join(EVIDENCE).join(dir);
+            fs::create_dir_all(dir).expect("a directory of records is made");
+        }
+        fs::create_dir(scratch.path().join("docs")).expect("the directory is made");
+        scratch.write(ADOPTION, &KINDS_TABLE.replace("0.1.0", version));
+        newest_fault(scratch.path())
+    };
+    let both = ["v0.9.0", "v0.10.0"];
+    let due = "the table of kinds is of v0.9.0, and the newest records are v0.10.0's";
+    assert_eq!(fault(&both, "0.9.0").as_deref(), Some(due));
+    assert_eq!(fault(&both, "0.10.0"), None);
+    assert_eq!(fault(&[], "0.9.0"), None);
 }
 
 /// The table of kinds of a document of uses written by hand, of the version 0.1.0.
