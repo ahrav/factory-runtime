@@ -13,8 +13,8 @@ that holds the adapter show both. The pin moves in the first step of a
 release's cut.
 
 **Reason:** a factory reads one text for what it writes and what it may rely
-on. A holders' file is the factory's own and trusted, and no table that a
-caller writes holds a NUL byte, so a sentence meets the finding on it (C31 of
+on. Both files are the factory's own and trusted, and that neither holds a NUL
+byte is a condition it sees to, so a sentence meets the finding on it (C31 of
 pull request 237) with no change of the program. No test holds the document's
 words to the script.
 
