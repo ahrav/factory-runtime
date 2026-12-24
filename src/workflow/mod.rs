@@ -10,8 +10,8 @@
 //! update behind the history events of the task that takes it, and a replay rebuilds the updates
 //! from the events behind those. The driver hands the ends of timers and activities to the
 //! record last and starts the timers and activities that the record names. It then waits until one
-//! of them ends, a named timer is due, or a message's handler changes what the record
-//! names. Every wait, retry
+//! of them ends, a named timer is due, a message's handler changes what the record
+//! names, or the update's first cancel request comes. Every wait, retry
 //! and timeout of the workflow is Temporal's, and each further attempt of an action on the target
 //! is an entry the record opens. Only the methods of [`Activities`] touch files and processes;
 //! inside one attempt of an action

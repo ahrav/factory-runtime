@@ -2058,7 +2058,7 @@ async fn a_request_one_byte_above_the_texts_bound_is_refused_ahead_of_any_start(
 /// result, each read-out holding the request's text as filed with its state, `held` and `closed`,
 /// and the second the result as its file holds it; `request` gets its reply at status 0, and the
 /// target holds the change once, whole, behind what stood there. Rejects a bound at which the
-/// reply's input or the
+/// start's input or the
 /// record's read-out is larger than one payload, a read-out that carries another text or none of
 /// the result, and an applier that writes the change short beside its marker.
 #[tokio::test]
