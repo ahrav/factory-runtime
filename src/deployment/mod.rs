@@ -608,6 +608,11 @@ fn publish_release(
     Ok(compatible)
 }
 
+/// Whether a store takes a release with this description, for a publisher ahead of its publication.
+pub fn admits(description: &[u8]) -> io::Result<()> {
+    serde_json::from_slice::<Release>(description)?.complete()
+}
+
 /// The release last delivered to the whole store. Each later one keeps its checks.
 #[derive(Clone, Debug, Default)]
 pub struct Delivered {

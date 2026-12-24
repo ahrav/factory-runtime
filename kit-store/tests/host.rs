@@ -2294,3 +2294,24 @@ fn nothing_that_a_campaigns_test_started_writes_over_the_way_back() {
     assert_eq!(whole.read("LEAD.md"), "read this\n");
     assert_eq!(whole.read("late"), "absent");
 }
+
+#[test]
+fn a_description_that_no_store_takes_is_refused_ahead_of_its_publication() {
+    let host = Host::new();
+    host.ship("echo release one \"$@\"");
+    let latest = fs::read(host.dir.join("channel/tool/latest.json")).unwrap();
+    let mut checks: Vec<_> = (0..150).map(|n| format!("{n:0>96}")).collect();
+    checks.push("says".into());
+    let out = host.ship_as("echo release two \"$@\"", "v1", &checks.join(","));
+    assert!(!out.status.success(), "{out:?}");
+    assert!(
+        text(&out.stderr).contains("name fewer or shorter checks"),
+        "{out:?}"
+    );
+    assert_eq!(
+        fs::read(host.dir.join("channel/tool/latest.json")).unwrap(),
+        latest
+    );
+    host.ship("echo release two \"$@\"");
+    assert!(host.pass().contains("runs release 2, the newest"));
+}
