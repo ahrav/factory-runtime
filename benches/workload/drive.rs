@@ -332,15 +332,22 @@ pub fn all_due(laid: &[SystemTime], now: SystemTime) -> bool {
 
 /// When the instruction at the name `path` appeared, by [`appeared`]; none where no entry stands
 /// at the name itself. Any other error is a fault, an entry that is no regular file among them: an
-/// instruction that stands and does not read is owed its answer.
+/// instruction that stands and does not read is owed its answer. The notice that the runtime puts
+/// in the place of a former holder's instruction, told by its first line, is none.
 pub fn instructed(path: &Path) -> Result<Option<SystemTime>, Fault> {
-    match appeared(path) {
-        Ok(at) => Ok(Some(at)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(Fault(format!(
+    let unread = |e| {
+        Fault(format!(
             "the instruction {} does not read: {e}",
             path.display()
-        ))),
+        ))
+    };
+    match appeared(path) {
+        Ok(at) => {
+            let notice = fs::read(path).map_err(unread)?;
+            Ok((!notice.starts_with(b"# Assignment moved on\n")).then_some(at))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(unread(e)),
     }
 }
 
