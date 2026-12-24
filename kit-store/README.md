@@ -101,7 +101,7 @@ the campaign stays on the last good one where it fails them.
 No release takes a revision away unseen. The store sends each revision to `revisions/` in the channel. The
 publisher joins it into the next release and names its digest behind the words of `ship`. Until a release
 names it, that release waits, and `status` says so. The name is the publisher's word that the release holds
-the change. For a kit that `tree` lays, the store tests the plain error: where a file of the release is as it
+the change. For a kit that `tree` lays, the store tests the plain error alone: where a file of the release is as it
 was ahead of the campaign's change, no file is laid and `status` names it. It cannot judge a joined text. A
 wrong word there costs the campaign that change; the channel keeps the revision. To drop a change on purpose, the
 campaign puts the earlier file back by its own hand.

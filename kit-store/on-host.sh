@@ -16,7 +16,7 @@ top=${KIT_STORE_TOP:-}
 remote() { "${ssh[@]}" "$host" bash -s; }
 place='top='$(printf %q "$top")'; [ -n "$top" ] || top=$(cd ~ && pwd -P)/.local/share/systemd/kit-store'
 if [ "$word" != setup ]; then
-    printf '%s\n[ -x "$top/program" ] || { echo "no store stands at $top"; exit 1; }\nexec "$top/program" --top "$top" %s %s\n' \
+    printf 'main() {\n%s\n[ -x "$top/program" ] || { echo "no store stands at $top"; exit 1; }\nexec "$top/program" --top "$top" %s %s\n}\nmain\n' \
         "$place" "$(printf %q "$word")" "$([ $# -eq 0 ] || printf '%q ' "$@")" | remote
     exit
 fi

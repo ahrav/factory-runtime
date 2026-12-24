@@ -110,18 +110,21 @@ from the channel. A second `setup` replaces it with the key of the file that its
 - **The holder of the key runs code as the login of each host.** That covers a release's checks and
   programs and the store's own next program. They run with `HOME` and in no sandbox, so they reach what
   the login reaches, the channel's credentials among it. The mark of a first release (`.kit/as-stands`)
-  comes from the same hand.
+  comes from the same hand: at its first lay a host writes nothing and takes the campaign's files
+  as they stand.
 - **A writer of the channel** can hold every host on its present release, by removing or
   damaging the newest description. He can put an older signed description in its place. A host that
   holds a newer release refuses it and says so. A new host, or a join behind a leave, has nothing to compare
   it with and takes it. A signed description has no end of validity.
 - **`hosts/` and `revisions/` in the channel are unsigned.** The first is what each host reports, with the last
-  words of a failed check. The second is each campaign's own revision, whole. Every reader of the channel
-  reads both, so a join with `revise_after_minutes` states that the kit's files may leave the
-  host. A publisher reads a revision as a proposal from an unknown hand.
+  words of a failed check. The second is each revision that a campaign made, whole, whether a hand or
+  `revise_after_minutes` made it. Every reader of the channel reads both, so a campaign that revises lets its
+  kit's files leave the host. A publisher reads a revision as a proposal from an unknown hand.
 - **A campaign's revision runs on its own host ahead of its use.** Its checks start files that an agent of
   the campaign has changed, as the login and outside that agent's sandbox.
-- **The files that a join names** are its caller's: each check of the campaign, `ready` and `after` run as the
-  login. The store keeps a copy from the time of the join.
-- **The store's directory, the campaign's programs that a join names, the directory that `tree` names and the login's unit
-  files** are writable by the login alone. `tar`, `zstd` and `aws` run as the login.
+- **The files that a join names** are its caller's: each check of the campaign runs as the login in an empty
+  directory, and `ready` and `after` run as the login in the campaign's directory. The store keeps a copy
+  from the time of the join.
+- **The operator keeps four places writable by the login alone:** the store's directory, the campaign's programs
+  that a join names, the directory that `tree` names, and the login's unit files. The store sets the mode of
+  its own directory and checks none of the others. `tar`, `zstd` and `aws` run as the login.

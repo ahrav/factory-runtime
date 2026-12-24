@@ -388,6 +388,12 @@ fn changes(dir: &Path, files: &BTreeMap<String, Entry>) -> BTreeMap<String, Opti
         .collect()
 }
 
+// Whether TO is the file as it was BEFORE the campaign's change that NOW holds.
+fn back(before: Option<&Entry>, to: Option<&Entry>, now: Option<&Entry>) -> bool {
+    let text = |entry: Option<&Entry>| entry.map(|e| e.0.clone());
+    before == to || (text(before) == text(to) && text(before) != text(now))
+}
+
 /// Brings the campaign's directory to the release in TREE. It lays every file of the release or
 /// none. The campaign's own test, where the join names one, runs behind the lay, and its failure
 /// takes the lay back.
@@ -432,7 +438,7 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
             if held
                 .own
                 .get(path)
-                .is_some_and(|before| before.as_ref() == to)
+                .is_some_and(|before| back(before.as_ref(), to, now.as_ref()))
             {
                 dropped.push(path.clone());
             }
