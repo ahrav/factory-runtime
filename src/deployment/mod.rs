@@ -13,7 +13,7 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-pub use clean::{clean, Cleaned};
+pub use clean::{clean, Cleaned, Keep};
 pub use start::{last_start, start, BrokenPipe, Start};
 
 const DEADLINE: Duration = Duration::from_secs(600);

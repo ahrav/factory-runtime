@@ -3,7 +3,7 @@
 use crate::attach::{self, Laid};
 use crate::channel::Channel;
 use crate::files::{self, At, Res};
-use factory_runtime::deployment::Subscription;
+use factory_runtime::deployment::{Keep, Subscription};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
@@ -24,11 +24,30 @@ pub struct Config {
     /// How long an unneeded release stays, and how many of the newest stay beyond that.
     pub keep_hours: u64,
     pub keep: usize,
+    /// Each revision of a campaign is a whole tree, so beyond this number the oldest unneeded one goes
+    /// ahead of its time.
+    #[serde(default = "most")]
+    pub most: usize,
     /// False in a made store that changes nothing of the login.
     pub units: bool,
     /// Where the records of a join that ended stay. None keeps none.
     #[serde(default)]
     pub archive: Option<PathBuf>,
+}
+
+fn most() -> usize {
+    MOST
+}
+pub const MOST: usize = 8;
+
+impl Config {
+    pub fn keep(&self) -> Keep {
+        Keep {
+            after: Duration::from_secs(self.keep_hours * 3600),
+            newest: self.keep,
+            most: self.most,
+        }
+    }
 }
 
 /// One campaign's use of one kit, as its file states it.
@@ -502,7 +521,7 @@ pub fn leave(top: &Top, campaign: &str, kit: &str) -> Res<Vec<String>> {
     files::remove(&top.checks(campaign, kit))?;
     let _ = fs::remove_dir(top.at("checks").join(campaign));
     files::remove(&record)?;
-    retire(top, campaign, kit, keep(&config))?;
+    retire(top, campaign, kit, config.keep())?;
     Ok(said)
 }
 
@@ -510,12 +529,15 @@ pub fn leave(top: &Top, campaign: &str, kit: &str) -> Res<Vec<String>> {
 /// no trace of the release, so the trees stay for the configured time.
 const LINKED: &str = "linked";
 
-pub fn keep(config: &Config) -> Duration {
-    Duration::from_secs(config.keep_hours * 3600)
-}
+/// What a store without a join keeps beyond the trees in use.
+const NOTHING: Keep = Keep {
+    after: Duration::ZERO,
+    newest: 0,
+    most: 0,
+};
 
 // The trees go once no job runs from them. A store that keeps one waits for the next cleanup.
-fn retire(top: &Top, campaign: &str, kit: &str, linked: Duration) -> Res<BTreeMap<String, String>> {
+fn retire(top: &Top, campaign: &str, kit: &str, linked: Keep) -> Res<BTreeMap<String, String>> {
     let store = top.store(campaign, kit);
     if !store.exists() {
         return Ok(BTreeMap::new());
@@ -530,13 +552,19 @@ fn retire(top: &Top, campaign: &str, kit: &str, linked: Duration) -> Res<BTreeMa
         }
     }
     files::directory(&store.join("subscriptions"))?;
-    let after = if store.join(LINKED).exists() {
-        linked
+    let keep = if store.join(LINKED).exists() {
+        // None stays beyond its time, since no later release follows. None goes ahead of it, since a
+        // job that a link started may still read there.
+        Keep {
+            newest: 0,
+            most: usize::MAX,
+            ..linked
+        }
     } else {
-        Duration::ZERO
+        NOTHING
     };
-    let cleaned = factory_runtime::deployment::clean(&store, &BTreeSet::new(), after, 0)
-        .at(store.display())?;
+    let cleaned =
+        factory_runtime::deployment::clean(&store, &BTreeSet::new(), keep).at(store.display())?;
     if cleaned.kept.is_empty() {
         files::remove(&store)?;
     }
@@ -545,7 +573,7 @@ fn retire(top: &Top, campaign: &str, kit: &str, linked: Duration) -> Res<BTreeMa
 
 /// The stores that a join left behind while a job ran from them, with what keeps each release. LINKED
 /// is the time for a join that had links.
-pub fn retired(top: &Top, linked: Duration) -> Res<BTreeMap<String, String>> {
+pub fn retired(top: &Top, linked: Keep) -> Res<BTreeMap<String, String>> {
     let mut kept = BTreeMap::new();
     for entry in fs::read_dir(top.at("store")).at("store")?.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -745,7 +773,7 @@ pub fn remove(top: &Top) -> Res<Vec<String>> {
         }
         systemctl(&["daemon-reload"])?;
     }
-    let kept = retired(top, Duration::ZERO)?;
+    let kept = retired(top, NOTHING)?;
     if !kept.is_empty() {
         let kept: Vec<_> = kept.iter().map(|(r, why)| format!("{r}: {why}")).collect();
         return Err(format!(

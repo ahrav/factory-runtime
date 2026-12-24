@@ -3,9 +3,9 @@
 
 use super::format::{check_id, refuse, Fields, FormatError};
 use super::request::MAX_NAME_BYTES;
+use super::result::open_regular;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 
@@ -51,12 +51,13 @@ pub struct Holders(BTreeMap<(String, String), Holding>);
 
 impl Holders {
     /// Reads the file at `path` whole by [`Holders::parse`], and no further than one byte above
-    /// 1,048,576 bytes: a longer file is refused by `text`, with that bound. A failed read is
+    /// 1,048,576 bytes: a longer file is refused by `text`, with that bound. An entry that is no
+    /// regular file and no link to one, on which it waits for no writer, and a failed read are
     /// refused with [`FormatError::Io`], which names the path.
     pub fn read(path: &Path) -> Result<Self, FormatError> {
         let fail = |source| FormatError::io(path, source);
         let (mut bytes, limit) = (Vec::new(), HOLDERS_BYTES as u64 + 1);
-        let file = File::open(path).map_err(fail)?;
+        let file = open_regular(path).map_err(fail)?;
         file.take(limit).read_to_end(&mut bytes).map_err(fail)?;
         if bytes.len() > HOLDERS_BYTES {
             let problem = format!("expected at most {HOLDERS_BYTES} bytes, found more");
