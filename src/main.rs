@@ -5247,7 +5247,7 @@ mod tests {
             let result = record.request().result();
             replace(&out.join("r"), OsStr::new("r"), result, &text).unwrap();
             let read = async || Ok::<_, String>(text.clone());
-            let (to, staging) = (out.join("set"), out.join(".set"));
+            let (to, staging) = (out.join("set"), out.join(".set.export-1-2-3"));
             let export = checkpoint::export(&to, &staging, read, |_| false);
             futures::executor::block_on(export).unwrap();
             let mode = |entry| fs::metadata(out.join(entry)).unwrap().mode() & 0o777;
@@ -5283,7 +5283,7 @@ mod tests {
         let request = Request::read(&dir.join("request.json")).unwrap();
         let record = Record::accept(request, UNIX_EPOCH).unwrap();
         let text = transition(record, &laid, UNIX_EPOCH).read_out();
-        let (to, staging) = (dir.join("set"), dir.join(".set"));
+        let (to, staging) = (dir.join("set"), dir.join(".set.export-1-2-3"));
         let [refused, exported] = ["a", "b"].map(|id| {
             let read = async || asked(id, text.clone());
             let export = checkpoint::export(&to, &staging, read, |_| false);

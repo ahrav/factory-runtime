@@ -5038,7 +5038,7 @@ async fn two_read_outs_that_differ_by_a_field_are_refused_with_the_place_named()
 /// answer's record, whose result, `runs` and `holds` do not stand yet: the result's path, a place
 /// in each of the three trees, and one through a link that resolves into a tree. So is a
 /// destination that cannot be compared with the result, whose directory is spelled through a
-/// directory that does not stand yet, and so is a staging path the duty needs, or one in another
+/// directory that does not stand yet, and so is a staging path that is the result, or one in another
 /// directory than the destination's. A destination outside exports as before. Rejects an export
 /// with no such check, one that leaves a tree out or compares the paths as text, one that takes a
 /// comparison that failed for a path outside, and a check behind the staging.
@@ -5076,23 +5076,23 @@ async fn an_export_to_a_path_the_duty_needs_is_refused_ahead_of_any_staging() {
     let text = lay(&work, &awaiting(), &[ADA_MD]);
     let before = contents(work.path());
     let beside = "expected the staging directory under another name beside the destination";
+    let named = edited(&text, "result.json", ".set.export-4-5-6");
     for (staging, problem) in [
-        ("result.json", result),
-        ("runs", tree),
+        (".set.export-4-5-6", result),
         ("assignments/ada/staged", beside),
         ("set", beside),
         // No name of its own: joined to its directory it is an entry that stands.
         ("..", beside),
     ] {
         let staging = work.path().join(staging);
-        let reads = scripted(vec![text.clone(), text.clone()]);
+        let reads = scripted(vec![named.clone(), named.clone()]);
         let reached = |point| panic!("the export reached {point:?}");
         let refusal = checkpoint::export(&work.path().join("set"), &staging, reads, reached).await;
         assert_eq!(refusal, Err(format!("{}: {problem}", staging.display())));
         assert_eq!(contents(work.path()), before);
     }
     // The destination's directory under another spelling is the same directory.
-    let staging = work.path().join("assignments/../.set.export");
+    let staging = work.path().join("assignments/../.set.export-1-2-3");
     let reads = scripted(vec![text.clone(), text]);
     let ended = checkpoint::export(&work.path().join("set"), &staging, reads, |_| false).await;
     assert_eq!(ended, Ok(()));
@@ -5127,6 +5127,33 @@ async fn an_export_to_a_path_the_duty_needs_is_refused_ahead_of_any_staging() {
     let exported = checkpoint::export(&to, &staging, reads, |_| false).await;
     assert_eq!(exported, Ok(()));
     assert!(checkpoint::check(&to).is_ok());
+}
+
+/// Group 4: an export handed a staging name of another form than `checkpoint::staging` gives is
+/// refused by that name ahead of its first read, with nothing made: a plain name, a name of the
+/// duty's own, one with no number, one of two numbers and one with a letter among them. Rejects a
+/// function that stages at whatever name it is told, and removes that directory where it fails: a
+/// second export could be let into it, since no rule knows it for a staging directory.
+#[tokio::test]
+async fn an_export_at_a_staging_name_of_another_form_is_refused_with_nothing_made() {
+    let work = TempDir::new();
+    lay(&work, &awaiting(), &[ADA_MD]);
+    let before = contents(work.path());
+    for name in [
+        "staged",
+        "runs",
+        ".set.export",
+        ".set.export-1-2",
+        ".set.export-1-2-x",
+    ] {
+        let staging = work.path().join(name);
+        let unread = async || -> Result<String, String> { panic!("the export read the record") };
+        let ended = checkpoint::export(&work.path().join("set"), &staging, unread, |_| false).await;
+        let problem = "expected a staging name of the form \
+             `.<name>.export-<pid>-<nanoseconds>-<n>`, since a failed export removes it";
+        assert_eq!(ended, Err(format!("{}: {problem}", staging.display())));
+        assert_eq!(contents(work.path()), before);
+    }
 }
 
 /// Group 4: a destination inside another export's staging directory, spelled whole, through a link
@@ -5169,7 +5196,7 @@ async fn an_export_into_a_staging_directory_is_refused_ahead_of_any_read() {
 /// Tells this test binary, run again as a child, the directory of the case below.
 const BOUND: &str = "FACTORY_RUNTIME_TEST_BOUND";
 /// A destination and a staging path that follow the working directory, though both are absolute.
-const BY_CWD: [&str; 2] = ["/proc/self/cwd/set", "/proc/self/cwd/.set.export"];
+const BY_CWD: [&str; 2] = ["/proc/self/cwd/set", "/proc/self/cwd/.set.export-1-2-3"];
 
 /// `None` once a child process that ran the case `name` alone has passed; in that child, a directory
 /// that holds the awaited answer's files, which it enters, and the read-out laid there.
@@ -5193,11 +5220,11 @@ fn child_of(name: &str) -> Option<(PathBuf, String)> {
     None
 }
 
-/// Lays `other` in `work` with a directory `.set.export` that holds a file; its path and contents.
+/// Lays `other` in `work` with a directory `.set.export-1-2-3` that holds a file; its path and contents.
 fn other_in(work: &Path) -> (PathBuf, Contents) {
     let other = work.join("other");
-    fs::create_dir_all(other.join(".set.export")).expect("lay the other directory");
-    fs::write(other.join(".set.export/kept.md"), "Another's.\n").expect("lay a file");
+    fs::create_dir_all(other.join(".set.export-1-2-3")).expect("lay the other directory");
+    fs::write(other.join(".set.export-1-2-3/kept.md"), "Another's.\n").expect("lay a file");
     (other.clone(), contents(&other))
 }
 
@@ -5228,7 +5255,7 @@ async fn an_export_keeps_to_its_paths_as_bound_at_its_entry() {
         }
     };
     let twice = || scripted(vec![text.clone(), text.clone()]);
-    let (to, staging) = (Path::new("set"), Path::new(".set.export"));
+    let (to, staging) = (Path::new("set"), Path::new(".set.export-1-2-3"));
 
     enter(&work);
     let ended = checkpoint::export(to, staging, twice(), entering(checkpoint::Point::Renaming));
@@ -5242,7 +5269,7 @@ async fn an_export_keeps_to_its_paths_as_bound_at_its_entry() {
     let ended = checkpoint::export(to, staging, once, entering(checkpoint::Point::Copied));
     assert_eq!(ended.await, Err("no read-out is left".to_owned()));
     assert_eq!(contents(&other), before);
-    assert!(!work.join("set").exists() && !work.join(".set.export").exists());
+    assert!(!work.join("set").exists() && !work.join(".set.export-1-2-3").exists());
 
     // The first read enters `other`: the paths were bound ahead of it.
     enter(&work);
@@ -5296,7 +5323,7 @@ async fn a_failed_export_removes_what_it_staged_and_no_other() {
     let ended = checkpoint::export(to, staging, read, |_| false).await;
     assert_eq!(ended, Err("the read failed".to_owned()));
     assert_eq!(contents(&other), before);
-    assert!(!work.join("set").exists() && !work.join(".set.export").exists());
+    assert!(!work.join("set").exists() && !work.join(".set.export-1-2-3").exists());
 }
 
 /// Group 4, in a process of its own: with the same paths, a callback that enters `other` just ahead
@@ -5333,7 +5360,7 @@ async fn an_export_keeps_to_the_directory_a_link_gave_at_its_entry() {
         let change = || fs::remove_file(&link).and_then(|()| symlink(&other, &link));
         at == checkpoint::Point::Renaming && change().is_err()
     };
-    let (to, staging) = (link.join("set"), link.join(".set.export"));
+    let (to, staging) = (link.join("set"), link.join(".set.export-1-2-3"));
     let reads = scripted(vec![text.clone(), text]);
     let ended = checkpoint::export(&to, &staging, reads, changing).await;
     assert_eq!(ended, Ok(()));
@@ -5370,7 +5397,7 @@ async fn an_export_asks_its_entry_s_directory_for_the_modes() {
         }
         Ok::<_, String>(text.clone())
     };
-    let (to, staging) = (link.join("set"), link.join(".set.export"));
+    let (to, staging) = (link.join("set"), link.join(".set.export-1-2-3"));
     let ended = checkpoint::export(&to, &staging, reads, |_| false).await;
     fs::set_permissions(&shut, fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(ended, Ok(()));

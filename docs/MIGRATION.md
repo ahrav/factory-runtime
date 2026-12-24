@@ -587,8 +587,10 @@ later path from that, so its error lines name the resolved path (in `src/checkpo
 `a_destination_is_resolved_against_the_working_directory`); the export's function binds its
 destination and its staging path so at its entry, and refuses a relative one where the working
 directory has no absolute name (`an_export_keeps_to_its_paths_as_bound_at_its_entry`). It takes a
-staging path in `<dir>`'s directory alone, however that is spelled, under another plain file name
-(`an_export_to_a_path_the_duty_needs_is_refused_ahead_of_any_staging`).
+staging path in `<dir>`'s directory alone, however that is spelled, under another plain file name,
+one of the form below, since a failed export removes that directory
+(`an_export_at_a_staging_name_of_another_form_is_refused_with_nothing_made`,
+`an_export_to_a_path_the_duty_needs_is_refused_ahead_of_any_staging`).
 The directory of both is the one their parent resolved to at that entry, whatever link changes later
 (`an_export_keeps_to_the_directory_a_link_gave_at_its_entry`); one renamed or replaced is not held.
 One that stands then and does not resolve to a path is refused ahead of the first read

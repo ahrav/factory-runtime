@@ -662,7 +662,8 @@ fn apart(request: &Request, at: &Path, path: &Path, stood: bool) -> Result<(), S
 /// later step. It does not hold against a directory, or a name in it, being renamed or replaced
 /// between two steps. It refuses a `to` that lies in a directory of a [`staging`] name, since the
 /// export that staged there removes it with all it holds where it fails. It refuses a `staging` that
-/// is no other name beside `to`, and a `to` that
+/// is no other name beside `to` or has no name of the form that [`staging`] gives, since it removes
+/// that directory where it fails, and a `to` that
 /// stands, whatever it
 /// is, and leaves it as it is. It takes the record by `read`, reads it in, and refuses it outside a
 /// safe pause by [`record::safe_pause`], with the open item or entry named, and a `to` or a
@@ -706,6 +707,11 @@ pub async fn export(
     // One directory holds both, so the one sync behind the rename keeps both names.
     if staged == at || staged.parent() != at.parent() || staging.file_name().is_none() {
         let problem = "expected the staging directory under another name beside the destination";
+        return Err(fault(staging, problem));
+    }
+    if !staging.file_name().is_some_and(stages) {
+        let problem = "expected a staging name of the form \
+                       `.<name>.export-<pid>-<nanoseconds>-<n>`, since a failed export removes it";
         return Err(fault(staging, problem));
     }
     match at.symlink_metadata() {
@@ -1122,7 +1128,7 @@ mod tests {
         let work = std::env::temp_dir().join(format!("factory-runtime-syncs-{id}-{tag}"));
         fs::create_dir(&work).unwrap();
         let work = work.canonicalize().unwrap();
-        let (to, staging) = (work.join("set"), work.join(".set.export"));
+        let (to, staging) = (work.join("set"), work.join(".set.export-1-2-3"));
         let (text, watched) = (laid(&work), work.join(watched));
         let ran = std::thread::spawn(move || {
             recorder::start(fail, Some(&watched));
@@ -1147,21 +1153,21 @@ mod tests {
     /// file synced by a handle of its own, and a sync left out.
     #[test]
     fn the_export_syncs_its_copies_then_its_directories_then_the_manifest_then_its_name() {
-        let watched = ".set.export/manifest.json";
+        let watched = ".set.export-1-2-3/manifest.json";
         let (work, ended, manifest, before) = recorded("manifest", None, watched, |_, _| false);
         let (again, named_ended, named, behind) = recorded("name", None, "set", |_, _| false);
         fs::remove_dir_all(work).unwrap();
         fs::remove_dir_all(again).unwrap();
         assert_eq!((ended, named_ended), (Ok(()), Ok(())));
         let order = [
-            "held .set.export/record.json",
-            "held .set.export/files/1-form-1.md",
-            "held .set.export/files/2-form-1.md",
-            "held .set.export/files/3-evidence.md",
-            ".set.export/files",
-            ".set.export",
-            "held .set.export/manifest.json",
-            ".set.export",
+            "held .set.export-1-2-3/record.json",
+            "held .set.export-1-2-3/files/1-form-1.md",
+            "held .set.export-1-2-3/files/2-form-1.md",
+            "held .set.export-1-2-3/files/3-evidence.md",
+            ".set.export-1-2-3/files",
+            ".set.export-1-2-3",
+            "held .set.export-1-2-3/manifest.json",
+            ".set.export-1-2-3",
             "held ",
         ];
         assert_eq!([manifest, named], [order, order]);
@@ -1174,7 +1180,7 @@ mod tests {
     #[test]
     fn a_sync_that_fails_ahead_of_the_rename_leaves_nothing() {
         let (work, ended, calls, _) = recorded("ahead", Some(7), "set", |_, _| false);
-        let staging = work.join(".set.export");
+        let staging = work.join(".set.export-1-2-3");
         let left = [work.join("set").exists(), staging.exists()];
         fs::remove_dir_all(&work).unwrap();
         assert_eq!(ended, Err(format!("{}{EIO}", staging.display())));
@@ -1191,7 +1197,7 @@ mod tests {
         fs::create_dir(&work).unwrap();
         let link = work.join("link");
         std::os::unix::fs::symlink(&work, &link).unwrap();
-        let (to, staging) = (link.join("a\nset"), link.join(".a\nset.export"));
+        let (to, staging) = (link.join("a\nset"), link.join(".a\nset.export-1-2-3"));
         let text = laid(&work);
         let failed = [0, 4, 8].map(|fail| {
             recorder::start(Some(fail), None);
@@ -1201,7 +1207,12 @@ mod tests {
             ended
         });
         fs::remove_dir_all(&work).unwrap();
-        let line = |name| Err(format!("{}/.a\\nset.export/{name}{EIO}", link.display()));
+        let line = |name| {
+            Err(format!(
+                "{}/.a\\nset.export-1-2-3/{name}{EIO}",
+                link.display()
+            ))
+        };
         let behind = "the set stands whole, and the sync of its name failed";
         let behind = Err(format!("{0}/a\\nset: {behind}: {0}{EIO}", link.display()));
         assert_eq!(failed, [line("record.json"), line("files"), behind]);
@@ -1216,7 +1227,7 @@ mod tests {
         let lay =
             |point, staging: &Path| point == Point::Renamed && fs::create_dir(staging).is_err();
         let (work, ended, calls, _) = recorded("behind", Some(8), "set", lay);
-        let (to, staging) = (work.join("set"), work.join(".set.export"));
+        let (to, staging) = (work.join("set"), work.join(".set.export-1-2-3"));
         let (whole, laid) = (check(&to).map(|_| ()), staging.is_dir());
         fs::remove_dir_all(&work).unwrap();
         let failed = format!("{}{EIO}", work.display());
@@ -1247,7 +1258,7 @@ mod tests {
         let id = std::process::id();
         let work = std::env::temp_dir().join(format!("factory-runtime-wider-{id}"));
         fs::create_dir(&work).unwrap();
-        let (to, staging) = (work.join("set"), work.join(".set.export"));
+        let (to, staging) = (work.join("set"), work.join(".set.export-1-2-3"));
         let text = laid(&work);
         for file in Record::read_in(&text).unwrap().files() {
             fs::set_permissions(file, fs::Permissions::from_mode(0o600)).unwrap();
@@ -1275,7 +1286,11 @@ mod tests {
         let id = std::process::id();
         let work = std::env::temp_dir().join(format!("factory-runtime-granted-{id}"));
         fs::create_dir(&work).unwrap();
-        let (to, staging, text) = (work.join("set"), work.join(".set.export"), laid(&work));
+        let (to, staging, text) = (
+            work.join("set"),
+            work.join(".set.export-1-2-3"),
+            laid(&work),
+        );
         let end = |name| {
             WIDER.set(Some(name));
             let read = async || Ok::<_, String>(text.clone());
@@ -1283,9 +1298,9 @@ mod tests {
             WIDER.set(None);
             (ended.unwrap_err(), to.exists() || staging.exists())
         };
-        let ends = [".set.export", "files", "record.json", "manifest.json"].map(end);
+        let ends = [".set.export-1-2-3", "files", "record.json", "manifest.json"].map(end);
         BIT.set(0o001);
-        let search = [".set.export", "files"].map(end);
+        let search = [".set.export-1-2-3", "files"].map(end);
         fs::remove_dir_all(&work).unwrap();
         let line = "the file system gave the entry wider access bits than the export asked for";
         let refused = |entry: PathBuf| (fault(&entry, line), false);
@@ -1321,7 +1336,11 @@ mod tests {
     fn a_copy_of_a_file_with_an_acl_takes_its_owner_s_bits_alone() {
         let work = std::env::temp_dir().join(format!("factory-runtime-acl-{}", std::process::id()));
         fs::create_dir(&work).unwrap();
-        let (to, staging, text) = (work.join("set"), work.join(".set.export"), laid(&work));
+        let (to, staging, text) = (
+            work.join("set"),
+            work.join(".set.export-1-2-3"),
+            laid(&work),
+        );
         // The attribute of `user::rw-, user:<the caller>:---, group::r--, mask::r--, other::r--`.
         let (user, r) = (rustix::process::getuid().as_raw(), 0x4_0000);
         let words = [2, 0x6_0001, !0, 2, user, r | 4, !0, r | 16, !0, r | 32, !0];
@@ -1417,7 +1436,10 @@ mod tests {
                 fs::write(&request, record["request"]["text"].as_str().unwrap()).unwrap();
                 fs::set_permissions(&request, fs::Permissions::from_mode(bits)).unwrap();
             }
-            let (to, staging) = (work.join(format!("set-{bits:o}")), work.join(".set.export"));
+            let (to, staging) = (
+                work.join(format!("set-{bits:o}")),
+                work.join(".set.export-1-2-3"),
+            );
             let read = async || Ok::<_, String>(text.clone());
             futures::executor::block_on(export(&to, &staging, read, |_| false)).unwrap();
             ["", "files", "record.json", "manifest.json"]
