@@ -386,6 +386,7 @@ tag and no release.
    names, made only where the id names that commit, and pushed only where it was made:
 
        test "$(git remote get-url origin)" = https://github.com/ahrav/factory-runtime &&
+           test "$(git remote get-url --push --all origin)" = https://github.com/ahrav/factory-runtime &&
            test "$(git rev-parse --verify '<commit>^{commit}')" = <record> &&
            test "$(git show '<commit>:Cargo.toml' | sed -n 's/^version = "\(.*\)"$/\1/p' | head -n 1)" = <version> &&
            git tag -a v<version> <commit> -m "factory-runtime v<version>" &&
@@ -394,16 +395,18 @@ tag and no release.
    where `<commit>` is the commit the maintainer types and `<record>` the full commit id that the
    clean checkout's record that passed names, copied from it. The comparison comes first, so a
    run whose `<commit>` names no commit or another than the record's leaves no local tag; the
-   third `test` holds `<version>` to the package's version at `<commit>`, the first line
+   fourth `test` holds `<version>` to the package's version at `<commit>`, the first line
    `version = "<number>"` of its `Cargo.toml` as `package_version` of `tests/release.rs` reads
    it, so the tag's name and the test that holds the notes to the version read one number, the
    `[package]` table's while it stands first in the file, as it does in this tree;
    where `git tag -a` refuses, as it does where a tag of that name stands already, nothing is
    pushed. A local tag that was never pushed is removed with `git tag -d v<version>` ahead of a
    retry, and "never moved" binds the pushed tag. The first `test` holds `origin` to the release's
-   repository, the one the notes name, so the tag goes to no other remote; an `origin` spelled
-   otherwise, as with `.git` at its end, fails it and is set to that name by `git remote set-url`
-   ahead of a retry.
+   repository, the one the notes name, and the second each address that `origin` pushes to, so the
+   tag goes to no other remote. An `origin` spelled
+   otherwise, as with `.git` at its end, fails them and is set to that name by `git remote set-url`
+   ahead of a retry, and a push address of its own goes by
+   `git config --unset-all remote.origin.pushurl`.
 3. **The clone of the tag.** One anonymous clone of the tag shows the commit the tag names, which
    is the record's, and the manifest is checked there by `cargo test --locked --test release`; a
    maintainer may hold the same rules by a check of its own as well. Where the clone shows another
