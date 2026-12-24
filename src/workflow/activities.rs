@@ -4,6 +4,7 @@
 //! the start, and sync the data of the evidence file they name ahead of their end. A laying and a
 //! reply heartbeat while they write.
 
+use std::cell::Cell;
 use std::fs;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -22,9 +23,9 @@ use crate::update::record::{Acted, Ended, Reading};
 use crate::update::standing;
 use crate::update::{
     applier_instruction, assignment_instruction, deepest_standing, install_instruction,
-    publish_once, replace, run_numbered, stated_authority, sync, sync_directory, sync_upward,
-    verifier_instruction, Durable, FormatError, Holders, Holding, Request, RequestFile, RunError,
-    UpdateResult, APPLY, INSTALL, VERIFY,
+    moved_notice, own_file, publish_once, replace, run_numbered, sync, sync_directory, sync_upward,
+    verifier_instruction, Durable, FormatError, Holders, Holding, Own, Request, RequestFile,
+    RunError, Terms, UpdateResult, APPLY, INSTALL, VERIFY,
 };
 
 /// The applier's status for a refusal at the target (the parent's D4).
@@ -106,13 +107,14 @@ pub struct Activities {
     holders: Holders,
 }
 
-/// The input of [`Activities::assign`]: the request's file, and the name of the duty's holder
-/// with the authority version it holds.
+/// The input of [`Activities::assign`]: the request's file, the name of the duty's holder with
+/// the authority version it holds, and the record's terms of the laying.
 #[derive(Serialize, Deserialize)]
 pub struct Assignment {
     pub(super) file: RequestFile,
     pub(super) name: String,
     pub(super) version: u64,
+    pub(super) terms: Terms,
 }
 
 /// The input of [`Activities::install`] and [`Activities::apply`]: the request's file and the
@@ -171,12 +173,12 @@ impl Activities {
     }
 
     /// Lays the instruction of the holder the record names: the owner, the successor, or another
-    /// name a transfer took, by [`written`].
+    /// name a transfer took, by [`written`], and behind it the former holder's notice.
     #[activity]
     pub fn assign(ctx: ActivityContext, input: Assignment) -> Result<(), ActivityError> {
         own_write(&ctx, "lay", || {
             written(&ctx, input.file, |request| {
-                assigned(request, &input.name, input.version)
+                assigned(request, &input.name, input.version, &input.terms)
             })
         })
     }
@@ -342,12 +344,22 @@ fn admitted(
 }
 
 /// The laying's steps for `name` at `version`: a link at the instructions' directories ends it
-/// at once; then it takes the hold and looks at the result's path by [`take_path`], and lays the
-/// instruction.
-fn assigned(request: &Request, name: &str, version: u64) -> Result<(), ActivityError> {
+/// at once; then it takes the hold and looks at the result's path by [`take_path`], lays the
+/// instruction, and behind it puts the notice in the former holder's file. A notice that fails is
+/// tried again with the whole laying, over an instruction that stands and can be answered.
+fn assigned(
+    request: &Request,
+    name: &str,
+    version: u64,
+    terms: &Terms,
+) -> Result<(), ActivityError> {
     holder_directory(&request.instruction(name))?;
     take_path(request)?;
-    lay_instruction(request, name, version).map_err(classified)
+    lay_instruction(request, name, version, terms).map_err(classified)?;
+    let former = terms.former.as_deref();
+    former.map_or(Ok(()), |former| {
+        give_notice(request, former, version, terms).map_err(classified)
+    })
 }
 
 /// The reply's steps: it takes the hold by [`hold::take`], as the laying does, since an update
@@ -514,17 +526,86 @@ fn curable(error: &std::io::Error) -> bool {
 /// call reads it, and the instruction its file mode as a lookup behind the syncs and the wait
 /// for the laying's turn, ahead of the publication, reads it.
 /// An entry at the instruction's name that [`lay`] would refuse ends it ahead of every sync.
-fn lay_instruction(request: &Request, name: &str, version: u64) -> Result<(), FormatError> {
+fn lay_instruction(
+    request: &Request,
+    name: &str,
+    version: u64,
+    terms: &Terms,
+) -> Result<(), FormatError> {
     let path = request.instruction(name);
-    let own = |version| assignment_instruction(request, name, version);
+    let own = |bytes: &[u8]| own_file(request, name, terms, bytes);
     standing(&path, &|bytes| {
-        let stated = stated_authority(&String::from_utf8_lossy(bytes));
-        stated.is_some_and(|n| n <= version && bytes == own(n).as_bytes())
+        own(bytes).is_some_and(|own| own == Own::Instruction(version) || own.version() < version)
     })?;
     let owner = path.parent().unwrap_or(Path::new("/"));
     request.make(owner)?;
     sync_upward(owner.parent().unwrap_or(owner))?;
-    lay(&path, &own, version, &|| request.modes_in(owner).0)
+    let text = assignment_instruction(request, name, version, terms);
+    lay(&path, &text, version, &own, &|| request.modes_in(owner).0)
+}
+
+/// Puts the notice of `version`, whose instruction stands at another name, in the place of
+/// `former`'s file, where [`own_file`] tells that file as this request's own instruction for
+/// `former` under a lower version. Every other entry stays and gets no notice: another's file, the
+/// request's own of this version or a later one, which a late laying meets where the duty came
+/// back, a notice, a link, and a name that was laid nothing, one whose path the file system can
+/// hold no file at among them. So the file is judged ahead of the turn, which a directory that
+/// cannot be opened would refuse, and where it is none to replace or to sync, no turn is taken. It
+/// is judged again in the turn of `former`'s layings, one of which can have run between the two;
+/// the replacement is made there, at the bits a replaced instruction takes. A notice of this
+/// version that stands, as behind a try whose last sync failed, has its directory synced again. A
+/// file that cannot be read is an error in both places. It makes no walk of its own: [`assigned`]
+/// calls it behind [`lay_instruction`], whose walk from `assignments` synced the directory that
+/// holds the name of `former`'s.
+fn give_notice(
+    request: &Request,
+    former: &str,
+    version: u64,
+    terms: &Terms,
+) -> Result<(), FormatError> {
+    let path = request.instruction(former);
+    let owner = path.parent().unwrap_or(Path::new("/"));
+    use std::io::ErrorKind::{InvalidFilename, NotADirectory, NotFound};
+    match fs::symlink_metadata(&path) {
+        Ok(entry) if entry.is_file() => {}
+        Err(e) if !matches!(e.kind(), NotFound | NotADirectory | InvalidFilename) => {
+            return Err(FormatError::io(&path, e));
+        }
+        _ => return Ok(()),
+    }
+    // The look above passes through a link at the name's directory.
+    let entry = fs::symlink_metadata(owner).map_err(|e| FormatError::io(owner, e))?;
+    if entry.is_symlink() {
+        return Ok(());
+    }
+    // The request's own file that stands, where it is one to replace or to sync.
+    let due = || {
+        let found = Cell::new(None);
+        let judged = standing(&path, &|bytes| {
+            found.set(own_file(request, former, terms, bytes));
+            found.get().is_some()
+        });
+        match judged {
+            Err(error @ FormatError::Io { .. }) => Err(error),
+            Ok(Some(_)) => Ok(found.get().filter(|own| match own {
+                Own::Instruction(n) => *n < version,
+                Own::Notice(n) => *n == version,
+            })),
+            _ => Ok(None),
+        }
+    };
+    if due()?.is_none() {
+        return Ok(());
+    }
+    let _turn = turn(owner)?;
+    match due()? {
+        Some(Own::Instruction(_)) => {
+            let notice = moved_notice(request, former, version, terms);
+            replace(&path, &notice, request.modes_in(owner).0)
+        }
+        Some(Own::Notice(_)) => sync_directory(&path),
+        None => Ok(()),
+    }
 }
 
 /// Writes `result` for `request`. Where the result's directory did not stand at the start, it
@@ -1024,39 +1105,39 @@ fn holds_directory(request: &Request) -> Result<(), ActivityError> {
     refuse_link(hold.parent().unwrap_or(&hold))
 }
 
-/// `lay` publishes `own(version)`, this request's instruction for this holder, once, by the
-/// result writer's publication: an existing file at `path` with its bytes counts as laid and
-/// stays; a regular file whose bytes are exactly `own(n)` for the lower version `n` it states is
-/// replaced; every other entry, a file that states a higher version among them, stays and is
-/// refused; a failed read of a file that stands there is reported by the read's error, and the
-/// file and its directory are synced before `Ok(())`. The layings of one name take turns under a
-/// lock of its directory, so a late laying of a lower version that read a lower one cannot
-/// rename its file over a later version's. The directory of `path` must stand. The file this
-/// call creates is created at the mode that `mode` gives once the laying holds its turn, and in
+/// `lay` publishes `text`, this request's instruction for this holder under `version`, once, by
+/// the result writer's publication, over what `own` tells of a file that stands at `path`: the
+/// instruction of the same version counts as laid and stays; the request's own file of a lower
+/// version, an instruction or a notice, is replaced; every other entry, one of a higher version
+/// among them, stays and is refused; a failed read of a file that stands there is reported by the
+/// read's error, and the file and its directory are synced before `Ok(())`. The layings of one
+/// name take turns, so a late laying of a lower version that read a lower one cannot rename its
+/// file over a later version's. The directory of `path` must stand. The file this call creates is
+/// created at the mode that `mode` gives once the laying holds its turn, and in
 /// the place of a lower version's at the bits that [`replace`] takes from it and from that file.
 fn lay(
     path: &Path,
-    own: &dyn Fn(u64) -> String,
+    text: &str,
     version: u64,
+    own: &dyn Fn(&[u8]) -> Option<Own>,
     mode: &dyn Fn() -> u32,
 ) -> Result<(), FormatError> {
-    let parent = path.parent().unwrap_or(Path::new("/"));
-    let turn = fs::File::open(parent).and_then(|dir| dir.lock().map(|()| dir));
-    let _turn = turn.map_err(|e| FormatError::io(parent, e))?;
+    let _turn = turn(path.parent().unwrap_or(Path::new("/")))?;
     let mode = mode();
-    let text = own(version);
-    // The earlier instruction of this request for this holder: its exact bytes at the version it
-    // states, a lower one. Another request's file of the same id, or any other file, is not.
-    let earlier = |bytes: &[u8]| {
-        let stated = stated_authority(&String::from_utf8_lossy(bytes));
-        stated.is_some_and(|n| n < version && bytes == own(n).as_bytes())
-    };
-    match publish_once(path, &text, mode, &|bytes| bytes == text.as_bytes()) {
+    let same = |bytes: &[u8]| own(bytes) == Some(Own::Instruction(version));
+    let earlier = |bytes: &[u8]| own(bytes).is_some_and(|own| own.version() < version);
+    match publish_once(path, text, mode, &same) {
         Err(FormatError::Stands { .. }) if earlier_stands(path, &earlier)? => {
-            replace(path, &text, mode)
+            replace(path, text, mode)
         }
         laid => laid.map(drop),
     }
+}
+
+/// The turn of the writes under a name's directory `owner`: its lock, held until the handle goes.
+fn turn(owner: &Path) -> Result<fs::File, FormatError> {
+    let turn = fs::File::open(owner).and_then(|dir| dir.lock().map(|()| dir));
+    turn.map_err(|e| FormatError::io(owner, e))
 }
 
 /// Whether the entry at `path`, which the publication found standing, is a regular file whose
@@ -1080,9 +1161,45 @@ mod tests {
     use super::*;
     use crate::update::{child, recorder, run, Stage};
 
-    /// [`super::lay`] at the mode of a file for no request.
-    fn lay(path: &Path, own: &dyn Fn(u64) -> String, version: u64) -> Result<(), FormatError> {
-        super::lay(path, own, version, &|| 0o600)
+    /// The terms of a made duty accepted at 2026-12-20T09:15:30.250Z, whose deadline still hands it
+    /// to `lin`, with its former holder where one is given.
+    pub(super) fn terms(former: Option<&str>) -> Terms {
+        Terms {
+            accepted_at: std::time::UNIX_EPOCH + Duration::from_millis(1_797_758_130_250),
+            successor: "lin".into(),
+            answer_by: true,
+            former: former.map(str::to_owned),
+        }
+    }
+
+    /// The writers and the instruction on [`terms`] with no former holder.
+    fn assignment_instruction(request: &Request, name: &str, version: u64) -> String {
+        super::assignment_instruction(request, name, version, &terms(None))
+    }
+
+    fn lay_instruction(request: &Request, name: &str, version: u64) -> Result<(), FormatError> {
+        super::lay_instruction(request, name, version, &terms(None))
+    }
+
+    fn assigned(request: &Request, name: &str, version: u64) -> Result<(), ActivityError> {
+        super::assigned(request, name, version, &terms(None))
+    }
+
+    /// [`super::lay`] of `text` as version 1's instruction, at the mode of a file for no request.
+    fn lay(path: &Path, text: &str) -> Result<(), FormatError> {
+        let own = |bytes: &[u8]| (bytes == text.as_bytes()).then_some(Own::Instruction(1));
+        super::lay(path, text, 1, &own, &|| 0o600)
+    }
+
+    /// [`super::lay`] of the instruction of `ada` for `request`, at the mode `mode`.
+    fn lay_at(request: &Request, version: u64, mode: u32) -> Result<(), FormatError> {
+        let own = |bytes: &[u8]| own_file(request, "ada", &terms(None), bytes);
+        let text = assignment_instruction(request, "ada", version);
+        super::lay(&request.instruction("ada"), &text, version, &own, &|| mode)
+    }
+
+    fn lay_own(request: &Request, version: u64) -> Result<(), FormatError> {
+        lay_at(request, version, 0o600)
     }
 
     #[test]
@@ -2166,10 +2283,9 @@ mod tests {
         std::os::unix::fs::symlink(&sentinel, owner.join("update-7.md.tmp")).unwrap();
         let path = owner.join("update-7.md");
 
-        lay(&path, &|_| "# Assignment\n".into(), 1).unwrap();
-        lay(&path, &|_| "# Assignment\n".into(), 1).unwrap();
-        lay(&path, &|_| "# Another assignment\n".into(), 1)
-            .expect_err("other bytes stand at the name");
+        lay(&path, "# Assignment\n").unwrap();
+        lay(&path, "# Assignment\n").unwrap();
+        lay(&path, "# Another assignment\n").expect_err("other bytes stand at the name");
 
         assert_eq!(fs::read_to_string(&sentinel).unwrap(), "another file\n");
         assert!(path.symlink_metadata().unwrap().file_type().is_file());
@@ -2185,7 +2301,7 @@ mod tests {
         // it holds the instruction's bytes: the publication lays regular files alone.
         let linked = owner.join("update-8.md");
         std::os::unix::fs::symlink(&sentinel, &linked).unwrap();
-        lay(&linked, &|_| "another file\n".into(), 1).expect_err("a link stands at the name");
+        lay(&linked, "another file\n").expect_err("a link stands at the name");
         assert!(linked.symlink_metadata().unwrap().file_type().is_symlink());
         assert_eq!(fs::read_to_string(&sentinel).unwrap(), "another file\n");
         fs::remove_dir_all(&dir).unwrap();
@@ -2248,19 +2364,137 @@ mod tests {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         let own = |version| assignment_instruction(&request, "ada", version);
         let other = |version| own(version).replace("Add a row", "Remove a row");
-        lay(&path, &own, 1).unwrap();
-        let back = lay(&path, &own, 3).map(|()| fs::read_to_string(&path).unwrap());
+        lay_own(&request, 1).unwrap();
+        let back = lay_own(&request, 3).map(|()| fs::read_to_string(&path).unwrap());
         fs::write(&path, other(1)).unwrap();
-        let lower = lay(&path, &own, 3).map_err(|e| (e, fs::read_to_string(&path).unwrap()));
+        let lower = lay_own(&request, 3).map_err(|e| (e, fs::read_to_string(&path).unwrap()));
         fs::write(&path, other(5)).unwrap();
-        let higher = lay(&path, &own, 3).map_err(|e| (e, fs::read_to_string(&path).unwrap()));
+        let higher = lay_own(&request, 3).map_err(|e| (e, fs::read_to_string(&path).unwrap()));
         fs::write(&path, own(5)).unwrap();
-        let later = lay(&path, &own, 3).map_err(|e| (e, fs::read_to_string(&path).unwrap()));
+        let later = lay_own(&request, 3).map_err(|e| (e, fs::read_to_string(&path).unwrap()));
         assert_eq!(back.unwrap(), own(3), "the owner's own earlier instruction");
         for (laid, kept) in [(lower, other(1)), (higher, other(5)), (later, own(5))] {
             let (refused, standing) = laid.expect_err("no earlier instruction of its own stands");
             assert!(matches!(refused, FormatError::Stands { .. }), "{refused:?}");
             assert_eq!(standing, kept);
+        }
+    }
+
+    /// A later laying finds each file that this request laid for the name, whichever of a version's
+    /// two forms the file has, and puts version 3 in its place: the instruction of version 1 with
+    /// `answer by` and without it, and the notice of version 2. The instruction of version 3 in the
+    /// form that this laying does not write counts as laid and stays. Every other file stays and
+    /// ends the laying: each of those with one byte more, an instruction that states another
+    /// successor or was counted from an acceptance a second later, a notice of version 2 of such an
+    /// acceptance, which another request of the same id left, and the notice of version 3 and
+    /// of version 4. The laying is at the terms of a deadline that a task has read. Rejects a
+    /// laying that knows the form it writes alone, which fails a duty's return behind the
+    /// deadline, one that reads the version or the items and not the bytes, and one that takes any
+    /// notice for an earlier file.
+    #[test]
+    fn a_later_laying_replaces_either_form_of_its_own_earlier_file_and_no_other() {
+        let dir = hold_dir("forms");
+        let request = request_in(&dir, "result.json");
+        let path = request.instruction("ada");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let form = |answer_by| Terms {
+            answer_by,
+            ..terms(None)
+        };
+        let text =
+            |version, terms: &Terms| super::assignment_instruction(&request, "ada", version, terms);
+        let notice = |version| moved_notice(&request, "ada", version, &terms(None));
+        let later = Terms {
+            accepted_at: terms(None).accepted_at + Duration::from_secs(1),
+            ..form(true)
+        };
+        let other = Terms {
+            successor: "lim".into(),
+            ..form(true)
+        };
+        let own = [text(1, &form(true)), text(1, &form(false)), notice(2)];
+        let equal = text(3, &form(true));
+        let more = own.iter().chain([&equal]).map(|text| format!("{text}\n"));
+        let others = [
+            text(1, &later),
+            text(1, &other),
+            moved_notice(&request, "ada", 2, &later),
+            notice(3),
+            notice(4),
+        ];
+        let kept: Vec<String> = more.chain(others).collect();
+        let laid = |standing: &String| {
+            fs::write(&path, standing).unwrap();
+            let laid = super::lay_instruction(&request, "ada", 3, &form(false));
+            (laid, fs::read_to_string(&path).unwrap())
+        };
+        let replaced = own.each_ref().map(laid);
+        let stood: Vec<_> = kept.iter().map(laid).collect();
+        let counted = laid(&equal);
+        let third = text(3, &form(false));
+        fs::remove_dir_all(&dir).unwrap();
+        assert_ne!(own[0], own[1]);
+        for (laid, stands) in replaced {
+            laid.unwrap();
+            assert_eq!(stands, third);
+        }
+        counted.0.unwrap();
+        assert_eq!(counted.1, equal);
+        for ((laid, stands), kept) in stood.into_iter().zip(kept) {
+            assert!(matches!(laid, Err(FormatError::Stands { .. })), "{kept}");
+            assert_eq!(stands, kept);
+        }
+    }
+
+    /// What [`own_file`] says of `ada`'s file with the bytes `change` makes of an earlier build's
+    /// instruction of version 2, for "the update" and for "the dashboard update". The text is
+    /// written here by hand from `2c316bbdd73d1a7ce9db05788886c29b60fdab47` and
+    /// `3f76aac0da333d472a51c8ce2aa794cdf1bced16`.
+    fn of_earlier_builds(tag: &str, change: fn(String) -> String) -> [Option<Own>; 2] {
+        let dir = hold_dir(tag);
+        let request = request_in(&dir, "result.json");
+        let result = fs::canonicalize(&dir).unwrap().join("result.json");
+        fs::remove_dir_all(&dir).unwrap();
+        ["the update", "the dashboard update"].map(|owned| {
+            let text = format!(
+                "# Assignment\n\n\
+                 You own {owned} of request update-7. Answer once you take the duty; the update \
+                 goes on behind your answer.\n\n\
+                 - request: update-7\n\
+                 - change: Add a row\n\
+                 - authority: 2\n\
+                 - result: {}\n\n\
+                 The answer:\n\n    \
+                 factory-runtime answer --request update-7 --as ada --authority 2\n",
+                result.display()
+            );
+            own_file(&request, "ada", &terms(None), change(text).as_bytes())
+        })
+    }
+
+    /// An instruction that an earlier build of `main` laid, in either wording, is the request's own
+    /// instruction at the version it states. Rejects a judgment that knows the present words alone,
+    /// and one that knows one of the two wordings.
+    #[test]
+    fn an_earlier_builds_instruction_is_the_requests_own_at_its_version() {
+        let own = Some(Own::Instruction(2));
+        assert_eq!(of_earlier_builds("earlier", |text| text), [own, own]);
+    }
+
+    /// The same file with its last byte gone, with one byte more, or with one byte of its words
+    /// changed is not the request's own, where the whole file is. Rejects a judgment that reads an
+    /// earlier build's file by its items or its version and not by its bytes.
+    #[test]
+    fn an_earlier_builds_instruction_with_one_byte_changed_is_not_the_requests_own() {
+        let own = Some(Own::Instruction(2));
+        assert_eq!(of_earlier_builds("earlier-whole", |text| text), [own, own]);
+        let changes: [fn(String) -> String; 3] = [
+            |text| text[..text.len() - 1].to_owned(),
+            |text| text + "\n",
+            |text| text.replacen("Answer once", "answer once", 1),
+        ];
+        for change in changes {
+            assert_eq!(of_earlier_builds("earlier-byte", change), [None, None]);
         }
     }
 
@@ -2287,9 +2521,8 @@ mod tests {
             };
             let (sender, receiver) = mpsc::channel();
             std::thread::spawn(move || {
-                let own = |version| assignment_instruction(&request, "ada", version);
                 let ahead = peak().unwrap();
-                let laid = lay(&path, &own, 2);
+                let laid = lay_own(&request, 2);
                 sender.send((laid, peak().unwrap() - ahead))
             });
             let (laid, grown) = receiver
@@ -2324,6 +2557,196 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
         assert!(matches!(back, Err(FormatError::Stands { .. })), "{back:?}");
         assert_eq!(stands, laid, "the second's instruction went");
+    }
+
+    /// A duty goes from `ada` to `lin` under version 2 and back under version 3. Behind each raise
+    /// the giver's file is the notice, written here by hand for the first: it names the request and
+    /// version 2 in an item that is not `- authority: `, and holds no command that answers. The
+    /// duty's return puts `ada`'s instruction in the notice's place. Then version 2's laying comes
+    /// late: it is refused at once at `lin`'s notice of version 3, and its notice leaves `ada`'s
+    /// instruction of version 3. Rejects a laying that leaves the former holder its command, one
+    /// that takes a notice for another's file and so fails the duty's return, one that takes a
+    /// notice of any version for an earlier file, and a notice over a later version's instruction,
+    /// which takes the present holder's command away.
+    #[test]
+    fn a_laying_behind_a_raise_puts_a_notice_in_the_former_holders_file() {
+        let dir = hold_dir("notice");
+        let request = request_in(&dir, "result.json");
+        let raised = |name: &str, version, former| {
+            super::assigned(&request, name, version, &terms(Some(former)))
+        };
+        let files = || ["ada", "lin"].map(|n| fs::read_to_string(request.instruction(n)).unwrap());
+        assigned(&request, "ada", 1).unwrap();
+        raised("lin", 2, "ada").unwrap();
+        let given = files();
+        raised("ada", 3, "lin").unwrap();
+        let back = files();
+        let late = handed(raised("lin", 2, "ada").expect_err("a later version's notice"));
+        give_notice(&request, "ada", 2, &terms(None)).unwrap();
+        let behind = files();
+        fs::remove_dir_all(&dir).unwrap();
+        let notice = format!(
+            "# Assignment moved on\n\nThe duty on the update of request update-7 moved on from ada, \
+             so nothing is asked of you here and this file holds no command that answers.\n\n\
+             - request: update-7\n- moved to version: 2\n- result: {}/result.json\n\
+             - the update ends: 2026-12-20T09:16:00.250Z\n\nThe record \
+             says who holds the duty now, under which version, and what the update waits for:\n\n    \
+             factory-runtime record --request update-7 --out -\n\nThe command needs \
+             `TEMPORAL_ADDRESS` and `TEMPORAL_NAMESPACE` of the installation whose worker laid this \
+             file. This file is the runtime's: leave its bytes as laid and keep notes elsewhere. Where \
+             an instruction is laid for ada again, it takes this file's place.\n",
+            dir.display()
+        );
+        assert_eq!(given[0], notice);
+        assert!(given[1].contains("\n- authority: 2\n"), "{}", given[1]);
+        assert!(back[0].contains("\n- authority: 3\n"), "{}", back[0]);
+        assert!(back[1].contains("\n- moved to version: 3\n"), "{}", back[1]);
+        assert!(!late, "a late laying is not tried again");
+        assert_eq!(behind, back);
+    }
+
+    /// What stands at the former holder's path and is not this request's own instruction for that
+    /// name under a lower version stays byte for byte, and the new holder's laying passes over it:
+    /// the instruction with one byte more, another change's, another holder's, the instruction of
+    /// the version laid and of a higher one, an earlier notice, a link to an instruction, a
+    /// directory that is a link, and a name that was laid nothing, where nothing is made, also where
+    /// its directory cannot be opened or the file system takes no such name. Rejects a laying that
+    /// such a path fails behind its own instruction, a
+    /// notice judged by the stated version alone, one written through a link, one made where no
+    /// instruction stood, and a laying that a former holder's own notes fail.
+    #[test]
+    fn a_notice_takes_the_place_of_the_requests_own_lower_instruction_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = hold_dir("notice-alone");
+        let request = request_in(&dir, "result.json");
+        let own = |version| assignment_instruction(&request, "ada", version);
+        let (path, kept) = (request.instruction("ada"), dir.join("kept.md"));
+        let owner = path.parent().unwrap();
+        fs::create_dir_all(owner).unwrap();
+        let laid = || {
+            let laid = super::assigned(&request, "lin", 2, &terms(Some("ada")));
+            laid.map_err(|e| format!("{e:?}"))
+        };
+        let files = [
+            ("a byte more", format!("{}\n", own(1))),
+            ("another change", own(1).replace("Add a row", "Remove it")),
+            (
+                "another holder",
+                super::assignment_instruction(&request, "kai", 1, &terms(None)),
+            ),
+            ("the version laid", own(2)),
+            ("a higher version", own(3)),
+            (
+                "an earlier notice",
+                moved_notice(&request, "ada", 1, &terms(None)),
+            ),
+        ];
+        let stood = files.map(|(what, text)| {
+            fs::write(&path, &text).unwrap();
+            (what, laid(), fs::read_to_string(&path).unwrap() == text)
+        });
+        fs::remove_file(&path).unwrap();
+        fs::write(&kept, own(1)).unwrap();
+        std::os::unix::fs::symlink(&kept, &path).unwrap();
+        let linked = (laid(), path.is_symlink());
+        fs::remove_dir_all(owner).unwrap();
+        fs::create_dir(dir.join("elsewhere")).unwrap();
+        fs::write(dir.join("elsewhere/update-7.md"), own(1)).unwrap();
+        std::os::unix::fs::symlink(dir.join("elsewhere"), owner).unwrap();
+        let through = laid();
+        let behind = [kept, dir.join("elsewhere/update-7.md")].map(fs::read_to_string);
+        let links = owner.is_symlink();
+        fs::remove_file(owner).unwrap();
+        let nothing = laid();
+        let made = owner.exists();
+        fs::create_dir(owner).unwrap();
+        fs::set_permissions(owner, fs::Permissions::from_mode(0o311)).unwrap();
+        let closed = laid();
+        fs::set_permissions(owner, fs::Permissions::from_mode(0o755)).unwrap();
+        let long = "k".repeat(256);
+        let unnamed = super::assigned(&request, "lin", 2, &terms(Some(&long)));
+        let unnamed = unnamed.map_err(|e| format!("{e:?}"));
+        let first = own(1);
+        fs::remove_dir_all(&dir).unwrap();
+        for (what, laid, kept) in stood {
+            assert_eq!((laid, kept), (Ok(()), true), "{what}");
+        }
+        assert_eq!((linked, links), ((Ok(()), true), true));
+        assert_eq!([through, nothing], [Ok(()), Ok(())]);
+        assert_eq!([closed, unnamed], [Ok(()), Ok(())]);
+        assert_eq!(behind.map(Result::unwrap), [first.clone(), first]);
+        assert!(
+            !made,
+            "a directory was made for a name that was laid nothing"
+        );
+    }
+
+    /// A former holder's directory that can be searched and not opened, at mode 311, with another's
+    /// readable file at the name: the new holder's laying returns with its instruction laid, and
+    /// the other file stands byte for byte with no notice. Rejects a judgment of the standing file
+    /// that waits for the turn, whose open of the directory fails and has the laying tried again to
+    /// its bound. Where the directory opens at that mode, as for root, that part is passed over.
+    #[test]
+    fn anothers_file_in_a_directory_that_cannot_be_opened_gets_no_notice_and_fails_nothing() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = hold_dir("notice-closed");
+        let request = request_in(&dir, "result.json");
+        let (path, other) = (request.instruction("ada"), "ada's own notes\n");
+        let owner = path.parent().unwrap();
+        fs::create_dir_all(owner).unwrap();
+        fs::write(&path, other).unwrap();
+        fs::set_permissions(owner, fs::Permissions::from_mode(0o311)).unwrap();
+        let opens = fs::File::open(owner).is_ok();
+        let laid = super::assigned(&request, "lin", 2, &terms(Some("ada")));
+        let laid = laid.map_err(|e| format!("{e:?}"));
+        fs::set_permissions(owner, fs::Permissions::from_mode(0o755)).unwrap();
+        let instruction = fs::read_to_string(request.instruction("lin"));
+        let stands = fs::read_to_string(&path).unwrap();
+        let first = super::assignment_instruction(&request, "lin", 2, &terms(Some("ada")));
+        fs::remove_dir_all(&dir).unwrap();
+        if opens {
+            eprintln!("the directory opens under mode 311 here: its refusal is passed over");
+        }
+        assert_eq!(laid, Ok(()));
+        assert_eq!(instruction.unwrap(), first);
+        assert_eq!(stands, other);
+    }
+
+    /// A notice whose last sync fails ends its laying as a system error, tried again, with the new
+    /// holder's instruction already at its path; the next try finds the notice and syncs its
+    /// directory again. The laying's other syncs are counted first, over a former holder that was
+    /// laid nothing, so the failing call is the last of the notice's two. Rejects a notice whose
+    /// failure is passed over, a further try that takes the standing notice for synced, and a
+    /// notice ahead of the instruction, whose failure keeps the holder from its duty.
+    #[test]
+    fn a_notice_that_fails_is_tried_again_behind_the_instruction_that_stands() {
+        let dir = hold_dir("notice-again");
+        let request = request_in(&dir, "result.json");
+        let laying = || super::assigned(&request, "lin", 2, &terms(Some("ada")));
+        let (ada, lin) = (request.instruction("ada"), request.instruction("lin"));
+        laying().unwrap();
+        fs::remove_file(&lin).unwrap();
+        assigned(&request, "ada", 1).unwrap();
+        recorder::start(None, None);
+        super::lay_instruction(&request, "lin", 2, &terms(None)).unwrap();
+        let ahead = recorder::take().len();
+        fs::remove_file(&lin).unwrap();
+        // Behind the take's syncs: its walk, and the two of the hold that it finds standing. The
+        // notice's file makes one ahead of its directory's.
+        recorder::start(Some(3 + above().len() + ahead + 1), None);
+        let failed = handed(laying().expect_err("the notice's directory did not sync"));
+        let calls = recorder::take();
+        let last = calls.last().map(|call| call.path.clone());
+        let stands = lin.is_file();
+        recorder::start(None, None);
+        laying().unwrap();
+        let again = recorder::take().last().map(|call| call.path.clone());
+        let notice = fs::read_to_string(&ada).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        let owner = ada.parent().map(Path::to_path_buf);
+        assert_eq!((failed, stands), (true, true));
+        assert_eq!((&last, &again), (&owner, &owner));
+        assert!(notice.contains("\n- moved to version: 2\n"), "{notice}");
     }
 
     /// A conflicting instruction ends its laying at once also where the sync of `assignments`,
@@ -2385,7 +2808,7 @@ mod tests {
                 .map(|&(standing, handed, _)| {
                     fs::write(&path, own(1)).unwrap();
                     fs::set_permissions(&path, fs::Permissions::from_mode(standing)).unwrap();
-                    super::lay(&path, &own, 2, &|| handed).unwrap();
+                    lay_at(&request, 2, handed).unwrap();
                     let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o7777;
                     let laid = fs::read_to_string(&path).unwrap() == own(2);
                     fs::remove_file(&path).unwrap();
@@ -2438,7 +2861,7 @@ mod tests {
                 Err(e) => format!("skipped: no ACL here: {e}"),
                 Ok(()) => {
                     let standing = mode();
-                    super::lay(&path, &own, 2, &|| 0o640).unwrap();
+                    lay_at(&request, 2, 0o640).unwrap();
                     let laid = fs::read_to_string(&path).unwrap() == own(2);
                     format!("{standing:o} under 640: {:o}, version 2: {laid}", mode())
                 }
@@ -2470,7 +2893,11 @@ mod tests {
     /// group, it lends that mask there all the same, 640 and 750: the widening that docs/TRUST.md
     /// states. An instruction, a hold and an attempt under trees that hold no default ACL take 600
     /// and 700, though the result's directory holds one and its result takes 640, and an instruction
-    /// takes 640 where its holder's directory alone does. A look that fails at a standing `runs`
+    /// takes 640 where its holder's directory alone does. A notice in that instruction's place
+    /// takes 640 as well: the request file, whose entries `rw-` and `mask::r--` read 640, is lent as
+    /// it reads there, and the instruction, made at 640 under a default mask of `r-x`, reads 640 too.
+    /// The result's directory holds no default ACL, and asked in the place of the holder's it would
+    /// lend the owner's 600 alone. A look that fails at a standing `runs`
     /// with none, below a directory that holds one, lends 600 and 700 of a listed file and of a
     /// plain one of 644. Rejects the owner's bits for each listed
     /// file, a look at the request file's own directory or at the result's for an entry made
@@ -2517,7 +2944,7 @@ mod tests {
                 let path = request.instruction("ada");
                 fs::create_dir_all(path.parent().unwrap()).unwrap();
                 for version in [1, 2] {
-                    super::lay(&path, &own, version, &|| 0o640).unwrap();
+                    lay_at(&request, version, 0o640).unwrap();
                 }
                 let laid = fs::metadata(&path).unwrap().permissions().mode() & 0o7777;
                 // The second version's bytes stand, under a list that a plain file of 640 lacks.
@@ -2540,6 +2967,10 @@ mod tests {
                 let request = request_in(dir, "plain/result.json");
                 lay_instruction(&request, "ada", 1).unwrap();
                 let shared = read(&request.instruction("ada"));
+                super::assigned(&request, "lin", 2, &terms(Some("ada"))).unwrap();
+                let given = fs::read_to_string(request.instruction("ada")).unwrap();
+                assert_eq!(given, moved_notice(&request, "ada", 2, &terms(None)));
+                let notice = read(&request.instruction("ada"));
                 let request = request_in(dir, "trees/result.json");
                 lay_instruction(&request, "ada", 1).unwrap();
                 hold::take(&request).unwrap();
@@ -2566,7 +2997,7 @@ mod tests {
                 set(&file, 0o644);
                 let unlooked = format!("{listed} {}", unlooked());
                 set(&dir.join("trees"), 0o700);
-                format!("{made}, {plain}, {laid:o}, {unasked}, {denied}, {shared:o}, {result:o} {under}, {unlooked}")
+                format!("{made}, {plain}, {laid:o}, {unasked}, {denied}, {shared:o} {notice:o}, {result:o} {under}, {unlooked}")
             };
             return fs::write(dir.join("found"), found).unwrap();
         }
@@ -2588,8 +3019,77 @@ mod tests {
         let unlooked = ["600 700 600 700", "600 700 644 755"][root as usize];
         assert_eq!(
             found,
-            format!("{first}, 640, 640 600 600 700 600, {unlooked}")
+            format!("{first}, 640 640, 640 600 600 700 600, {unlooked}")
         );
+    }
+
+    /// A notice takes the bits that both the request, as it lends them at the notice's making, and
+    /// the file that it replaces hold, at umask 022 in a child, each row by hand. A request read at
+    /// `/dev/stdin` lends no bits: over a former holder's instruction at 640 the new holder's
+    /// instruction stands at 600 and the notice at 600. A request's file at 600 that is narrowed to
+    /// 400 behind the instruction's laying, while the notice waits for its turn, leaves the
+    /// instruction at 600 and the notice at 400. Rejects a notice made at the replaced file's bits
+    /// alone, 640 and 600, and one made at the instruction's mode, 600 in the second row.
+    #[test]
+    fn a_notice_takes_the_bits_that_the_request_lends_at_its_making_and_its_file_both_hold() {
+        use std::os::unix::fs::PermissionsExt;
+        let name =
+            "a_notice_takes_the_bits_that_the_request_lends_at_its_making_and_its_file_both_hold";
+        let Some(dir) = child::body(module_path!(), name) else {
+            return;
+        };
+        let set = |path: &Path, bits| {
+            fs::set_permissions(path, fs::Permissions::from_mode(bits)).unwrap();
+        };
+        let laying = |request: &Request| {
+            let laid = super::assigned(request, "lin", 2, &terms(Some("ada")));
+            laid.map_err(|e| format!("{e:?}"))
+        };
+        let stand = |request: &Request| {
+            let [lin, ada] = ["lin", "ada"].map(|name| request.instruction(name));
+            let notice = fs::read_to_string(&ada).unwrap();
+            assert_eq!(notice, moved_notice(request, "ada", 2, &terms(None)));
+            [lin, ada].map(|path| {
+                let bits = fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+                format!("{bits:o}")
+            })
+        };
+
+        let [piped, narrowed] = ["piped", "narrowed"].map(|row| dir.join(row));
+        fs::create_dir(&piped).unwrap();
+        fs::create_dir(&narrowed).unwrap();
+        // The child's standard input is the file `stdin`.
+        request_in(&dir, piped.join("result.json").to_str().unwrap());
+        fs::copy(dir.join("request.json"), dir.join("stdin")).unwrap();
+        let request = Request::read(Path::new("/dev/stdin")).unwrap();
+        let former = request.instruction("ada");
+        fs::create_dir_all(former.parent().unwrap()).unwrap();
+        fs::write(&former, assignment_instruction(&request, "ada", 1)).unwrap();
+        set(&former, 0o640);
+        assert_eq!(laying(&request), Ok(()));
+        assert_eq!(stand(&request), ["600", "600"], "read at /dev/stdin");
+
+        let request = request_in(&narrowed, "result.json");
+        set(&narrowed.join("request.json"), 0o600);
+        assigned(&request, "ada", 1).unwrap();
+        let turn = fs::File::open(request.instruction("ada").parent().unwrap()).unwrap();
+        turn.lock().unwrap();
+        let laid = std::thread::scope(|scope| {
+            let laying = scope.spawn(|| laying(&request));
+            let lin = request.instruction("lin");
+            // Bounded, so that the lock goes also where no instruction comes.
+            for _ in 0..1000 {
+                if lin.exists() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            set(&narrowed.join("request.json"), 0o400);
+            turn.unlock().unwrap();
+            laying.join().unwrap()
+        });
+        assert_eq!(laid, Ok(()));
+        assert_eq!(stand(&request), ["600", "400"], "narrowed from 600 to 400");
     }
 
     /// Under umasks 0200, 0100 and 0400, each in a child, the reply, the laying and a stage each
@@ -2786,7 +3286,7 @@ mod tests {
         turn.lock().unwrap();
         let laying = std::thread::spawn({
             let path = path.clone();
-            move || lay(&path, &|_| "# Assignment\n".into(), 1)
+            move || lay(&path, "# Assignment\n")
         });
         std::thread::sleep(std::time::Duration::from_millis(200));
         let early = path.exists();
@@ -2796,6 +3296,35 @@ mod tests {
         assert!(!early, "the laying did not wait for its turn");
         laid.unwrap();
         assert_eq!(stands.unwrap(), "# Assignment\n");
+    }
+
+    /// A notice takes its turn among the layings of the former holder's name: while another holds
+    /// the lock of that holder's directory, the instruction of version 1 stays at its path, and
+    /// once the lock is released the notice of version 2 takes its place. Rejects a notice with no
+    /// turn, which can rename its file over a higher version's instruction that came to stand
+    /// between its read and its rename.
+    #[test]
+    fn a_notice_waits_its_turn_under_the_lock_of_the_former_holders_directory() {
+        let dir = hold_dir("notice-turn");
+        let request = request_in(&dir, "result.json");
+        assigned(&request, "ada", 1).unwrap();
+        let path = request.instruction("ada");
+        let stands = || fs::read_to_string(&path).unwrap();
+        let first = stands();
+        let turn = fs::File::open(path.parent().unwrap()).unwrap();
+        turn.lock().unwrap();
+        let (early, given) = std::thread::scope(|scope| {
+            let giving = scope.spawn(|| give_notice(&request, "ada", 2, &terms(None)));
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            let early = stands();
+            turn.unlock().unwrap();
+            (early, giving.join().unwrap())
+        });
+        let notice = stands();
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(early, first, "the notice did not wait for its turn");
+        given.unwrap();
+        assert!(notice.contains("\n- moved to version: 2\n"), "{notice}");
     }
 
     /// A regular file standing at the name that cannot be read is reported by the read's error,
@@ -2808,15 +3337,14 @@ mod tests {
         let dir = &fixture.0;
         let held = dir.join("update-9.md");
         fs::create_dir(&held).unwrap();
-        let stands =
-            lay(&held, &|_| "# Assignment\n".into(), 1).expect_err("a directory at the name");
+        let stands = lay(&held, "# Assignment\n").expect_err("a directory at the name");
         assert!(matches!(&stands, FormatError::Stands { .. }), "{stands:?}");
 
         let path = dir.join("update-8.md");
         fs::write(&path, "# Assignment\n").unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
         let readable = fs::read(&path).is_ok();
-        let refused = lay(&path, &|_| "# Assignment\n".into(), 1);
+        let refused = lay(&path, "# Assignment\n");
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
         if readable {
             eprintln!("the file reads under mode 000 here, so no read can fail: case passed over");

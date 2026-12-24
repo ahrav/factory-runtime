@@ -187,7 +187,8 @@ impl Channel {
         let range = format!("bytes=0-{limit}");
         let to = to.to_string_lossy();
         let mut words = vec!["s3api", "get-object", "--bucket", bucket, "--key", &key];
-        words.extend(["--range", &range, &to]);
+        // The answer names the version, so its form is asked for and no profile decides it.
+        words.extend(["--range", &range, "--output", "json", &to]);
         match self.aws(&words) {
             Ok(said) => {
                 let said: serde_json::Value = serde_json::from_slice(&said).at(name)?;
