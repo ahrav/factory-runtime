@@ -12,7 +12,8 @@ use super::*;
 use serde_json::Value;
 
 /// The owner's answer in a task behind the duty's deadline, with a read of the record under way.
-/// The worker is killed behind the owner's instruction; `record` is started and waits for a
+/// The worker is killed behind the owner's instruction; a quarter of the duty's deadline later, by
+/// the next case's reason, `record` is started and waits for a
 /// worker; the owner answers, 2 seconds later and ahead of the duty's deadline; the duty's timer
 /// fires; and a second worker starts. By the contract's part 2 "an answer in the owner's name
 /// that the server took ahead of the duty's deadline counts for nothing where the task that
@@ -34,6 +35,7 @@ async fn a_read_under_way_leaves_the_owners_answer_behind_the_duty_deadline_refu
     case.reached(id, EventType::WorkflowTaskCompleted, 2, far)
         .await;
     drop(case.worker.take().expect("the case's worker"));
+    tokio::time::sleep(duty / 4).await;
 
     let mut read = case.start("read", &["record", "--request", id, "--out", "read.json"]);
     tokio::time::sleep(Duration::from_secs(2)).await;
@@ -165,8 +167,9 @@ async fn a_read_under_way_at_the_duty_timer_leaves_the_update_to_end_at_its_dead
 const READS: usize = 8;
 
 /// The first case with eight reads of the record under way in place of one. The worker is
-/// killed behind the owner's instruction; eight `record` commands are started and wait for a
-/// worker; the owner answers, 2 seconds later and ahead of the duty's deadline; the duty's timer
+/// killed behind the owner's instruction; a quarter of the duty's deadline later eight `record`
+/// commands are started and wait for a worker; the owner answers, 2 seconds later and ahead of the
+/// duty's deadline; the duty's timer
 /// fires; and a second worker starts, whose rooms for a run take the reads and the task by turns.
 /// By the contract's part 2 the owner's answer counts for nothing, since the task that reads it
 /// comes behind the duty's deadline, and by the README no read changes the record: the duty
@@ -188,6 +191,7 @@ async fn reads_under_way_in_every_room_leave_the_owners_answer_behind_the_duty_d
     case.reached(id, EventType::WorkflowTaskCompleted, 2, far)
         .await;
     drop(case.worker.take().expect("the case's worker"));
+    tokio::time::sleep(duty / 4).await;
 
     let read = |k: usize| {
         let out = format!("read-{k}.json");

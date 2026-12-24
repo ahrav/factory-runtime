@@ -255,7 +255,9 @@ fn kept(earlier: &Value, later: &Value) {
 /// version 1 is sent meanwhile, and a worker starts behind the duty's deadline. Every entry that
 /// stood ahead of the kill stands unchanged behind the restart; the record holds version 2
 /// with the successor and the owner's answer `refused`; two read-outs equal byte for byte
-/// across a further restart with no event between them; the successor's answer completes the
+/// across a further restart with no event between them, the second a quarter of the duty's
+/// deadline behind the kill, so that the server drops the killed worker's polls ahead of it
+/// (issue #252); the successor's answer completes the
 /// update inside the request's deadline counted from the acceptance. Rejects state held in the
 /// worker, an answer taken ahead of a due handoff, and a host clock in the record.
 #[tokio::test]
@@ -294,6 +296,7 @@ async fn a_restart_behind_the_duty_deadline_keeps_the_record_and_hands_the_duty_
     let (_, bytes) = case.record(id, "record.json", until).await;
     case.kill_worker();
     case.start_worker();
+    tokio::time::sleep(duty / 4).await;
     let (status, again) = case.record(id, "again.json", until).await;
     assert!(
         status.success(),
