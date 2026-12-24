@@ -4011,6 +4011,38 @@ fn bench_sh_takes_no_tree_where_the_comparisons_words_cannot_be_handed_on() {
     );
 }
 
+/// `./bench.sh --against` ended by a TERM while it lays a tree leaves no part of it in the cache: a
+/// stand-in of `tar` sends the script the TERM ahead of the extraction, goes on for 0.3 s and records
+/// its end, and the script removes the part behind that end, as the record of a stand-in of `rm`
+/// tells, and ends at status 143. Rejects a script that the signal ends at once, whose removal runs
+/// beside the extraction and leaves what that lays behind it.
+#[test]
+fn bench_sh_ended_while_it_lays_a_tree_leaves_no_part_of_it() {
+    let bench = Bench::new(ARCHIVING);
+    let at = &bench.at;
+    fs::create_dir(at.join("source")).expect("the commit's tree");
+    fs::write(at.join("source/Cargo.toml"), "").expect("a file of the tree");
+    let ending = "#!/bin/sh\ncase \" $* \" in *\" -x \"*) kill -TERM $PPID; sleep 0.3 ;; esac\n\
+                  PATH=${PATH#*:} tar \"$@\"\nstatus=$?\n\
+                  echo \"tar ended $*\" >>\"$STAND_IN/calls\"\nexit $status\n";
+    stand_in(&at.join("bin"), "tar", ending);
+    let removing =
+        "#!/bin/sh\necho \"rm $*\" >>\"$STAND_IN/calls\"\nPATH=${PATH#*:} exec rm \"$@\"\n";
+    stand_in(&at.join("bin"), "rm", removing);
+    let (status, errors, calls) = bench.run(&["--against", "v1", "--runs", "1"]);
+    assert_eq!((status, errors.as_str()), (Some(143), ""), "{calls}");
+    let place = |start: &str, holds: &str| {
+        let found = |call: &str| call.starts_with(start) && call.contains(holds);
+        calls.lines().position(found)
+    };
+    let laid = place("tar ended -x", "").expect("the extraction's end");
+    let part = format!("/bench/{}.", "1".repeat(40));
+    let removed = place("rm ", &part).expect("the part's removal");
+    assert!(laid < removed, "{calls}");
+    let left = fs::read_dir(at.join("cache/bench")).expect("the trees");
+    assert_eq!(left.count(), 0, "a part of the tree stays");
+}
+
 /// `./bench.sh --against` lays and builds the base arm by its own options and none of the caller's
 /// environment: an option of `tar` there that leaves a file out leaves none out of the tree, `git`
 /// is asked for the commit with its replacement refs off, `tar` for its comparison in the C
