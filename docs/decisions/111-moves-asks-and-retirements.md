@@ -55,9 +55,12 @@ unbounded length stands on the record as refused.
 
 **Reason:** D2, D4 and D6 of the specification of scaling (issue #73) with points 14, 17, 19, 20 and
 27 of its comments, and issue #111. Every wait and retry is the engine's; delivery completes
-nothing; and a retirement stands behind the installs because a move settles on the summary that
-reads `held`, and never on the transfer's own end. A duty that its own deadline handed on ahead of
-its move's install settles the move all the same (point 13).
+nothing; and a retirement stands behind the install of each duty that a landed move took off the
+lead and that still names the move's target, because the move settles on the summary that reads
+`held`, and never on the transfer's own end. A moved duty that closes, that the record drops, or that
+its own deadline hands to another holder above the move's version holds no retirement (point 13):
+until that handoff's install returns the target still admits the retired lead's version, while its
+name holds none that stands and its answer counts for nothing.
 
 **What would change it:** a caller of the command's match outside the binary, which moves it into
 the library; an adapter that runs as another user than one whom the umask admits; or a time for an

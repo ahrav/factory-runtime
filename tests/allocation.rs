@@ -1664,6 +1664,28 @@ fn the_carried_form_of_version_0_is_the_file_of_the_tree() {
     }
 }
 
+/// Point 13 at a leaving lead, the course of the README's part on a retirement: `lin`, leaving,
+/// has its duty taken by a move that landed at `ada` under version 3, whose install runs, so the
+/// unsettled move keeps the lead. The duty's own deadline then hands it to `bo` under version 4,
+/// whose install runs as well: the move settles there, and the lead retires with neither install
+/// returned. Rejects a text that has each retirement wait for the installs, and a change of the
+/// clause that no case would show.
+#[test]
+fn a_handoff_ahead_of_the_moves_install_lets_the_leaving_lead_retire() {
+    let (_, served) = served();
+    let closed = told("a-1", 1, 2, Some("ada"), None);
+    let events = vec![tell(&free("x-1", 2, 2, "lin")), tell(&closed)];
+    let leaving = record::task(served, events, at(3));
+    let landed = record::task(leaving, vec![tell(&moving("x-1", 3, 3, "ada"))], at(4));
+    let by_hand = [("ada", "serving"), ("1", "leaving")];
+    assert_eq!(leads(&landed), states(&by_hand));
+    assert_eq!(moves(&landed).len(), 1);
+    let handed = record::task(landed, vec![tell(&moving("x-1", 4, 4, "bo"))], at(5));
+    let by_hand = [("ada", "serving"), ("bo", "serving"), ("1", "retired")];
+    assert_eq!(leads(&handed), states(&by_hand));
+    assert_eq!(record::open(&handed), [closing(), lay(1, true)]);
+}
+
 /// Issue #111, the two instructions of a lead against texts written by hand, the files
 /// `tests/allocation/ask.md` and `retire.md` of lead 1 of `reports` and `board`, and the same
 /// texts for lead 12 of another key. The retirement states a fact of the key and names no command.

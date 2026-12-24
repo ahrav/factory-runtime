@@ -1413,9 +1413,12 @@ one on its way as the entry goes is not recalled.
   the server did not take the answer.
 - **A retirement** is the file `leads/<k>/retire.md`, which states that lead k is retired for its
   key and says to stop serving the key as lead k. It is laid once no open duty and no unsettled
-  move names the lead: behind the install of each duty that moved off it, save one whose own
-  deadline handed it on to a further holder first, whose later install the retirement does not wait
-  for. The runtime waits on nothing behind the instruction.
+  move names the lead: behind the install of each duty that a landed move took off it and that still
+  names the move's target. A moved duty that closes, that leaves the record or that its own deadline
+  hands to a further holder holds no retirement, so in that last course the target still admits the
+  retired lead's version until the handoff's install returns, while the lead's name holds no version
+  that stands and its answer counts for nothing. The runtime waits on nothing behind the
+  instruction.
 
 Both files are Markdown, and take the modes that the worker's umask leaves. A file that stands with
 its own text counts as laid. A laying that a system error refuses is tried again, 1 second and then
