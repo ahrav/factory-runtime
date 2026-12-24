@@ -1088,7 +1088,15 @@ read that finds the change completes the update in that name with no application
 the update stands at the assignment, and the holder's answer opens an application that finds the
 change standing and a verification that completes the update
 (`resume::a_result_behind_a_resume_names_the_answer_that_counted_last_or_nobody`,
-`three_duties_move_between_two_installations`). Where no answer had counted in the record read in
+`three_duties_move_between_two_installations`). Where that answer counts and the duty ends ahead
+of the application's start, the result is `failed` at `application`, in that answer's name, with
+the `effect` that the resume's read stated: a cancel request in the answer's own task ends it so,
+and so does the request's deadline behind a transfer in that task whose install returned. The
+closed record reads in with that result, and `export` writes its set
+(`a_resumed_duty_that_a_cancel_request_ends_in_its_answers_task_reads_in` of
+`tests/resumed_walk.rs`;
+`resumed_answer::a_resumed_duty_ended_by_a_cancel_request_in_its_answers_task_is_exported`).
+Where no answer had counted in the record read in
 and none counts by the request's deadline, also where the duty is resumed behind it, the result is
 `failed` at `assignment`, with no `answered_by` and
 no `effect`, also where the read found the change: this one result is silent on a changed target,
