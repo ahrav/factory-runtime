@@ -1262,7 +1262,8 @@ what a checkpoint carries, each line, and what a safe pause is.
    type that the build does not hold. On the updates' queue it ends at status 1 with the line
    `the worker stopped: workflow activation processing failed`, and a supervisor that starts it again
    meets the next such read; on the allocation's queue it says that it serves the allocation no
-   longer, and serves its duties on.
+   longer, and serves its duties on. A `transfer` to such a workflow run ends with no outcome inside
+   its wait and leaves the worker at work, and the engine tries the failed task again.
 6. **Ending an update.** An update ends by its reply, and no command withdraws it. A deadline settles
    the result, and the update stays open while its reply cannot be written.
    A termination that a client of the server sends ends it at once with no reply. So does a cancel
