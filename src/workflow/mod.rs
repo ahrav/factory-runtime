@@ -156,7 +156,7 @@ pub async fn resume(client: &Client, record: &Record) -> Result<Started, Workflo
 /// returns the resumed workflow's start time once the record shows that install returned, or a
 /// refusal in one line: the target refused the install, or the update refused its start. It
 /// queries the record every `interval` with no bound of its own, and passes over a query with no
-/// answer.
+/// answer and a read-out that leaves entries out, which does not read in.
 pub async fn raised(
     handle: &Started,
     version: u64,

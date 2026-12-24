@@ -1347,12 +1347,13 @@ fn answers_that_make_a_read_out_long_leave_out_answers_alone() {
 /// The cap measures the encoded answer. At `answered(&read)` bytes, `read_out_within` returns
 /// `read` unchanged, and at one byte less it leaves out one more entry, from the whole read-out
 /// down to one that keeps none. [`closed`] holds 6 entries. `moved(12)` holds 38: 13 versions, 13
-/// instructions and 12 installs, so each count passes from 9 to 10. At a cap of 100 bytes the
-/// request alone exceeds the cap: `read_out_within` leaves out every entry, and the query refuses
-/// the text.
+/// instructions and 12 installs, so each count passes from 9 to 10. [`resumed`] holds 5: two
+/// versions, one instruction, the application that the resume enters and its install. At a cap of
+/// 100 bytes the request alone exceeds the cap: `read_out_within` leaves out every entry, and the
+/// query refuses the text.
 #[test]
 fn a_read_out_is_whole_up_to_its_cap_and_leaves_entries_out_above_it() {
-    for (record, entries) in [(moved(12), 38), (closed(), 6)] {
+    for (record, entries) in [(moved(12), 38), (closed(), 6), (resumed(), 5)] {
         let whole = record.read_out();
         let mut read = whole.clone();
         for left in 0..entries {

@@ -14,7 +14,7 @@ entries go one at a time from the list whose kept entries hold the most bytes
 of the answer, until it stands under the cap. A list may keep no entry, and
 every other member is whole. At or below the cap a read-out is byte for byte
 what it was. The handler's refusal stays for a record whose other members
-alone pass the cap. The record's read-in, and so `export` and `next`, refuses
+alone pass the cap. The record's read-in, and so `export`, `next` and `resume`, refuses
 a text with `left_out` by that member: a checkpoint needs the whole record. The
 trimming is a function of the record and the cap, made anew at each read; it
 stores nothing, and the workflow's commands and messages stay as they are. The
