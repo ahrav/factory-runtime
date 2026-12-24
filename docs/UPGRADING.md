@@ -337,7 +337,8 @@ From the present build to the next one:
    and on the build that writes one, ``missing field `outcome` ``. `resume` refuses a set whose
    entries state no `outcome` with that second line, ahead of any connection and with nothing
    started. v0.1.0 has none of the three commands. So a duty is exported, and its checkpoint read
-   and resumed, by the build whose worker reads it out.
+   and resumed, by the build whose worker reads it out. A set whose request holds `tell` is read
+   and resumed by a build that knows the field; an earlier build refuses the record at its request.
 
 6. Behind it read the first update that the next build carries: its result and its record,
    whose `versions` and `actions` say who held the duty and what ran at the target.

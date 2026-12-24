@@ -750,6 +750,18 @@ shows a break of it). In order:
    address one target, one store of versions and one result path.
 4. Resume on an installation that knows no update of the duty's id, with a worker there.
 
+Where the duty's request holds `tell`, the limits are sent by `allocate` on the new installation
+ahead of step 4. The resumed duty tells that namespace's allocation from its first task on: its
+first tell states the version it raised, by the cause `resume` where neither deadline raised it
+(`resume::a_resumed_duty_that_tells_counts_every_entry_against_the_count_of_a_telling_request`, for
+what it states), and a tell that finds no allocation is not sent again. The allocation of the
+installation that was left keeps the duty's last summary until the request's deadline, and drops
+it at the first task behind that deadline that brings it a change or a tell. A resumed duty that
+ends with no result and no reply, where the target refused the resume's install or where the
+request's deadline came with no install returned, sends its closing tell in the task that ends its
+workflow, where a signal is lost. The new installation's allocation then holds that duty as moving
+until the request's deadline, and drops it in the same way (no case shows either allocation).
+
 The installation that was left must not take the duty up again: its workers stay stopped, or its
 server and databases go. That is a rule and no mechanism, since that server still holds the open
 update. A later version of the runtime may make the export end the duty where it leaves. Between

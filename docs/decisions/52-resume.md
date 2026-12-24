@@ -118,6 +118,12 @@ owed, that line names the holder's answer as what remains; an answer sent then i
 and the line stays as it is, since that read ends by itself and the holder's answer is
 what remains behind it.
 
+The workflow that a resume starts counts its tells from 1 again where the request holds
+`tell` (the entry "A duty tells the allocation where its request says so, and the
+allocation's history turns with its record whole", issue 106), since the checkpoint holds no
+count of them and the allocation orders a duty's summaries by the authority version first,
+which the resume raised.
+
 The record tells the two ends with no reply by its entries: behind the resume's
 own entry of unknown end no install reads `completed`, and one reads `refused` or
 none does. What stays outside is a target that stores exactly the version that
