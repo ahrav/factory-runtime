@@ -738,7 +738,7 @@ if [ -n "$earlier" ]; then
         rm -f -- "$tree.tar"
         differs=$({ git ls-tree -r -z --name-only "$earlier" {lock}>&- &&
             find "$tree" ! -type d -printf '%P\0'; } | LC_ALL=C sort -z | LC_ALL=C uniq -z -u |
-            tr '\0' '\n') && [ -z "$differs" ] ||
+            tr '\n\0' '?\n') && [ -z "$differs" ] ||
             fail "the earlier tree is not the commit's at the path ${differs%%$'\n'*}"
         # The variable names the build's commit to it; the head's builds keep the caller's value.
         FACTORY_RUNTIME_COMMIT=$earlier \

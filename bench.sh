@@ -120,14 +120,8 @@ if [ "${1:-}" = --against ]; then
     tree=$CACHE/bench/$commit
     archive=$(mktemp) partial=
     trap 'rm -rf -- "$archive" ${partial:+"$partial"}' EXIT
-    # No attributes file of the system's or of the caller's configuration filters the archive,
-    # and the clone's own, which git still reads, leaves no path out unseen: a path of both the
-    # commit and the archive stands twice in the sorted list.
+    # No attributes file of the system's or of the caller's configuration filters the archive.
     GIT_ATTR_NOSYSTEM=1 git -c core.attributesFile=/dev/null archive "$commit" >"$archive"
-    differs=$({ git ls-tree -r -z --name-only "$commit" | tr '\0' '\n' &&
-        tar --quoting-style=literal -tf "$archive" | sed -n 's|^\./||; /[^/]$/p'; } |
-        LC_ALL=C sort | LC_ALL=C uniq -u) && [ -z "$differs" ] ||
-        fail "the archive of $commit is not the commit's at the path ${differs%%$'\n'*}"
     # A tree that does not stand as its commit holds it goes with its build, and is laid again.
     if ! as_committed "$commit" "$archive"; then
         remove_tree "$commit" ||
@@ -147,6 +141,12 @@ if [ "${1:-}" = --against ]; then
     fi
     rm -rf -- "$archive" ${partial:+"$partial"}
     trap - EXIT
+    # The clone's own attributes file, which git still reads, leaves no path out unseen: a path
+    # of both the commit and the tree stands twice in the sorted list, by its whole name.
+    differs=$({ git ls-tree -r -z --name-only "$commit" && cd -- "$tree" && find . -mindepth 1 \
+        \( -path ./target -o -path "./$MARK" \) -prune -o ! -type d -printf '%P\0'; } |
+        LC_ALL=C sort -z | LC_ALL=C uniq -z -u | tr '\n\0' '?\n') && [ -z "$differs" ] ||
+        fail "the tree of $commit is not the commit's at the path ${differs%%$'\n'*}"
     keep_trees "$commit"
     # The base arm's harness, built in its own tree, where its build stays while the tree does; a
     # target or a build directory of the caller's would hold one build for both arms, and keep the
