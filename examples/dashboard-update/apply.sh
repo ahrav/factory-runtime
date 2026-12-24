@@ -24,16 +24,17 @@
 #
 # A replaced dashboard keeps its mode bits, and no access list, owner or group: where the old one
 # had an access list, the new one's group bits are that list's mask, which can give the owning
-# group more than the list gave it. The stored version is read whole and as the shell gives it,
-# with no NUL byte and no line end behind the number.
+# group more than the list gave it. The stored version is read from a plain file of at most 19
+# bytes, as the shell gives it, with no NUL byte and no line end behind the number.
 #
 # An instruction that names no request, target or version, a request id outside ASCII letters,
 # digits, - and _, a version that is no whole number of at most 18 digits, a target with no
 # dashboard.md or with one that is a symbolic link, or an application over a dashboard.md that
 # holds a NUL byte or cannot be read ends it at status 2
-# with no evidence, and a stored version that is no whole number, a failed read of it or listing
-# of the target, or a listing that names it where its path names none, ends it at status 1 with
-# nothing written. It calls no model and reaches no network. A marker immediately before a
+# with no evidence, and a stored version that is no whole number or stands in
+# no plain file of at most 19 bytes, a link among them, a failed read of it or listing of the
+# target, or a listing that names it where its path names none, ends it at status 1 with nothing
+# written. It calls no model and reaches no network. A marker immediately before a
 # trailing carriage return matches the "(request <id>)" suffix.
 #
 # A kill between the store and the rename leaves the dashboard as it was, under the stored
@@ -102,6 +103,14 @@ flock 9
 # version, and the applier lowers no stored version.
 store_file=$target/$id.authority
 if [ -e "$store_file" ] || [ -L "$store_file" ]; then
+    # An applier stores 18 digits and a line end at most, in a plain file: no longer file, no link
+    # and no other entry, a named pipe among them, is read, and none whose length stat does not
+    # give as a number of at most 19.
+    if [ -L "$store_file" ] || [ ! -f "$store_file" ] ||
+        ! [ "$(stat -c %s -- "$store_file")" -le 19 ]; then
+        echo "apply.sh: the stored version at $store_file is no plain file of at most 19 bytes" >&2
+        exit 1
+    fi
     stored=$(cat -- "$store_file") || exit 1
 else
     names=$(LC_ALL=C ls -A -b -- "$target") || exit 1
