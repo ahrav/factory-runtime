@@ -14,10 +14,13 @@ then the rooms serve on, and what they schedule waits for another worker, but fo
 a poll out at the failure still takes, at most one a poll, which nothing runs" there stands:
 while the refusal lasts the rooms serve on and what they schedule waits for a worker that polls,
 this one among them, and no poll of the process takes an attempt that nothing runs. Its sentence
-on an open action holds for the time of the refusal. For its two sentences on the cases there
+on an open action holds for the time of the refusal. A stop by signal while the refusal lasts
+ends the worker at status 1 with the line of the failed polls, up to 70 seconds behind the
+signal. For its two sentences on the cases there
 stands: the fourth case of `tests/stack/failed_room.rs` holds the worker that serves on and runs
 what waits, and the cases of `tests/stack/healed_link.rs` hold the same over waiting
-applications, an open application and a transfer; the first of them,
+applications, an open application and a transfer, and the stop while the polls are refused; the
+first of them,
 `a_failed_worker_of_the_activities_takes_no_attempt_once_its_polls_are_taken_again`, passes by
 the repaired worker and no longer by the loss.
 

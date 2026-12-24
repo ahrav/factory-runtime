@@ -159,7 +159,10 @@ neighbors in `tests/stack/healed_link.rs`, and the fourth case of `tests/stack/f
 While the refusal lasts, a script that ends is reported to a server that refuses the report, and
 an open action hears no word of the engine, so one that has started no script can start it behind
 its update's end, inside its own 60
-seconds. A worker that ends by another cause than SIGTERM, SIGINT or SIGHUP starts
+seconds. A SIGTERM, SIGINT or SIGHUP while the refusal lasts does end such a worker: the SDK
+hands it the error of a refused poll once each poll in its hands has ended, up to 70 seconds
+behind the signal, and the process then ends at status 1 with the line of the failed polls.
+A worker that ends by another cause than SIGTERM, SIGINT or SIGHUP starts
 nothing again by itself: until a worker of the namespace runs, the update stays open. A worker
 killed over an open
 laying of an instruction or an open reply loses that attempt alone: the engine ends it once 3

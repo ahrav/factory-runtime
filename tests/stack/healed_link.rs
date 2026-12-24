@@ -1,8 +1,9 @@
-//! A worker whose polls for activities the server refuses and then takes again. The activities'
-//! worker rides a refused poll out, so its run does not fail, and it runs what waits once its
-//! polls are taken again. The relay and the holds of `failed_room.rs` serve here, whose fourth
-//! case holds the same of a worker that no update waits on; the made delays are that case's
-//! [`REFUSED`] and the constants below.
+//! A worker whose polls for activities the server refuses. The activities' worker rides a
+//! refused poll out, so its run does not fail: in the first three cases the server takes the
+//! polls again, and the worker runs what waits; in the fourth a signal stops it while they are
+//! refused. The relay and the holds of `failed_room.rs` serve here, whose fourth case holds the
+//! same of a worker that no update waits on; the made delays are that case's [`REFUSED`] and the
+//! constants below.
 
 use super::failed_room::{hold, of, relay, relayed, turn, REFUSED};
 use super::record::read_out;
@@ -251,4 +252,40 @@ async fn a_transfer_beside_refused_polls_of_the_activities_waits_for_their_retur
     assert_eq!(result.answered_by.as_deref(), Some("noor"));
     assert_eq!(case.dashboard(), format!("{DASHBOARD}{}\n", line(&moved)));
     serves_and_stops(&case, worker, "worker").await;
+}
+
+/// How long behind the cut of the link the fourth case sends its signal.
+const SIGNALLED: Duration = Duration::from_secs(3);
+
+/// How long the fourth case gives a stopped worker whose polls are refused to end: the 60
+/// seconds for which the client library sends a refused poll again, the 10 between two of its
+/// tries, and 10 more.
+const STOPPED_REFUSED: Duration = Duration::from_secs(80);
+
+/// A stop while the polls for activities are refused ends the worker, at status 1 with the line
+/// of the failed polls. The relay ends the connection of the activities' worker and refuses each
+/// call on it; 3 seconds on a SIGTERM reaches the worker, which says that it stops. The client
+/// library then hands the worker the error of a refused poll once each poll in its hands has
+/// ended, inside 80 seconds, and the worker's last line is that of the failed polls. Rejects a
+/// stopped worker that keeps a refused poll for as long as the server refuses, which a stop
+/// would not end, and one that ends at status 0 with no line of polls that no server took.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_stop_while_the_polls_for_activities_are_refused_ends_the_worker_with_their_line() {
+    let id = "stopped-refused";
+    let case = Case::without_worker(Some(&request(id, 100, 200)), None).await;
+    let (address, cut, _) = relay();
+    let mut worker = relayed(&case, "worker", address, "sh apply.sh");
+    let (_request, started, _) = case.request();
+    let until = started + Duration::from_secs(60);
+    case.wait_for(&format!("assignments/ada/{id}.md"), until)
+        .await;
+    cut();
+    tokio::time::sleep(SIGNALLED).await;
+    worker.terminate();
+    let ended = worker.wait(Instant::now() + STOPPED_REFUSED).await;
+    let said = case.log("worker");
+    assert_eq!(ended.code(), Some(1), "{said}");
+    let lines = format!("{STOPS}{FAILED_RUN}activity polling failed\n");
+    assert!(said.ends_with(&lines), "{said}");
 }
