@@ -139,20 +139,23 @@ fn item_7_of_the_readme_names_the_calls_and_the_words_that_the_case_runs() {
 /// start, and a page of it names the page behind; the list of what runs holds it, beside the
 /// allocation under its own type, id and queue, and no other; the pollers of the updates' queue
 /// hold the case's worker, by its identity, which is its process id and the host's name, with its
-/// last poll and the build id under test. A cancel request answers `{}`, and the update ends as
-/// cancelled once the owner's answer counts. A termination of a second update answers `{}`, and
+/// last poll and the build id under test. A cancel request answers `{}`, and the update takes it as
+/// its request's deadline: ahead of the duty's deadline and with no answer it fails at its
+/// assignment and ends by its reply, `request` ends at status 1, and the engine reads the update
+/// completed. A termination of a second update answers `{}`, and
 /// that update reads terminated. A third, which ends by its reply of a failed result, reads
 /// completed, and the list of what runs then holds the allocation alone. A further namespace is
 /// registered by its name and a retention, and the engine describes it. Rejects a port other than
 /// two above the server's, a server that lacks one of the seven calls or lists a workflow that
-/// has ended among those that run, and a worker whose polls name another build or none, or whose
+/// has ended among those that run, a cancel request that ends the update with no reply or leaves
+/// it to a deadline, and a worker whose polls name another build or none, or whose
 /// identity is another than its process id and the host's name.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn each_call_that_the_readme_names_reads_or_ends_an_update_at_the_engine() {
     let id = "engine-reads";
     let case = Case::new(Some(&request(id, 60, 120)), None).await;
-    let (_, deadline) = case.deadlines();
+    let (duty, deadline) = case.deadlines();
     let (mut first, started, _) = case.request();
     let until = started + deadline;
     case.dir.write("limits.json", &limits("engine", (2, 2, 60)));
@@ -172,9 +175,9 @@ async fn each_call_that_the_readme_names_reads_or_ends_an_update_at_the_engine()
     assert_eq!(open["taskQueue"], UPDATE[1], "{open}");
     assert_eq!(open["status"], OPEN);
 
-    // The update awaits its answer alone once the task behind the laying's end has completed. A
-    // cancel request that came ahead of that task would end the update with the laying, and the
-    // worker's report of the laying trails the instruction's file.
+    // The update awaits its answer alone once the task behind the laying's end has completed, and
+    // the worker's report of the laying trails the instruction's file. A cancel request that came
+    // ahead of that task would fail the assignment as well, over a laying that is still open.
     let begins = "EVENT_TYPE_WORKFLOW_EXECUTION_STARTED";
     let settled = |answer: &Value| {
         let events = answer["history"]["events"].as_array()?;
@@ -237,9 +240,10 @@ async fn each_call_that_the_readme_names_reads_or_ends_an_update_at_the_engine()
 
     let cancelled = ask(CANCEL, id, &[]);
     assert_eq!(cancelled, json!({}));
-    assert!(case.answer(id, "ada", until).await.success());
-    assert_eq!(first.wait(until).await.code(), Some(3));
-    assert_eq!(status(id), "WORKFLOW_EXECUTION_STATUS_CANCELED");
+    assert_eq!(first.wait(started + duty).await.code(), Some(1));
+    let result = case.result(id);
+    assert_eq!(result.outcome, Outcome::Failed(Stage::Assignment));
+    assert_eq!(status(id), REPLIED);
 
     let id = "engine-ends";
     let text = request(id, 60, 120).replace("result.json", "second.json");
