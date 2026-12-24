@@ -166,7 +166,7 @@ an empty file at status 0; its own read of the copy comes ahead of the `sh`. The
 five kinds alone: a factory holds the
 kinds that it supplies to its own records, a kind left out of the call is not met by that, and
 any other word, `target compatibility` among them, of which this repository writes no record yet,
-ends the call at status 2. It needs `sh`, `git`, `awk` and `sed`. It reads the clone's annotated
+ends the call at status 2. It needs `sh`, `git` and `awk`. It reads the clone's annotated
 tag and, at one view, the commit at `refs/remotes/origin/main` or at `--ref`, the table, the
 release's `records.tsv` and the records of the kinds asked for, and it reads no working tree and
 no clock. `--platform` is the reader's target, spelled as "The records" gives a row's `platform`,
