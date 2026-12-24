@@ -642,7 +642,7 @@ impl Walk {
         let turned = Record::carried(turned.as_bytes()).expect("the carried form reads");
         assert_eq!(turned.read_out(), self.alloc.read_out());
         let laid = events.iter().filter_map(|event| match event {
-            Event::Laid { lead, retire, .. } => (!retire).then_some((*lead, t)),
+            Event::Laid { lead, retire, ok } => (*ok && !retire).then_some((*lead, t)),
             _ => None,
         });
         self.asks.extend(laid);
