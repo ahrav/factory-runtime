@@ -48,23 +48,32 @@ pub const KILL_MS: u64 = 1;
 /// give the start of the readings.
 pub const METER_MS: u64 = 50;
 
-/// The most a file's change time stands ahead of the wall clock at the change: the kernel stamps a
-/// file on its coarse clock, which moves once a tick, and a kernel of 100 ticks a second, the
-/// slowest that Linux offers on arm64 and amd64, ticks each 10 ms.
-pub const TICK_MS: u64 = 10;
+/// The files' tick, the most that the result of an update open at the recovery's kill may appear
+/// ahead of the kill, past which the run is refused: two ticks of a kernel of 100 ticks a second, the
+/// slowest that Linux offers on arm64 and amd64. A file's change time is the kernel's coarse clock,
+/// which moves at a tick by whole ticks alone, so what is left over of a tick adds to the time since
+/// the last one, and the change time stands under two ticks ahead of the clock itself.
+pub const TICK_MS: u64 = 20;
 
 /// The groups whose CPU time and memory a run reads, in the order of every reading.
 pub const GROUPS: [&str; 3] = ["worker", "server", "database"];
 
-/// The number of arrivals of a window: one each 1/rate seconds from its start, the moments that
-/// stand inside it. The margin keeps a product such as 0.1 · 30 at 3 moments, not 4.
+/// The number of arrivals of a window: the moments of the schedule, by [`send_at`] at the
+/// [`interval`] of `rate`, that stand ahead of the window's end, in whole nanoseconds.
 pub fn arrivals(rate: f64, seconds: u64) -> u64 {
-    (rate * seconds as f64 - 1e-9).ceil().max(0.0) as u64
+    let window = u128::from(seconds) * 1_000_000_000;
+    let count = window.div_ceil(interval(rate).as_nanos());
+    u64::try_from(count).unwrap_or(u64::MAX)
 }
 
-/// The interval between two arrivals at `rate` a second.
+/// The interval between two arrivals at `rate` a second, which is above 0: 1/rate seconds, rounded
+/// up to the whole nanosecond. The quotient is rounded to a float ahead of its ceiling, so one just
+/// above a whole number can reach it as that number; the product of the two, rounded once, tells,
+/// at each interval under 2^53 nanoseconds.
 pub fn interval(rate: f64) -> Duration {
-    Duration::from_secs_f64(1.0 / rate)
+    let nanos = (1e9 / rate).ceil();
+    let short = nanos.mul_add(rate, -1e9) < 0.0;
+    Duration::from_nanos((nanos as u64).saturating_add(u64::from(short)))
 }
 
 /// The moment of the `k`-th send, the first being 0, counted from the run's start.
@@ -252,12 +261,16 @@ pub fn whole(line: &Value, first: Option<&Value>) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether two runs' lines may be compared: each holds its workload's identifier, its scenario and
-/// its parameters, and the three are equal.
+/// Whether two runs' lines may be compared: each holds its workload's identifier, its scenario, its
+/// parameters and its count of started updates, and the four are equal. Two revisions whose rules
+/// of the schedule differ can start another count at one rate, which the other three do not tell.
 pub fn comparable(one: &Value, other: &Value) -> bool {
-    ["workload", "scenario", "parameters"]
+    ["/workload", "/scenario", "/parameters", "/counts/started"]
         .iter()
-        .all(|key| !one[key].is_null() && one[key] == other[key])
+        .all(|at| match (one.pointer(at), other.pointer(at)) {
+            (Some(one), Some(other)) => !one.is_null() && one == other,
+            _ => false,
+        })
 }
 
 /// The reading of one judged figure of a comparison.
@@ -279,8 +292,8 @@ impl Reading {
 }
 
 /// Reads `slower` or `faster` where each arm has at least [`RUNS`] runs, the arms' ranges do not
-/// overlap and their medians differ by more than [`THRESHOLD`] of the base arm's median, by the
-/// side the head's median stands on; else `inconclusive`.
+/// overlap and their medians differ by more than [`THRESHOLD`] of the base arm's median and a
+/// billionth of the greater median, by the side the head's median stands on; else `inconclusive`.
 pub fn judge(head: &[f64], base: &[f64], worse: Worse) -> Reading {
     if head.len() < RUNS || base.len() < RUNS {
         return Reading::Inconclusive;

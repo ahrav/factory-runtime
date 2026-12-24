@@ -87,6 +87,9 @@ step() {
     echo "check.sh: $*" >&2
 }
 
+# setsid would read a first word that starts with - as an option of its own.
+case ${1:-} in -*) fail "the command given starts with -, which no command's name does" ;; esac
+
 # The cleanup's record, each empty until it is set: what the command made or started, the signal
 # it ends by, what it could not remove, and what stood behind its KILL.
 scratch=
@@ -407,8 +410,14 @@ made() (
 
 # Prints at most LOG_BYTES of a log's last lines with the run's password masked, cut behind the
 # mask, and ends the command. The password reaches awk through its environment, which no other
-# user of the host can read.
+# user of the host can read. An entry at the log's name that is no regular file, which a read could
+# wait on, is named and not read.
 fail_log() {
+    if [ ! -f "$2" ] || [ -L "$2" ]; then
+        echo "check.sh: $(basename "$2") is no regular file; its lines are not printed" >&2
+        echo "check.sh: ${*:3}" >&2
+        exit "$1"
+    fi
     echo "check.sh: the last lines of $(basename "$2"):" >&2
     tail -n 40 "$2" 2>&1 | PASSWORD=${STACK_POSTGRES_PASSWORD:-} \
         awk 'ENVIRON["PASSWORD"] != "" { gsub(ENVIRON["PASSWORD"], "<password>") } 1' |
@@ -503,6 +512,9 @@ strace -f -qq --kill-on-exit --seccomp-bpf -y -xx -o /dev/null true >/dev/null 2
 ports=(STACK_POSTGRES_PORT STACK_FRONTEND_PORT STACK_FRONTEND_MEMBERSHIP_PORT STACK_FRONTEND_HTTP_PORT
     STACK_HISTORY_PORT STACK_HISTORY_MEMBERSHIP_PORT STACK_MATCHING_PORT STACK_MATCHING_MEMBERSHIP_PORT
     STACK_WORKER_PORT STACK_WORKER_MEMBERSHIP_PORT)
+# Behind them stand nine for the tests: the listeners of the one server that a stack case starts
+# and stops itself, on two databases of its own. The word `stack` runs no test and takes none.
+[ -n "$serve" ] || ports+=(TESTS_PORT_{1..9})
 step "the ports from $PORT_BASE"
 case $PORT_BASE in
 *[!0-9]* | ??????*) fail "FACTORY_RUNTIME_PORT_BASE is not a port number: $PORT_BASE" ;;
@@ -758,8 +770,8 @@ cluster=$(cd "$scratch/cluster" && pwd -P)
 run pg_ctl -D "$cluster" -l "$scratch/cluster.log" -w -t 60 start >/dev/null ||
     fail_log $? "$scratch/cluster.log" "the cluster did not start"
 
-# 8. The schema of each store, by the archive's own tool. The databases' names are those that
-# stack/temporal.yaml names.
+# 8. The schema of each store, by the archive's own tool, under the names that
+# stack/temporal.yaml reads from the environment.
 step "the schema"
 schema() {
     local database=$1 name=$2 command
@@ -771,8 +783,10 @@ schema() {
             fail_log $? "$scratch/schema.log" "the schema tool failed: $command on $database"
     done
 }
-schema temporal postgresql/v12/temporal
-schema temporal_visibility postgresql/v12/visibility
+STACK_DATABASE=temporal
+STACK_VISIBILITY_DATABASE=temporal_visibility
+schema "$STACK_DATABASE" postgresql/v12/temporal
+schema "$STACK_VISIBILITY_DATABASE" postgresql/v12/visibility
 
 # 9. The server, on stack/temporal.yaml, which takes every port, the user and the password from
 # the environment, so the password stands in no file. LOCALHOST_IP holds the listeners that
@@ -856,14 +870,18 @@ if [ $# -eq 0 ]; then
     export TMPDIR=$tests
     [ -z "$earlier" ] || export FACTORY_RUNTIME_REPLAY_PROGRAM=$scratch/earlier-factory-runtime
 else
-    # setsid would read a first word that starts with - as an option of its own.
-    case $1 in -*) fail "the command $1 starts with -, which no command's name does" ;; esac
-    what="the command $1${2:+ $2}" during="the command $1${2:+ $2}"
+    # The command's own words stand in no line of the script's.
+    what="the command given" during=$what
     export TMPDIR=$scratch
 fi
+# With them stands what a case needs for a server of its own: the directory of the archive's two
+# programs, the first of its nine ports, and the cluster's port, user and password.
 step "$what on 127.0.0.1:$STACK_FRONTEND_PORT, namespace $NAMESPACE"
 TEMPORAL_ADDRESS=127.0.0.1:$STACK_FRONTEND_PORT TEMPORAL_NAMESPACE=$NAMESPACE \
     FACTORY_RUNTIME_SERVER_PID=$server_pid FACTORY_RUNTIME_CLUSTER=$cluster \
+    FACTORY_RUNTIME_SERVER_PROGRAMS=$scratch FACTORY_RUNTIME_SERVER_PORTS=$TESTS_PORT_1 \
+    STACK_POSTGRES_PORT=$STACK_POSTGRES_PORT STACK_POSTGRES_USER=$STACK_POSTGRES_USER \
+    STACK_POSTGRES_PASSWORD=$STACK_POSTGRES_PASSWORD \
     run "$@" || fail_log $? "$scratch/server.log" "$what failed"
 running "$server_pid" "$server_pid_start" ||
     fail_log 1 "$scratch/server.log" "the server ended during $during"
