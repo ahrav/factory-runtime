@@ -353,12 +353,22 @@ async fn an_application_in_a_failed_room_starts_no_applier_behind_its_updates_en
     );
 }
 
+/// The moments at which a relay answered a poll for activities by its refusal, in their order.
+pub(super) type Polls = std::sync::Arc<std::sync::Mutex<Vec<Instant>>>;
+
 /// A relay to the stack's server, with its address: it hands each connection on whole until the
 /// first returned function is called, which ends the connection taken last. The relay answers each
 /// connection behind that itself: every call ends by the status PERMISSION_DENIED, at which the
-/// client library sends a poll again for 60 seconds and then fails it. The second function ends
-/// the connections so answered, and the relay hands each one behind it on whole again.
-pub(super) fn relay() -> (std::net::SocketAddr, impl FnOnce(), impl FnOnce()) {
+/// client library sends a poll again 10 seconds behind each refusal up to 60 seconds behind that
+/// poll's first, and hands the next refusal on. The second function ends the connections so
+/// answered, and the relay hands each one behind it on whole again; it returns that moment. Last
+/// comes the relay's count of the polls for activities that it refused.
+pub(super) fn relay() -> (
+    std::net::SocketAddr,
+    impl FnOnce(),
+    impl FnOnce() -> Instant,
+    Polls,
+) {
     use std::net::{Shutdown, TcpListener, TcpStream};
     let server = factory_runtime::connection::Target::from_env().expect("the server's variables");
     let relay = TcpListener::bind("127.0.0.1:0").expect("a free port");
@@ -369,13 +379,16 @@ pub(super) fn relay() -> (std::net::SocketAddr, impl FnOnce(), impl FnOnce()) {
         Vec::new(),
     )));
     let (taken, healed) = (last.clone(), last.clone());
+    let polls = Polls::default();
+    let counted = polls.clone();
     std::thread::spawn(move || {
         for client in relay.incoming().map_while(Result::ok) {
             let mut last = taken.lock().expect("the last connection");
             let again = |end: &TcpStream| end.try_clone().expect("the connection's other half");
             if last.0 {
                 last.2.push(again(&client));
-                std::thread::spawn(move || refuse(client));
+                let polls = counted.clone();
+                std::thread::spawn(move || refuse(client, &polls));
                 continue;
             }
             let server = TcpStream::connect(&server.address).expect("the server");
@@ -405,8 +418,9 @@ pub(super) fn relay() -> (std::net::SocketAddr, impl FnOnce(), impl FnOnce()) {
             // One that the worker has closed is ended already.
             let _ = refused.shutdown(Shutdown::Both);
         }
+        Instant::now()
     };
-    (address, cut, heal)
+    (address, cut, heal, polls)
 }
 
 /// Starts a worker of the case, the process `name`, that reaches the server at `address`, a
@@ -425,8 +439,18 @@ pub(super) fn relayed(case: &Case, name: &str, address: std::net::SocketAddr) ->
     Process::start(Path::new("env"), name, dir, &case.namespace, &serve)
 }
 
-/// Answers each call of `client`, a connection of HTTP/2, by `:status: 200` and `grpc-status: 7`.
-fn refuse(mut client: std::net::TcpStream) -> std::io::Result<()> {
+/// The path of a poll for activities as the client library's HTTP/2 writes it among a call's
+/// headers, a string in the Huffman code of HPACK (RFC 7541, section 5.2 and Appendix B): the
+/// byte of that code's flag and the length 51, and the 51 bytes that the code makes of
+/// `/temporal.api.workflowservice.v1.WorkflowService/PollActivityTaskQueue`. A library that wrote
+/// the path otherwise would have the relay count no poll, which ends a case at [`refused`].
+const ACTIVITY_POLL: &[u8] = b"\xb3\x61\x25\xa6\xb3\xd8\x3a\x17\x1d\x66\x5f\xc1\xec\xeb\x2d\x07\
+    \xf0\x82\xd9\xdc\xc4\x2a\xfd\xc2\xbf\x23\xd9\xd6\x5a\x0f\xe3\x71\x6c\xee\x62\x15\x8d\x67\xa2\
+    \x88\x48\x93\x77\x32\x7d\x6f\x1a\x3a\xec\xb4\xb6\x97";
+
+/// Answers each call of `client`, a connection of HTTP/2, by `:status: 200` and `grpc-status: 7`,
+/// and counts in `polls` each poll for activities so answered.
+fn refuse(mut client: std::net::TcpStream, polls: &Polls) -> std::io::Result<()> {
     use std::io::{Read, Write};
     client.read_exact(&mut [0; 24])?;
     client.write_all(b"\0\0\0\x04\0\0\0\0\0")?;
@@ -445,6 +469,11 @@ fn refuse(mut client: std::net::TcpStream) -> std::io::Result<()> {
                     b"\x88\0\x0bgrpc-status\x017",
                 ];
                 client.write_all(&ends.concat())?;
+                let mut heads = body.windows(ACTIVITY_POLL.len());
+                if heads.any(|head| head == ACTIVITY_POLL) {
+                    let mut polls = polls.lock().expect("the refused polls");
+                    polls.push(Instant::now());
+                }
             }
             [4, 0] => client.write_all(b"\0\0\0\x04\x01\0\0\0\0")?,
             [6, 0] => client.write_all(&[b"\0\0\x08\x06\x01\0\0\0\0", &body[..]].concat())?,
@@ -453,15 +482,46 @@ fn refuse(mut client: std::net::TcpStream) -> std::io::Result<()> {
     }
 }
 
-/// How long the fourth case has the activities' polls refused: the 60 seconds in which the client
-/// library sends each again, the 10 between two of its tries, and 10 more. A case that hands the
-/// link on again there and later stops its worker at status 0 counts on that moment: each poll is
-/// then inside its second 60 seconds, so none stands in a pause whose error a stop would hand
-/// over.
-pub(super) const REFUSED: Duration = Duration::from_secs(80);
+/// How long behind a poll's first refusal the client library still sends that poll again.
+const SENT_AGAIN: Duration = Duration::from_secs(60);
 
-/// How long the fourth case watches the worker behind the held laying's turn.
-const SERVED_ON: Duration = Duration::from_secs(5);
+/// The bound of [`refused`], a case's own: twice those 60 seconds.
+const REFUSED: Duration = Duration::from_secs(120);
+
+/// Waits until the relay's count shows a refusal that outlasts the client library's sends of one
+/// poll: a poll for activities refused 60 seconds or more behind the first one refused, and one
+/// more behind it. The refusals then span the time across which the client sends a refused poll
+/// again, and a refused poll stands behind them. Fails the case where `worker` ends first or the
+/// count shows no such state inside [`REFUSED`], and says what the relay counted.
+pub(super) async fn refused(polls: &Polls, worker: &mut Process) {
+    let until = Instant::now() + REFUSED;
+    loop {
+        let seen = polls.lock().expect("the refused polls").clone();
+        let late = |at: &&Instant| at.duration_since(seen[0]) >= SENT_AGAIN;
+        let late = seen.iter().filter(late).count();
+        if late > 1 {
+            return;
+        }
+        let ended = worker.child.try_wait().expect("look at the worker");
+        assert!(
+            ended.is_none() && Instant::now() < until,
+            "the relay refused {} polls for activities, {late} of them 60 seconds or more behind \
+             the first, where the case waits for 2 such: the worker ended ({ended:?}) or the \
+             bound of {REFUSED:?} passed",
+            seen.len()
+        );
+        tokio::time::sleep(POLL).await;
+    }
+}
+
+/// The poller's longest pause behind a refusal that the client handed on, 10 seconds and a fifth,
+/// and 1 more: so long behind the moment at which a relay hands the link on again, no poll stands
+/// in a pause whose refusal a stop would hand the worker, and a stop there ends at status 0.
+pub(super) const PAUSED: Duration = Duration::from_secs(13);
+
+/// How long the fourth case watches the worker behind the held laying's turn, and the case of a
+/// stop in `healed_link.rs` behind its relay's count.
+pub(super) const SERVED_ON: Duration = Duration::from_secs(5);
 
 /// How long the fourth case gives a worker whose polls are taken again to lay a waiting
 /// instruction: the 10 seconds that the client library leaves behind a poll's last refusal before
@@ -473,10 +533,12 @@ const TAKEN_AGAIN: Duration = Duration::from_secs(20);
 /// says no line of a stop, its rooms serve on, and it runs what waits once the server takes its
 /// polls again. The worker reaches the server by a relay, which refuses each call of the
 /// connection opened last, the one of the activities' worker, while a laying waits for its turn.
-/// 80 seconds on, past the 60 seconds in which the client library sends a refused poll again, the
+/// Once the relay's count shows refusals across the 60 seconds in which the client library sends
+/// a refused poll again, and one poll behind them ([`refused`]), the
 /// rooms serve a new update up to its laying, which no poll takes. The held laying then has its
 /// turn, and 5 seconds on the worker still runs and the new laying still waits. The relay hands
-/// the connection on again, the worker lays the new update's instruction itself, and at a SIGTERM
+/// the connection on again, the worker lays the new update's instruction itself, and at a SIGTERM,
+/// 13 seconds behind that moment or later ([`PAUSED`]),
 /// it ends at status 0. Rejects a worker whose run of the activities fails over refused polls:
 /// its process ends at status 1 behind the held laying, and a poll of it that the server takes
 /// again brings its attempt to no code.
@@ -486,12 +548,12 @@ async fn a_worker_whose_polls_for_activities_are_refused_serves_on_and_runs_what
     let id = "refused-polls";
     let case = Case::without_worker(Some(&request(id, 100, 200)), None).await;
     let held = turn(&case, "ada");
-    let (address, cut, heal) = relay();
+    let (address, cut, heal, polls) = relay();
     let mut worker = relayed(&case, "worker", address);
     let until = Instant::now() + Duration::from_secs(20);
     hold(&case, &format!("{id}-held"), &["ada"], until).await;
     cut();
-    tokio::time::sleep(REFUSED).await;
+    refused(&polls, &mut worker).await;
 
     let late = format!("{id}-late");
     case.start_carried(&late, &of("bea", &late)).await;
@@ -512,12 +574,13 @@ async fn a_worker_whose_polls_for_activities_are_refused_serves_on_and_runs_what
     assert!(!said.contains("the worker stop"), "{said}");
     assert_eq!(attempt(&case, &late, assign).await, Some((1, false)));
 
-    heal();
+    let healed = heal();
     case.wait_for(
         &format!("assignments/bea/{late}.md"),
         Instant::now() + TAKEN_AGAIN,
     )
     .await;
+    tokio::time::sleep_until((healed + PAUSED).into()).await;
     worker.terminate();
     let ended = worker.wait(Instant::now() + Duration::from_secs(30)).await;
     assert_eq!(ended.code(), Some(0), "{}", case.log("worker"));

@@ -2,10 +2,12 @@
 //! refused poll out while it serves, so its run does not fail: in the first three cases the
 //! server takes the polls again, and the worker runs what waits; in the fourth a signal stops it
 //! while they are refused, and its run fails there. The relay and the holds of `failed_room.rs`
-//! serve here, whose fourth case holds the same where the laying of a new update waits; the made
-//! delays are that case's [`REFUSED`] and the constants below.
+//! serve here, whose fourth case holds the same where the laying of a new update waits. No case
+//! counts the seconds of the refusal: each waits by [`refused`] until the relay's count of the
+//! refused polls for activities shows the refusal past the client library's 60 seconds. The made
+//! delays are that file's [`SERVED_ON`] and [`PAUSED`] and the constants below.
 
-use super::failed_room::{hold, of, relay, relayed, turn, REFUSED};
+use super::failed_room::{hold, of, refused, relay, relayed, turn, PAUSED, SERVED_ON};
 use super::record::read_out;
 use super::signals::{attempt, completes_polls};
 use super::*;
@@ -27,9 +29,11 @@ const STOPPED: Duration = Duration::from_secs(30);
 /// What the worker says once, last, where a run of one of its workers failed.
 const FAILED_RUN: &str = "factory-runtime: the worker stopped: ";
 
-/// Holds that the worker `worker` of the case still runs and has said no line of a failed run,
-/// then stops it by SIGTERM and holds that it ends at status 0.
-async fn serves_and_stops(case: &Case, mut worker: Process, name: &str) {
+/// Waits until [`PAUSED`] has passed behind `healed`, the moment at which the relay handed the
+/// link on again, holds that the worker `worker` of the case still runs and has said no line of a
+/// failed run, then stops it by SIGTERM and holds that it ends at status 0.
+async fn serves_and_stops(case: &Case, mut worker: Process, name: &str, healed: Instant) {
+    tokio::time::sleep_until((healed + PAUSED).into()).await;
     let ended = worker.child.try_wait().expect("look at the worker");
     let said = case.log(name);
     assert_eq!(ended, None, "the worker ended over refused polls: {said}");
@@ -44,8 +48,9 @@ async fn serves_and_stops(case: &Case, mut worker: Process, name: &str) {
 ///
 /// The worker, which reaches the server by a relay, lays the instructions of 4 updates for `bea`
 /// and holds a laying for `ada` open. That laying's update is ended, so the engine has no further
-/// attempt of it. The relay refuses the activities' connection for 80 seconds, past the 60
-/// seconds in which the client library sends a refused poll again. The 4 updates are answered:
+/// attempt of it. The relay refuses each call of the activities' connection until its count shows
+/// refusals across the 60 seconds in which the client library sends a refused poll again, and
+/// one poll behind them ([`refused`]). The 4 updates are answered:
 /// the rooms take each answer and schedule its application, which waits. The relay hands the
 /// connection on again, and with no second worker each of the 4 updates completes, its applier
 /// run: the worker took each application and ran it. The worker still runs, has said no line of
@@ -62,8 +67,8 @@ async fn a_failed_worker_of_the_activities_takes_no_attempt_once_its_polls_are_t
     let id = "healed-link";
     let case = Case::without_worker(Some(&request(id, 100, 200)), None).await;
     let held = turn(&case, "ada");
-    let (address, cut, heal) = relay();
-    let worker = relayed(&case, "worker", address);
+    let (address, cut, heal, polls) = relay();
+    let mut worker = relayed(&case, "worker", address);
     let until = Instant::now() + Duration::from_secs(40);
     let asked: Vec<String> = (0..ASKED).map(|n| format!("{id}-asked-{n}")).collect();
     for asked in &asked {
@@ -81,7 +86,7 @@ async fn a_failed_worker_of_the_activities_takes_no_attempt_once_its_polls_are_t
     let ended = kept.terminate(WorkflowTerminateOptions::default()).await;
     ended.expect("the server ends the held laying's update");
     cut();
-    tokio::time::sleep(REFUSED).await;
+    refused(&polls, &mut worker).await;
 
     let apply = ActivityDefinition::name(&Activities::apply);
     let until = Instant::now() + Duration::from_secs(10);
@@ -93,7 +98,7 @@ async fn a_failed_worker_of_the_activities_takes_no_attempt_once_its_polls_are_t
             tokio::time::sleep(POLL).await;
         }
     }
-    heal();
+    let healed = heal();
     let until = Instant::now() + ENDED;
     let mut open: Vec<&String> = asked.iter().collect();
     while !open.is_empty() && Instant::now() < until {
@@ -126,7 +131,7 @@ async fn a_failed_worker_of_the_activities_takes_no_attempt_once_its_polls_are_t
         case.log("worker")
     );
     drop(held);
-    serves_and_stops(&case, worker, "worker").await;
+    serves_and_stops(&case, worker, "worker", healed).await;
 }
 
 /// A made applier: an application, whose instruction states a change, records its start and
@@ -148,8 +153,8 @@ const LET_GO: Duration = Duration::from_secs(8);
 /// lost. The case holds the application's applier; a relay ends the connection of the activities'
 /// worker and refuses each call on it. 8 seconds behind the cut the applier goes on and changes
 /// the target; the worker's report of it is refused, and the engine ends the attempt at its
-/// heartbeat timeout, so the read that decides waits for a poll, untaken 80 seconds behind the
-/// cut. Then the
+/// heartbeat timeout, so the read that decides waits for a poll, untaken once the relay's count
+/// shows the refusal past the client library's 60 seconds ([`refused`]). Then the
 /// relay hands the connection on again: the worker itself reads the target and carries the update
 /// to `completed`, the change made once by one applier, and `request` ends at status 0; the
 /// record reads the application `unknown`, by its missed heartbeat, and the read as having found
@@ -163,8 +168,8 @@ const LET_GO: Duration = Duration::from_secs(8);
 async fn a_cut_link_of_the_activities_over_an_open_application_loses_no_update() {
     let id = "cut-link";
     let case = Case::without_worker(Some(&request(id, 100, 200)), Some(GATED_APPLIER)).await;
-    let (address, cut, heal) = relay();
-    let worker = relayed(&case, "worker", address);
+    let (address, cut, heal, polls) = relay();
+    let mut worker = relayed(&case, "worker", address);
     let (mut request, started, _) = case.request();
     let until = started + Duration::from_secs(60);
     case.wait_for(&format!("assignments/ada/{id}.md"), until)
@@ -172,14 +177,13 @@ async fn a_cut_link_of_the_activities_over_an_open_application_loses_no_update()
     assert!(case.answer(id, "ada", until).await.success());
     case.wait_for("applications.log", until).await;
     cut();
-    let refused = Instant::now();
     tokio::time::sleep(LET_GO).await;
     case.dir.write("go-apply", "");
-    tokio::time::sleep((refused + REFUSED).saturating_duration_since(Instant::now())).await;
+    refused(&polls, &mut worker).await;
     // The application's report was refused: the engine ended its attempt, and the read waits.
     let verify = ActivityDefinition::name(&Activities::verify);
     assert_eq!(attempt(&case, id, verify).await, Some((1, false)));
-    heal();
+    let healed = heal();
 
     let status = request.wait(started + Duration::from_secs(215)).await;
     println!("{id}: the worker said: {}", case.log("worker"));
@@ -202,7 +206,7 @@ async fn a_cut_link_of_the_activities_over_an_open_application_loses_no_update()
     assert_eq!(applied["reason"], "it missed its heartbeat");
     assert_eq!(read["kind"], "verify", "{}", out["actions"]);
     assert_eq!(read["found"], "present", "{}", out["actions"]);
-    serves_and_stops(&case, worker, "worker").await;
+    serves_and_stops(&case, worker, "worker", healed).await;
 }
 
 /// A transfer beside refused polls of the activities' worker, whose rooms serve on: the rooms
@@ -220,8 +224,8 @@ async fn a_cut_link_of_the_activities_over_an_open_application_loses_no_update()
 async fn a_transfer_beside_refused_polls_of_the_activities_waits_for_their_return() {
     let id = "moving-duty";
     let case = Case::without_worker(Some(&request(id, 300, 400)), None).await;
-    let (address, cut, heal) = relay();
-    let worker = relayed(&case, "worker", address);
+    let (address, cut, heal, polls) = relay();
+    let mut worker = relayed(&case, "worker", address);
     let until = Instant::now() + Duration::from_secs(30);
     let moved = format!("{id}-moved");
     let text = request(&moved, 300, 400)
@@ -231,7 +235,7 @@ async fn a_transfer_beside_refused_polls_of_the_activities_waits_for_their_retur
     case.wait_for(&format!("assignments/bea/{moved}.md"), until)
         .await;
     cut();
-    tokio::time::sleep(REFUSED).await;
+    refused(&polls, &mut worker).await;
 
     let until = Instant::now() + Duration::from_secs(30);
     let status = case.transfer(&moved, "noor", 1).wait(until).await;
@@ -267,7 +271,7 @@ async fn a_transfer_beside_refused_polls_of_the_activities_waits_for_their_retur
     let refused = |n: usize| out["answers"][n]["verdict"] == "refused";
     assert!(refused(0) && refused(1), "{}", out["answers"]);
 
-    heal();
+    let healed = heal();
     let until = Instant::now() + Duration::from_secs(60);
     case.wait_for(&format!("assignments/noor/{moved}.md"), until)
         .await;
@@ -280,23 +284,26 @@ async fn a_transfer_beside_refused_polls_of_the_activities_waits_for_their_retur
     assert_eq!(result.outcome, Outcome::Completed);
     assert_eq!(result.answered_by.as_deref(), Some("noor"));
     assert_eq!(case.dashboard(), format!("{DASHBOARD}{}\n", line(&moved)));
-    serves_and_stops(&case, worker, "worker").await;
+    serves_and_stops(&case, worker, "worker", healed).await;
 }
 
-/// How long the fourth case gives its stopped worker to end: with each poll refused at once,
-/// its 60 seconds of tries began inside 5 seconds of the signal's 80, so the first of them ends
-/// 45 seconds behind the signal or sooner, with 35 more. It bounds this case alone: a stopped
+/// How long the fourth case gives its stopped worker to end: a refused poll that the client
+/// library still sends again at the signal is handed on at its first refusal later than 60
+/// seconds behind its first, which comes 10 seconds behind the last one inside them, so inside
+/// 70 seconds of the signal; and 10 more. It bounds this case alone: a stopped
 /// worker also waits for the commands it runs, of which this one runs none.
 const STOPPED_REFUSED: Duration = Duration::from_secs(80);
 
 /// A stop while the polls for activities are refused ends the worker at status 1 with the line
 /// of the failed polls, on a server with the key `frontend.enableCancelWorkerPollsOnShutdown`,
 /// which the case reads of its namespace. The relay ends the connection of the activities' worker
-/// and refuses each call on it. 80 seconds on, past the 60 for which the client library sends a
-/// refused poll again, the worker still runs, and a SIGTERM reaches it: it says that it stops,
+/// and refuses each call on it. Once its count shows refusals across the 60 seconds in which the
+/// client library sends a refused poll again, and one poll behind them ([`refused`]), and 5
+/// seconds on, the worker still runs, and a SIGTERM reaches it: it says that it stops,
 /// the client library hands it the error of the first refused poll that ends, and its last line
 /// is that of the failed polls, inside 80 seconds of the signal. Rejects a worker whose run
-/// fails over the refused polls ahead of any signal, which has ended by then with no line of a
+/// fails over the refused polls ahead of any signal, which has ended inside those 5 seconds with
+/// no line of a
 /// stop; a stopped worker that keeps a refused poll for as long as the server refuses, which a
 /// stop would not end; and one that ends at status 0 with no line of polls that no server took.
 #[tokio::test]
@@ -309,14 +316,15 @@ async fn a_stop_while_the_polls_for_activities_are_refused_ends_the_worker_with_
         "the namespace does not report worker_poll_complete_on_shutdown, the server's key \
          frontend.enableCancelWorkerPollsOnShutdown, under which this end holds"
     );
-    let (address, cut, _) = relay();
+    let (address, cut, _, polls) = relay();
     let mut worker = relayed(&case, "worker", address);
     let (_request, started, _) = case.request();
     let until = started + Duration::from_secs(60);
     case.wait_for(&format!("assignments/ada/{id}.md"), until)
         .await;
     cut();
-    tokio::time::sleep(REFUSED).await;
+    refused(&polls, &mut worker).await;
+    tokio::time::sleep(SERVED_ON).await;
     let ended = worker.child.try_wait().expect("look at the worker");
     let said = case.log("worker");
     assert_eq!(ended, None, "the worker ended over refused polls: {said}");
