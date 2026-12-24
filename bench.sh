@@ -15,6 +15,10 @@ unset TAR_OPTIONS
 # where the script is called by a relative path, into a directory of that name under one of
 # its parts, whose check.sh would then run.
 unset CDPATH
+# Clearing inherited git paths lets git find the repository from the tree itself, as in
+# ./check.sh: a GIT_DIR of the caller's would name the repository whose commit is laid and built.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_COMMON_DIR GIT_SHALLOW_FILE \
+    GIT_GRAFT_FILE
 # Replacement refs are off, as in ./check.sh, so git archives the commit that the report names.
 export GIT_NO_REPLACE_OBJECTS=1
 
