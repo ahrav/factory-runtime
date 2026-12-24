@@ -782,10 +782,12 @@ impl Record {
         let moves: Vec<Move> = moves.map(|m| m.change.clone()).collect();
         // The view counts a name over every key: more than the key's own duties and moves hold is
         // another key's.
+        let mut own: BTreeMap<&String, u64> = place.held.iter().map(|(n, &c)| (n, c)).collect();
+        for name in moves.iter().flat_map(|m| [&m.from, &m.to]) {
+            *own.entry(name).or_default() += 1;
+        }
         let elsewhere = |name: &&String| {
-            let held = place.held.get(*name).copied().unwrap_or(0);
-            let named = moves.iter().flat_map(|m| [&m.from, &m.to]);
-            let own = held + named.filter(|n| n == name).count() as u64;
+            let own = own.get(name).copied().unwrap_or(0);
             self.view.names.get(*name).is_some_and(|&all| all > own)
         };
         let others: Vec<String> = (leads.iter())
@@ -1449,6 +1451,26 @@ mod tests {
         }
     }
 
+    /// How many moves of `record` go toward each name in each key, tallied from the moves alone.
+    fn toward(record: &Record) -> BTreeMap<(&str, &str, &str), u64> {
+        let mut toward = BTreeMap::new();
+        for m in record.moves() {
+            let target = (&*m.scope, &*m.responsibility, &*m.change.to);
+            *toward.entry(target).or_default() += 1;
+        }
+        toward
+    }
+
+    /// The same as the view of `record` kept it.
+    fn kept_toward(record: &Record) -> BTreeMap<(&str, &str, &str), u64> {
+        let places = record.view.places.iter();
+        let counts = places.flat_map(|(key, place)| {
+            let counts = place.toward.iter();
+            counts.map(|(name, &count)| ((&*key.0, &*key.1, &**name), count))
+        });
+        counts.collect()
+    }
+
     const KEYS: [(&str, &str); 4] = [("s", "a"), ("s", "b"), ("t", "a"), ("u", "c")];
     const NAMES: [&str; 5] = ["ada", "kay", "lin", "n1", "n2"];
     const STATES: [WorkState; 4] = [
@@ -1654,6 +1676,11 @@ mod tests {
                 for (what, met) in met(&record, at < last) {
                     *tasks.entry(what).or_default() += u64::from(met);
                 }
+                assert_eq!(
+                    kept_toward(&record),
+                    toward(&record),
+                    "walk {walk}, task {step}"
+                );
                 if step % 37 == 36 {
                     let text = record.carry().to_string();
                     record = Record::carried(text.as_bytes()).expect("the carried form reads");
@@ -1663,5 +1690,43 @@ mod tests {
             }
         }
         assert!(tasks.values().all(|&met| met > 0), "{tasks:?}");
+    }
+
+    /// A duty told again, under a higher number, at another key and a later `closes_by`: a task at
+    /// the first `closes_by` leaves it standing, and `ada` leads the second key alone. Behind each
+    /// of the three tasks the record is the whole task's and the view is one made anew. Rejects a
+    /// view that takes the earlier summary's entries out by the later one's key or deadline.
+    #[test]
+    fn a_duty_told_again_at_another_key_and_deadline_leaves_nothing_behind() {
+        let told = |number, (scope, responsibility): (&str, &str), closes| Summary {
+            request: "duty-0".to_owned(),
+            number,
+            scope: scope.to_owned(),
+            responsibility: responsibility.to_owned(),
+            accepted_at: moment(0),
+            closes_by: moment(closes),
+            holder: Some("ada".to_owned()),
+            authority_version: 1,
+            cause: None,
+            successor: None,
+            state: "held".to_owned(),
+            work_state: Some(WorkState::Idle),
+            may_move: true,
+        };
+        let (first, second) = (told(1, KEYS[0], 10), told(2, KEYS[1], 20));
+        let (mut record, mut whole) = (Record::default(), Record::default());
+        for (events, seconds, stands, key) in [
+            (vec![Event::Tell(first.clone())], 1, &first, KEYS[0]),
+            (vec![Event::Tell(second.clone())], 2, &second, KEYS[1]),
+            (vec![], 10, &second, KEYS[1]),
+        ] {
+            record = task(record, events.clone(), moment(seconds));
+            whole = whole.task_whole(events, moment(seconds));
+            assert_eq!(record.duties.values().collect::<Vec<_>>(), [stands]);
+            let led: Vec<Key> = record.leads().map(Lead::key).collect();
+            assert_eq!(led.iter().map(spelled).collect::<Vec<_>>(), [key]);
+            assert_eq!(record, whole, "at {seconds}");
+            assert_eq!(record.view, anew(&record), "at {seconds}");
+        }
     }
 }
