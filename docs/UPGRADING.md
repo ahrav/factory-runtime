@@ -305,11 +305,13 @@ From the present build to the next one:
    the stop.
 
 3. Ahead of this stop the factory takes each read-out of a closed duty that it needs under the
-   present build, by `record`, which writes the record of each update that a worker of that build
-   replays. `export`, where that build has it, which v0.1.0 has not, writes the same record with its
-   files as a checkpoint, and only at a safe pause, which the README's "The export of a checkpoint"
-   states for a closed duty. Where the present build is v0.1.0, this holds for every duty that a
-   transfer moved.
+   present build, by `record`; where that build is v0.1.0, every duty that a transfer moved is among
+   them. `record` asks for one update by its id and writes the read-out that the worker returns; a
+   history that replays can still give one above the cap, which the command refuses (README, "The
+   record"). `export`, where that build has it, which v0.1.0 has not, asks by the same question and
+   writes the same record with its files as a checkpoint, only at a safe pause, which the README's
+   "The export of a checkpoint" states for a closed duty. So the factory holds each file it needs
+   ahead of the stop.
    On the stack that v0.1.0's `./check.sh stack` serves this is the last moment for any: step 4
    replaces that stack, every history of its namespace goes with it, and neither a read-out nor
    the rollback brings one back, so a factory that needs the histories stops the move here.
