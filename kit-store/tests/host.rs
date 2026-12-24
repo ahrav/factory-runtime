@@ -2532,9 +2532,42 @@ fn nothing_that_a_campaigns_test_started_writes_over_the_way_back() {
     assert_eq!(whole.read("late"), "absent");
 }
 
+/// Joins the made campaign again with no link, so that the store sees each of its jobs.
+fn without_links(host: &Host) {
+    host.top(&["leave", "made", "tool"], 0);
+    let file = host.dir.join("made.json");
+    let mut join: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    join["links"] = json!([]);
+    fs::write(&file, join.to_string()).unwrap();
+    host.top(&["join", &host.path("made.json")], 0);
+}
+
+/// The trees of a join behind twelve releases inside an hour: ten that nothing needs, the one in use
+/// and the one before it.
+fn trees_of_twelve(host: &Host) -> usize {
+    for n in 1..13 {
+        host.ship(&format!("echo release {n} \"$@\""));
+        host.pass();
+    }
+    host.releases()
+}
+
+#[test]
+fn the_count_takes_no_tree_of_a_join_with_links_ahead_of_its_time() {
+    assert_eq!(trees_of_twelve(&Host::new()), 12);
+}
+
+#[test]
+fn the_count_bounds_the_unneeded_trees_of_a_join_without_links_at_eight() {
+    let host = Host::new();
+    without_links(&host);
+    assert_eq!(trees_of_twelve(&host), 10);
+}
+
 #[test]
 fn more_unneeded_releases_than_the_bound_go_ahead_of_their_time_the_oldest_first() {
     let host = Host::new();
+    without_links(&host);
     let path = host.dir.join("store/config.json");
     let mut config: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     assert_eq!(config["most"], 8);

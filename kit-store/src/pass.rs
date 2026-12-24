@@ -524,7 +524,14 @@ fn tidy(top: &Top, config: &Config, joins: &[Laid], state: &mut State) -> Res<()
         let programs = [top.program(), top.previous()];
         let own = programs.iter().filter_map(|p| digest_of(p)).collect();
         let store = top.store(&join.campaign, &join.kit);
-        match deployment::clean(&store, &own, keep) {
+        // A job that a link started leaves no trace of its release. No count takes a tree of such a
+        // join ahead of its time, as behind a leave.
+        let most = if join.links.is_empty() {
+            keep.most
+        } else {
+            usize::MAX
+        };
+        match deployment::clean(&store, &own, deployment::Keep { most, ..keep }) {
             Ok(cleaned) => {
                 state.removed.extend(cleaned.removed);
                 state.kept.extend(cleaned.kept);

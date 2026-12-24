@@ -25,7 +25,8 @@ pub struct Config {
     pub keep_hours: u64,
     pub keep: usize,
     /// Each revision of a campaign is a whole tree, so beyond this number the oldest unneeded one goes
-    /// ahead of its time.
+    /// ahead of its time. A join with links is not held to it: the store sees no job that a link
+    /// started.
     #[serde(default = "most")]
     pub most: usize,
     /// False in a made store that changes nothing of the login.
