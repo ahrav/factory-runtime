@@ -57,7 +57,14 @@ record
 (`a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named`).
 
 A text reads in as a record only where the record it builds reads out equal to that text byte
-for byte (`a_text_that_no_record_reads_out_as_is_refused`). Beside that comparison the read-in
+for byte (`a_text_that_no_record_reads_out_as_is_refused`). A read-out that leaves entries out
+under its cap, which its member `left_out` states, is refused by that member ahead of any other,
+since a checkpoint needs the whole record. `export` of such a record ends with those words, and
+`next` and `resume` refuse with them a set that holds one, `resume` ahead of any connection and
+with nothing started
+(`the_read_in_refuses_a_read_out_that_leaves_entries_out` of `tests/read_out.rs`;
+`resume::a_resume_refuses_by_the_callers_files_ahead_of_any_connection`, by `resume`; no case runs
+`export` or `next` over one). Beside that comparison the read-in
 holds each entry to the others, and refuses a text by the field where one does not hold:
 
 - `versions`: the first is the one of the request's pair at the acceptance or, for a request
@@ -309,7 +316,8 @@ Each item that a checkpoint carries stands in `record.json`, in the fields below
   and `actions`, each with its `outcome`
   (`a_record_outside_a_safe_pause_is_refused_with_the_open_item_named`).
 - The retries: each install, application and read of the verifier is one entry of `actions`
-  and one engine attempt, three of each kind under a version at most, a read counted behind the
+  and at most one engine attempt, none where a later step of the same task ended the entry, as a
+  further version does an install's, and none for the application that a resume enters; three of each kind under a version at most, a read counted behind the
   latest application, and one install and one read under the close's version (issue 30's D5;
   in `tests/transitions.rs`, `every_order_of_the_ends_behind_the_counted_answer_holds_the_rules`;
   `each_kind_of_issue_30s_entries_reads_in_as_its_history_writes_it`); behind a failed one the
@@ -874,10 +882,13 @@ under this build, whose reader refuses each
 (`resume::an_update_starts_from_one_of_two_objects_and_nothing_else`, for the refusals). An update
 that a build of the earlier names started reaches no worker of this build.
 
-A record whose answer holds more than 1,048,576 bytes is refused to every reader. Where a
-checkpoint stands so near that bound that what the resume writes passes it, the install returns,
-`resume` ends at status 3 and `record` is refused, while the duty itself goes on (no case shows
-it).
+A record whose answer would hold more than 1,048,576 bytes reads out with its oldest entries left
+out, and `resume` takes the whole record alone. Where a checkpoint stands so near that bound that
+what the resume writes passes it, the install returns and `resume` ends at status 3, while the
+duty itself goes on. `record` then writes the record with `left_out`, and its newest entries say
+whether that install returned. `export` refuses that duty from then on, so it has no further
+checkpoint (`resume::a_read_out_with_no_outcome_of_the_raise_is_no_refusal`, for the read-out that
+`resume` passes over; no case shows the rest).
 
 Status 0 of an open duty means that the record's read-out showed the version this resume raised,
 by its number, with its install returned, for a late duty the close's. It is an observation and no

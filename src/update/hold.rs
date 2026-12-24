@@ -149,7 +149,7 @@ pub(crate) fn release(request: &Request) -> Result<(), FormatError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::update::recorder;
+    use crate::update::{child, recorder};
     use std::path::PathBuf;
     use std::sync::{Arc, Barrier};
 
@@ -503,7 +503,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let sides = ["missing", "standing", "held"];
         let owners = || fs::Permissions::from_mode(0o600);
-        if let Some(root) = std::env::var_os("FACTORY_RUNTIME_CHILD") {
+        if let Some(root) = child::root() {
             let root = Path::new(&root);
             let found = sides.map(|side| {
                 let request = Request::read(&root.join(side).join("request.json")).unwrap();
@@ -535,17 +535,10 @@ mod tests {
             }
             fs::create_dir_all(root.join("standing/x/y")).unwrap();
             fs::create_dir_all(root.join("held/x/y/holds")).unwrap();
-            let child = std::process::Command::new("sh")
-                .args(["-c", &format!(r#"umask {umask} && exec "$@""#), "sh"])
-                .arg(std::env::current_exe().unwrap())
-                .args(["--exact", &format!("update::hold::tests::{name}")])
-                .env("FACTORY_RUNTIME_CHILD", &root)
-                .output()
-                .unwrap();
+            let child = child::run(module_path!(), name, umask, &root);
             let found = fs::read_to_string(root.join("found"));
             fs::remove_dir_all(&root).unwrap();
-            let report = String::from_utf8_lossy(&child.stdout);
-            assert!(report.contains("ok. 1 passed"), "{umask}: {child:?}");
+            assert!(child::ran_once(&child), "{umask}: {child:?}");
             let refused = |place: &str, mode: &str, lacks: &str| {
                 format!(
                     "{}: refused ahead of its creation: the mode {mode} lacks the owner bits \
