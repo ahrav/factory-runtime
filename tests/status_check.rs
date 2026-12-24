@@ -846,9 +846,10 @@ fn a_record_that_states_a_failed_command_reads_failed_for_its_kind() {
     }
 }
 
-/// A read of a record's table that fails is no read that found every command at status 0, and an
+/// A read of a record's table that fails is no read that found every command at status 0, a read of
+/// the table of records that fails names no record, whatever it printed ahead of its end, and an
 /// answer of git that is no `false` is none that the clone is full: git older than 2.15 prints the
-/// question back. By hand: the first call reads `missing`, and each other one runs no check.
+/// question back. By hand: the first two calls read `missing`, and each other one runs no check.
 #[test]
 fn a_read_that_fails_does_not_read_current() {
     let world = World::new();
@@ -858,6 +859,15 @@ fn a_read_that_fails_does_not_read_current() {
     let missing = "result: missing. It grants no use.";
     for (program, asked, answer, status, last, errors) in [
         ("awk", "## Commands", "exit 2", 1, Some(missing), ""),
+        // The whole table of records is printed ahead of the failure.
+        (
+            "git",
+            ":release/evidence/v0.1.0/records.tsv",
+            "git \"$@\"; exit 1",
+            1,
+            Some(missing),
+            "",
+        ),
         ("git", "is-shallow", "echo $2; exit", 2, None, shallow),
         ("git", "is-shallow", "exit", 2, None, shallow),
         ("git", "is-shallow", "echo false; exit 1", 2, None, shallow),

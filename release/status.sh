@@ -262,7 +262,7 @@ fi
 # which two commits was it run: no earlier than the commit it names and no later than its landing,
 # by the dates that the two commits state.
 file=release/evidence/v$version/records.tsv
-read_file "$file"
+read_file "$file" || text=''
 records=$text
 case ${records%%"$NEWLINE"*} in "$RECORD_NAMES" | "$RECORD_NAMES$(printf '\r')") ;; *) records='' ;; esac
 [ $# -gt 0 ] || [ -z "$platform" ] ||
