@@ -22,7 +22,7 @@ A checkpoint is one directory that holds two entries, `record.json` and `manifes
   file of each entry of `instructions` that reads `laid`, then the evidence of each entry of
   `actions` that states one; a `failed` entry's file has no copy: the record saw no file laid by
   the task that listed the entry, and what stands at that path can be another's, nothing, or what
-  such a laying, left to run, wrote later
+  an attempt of such a laying, in flight there, wrote later
   (`a_duty_behind_a_failed_laying_exports_with_no_copy_of_the_file_it_did_not_lay`). The request's
   file and the result's have no copy, since `record.json` holds the request's text and the
   result. A checkpoint whose record names no file needs no `files/`

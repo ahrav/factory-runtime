@@ -58,6 +58,8 @@ mod support;
 mod address;
 #[path = "stack/allocation.rs"]
 mod allocation;
+#[path = "stack/cancelled_laying.rs"]
+mod cancelled_laying;
 #[path = "stack/checkpoint.rs"]
 mod checkpoint;
 #[path = "stack/deployment.rs"]

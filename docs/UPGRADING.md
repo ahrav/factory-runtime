@@ -202,6 +202,18 @@ A resume does not carry such a laying across: it stands at no safe pause, so `ex
 refuse its duty with the laying named, and every laying of a resumed duty takes its input from the
 build that resumed it. A resumed duty whose own laying is open at the crossing is as any other here.
 
+Between a build that cancels a laying which its update left behind (part 4 of
+[the contract's document](contract/v0.md), issue 260) and a build ahead of it, no history replays,
+in either direction, in which the record stopped naming a laying that was still open: a transfer,
+the handoff, an answer that counted, the request's deadline or a read that ended the update came
+over the owner's or a later holder's laying ahead of its end, as where that holder's directory
+refused its file for some seconds. The later build's history holds the laying's cancel at that task
+and lays for the next holder behind its end; the earlier build's holds no cancel and lays at the
+install's return. Each task of such an update fails on the other build's worker, open or closed, so
+the rule above holds for it: it ends under the build that started it, and its read-outs are taken
+there. A history in which each laying ended ahead of what moved the update on, or in the task of it,
+replays on both as far as this change goes.
+
 v0.1.0 holds a request's paths to `assignments` and `runs` alone, and a later build to `holds` as
 well: where an update that v0.1.0 took has `holds` as its result's name or its result's
 directory, or its target in the `holds` beside its result, a later build's worker refuses each

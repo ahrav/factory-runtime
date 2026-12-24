@@ -3418,6 +3418,60 @@ fn a_laying_that_stands_is_listed_behind_the_messages_of_its_task() {
     assert_eq!(last, Some(&entry), "{out}");
 }
 
+/// Group 2, issue 260: a laying that the workflow cancelled, since the record stopped naming it,
+/// reaches the record in a task of its own behind that step, and changes nothing there, however it
+/// ended: laid by the attempt that was in flight, failed, cancelled ahead of an attempt or ended at
+/// its bound. It is so over each state behind the owner's laying: the duty moving to a third name;
+/// held by that name, whose own laying waits for this end; moved on at the duty's deadline, which
+/// came ahead of this end; with the owner's answer counted; and closed. The deadline's task lists
+/// the third name's laying as failed, though no attempt of it began. Rejects a record that lists
+/// such an end, takes it for the present holder's or fails the update by it.
+#[test]
+fn the_end_of_a_cancelled_laying_changes_nothing_in_the_record() {
+    let returned = |number| vec![installed(number, Acted::Completed(application()))];
+    let moving = record::task(accepted(), vec![transfer(STRANGER, 1)], at(2));
+    let held = record::task(moving.clone(), returned(1), at(3));
+    assert!(record::open(&held).contains(&lay(STRANGER, 2)));
+    let handed = record::task(held.clone(), Vec::new(), at(DUTY_SECONDS));
+    let out = read_out(&handed);
+    assert_eq!(
+        (&out["holder"], &out["authority_version"]),
+        (&json!(SUCCESSOR), &json!(3))
+    );
+    assert_eq!(
+        out["instructions"],
+        json!([{
+            "to": STRANGER,
+            "version": 2,
+            "file": format!("/updates/assignments/{STRANGER}/walk-1.md"),
+            "at": "1970-01-12T13:47:00.250Z",
+            "outcome": "failed",
+            "reason": "the duty's deadline came ahead of its end",
+        }])
+    );
+    let successors = record::task(handed.clone(), returned(2), at(21));
+    let answered = record::task(accepted(), vec![answer(OWNER)], at(2));
+    let closed = record::task(held.clone(), Vec::new(), at(DEADLINE_SECONDS));
+    let cancelled = Event::Laid {
+        name: OWNER.to_owned(),
+        version: 1,
+        ended: Laying::Failed("Activity cancelled".to_owned()),
+    };
+    for (record, seconds) in [
+        (moving, 4),
+        (held, 5),
+        (handed, 22),
+        (successors, 23),
+        (answered, 5),
+        (closed, DEADLINE_SECONDS + 1),
+    ] {
+        for end in layings(OWNER, 1).into_iter().chain([cancelled.clone()]) {
+            let behind = record::task(record.clone(), vec![end.clone()], at(seconds));
+            assert_eq!(behind, record, "{end:?} at {seconds}");
+        }
+    }
+}
+
 /// Group 2: the answers of a task come ahead of its transfers, and its transfers ahead of its
 /// ends, whatever order they reach it in: the owner's answer counts and the transfer of the same
 /// task still raises the version over the application it made due, which the driver never
