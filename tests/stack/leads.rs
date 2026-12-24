@@ -12,6 +12,7 @@ use super::refusal::former_version_is_refused;
 use super::replay::{completed_by, EARLIER};
 use super::signals::attempt;
 use super::stopped_holder::{counted, counts, rests};
+use super::transfer::time_of;
 use super::turn::{payload, summary};
 use super::*;
 use factory_runtime::allocation::record::{self, Event, Open, Record};
@@ -635,9 +636,12 @@ async fn a_carried_move_is_not_sent_where_its_first_task_ends_its_ground() {
 /// A move sent again behind an unknown end, read at the target. The tell of a third duty at `ada`
 /// has the allocation move the real one there, whose workflow task the case holds by a poll that
 /// it never answers: the move's activity runs on with no outcome, and there the worker is killed.
-/// The engine ends that attempt at its 15 seconds, and the next worker sends the move again. Its
+/// The engine ends that attempt at its 15 seconds, and the next worker sends the move again, which
+/// the allocation's history holds no sooner than 15 seconds behind the first sending. Its
 /// duty takes one version by it and the target one change. Rejects a driver that drops a move of
-/// unknown end or reads it as refused, and a second sending that is a second transfer.
+/// unknown end or reads it as refused, a second sending that is a second transfer, and an attempt
+/// that is given less than the 15 seconds of issue #111, behind which the move is sent again
+/// sooner.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_move_of_unknown_end_is_sent_again_and_moves_its_duty_once() {
@@ -684,4 +688,10 @@ async fn a_move_of_unknown_end_is_sent_again_and_moves_its_duty_once() {
     assert_eq!(sent(&events), [taken.clone(), taken]);
     assert_eq!(count(&events, EventType::ActivityTaskTimedOut), 1);
     assert_eq!(count(&events, EventType::ActivityTaskCompleted), 1);
+    let sendings = events
+        .iter()
+        .filter(|e| e.event_type() == EventType::ActivityTaskScheduled);
+    let at: Vec<SystemTime> = sendings.map(time_of).collect();
+    let apart = at[1].duration_since(at[0]).expect("the history's order");
+    assert!(apart >= Duration::from_secs(15), "sent again {apart:?} on");
 }
