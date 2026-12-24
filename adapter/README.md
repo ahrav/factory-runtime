@@ -193,8 +193,9 @@ ahead of the adapter's, so a log that keeps one stream loses the other's lines. 
 update's end is the runtime's, on the standard output of `start`, with no such head: `request <id>:
 completed; result <path>` or `request <id>: failed at <stage>; result <path>`.
 
-These refusals are all on the standard error; the first three end `start` at status 3, over the
-table or the holders' file:
+These refusals are all on the standard error. The first three end `start` at status 3, over the
+table or over the holders' file, which the script calls the table as well and names by its path, as
+in `the table <holders' file> holds 2 lines with <role> under <column>`:
 
     the table <file> holds <n> lines with <text> under <column>
     the table <file> holds nothing under <column> for <text>
