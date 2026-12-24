@@ -376,6 +376,14 @@ impl Meter {
         })
     }
 
+    /// Whether the sampling thread has returned its last reading or a fault.
+    #[cfg(test)]
+    pub fn reader_finished(&self) -> bool {
+        self.thread
+            .as_ref()
+            .is_some_and(std::thread::JoinHandle::is_finished)
+    }
+
     /// Each group's CPU time over the window in milliseconds, and its peak memory in MiB.
     pub fn finish(mut self) -> Result<([f64; 3], [f64; 3]), Fault> {
         self.stop.store(true, Ordering::SeqCst);
