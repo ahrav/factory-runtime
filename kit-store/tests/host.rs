@@ -1079,6 +1079,10 @@ impl Whole {
                 fs::write(tree.join(path), body).unwrap();
             }
         }
+        self.ship_tree(&tree, holds);
+    }
+
+    fn ship_tree(&self, tree: &Path, holds: &[&str]) {
         let words = [
             "ship",
             &self.host.path("channel.json"),
@@ -1090,6 +1094,43 @@ impl Whole {
             "made",
         ];
         self.host.ok(&[&words[..], holds].concat());
+    }
+
+    /// Joins anew with these fields beside the others.
+    fn renew(&self, fields: &[(&str, Value)]) {
+        let file = self.host.dir.join("whole.json");
+        let mut join: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        for (name, value) in fields {
+            join[*name] = value.clone();
+        }
+        fs::write(&file, join.to_string()).unwrap();
+        self.host.top(&["join", &self.host.path("whole.json")], 0);
+    }
+
+    /// Gives the campaign's test NAME, `ready` or `after`, this text.
+    fn test(&self, name: &str, body: &str) {
+        script(&self.host.dir.join(name), body);
+        self.renew(&[(name, name.into())]);
+    }
+
+    fn close(&self, path: &str, mode: u32) {
+        fs::set_permissions(self.at(path), Permissions::from_mode(mode)).unwrap();
+    }
+
+    /// The permissions of each of these directories. Another entry has none.
+    fn modes(&self, paths: &[&str]) -> Vec<u32> {
+        let kinds = paths.iter().map(|path| self.at(path).symlink_metadata());
+        kinds
+            .filter_map(|kind| kind.ok().filter(|kind| kind.is_dir()))
+            .map(|kind| kind.permissions().mode() & 0o7777)
+            .collect()
+    }
+
+    /// What the lays have left between the campaign's files.
+    fn strays(&self) -> String {
+        let mut find = Command::new("find");
+        let find = find.arg(self.at("")).args(["-name", "*.kit-store-*"]);
+        text(&find.output().unwrap().stdout)
     }
 
     /// Makes what stands in the campaign's directory its own revision, and returns its digest.
@@ -1279,18 +1320,21 @@ fn a_lay_killed_at_any_moment_ends_at_one_whole_release() {
     // A file that a kill cut off in the middle of its bytes would show.
     let long = |n: u32| format!("{n} ").repeat(20_000);
     let names: Vec<_> = (0..40).map(|n| format!("part/{n}")).collect();
-    let ship = |word: &str| {
-        let mut files = vec![("LEAD.md", word), ("ops/tick", TICK)];
+    let ship = |word: &str, slot: &str| {
+        let mut files = vec![("LEAD.md", word), ("ops/tick", TICK), (slot, word)];
         files.extend(names.iter().map(|name| (name.as_str(), word)));
         whole.ship(&files);
     };
     // The first release holds what stands.
     fs::write(whole.at("LEAD.md"), long(0)).unwrap();
-    ship(&long(0));
+    ship(&long(0), "slot/0");
     whole.host.pass();
     for n in 1..40u32 {
         let word = long(n);
-        ship(&word);
+        // Each release brings a file in the place of a directory that holds none.
+        let slot = format!("slot/{n}");
+        fs::create_dir_all(whole.at(&slot).join("deep")).unwrap();
+        ship(&word, &slot);
         let mut pass = whole
             .host
             .command()
@@ -1320,6 +1364,8 @@ fn a_lay_killed_at_any_moment_ends_at_one_whole_release() {
         for name in &names {
             assert!(whole.read(name) == word, "kill {n}, {name}");
         }
+        assert!(whole.read(&slot) == word, "kill {n}, {slot}");
+        assert_eq!(whole.strays(), "", "kill {n}");
     }
 }
 
@@ -2860,4 +2906,102 @@ fn a_file_that_follows_from_the_others_is_written_anew_for_the_joined_tree() {
     let wanted = ["./LEAD.md", "./a", "./ops/tick"].map(sum).join("\n");
     assert_eq!(whole.read("SUMS").trim(), wanted);
     assert_eq!(whole.read("a"), "mine");
+}
+
+#[test]
+fn a_directory_closed_to_writing_gives_way_to_a_file_and_comes_back_as_it_was() {
+    let whole = Whole::new();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.ship(&[lead, tick]);
+    whole.host.pass();
+    // The campaign made these, and no release knows of them.
+    fs::create_dir_all(whole.at("config/deep")).unwrap();
+    whole.close("config/deep", 0o710);
+    whole.close("config", 0o500);
+    whole.ship(&[("LEAD.md", "poison\n"), tick, ("config", "2")]);
+    let said = whole.host.pass();
+    assert!(said.contains("the lead text is poisoned"), "{said}");
+    assert_eq!(whole.modes(&["config", "config/deep"]), [0o500, 0o710]);
+    whole.ship(&[lead, tick, ("config", "3")]);
+    let said = whole.host.pass();
+    assert!(
+        said.contains("camp holds release 3") && !said.contains("not laid"),
+        "{said}"
+    );
+    assert_eq!(whole.read("config"), "3");
+    assert_eq!(whole.strays(), "");
+}
+
+#[test]
+fn a_way_back_that_a_kill_cut_leaves_each_directory_as_the_lay_found_it() {
+    let whole = Whole::new();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.ship(&[lead, tick]);
+    whole.host.pass();
+    // Many, so that a way back which makes them one by one is still at it when the kill comes. No umask
+    // gives a new directory this mode.
+    let names: Vec<_> = (0..4000).map(|n| format!("config/{n}")).collect();
+    for name in &names {
+        fs::create_dir_all(whole.at(name)).unwrap();
+        whole.close(name, 0o710);
+    }
+    whole.close("config", 0o710);
+    whole.ship(&[("LEAD.md", "poison\n"), tick, ("config", "2")]);
+    let mut pass = whole
+        .host
+        .command()
+        .args(["pass", &whole.host.path("store")])
+        .spawn()
+        .unwrap();
+    for directory in [false, true] {
+        while !whole
+            .at("config")
+            .symlink_metadata()
+            .is_ok_and(|kind| kind.is_dir() == directory)
+        {
+            assert!(pass.try_wait().unwrap().is_none(), "the pass ended early");
+        }
+    }
+    pass.kill().unwrap();
+    pass.wait().unwrap();
+    let said = whole.host.pass();
+    assert!(said.contains("the lead text is poisoned"), "{said}");
+    assert_eq!(whole.read("LEAD.md"), "read this\n");
+    let names: Vec<_> = names.iter().map(String::as_str).collect();
+    let modes = whole.modes(&[&["config"], &names[..]].concat());
+    let other = modes.iter().filter(|mode| **mode != 0o710).count();
+    assert_eq!((modes.len(), other), (4001, 0));
+    assert_eq!(whole.strays(), "");
+}
+
+#[test]
+fn a_file_written_in_a_directory_that_gave_way_takes_the_lay_back() {
+    let whole = Whole::new();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.ship(&[lead, tick]);
+    whole.host.pass();
+    fs::create_dir_all(whole.at("config/deep")).unwrap();
+    // A job works in the directory, and writes there behind the change.
+    let [ready, laid, wrote] = ["at-work", "laid", "wrote"].map(|name| whole.host.path(name));
+    let wait = |name: &str| format!("until [ -e {name} ]; do sleep 0.02; done");
+    let text = format!(
+        ": > {ready}; {}; echo late > late; : > {wrote}",
+        wait(&laid)
+    );
+    let mut job = Command::new("sh")
+        .args(["-c", &text])
+        .current_dir(whole.at("config/deep"))
+        .spawn()
+        .unwrap();
+    while !Path::new(&ready).exists() {
+        std::thread::yield_now();
+    }
+    whole.test("after", &format!(": > {laid}; {}", wait(&wrote)));
+    whole.ship(&[("LEAD.md", "read two\n"), tick, ("config", "2")]);
+    let said = whole.host.pass();
+    job.wait().unwrap();
+    assert_eq!(whole.read("config/deep/late"), "late\n", "{said}");
+    assert!(said.contains("a file has arrived in config"), "{said}");
+    assert_eq!(whole.read("LEAD.md"), "read this\n");
+    assert_eq!(whole.strays(), "");
 }

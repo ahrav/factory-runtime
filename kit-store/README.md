@@ -76,7 +76,8 @@ To take a release back, ship the earlier tree again. It becomes the next generat
 
 Many kits find their campaign by the place they stand in, so their files have to lie there. `tree`
 names that directory. A lay ends with every file of the release or with none. It never touches a file that
-the release does not hold.
+the release does not hold. A directory that holds no file at any depth gives way to a file of the release that
+has its name, whoever made it, and a lay that goes back brings it back as it was.
 
 **A lay takes a moment, and the campaign's jobs go on through it.** It renames one finished copy behind the
 other, the programs last. A job that starts between two renames can read files of both releases. Where a

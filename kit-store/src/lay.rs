@@ -2,6 +2,10 @@
 //! campaign by the place they stand in. The campaign's state lies between those files and is never
 //! touched. A file that the campaign has changed stays as it is; a release that changes the same
 //! file waits, and the campaign keeps every file of the last one.
+//!
+//! A directory that holds no file at any depth is no state. It gives way to a release's file of its name,
+//! whether an earlier release left it or the campaign made it. It stands aside under another name until the
+//! release stands, so a lay that goes back brings the same directory back by one rename.
 
 use crate::files::{self, At, Res};
 use crate::host::{Join, Top};
@@ -91,10 +95,9 @@ struct Step {
     /// The permissions of `from`.
     #[serde(default)]
     mode: Option<u32>,
-    /// The vacant directories that give way to the file, each ahead of what is in it, with their
-    /// permissions.
+    /// A vacant directory gives way to the file.
     #[serde(default)]
-    cleared: Vec<(String, u32)>,
+    vacant: bool,
 }
 
 struct Places {
@@ -195,6 +198,13 @@ fn stage_of(dir: &Path, path: &str, digest: &str) -> PathBuf {
     ))
 }
 
+// Where the directory stands that gives way to the file at PATH.
+fn aside_of(dir: &Path, path: &str, digest: &str) -> PathBuf {
+    let mut aside = stage_of(dir, path, digest).into_os_string();
+    aside.push("-was");
+    aside.into()
+}
+
 // The new file keeps the mode of the one it replaces, but for the bits that make it a program.
 fn stage(
     from: &Path,
@@ -251,9 +261,7 @@ fn undo(dir: &Path, places: &Places) -> Res<()> {
     };
     let held: Record = files::optional(&places.record)?.unwrap_or_default();
     if held.digest == journal.digest {
-        // The record is the lay's last word. What stands is whole.
-        files::remove(&places.journal)?;
-        return files::remove(&places.back);
+        return finish(dir, places, &journal);
     }
     let mut lost = Vec::new();
     for step in journal.steps.iter().rev() {
@@ -261,19 +269,20 @@ fn undo(dir: &Path, places: &Places) -> Res<()> {
         let now = seen(dir, &step.path);
         if now == step.from {
             if now.is_none() {
-                refill(dir, &step.cleared)?;
+                bring_back(dir, step, &journal.digest)?;
             }
             continue;
         }
         let full = dir.join(&step.path);
         if now != step.to && now.is_some() {
             // Someone changed the file behind the lay. Their file stays.
+            bring_back(dir, step, &journal.digest)?;
             continue;
         }
         match &step.from {
             None => {
                 files::remove(&full)?;
-                refill(dir, &step.cleared)?;
+                bring_back(dir, step, &journal.digest)?;
             }
             Some(Entry(_, program)) => {
                 let kept = places.back.join(&step.path);
@@ -291,6 +300,37 @@ fn undo(dir: &Path, places: &Places) -> Res<()> {
     }
     // The way back stays until what it restored is on disk.
     settle(dir, &journal.steps)?;
+    files::remove(&places.journal)?;
+    files::remove(&places.back)
+}
+
+/// Brings the directory back that gave way to the file of STEP. An entry that has arrived in its place
+/// stays there.
+fn bring_back(dir: &Path, step: &Step, digest: &str) -> Res<()> {
+    let aside = aside_of(dir, &step.path, digest);
+    if !step.vacant || !aside.symlink_metadata().is_ok_and(|kind| kind.is_dir()) {
+        return Ok(());
+    }
+    match fs::rename(&aside, dir.join(&step.path)) {
+        Err(error)
+            if matches!(
+                error.kind(),
+                ErrorKind::NotADirectory | ErrorKind::DirectoryNotEmpty
+            ) =>
+        {
+            let _ = vacant(&aside, true);
+            Ok(())
+        }
+        done => done.at(&step.path),
+    }
+}
+
+/// Ends a lay whose record stands. The directories that gave way go, and then the way back.
+fn finish(dir: &Path, places: &Places, journal: &Journal) -> Res<()> {
+    for step in journal.steps.iter().filter(|step| step.vacant) {
+        // A file that has arrived in one since the lay's last look stays there.
+        let _ = vacant(&aside_of(dir, &step.path, &journal.digest), true);
+    }
     files::remove(&places.journal)?;
     files::remove(&places.back)
 }
@@ -404,50 +444,23 @@ fn changes(dir: &Path, files: &BTreeMap<String, Entry>) -> BTreeMap<String, Opti
         .collect()
 }
 
-/// Whether PATH is a directory that holds no file at any depth.
-fn vacant(path: &Path) -> bool {
-    path.symlink_metadata().is_ok_and(|kind| kind.is_dir())
-        && fs::read_dir(path).is_ok_and(|mut all| all.all(|e| e.is_ok_and(|e| vacant(&e.path()))))
-}
-
-/// The vacant directory PATH below DIR and each one in it, with their permissions.
-fn emptied(dir: &Path, path: &str, found: &mut Vec<(String, u32)>) -> Res<()> {
-    let full = dir.join(path);
-    let mode = full.symlink_metadata().at(path)?.permissions().mode() & 0o7777;
-    found.push((path.to_owned(), mode));
-    for entry in fs::read_dir(&full).at(path)? {
-        let name = entry.at(path)?.file_name();
-        let name = name
-            .to_str()
-            .ok_or_else(|| format!("{path}: a name in it is no text"))?;
-        emptied(dir, &format!("{path}/{name}"), found)?;
+/// Ends well where PATH is a directory that holds no file at any depth. With GOES it is removed, the inner
+/// ones first.
+fn vacant(path: &Path, goes: bool) -> std::io::Result<()> {
+    if !path.symlink_metadata()?.is_dir() {
+        return Err(ErrorKind::NotADirectory.into());
+    }
+    if goes {
+        // No entry leaves a directory that is closed to writing.
+        fs::set_permissions(path, Permissions::from_mode(0o700))?;
+    }
+    for entry in fs::read_dir(path)? {
+        vacant(&entry?.path(), goes)?;
+    }
+    if goes {
+        fs::remove_dir(path)?;
     }
     Ok(())
-}
-
-/// Makes the directories again that gave way. One that stands stays as it is.
-fn refill(dir: &Path, cleared: &[(String, u32)]) -> Res<()> {
-    let mut made = Vec::new();
-    for (path, mode) in cleared {
-        let full = dir.join(path);
-        if full.symlink_metadata().is_err() {
-            fs::create_dir(&full).at(path)?;
-            made.push((full, *mode));
-        }
-    }
-    // The inner ones first, so that no permission of an outer one is in the way.
-    for (full, mode) in made.iter().rev() {
-        fs::set_permissions(full, Permissions::from_mode(*mode)).at(full.display())?;
-    }
-    Ok(())
-}
-
-/// Removes a vacant directory. A file that has arrived in it since stays, and is the error.
-fn clear(path: &Path) -> Res<()> {
-    for entry in fs::read_dir(path).at(path.display())? {
-        clear(&entry.at(path.display())?.path())?;
-    }
-    fs::remove_dir(path).at(path.display())
 }
 
 // Whether TO is the file as it was BEFORE the campaign's change that NOW holds.
@@ -490,9 +503,9 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
         let (old, to) = (held.files.get(path), new.get(path));
         real_parent(dir, path, false)?;
         let now = seen(dir, path);
-        let stands = dir.join(path).symlink_metadata().is_ok();
-        // A directory without a file is what an earlier release left, and a file can take its place.
-        let stands = stands && !(to.is_some() && vacant(&dir.join(path)));
+        let place = dir.join(path);
+        let vacant = to.is_some() && vacant(&place, false).is_ok();
+        let stands = !vacant && place.symlink_metadata().is_ok();
         if now.as_ref() == to && (to.is_some() || !stands) {
             continue;
         }
@@ -506,13 +519,9 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
             {
                 dropped.push(path.clone());
             }
-            let mode = dir.join(path).symlink_metadata();
-            let mut cleared = Vec::new();
-            if to.is_some() && vacant(&dir.join(path)) {
-                emptied(dir, path, &mut cleared)?;
-            }
+            let mode = place.symlink_metadata();
             steps.push(Step {
-                cleared,
+                vacant,
                 path: path.clone(),
                 mode: now
                     .as_ref()
@@ -544,11 +553,12 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
         ));
     }
     for step in &steps {
-        let stage = stage_of(dir, &step.path, digest);
-        if stage.symlink_metadata().is_ok() {
+        let mut needed = vec![stage_of(dir, &step.path, digest)];
+        needed.extend(step.vacant.then(|| aside_of(dir, &step.path, digest)));
+        if let Some(taken) = needed.iter().find(|name| name.symlink_metadata().is_ok()) {
             return Err(format!(
                 "{}: a file of the campaign has the name that the lay needs",
-                stage.display()
+                taken.display()
             ));
         }
     }
@@ -596,8 +606,8 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
             }
             match step.to {
                 Some(_) => {
-                    if !step.cleared.is_empty() {
-                        clear(&full)?;
+                    if step.vacant {
+                        fs::rename(&full, aside_of(dir, &step.path, digest)).at(full.display())?;
                     }
                     fs::rename(stage_of(dir, &step.path, digest), &full).at(full.display())?
                 }
@@ -612,6 +622,12 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
                 return Err(format!(
                     "the campaign's test behind the lay ended with {why}"
                 ));
+            }
+        }
+        // A job can go on in a directory that gave way. The file it wrote there takes the lay back.
+        for step in steps.iter().filter(|step| step.vacant) {
+            if vacant(&aside_of(dir, &step.path, digest), false).is_err() {
+                return Err(format!("a file has arrived in {}", step.path));
             }
         }
         Ok(())
@@ -650,8 +666,7 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
         own,
     };
     files::save(&places.record, &record)?;
-    files::remove(&places.journal)?;
-    files::remove(&places.back)?;
+    finish(dir, &places, &journal)?;
     Ok(Lay::Done)
 }
 
