@@ -21,8 +21,10 @@
 #
 # The profile, the table, the holders' file and the work directory are the factory's own and
 # trusted. A holder's place is another party's: the adapter works there by bare names from the
-# place as its working directory, follows no link, replaces nothing that stands and takes a plain
-# file's bytes alone. The shell cannot read the kind of a file it has opened, so an entry swapped
+# place as its working directory, opens nothing through a link, replaces nothing that stands and
+# takes a plain file's bytes alone. Its tests of a name's kind and its change into a place look up
+# what a link names and read no byte through it, so a link to a file system that does not answer
+# holds that run. The shell cannot read the kind of a file it has opened, so an entry swapped
 # behind its test is read as bytes, through no link and with no wait.
 set -u
 LC_ALL=C
