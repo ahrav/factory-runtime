@@ -108,6 +108,8 @@ mod record;
 mod refusal;
 #[path = "stack/refused_writes.rs"]
 mod refused_writes;
+#[path = "stack/resumed_answer.rs"]
+mod resumed_answer;
 #[path = "stack/signals.rs"]
 mod signals;
 #[path = "stack/stopped_holder.rs"]
