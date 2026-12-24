@@ -27,7 +27,9 @@
 //! the interval cases' faults, and in `stack/updates.rs` the 60 seconds of a case whose requests'
 //! deadlines lie hours ahead and the 15 seconds in which each of its reads ends. In
 //! `stack/overlapping_reads.rs` the 5 seconds between its readers' start and the example's are a
-//! made delay.
+//! made delay, and in `stack/cancel.rs` the two seconds ahead of its worker's second start; its
+//! case over the request's deadline ends each wait where `request` ends its own, 12 seconds
+//! behind that deadline.
 //! The cases of `stack/joined_tasks.rs` end each wait 15 seconds behind their request's deadline.
 //! Those of `stack/carried.rs` bound every wait by 90 seconds from their worker's or client's start.
 //! The cases of `stack/killed_writes.rs` hold a write for 4 seconds, and bound the update's end by
@@ -59,6 +61,8 @@ mod support;
 mod address;
 #[path = "stack/allocation.rs"]
 mod allocation;
+#[path = "stack/cancel.rs"]
+mod cancel;
 #[path = "stack/checkpoint.rs"]
 mod checkpoint;
 #[path = "stack/deployment.rs"]

@@ -22,7 +22,8 @@ So the rule of every move: **every open update ends under the build that started
 the other build's first poll**, in the move and again in its rollback. A worker of the next
 build starts only once no update that a worker of the present build started stands open, and a
 rollback starts a worker of the earlier build only once every update that the next build's
-workers started has ended.
+workers started has ended. [REPLAY-BREAKS.md](REPLAY-BREAKS.md) lists, change by change, which
+histories a crossing against this rule does not carry and what the one who upgrades does.
 
 A build behind the change of the engine's names (`docs/decisions/general-update-name.md`) names an
 update's workflow `TargetUpdate` and its task queue `factory-runtime-target-update`. v0.1.0 and
@@ -153,8 +154,10 @@ its request's deadline under the build that started it, unless the duty moves on
 the rule, a later build counts the three failed runs of v0.1.0's install as one attempt spent: at
 the update's next task, also where that task reads the request's deadline, it runs the install
 again, up to twice, and where one passes ahead of that deadline it lays the holder's instruction.
-This holds for a duty moved at its assignment, and over an open application, where it reads the
-target too; one moved over an open verification does not replay. A duty that a later build left
+This holds for a duty that the due handoff moved. It does not for one that a transfer moved, at its
+assignment as over an open application, since a later build reads the `token` of the call in a
+transfer's input, which v0.1.0's `transfer` does not send; one moved over an open verification does
+not replay either. A duty that a later build left
 `moving` behind its three failed installs does not replay on v0.1.0.
 
 A reply that v0.1.0 scheduled for a failed application or a failed verification, and that is
