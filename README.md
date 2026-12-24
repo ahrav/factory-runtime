@@ -841,7 +841,9 @@ call back, its call timeout of 15 seconds, a working value, passed, or the call 
 another error. Behind the refusal that `--to` holds the duty already, and no other, it reads the
 record once, which costs a worker a replay of the update's history: over a version whose installs
 are spent the line says so and names the way on, a transfer to another name and one from that name
-back, and else that nothing is to do. A sent update is then taken when a worker returns, unless the
+back; where the record still names that holder at that version, that nothing is to do; and where
+no record was read, or the record reads another holder or version by then, the line says so and
+its next step is the record. A sent update is then taken when a worker returns, unless the
 server lost it,
 and the same command again returns its outcome; `record` shows the version only where it was
 taken. **The count of a duty's moves.** The engine's bounds limit how often one duty
