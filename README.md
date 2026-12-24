@@ -576,7 +576,18 @@ runtime's own names beside the result (`assignments`, `runs`, `holds`) in anothe
 case, or whose `result` stands in a directory so named as `holds`, does replay, and each activity
 that this build runs for it, save the resolution of an address, is refused, its reply among them:
 it ends with no result, and what an application changed and any hold it took stay. Let such an
-update end on the earlier build first.
+update end on the earlier build first. So too, read in the code and not run, an update whose
+`target` an earlier build took inside one of the three by a second spelling of the result's
+directory. Where that spelling is another name of the same directory, by a second mount of it that
+shows the same device or in another letter case on a directory that folds case, each such activity
+is refused, whether the directory stands or not, but while it does not stand another letter case is
+told only as `str::to_lowercase` joins the names; where a worker of the earlier build published the
+result and stopped ahead of the reply's end, that result stays, and the hold may be gone. Else,
+where the `target` differs by letter case alone from a path in one of the three and the host does
+not tell whether the directory folds case, it is refused only while the result's directory does
+not stand, which is at its first laying, with nothing laid, and at the reply behind it. Where the
+host tells that the directory does not fold case, this build refuses no `target` for its letter
+case that the earlier build takes.
 The record's timers are relative: the server counts
 each from the completion of the
 task that starts it, as it counts an activity's timeout, so a timer carries the same lag as an
@@ -649,6 +660,12 @@ verifier keeps its copy of the dashboard: on a host with other users, start the 
 user can write, below none that others can write.
 The hold of a result's path is held to the runtime's own second request, and to no party that swaps a
 name in `holds`.
+
+The rate of answers is a stated limit, and the runtime bounds none: some hundreds of answers a
+second to one update, in any names, hold its tasks back at the server while they come, so an answer
+given in time can be read behind the duty's deadline. The operator's bound is the key
+`frontend.namespaceRPS` of the server's dynamic configuration, which bounds the requests of the
+namespace and of no single update.
 
 The mode of the request file decides who else on the host reads what the runtime writes for the
 request, and only while that file holds the accepted request's bytes: a new file takes the
@@ -886,8 +903,8 @@ under a later version answers with it. On a duty that a resume took up no answer
 read behind that resume's install has stated the change present or absent. Any other answer, a
 message that is no answer of this
 form, that gives its name or its version twice or whose name holds more than 200 bytes among them,
-changes nothing but its own entry in
-the record, which states the reason; the
+changes nothing but what the record keeps of the refused answers, the entry that states its reason
+among it ("The record"); the
 one input that still fails a workflow task is a payload the SDK takes as a reference to
 external storage, which it refuses ahead of every handler. A
 delivered answer or transfer, or a laid instruction, completes nothing by itself. `answer` refuses
@@ -1073,12 +1090,18 @@ dynamic configuration key `matching.useNewMatcher` to `false`, at the cost of th
 priority and fairness matching, which no command of the runtime uses; the runtime does not
 require the key, and the local stack does not set it. A record reads out however many entries it
 keeps. Where its
-answer, the record as one JSON string, would hold more than 1,048,576 bytes, as behind many
-hundreds of transfers, each of which adds an entry to three of the record's lists, or behind
-many thousand answers, the lists `versions`, `instructions`, `answers` and `actions` leave out
+answer, the record as one JSON string, would hold more than 1,048,576 bytes, the lists `versions`,
+`instructions`, `answers` and `actions` leave out
 their oldest entries, from the list that holds the most bytes first, and the member `left_out`
-names how many each of them left out; every other member is whole. A worker of a build ahead of
-that change refuses such a read, or returns the whole answer, and a record whose other members
+names how many each of them left out; every other member is whole, the counts of `refused` among
+them. Refused answers alone, however many, do not bring a duty that never moved to that cap. Each
+transfer adds an entry to three of the record's lists, and each former holder can keep 3 refused
+answers and their count, so many hundreds of transfers do, and fewer where the names are long and
+the request is large: under a request at the reader's bound and among names of 200 bytes, 173 with
+no answer kept, and some tens with answers
+(the decision that a record keeps a count and the last three of its refused answers, in
+`docs/DECISIONS.md` or `docs/decisions/`, works three sizes). A worker of a build ahead of
+`left_out` refuses such a read, or returns the whole answer, and a record whose other members
 alone pass the cap is refused as well: `record` then ends at status 1 with the size and the cap
 and writes nothing. A checkpoint near that cap passes it by what its resume writes: the install
 returns, `resume`, which takes the whole record alone, ends at status 3, `record` writes the record
@@ -1104,12 +1127,14 @@ does not resolve whole, through a link that points to nothing or a directory tha
 it ends at status 1 ahead of any staging with `<out>: not compared with the directories the runtime
 writes beside the result of request <id>: <error>; no record was written` and creates nothing.
 Those directories are told by `--out`'s directory resolved, so that neither a link in it nor a `..`
-passes, its last name as given, and the names alone where the directories do not stand yet; unlike
-`request`'s check, each name as it is spelled.
-They are told by their resolved paths and not by the directories' identities, so a second
-spelling of the same directory that resolves to another path, as on a directory that folds case
-or through a second mount of it, is not told, and the paths are read as the record carries the
-request's and as the `record` process resolves them.
+passes, its last name as given, and the names alone where the directories do not stand yet; as in
+`request`'s check, each of the three names in any ASCII letter case.
+The result's directory is told by its identity, so also under another spelling of it, as on a
+directory that folds case, and through a second mount of it that shows the same device; the names
+of one that does not stand yet are told without regard to case unless the host tells that the
+directory above them does not fold case. A second mount of one of the three directories alone is
+not told. The paths are read as the record carries the request's and as the `record` process
+resolves them.
 An `--out` whose final name begins with `.result-staging-`, in any ASCII case and in any
 directory, is a name the runtime reserves for its staging files: `record` ends at status 1 ahead
 of any staging with `<out>: a name the runtime reserves for its staging files; no record was
@@ -1137,8 +1162,9 @@ link followed, as one file of one link, which tells a published result and no pe
 refused: a name that the file system's folding joins to a pending result's and lowercasing does
 not, such as another normal form of a letter, and the entry the worker writes where its process
 reads that path to another directory, as through a per-process link. Part 11 of
-[the contract's document](docs/contract/v0.md) states the read-out in a table for the object and
-one for each list, with each field's type, when it is written and its fixed words, and five
+[the contract's document](docs/contract/v0.md) states the read-out in a table for the object,
+one for each list, one for `left_out` and one for `refused`, with each field's type, when it is
+written and its fixed words, and five
 fixtures under `docs/contract/v0/record` hold one read-out of each state. In short, a field that
 holds nothing is left out,
 every time is RFC 3339 in UTC to the millisecond, and every list keeps the order of its events,
@@ -1184,9 +1210,17 @@ but `open` the order of its table in part 11:
   that bounds the laying's tries, it lists the laying as `failed`, as it does a laying whose
   tries the engine ended ahead of that task, with the last try's error. The record tells
   a task by its time, so it reads two tasks at one moment as one (part 11 of the contract).
-- `answers`: each answer the update read, less the oldest that `left_out` counts: for one in a
-  name, that name, of at most 200 bytes, and the version where it named one; when; and
-  `counted`, or `refused` with the reason.
+- `answers`: each answer that counted, and the last 3 refused ones, a working value, of each
+  name that has refused answers of its own and of all others together, less the oldest that
+  `left_out` counts: for one in a name, that
+  name, of at most 200 bytes, and
+  the version where it named one; when; and `counted`, or `refused` with the reason. A refused
+  answer is its name's own where the first version of the request's pair names that name as holder,
+  or where a version that names it stands at an earlier millisecond than the answer; else it joins
+  the others, and it stays where it joined.
+- `refused`: how many answers were refused, `held` for each such name, in the order of `versions`,
+  and `others` for all others, each once it is above the 3 that `answers` lists; each count is
+  whole also where `left_out` counts some of those 3.
 - `actions`: each install, application and read of the verifier that the record opened, less the
   oldest that `left_out` counts, each for one
   attempt at most: none is scheduled where a later step of the same task ended the entry, as a
@@ -1288,7 +1322,7 @@ It writes `record.json`, a copy of each instruction and evidence file the record
 names and the manifest in a new directory beside `--to`, which one rename puts in place. It
 ends at status 0 with one line that names `--to`. Outside a safe pause,
 where `--to` stands or the directory above it does not, where `--to` is the request's result or
-lies in `assignments`, `runs` or `holds` beside it, told by their resolved paths as for `record`,
+lies in `assignments`, `runs` or `holds` beside it, told as for `record`,
 where a file the record names does not
 read, where the read-out leaves entries out under its cap, since a checkpoint needs the whole
 record, or where the two read-outs differ, with the first place where they do named,
@@ -1359,7 +1393,8 @@ the new version fences and what a result says.
    `output.log` holds what the script printed behind one line with the worker's process id and
    working directory and, for `install` and `apply`, one that says up to which directory the
    worker synced ahead of the script ("What a killed process and a loss of power leave").
-   `record` shows each action's outcome and each refused answer's reason. Part 6
+   `record` shows each action's outcome and the reason of each refused answer that
+   it lists, the last 3 of each group ("The record"). Part 6
    of the contract names the attempts that write no line and the lines that are lost: read `record`
    and the update's history at the engine there.
 2. **A worker's restart.** Stop it by SIGTERM, SIGINT or SIGHUP, sent to its process alone: it polls
