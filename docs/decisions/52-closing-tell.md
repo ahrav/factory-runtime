@@ -5,7 +5,8 @@ its closing tell, the workflow waits for the outcome of that signal and then
 ends. So an allocation that stands has taken the tell by the duty's close,
 where the engine did not refuse it.
 Only a duty that a resume took up ends so, where the target refused its
-install or the request's deadline came with none returned. The outcome alone
+install or the request's deadline, or a cancel request, which is taken as that
+deadline is, came with none returned. The outcome alone
 ends the wait, a refusal or the lack of an allocation as well, and nothing
 else is read from it.
 

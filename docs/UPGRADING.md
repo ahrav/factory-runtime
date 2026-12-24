@@ -127,7 +127,8 @@ A closed duty of one kind that a build of `main` between the merge
 `001f6c3f5c76d08f38bcf258dbd121326386b292` (pull request 178, issue 52) and this change ended does
 not replay on this build: a duty whose request holds `tell`, that a resume took up, and that ended
 with no result and no reply, since the target refused the install behind the resume or since the
-request's deadline came with none returned. This is a declared break of replay, one way. The
+request's deadline, or a cancel request, which a build that holds pull request 259 takes as that
+deadline, came with none returned. This is a declared break of replay, one way. The
 earlier build sends the closing tell and ends the workflow in one task, in which the engine drops
 that tell; this build ends it in the next task, behind the tell's outcome. So at that task this
 build's worker finds no command for the end that the history holds: `record` and `export` of such a
