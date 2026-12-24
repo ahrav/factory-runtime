@@ -1266,8 +1266,11 @@ what a checkpoint carries, each line, and what a safe pause is.
    type that the build does not hold. On the updates' queue it ends at status 1 with the line
    `the worker stopped: workflow activation processing failed`, and a supervisor that starts it again
    meets the next such read; on the allocation's queue it says that it serves the allocation no
-   longer, and serves its duties on. A `transfer` to such a workflow run ends with no outcome inside
-   its wait and leaves the worker at work, and the engine tries the failed task again.
+   longer, and serves its duties on. A `transfer` to such a workflow run does not end the worker: by
+   its pinned client library the worker fails that workflow task and polls on, and where no outcome
+   comes in 15 seconds the command ends at status 3 with its line that says so. In a run against the
+   pinned server it ended with that line, and the server's history held the failed task and its next
+   try.
 6. **Ending an update.** An update ends by its reply, and no command withdraws it. A deadline settles
    the result, and the update stays open while its reply cannot be written.
    A termination that a client of the server sends ends it at once with no reply. So does a cancel
@@ -1708,9 +1711,11 @@ script's line `id=` completes and leaves the tree's example as shipped, a run wh
 case ends behind the assignment ends above status 0, a run that the case sends a TERM behind the
 assignment ends at status 1, and a
 run whose worker ends ahead of the assignment ends above status 0; behind each run the worker
-and `request` have ended. In a tree with no repository, as that case's is, the script's `git`
-prints its refusal on the standard error, `FACTORY_RUNTIME_COMMIT` is empty, and the build goes on
-and names its version alone. One case more runs alone behind them, since it stops the stack's
+and `request` have ended. That case's tree is no repository: there the script's `git` prints its
+refusal on the standard error, `FACTORY_RUNTIME_COMMIT` is empty, and the script goes on, since the
+line that sets the variable does not end it. The case's `cargo` builds nothing; by the code, the
+function `version` of `src/main.rs`, a build made with that variable empty names its version alone.
+One case more runs alone behind them, since it stops the stack's
 database once a made applier has started and starts it again 18 seconds later, a working value,
 while the applier changes the target and ends: the target is read, and the update completes
 with the change once. It shows one outage of the database at one moment, on one host, with the
