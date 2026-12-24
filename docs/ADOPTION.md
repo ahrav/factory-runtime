@@ -50,7 +50,7 @@ recorded for a version is not reached for that version.
 | target authorization | the factory | `pending`: it needs a live target and the factory's own acts, those of observe |
 | a live update | the factory | `pending`: it needs a live target and the factory's own acts, those of one live target |
 | a steward's acceptance | the factory | `pending`: it needs a live target and the factory's own acts, those of one live target |
-| target compatibility | this repository | `pending`: the adapter stands in the tree, `adapter/workshop.sh`, pinned to `v0.1.0`, and a record of this kind still waits for a live target |
+| target compatibility | this repository | `pending`: the adapter stands in the tree, `adapter/workshop.sh`; the adapter of version 0.1.0 is pinned to `v0.1.0`, and `sh adapter/workshop.sh version` prints the pin of the tree at hand. A record of this kind still waits for a live target |
 
 A kind's record is a file under `release/evidence/v<version>/`, named by its row in that
 directory's table; the table above then gives its path, the commit of its runs and whether that
