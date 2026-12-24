@@ -74,7 +74,8 @@ A file that the campaign has changed stays as it is, and `status` names it. Wher
 same file, no file of that release is laid. `kit-store changed` copies such files out for the publisher.
 
 The first release of such a kit holds the campaign's files as they stand, so that nothing moves and the
-store knows from what each later change starts.
+store knows from what each later change starts. The publisher puts an empty file `.kit/as-stands` in it.
+A file that the campaign has changed since that copy then stays and counts as its own change.
 
 ## A campaign's own changes
 

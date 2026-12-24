@@ -813,6 +813,21 @@ fn the_fleet_shows_what_every_host_last_said() {
     host.pass();
     let said = host.ok(&["fleet", &host.path("channel.json")]);
     assert!(said.contains("made-host: last pass "), "{said}");
+    // Eleven minutes are the ordinary age of a report from a host with nothing new.
+    let path = host.dir.join("channel/hosts/made-host.json");
+    let report: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    for (minutes, silent) in [(11, false), (25, true)] {
+        let ago = format!("{minutes} minutes ago");
+        let at = Command::new("date")
+            .args(["-u", "-d", &ago, "+%FT%T.000Z"])
+            .output()
+            .unwrap();
+        let mut old = report.clone();
+        old["at"] = text(&at.stdout).into();
+        fs::write(&path, old.to_string()).unwrap();
+        let said = host.ok(&["fleet", &host.path("channel.json")]);
+        assert_eq!(said.contains("SILENT"), silent, "{said}");
+    }
     assert!(
         said.contains(
             "made tool: starts its own programs: no release has passed yet. release 1 failed once"
@@ -1001,6 +1016,32 @@ fn a_lay_that_fails_the_campaigns_own_test_goes_back_whole() {
     let said = whole.host.pass();
     assert!(said.contains("the lead text is poisoned"), "{said}");
     assert_eq!(whole.tree(), before);
+}
+
+#[test]
+fn a_mode_that_only_the_group_can_start_is_a_program_on_both_sides() {
+    let whole = Whole::new();
+    fs::set_permissions(whole.at("LEAD.md"), Permissions::from_mode(0o654)).unwrap();
+    let tree = whole.host.dir.join("odd");
+    script(&tree.join(".kit/checks/reads"), "exit 0");
+    script(&tree.join("ops/tick"), TICK);
+    fs::write(tree.join("LEAD.md"), "read this\n").unwrap();
+    fs::set_permissions(tree.join("LEAD.md"), Permissions::from_mode(0o654)).unwrap();
+    let words = [
+        "ship",
+        &whole.host.path("channel.json"),
+        &whole.host.path("key"),
+        "camp",
+        "v1",
+    ];
+    whole
+        .host
+        .ok(&[&words[..], &[tree.to_str().unwrap(), "reads"][..]].concat());
+    let said = whole.host.pass();
+    assert!(
+        said.contains("camp holds release 1") && !said.contains("changed"),
+        "{said}"
+    );
 }
 
 #[test]
@@ -1715,4 +1756,41 @@ fn changes_at_rest_become_a_revision_with_no_hand() {
     );
     assert!(!said.contains("changed by the campaign"), "{said}");
     assert_eq!(whole.read("LEAD.md"), "repaired\n");
+}
+
+#[test]
+fn a_first_release_as_it_stands_takes_later_edits_as_the_campaigns_own() {
+    let whole = Whole::new();
+    // The campaign edits a file and removes one behind the publisher's copy.
+    fs::write(whole.at("b"), "1").unwrap();
+    let files = [
+        ("LEAD.md", "read this\n"),
+        ("ops/tick", TICK),
+        ("a", "1"),
+        ("b", "1"),
+    ];
+    fs::write(whole.at("LEAD.md"), "edited since\n").unwrap();
+    whole.ship(&files);
+    let before = whole.tree();
+    let said = whole.host.pass();
+    assert!(said.contains("both changed LEAD.md"), "{said}");
+    let marked = [&files[..], &[(".kit/as-stands", "")]].concat();
+    whole.ship(&marked);
+    let said = whole.host.pass();
+    assert!(
+        said.contains("holds release 2, with 2 changed by the campaign: LEAD.md, a"),
+        "{said}"
+    );
+    assert_eq!(whole.tree(), before);
+    // A later release that changes neither file is laid beside them.
+    whole.ship(&[
+        ("LEAD.md", "read this\n"),
+        ("ops/tick", "echo two"),
+        ("a", "1"),
+        ("b", "1"),
+    ]);
+    let said = whole.host.pass();
+    assert!(said.contains("holds release 3, with 2 changed"), "{said}");
+    assert_eq!(whole.read("LEAD.md"), "edited since\n");
+    assert_eq!(whole.read("a"), "absent");
 }

@@ -20,6 +20,9 @@ use std::time::{Duration, Instant, SystemTime};
 
 /// What the release brings for the store itself. It is not laid.
 const META: &str = ".kit/";
+/// A release with this file is the campaign's own directory as the publisher read it. What differs at
+/// its first lay is the campaign's later change.
+const AS_STANDS: &str = ".kit/as-stands";
 /// The words a status gives of a list of files.
 const NAMED: usize = 5;
 /// A campaign's own test behind a lay has this long.
@@ -98,7 +101,8 @@ fn seen(dir: &Path, path: &str) -> Option<Entry> {
         return None;
     }
     let (_, sum) = sha256(File::open(&full).ok()?).ok()?;
-    Some(Entry(sum, kind.permissions().mode() & 0o100 != 0))
+    // Any of the three bits makes a program, as in the digest of a tree.
+    Some(Entry(sum, kind.permissions().mode() & 0o111 != 0))
 }
 
 fn walk(root: &Path, below: &str, found: &mut BTreeMap<String, Entry>) -> Res<()> {
@@ -176,7 +180,7 @@ fn stage(
 ) -> Res<PathBuf> {
     real_parent(dir, path, true)?;
     let mode = match mode {
-        Some(mode) if (mode & 0o100 != 0) == program => mode,
+        Some(mode) if (mode & 0o111 != 0) == program => mode,
         _ if program => 0o755,
         _ => 0o644,
     };
@@ -358,6 +362,7 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
     let mut steps = Vec::new();
     let mut kept = BTreeMap::new();
     let mut both = Vec::new();
+    let as_stands = held.digest.is_empty() && tree.join(AS_STANDS).is_file();
     let paths: BTreeSet<_> = held.files.keys().chain(new.keys()).collect();
     for path in paths {
         let (old, to) = (held.files.get(path), new.get(path));
@@ -367,7 +372,9 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
         if now.as_ref() == to && (to.is_some() || !stands) {
             continue;
         }
-        if now.as_ref() == old && (old.is_some() || !stands) {
+        if as_stands {
+            kept.insert(path.clone(), now);
+        } else if now.as_ref() == old && (old.is_some() || !stands) {
             let mode = dir.join(path).symlink_metadata();
             steps.push(Step {
                 path: path.clone(),

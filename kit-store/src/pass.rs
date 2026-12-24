@@ -717,9 +717,15 @@ pub fn report(top: &Top, state: &State) -> Res<serde_json::Value> {
 }
 
 /// Whether the store's last pass is recent, in words for a person.
-pub fn pulse(at: &str) -> String {
+pub fn pulse(at: &str, reported: bool) -> String {
+    // A host with nothing new reports every ten minutes, so its last report can be that old.
+    let silent = if reported {
+        SILENT + REPORT_EVERY
+    } else {
+        SILENT
+    };
     match parse_rfc3339(at).and_then(|at| at.elapsed().ok()) {
-        Some(since) if since < SILENT => format!("last pass {} s ago", since.as_secs()),
+        Some(since) if since < silent => format!("last pass {} s ago", since.as_secs()),
         Some(since) => format!("SILENT: last pass {} min ago", since.as_secs() / 60),
         None if parse_rfc3339(at).is_some() => {
             format!("last pass at {at}, which is ahead of this clock")

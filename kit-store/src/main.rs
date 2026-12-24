@@ -68,7 +68,7 @@ fn status(top: &Top, json: bool) -> Res<ExitCode> {
     say(&format!(
         "kit store {}: {}",
         top.path().display(),
-        pass::pulse(&state.at)
+        pass::pulse(&state.at, false)
     ));
     for line in report["lines"].as_array().into_iter().flatten() {
         say(&shown(line.as_str().unwrap_or_default()));
@@ -100,7 +100,7 @@ fn fleet(channel: &Channel) -> Res<ExitCode> {
         say(&shown(&format!(
             "{}: {}, program {program}",
             text("host"),
-            pass::pulse(&text("at"))
+            pass::pulse(&text("at"), true)
         )));
         for line in report["lines"].as_array().into_iter().flatten() {
             say(&format!("  {}", shown(line.as_str().unwrap_or_default())));
