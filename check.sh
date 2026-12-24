@@ -616,7 +616,8 @@ rm -f -- "$copy"
 # in a repository whose top level is the tree, one line says that the two-build runs did not run.
 # For a command given the stage builds the commit that the variable names and no other: with none
 # named, and with the word `stack`, it is passed over with nothing said.
-# Behind the build the stage has the script of two builds replay the walks of that commit and of HEAD
+# Behind the build, where no command is given, the stage has the script of two builds replay the
+# walks of that commit and of HEAD
 # under each other and hold the kinds that the kept line declares, tests/replay_walk/kept; behind a
 # commit named by the variable, other than the default's, a changed line is reported and not held.
 # Replacement refs are off, so that each git call reads the commit the stage names.

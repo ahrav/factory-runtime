@@ -22,6 +22,11 @@
 # the line ends of a laid file. Ahead of any build it refuses, at 2, a commit
 # that tracks a symbolic link, since the copy of the walk's file could follow it out of the tree.
 #
+# The directories that TMPDIR, WALK_SCRATCH and WALK_TARGET name in a run of ./check.sh or of a
+# test, and every directory through which their paths resolve, are trusted as docs/TRUST.md states
+# it: the script owes no defense against another party that writes, links, mounts or swaps a name
+# there between two of its steps.
+#
 # With WALK_HOLD at `default`, or at `hand` for an earlier commit named by hand, it holds the
 # kinds found to the two trees' kept lines, tests/replay_walk/kept, by the later program's mode
 # `hold`, whose status takes the place of the replays'. Where the earlier tree holds no walk and
@@ -44,9 +49,10 @@ trap 'echo "a command failed at line $LINENO of the script of two builds" >&2; e
 # refs off, as its stage has them, no option of tar from the caller, no attributes file of the
 # system's or, at the archive, of the caller's, and no line ends that core.autocrlf or core.eol
 # converts. The clone's own info/attributes stays in force: a path that it leaves out and a file
-# that it rewrites (an export-subst, line ends) each end the script at 2.
+# that it rewrites (an export-subst, line ends) each end the script at 2. A `cd` of the script goes
+# where its own argument says, the caller's CDPATH cleared.
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_COMMON_DIR GIT_SHALLOW_FILE \
-    GIT_GRAFT_FILE TAR_OPTIONS
+    GIT_GRAFT_FILE TAR_OPTIONS CDPATH
 export GIT_NO_REPLACE_OBJECTS=1 GIT_ATTR_NOSYSTEM=1
 
 [ $# -eq 2 ] || { echo "usage: $0 <earlier commit> <later commit>" >&2; exit 2; }
@@ -106,7 +112,9 @@ for at in 0 1; do
     git -C "$repo" -c core.attributesFile=/dev/null -c core.autocrlf=false -c core.eol=lf \
         archive "$commit" |
         tar -x -m -C "$scratch/$build"
-    # A path of both the commit and the laid tree stands twice in the sorted list.
+    # A path of both the commit and the laid tree stands twice in the sorted list. A path whose name
+    # is line feeds alone passes this compare, and the test of the bytes behind it ends the script at
+    # 2 for every commit that holds a line feed in a path's name.
     differs=$({ git -C "$repo" ls-tree -r -z --name-only "$commit" &&
         find "$scratch/$build" ! -type d -printf '%P\0'; } |
         LC_ALL=C sort -z | LC_ALL=C uniq -z -u | tr '\0' '\n')

@@ -1480,8 +1480,10 @@ impl Repository {
 /// The script of two builds, run in a scratch repository on a commit that tracks `src/bin` as a
 /// symbolic link to a directory outside it, once as the earlier and once as the later commit; and
 /// on a commit without it, where the clone's own `info/attributes` rewrites a file of the laid
-/// tree or leaves it out.
-/// Rejects a script that lays such a commit, whose copy of the walk's file then lands in that
+/// tree or leaves it out. The first run is made once more under a `CDPATH` of the caller's, whose
+/// directory holds the script's own path.
+/// Rejects a script whose `cd` that variable leads there, one that lays such a commit, whose copy
+/// of the walk's file then lands in that
 /// directory, one that reads the later commit's tree only behind the earlier one's build,
 /// which fails here: the repository holds no package, and one that compares the laid tree's
 /// paths alone or nothing of it.
@@ -1496,8 +1498,15 @@ fn a_commit_that_the_script_cannot_lay_as_it_stands_is_refused_ahead_of_its_buil
     let plain = made.commit();
     std::os::unix::fs::symlink(&outside, repository.join("src/bin")).expect("lay the link");
     let linked = made.commit();
-    for (build, earlier, later) in [("earlier", &linked, &plain), ("later", &plain, &linked)] {
-        let output = made.run("bash", &[SCRIPT, earlier, later], &[]);
+    let elsewhere = made.0.path().join("elsewhere");
+    std::fs::create_dir_all(elsewhere.join("tests/replay_walk")).expect("make the directories");
+    let elsewhere = elsewhere.to_str().expect("a path in UTF-8");
+    for (build, earlier, later, cdpath) in [
+        ("earlier", &linked, &plain, ""),
+        ("later", &plain, &linked, ""),
+        ("earlier", &linked, &plain, elsewhere),
+    ] {
+        let output = made.run("bash", &[SCRIPT, earlier, later], &[("CDPATH", cdpath)]);
         let printed = String::from_utf8_lossy(&output.stderr).into_owned();
         let entries = std::fs::read_dir(&outside).expect("read the link's target");
         let landed: Vec<_> = entries
