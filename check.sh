@@ -87,6 +87,9 @@ step() {
     echo "check.sh: $*" >&2
 }
 
+# setsid would read a first word that starts with - as an option of its own.
+case ${1:-} in -*) fail "the command given starts with -, which no command's name does" ;; esac
+
 # The cleanup's record, each empty until it is set: what the command made or started, the signal
 # it ends by, what it could not remove, and what stood behind its KILL.
 scratch=
@@ -407,8 +410,14 @@ made() (
 
 # Prints at most LOG_BYTES of a log's last lines with the run's password masked, cut behind the
 # mask, and ends the command. The password reaches awk through its environment, which no other
-# user of the host can read.
+# user of the host can read. An entry at the log's name that is no regular file, which a read could
+# wait on, is named and not read.
 fail_log() {
+    if [ ! -f "$2" ] || [ -L "$2" ]; then
+        echo "check.sh: $(basename "$2") is no regular file; its lines are not printed" >&2
+        echo "check.sh: ${*:3}" >&2
+        exit "$1"
+    fi
     echo "check.sh: the last lines of $(basename "$2"):" >&2
     tail -n 40 "$2" 2>&1 | PASSWORD=${STACK_POSTGRES_PASSWORD:-} \
         awk 'ENVIRON["PASSWORD"] != "" { gsub(ENVIRON["PASSWORD"], "<password>") } 1' |
@@ -898,9 +907,8 @@ if [ $# -eq 0 ]; then
     export TMPDIR=$tests
     [ -z "$earlier" ] || export FACTORY_RUNTIME_REPLAY_PROGRAM=$scratch/earlier-factory-runtime
 else
-    # setsid would read a first word that starts with - as an option of its own.
-    case $1 in -*) fail "the command $1 starts with -, which no command's name does" ;; esac
-    what="the command $1${2:+ $2}" during="the command $1${2:+ $2}"
+    # The command's own words stand in no line of the script's.
+    what="the command given" during=$what
     export TMPDIR=$scratch
 fi
 # With them stands what a case needs for a server of its own: the directory of the archive's two

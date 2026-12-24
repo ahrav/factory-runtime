@@ -286,11 +286,15 @@ and, where a transfer or the handoff took a version, under `runs/<id>/` that ver
 
 ### The verifier's two items
 
-The example's verifier reads the dashboard once and ends its evidence with the list item
+The example's verifier reads the dashboard once, into a copy that it makes in its temporary
+directory, `TMPDIR` or else `/tmp`, and removes as it ends. It ends its evidence with the list
+item
 `- revision: <value>`, the SHA-256 of the dashboard's bytes as it read them, and with
 `- found: present` where it passes or `- found: absent` where no line of the dashboard ends with
 `(request <id>)`; it states no finding for any other reading, and it copies each line of the
-dashboard behind `> `. Over a dashboard that it may not read it writes its evidence, which states
+dashboard behind `> `. That directory needs room for the whole dashboard: where the copy cannot be
+made whole, the verifier ends above status 0 with no evidence, and that read ends `failed`. Over a
+dashboard that it may not read it writes its evidence, which states
 no finding, and ends at status 1. The worker's instruction to the
 verifier asks any `--verify` command for the same two items: `- found: absent` only where a
 complete read of the target finds the change of the request nowhere, on a side of the target that
@@ -351,8 +355,9 @@ the file system, a link where the runtime expects its directory, and a program t
 stand or may not be run, with its reason in the attempt's `output.log`. An attempt that ends with
 no report of its run, past its bound, stopped at its script's limit or at its output's bound
 (both below), lost by the runner
-behind its start, behind a missed heartbeat, never started, or left open at a transfer or the
-update's end, or with a report that the workflow cannot read, ends
+behind its start, behind a missed heartbeat, never started, ended by the engine otherwise, as at a
+cancel request, left open at a transfer or the update's end, or with a report that the workflow
+cannot read, ends
 `unknown`, and its later report counts for
 nothing. A start of an attempt that the host refuses, for want of a thread, is a failed attempt
 and runs nothing later, and an attempt whose work begins once the time the engine allowed it
@@ -465,8 +470,9 @@ behind its take, ends at once; one that finds such an entry first syncs the resu
 and removes the hold where its own take linked it or where that entry is its request's own
 result, and leaves any other equal hold to its update's reply. A laying that
 ends so fails the
-update at `assignment` with nothing laid, or at `application` where an answer counted ahead of its
-end, and an application that ends so starts no command, and the update goes on behind it as
+update at `assignment` with nothing laid, or at `application` where an application started ahead of
+its end or, on a duty that a resume took up, an answer had counted, and an application that ends so
+starts no command, and the update goes on behind it as
 behind any failed application. A reply
 under another's hold writes nothing and ends at once, unless its own equal result stands at the
 path, which it settles. `request` writes no hold. At its start, behind its look at the result's
@@ -638,7 +644,13 @@ its access bits with owner `rwx` and with search where read stands, each less wh
 thread's umask masks, or 077 where the thread reports none; a file that a command writes keeps the
 command's mode. Where the request file's path names no regular file when an entry is created, or
 the file there cannot be read or holds other bytes than the accepted text, the entry is its owner's
-alone: 600 or 700, less the umask's bits. An instruction that a laying puts in the place of a lower
+alone: 600 or 700, less the umask's bits. So is each entry of a request whose path passes a link
+that a proc file system holds: `/proc/self`, `/proc/thread-self` and every link below a
+process's directory there, and so `/dev/fd`,
+`/dev/stdin`, `/dev/stdout` and `/dev/stderr`. In the process that creates the entry such a
+link can name another file than the submitter's, and a wider one, so it lends no bits. A path with a
+link that cannot be read, or whose file system cannot be told, lends none either. An
+instruction that a laying puts in the place of a lower
 version's takes only the bits that both the mode it would take as a new file and the instruction
 that stood there hold, and the group that the file system gives it at its creation, a set-group-id
 parent's included; the standing instruction's group is not copied. A default ACL of the
@@ -747,13 +759,15 @@ instruction and not the file's presence, since an instruction of an earlier vers
 that path: the instruction is laid behind the version's install at the target, and an answer
 ahead of it counts for nothing; a script bounds the wait by the request's deadline.
 
-A duty has an authority version, 1 at the acceptance, with one holder. `transfer` hands the duty
-to `--to` where it stands at the version `--expect` names: the record raises the version by one
-and names the holder in one step, so of two transfers that expect the same version exactly one is
-taken. It ends at status 0 once the record took the version and its holder, with a line that
-says that the record reads `moving` until that version's install has returned and whether an
+A duty has an authority version, 1 at the acceptance, and one holder once a name holds it.
+`transfer` hands the duty to `--to` where it stands at the version `--expect` names, below the
+count of the duty's moves: the record raises the version by one and names the holder in one step, so of two transfers that expect the
+same version exactly one is taken. It ends at status 0 once the record took the version and its
+holder, with a line that says that the record reads `moving` until that version's install has
+returned and whether an
 instruction is then laid for the new holder, at `assignments/<holder>/<id>.md` beside the result,
-or the holder is asked nothing, as behind a transfer over an open verification. Each call sends a
+or the holder is asked nothing, as behind a transfer over an open verification. A further version
+taken ahead of that return has its own install and instruction in place of these. Each call sends a
 token of its own, which the outcome carries back, so the same command again returns the first
 outcome behind the mark `replayed`, in the past tense; an outcome under the transfer's id that
 moves the duty to another holder or version is none of this transfer's and ends it at status 3.
@@ -864,7 +878,7 @@ the list item `- authority: <n>`, and one with no change is an install. A versio
 or the handoff takes is installed at the target by the applier's command first: until that
 install has returned the duty is `moving`, and no instruction is laid, no answer counts and no
 application starts under the version; behind its return the duty is `held` and the holder's
-instruction is laid, or, where the version moved meanwhile, the present version's install runs;
+instruction is laid, unless a further version overtook it, whose own install opened at once;
 behind a transfer over an open verification no instruction is laid, and the new holder holds the
 duty under that version, with no answer due, while the target is read again.
 An application or a verification that is open when the duty moves is left to run: its entry in
@@ -971,7 +985,8 @@ adapter boundaries.
 
     factory-runtime record --request dashboard-update-1 --out record.json
 
-`record` writes the update's record whole at the file `--out` names, as one JSON object of
+`record` writes the update's record at the file `--out` names, whole or, above the cap on its
+answer, with the oldest entries of its lists left out and counted, as one JSON object of
 `version` 0, while the update runs and after it ends. How long an ended update can be read is the
 namespace's retention, which the party that makes the namespace sets. The record is the
 workflow's own state in Temporal, which a query of the workflow returns as it stands: the command
@@ -1018,19 +1033,24 @@ run on; a monitor that waits for each read to end before it sends the next takes
 operator whose many reads hold a worker's tasks back can set the server's
 dynamic configuration key `matching.useNewMatcher` to `false`, at the cost of the server's
 priority and fairness matching, which no command of the runtime uses; the runtime does not
-require the key, and the local stack does not set it. A record whose answer,
-the record as one JSON string, holds more than 1,048,576 bytes cannot be read out: where the
-refusal reaches `record`, or a worker of an earlier build returns such an answer, it ends at
-status 1 with that size and the cap and writes nothing. Each transfer
-adds an entry to three of the record's lists, so the read-out of a duty moved many hundreds of
-times passes that cap, and `record` then ends at status 1 while the update itself goes on and
-completes, a limit of this build that a later change lifts; one host's runs stand on issue 127.
-A checkpoint near that cap passes it by what its resume writes: the install returns, `resume` ends
-at status 3, `record` is refused, and the duty goes on.
-A read that
+require the key, and the local stack does not set it. A record reads out however many entries it
+keeps. Where its
+answer, the record as one JSON string, would hold more than 1,048,576 bytes, as behind many
+hundreds of transfers, each of which adds an entry to three of the record's lists, or behind
+many thousand answers, the lists `versions`, `instructions`, `answers` and `actions` leave out
+their oldest entries, from the list that holds the most bytes first, and the member `left_out`
+names how many each of them left out; every other member is whole. A worker of a build ahead of
+that change refuses such a read, or returns the whole answer, and a record whose other members
+alone pass the cap is refused as well: `record` then ends at status 1 with the size and the cap
+and writes nothing. A checkpoint near that cap passes it by what its resume writes: the install
+returns, `resume`, which takes the whole record alone, ends at status 3, `record` writes the record
+with its oldest entries left out, whose newest say whether that install returned, and the duty
+goes on. A read that
 meets an open task travels, answer or refusal, in that task's message, and the update goes on where
 its own commands and the transfers that task takes leave space for it in the pinned stack's 4 MiB a
 message, with one query buffered for an update; `docs/DECISIONS.md` gives the measured sizes.
+An `--out` that ends with `/` or `/.` names a directory and no file: `record` ends at status 1 with
+that path in its line ahead of any connection, and writes nothing.
 Ahead of any staging `record` checks `--out` in this order: against the result, against the three
 directories the runtime writes beside it, and for a reserved staging name. An `--out` gets the
 line of the first check that refuses it, and each line below follows the program's name on
@@ -1063,9 +1083,13 @@ The staging name is cut where it would pass the 255 bytes of a file name. `alloc
 name that begins with `.result-staging-` as well, with that line and ahead of any connection.
 Where `--out` ends in the result's name, or in one equal
 to it without regard to case, and it cannot compare the two, as where a parent of either path is
-no directory or its lookup fails, it ends at status 1 with `<out>: not compared with the result:
-<error>` and writes nothing, but for a result's directory that plainly does not stand yet: its
-first component that does not resolve is no entry at all, with no `..` behind it.
+no directory or its lookup fails, or, for a name that differs by case alone, where the file system
+does not tell whether the directory folds case, it ends at status 1 with `<out>: not compared with
+the result: <error>` and writes nothing, but for a result's directory that plainly does not stand
+yet: its first component that does not resolve is no entry at all, with no `..` behind it. A clear
+case-folding attribute tells that a directory does not fold case on ext4, F2FS, tmpfs and Btrfs
+alone. So on any other file system, XFS among them, `record` writes at no name in the result's
+directory that differs from the result's by case alone, whether or not that directory folds case.
 The entry is told by its directory, as the `record`
 process reads the result's path, and by its name: the same bytes; in a directory set to fold
 case, the result's name lowercased alike; or a name at which a result that stands is found, no
@@ -1092,9 +1116,11 @@ but `open` the order of its table in part 11:
   in a duty closed with none.
 - `authority_version`: the duty's authority version, 1 at the acceptance and until a holder is
   named, also in a duty closed with none.
-- `versions`: each version with its holder, its cause (`accepted`, `transfer`, `deadline`,
-  `close` or `resume`, which keeps the holder), when the record took it and, for each version but
-  the first, when its install returned.
+- `left_out`: where the whole record would pass the cap on its answer, how many of their oldest
+  entries the lists `versions`, `instructions`, `answers` and `actions` left out, each by its name.
+- `versions`: each version, less the oldest that `left_out` counts, with its holder, its cause
+  (`accepted`, `transfer`, `deadline`, `close` or `resume`, which keeps the holder), when the
+  record took it and, for each version but the first, when its install returned.
 - `successor`: whom the duty's deadline hands the duty to.
 - `target_revision`: the target's revision as the latest read of the verifier that stated one read it.
 - `open`: what the update waits for: its timers with their due moments, `request`, `duty`, and
@@ -1103,8 +1129,9 @@ but `open` the order of its table in part 11:
   its tries ahead of their bound, the answer with the holder's name, the install, the
   application or the verification with the directory of its evidence, and the reply with the
   result's file.
-- `instructions`: each laying that ended, and a resolution that found no holder: to whom, its
-  version, its file, when it ended, `laid` or `failed`, and a failed one's `reason`, the last
+- `instructions`: each laying that ended, and a resolution that found no holder, less the oldest
+  entries that `left_out` counts: to whom, its version, its file, when it ended, `laid` or
+  `failed`, and a failed one's `reason`, the last
   error cut to 1,024 bytes, a working value, or the refusal of the pair that a resolution
   returned; a resolution's entry names no holder and no file.
   Two entries of one name share its one file, which holds at least the name's last `laid`
@@ -1117,12 +1144,17 @@ but `open` the order of its table in part 11:
   that bounds the laying's tries, it lists the laying as `failed`, as it does a laying whose
   tries the engine ended ahead of that task, with the last try's error. The record tells
   a task by its time, so it reads two tasks at one moment as one (part 11 of the contract).
-- `answers`: each answer the update read: for one in a name, that name, of at most 200 bytes, and
-  the version where it named one; when; and `counted`, or `refused` with the reason.
-- `actions`: each install, application and read of the verifier the workflow starts, each one
-  attempt: its number, `install`, `apply` or `verify`, its holder and version, its start and
-  end, `open`, `completed`, `failed`, `refused`, or `unknown` with the `reason` no report of its
-  run came or could be read, its evidence,
+- `answers`: each answer the update read, less the oldest that `left_out` counts: for one in a
+  name, that name, of at most 200 bytes, and the version where it named one; when; and
+  `counted`, or `refused` with the reason.
+- `actions`: each install, application and read of the verifier that the record opened, less the
+  oldest that `left_out` counts, each for one
+  attempt at most: none is scheduled where a later step of the same task ended the entry, as a
+  further version does an install's, and a scheduled one can end ahead of its start by a worker.
+  An entry holds its number, its place in the whole list, `install`, `apply` or `verify`, its
+  holder and version, its start and
+  end, `open`, `completed`, `failed`, `refused`, or `unknown` with the `reason` its end is not
+  known, as where no report of its run came or could be read, its evidence,
   `found` with what a read found of the change and, on an application,
   what a read behind it found, and, on a read, the revision. A resume enters one application that
   it did not start, `unknown`, for what the installation that the duty left may have run.
@@ -1131,10 +1163,15 @@ but `open` the order of its table in part 11:
 Where nothing stands at `--out`, the file that `record` creates takes the read and write bits
 that the request file named in the record has on the command's host when `record` writes, with
 owner read, no execute bit and less the umask's bits, while that file holds the record's request
-text; where no regular file stands at that path, or `record` cannot read it or reads other bytes
-there, it takes 600 less them.
+text; where no regular file stands at that path, where the path passes a link of a process's own,
+or where `record` cannot read the file or reads other bytes there, it takes 600 less them.
 An ACL on the request file leaves the read-out its owner's bits alone, unless the directory of
 `--out` holds a default ACL, as above.
+
+`record --out` syncs nothing, neither the file nor its name: its status says that the write and
+the link or rename returned. A read-out that a loss of power takes, or that a write error the
+file system reports only behind them leaves damaged, is read again by the same command while the
+engine keeps the run, and is then a later reading of a duty that has moved since.
 
 ### Every open update in one read
 
@@ -1213,7 +1250,8 @@ ends at status 0 with one line that names `--to`. Outside a safe pause,
 where `--to` stands or the directory above it does not, where `--to` is the request's result or
 lies in `assignments`, `runs` or `holds` beside it, told by their resolved paths as for `record`,
 where a file the record names does not
-read, or where the two read-outs differ, with the first place where they do named,
+read, where the read-out leaves entries out under its cap, since a checkpoint needs the whole
+record, or where the two read-outs differ, with the first place where they do named,
 it ends at status 1 with one line and leaves nothing new at `--to`. It changes nothing in the
 update and neither waits for a pause nor holds the update at one.
 The set's two directories, its `record.json` and its manifest take the request file's bits, as a
@@ -1805,7 +1843,8 @@ uses:
   Ten are the stack's, and nine are those of a second server that one stack case starts; with the
   word `stack` the command takes the ten alone.
 - `FACTORY_RUNTIME_CACHE`: the directory of the cached server archive, of the earlier build and,
-  under `bench/`, of the trees that `./bench.sh --against` lays, a directory of the caller's own
+  under `bench/`, of the trees that `./bench.sh --against` lays, beside its locks
+  `bench.lay.lock` and `bench.use.lock`, a directory of the caller's own
   outside the tree; default `factory-runtime` under `$XDG_CACHE_HOME`, else under `~/.cache`.
   The earlier build takes one directory there,
   `replay`, beside its lock `replay.lock`; a `replay` that the stage did not make, with no `mark`
@@ -1858,8 +1897,8 @@ prints one report over 5 runs:
 recovery time, and `./bench.sh --against REVISION` compares the tree with the commit REVISION
 names. It needs the prerequisites of `./check.sh`. A comparison lays its commit's tree with a
 release build of it under `bench/<commit>/` of the cache directory, and keeps there the trees of
-the 3 commits compared against last; removing `bench/` clears them, and the next comparison
-lays and builds its own again.
+the 3 commits compared against last, and an older one while another comparison runs; removing
+`bench/` clears them, and the next comparison lays and builds its own again.
 
 ## Public text
 
