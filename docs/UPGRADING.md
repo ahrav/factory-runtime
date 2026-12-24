@@ -62,9 +62,10 @@ fails each task of that run, with the same signs and the same cure as above. An 
 stands and a duty that moved stay as they are.
 
 The third break declared for the allocation is the field `ask_seconds` of each limits' entry, in both
-directions. A build with the field refuses a limits' text without it, and an earlier build one with
-it, so neither reads a change that the other took, in a run's history or in a record that a turn
-carried: such a run stands at version 0 with no limits, or its tasks fail. The way across is the same
+directions. A build with the field refuses an entry without it, and an earlier build one with it; a
+change with no entry reads under both. So neither takes a change with an entry that the other took,
+in a run's history or in a record that a turn carried: such a run's tasks fail, or it reads out at a
+lower version than the last worker held, 0 with no limits among them. The way across is the same
 in both directions: the factory stops the sessions that the allocation asked for and each caller of
 `allocate` and `answer --lead` with its retries, and the run is deleted ahead of the build's stop, as
 above. The first change under the other build names an `instructions` directory that holds no lead's

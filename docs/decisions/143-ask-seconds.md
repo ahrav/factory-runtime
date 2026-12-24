@@ -19,9 +19,10 @@ are as they were; the limits' text inside it is the one that this build's reader
 With an adapter that answers no ask, each lapse brings the next ask for as long as duties wait, a
 new number and two files each time.
 
-**Across builds:** a declared break. A build with the field refuses a text without it, and an earlier
-one a text with it, and no path is kept for the earlier form; `docs/UPGRADING.md` says what a factory
-does. No release holds an allocation.
+**Across builds:** a declared break. A build with the field refuses an entry without it, and an earlier
+one an entry with it, while a change with no entry reads under both; no path is kept for the earlier
+form. A read-out at a lower version than the one last seen is a sign of it, as a failed task is;
+`docs/UPGRADING.md` says what a factory does. No release holds an allocation.
 
 **Reason:** point 29 of the comments of issue #73, with point 31 on a lead that leaves already. An ask
 that nobody answered kept one of `leads_at_most` and the credit of `held_at_most` places for as long
