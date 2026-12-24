@@ -313,8 +313,8 @@ the places is refused at status 3 for every command of the adapter but `version`
 file's real path instead.
 
 **The layout that the operator sees to**, since the adapter does not check it: no place lies below
-the target, the work directory does not lie inside the target, and no link of the factory's own
-outside the places leads through them, since such a link is held by where it ends alone.
+the target, neither the work directory nor the target lies inside the other, and no link of the
+factory's own outside the places leads through them, since that is held by where it ends alone.
 
 - One directory of places serves one factory. A place's files are named by id and version alone, so
   of two factories that share it and use one id, one can take the other's equal copy as delivered,
