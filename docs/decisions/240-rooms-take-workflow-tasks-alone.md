@@ -7,7 +7,7 @@ the number of the SDK's default of 100 activity slots, 25 each, and each room
 past the first opens a connection of its own, since the SDK takes one worker of
 a task queue on a connection; a room that fails asks the others to stop, and
 the worker ends behind them" there stands now: the 4 rooms register the
-workflows and no activity, so no room polls for one, and each past the first
+workflow and no activity, so no room polls for one, and each past the first
 keeps a connection of its own; a fifth worker of the SDK on the same task queue
 registers the activities, with all 100 slots and a connection of its own, and
 holds no run of a workflow; a room that fails stops the other rooms and that
