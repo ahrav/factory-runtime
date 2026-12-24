@@ -49,7 +49,11 @@ Of the names that the other keys' open duties and unsettled moves hold, the rule
 that an asked lead of the key serves under. It looks for no other: D6's gate is the one place where
 it reads them.
 
-The view is a function of the record's members. No carried form holds it: the leads and the moves
+The view's entries by key are a function of the record's members, and the walk holds them against
+those of a view made anew. Which keys are marked, whether every key is, and the time of the last
+evaluation come from the events, the takings and the tasks' times, so the walk takes those three
+from the record under test, and the whole task alone holds them. No carried form holds the view:
+the leads and the moves
 are carried as the same lists in the same order, a member that the form does not hold is refused as
 before, and a record read back makes the view at its next task. The record's equality is written by
 hand over the members that the carried form holds.
