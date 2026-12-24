@@ -70,11 +70,12 @@ the update: under this build each workflow task of it fails, also past its deadl
 it is lost, until a worker of the later build serves the namespace again and carries it on.
 Meanwhile `record` ends at status 3 and `export` at status 1, each with the one line that says so
 (part 6 of [the contract's document](contract/v0.md)), `transfer` ends at status 3 with no outcome,
-and none of the three ends a worker of this build. Under a build ahead of this one the first
-`record` or `export` of such an update whose workflow run holds a completed task ends the worker that
-takes it, and with it that worker's service of every other update. The rule above keeps an open
-update from crossing so, and no ended one: `record` and `export` replay an ended update's history as
-well, so take the ones you need ahead of a rollback to such a build.
+and none of the three ends a worker of this build, where the input is no reference to the library's
+external storage, which fails ahead of the workflow's own code. Under a build ahead of this one the
+first `record` or `export` of such an update whose workflow run holds a completed task ends the
+worker that takes it, and with it that worker's service of every other update. The rule above keeps
+an open update from crossing so, and no ended one: `record` and `export` replay an ended update's
+history as well, so take the ones you need ahead of a rollback to such a build.
 
 An update that v0.1.0 moved by a transfer, at its assignment as over an open application or an
 open verification, and that then crossed against the rule, does not replay on a later build: a
@@ -478,8 +479,9 @@ has completed, ends the process at status 1 with the line
 `factory-runtime: the worker stopped: workflow activation processing failed`. On the allocation's
 queue the worker says that it serves the allocation no longer and goes on with its duties. A
 `transfer` to such a workflow run ends at status 3 behind its 15 seconds with no outcome and ends no
-worker. A workflow run of an update whose input this build does not know is no such cause: `record`
-and `export` of it end no worker of this build, and for a carried record each ends with the line
+worker. A workflow run of an update whose input this build does not know is no such cause, a payload
+that the library takes as a reference to its external storage aside: `record` and `export` of it end
+no worker of this build, and for a carried record each ends with the line
 that says so ("Two builds serve one queue" above). Each script
 a worker starts is the leader of a process group of its own. A later build's worker kills
 that group at the script's end and at its 60 seconds; v0.1.0's kills it at the 60 seconds alone,

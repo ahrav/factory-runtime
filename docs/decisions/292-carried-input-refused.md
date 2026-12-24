@@ -11,7 +11,9 @@ that gives one member twice is refused for that ahead of the mark, as in each
 other form.
 
 The workflow takes its input raw, as the allocation's does, so no input fails
-its creation. For an input that is a carried record, or is of none of the three
+its creation, a payload that the library takes as a reference to its external
+storage aside, which fails ahead of the workflow's own code and still ends the
+worker at a later query. For an input that is a carried record, or is of none of the three
 forms, it keeps the refusal as its state and fails its workflow task with it:
 the workflow run stays open with its input whole. A request's file or a record's
 read-out that its own reader refuses fails the workflow, as before.

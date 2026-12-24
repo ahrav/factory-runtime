@@ -414,7 +414,9 @@ impl TargetUpdate {
     /// it names comes from the live record.
     ///
     /// It takes the input raw and keeps the refusal of any other input as its state: where an input
-    /// fails this creation, the library ends the worker at a later query of the workflow run.
+    /// fails this creation, the library ends the worker at a later query of the workflow run. A
+    /// payload that the library takes as a reference to its external storage fails ahead of here
+    /// and ends the worker so.
     #[init]
     pub fn new(ctx: &WorkflowContextView, input: RawValue) -> Self {
         let at = ctx.start_time();

@@ -1356,7 +1356,9 @@ the new version fences and what a result says.
    of the namespace, and then start the other build's. `record` and `export` of an ended update
    replay its history as well: take the ones you need ahead of that stop.
    `record` and `export` of an update whose workflow run started from an input that this build does
-   not know end no worker: that workflow run waits with its input whole for a worker of the build
+   not know end no worker, a payload that the worker's library takes as a reference to its external
+   storage aside, which it refuses ahead of the workflow's own code: that workflow run waits with its
+   input whole for a worker of the build
    that started it. For a carried record, from which a later build may start one, each ends with the
    line that says so, `record` at status 3 and `export` at status 1
    ([docs/UPGRADING.md](docs/UPGRADING.md), "Two builds serve one queue").
