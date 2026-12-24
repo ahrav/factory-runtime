@@ -4020,7 +4020,7 @@ impl Bench {
         for sub in ["tree", "bin", "scratch"] {
             fs::create_dir(at.join(sub)).expect("a directory");
         }
-        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("bench.sh");
+        let script = common::tree().join("bench.sh");
         fs::copy(script, at.join("tree/bench.sh")).expect("copy bench.sh");
         let record = "#!/bin/sh\necho \"$(basename \"$0\") $*\" >>\"$STAND_IN/calls\"\n";
         stand_in(&at.join("tree"), "check.sh", record);
@@ -4167,7 +4167,7 @@ fn bench_sh_keeps_the_trees_of_the_three_base_arms_used_last() {
     against(5);
     assert_eq!(standing(), kept(&[2, 4, 5]));
     // The definitions state the count the script keeps.
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/PERFORMANCE.md");
+    let path = common::tree().join("docs/PERFORMANCE.md");
     let text = fs::read_to_string(path).expect("read the definitions");
     assert!(text.contains("The trees of 3 commits stay"), "the count");
 }
@@ -4582,7 +4582,7 @@ fn bench_sh_takes_no_tree_where_the_comparisons_words_cannot_be_handed_on() {
     let tree = at.join("bench").join(&commit);
     fs::create_dir_all(&tree).expect("the tree");
     fs::write(tree.join("Cargo.toml"), "as committed\n").expect("a file");
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("bench.sh");
+    let script = common::tree().join("bench.sh");
     let run = format!(
         "set -euo pipefail; CACHE=$PWD MARK=.bench-laid; trap '' XFSZ\n\
          eval \"$(sed -n '/^as_committed() (/,/^)/p' \"$1\")\"\ncd bench/{commit}\n\
@@ -4784,7 +4784,7 @@ fn set_time(dir: &Path, seconds: u64) {
 /// the list that the program no longer prints.
 #[test]
 fn the_definitions_name_each_row_of_a_report() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/PERFORMANCE.md");
+    let path = common::tree().join("docs/PERFORMANCE.md");
     let text = fs::read_to_string(path).expect("read the definitions");
     let mut sections = text.split("\n## ");
     let report = sections.find(|section| section.starts_with("The report\n"));
@@ -4813,7 +4813,7 @@ fn the_definitions_name_each_row_of_a_report() {
 /// and an identifier changed in one of its two places.
 #[test]
 fn the_definitions_state_the_programs_defaults() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/PERFORMANCE.md");
+    let path = common::tree().join("docs/PERFORMANCE.md");
     let text = fs::read_to_string(path).expect("read the definitions");
     let shipped = Request::read(&common::example("request.json")).expect("the shipped request");
     let (duty, deadline) = (shipped.duty_deadline_seconds(), shipped.deadline_seconds());
@@ -4899,7 +4899,7 @@ fn the_definitions_state_the_programs_defaults() {
 /// `--examples-differ`, that the usage or the definitions name alone.
 #[test]
 fn the_definitions_command_is_the_programs_usage() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/PERFORMANCE.md");
+    let path = common::tree().join("docs/PERFORMANCE.md");
     let text = fs::read_to_string(path).expect("read the definitions");
     let section = text.split("\n## The command\n").nth(1);
     let lines = section.expect("the command's section").lines();
@@ -4908,6 +4908,64 @@ fn the_definitions_command_is_the_programs_usage() {
         .take_while(|line| line.starts_with("    "));
     let words: Vec<&str> = command.flat_map(str::split_whitespace).collect();
     assert_eq!(format!("usage: {}", words.join(" ")), program::USAGE);
+}
+
+/// A binary that Cargo reuses from another copy of the tree reads the tree named to the run. Each
+/// case that reads the definitions, run with a tree named that holds `bench.sh` alone, fails on
+/// reading them, and so do two that read `bench.sh` with an empty tree named. Rejects a case that
+/// reads the tree its binary was built in, which passes over an edit of the tree under test.
+#[test]
+fn the_cases_read_the_tree_that_cargo_names_to_the_run() {
+    let (script, empty) = (TempDir::new(), TempDir::new());
+    let shipped = common::tree().join("bench.sh");
+    fs::copy(shipped, script.path().join("bench.sh")).expect("copy bench.sh");
+    let absent = empty.path().join("bench.sh");
+    let absent = absent.to_str().expect("a path of text");
+    let (definitions, copied) = ("read the definitions", "copy bench.sh");
+    for (case, tree, due) in [
+        (
+            "bench_sh_keeps_the_trees_of_the_three_base_arms_used_last",
+            &script,
+            definitions,
+        ),
+        (
+            "the_definitions_name_each_row_of_a_report",
+            &script,
+            definitions,
+        ),
+        (
+            "the_definitions_state_the_programs_defaults",
+            &script,
+            definitions,
+        ),
+        (
+            "the_definitions_command_is_the_programs_usage",
+            &script,
+            definitions,
+        ),
+        (
+            "bench_sh_hands_the_workload_to_check_sh_and_refuses_a_revision_with_no_workload",
+            &empty,
+            copied,
+        ),
+        (
+            "bench_sh_takes_no_tree_where_the_comparisons_words_cannot_be_handed_on",
+            &empty,
+            absent,
+        ),
+    ] {
+        let exe = std::env::current_exe().expect("this binary");
+        let ran = std::process::Command::new(exe)
+            .args(["--exact", case])
+            .env("CARGO_MANIFEST_DIR", tree.path())
+            .output()
+            .expect("the test binary runs");
+        let printed = String::from_utf8_lossy(&ran.stdout);
+        assert!(
+            !ran.status.success() && printed.contains(due),
+            "{case}: {printed}"
+        );
+    }
 }
 
 /// Where the caller gives no value the program runs the values the definitions state, and its
