@@ -224,18 +224,22 @@ is_notice() { # <file>
     [ -n "$(sed -n '1s/^# Assignment moved on$/&/p' "$1")" ]
 }
 
-# Sets `highest` to the highest authority version that stands laid for the request, whoever's file
-# states it, a notice's by the version it names, and to 0 where none stands. At a file that states
-# no one authority it ends at 1 and leaves that file's path in `instruction`.
+# Sets `highest` to the highest authority version that a file laid for the request states, whoever's
+# file it is, a notice's by the version it names, and to 0 where none states one. A file that
+# states no one authority counts for nothing and clears nothing: the function then ends at 1 behind
+# the last file, with the first such file's path in `unstated`.
 highest_laid() {
-    highest=0
+    highest=0 unstated=''
     for instruction in "$home/run/assignments/"*"/$id.md"; do
         [ -f "$instruction" ] || continue
         n=$(version_of "$instruction") || n=''
         [ -n "$n" ] || ! is_notice "$instruction" || n=$(moved_to "$instruction") || n=''
-        case $n in '' | *[!0-9]*) return 1 ;; esac
-        [ "$n" -le $highest ] || highest=$n
+        case $n in
+        '' | *[!0-9]*) [ -n "$unstated" ] || unstated=$instruction ;;
+        *) [ "$n" -le $highest ] || highest=$n ;;
+        esac
     done
+    [ -z "$unstated" ]
 }
 
 # The answer line of an instruction.
@@ -329,7 +333,7 @@ deliver() { # <profile> <id>
     # A notice, whose form part 4 of the contract states, counts by the version it names: a copy of
     # a former holder's instruction taken a moment ahead of the notice that replaces it is below
     # that version and is not carried, also while the next holder's instruction is not laid yet.
-    highest_laid || refuse "$instruction states no one authority; nothing of $id is delivered"
+    highest_laid || refuse "$unstated states no one authority; nothing of $id is delivered"
     mkdir -p -- "$home/delivered" || refuse "$home/delivered cannot be written"
     for holder in "$owner" "$successor"; do
         [ -f "$own_files/$holder" ] && n=$(version_of "$own_files/$holder") || continue
@@ -354,9 +358,9 @@ bring() { # <profile> <id>
     mkdir -p -- "$home/brought" || refuse "$home/brought cannot be written"
     # Read once, ahead of every call of `answer`: the laid versions only rise, so the runtime counts
     # no answer under a lower version than one that stood laid at this read, and the line of such
-    # an answer says so. A laid file that states no one authority stops no answer, since the
-    # answer can still count, and each line of the run then reads as any other's.
-    highest_laid || highest=0
+    # an answer says so. A laid file that states no one authority stops no answer and clears no
+    # count of the others; `deliver` names that file at status 3.
+    highest_laid || :
     for receipt in "$home/delivered/"*; do
         [ -e "$receipt" ] || continue
         receipt=${receipt##*/}

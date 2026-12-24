@@ -187,7 +187,8 @@ and not the pinned release, leaves there behind a move of the duty. `deliver` ca
 and counts the version that it names, so a copy of that holder's earlier instruction is not carried.
 With a notice that names no one version `deliver` refuses the `<id>` at status 3. `bring` counts a
 notice the same way for its line of an answer (below). A laid file that states no one authority
-stops no answer, and each line of that run then reads as any other answer's.
+stops no answer and counts for nothing: the line of an answer is held to the highest version that
+the other laid files state.
 
 A `change` is too long where it passes the system's own bound on one argument, on Linux 32 pages of
 memory with the byte that ends it, 131,072 bytes where a page is 4,096. The adapter's call of `jq`
@@ -201,7 +202,7 @@ quotes them without that head. On the standard output the adapter prints the lin
 <id> under authority <n>`, `the update <id> has ended; nothing is left to do`, and the version. The
 line of an answer under a lower version than one that stood laid for the request when the run of
 `bring` began goes on `; it counts for nothing, since authority <m> is laid for the request`, with
-the highest laid version as `<m>`. The adapter's
+the highest version that a laid file stated then as `<m>`. The adapter's
 other lines go to the standard error. The runtime's lines stay on the streams the runtime gave them,
 ahead of the adapter's, so a log that keeps one stream loses the other's lines. The line of an
 update's end is the runtime's, on the standard output of `start`, with no such head: `request <id>:

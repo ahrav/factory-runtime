@@ -1145,11 +1145,12 @@ fn only_the_holders_own_plain_answer_line_is_brought() {
 /// A notice in the former holder's file counts for `bring` by the version it names, as it does for
 /// `deliver`: with no instruction of that version laid, the owner's answer to the instruction that
 /// the notice replaced is sent, and its line says that it counts for nothing. A laid file that
-/// states no one authority stops no answer, and the line then reads as any other's, also with a
-/// higher version laid beside it. Rejects an adapter whose `bring` passes over a notice or stops
+/// states no one authority stops no answer and clears no count: an answer under a version that is
+/// below the highest of the other files, and not below every one of them, gets the longer line,
+/// and `deliver` names the file. Rejects an adapter whose `bring` passes over a notice or stops
 /// its count at one, so that the owner's line reads as the line of an answer that can count; one
-/// that refuses to bring where `deliver` refuses to deliver; and one whose line then depends on
-/// the order of the laid files.
+/// that refuses to bring where `deliver` refuses to deliver; one whose count stops at the file
+/// that states none or is cleared by it; and one that opens the answering holder's file alone.
 #[test]
 fn an_answer_behind_the_notice_of_a_former_holder_is_brought_as_one_that_counts_for_nothing() {
     under_each_shell(|shop| {
@@ -1166,17 +1167,21 @@ fn an_answer_behind_the_notice_of_a_former_holder_is_brought_as_one_that_counts_
 
         shop.lay("lin", 3);
         assert_eq!(shop.deliver().0, 0);
-        // A higher version stands laid ahead of a file that states none.
+        // A file that states none stands laid behind the notice, which names version 2, and the
+        // holder's own of version 3, and ahead of the one that states the highest.
         shop.lay("kai", 10);
         let none = NOTICE.replacen("- moved to version: 2\n", "", 1);
-        shop.write("work/report-7/run/assignments/lin/report-7.md", &none);
+        shop.write("work/report-7/run/assignments/kai/report-7.md", &none);
+        shop.lay("zed", 10);
         let line = "factory-runtime answer --request report-7 --as lin --authority 3\n";
         shop.write("places/lin/report-7.3.answer", line);
-        let brought =
-            "workshop.sh: brought the answer of lin to the request report-7 under authority 3\n";
+        let brought = "workshop.sh: brought the answer of lin to the request report-7 under \
+                       authority 3; it counts for nothing, since authority 10 is laid for the \
+                       request\n";
         assert_eq!(shop.bring(), (0, brought.to_owned(), String::new()));
         assert_eq!(shop.calls(), line.replacen("factory-runtime ", "", 1));
         assert_eq!(shop.receipts("brought"), ["ada.1", "lin.3"]);
+        refused(&shop.deliver(), 3, &["kai/report-7.md states no one"]);
     });
 }
 
