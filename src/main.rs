@@ -17,7 +17,7 @@ use std::time::{Duration, SystemTime};
 
 use factory_runtime::allocation::record::read_back;
 use factory_runtime::allocation::Limits;
-use factory_runtime::checkpoint::{self, carry};
+use factory_runtime::checkpoint::{self, carry, cut};
 use factory_runtime::connection::Error::Connect;
 use factory_runtime::connection::Target;
 use factory_runtime::lines;
@@ -2128,6 +2128,9 @@ fn judged(
 /// such namespace.
 async fn allocation(out: &Path) -> Result<ExitCode, String> {
     let name = out_name(out)?;
+    if factory_runtime::update::staging_name(out) {
+        return Err(format!("{}: {RESERVED}", out.display()));
+    }
     let target = Target::from_env().map_err(|e| e.to_string())?;
     let client = target.connect().await.map_err(|e| e.to_string())?;
     let read = async {
@@ -2227,7 +2230,8 @@ fn out_name(out: &Path) -> Result<&OsStr, String> {
 const TRIES: usize = 3;
 
 /// Writes `text` to a file it creates beside `out`, under the first free name
-/// `<name>.<pid>-<n>.tmp`, and renames that file over `out`, or links it at `out` where nothing
+/// `<name>.<pid>-<n>.tmp`, with `<name>` cut to its first bytes where the whole would pass 255
+/// bytes, and renames that file over `out`, or links it at `out` where nothing
 /// stood there at the lookup; where an entry stands there by then, the staged file goes and the
 /// lookup runs again, `TRIES` times at most, with nothing replaced. An entry at a staging name
 /// stays as it is, and a failed write or rename removes only the file this call created.
@@ -2236,8 +2240,8 @@ const TRIES: usize = 3;
 /// nothing stands there, it is created at the file mode that [`modes`] gives for the request file
 /// and the text that the record `text` names, which is 600 less the umask's bits for a text that
 /// names none, as an allocation's read-out. An entry that is no regular file, such as a
-/// directory or a socket, is refused. No staging name is the final name of `result`, and an
-/// empty `result` names none.
+/// directory or a socket, is refused. No staging name is the final name of `result` in any case; an
+/// empty `result`, as an allocation's, names none and takes no request file from `text`.
 fn replace(out: &Path, name: &OsStr, result: &Path, text: &str) -> Result<(), String> {
     for _ in 0..TRIES {
         if publish(out, name, result, text)? {
@@ -2264,20 +2268,23 @@ fn publish(out: &Path, name: &OsStr, result: &Path, text: &str) -> Result<bool, 
     };
     // Where nothing stands at `out`: the request file's path and text as the record carries them.
     let record = serde_json::from_str::<serde_json::Value>(text).unwrap_or_default();
-    let request = Path::new(record["request"]["path"].as_str().unwrap_or_default());
-    let said = record["request"]["text"].as_str();
+    let duty = !result.as_os_str().is_empty();
+    let named = |field| record["request"][field].as_str().filter(|_| duty);
+    let (request, said) = (Path::new(named("path").unwrap_or("")), named("text"));
     let (staged, mut file) = (0..)
         .find_map(|n: u64| {
-            let mut staged = name.to_owned();
-            staged.push(format!(".{}-{n}.tmp", std::process::id()));
-            (Some(staged.as_os_str()) != result.file_name()).then_some(())?;
+            // The name's first bytes, so that the whole keeps to the 255 bytes of a file name.
+            let suffix = format!(".{}-{n}.tmp", std::process::id());
+            let mut staged = cut(name, 255 - suffix.len()).to_owned();
+            staged.push(suffix);
+            (!Request::one_name(Path::new(&staged), result, true)).then_some(())?;
             let staged = out.with_file_name(staged);
             let mut options = File::options();
             options.write(true).create_new(true);
-            options.mode(
-                kept.as_ref()
-                    .map_or_else(|| modes(request, said).0, |_| 0o600),
-            );
+            options.mode(kept.as_ref().map_or_else(
+                || modes(request, said, &out.with_file_name(".")).0,
+                |_| 0o600,
+            ));
             match options.open(&staged) {
                 Err(e) if e.kind() == ErrorKind::AlreadyExists => None,
                 created => Some(
@@ -2680,6 +2687,7 @@ mod tests {
     use super::*;
     use factory_runtime::checkpoint::access;
     use std::cell::Cell;
+    use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use std::time::UNIX_EPOCH;
     use temporalio_client::tonic;
@@ -4407,7 +4415,7 @@ mod tests {
         );
         let found = [Some(0o400), Some(0o666), None].map(|mode| {
             RIVAL.set(mode);
-            replace(&out, OsStr::new("record.json"), Path::new(""), &text).unwrap();
+            replace(&out, OsStr::new("record.json"), Path::new("r"), &text).unwrap();
             let (meta, written) = (fs::metadata(&out).unwrap(), fs::read_to_string(&out));
             let count = fs::read_dir(&dir).unwrap().count();
             fs::remove_file(&out).unwrap();
@@ -4466,7 +4474,7 @@ mod tests {
         let found: Vec<_> = texts
             .map(|text| {
                 fs::remove_file(&out).unwrap();
-                replace(&out, OsStr::new("record.json"), Path::new(""), text).unwrap();
+                replace(&out, OsStr::new("record.json"), Path::new("r"), text).unwrap();
                 let written = fs::read_to_string(&out).unwrap();
                 let mode = fs::metadata(&out).unwrap().mode() & 0o7777;
                 (
@@ -4535,25 +4543,35 @@ mod tests {
         for (text, written, modes) in rows {
             fs::write(&path, &text).unwrap();
             fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
-            replace(&out, OsStr::new("record.json"), Path::new(""), &record).unwrap();
+            replace(&out, OsStr::new("record.json"), Path::new("r"), &record).unwrap();
             let found = (fs::read_to_string(&out).unwrap(), mode(&out), older.modes());
             fs::remove_file(&out).unwrap();
             assert_eq!(found, (record.clone(), written, modes), "{text:?}");
         }
+        // An allocation's read-out names no result: the file that its text names lends it nothing,
+        // and no open of it is seen.
+        use rustix::fs::inotify::{add_watch, init, CreateFlags, WatchFlags};
+        let opens = init(CreateFlags::NONBLOCK).unwrap();
+        add_watch(&opens, &path, WatchFlags::OPEN).unwrap();
+        replace(&out, OsStr::new("record.json"), Path::new(""), &record).unwrap();
+        let seen = io::Read::read(&mut File::from(opens), &mut [0; 512]).map_err(|e| e.kind());
+        assert_eq!((mode(&out), seen), (0o600, Err(ErrorKind::WouldBlock)));
     }
 
     /// Where the result's final name is the first staging name, no file stands at it while the
     /// record is linked at `out`, nor while it is renamed over the record that stands. Rejects a
-    /// staging name taken with no regard to the result's (the later review's finding on `publish`).
+    /// staging name taken with no regard to the result's (the later review's finding on `publish`),
+    /// and one that is the result's but for its case, which a directory can fold.
     #[test]
     fn replace_stages_no_file_at_the_result_s_name() {
         let dir = std::env::temp_dir().join(format!("factory-runtime-skip-{}", std::process::id()));
         fs::create_dir(&dir).unwrap();
-        let result = dir.join(format!("record.json.{}-0.tmp", std::process::id()));
+        let staged = dir.join(format!("record.json.{}-0.tmp", std::process::id()));
+        let folded = staged.with_extension("TMP");
         let out = dir.join("record.json");
-        for _ in 0..2 {
-            WATCHED.set(Some(result.clone()));
-            replace(&out, OsStr::new("record.json"), &result, "{}\n").unwrap();
+        for result in [&staged, &staged, &folded, &folded] {
+            WATCHED.set(Some(staged.clone()));
+            replace(&out, OsStr::new("record.json"), result, "{}\n").unwrap();
         }
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -4653,6 +4671,119 @@ mod tests {
         assert_eq!(access(0o640, false, false), 0o600);
         assert_eq!(access(0o674, false, false), 0o644);
         assert_eq!(access(0o2664, true, false), 0o664);
+    }
+
+    /// A read-out at a file name of 255 bytes, the most a file system of the README's platform
+    /// takes, is written: linked where nothing stands there, and renamed over the file that then
+    /// stands, with no staging file left. Rejects a staging name made of the whole name and a
+    /// suffix, which the file system refuses for its length, so that `record` writes nothing at
+    /// a name that `--out` may hold and the export's `--to` takes.
+    #[test]
+    fn replace_writes_at_a_name_of_255_bytes() {
+        let dir = std::env::temp_dir().join(format!("factory-runtime-long-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let name = "r".repeat(255);
+        let out = dir.join(&name);
+        let linked = replace(&out, OsStr::new(&name), Path::new(""), "{}\n");
+        let renamed = replace(&out, OsStr::new(&name), Path::new(""), "{}\n\n");
+        let written = fs::read_to_string(&out).ok();
+        let count = fs::read_dir(&dir).unwrap().count();
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!((linked, renamed), (Ok(()), Ok(())));
+        assert_eq!(written.as_deref(), Some("{}\n\n"));
+        assert_eq!(count, 1, "no staging file stays");
+    }
+
+    /// The export's staging name, and a read-out's as it stands beside `out`, hold whole characters
+    /// alone, whichever byte of a character of four the cut meets, and the first 252 bytes at least;
+    /// a name that is not UTF-8 fills its 255. Rejects a cut at a count of bytes alone, whose name
+    /// a directory that takes UTF-8 alone refuses.
+    #[test]
+    fn a_staging_name_is_cut_between_characters() {
+        let dir = std::env::temp_dir().join(format!("factory-runtime-cut-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        for lead in ["", "r", "rr", "rrr"] {
+            let out = dir.join(format!("{lead}{}", "\u{1f600}".repeat(63)));
+            let made = checkpoint::staging(&out).unwrap();
+            assert!(made.to_str().is_some() && made.file_name().unwrap().len() > 251);
+            MEETS.set(Some(|out| {
+                let mut stand = fs::read_dir(out.parent().unwrap()).unwrap();
+                assert!(stand.all(|entry| entry.unwrap().file_name().to_str().is_some()));
+            }));
+            replace(&out, out.file_name().unwrap(), Path::new(""), "{}\n").unwrap();
+        }
+        fs::remove_dir_all(&dir).unwrap();
+        let bytes = checkpoint::staging(Path::new(OsStr::from_bytes(&[0xff; 255]))).unwrap();
+        assert_eq!(bytes.as_os_str().len(), 255);
+    }
+
+    /// A new read-out and the export's four entries ask the directory they are made in. By hand, for
+    /// a request file whose ACL denies its group: 640 and 750 where that directory alone holds a
+    /// default ACL, 600 and 700 where the result's alone does. Rejects a question put to the
+    /// result's directory. Skipped where no ACL is kept. The umask, 022, is set in a child: the
+    /// caller's own, at 077, takes the group's bits off the modes of the first row.
+    #[test]
+    fn a_read_out_and_an_export_ask_the_directory_they_are_made_in() {
+        use factory_runtime::update::record::{transition, Event, Laying, Record};
+        const CHILD: &str = "FACTORY_RUNTIME_APART";
+        if std::env::var_os(CHILD).is_none() {
+            let name = "tests::a_read_out_and_an_export_ask_the_directory_they_are_made_in";
+            let child = std::process::Command::new("sh")
+                .args(["-c", r#"umask 022 && exec "$@""#, "sh"])
+                .arg(std::env::current_exe().unwrap())
+                .args(["--exact", name, "--nocapture"])
+                .env(CHILD, "")
+                .output()
+                .unwrap();
+            let printed = String::from_utf8_lossy(&child.stdout);
+            eprint!("{}", String::from_utf8_lossy(&child.stderr));
+            assert!(child.status.success(), "{printed}");
+            assert!(printed.contains("1 passed"), "{printed}");
+            return;
+        }
+        let dir = std::path::absolute(std::env::temp_dir()).unwrap();
+        let dir = dir.join(format!("factory-runtime-apart-{}", std::process::id()));
+        let (path, out) = (dir.join("request.json"), dir.join("out"));
+        let user = rustix::process::getuid().as_raw();
+        // `user::rwx, user:<the caller>:r-x, group::---, mask::r-x, other::---`, for all three.
+        let words = [2, 0x7_0001, !0, 0x5_0002, user, 4, !0, 0x5_0010, !0, 32, !0];
+        let acl: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let none = rustix::fs::XattrFlags::empty();
+        for (shared, bits, dirs) in [("out", 0o640, 0o750), ("result", 0o600, 0o700)] {
+            fs::create_dir_all(dir.join("result/assignments/ada")).unwrap();
+            fs::create_dir(&out).unwrap();
+            let text = r#"{"version": 0, "id": "a", "scope": "s", "responsibility": "b", "target": "t",
+                "change": "c", "owner": "ada", "successor": "lin", "duty_deadline_seconds": 5,
+                "deadline_seconds": 30, "result": "result/r.json"}"#;
+            fs::write(&path, text).unwrap();
+            if let Err(e) = rustix::fs::setxattr(&path, "system.posix_acl_access", &acl, none) {
+                fs::remove_dir_all(&dir).unwrap();
+                return eprintln!("acl: skipped: no ACL here: {e}");
+            }
+            rustix::fs::setxattr(dir.join(shared), "system.posix_acl_default", &acl, none).unwrap();
+            let request = Request::read(&path).unwrap();
+            fs::write(request.instruction("ada"), "").unwrap();
+            let laid = Event::Laid {
+                name: "ada".to_owned(),
+                version: 1,
+                ended: Laying::Laid,
+            };
+            let record = transition(Record::accept(request, UNIX_EPOCH), &laid, UNIX_EPOCH);
+            let text = record.read_out();
+            let result = record.request().result();
+            replace(&out.join("r"), OsStr::new("r"), result, &text).unwrap();
+            let read = async || Ok::<_, String>(text.clone());
+            let (to, staging) = (out.join("set"), out.join(".set"));
+            let export = checkpoint::export(&to, &staging, read, |_| false);
+            futures::executor::block_on(export).unwrap();
+            let mode = |entry| fs::metadata(out.join(entry)).unwrap().mode() & 0o777;
+            assert_eq!(
+                ["r", "set/record.json", "set/manifest.json"].map(mode),
+                [bits; 3]
+            );
+            assert_eq!(["set", "set/files"].map(mode), [dirs; 2]);
+            fs::remove_dir_all(&dir).unwrap();
+        }
     }
 
     /// A writer that refuses its writes, or its flush alone, as a pipe whose reader has closed.
