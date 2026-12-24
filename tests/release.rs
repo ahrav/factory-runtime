@@ -870,7 +870,8 @@ fn use_faults(text: &str) -> Vec<String> {
 
 /// `row_faults` holds each row of `rows`, of the table of records of the version that the table of
 /// kinds of `text` names, to that table: the row of the row's kind names the row's record by its
-/// path, so a row whose kind the document gives as having no record is a fault.
+/// path, so a row whose kind the document gives as having no record is a fault. The other way, each
+/// record that a cell of that column names is that version's record of the row's kind.
 fn row_faults(text: &str, rows: &[Vec<String>]) -> Vec<String> {
     let (Some(version), kinds) = kinds_table(text) else {
         return vec!["the table of kinds names no version".to_owned()];
@@ -885,7 +886,20 @@ fn row_faults(text: &str, rows: &[Vec<String>]) -> Vec<String> {
         );
         (!cell.is_some_and(|cell| record_paths(cell).contains(&path.as_str()))).then_some(fault)
     });
-    faults.collect()
+    let mut faults: Vec<String> = faults.collect();
+    for row in &kinds {
+        let file = KINDS.iter().find(|(kind, _)| *kind == row[0]);
+        let own = file.map(|(_, file)| format!("{EVIDENCE}/v{version}/{file}"));
+        for path in row.get(2).map_or(Vec::new(), |cell| record_paths(cell)) {
+            if own.as_deref() != Some(path) {
+                let kind = &row[0];
+                faults.push(format!(
+                    "{kind}: {path} is no record of the kind for v{version}"
+                ));
+            }
+        }
+    }
+    faults
 }
 
 /// `newest_fault` holds the version that the table of kinds of `docs/ADOPTION.md` names to the
@@ -995,6 +1009,29 @@ fn each_row_of_the_records_is_named_by_the_row_of_its_kind_in_the_document() {
              the kind does not name"
         );
         assert_eq!(faults(kind, record), [due]);
+    }
+    // The document is of 0.2.0, which has a record of the rehearsal alone: a cell that still names
+    // the record of 0.1.0 is stale, and one that names another kind's record is not its own.
+    let row = [
+        "rollback rehearsal",
+        "0.2.0",
+        "c",
+        "Linux aarch64",
+        "rehearsal.md",
+    ];
+    let newer = |stale: &str| {
+        let text = KINDS_TABLE.replace("record for v0.1.0", "record for v0.2.0");
+        let text = text.replace("no record yet", "release/evidence/v0.2.0/rehearsal.md");
+        let text = text.replace("`release/evidence/v0.1.0/checks.md`", stale);
+        row_faults(&text, &[row.map(str::to_owned).to_vec()])
+    };
+    assert_eq!(newer("no record yet"), Vec::<String>::new());
+    for stale in [
+        "release/evidence/v0.1.0/checks.md",
+        "release/evidence/v0.2.0/rehearsal.md",
+    ] {
+        let due = format!("local checks: {stale} is no record of the kind for v0.2.0");
+        assert_eq!(newer(stale), [due]);
     }
 }
 

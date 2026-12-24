@@ -49,7 +49,8 @@ record's name, its version, commit and record, the headings, the version and the
 the record, the platform and the table of `Commands` in the forms below, the absolute paths
 whose parts hold `home`, `Users`, `root` or `tmp` in the record and in the table, that each other
 file of the directory is a record a row names, and that the row of each row's kind in
-`docs/ADOPTION.md`, for the version its table of kinds names, names that record's path; the
+`docs/ADOPTION.md`, for the version its table of kinds names, names that record's path, where no
+row names another version's record or another kind's; the
 author of the records and the reviewer of the change that lays them read each record for any other
 path of the run's host.
 
