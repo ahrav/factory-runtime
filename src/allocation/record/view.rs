@@ -115,17 +115,15 @@ impl View {
 
     /// The earliest lapse of the asks of `key` in `record`, by [`Record::lapse`].
     pub fn lapse(&self, record: &Record, key: &Key) -> Option<SystemTime> {
-        let leads = self.places.get(key)?.leads.iter();
-        let leads = leads.filter_map(|entry| record.leads.get(entry));
-        leads.filter_map(|lead| record.lapse(lead)).min()
+        let lapse = |entry| record.lapse(record.leads.get(entry)?);
+        self.places.get(key)?.leads.iter().filter_map(lapse).min()
     }
 
     /// `lapse` takes the place of the moment that `key` kept in `lapses`, which marks nothing.
     pub fn wait(&mut self, key: &Key, lapse: Option<SystemTime>) {
-        let Some(place) = self.places.get_mut(key) else {
-            return;
-        };
-        if let Some(stood) = std::mem::replace(&mut place.lapse, lapse) {
+        let place = self.places.get_mut(key);
+        let stood = place.and_then(|place| std::mem::replace(&mut place.lapse, lapse));
+        if let Some(stood) = stood {
             self.lapses.remove(&(stood, key.clone()));
         }
         self.lapses.extend(lapse.map(|lapse| (lapse, key.clone())));

@@ -722,8 +722,7 @@ impl Record {
     /// 3. the duties and moves of every key come to hold a name of its asked leads, or hold it no
     ///    more: D6's gate lets a lead go only where none holds its name, so between the first one
     ///    and the last one the gate reads the same;
-    /// 4. `at` reaches the kept end of its spare span or the earliest lapse of its asks, which each
-    ///    taking keeps by the limits that stand.
+    /// 4. `at` reaches the kept end of its spare span or the earliest lapse of its asks.
     ///
     /// A taken change of the limits, a record read back and an evaluation earlier than the last
     /// one mark every key ([`Record::every`]).
