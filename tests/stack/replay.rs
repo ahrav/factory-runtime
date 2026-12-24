@@ -160,21 +160,36 @@ fn taken(events: &[HistoryEvent]) -> bool {
 
 /// The process id of the worker that completed each workflow task of `events`, in their order. A
 /// worker names itself to the engine as its process id, `@` and its host. A completed task with no
-/// attributes fails the reading.
+/// attributes of its kind, or by a worker of no host, fails the reading.
 pub(super) fn completed_by(events: &[HistoryEvent]) -> Vec<&str> {
     let tasks = events.iter().filter_map(|event| match &event.attributes {
         Some(Attributes::WorkflowTaskCompletedEventAttributes(completed)) => {
-            completed.identity.split('@').next()
+            let at = event.event_id;
+            let identity = &completed.identity;
+            match identity.split_once('@') {
+                Some((worker, host)) if !host.is_empty() => Some(worker),
+                _ => panic!("the completed task of event {at} is by {identity:?}"),
+            }
         }
-        None if event.event_type() == EventType::WorkflowTaskCompleted => {
+        _ if event.event_type() == EventType::WorkflowTaskCompleted => {
             panic!(
-                "the completed task of event {} has no attributes",
+                "the completed task of event {} has no attributes of its kind",
                 event.event_id
             )
         }
         _ => None,
     });
     tasks.collect()
+}
+
+/// Whether the first of `ids` completed each workflow task of `events` ahead of the event at
+/// `stopped` and the second each behind it, one or more on each side.
+fn parted(events: &[HistoryEvent], stopped: usize, ids: &[String; 2]) -> bool {
+    let (ahead, behind) = events.split_at(stopped);
+    [ahead, behind].iter().zip(ids).all(|(side, id)| {
+        let workers = completed_by(side);
+        !workers.is_empty() && workers.iter().all(|worker| worker == id)
+    })
 }
 
 /// Rejects a reading that passes over a completed workflow task with no attributes, under which
@@ -188,6 +203,53 @@ fn a_completed_task_with_no_attributes_fails_the_reading() {
         ..Default::default()
     };
     completed_by(&[event]);
+}
+
+/// The completed workflow task of event 4 by the worker `identity`.
+fn completed(identity: &str) -> HistoryEvent {
+    HistoryEvent {
+        event_id: 4,
+        event_type: EventType::WorkflowTaskCompleted as i32,
+        attributes: Some(Attributes::WorkflowTaskCompletedEventAttributes(
+            WorkflowTaskCompletedEventAttributes {
+                identity: identity.to_owned(),
+                ..Default::default()
+            },
+        )),
+        ..Default::default()
+    }
+}
+
+/// Rejects a reading that passes over a completed workflow task with another event's attributes,
+/// and one that takes a bare process id for a worker's name.
+#[test]
+fn a_completed_task_of_other_attributes_or_of_no_host_fails_the_reading() {
+    let mut other = completed("7@host");
+    assert_eq!(completed_by(std::slice::from_ref(&other)), ["7"]);
+    let started = Attributes::WorkflowTaskStartedEventAttributes(Default::default());
+    other.attributes = Some(started);
+    for (event, fails) in [
+        (other, "event 4 has no attributes of its kind"),
+        (completed("7"), "event 4 is by \"7\""),
+        (completed("7@"), "event 4 is by \"7@\""),
+    ] {
+        let read = std::panic::catch_unwind(|| completed_by(&[event]).len());
+        let failed = read.expect_err(fails).downcast::<String>();
+        assert!(failed.is_ok_and(|failed| failed.contains(fails)), "{fails}");
+    }
+}
+
+/// Rejects a comparison that holds where one side of the stop completed no task, under which a
+/// crossing replays nothing, and one that reads one side alone.
+#[test]
+fn each_side_of_the_stop_completes_a_task_by_its_own_worker() {
+    let ids = ["7", "8"].map(str::to_owned);
+    let holds = |workers: [&str; 2], stopped| parted(&workers.map(completed), stopped, &ids);
+    let (first, second) = ("7@host", "8@host");
+    assert!(holds([first, second], 1));
+    for (one, stopped) in [(first, 2), (second, 0), (first, 1), (second, 1)] {
+        assert!(!holds([one, one], stopped), "{one} alone, {stopped}");
+    }
 }
 
 /// Resets the update's sticky task queue through the client, so that the server hands the next
@@ -265,7 +327,7 @@ async fn ended(
     id: &'static str,
     mut request: Process,
     stopped: usize,
-    [first_id, second_id]: [String; 2],
+    ids: [String; 2],
     name: &str,
     until: Instant,
 ) -> Ran {
@@ -304,15 +366,12 @@ async fn ended(
         Some((TASK_QUEUE, TaskQueueKind::Normal)),
         "{id}: the first task behind the stop went to another queue; the rows:\n{rows:#?}"
     );
-    let ahead = completed_by(&events[..stopped]).len();
-    let workers = completed_by(&events);
-    let side = |task| if task < ahead { &first_id } else { &second_id };
-    let sides: Vec<&str> = (0..workers.len()).map(|task| side(task).as_str()).collect();
-    assert_eq!(
-        workers, sides,
-        "{id}: the process ids of the workers that completed the workflow tasks, against the \
-         first worker's for each task ahead of the stop and the second's for each behind it; \
-         the rows:\n{rows:#?}"
+    assert!(
+        parted(&events, stopped, &ids),
+        "{id}: the process ids {:?} of the workers that completed the workflow tasks, against \
+         {ids:?}, the first for each task ahead of the stop at event {stopped} and the second for \
+         each behind it, one or more on each side; the rows:\n{rows:#?}",
+        completed_by(&events)
     );
     assert_eq!(case.dashboard(), format!("{DASHBOARD}{}\n", line(id)));
     let result = case.result(id);
@@ -327,6 +386,50 @@ async fn ended(
         rows,
         list,
     }
+}
+
+/// The result `text` of the update `id` in `directory` as two runs' are compared: its id and its
+/// run's directory each taken out at the first place alone, so one that stands at a wrong place
+/// parts the two, and what follows the directory left as it stands. Fails where the evidence is no
+/// file under that directory by a path with no `..`.
+fn compared(text: &str, directory: &Path, id: &str) -> Result<String, String> {
+    let own = format!("{}/runs/{id}/", directory.display());
+    let value: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let evidence = value["evidence"].as_str().unwrap_or_default();
+    let within = |rest: &str| !rest.split('/').any(|part| part == "..");
+    let file = fs::symlink_metadata(evidence).is_ok_and(|evidence| evidence.is_file());
+    if !(file && evidence.strip_prefix(&own).is_some_and(within)) {
+        return Err(format!("the evidence {evidence:?} is no file of its run"));
+    }
+    let text = text.replacen(&format!("\"{id}\""), "", 1);
+    Ok(text.replacen(&own, "", 1))
+}
+
+/// Rejects a comparison that takes the evidence for the run's by the start of its path, and one
+/// that takes the directory and the id out wherever they stand.
+#[test]
+fn a_results_evidence_is_a_file_of_its_run_compared_as_it_stands() {
+    let dir = TempDir::new();
+    let at = dir.path().display();
+    let read = |id: &str, name: &str, evidence: &str| {
+        let text = format!(
+            "{{\"id\": \"{id}\", \"answered_by\": \"{name}\", \
+             \"evidence\": \"{at}/runs/{id}/{evidence}\"}}"
+        );
+        compared(&text, dir.path(), id)
+    };
+    for file in ["one/read.md", "one/one.md", "two/read.md", "two/two.md"] {
+        fs::create_dir_all(dir.path().join("runs").join(&file[..3])).expect("create a run");
+        dir.write(&format!("runs/{file}"), "");
+    }
+    let one = read("one", "ada", "read.md").expect("the first result reads");
+    assert_eq!(read("two", "ada", "read.md").as_ref(), Ok(&one));
+    for outside in ["../two/read.md", "../one/read.md", "none.md", ""] {
+        read("one", "ada", outside).expect_err(outside);
+    }
+    let own = read("one", "ada", "one.md").expect("a file named by the id reads");
+    assert_ne!(read("two", "ada", "two.md").expect("it reads"), own);
+    assert_ne!(read("two", "two", "read.md").expect("it reads"), one);
 }
 
 /// The runs of a two-build case, each as its id, the program of its first worker, of `request`
@@ -388,50 +491,6 @@ async fn an_update_ends_under_the_other_build_with_its_history_replayed() {
         "earlier-to-head",
         "head-to-earlier",
     ];
-/// The result `text` of the update `id` in `directory` as two runs' are compared: its id and its
-/// run's directory each taken out at the first place alone, so one that stands at a wrong place
-/// parts the two, and what follows the directory left as it stands. Fails where the evidence is no
-/// file under that directory by a path with no `..`.
-fn compared(text: &str, directory: &Path, id: &str) -> Result<String, String> {
-    let own = format!("{}/runs/{id}/", directory.display());
-    let value: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
-    let evidence = value["evidence"].as_str().unwrap_or_default();
-    let within = |rest: &str| !rest.split('/').any(|part| part == "..");
-    let file = fs::symlink_metadata(evidence).is_ok_and(|evidence| evidence.is_file());
-    if !(file && evidence.strip_prefix(&own).is_some_and(within)) {
-        return Err(format!("the evidence {evidence:?} is no file of its run"));
-    }
-    let text = text.replacen(&format!("\"{id}\""), "", 1);
-    Ok(text.replacen(&own, "", 1))
-}
-
-/// Rejects a comparison that takes the evidence for the run's by the start of its path, and one
-/// that takes the directory and the id out wherever they stand.
-#[test]
-fn a_results_evidence_is_a_file_of_its_run_compared_as_it_stands() {
-    let dir = TempDir::new();
-    let at = dir.path().display();
-    let read = |id: &str, name: &str, evidence: &str| {
-        let text = format!(
-            "{{\"id\": \"{id}\", \"answered_by\": \"{name}\", \
-             \"evidence\": \"{at}/runs/{id}/{evidence}\"}}"
-        );
-        compared(&text, dir.path(), id)
-    };
-    for file in ["one/read.md", "one/one.md", "two/read.md", "two/two.md"] {
-        fs::create_dir_all(dir.path().join("runs").join(&file[..3])).expect("create a run");
-        dir.write(&format!("runs/{file}"), "");
-    }
-    let one = read("one", "ada", "read.md").expect("the first result reads");
-    assert_eq!(read("two", "ada", "read.md").as_ref(), Ok(&one));
-    for outside in ["../two/read.md", "../one/read.md", "none.md", ""] {
-        read("one", "ada", outside).expect_err(outside);
-    }
-    let own = read("one", "ada", "one.md").expect("a file named by the id reads");
-    assert_ne!(read("two", "ada", "two.md").expect("it reads"), own);
-    assert_ne!(read("two", "two", "read.md").expect("it reads"), one);
-}
-
     let pairs = pairs(ids, head, earlier.as_deref());
     for (id, first, second) in &pairs {
         let (first, second) = (first.display(), second.display());
