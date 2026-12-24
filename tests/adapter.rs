@@ -794,6 +794,7 @@ fn two_deliveries_at_once_leave_one_whole_copy() {
         whole();
         assert_eq!(shop.names("places/ada"), ["report-7.1.md"]);
 
+        fs::remove_file(shop.path("places/ada/report-7.1.md")).expect("the copy goes");
         fs::remove_file(shop.path("work/report-7/delivered/ada.1")).expect("it stood");
         let killed = format!(
             "PATH='{}' setsid -w {deliver} >\"$at/second\" 2>&1",
