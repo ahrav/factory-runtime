@@ -553,9 +553,11 @@ fn retire(top: &Top, campaign: &str, kit: &str, linked: Keep) -> Res<BTreeMap<St
     }
     files::directory(&store.join("subscriptions"))?;
     let keep = if store.join(LINKED).exists() {
-        // None stays beyond its time, since no later release follows.
+        // None stays beyond its time, since no later release follows. None goes ahead of it, since a
+        // job that a link started may still read there.
         Keep {
             newest: 0,
+            most: usize::MAX,
             ..linked
         }
     } else {

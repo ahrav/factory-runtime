@@ -91,6 +91,10 @@ struct Step {
     /// The permissions of `from`.
     #[serde(default)]
     mode: Option<u32>,
+    /// The vacant directories that give way to the file, each ahead of what is in it, with their
+    /// permissions.
+    #[serde(default)]
+    cleared: Vec<(String, u32)>,
 }
 
 struct Places {
@@ -256,6 +260,9 @@ fn undo(dir: &Path, places: &Places) -> Res<()> {
         let _ = fs::remove_file(stage_of(dir, &step.path, &journal.digest));
         let now = seen(dir, &step.path);
         if now == step.from {
+            if now.is_none() {
+                refill(dir, &step.cleared)?;
+            }
             continue;
         }
         let full = dir.join(&step.path);
@@ -264,7 +271,10 @@ fn undo(dir: &Path, places: &Places) -> Res<()> {
             continue;
         }
         match &step.from {
-            None => files::remove(&full)?,
+            None => {
+                files::remove(&full)?;
+                refill(dir, &step.cleared)?;
+            }
             Some(Entry(_, program)) => {
                 let kept = places.back.join(&step.path);
                 if !kept.is_file() {
@@ -398,6 +408,38 @@ fn vacant(path: &Path) -> bool {
         && fs::read_dir(path).is_ok_and(|mut all| all.all(|e| e.is_ok_and(|e| vacant(&e.path()))))
 }
 
+/// The vacant directory PATH below DIR and each one in it, with their permissions.
+fn emptied(dir: &Path, path: &str, found: &mut Vec<(String, u32)>) -> Res<()> {
+    let full = dir.join(path);
+    let mode = full.symlink_metadata().at(path)?.permissions().mode() & 0o7777;
+    found.push((path.to_owned(), mode));
+    for entry in fs::read_dir(&full).at(path)? {
+        let name = entry.at(path)?.file_name();
+        let name = name
+            .to_str()
+            .ok_or_else(|| format!("{path}: a name in it is no text"))?;
+        emptied(dir, &format!("{path}/{name}"), found)?;
+    }
+    Ok(())
+}
+
+/// Makes the directories again that gave way. One that stands stays as it is.
+fn refill(dir: &Path, cleared: &[(String, u32)]) -> Res<()> {
+    let mut made = Vec::new();
+    for (path, mode) in cleared {
+        let full = dir.join(path);
+        if full.symlink_metadata().is_err() {
+            fs::create_dir(&full).at(path)?;
+            made.push((full, *mode));
+        }
+    }
+    // The inner ones first, so that no permission of an outer one is in the way.
+    for (full, mode) in made.iter().rev() {
+        fs::set_permissions(full, Permissions::from_mode(*mode)).at(full.display())?;
+    }
+    Ok(())
+}
+
 /// Removes a vacant directory. A file that has arrived in it since stays, and is the error.
 fn clear(path: &Path) -> Res<()> {
     for entry in fs::read_dir(path).at(path.display())? {
@@ -463,7 +505,12 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
                 dropped.push(path.clone());
             }
             let mode = dir.join(path).symlink_metadata();
+            let mut cleared = Vec::new();
+            if to.is_some() && vacant(&dir.join(path)) {
+                emptied(dir, path, &mut cleared)?;
+            }
             steps.push(Step {
+                cleared,
                 path: path.clone(),
                 mode: now
                     .as_ref()
@@ -547,7 +594,7 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
             }
             match step.to {
                 Some(_) => {
-                    if vacant(&full) {
+                    if !step.cleared.is_empty() {
                         clear(&full)?;
                     }
                     fs::rename(stage_of(dir, &step.path, digest), &full).at(full.display())?
@@ -571,6 +618,12 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
         undo(dir, &places)?;
         return Err(why);
     }
+    // A change that this release leaves as it was goes on resting.
+    let changed_at = if kept == held.changed {
+        held.changed_at
+    } else {
+        rfc3339(SystemTime::now())
+    };
     let mut own = BTreeMap::new();
     if !generation.is_multiple_of(STEP) {
         own = held.own;
@@ -587,7 +640,7 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
         digest: digest.to_owned(),
         files: new,
         changed: kept,
-        changed_at: rfc3339(SystemTime::now()),
+        changed_at,
         refusal: None,
         own,
     };
