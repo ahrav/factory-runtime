@@ -85,7 +85,8 @@ keep_trees() {
 # build directory apart. A mode, an owner and a time that differ are passed over: git archives
 # modes and an owner of its own. It runs in the C locale, since it reads tar's words. The
 # archive's names drop their leading ./, and its top's own entry goes; the tree's names are cut
-# line by line as the archive's are, so a name with a line feed reads alike in both. A program of
+# line by line as the archive's are, so a name with a line feed behind a slash reads alike in
+# both, and one whose lines read otherwise in the two refuses the tree. A program of
 # it that fails
 # or is ended leaves the tree unproved, which reads as a tree that differs, and so does a text that
 # the shell cannot hand to one, which ends at 1; tar alone ends at 1 where all is well.
