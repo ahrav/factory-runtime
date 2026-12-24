@@ -316,8 +316,13 @@ of the binary, the table, the holders' file, the work directory, the target and 
 lies inside the places by its resolved path, or has the places among the directories of its path as
 given, made absolute, so that a path which passes through the places is refused also where it
 resolves outside them. The cost: a factory that reaches one of its own files through a link inside
-the places is refused at status 3 for every command of the adapter but `version` and names the
-file's real path instead.
+the places is refused at status 3 for every command of the adapter but `version`, and it writes the
+file's real path into its profile instead.
+
+The refusal's line (part 4) holds the resolved path of a file that lies inside the places. For a
+path that only passes through them it holds the last directory of that path that lies in the places,
+the places themselves for a link that stands directly in them, and neither the path as given nor the
+file's real path.
 
 **The layout that the operator sees to**, since the adapter does not check it: no place lies below
 the target, neither the work directory nor the target lies inside the other, and no link of the
