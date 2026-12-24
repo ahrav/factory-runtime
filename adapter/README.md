@@ -196,7 +196,9 @@ The adapter needs `sh`, `jq`, `sha256sum`, `awk`, `sed`, `cmp` and GNU coreutils
 
 Every part of the `PATH` is an absolute path. An empty or a relative part is refused at status 3,
 since it would find a tool in the working directory, which is a holder's place while the adapter
-works there.
+works there. The adapter checks no more than that, and it runs the first program of a name that the
+`PATH` finds, from its own first line on. So each directory of the `PATH`, and each on the way to
+one, is the factory's own: none lies in the places, and no holder can write there.
 
 ## 6. A holder's part
 
