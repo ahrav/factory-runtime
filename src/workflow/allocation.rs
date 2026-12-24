@@ -83,6 +83,10 @@ const DRIVER: &str = "allocation-driver";
 /// `limit.numPendingActivities.error`, and would fail it at every try.
 const AT_ONCE: usize = 1_000;
 
+/// A working value: how many of those items are layings at most. A laying is tried with no count of
+/// attempts, so where every one is tried again and again, the other half stays for moves.
+const LAYINGS_AT_ONCE: usize = 500;
+
 /// A working value: the most bytes of names and paths in the inputs of what one task begins, each
 /// counted as JSON writes it, a control character in up to six bytes and a quote in two. The task's
 /// first item begins whatever its size. The pinned server takes no message above 4 MiB, the default
@@ -264,8 +268,8 @@ fn start<'a>(
 /// retirement begins once that ask has ended, so no ask is laid behind a retirement. An activity past
 /// [`AT_ONCE`] waits for an end, whose task names it again. So does one past [`BYTES_AT_ONCE`],
 /// which counts what this task begins alone: the next task, by an end of those begun, a signal or
-/// the timer, begins more, also where those are tried again. Moves go ahead of layings, so no laying
-/// holds a move back.
+/// the timer, begins more, also where those are tried again. Moves go ahead of layings, and a laying
+/// past [`LAYINGS_AT_ONCE`] waits, so layings that stand hold no more than those places from moves.
 fn plan(standing: &[&Open], mut named: Vec<Open>) -> (Vec<Open>, Vec<Open>) {
     named.sort_by_key(|item| matches!(item, Open::Lay { .. }));
     let written = |text: &str| serde_json::to_string(text).expect("a text encodes").len();
@@ -285,6 +289,8 @@ fn plan(standing: &[&Open], mut named: Vec<Open>) -> (Vec<Open>, Vec<Open>) {
     let (mut begins, mut cancels) = (Vec::new(), Vec::new());
     let activity = |item: &&Open| !matches!(item, Open::Timer { .. });
     let running = standing.iter().copied().filter(activity).count();
+    let laying = |item: &&Open| matches!(item, Open::Lay { .. });
+    let lays = standing.iter().copied().filter(laying).count();
     for item in named {
         let stands = |s: &&Open| match (s, &item) {
             (Open::Timer { due: stood }, Open::Timer { due }) => stood <= due,
@@ -300,6 +306,7 @@ fn plan(standing: &[&Open], mut named: Vec<Open>) -> (Vec<Open>, Vec<Open>) {
         };
         let ahead = standing.iter().find(yields).map(|s| (*s).clone());
         let full = running + begins.iter().filter(activity).count() >= AT_ONCE
+            || (laying(&&item) && lays + begins.iter().filter(laying).count() >= LAYINGS_AT_ONCE)
             || (bytes > 0 && bytes + size(&item) > BYTES_AT_ONCE);
         if matches!(item, Open::Timer { .. }) || (ahead.is_none() && !full) {
             bytes += size(&item);
@@ -613,6 +620,43 @@ mod tests {
         assert!(plan(&refused, asks.clone()).0 == asks[5..10]);
         let wide = [ask("s".repeat(1_200_000), 1, false), lay(2, false)];
         assert!(plan(&[], wide.to_vec()).0 == wide[..1]);
+    }
+
+    /// Layings that stand leave half of the 1,000 places to moves, by hand: what a task begins
+    /// where 500 layings, 499 layings, 1,000 moves or no item stand. Rejects one bound over moves
+    /// and layings together, by which 1,000 layings that are tried again and again hold every move
+    /// back; a bound of 500 on moves as well; and a bound of each kind with none over both.
+    #[test]
+    fn layings_that_stand_leave_half_of_the_places_to_moves() {
+        let lay = |number| Open::Lay {
+            scope: "reports".to_owned(),
+            responsibility: "board".to_owned(),
+            number,
+            retire: false,
+            file: format!("/leads/{number}/ask.md").into(),
+        };
+        let moved = |number| {
+            Open::Move(crate::allocation::Move {
+                request: format!("d-{number}"),
+                from: "ada".to_owned(),
+                to: "kai".to_owned(),
+                expect: 1,
+            })
+        };
+        let lays: Vec<Open> = (0..600).map(lay).collect();
+        let moves: Vec<Open> = (0..1_000).map(moved).collect();
+        let begin = |standing: &[Open], lays: &[Open], moves: &[Open], by_hand: &[Open]| {
+            let runs: Vec<&Open> = standing.iter().collect();
+            let (begins, cancels) = plan(&runs, [lays, moves].concat());
+            let (stand, begun) = (standing.len(), begins.len());
+            let holds = begins == by_hand && cancels.is_empty();
+            assert!(holds, "where {stand} stand, {begun} begin");
+        };
+        begin(&lays[..500], &lays[500..510], &moves[..600], &moves[..500]);
+        begin(&lays[..499], &lays[499..501], &[], &lays[499..500]);
+        begin(&moves, &lays[..1], &[], &[]);
+        begin(&[], &lays, &[], &lays[..500]);
+        begin(&[], &[], &moves[..600], &moves[..600]);
     }
 
     /// Two layings whose names and paths hold 200,000 and 600,000 bytes, each under the bound of one
