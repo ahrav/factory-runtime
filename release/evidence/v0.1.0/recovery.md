@@ -82,6 +82,8 @@ for the plain tests and behind it for the stack's cases; the three cases' lines 
 line, each ending in `ok`; each case's source at the commit with its end above; and, on this
 record's platform with its two compilers, the 64 hex digits that the last command prints with
 the sum under `Run`.
+A run that ends above status 0 is read by the rule for a reader's run under "The records" of
+`docs/RELEASING.md` on `main`.
 
 ## What this record does not show
 
