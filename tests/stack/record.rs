@@ -138,7 +138,7 @@ fn entries(case: &Case) -> Vec<String> {
 async fn carried(case: &Case, id: &str) -> Vec<Value> {
     let events = case
         .client
-        .get_workflow_handle::<DashboardUpdate>(id)
+        .get_workflow_handle::<TargetUpdate>(id)
         .fetch_history(WorkflowFetchHistoryOptions::default())
         .into_events()
         .await

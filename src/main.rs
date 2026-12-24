@@ -1,5 +1,5 @@
 //! The binary `factory-runtime`: the worker, the request, the answer, the transfer and the record
-//! of one dashboard update, the writer and the reader of a checkpoint, the change and the
+//! of one update of a target, the writer and the reader of a checkpoint, the change and the
 //! read-out of a namespace's allocation, and the read of a namespace's open updates.
 
 use std::cmp::Ordering;
@@ -27,7 +27,7 @@ use factory_runtime::update::{
 };
 use factory_runtime::update::{shown, umask};
 use factory_runtime::workflow::{
-    self, Activities, Allocation, Change, DashboardUpdate, Transfer, Transferred, ACTIVITY_TIMEOUT,
+    self, Activities, Allocation, Change, TargetUpdate, Transfer, Transferred, ACTIVITY_TIMEOUT,
     ALLOCATION_QUEUE, HEARTBEAT_INTERVAL, TASK_QUEUE,
 };
 use futures::{stream, FutureExt, Stream, StreamExt, TryFutureExt, TryStreamExt};
@@ -396,11 +396,8 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
     let runtime = Runtime::from_current_tokio(Default::default())
         .map_err(|e| format!("no worker runtime: {e}"))?;
     let options = WorkerOptions::new(TASK_QUEUE)
-        .register_workflow::<DashboardUpdate>()
+        .register_workflow::<TargetUpdate>()
         .map_err(|e| format!("the workflow did not register: {e}"))?
-        // A run that a build of main started on this queue is served here; a new one starts on its own.
-        .register_workflow::<Allocation>()
-        .map_err(|e| format!("the allocation did not register: {e}"))?
         .register_activities(Activities::new(apply, verify, holders))
         // An activity heartbeats each interval, and the worker sends each heartbeat in that time.
         .max_heartbeat_throttle_interval(HEARTBEAT_INTERVAL)
@@ -937,7 +934,7 @@ enum Holder {
 /// fails other than on an id the server does not know, or the status is one this build does not
 /// name. The caller's one wait bounds it.
 async fn of_holder(client: &Client, holder: &str) -> Option<Holder> {
-    let handle = client.get_workflow_handle::<DashboardUpdate>(holder);
+    let handle = client.get_workflow_handle::<TargetUpdate>(holder);
     match handle.describe(WorkflowDescribeOptions::default()).await {
         Ok(described) => match open(described.raw())? {
             true => Some(Holder::Open),
@@ -1071,7 +1068,7 @@ async fn word(
     id: &str,
     by: tokio::time::Instant,
 ) -> (Option<DescribeWorkflowExecutionResponse>, Option<PathBuf>) {
-    let handle = client.get_workflow_handle::<DashboardUpdate>(id);
+    let handle = client.get_workflow_handle::<TargetUpdate>(id);
     let described = handle.describe(WorkflowDescribeOptions::default());
     let (described, named) = both_by(by, described, named(client, target, id)).await;
     let described = described.and_then(Result::ok);
@@ -1323,7 +1320,7 @@ async fn transfer(id: &str, to: &str, expect: u64) -> Result<ExitCode, String> {
         return Ok(tell(Told::unknown(id, why)));
     }
     held(&target, asked)?;
-    let handle = client.get_workflow_handle::<DashboardUpdate>(id);
+    let handle = client.get_workflow_handle::<TargetUpdate>(id);
     let call = Call {
         id,
         to,
@@ -1338,11 +1335,7 @@ async fn transfer(id: &str, to: &str, expect: u64) -> Result<ExitCode, String> {
         Judged::Told(line) => return Ok(tell(line)),
         Judged::Below { judged, marked } => (judged, marked),
     };
-    let query = handle.query(
-        DashboardUpdate::version,
-        (),
-        WorkflowQueryOptions::default(),
-    );
+    let query = handle.query(TargetUpdate::version, (), WorkflowQueryOptions::default());
     let stands = tokio::time::timeout(RECORD_TIMEOUT, query)
         .await
         .ok()
@@ -1361,7 +1354,7 @@ async fn transfer(id: &str, to: &str, expect: u64) -> Result<ExitCode, String> {
         }
         // The poll retrieves an existing update's outcome by its `further` id.
         Some(Ordering::Greater) => {
-            let update = handle.get_update_handle(DashboardUpdate::transfer, further(expect, to));
+            let update = handle.get_update_handle(TargetUpdate::transfer, further(expect, to));
             let asked = update.get_result(RpcOptions::default());
             match tokio::time::timeout(TRANSFER_TIMEOUT, asked).await {
                 Ok(Ok(outcome)) => Ok(outcome),
@@ -1463,7 +1456,7 @@ enum Unsettled {
 /// Sends the transfer of `call` under the update id `update_id`, with the call's token, and waits
 /// `TRANSFER_TIMEOUT` for its outcome.
 async fn send(
-    handle: &WorkflowHandle<Client, DashboardUpdate>,
+    handle: &WorkflowHandle<Client, TargetUpdate>,
     call: &Call<'_>,
     update_id: String,
 ) -> Result<Transferred, Unsettled> {
@@ -1475,7 +1468,7 @@ async fn send(
     let options = WorkflowExecuteUpdateOptions::builder()
         .update_id(update_id)
         .build();
-    let sent = handle.execute_update(DashboardUpdate::transfer, input, options);
+    let sent = handle.execute_update(TargetUpdate::transfer, input, options);
     match tokio::time::timeout(TRANSFER_TIMEOUT, sent).await {
         Ok(Ok(outcome)) => Ok(outcome),
         Ok(Err(WorkflowUpdateError::NotFound(_))) => Err(Unsettled::NotFound),
@@ -1745,7 +1738,7 @@ enum UpdateStanding {
 /// Asks the engine once, inside `bound`, how the update `id` stands. It names the update by its
 /// id alone.
 async fn ask_standing(client: &Client, id: &str, bound: Duration) -> UpdateStanding {
-    let handle = client.get_workflow_handle::<DashboardUpdate>(id);
+    let handle = client.get_workflow_handle::<TargetUpdate>(id);
     let described = handle.describe(WorkflowDescribeOptions::default());
     let answer = tokio::time::timeout(bound, described).await.ok();
     let answer = answer.map(|told| told.map(|described| update_standing_of(described.raw())));
@@ -1860,7 +1853,7 @@ async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
     let name = if out.as_os_str() == "-" {
         None
     } else {
-        Some(out.file_name().ok_or("the --out path names no file")?)
+        Some(out_name(out)?)
     };
     let (target, client) = connect().await?;
     let (answer, standing) = in_turn(record_query(&client, id), || {
@@ -1905,10 +1898,7 @@ async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
                 ));
             }
             if factory_runtime::update::staging_name(out) {
-                let reserved =
-                    "a name the runtime reserves for its staging files; no record was written; \
-                     choose a separate output file";
-                return Err(format!("{}: {reserved}", out.display()));
+                return Err(format!("{}: {RESERVED}", out.display()));
             }
             replace(out, name, request.result(), &text)?;
             format!("at {}", out.display())
@@ -2102,7 +2092,7 @@ fn judged(
 /// line of its own and writes nothing; so it does, inside the same wait, where the server holds no
 /// such namespace.
 async fn allocation(out: &Path) -> Result<ExitCode, String> {
-    let name = out.file_name().ok_or("the --out path names no file")?;
+    let name = out_name(out)?;
     let target = Target::from_env().map_err(|e| e.to_string())?;
     let client = target.connect().await.map_err(|e| e.to_string())?;
     let read = async {
@@ -2131,8 +2121,8 @@ async fn allocation(out: &Path) -> Result<ExitCode, String> {
 /// `RECORD_TIMEOUT`; `record` and `export` take it by this function alone. It is `None` where no
 /// answer came in that time.
 async fn record_query(client: &Client, id: &str) -> Option<Result<String, WorkflowQueryError>> {
-    let handle = client.get_workflow_handle::<DashboardUpdate>(id);
-    let query = handle.query(DashboardUpdate::record, (), WorkflowQueryOptions::default());
+    let handle = client.get_workflow_handle::<TargetUpdate>(id);
+    let query = handle.query(TargetUpdate::record, (), WorkflowQueryOptions::default());
     tokio::time::timeout(RECORD_TIMEOUT, query).await.ok()
 }
 
@@ -2179,6 +2169,25 @@ fn announce(mut out: impl Write, line: &str, to: &Path) -> Result<(), String> {
     written.map_err(|e| shown(&format!("{}: {failed}: {e}", to.display())))
 }
 
+/// The words of a refused `--out` that a staging file of the runtime can hold.
+const RESERVED: &str = "a name the runtime reserves for its staging files; no record was written; \
+                        choose a separate output file";
+
+/// The last name of `out`, refused where it ends in `.<digits>-<digits>.tmp` in any ASCII case, the
+/// form under which [`publish`] stages a file, so that no command writes over another's.
+fn out_name(out: &Path) -> Result<&OsStr, String> {
+    let name = out.file_name().ok_or("the --out path names no file")?;
+    let text = name.to_string_lossy().to_ascii_lowercase();
+    let stem = text
+        .strip_suffix(".tmp")
+        .and_then(|stem| stem.rsplit_once('.'));
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    match stem.and_then(|(_, numbers)| numbers.split_once('-')) {
+        Some((id, n)) if digits(id) && digits(n) => Err(format!("{}: {RESERVED}", out.display())),
+        _ => Ok(name),
+    }
+}
+
 /// How many lookups [`replace`] makes of `out`, where an entry comes to stand behind each.
 const TRIES: usize = 3;
 
@@ -2207,9 +2216,13 @@ fn replace(out: &Path, name: &OsStr, result: &Path, text: &str) -> Result<(), St
 }
 
 /// One try of [`replace`]: `false` where an entry came to stand at `out` behind its lookup.
+/// The lookup opens that file once, asking no right to read it and waiting on no pipe, and [`carry`]
+/// takes its mode, group and access list from the handle, whatever replaces the file meanwhile.
 fn publish(out: &Path, name: &OsStr, result: &Path, text: &str) -> Result<bool, String> {
-    let kept = match fs::metadata(out) {
-        Ok(meta) if meta.is_file() => Some(meta),
+    let look = rustix::fs::OFlags::PATH.bits() as i32;
+    let found = File::options().read(true).custom_flags(look).open(out);
+    let kept = match found.and_then(|file| Ok((file.metadata()?.is_file(), file))) {
+        Ok((true, file)) => Some(file),
         Ok(_) => return Err(format!("{}: no regular file", out.display())),
         Err(e) if e.kind() != ErrorKind::NotFound => return Err(format!("{}: {e}", out.display())),
         Err(_) => None,
@@ -2245,8 +2258,12 @@ fn publish(out: &Path, name: &OsStr, result: &Path, text: &str) -> Result<bool, 
     tests::rival(out);
     let renamed = kept.is_some();
     let written = kept
-        .map_or(Ok(()), |kept| carry(&file, &kept, out).map(drop))
-        .and_then(|()| file.write_all(text.as_bytes()))
+        .map_or(Ok(()), |kept| carry(&file, &kept).map(drop))
+        .and_then(|()| {
+            #[cfg(test)]
+            tests::STAGED.set(file.metadata().ok());
+            file.write_all(text.as_bytes())
+        })
         .map_err(|e| format!("{}: {e}", staged.display()))
         .and_then(|()| {
             let published = if renamed {
@@ -2369,7 +2386,7 @@ where
     D: Future<Output = Result<DescribeWorkflowExecutionResponse, tonic::Status>>,
     Q: Future<Output = Result<DescribeTaskQueueResponse, tonic::Status>>,
 {
-    let kind = DashboardUpdate::run.name();
+    let kind = TargetUpdate::run.name();
     let begins = prefix.map_or_else(String::new, |prefix| {
         format!(" AND WorkflowId STARTS_WITH \"{prefix}\"")
     });
@@ -2889,6 +2906,9 @@ mod tests {
 
     thread_local!(static RIVAL: Cell<Option<u32>> = const { Cell::new(None) });
     thread_local!(static WATCHED: Cell<Option<std::path::PathBuf>> = const { Cell::new(None) });
+    type Act = fn(&Path);
+    thread_local!(static MEETS: Cell<Option<Act>> = const { Cell::new(None) });
+    thread_local!(pub(super) static STAGED: Cell<Option<fs::Metadata>> = const { Cell::new(None) });
 
     /// The usage names the limit of a run that the worker holds it to. Rejects a usage left at
     /// its old figure where the limit changes.
@@ -3795,7 +3815,7 @@ mod tests {
             run_id: "019b-run".to_owned(),
         });
         info.r#type = Some(WorkflowType {
-            name: DashboardUpdate::run.name().to_owned(),
+            name: TargetUpdate::run.name().to_owned(),
         });
         info.start_time = at(0);
         info.task_queue = TASK_QUEUE.to_owned();
@@ -4098,8 +4118,7 @@ mod tests {
         refused: Option<&str>,
         queue: Result<DescribeTaskQueueResponse, tonic::Status>,
     ) -> (Result<(), Code>, usize) {
-        let open =
-            r#"WorkflowType = "DashboardUpdate" AND ExecutionStatus IN ("Running", "Paused")"#;
+        let open = r#"WorkflowType = "TargetUpdate" AND ExecutionStatus IN ("Running", "Paused")"#;
         let open = match prefix {
             Some(prefix) => format!(r#"{open} AND WorkflowId STARTS_WITH "{prefix}""#),
             None => open.to_owned(),
@@ -4223,10 +4242,104 @@ mod tests {
         if let Some(watched) = WATCHED.take() {
             assert!(!watched.exists(), "{} stands", watched.display());
         }
+        if let Some(act) = MEETS.take() {
+            act(out);
+        }
         if let Some(mode) = RIVAL.take() {
             fs::write(out, "another record\n").unwrap();
             fs::set_permissions(out, fs::Permissions::from_mode(mode)).unwrap();
         }
+    }
+
+    /// Lays a file at `out` whose access list reads `user::rw-, user:<the caller>:rw-, group::---,
+    /// mask::rw-, other::---`, so that its mode reads 660.
+    fn listed_file(out: &Path) {
+        listing(out, [0x6_0002, 0x4, 0x6_0010, 0x20]);
+    }
+
+    /// Lays a file at `out` whose access list gives its owner `rw-` and holds the words of the
+    /// caller by name, the owning group, the mask and the others.
+    fn listing(out: &Path, [named, group, mask, other]: [u32; 4]) {
+        fs::write(out, "a listed record\n").unwrap();
+        let user = rustix::process::getuid().as_raw();
+        // A version of 2, then each entry's tag and bits in one word, and its id.
+        let words = [2, 0x6_0001, !0, named, user, group, !0, mask, !0, other, !0];
+        let acl: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let flags = rustix::fs::XattrFlags::empty();
+        rustix::fs::setxattr(out, "system.posix_acl_access", &acl, flags).unwrap();
+    }
+
+    /// Holds that `replace` gives its staged file, ahead of the first byte, and the file it leaves
+    /// at an output that `lay` laid the mode `bits`, where `rival` acts behind its lookup.
+    fn meeting(tag: &str, lay: Act, rival: Act, bits: u32) {
+        let base = std::env::temp_dir();
+        let held = rustix::fs::getxattr_query(&base, "system.posix_acl_access");
+        if held == Err(rustix::io::Errno::NOTSUP) {
+            // The harness drops what `eprintln` writes in a case that passes.
+            let line = format!("{tag}: skipped: no access list at {}", base.display());
+            return writeln!(io::stderr(), "{line}").unwrap();
+        }
+        let dir = base.join(format!("factory-runtime-{tag}-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let out = dir.join("record.json");
+        lay(&out);
+        MEETS.set(Some(rival));
+        replace(&out, OsStr::new("record.json"), Path::new(""), "{}\n").unwrap();
+        let mode = fs::symlink_metadata(&out).unwrap().mode();
+        fs::set_permissions(&out, fs::Permissions::from_mode(0o600)).unwrap();
+        let text = fs::read_to_string(&out).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        let found = format!("{:o} {mode:o} {text}", STAGED.take().unwrap().mode());
+        let left = format!("100{bits:03o} 100{bits:03o} {{}}\n");
+        assert_eq!(found, left, "{tag}");
+    }
+
+    /// A listed output that an owner-only file with no list replaces behind the lookup leaves its
+    /// group nothing: 600, by hand; so does the copy of a handle opened ahead of the replacement, as
+    /// the export's is. Rejects the one's mode, 660, joined to the other's missing list.
+    #[test]
+    fn a_listed_output_replaced_behind_a_lookup_gives_its_group_nothing() {
+        let lone = |out: &Path| {
+            let (source, rival) = (File::open(out).unwrap(), out.with_file_name("rival"));
+            let copy = File::create(&rival).unwrap();
+            fs::set_permissions(&rival, fs::Permissions::from_mode(0o600)).unwrap();
+            fs::rename(&rival, out).unwrap();
+            assert_eq!(carry(&copy, &source).unwrap(), 0o600);
+        };
+        meeting("lone", listed_file, lone, 0o600);
+    }
+
+    /// The same where the replacement is a whole second `replace` of that output.
+    #[test]
+    fn a_second_read_out_over_a_listed_output_gives_its_group_nothing() {
+        let second = |out: &Path| replace(out, OsStr::new("b"), Path::new(""), "b\n").unwrap();
+        meeting("second", listed_file, second, 0o600);
+    }
+
+    /// A link gives its listed target's bits, 600, and a listed file of 060, which its owner has no
+    /// right to read, is replaced at 000. Rejects the link's own list, and a lookup that reads.
+    #[test]
+    fn a_listed_output_is_replaced_through_a_link_and_with_no_right_to_read_it() {
+        let linked = |out: &Path| {
+            listed_file(&out.with_file_name("kept"));
+            std::os::unix::fs::symlink("kept", out).unwrap();
+        };
+        meeting("linked", linked, |_| (), 0o600);
+        let shut = |out: &Path| {
+            listed_file(out);
+            fs::set_permissions(out, fs::Permissions::from_mode(0o060)).unwrap();
+        };
+        meeting("shut", shut, |_| (), 0o000);
+    }
+
+    /// A listed output of 644 whose list denies a user it names, or its own group under a mask that
+    /// reads, is replaced at 600, by hand. Rejects a file that keeps the others' bits.
+    #[test]
+    fn a_listed_output_lends_its_owner_s_bits_alone() {
+        let user = |out: &Path| listing(out, [0x2, 0x4_0004, 0x4_0010, 0x4_0020]);
+        meeting("user", user, |_| (), 0o600);
+        let group = |out: &Path| listing(out, [0x4_0002, 0x4, 0x4_0010, 0x4_0020]);
+        meeting("group", group, |_| (), 0o600);
     }
 
     /// Where another call's record comes to stand at `out` between this call's lookup, which saw

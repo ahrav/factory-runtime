@@ -592,11 +592,10 @@ async fn stage_and_rename(
         let copy = format!("{}-{name}", place + 1);
         let unread = |e| fault(path, format!("the record names it, and {e}"));
         let source = File::open(path).map_err(|e| unread(Copying::unread(e)))?;
-        let meta = source.metadata().map_err(|e| unread(Copying::unread(e)))?;
         let target = files.join(&copy);
         // The copy is created owner-only and given its file's bits and group ahead of its first byte.
         let mut file = created(&target, 0o600)?;
-        let asked = carry(&file, &meta, path).map_err(|e| fault(&target, e))?;
+        let asked = carry(&file, &source).map_err(|e| fault(&target, e))?;
         let read = file.metadata().map_err(|e| fault(&target, e))?.mode();
         #[cfg(test)]
         let read = tests::reading(&file).unwrap_or(read);
@@ -691,15 +690,17 @@ impl Read for Copying<'_> {
 
 /// Gives `file` the access bits of `kept`, and its group where the caller may give it; where the
 /// group stays another, that group has no more access than others have. Set-ID and sticky bits
-/// are left off, and an ACL is not carried; the group is held so too where `from` carries one.
+/// are left off, as is an ACL; where [`extended`] tells one, `file` takes the owner's bits alone.
+/// All three are read from the one file that `kept` holds open, whatever has replaced its name.
 /// An ACL that `file` took from its directory's default ACL is taken off ahead of the bits, which
 /// would be its mask and open its named entries. Returns the access bits it gave `file`.
-pub fn carry(file: &File, kept: &fs::Metadata, from: &Path) -> io::Result<u32> {
+pub fn carry(file: &File, kept: &File) -> io::Result<u32> {
+    let (list, kept) = (extended(kept)?, kept.metadata()?);
     if file.metadata()?.gid() != kept.gid() {
         let _ = std::os::unix::fs::fchown(file, None, Some(kept.gid()));
     }
     let carried = file.metadata()?.gid() == kept.gid();
-    let bits = access(kept.mode(), carried, extended(from)?);
+    let bits = access(kept.mode(), carried, list);
     match rustix::fs::fremovexattr(file, "system.posix_acl_access") {
         Ok(()) | Err(rustix::io::Errno::NODATA | rustix::io::Errno::NOTSUP) => {}
         Err(e) => return Err(e.into()),
@@ -717,18 +718,28 @@ fn within(target: &Path, asked: u32, read: u32) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether `from` carries an extended access ACL; a file system that keeps none gives `false`.
-fn extended(from: &Path) -> io::Result<bool> {
-    match rustix::fs::getxattr_query(from, "system.posix_acl_access") {
+/// Whether the open `file` carries an extended access ACL; a file system that keeps none gives
+/// `false`. `/proc` answers for a handle opened with no right to read as well; where it does not
+/// stand no ACL can be asked for, and this gives `true`, since one can have denied a reader.
+fn extended(file: &File) -> io::Result<bool> {
+    #[cfg(not(test))]
+    let proc = "/proc";
+    #[cfg(test)]
+    let proc = tests::PROC.get();
+    let open = format!("{proc}/self/fd/{}", std::os::fd::AsRawFd::as_raw_fd(file));
+    match rustix::fs::getxattr_query(open, "system.posix_acl_access") {
         Err(rustix::io::Errno::NODATA | rustix::io::Errno::NOTSUP) => Ok(false),
+        Err(rustix::io::Errno::NOENT) => Ok(true),
         held => held.map(|_| true).map_err(io::Error::from),
     }
 }
 
-/// The access bits of `mode`, its group's held to its others' unless `carried` and not `extended`.
+/// The bits of `mode`: the owner's if `extended`, else the group held to others' unless `carried`.
 pub fn access(mode: u32, carried: bool, extended: bool) -> u32 {
     let bits = mode & 0o777;
-    if carried && !extended {
+    if extended {
+        bits & 0o700
+    } else if carried {
         bits
     } else {
         bits & (!0o070 | bits << 3)
@@ -790,6 +801,8 @@ mod tests {
         static READING: Cell<Option<u32>> = const { Cell::new(None) };
         /// A handle of the copy whose mode was read in [`READING`]'s place.
         static HELD: RefCell<Option<File>> = const { RefCell::new(None) };
+        /// Where the lookup of an ACL on this thread finds `/proc`.
+        pub(super) static PROC: Cell<&str> = const { Cell::new("/proc") };
     }
 
     /// The mode a test laid for this thread in place of the mode read from `copy`, which is held.
@@ -1011,6 +1024,58 @@ mod tests {
     fn an_acl_s_mask_gives_the_copy_s_group_no_more_than_others() {
         assert_eq!(access(0o660, true, true), 0o600);
         assert_eq!(access(0o660, true, false), 0o660);
+    }
+
+    /// A file of 0644 whose ACL denies a user it names gives its copy 0600, by hand: ahead of the
+    /// copy's first byte, where a mode read back as 0644 ends the export, and in the set of a next
+    /// export. Rejects a copy that keeps the others' bits, by which that user would read it.
+    #[test]
+    fn a_copy_of_a_file_with_an_acl_takes_its_owner_s_bits_alone() {
+        let work = std::env::temp_dir().join(format!("factory-runtime-acl-{}", std::process::id()));
+        fs::create_dir(&work).unwrap();
+        let (to, staging, text) = (work.join("set"), work.join(".set.export"), laid(&work));
+        // The attribute of `user::rw-, user:<the caller>:---, group::r--, mask::r--, other::r--`.
+        let (user, r) = (rustix::process::getuid().as_raw(), 0x4_0000);
+        let words = [2, 0x6_0001, !0, 2, user, r | 4, !0, r | 16, !0, r | 32, !0];
+        let acl: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let file = work.join("assignments/ada/form-1.md");
+        let none = rustix::fs::XattrFlags::empty();
+        if let Err(e) = rustix::fs::setxattr(&file, "system.posix_acl_access", &acl, none) {
+            fs::remove_dir_all(&work).unwrap();
+            return writeln!(io::stderr(), "acl: skipped: no ACL here: {e}").unwrap();
+        }
+        let read = async || Ok::<_, String>(text.clone());
+        let run = || futures::executor::block_on(export(&to, &staging, read, |_| false));
+        READING.set(Some(0o100644));
+        let refused = run().is_err();
+        READING.set(None);
+        let staged = HELD.take().unwrap().metadata().unwrap();
+        let (exported, copy) = (run(), fs::metadata(to.join("files/1-form-1.md")).unwrap());
+        let modes = [fs::metadata(&file).unwrap(), staged.clone(), copy].map(|m| m.mode() & 0o777);
+        fs::remove_dir_all(&work).unwrap();
+        assert_eq!(modes.map(|mode| format!("{mode:o}")), ["644", "600", "600"]);
+        assert_eq!((staged.len(), refused, exported), (0, true, Ok(())));
+    }
+
+    /// Where no `/proc` is mounted, which the lookup's path stands in for, a file's ACL cannot be
+    /// asked for, and the file lends its owner's bits alone: 0600 of 0644 and 0700 of 0755, by hand,
+    /// though it carries none. Rejects the others' bits kept, which an ACL could have denied.
+    #[test]
+    fn a_file_whose_acl_cannot_be_asked_for_lends_its_owner_s_bits_alone() {
+        let id = std::process::id();
+        let work = std::env::temp_dir().join(format!("factory-runtime-unasked-{id}"));
+        fs::create_dir(&work).unwrap();
+        let [kept, file] = ["kept", "file"].map(|name| File::create(work.join(name)).unwrap());
+        PROC.set("/no-proc");
+        let lent = [0o644, 0o755].map(|bits| {
+            kept.set_permissions(fs::Permissions::from_mode(bits))
+                .unwrap();
+            let asked = carry(&file, &kept).unwrap();
+            format!("{asked:o} {:o}", file.metadata().unwrap().mode())
+        });
+        PROC.set("/proc");
+        fs::remove_dir_all(&work).unwrap();
+        assert_eq!(lent, ["600 100600", "700 100700"]);
     }
 
     /// A relative destination is the working directory's, spelled as given, and an absolute one

@@ -153,7 +153,7 @@ async fn a_request_with_no_pair_completes_under_the_holder_its_file_names() {
     // The scan: every file under the case's directory, as bytes.
     let described = case
         .client
-        .get_workflow_handle::<DashboardUpdate>(id)
+        .get_workflow_handle::<TargetUpdate>(id)
         .describe(WorkflowDescribeOptions::default())
         .await
         .expect("describe the workflow");
