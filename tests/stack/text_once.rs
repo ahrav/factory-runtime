@@ -80,7 +80,7 @@ async fn a_moved_updates_history_holds_the_requests_text_once_and_each_activity_
     ];
     let expected = expected.map(|(kind, input)| (kind.to_owned(), input));
     assert_eq!(inputs, expected);
-    let handle = case.client.get_workflow_handle::<DashboardUpdate>(id);
+    let handle = case.client.get_workflow_handle::<TargetUpdate>(id);
     let described = handle.describe(WorkflowDescribeOptions::default()).await;
     let described = described.expect("describe the workflow").raw_description;
     let info = described
