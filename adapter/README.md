@@ -143,7 +143,7 @@ and read nothing of it: it proves no end of the update, and the factory lays not
 | 2 | all | the words are not those of a command above |
 | 3 | all but `version` | the adapter refused: the `PATH` (part 5), the profile, the binary (part 2), the paths (part 7), an `<id>` that is no name, or a file of its own that it could not write |
 | 3 | `start` | no line or two lines of the table for the responsibility; an empty cell under either role, under `change` or under the holder; a role that the holders' file lacks or gives on two lines; a named column that is missing or doubled; a holder's name of another form or an answer line above 256 bytes (part 3); a `change` that is no UTF-8 text or is too long; a `request.json` of another text under this `<id>` |
-| 3 | `deliver`, `bring` | no request of `<id>` stands; or a holder's place is a link or no directory that opens, and the other holder is still served |
+| 3 | `deliver`, `bring` | no request of `<id>` stands; or a holder's place, where the run has a delivery or an answer to look for there, is a link or no directory that opens, and the other holder is still served |
 | 3 | `deliver` | an instruction laid for `<id>` states no one authority, and nothing is delivered; or in a place the staging name stands or cannot be made, or the copy's name holds another entry or cannot be written, and the other holder is still served |
 | 4 | `bring` | it passed over an entry of a holder's place (part 6), also where it brought another answer or passed over a place |
 
@@ -189,9 +189,10 @@ ids of a round from its own record of each `start`, with its status and its line
 **The factory's schedule.** An instruction waits for the next `deliver`, and an answer for the next
 `bring`. The runtime judges an answer at the time of the worker's task that reads it, so a holder
 has the duty's deadline less both waits, and a factory sizes its interval against the shortest
-deadline of its duties. While a place does not stand, `deliver` ends at status 3 at every call and
-the update runs on to its deadlines. Its result then reads as that of a duty nobody answered; the
-missing receipt under `delivered/` tells that the instruction never came.
+deadline of its duties. While a place does not stand, each `deliver` that has an instruction for it
+ends at status 3, and the update runs on to its deadlines. The result of a duty that nobody answered
+does not say whether an instruction came. No receipt under `delivered/` means that no delivery is on
+record; a copy can stand ahead of its receipt (part 11).
 
 **The server.** The runtime reads its two environment variables, `TEMPORAL_ADDRESS` and
 `TEMPORAL_NAMESPACE`, from the adapter's caller; the profile names no server. The worker, `start`
