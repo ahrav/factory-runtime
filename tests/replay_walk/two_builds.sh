@@ -35,7 +35,8 @@
 # reason WALK_TARGET names no target directory of a work tree, whose own build a laid tree's
 # artifacts would stand in for, so the stage of ./check.sh names the earlier build's own and not
 # the head's; a caller's own build directory of cargo takes none of them, and
-# a second run on one target directory waits for the first one's builds.
+# a second run on one target directory waits for the first one's builds. A run by hand names no
+# target directory of the command's cache: the command builds there under another lock.
 set -euo pipefail
 # A command that fails outside a condition is a failure of the script's own, not a difference.
 trap 'echo "a command failed at line $LINENO of the script of two builds" >&2; exit 2' ERR
@@ -59,7 +60,7 @@ under=${WALK_SCRATCH:-${TMPDIR:-/tmp}}
 mkdir -p -- "$under"
 # The builds run in the repository's directory, for its cargo settings and its toolchain and none
 # from above the scratch directory, so a path that the caller gave from here is made whole.
-scratch=$(mktemp -d "$(cd -- "$under" && pwd)/replay-walk.XXXXXX")
+scratch=$(mktemp -d "$(cd -- "$under" && pwd -P)/replay-walk.XXXXXX")
 if [ -n "${WALK_SCRATCH:-}" ]; then
     echo "== the trees and the traces: $scratch"
 else
@@ -118,14 +119,20 @@ for at in 0 1; do
     mkdir -p -- "$scratch/$build/src/bin"
     log=$scratch/$build.build.log
     cp -- "$scratch/$build.rs" "$scratch/$build/src/bin/replay_walk.rs"
+    # Both of the package's units are built from this tree: a unit that cargo kept, as behind a clock
+    # that stepped back, would be another tree's.
     program=$(cd "$repo" && CARGO_TARGET_DIR="$target" CARGO_BUILD_BUILD_DIR="$target" \
         CARGO_TERM_COLOR=never cargo build --locked --manifest-path "$scratch/$build/Cargo.toml" \
         --bin replay_walk --message-format=json-render-diagnostics 2>"$log" {lock}>&- |
-        jq -r 'select(.reason == "compiler-artifact" and .target.name == "replay_walk")
-            | .executable // empty' | tail -n 1) && [ -n "$program" ] || {
-        # Cargo's words for a program whose own code the compiler refuses.
+        jq -r --arg manifest "$scratch/$build/Cargo.toml" 'select(
+                .reason == "compiler-artifact" and .manifest_path == $manifest) |
+            if .fresh then error("cargo kept an earlier build of \(.target.name)") else . end |
+            select(.target.name == "replay_walk") | .executable // empty') &&
+        [ -n "$program" ] || {
+        # A code of the compiler's tells the walk's own mismatch from a failed link or write, for
+        # which cargo's last words are the same.
         if [ "$build" = earlier ] && [ -n "$lent" ] && [ -n "${WALK_HOLD:-}" ] &&
-            grep -q '(bin "replay_walk") due to' "$log"; then
+            grep -q '(bin "replay_walk") due to' "$log" && grep -qE '^error\[E[0-9]+\]' "$log"; then
             echo "the later commit's walk does not compile against the earlier commit $commit," \
                 "which holds none: $(grep -m 1 '^error' "$log")" >&2
             exit 3

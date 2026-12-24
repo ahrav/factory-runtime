@@ -30,7 +30,7 @@
 //! workflow's end), what a transfer's handler returned, and a digest of the record's read-out.
 //! The digest of all lines is the build's replay digest.
 //!
-//! The trace is used three ways:
+//! The trace is used three ways, and a fourth mode of the program reads what the replays wrote:
 //!
 //! - `the_walk_gives_the_kept_digest` holds this build's digest to the one line of
 //!   `tests/replay_walk/kept`: the digest and, behind it, the kinds of difference from the build
@@ -38,7 +38,8 @@
 //!   timer's length or of a text that the record keeps changes the digest, so such a change
 //!   changes that file in the same commit.
 //! - Built as a program, which `tests/replay_walk/two_builds.sh` does for two commits from each
-//!   one's own copy of this file under `src/bin`, `write <path>` writes the trace: the corpus of every
+//!   one's own copy of this file under `src/bin`, `write <path>` writes the trace: the corpus of
+//!   every
 //!   history this build writes inside the bounds, with equal beginnings written once. With a
 //!   line's number behind the path it also writes the read-out behind that line's task.
 //! - `replay <path>` replays the trace of another build under this build, each task from the
@@ -909,28 +910,34 @@ fn replay(trace: &str) -> Replayed {
     };
     for (number, line) in trace.lines().enumerate() {
         let fields: Vec<&str> = line.split('\t').collect();
-        let [parent, child, at, message, end, commands, outcome, digest] = fields.as_slice() else {
-            replayed.uncompared[0] += 1;
-            continue;
+        // A line of another form names its two nodes all the same, so what stands behind it is
+        // counted as behind it.
+        let node_at = |place: usize| fields.get(place)?.parse::<usize>().ok();
+        let (parent, child) = (node_at(0), node_at(1));
+        let inputs = match fields[..] {
+            [_, _, at, message, end, ..] => format!("at +{at}ms, message {message}, end {end}"),
+            _ => String::new(),
         };
-        let parent: usize = parent.parse().expect("the line's first node");
-        let child: Option<usize> = child.parse().ok();
-        let inputs = format!("at +{at}ms, message {message}, end {end}");
         // The first line that names a node is the task by which the walk reached it: the
         // replay takes its own state of that node from that task alone, so that it stands
         // behind the same course as the trace's.
         let reaches = child.filter(|child| !replayed.reached_by.contains_key(child));
         if let Some(child) = reaches {
-            replayed.reached_by.insert(child, (parent, inputs.clone()));
+            let by = (parent.unwrap_or_default(), inputs.clone());
+            replayed.reached_by.insert(child, by);
         }
-        let Some(node) = nodes.get(&parent) else {
-            match lost.get(&parent).copied() {
-                Some(uncompared) => {
+        let Some((parent, node)) = parent.and_then(|at| Some((at, nodes.get(&at)?))) else {
+            match parent.map(|parent| lost.get(&parent).copied()) {
+                Some(Some(uncompared)) => {
                     replayed.uncompared[2] += usize::from(uncompared);
                     replayed.unreached += usize::from(!uncompared);
                     lost.extend(reaches.map(|child| (child, uncompared)));
                 }
-                None => replayed.uncompared[3] += 1,
+                Some(None) => replayed.uncompared[3] += 1,
+                None => {
+                    replayed.uncompared[0] += 1;
+                    lost.extend(reaches.map(|child| (child, true)));
+                }
             }
             continue;
         };
@@ -941,8 +948,19 @@ fn replay(trace: &str) -> Replayed {
         let knows = |(text, end): &(String, String)| {
             waits(text).is_none_or(|(action, _)| ends(action).contains(&end.as_str()))
         };
-        let input = match Input::parse(at, message, end) {
-            Some(input) if input.end.as_ref().is_none_or(knows) => input,
+        // This walk gives no first task with a message, and its model of that task takes none.
+        let read = match fields[..] {
+            [_, to, at, message, end, commands, outcome, digest]
+                if child.is_some() || to == "-" =>
+            {
+                let input = Input::parse(at, message, end);
+                let input = input.filter(|i| node.now.is_some() || i.message.is_none());
+                input.map(|input| (input, [end, commands, outcome, digest]))
+            }
+            _ => None,
+        };
+        let (input, [end, commands, outcome, digest]) = match read {
+            Some((input, read)) if input.end.as_ref().is_none_or(knows) => (input, read),
             other => {
                 replayed.uncompared[usize::from(other.is_some())] += 1;
                 lost.extend(reaches.map(|child| (child, true)));
@@ -1004,7 +1022,8 @@ fn replay(trace: &str) -> Replayed {
 
 /// How many lines `trace` lacks of the count that its writer states of it, in the line that
 /// `write` prints; none where the trace holds that count and has another digest than the stated
-/// one, or where `stated` is no such line.
+/// one, where it holds more lines, or where `stated` is no such line. Another commit's walk writes
+/// that line and the trace, so a change of either form keeps the earlier one readable.
 fn short(stated: &str, trace: &str) -> Option<usize> {
     let (_, counts) = stated
         .trim_end()
@@ -1039,16 +1058,23 @@ fn hold(base: &str, kept: [Option<&str>; 2], replays: [&str; 2]) -> (Vec<String>
         let rows = replay
             .lines()
             .map(|line| line.split('\t').collect::<Vec<_>>());
-        for row in rows.clone().filter(|row| row.len() > 1) {
+        for row in rows.clone() {
             let Some(kind) = KINDS.iter().position(|kind| *kind == row[0]) else {
+                if !UNCOMPARED.contains(&row[0]) {
+                    let word = row[0];
+                    let line = format!("names `{word}`, which this walk does not know");
+                    refused.push(format!("the {played} build's replay {line}"));
+                }
                 continue;
             };
             // A line with no course, as the walk ahead of the counts writes it, is the longest.
-            let tasks = row[2..].iter().filter(|line| line.starts_with("task "));
+            let tasks = row.iter().filter(|line| line.starts_with("task "));
             let tasks = tasks.count().wrapping_sub(1);
             if found[kind].as_ref().is_none_or(|(least, _)| tasks < *least) {
-                let course = row[2..].join("\n    ");
-                let at = format!("line {} of the {wrote} build's trace", row[1]);
+                let mut words = row.into_iter().skip(1);
+                let line = words.next().unwrap_or("of no number");
+                let course = words.collect::<Vec<_>>().join("\n    ");
+                let at = format!("line {line} of the {wrote} build's trace");
                 let course = format!(", first at {at} under the {played} build:\n    {course}");
                 found[kind] = Some((tasks, course));
             }
@@ -1200,7 +1226,7 @@ impl Replayed {
 /// line and found no difference, else at 1, and at 2 where `<path>.stated`, the line that the
 /// writer printed, is not of this trace; `hold <default or hand> <earlier kept line> <later kept
 /// line> <differences> <differences>` prints what `hold` gives of those files and ends at 1 on a
-/// refusal.
+/// refusal. Any other end is a failure.
 #[cfg(not(test))]
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -1393,6 +1419,16 @@ impl Repository {
         String::from_utf8_lossy(&output.stdout).trim().to_owned()
     }
 
+    /// Commits a package with an empty library and no walk.
+    fn package(&self) -> String {
+        let package = "[package]\nname = \"p\"\nversion = \"0.0.0\"\nedition = \"2021\"\n";
+        self.0.write("repository/Cargo.toml", package);
+        let lock = "version = 4\n\n[[package]]\nname = \"p\"\nversion = \"0.0.0\"\n";
+        self.0.write("repository/Cargo.lock", lock);
+        self.0.write("repository/src/lib.rs", "");
+        self.commit()
+    }
+
     fn commit(&self) -> String {
         self.git("add --all");
         self.git("-c user.name=t -c user.email=t commit --quiet -m.");
@@ -1477,12 +1513,7 @@ fn main() {
             &stand_in.replace("<step>", step),
         )
     };
-    let package = "[package]\nname = \"p\"\nversion = \"0.0.0\"\nedition = \"2021\"\n";
-    made.0.write("repository/Cargo.toml", package);
-    let lock = "version = 4\n\n[[package]]\nname = \"p\"\nversion = \"0.0.0\"\n";
-    made.0.write("repository/Cargo.lock", lock);
-    made.0.write("repository/src/lib.rs", "");
-    let bare = made.commit();
+    let bare = made.package();
     walk("first");
     let earlier = made.commit();
     walk("second");
@@ -1522,6 +1553,39 @@ fn main() {
     let printed = String::from_utf8_lossy(&output.stderr).into_owned();
     let refusal = format!("the later commit {bare} holds no walk; WALK_SOURCE can name one\n");
     assert_eq!((output.status.code(), printed), (Some(2), refusal));
+}
+
+/// Against an earlier commit that holds no walk, the script ends at 3 where the compiler refuses
+/// the later commit's, and at 2 where its link fails, for which cargo's last words are the same.
+/// It ends at 2 as well where cargo keeps what a run ahead of it built, whose files here stand a
+/// day ahead of the laid ones. Rejects a script that passes over a failed link as a walk that
+/// does not fit, and one that plays another run's build for a commit.
+#[test]
+fn a_walk_that_was_not_built_from_its_commit_ends_the_script() {
+    let made = Repository::new();
+    let bare = made.package();
+    let target = made.0.path().join("target");
+    let target = target.to_str().expect("a path in UTF-8");
+    let vars = [("WALK_HOLD", "default"), ("WALK_TARGET", target)];
+    let ends = |walk: &str| {
+        made.0.write("repository/tests/replay_walk.rs", walk);
+        let output = made.run("bash", &[SCRIPT, &bare, &made.commit()], &vars);
+        let printed = String::from_utf8_lossy(&output.stderr).into_owned();
+        let last = printed.lines().last().unwrap_or_default().to_owned();
+        (output.status.code(), last)
+    };
+    let (status, last) = ends("use p::absent;\nfn main() {}\n");
+    assert_eq!(status, Some(3), "{last}");
+    assert!(last.contains("which holds none: error[E"), "{last}");
+    let failed = (Some(2), "the earlier build failed".to_owned());
+    let unlinked = "extern \"C\" { fn absent(); }\nfn main() { unsafe { absent() } }\n";
+    assert_eq!(ends(unlinked), failed);
+    // A program that writes no trace is built, and ends the script behind its build.
+    let plays = "fn main() {}\n";
+    assert_ne!(ends(plays), failed);
+    let ahead = [target, "-exec", "touch", "-d", "+1 day", "{}", "+"];
+    assert!(made.run("find", &ahead, &[]).status.success());
+    assert_eq!(ends(&format!("{plays}\n")), failed);
 }
 
 /// A command as a history's events name it: a timer by its deadline, an activity by its name,
@@ -1723,10 +1787,12 @@ fn a_replay_names_each_planted_difference_by_its_kind() {
 
 /// A line that the replay does not compare is counted once by its reason, ahead of any compare,
 /// and is no difference: an end that this build does not know of an item it waits on; a message
-/// that this walk does not take and a line of another count of fields; and a line from a state
-/// that no line reaches. The lines behind the first are counted as such, by the lines alone.
+/// that this walk does not take, or takes in no first task, a line of another count of fields and
+/// one whose node is no number; and a line from a state that no line reaches. The lines behind one
+/// of these are counted as such, by the lines alone.
 /// Rejects a replay that steps an unknown end as no event, which reads as a difference or as
-/// equal, one that skips a stray line in silence, and one that stops at another walk's line.
+/// equal, one that steps a message in the first task, one that skips a stray line in silence, one
+/// that stops at another walk's line, and one that counts what stands behind such a line as stray.
 #[test]
 fn a_line_that_is_not_compared_is_counted_by_its_reason() {
     let lines: Vec<&str> = walked().trace.lines().take(REPLAYED).collect();
@@ -1738,6 +1804,10 @@ fn a_line_that_is_not_compared_is_counted_by_its_reason() {
     let unknown = field(ended, 4).replace(" = done", " = dropped");
     for (at, place, words, reason) in [
         (ended, 4, unknown.as_str(), 1),
+        (ended, 7, "0\t0", 0),
+        (ended, 0, "first", 0),
+        (0, 3, "transfer lin 1", 0),
+        (leaf, 1, "last", 0),
         (leaf, 3, "ask ada 1", 0),
         (leaf, 7, "0\t0", 0),
         (leaf, 0, "999999", 3),
@@ -1758,7 +1828,7 @@ fn a_line_that_is_not_compared_is_counted_by_its_reason() {
                 lost.push(field(number, 1));
             }
         }
-        assert_eq!(behind > 0, at == ended);
+        assert_eq!(behind > 0, at != leaf);
         let mut uncompared = [0, 0, behind, 0, 0];
         uncompared[reason] = 1;
         let gave = (replayed.counts, replayed.unreached, replayed.uncompared);
@@ -1789,7 +1859,8 @@ fn a_trace_is_held_to_the_count_and_the_digest_that_its_writer_states() {
 /// kind as leave for others or passes one declared and not found; one that reads one replay of the
 /// two; one that names a longer course; one that refuses under a base named by hand or an earlier
 /// tree with no line, or is silent there; one that passes a stray line or a short trace; one that
-/// passes lines not compared under `none`, or `walk` where every line was compared; and one that
+/// passes lines not compared under `none`, or `walk` where every line was compared; one that
+/// passes over a kind that another commit's walk names and this one does not know; and one that
 /// asks `walk` of a replay which states no such count, or is silent on it.
 #[test]
 fn the_declared_kinds_are_held_to_what_two_replays_found() {
@@ -1819,7 +1890,7 @@ fn the_declared_kinds_are_held_to_what_two_replays_found() {
         &'a str,
     );
     #[rustfmt::skip]
-    let rows: [Row; 18] = [
+    let rows: [Row; 20] = [
         ("default", [old(), old()], ["", ""], &[], "none"),
         ("default", [old(), old()], ["", record], &[equal], "record"),
         ("hand", [old(), old()], [record, ""], &[equal], "record"),
@@ -1837,6 +1908,8 @@ fn the_declared_kinds_are_held_to_what_two_replays_found() {
         ("hand", [old(), new("none")], [both, ""], &[], "command record;"),
         ("hand", [None, None], ["", record], &[], "record;"),
         ("hand", [None, None], ["", "short\t3\n"], &[short], "none;"),
+        ("hand", [None, None], ["short\t1\n", "stray\t1\n"], &["the earlier build's trace: 1 lines missing ", "the later build's trace: 1 lines from "], "none;"),
+        ("default", [old(), old()], ["", "signal\t4\ttask 1: a\n"], &["the earlier build's replay names `signal`, which this walk does not know"], "none"),
         ("hand", [old(), new("none")], ["stray\t2\n", ""], &[stray], "none;"),
     ];
     let counts = "untaken\t0\nunknown\t0\nbehind\t0\nstray\t0\nshort\t0\n";
