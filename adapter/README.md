@@ -68,7 +68,7 @@ relative one is read against the profile's directory.
 | `table.change` | text | the column of the outcome, which becomes the request's `change`: the line the applier makes and the verifier looks for |
 | `holders.file` | path | the holders' file |
 | `holders.role`, `holders.holder` | text | its columns of the role and of the name that holds it |
-| `scope` | text | the scope of each request's address, a name as below; it resolves nothing here, since each request names its owner and successor |
+| `scope` | text | the scope of each request's address, a name as below, of the factory's own choice; it resolves nothing here, since each request names its owner and successor |
 | `target` | path | what the worker's two commands receive as the target; for the reference client's two scripts, a directory in which the factory has made `dashboard.md` (part 9) |
 | `duty_deadline_seconds`, `deadline_seconds` | number | the two deadlines of every duty (below) |
 | `deadlines` | object | for a responsibility, by its name, a pair of its own: `{"build-report": {"duty_deadline_seconds": 60, "deadline_seconds": 120}}` |
