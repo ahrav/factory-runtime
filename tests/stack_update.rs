@@ -14,7 +14,8 @@
 //! request bounds, the 5 seconds of a read of an id that the namespace never held, the 10
 //! seconds in which the script's processes end behind it, those that the
 //! cases of the stop (`stack/signals.rs`) name, and the 30 seconds of each case of the allocation
-//! (`stack/allocation.rs`), which runs no request; and the made delays are case 5's, ahead of
+//! (`stack/allocation.rs`, `stack/stopped_holder.rs`, `stack/turn.rs`), which waits on no
+//! request's deadline; and the made delays are case 5's, ahead of
 //! its worker's start, the second that the applier of case 9 and of the hangup case takes, in
 //! which the signal reaches its worker, those that the cases of the stop name, and the two
 //! seconds that each load case gives its read-out's query to reach the server ahead of its
@@ -51,6 +52,8 @@ mod support;
 mod address;
 #[path = "stack/allocation.rs"]
 mod allocation;
+#[path = "stack/deployment.rs"]
+mod deployment;
 #[path = "stack/driver.rs"]
 mod driver;
 #[path = "stack/effect.rs"]
@@ -91,10 +94,14 @@ mod refusal;
 mod refused_writes;
 #[path = "stack/signals.rs"]
 mod signals;
+#[path = "stack/stopped_holder.rs"]
+mod stopped_holder;
 #[path = "stack/threads.rs"]
 mod threads;
 #[path = "stack/transfer.rs"]
 mod transfer;
+#[path = "stack/turn.rs"]
+mod turn;
 #[path = "stack/updates.rs"]
 mod updates;
 

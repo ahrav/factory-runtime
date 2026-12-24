@@ -39,6 +39,26 @@ An allocation that an unreleased build of `main` started on the duties' queue is
 that stop as well, as the README's "The allocation" states, and a first change of the next build
 starts it anew.
 
+The rule speaks of updates alone. A namespace's allocation never ends by itself and stays open
+across every move, on a task queue of its own. A build that holds the allocation and
+polls the run's queue replays it, whichever build wrote it, until a turn has carried it. A build
+with the turn turns such a run where the engine suggests a new history, and hands the record
+on in a form under a `version` of its own, which a build reads at its own version and with its
+own members alone; under any other build the run's tasks fail or reach no worker. The one break
+declared for it is the rollback over a run that a turn carried: `allocate` and `allocation` give
+no value until a build with the turn serves the run again, with nothing lost inside the server's
+bounds, and the duties go on. The stage's case of the turn takes over a run that an earlier build
+with no turn started, one way; no case carries an allocation back, so nothing holds the promise
+for the way back yet.
+
+A build with no allocation, as v0.1.0, does not know its workflow. Its worker takes no task of an
+allocation on the allocation's own queue. Where the run stands on the updates' queue of the earlier
+name, one read of it that reaches such a worker, by `allocation` or by `allocate`, which reads
+first, stops it for good: it serves nothing more, writes nothing and does not end at a stop, so it
+needs a kill, which loses nothing where it runs no script. While such a worker polls, a client of a
+later build may send both commands where the run stands on its own queue or none stands, and
+neither where it stands on the updates' queue of the earlier name; it sends no request with `tell`.
+
 An update that v0.1.0 moved by a transfer, at its assignment as over an open application or an
 open verification, and that then crossed against the rule, does not replay on a later build: a
 later build reads the token of the call in a transfer's input, which v0.1.0's `transfer` does not
@@ -68,12 +88,14 @@ A run's replay rule is fixed at its first completed workflow task (issue 236). A
 change, v0.1.0 among them, can replay two workflow tasks as one, at the later one's time, on one
 pass over a history and apart on the next, so the record can rule on one answer at two times. This
 build has the engine's library keep each task's own time, and the library records that in the
-history as the run's first task completes. Each later worker follows what stands there, of this
-build or of an earlier one: v0.1.0 holds the same library, which reads the record though it writes
-none. So an update that began under an earlier build keeps that build's rule for its life, also
-under a worker of this build, and can still stop for good, as the README has it ("Operating a
-worker", item 8). An update that began under this build keeps its tasks' own times on a replay under
-such an earlier build as well, which undoes none of the other differences that this section names.
+history as the run's first task completes. Each later worker that takes the update follows what
+stands there. So an update that began under a build of the present names ahead of that change keeps
+that build's rule for its life, also under a worker of this build, and can still stop for good, as
+the README has it ("Operating a worker", item 8). An update that began under this build keeps its
+tasks' own times on a replay under such an earlier build as well, which holds the same library and
+reads the record though it writes none; that undoes none of the other differences that this section
+names. Between v0.1.0 and this build no worker takes the other's update at all, as the paragraph on
+the engine's names says, so neither sentence applies to that pair.
 An update that has stopped stays stopped under either build. Neither direction lifts the rule
 above: open updates end under the build that started them ahead of the other build's first
 poll, in the move and in its rollback. The stack case
@@ -203,8 +225,9 @@ closed at a failed application, and at its run back, at its step 6, a crossing: 
 that takes the update behind the transfer reads the target ahead of no further application and
 waits for the successor's answer, so `request` ends at no status 0 inside the request's deadline,
 with no failed workflow task; the replay's case passes on that pair. The case that crosses a replay
-rule (`tests/stack/joined_tasks.rs`) fails there at its transfer, which crosses neither way (step
-5 below). A kind of crossing on that pair that is neither of these
+rule (`tests/stack/joined_tasks.rs`) fails there ahead of its transfer, from the head to v0.1.0 at
+its wait for the application behind the owner's answer, since the worker of v0.1.0 polls another
+queue and takes no task of the update. A kind of crossing on that pair that is neither of these
 ends with a failed workflow task, and the stage as it stands does not run it: an update that one
 of the two builds moved over an open application or an open verification and that the other then
 took, as above. The stage's two-build case, which is the replay's, moves no update over an open
@@ -271,7 +294,9 @@ From the present build to the next one:
    to its end, and this step is taken anew. Behind the next build's first poll the same act
    holds: once each update that the next build started has ended, the next build's workers stop,
    a worker of the present build starts and carries the update to its end, and this step is
-   taken anew.
+   taken anew. The namespace's allocation stands among the executions that run, for good, and is no
+   open update; a worker that polls the updates' queue polls the allocation's as well, where its
+   build gives the allocation a queue of its own.
 4. The server holds the dynamic configuration key `frontend.enableCancelWorkerPollsOnShutdown`
    ahead of the next build's first worker, which reads it at its start and whose stop relies on
    it (README, "The worker and its stop"). A server that was started with no dynamic
