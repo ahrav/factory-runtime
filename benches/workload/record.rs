@@ -303,7 +303,8 @@ pub fn line(run: &Run) -> Result<String, Fault> {
                 }
                 // A result that appeared ahead of the kill is of no update open at it. The kill is
                 // the later of its two readings of the clock itself, and the result is read on the
-                // files' coarse one, so one of the kill's own moment can stand up to a tick ahead.
+                // files' coarse one, so one of the kill's own moment can stand ahead: up to a tick
+                // of it passes.
                 if read[at].appeared + Duration::from_millis(TICK_MS) < *kill {
                     let fault =
                         format!("update {id}: open at the kill, its result appeared ahead of it");

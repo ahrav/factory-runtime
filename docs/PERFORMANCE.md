@@ -70,8 +70,9 @@ or sets another.
 - The bound on the clocks' drift: 5 ms between two readings of the watch, 100 ms apart.
 - The grace of the wait for results: 60 seconds behind a request's deadline, counted from its
   acceptance.
-- The files' tick: 10 ms, the most a file's change time stands ahead of the wall clock at the
-  change, on a kernel of 100 ticks a second, the slowest that Linux offers on arm64 and amd64.
+- The files' tick: 10 ms, the most that the result of an update open at the recovery's kill stands
+  ahead of the kill: one tick of a kernel of 100 ticks a second, the slowest that Linux offers on
+  arm64 and amd64.
 - The kill's bound: 1 ms, on the monotonic clock, between the readings of the clocks on either
   side of the recovery's kill.
 - The meter's bound: 50 ms, the most that the first reading of a window's CPU time takes, and the
@@ -146,6 +147,12 @@ or sets another.
 
 ## What a run reads
 
+The two delays are figures of `load` alone, and verified completions a second one of `load` and
+of `recovery`. `load` reads each group's CPU time over its arrivals and for each verified
+completion, `idle` each group's CPU time over its window, and both each group's peak memory; the
+two recovery times and the count of updates open at the kill are `recovery`'s, which reads no CPU
+time and no memory.
+
 Every time of an update is read from its workflow's history, on the server's clock, but for two
 that are read from a file's change time: its result's appearance, and its instruction's, which
 the owner's rule, the recovery's settle, the audit of its kill and the start of the idle window
@@ -157,7 +164,10 @@ appearance. A run takes the median and the p95 of each over every update it star
 nearest rank: the ⌈p·n/100⌉-th smallest. A result's time is its appearance at its name, the
 runtime's link of it into place, read as the file's change time, as an instruction's is; it
 must stand at or behind its update's acceptance and at or ahead of its reply's completion, and
-no pair of an update's times may stand reversed, else the run is invalid.
+no pair of an update's times may stand reversed, else the run is invalid. A file's change time
+stands ahead of the clock's reading at the change by the lead of the kernel's coarse clock, and
+each count and each time that compares one with a stamp or with a moment of the run carries that
+lead.
 
 The server's stamps, the files' times and the moments of the schedule and of the kill are all
 read on the host's wall clock. A watch reads that clock against the monotonic clock every
@@ -189,8 +199,7 @@ the instruction, which must come within 50 ms of its appearance, to the window's
 that fires or an activity scheduled inside the idle window, as a duty deadline shorter than the
 instruction's latency gives, makes the run invalid; the owner's assignment, which laid the
 instruction, is ahead of the window whatever its stamp reads, where it has one, since a file's
-change time is the kernel's coarse clock and can stand up to a tick ahead of the server's stamp of
-it.
+change time is the kernel's coarse clock and can stand ahead of the server's stamp of it.
 A process that a script of the run left behind, or one of a command that the worker stopped at its
 limit, is no descendant of the worker once its command has ended, so no group's readings hold it,
 and one that is the run's own child at a window's end makes the run invalid.
@@ -204,7 +213,8 @@ reaped children, so a process reaped while the census reads is counted once; whe
 agrees within 100 censuses the run has no figure. Memory is the peak of the group's summed
 proportional set size, sampled each second, every member's read: a member whose record does not
 read, or is not there while the process stands, leaves the run with no figure, and one that has
-ended counts none. A child
+ended counts none. A process whose first thread has ended while another runs on reads as ended, so
+the memory of a command of that kind stands in no peak. A child
 of the worker that has not yet executed its program, which shares the worker's address space
 until then, is not counted in a memory sample. One stack
 serves every run of a command, so a report states the order of its runs.
@@ -224,7 +234,9 @@ the parameters an object, each count a whole number of 0 or more, `started`, `co
 `failed` and `timed_out` among them, and each figure empty or a finite number of 0 or more, with
 the counts and the figures that the command's first line names and no other. Any other line is
 no line of a run: the command names the run and the reason, prints no figure and ends above
-status 0.
+status 0. An attempt of the command with a run that is invalid, or that gives no line for another
+cause, ends the same way at that run: no later run starts, and no figure of the runs ahead of it
+is printed.
 
 ## A comparison
 
@@ -290,11 +302,22 @@ completions a second fall under 0.9 of the rate or the queue delay's p95 passes 
 - The first baseline is the report in the body of the pull request that landed the harness, at
   that pull request's head, taken by a session other than its author and other than the author
   of the measured code, on an idle host, by the command alone.
-- A pull request that changes a path the workload runs states in its body its comparison
-  against the commit it is based on, where that commit holds the workload; a release publishes
-  its own.
+- A pull request that changes a file under `src/`, `benches/` or `stack/`, a command of the
+  example, or `Cargo.toml`, `Cargo.lock` or `rust-toolchain.toml` states in its body its
+  comparison against the commit it is based on, where that commit holds the workload; a change of
+  documents, tests or decision files alone owes none. A release publishes its own.
+- Every `./bench.sh` runs the prerequisites and the three plain checks of `./check.sh` ahead of
+  the workload, so a tree that fails one of them measures nothing. A comparison is two release
+  builds, those checks and the runs of both arms.
 - A change of what the harness calls or reads changes the harness in the same pull request.
-- `./check.sh` with no argument runs the short form among the ignored tests: 5 updates at once
-  on one worker through the harness's code, read for correctness and for what the run leaves
-  behind, and for no figure. It holds each revision's harness to its own runtime, which a
-  comparison rests on.
+- `./check.sh` with no argument runs six cases of the workload among the ignored tests and
+  prints no report. The short form, 5 updates at once on one worker through the harness's code,
+  is read for correctness and for what the run leaves behind, and for no figure. It holds each
+  revision's harness to its own runtime, which a comparison rests on. Beside it a request that names no pair ends its run, `idle` over 2 seconds
+  gives its six figures, and `recovery` runs in three cases: at the definitions' values, on the
+  shipped applier and on one 0.4 s slower, which must move the last result, and twice with two
+  updates open, where a command that the killed worker left refuses the run and an ended child of
+  a completed activity does not. All run under the workload's bounds on a late start, on the
+  clocks, on the meter's readings, on the kill and on the grace, so a host that stalls past one
+  fails its case with the bound named; a recovery that the kill's bound refuses runs again, three
+  times at the most.
