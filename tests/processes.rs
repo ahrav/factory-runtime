@@ -3259,3 +3259,32 @@ fn a_command_that_exits_takes_the_rest_of_its_group_with_it() {
         );
     }
 }
+
+/// A command that starts a process which is to outlive it, in a session of its own by `setsid`,
+/// and waits ahead of its exit for that process's own word that it runs there: the process has
+/// left the command's group by the command's end, the signal to the group passes it by, and it
+/// takes its next step behind the run's return, at a gate that the case opens there and that the
+/// process waits for ten seconds at most. It holds the runner's sentence that a process which must
+/// outlive its command leaves the group, with the wait that makes the sentence true of a script.
+/// Rejects a runner that ends a process outside its command's group.
+#[test]
+fn a_process_that_left_the_group_ahead_of_its_commands_end_runs_on() {
+    let dir = TempDir::new();
+    let script = format!(
+        "setsid sh -c ': >\"$0/left\"; i=0; \
+         while [ ! -e \"$0/gate\" ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i + 1)); done; \
+         [ ! -e \"$0/gate\" ] || : >\"$0/ran\"' '{marks}' >/dev/null 2>&1 </dev/null & \
+         i=0; while [ ! -e '{marks}/left' ] && [ $i -lt 1000 ]; do sleep 0.01; i=$((i + 1)); done; \
+         [ -e '{marks}/left' ] || {{ echo 'no word of a session of its own'; exit 1; }}; \
+         printf 'Done.\\n' >\"$1\"; exit 0",
+        marks = dir.path().display(),
+    );
+    let ran = run(&words(&script), "# Work\n", &dir.path().join("stage"));
+    assert_eq!(
+        ran.expect("the run passes"),
+        dir.path().join("stage/attempt-1/evidence.md")
+    );
+    fs::write(dir.path().join("gate"), "").expect("open the gate");
+    // Where the runner ended the process, this mark does not come to stand.
+    wait_for(&dir.path().join("ran"));
+}
