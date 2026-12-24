@@ -1977,7 +1977,6 @@ impl Record {
     /// The due moment of the next entry of `kind`, [`WAITS`] behind the latest one that counts
     /// where it ended `failed`, by the count of such ends; none where it opens at once.
     fn next_due(&self, kind: &str) -> Option<SystemTime> {
-        if kind == "verify" { return None; }
         let failed = |a: &&Action| a.outcome == "failed";
         let last = self.counted(kind).last().filter(failed)?;
         let wait = WAITS[self.counted(kind).filter(failed).count().min(WAITS.len()) - 1];
@@ -2198,7 +2197,7 @@ impl Record {
                 ))
             }
             (Some(Opened::Assignment { .. }), ..) if self.moving() => Some(format!(
-                "the duty moves to version {version}, whose install is still open"
+                "the duty moves to version {version}, whose install has not returned"
             )),
             (Some(Opened::Assignment { .. }), ..) if self.settling() => Some(format!(
                 "the duty resumes at version {version}, and no read has stated the target's change"
