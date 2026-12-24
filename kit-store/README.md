@@ -17,7 +17,8 @@ kit-store/on-host.sh HOST remove                                  # and the way 
 ```
 
 Setup lays the store, enrolls the campaigns, takes the newest releases and starts the timer. The
-same call again renews what stands. A setup or a join that fails leaves the campaign's files as they
+same call again renews what stands. The tests of a renewed join judge each later release. The release in
+use stays, and where it lacks a program that the join now names, the campaign's own copy starts. A setup or a join that fails leaves the campaign's files as they
 were. Remove gives each campaign its own programs back first and then deletes the store. A job that
 still runs from a release keeps the directory; the same call behind that job's end deletes it.
 

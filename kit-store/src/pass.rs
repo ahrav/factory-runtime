@@ -652,6 +652,13 @@ fn line(key: &Subscription, seen: &Observation, last: Option<&str>, files_alone:
     }
     let why = if let Some(misfit) = &seen.misfit {
         format!("{} does not fit: {misfit}", named(seen.desired))
+    } else if let Some(failure) = seen.failure.as_ref().filter(|f| f.interrupted) {
+        format!(
+            "{} began its checks at {}, and no end is on record (try {})",
+            named(failure.generation),
+            failure.at,
+            failure.attempts
+        )
     } else if let Some(failure) = &seen.failure {
         let times = times(failure.attempts);
         format!(

@@ -87,7 +87,7 @@ until_status "runs release 1. release 2 failed" 90; grep -q "no such table" "$di
 # A check that takes all the memory it may have ends alone. The pass goes on and records it.
 mkdir -p "$units/$name.service.d"; printf '[Service]\nMemoryMax=200M\nMemorySwapMax=0\n' > "$units/$name.service.d/limit.conf"; s daemon-reload
 ship hungry 'x=0123456789abcdef; while :; do x=$x$x$x$x; done'
-until_status "release 3 failed" 150; until_log "release 1 a b" 5; say "a check that ran out of memory is on record"
+until_status "ended with exit status: 137" 150; until_log "release 1 a b" 5; say "a check that ran out of memory is on record"
 rm -r "$units/$name.service.d"; s daemon-reload
 at=$(date +%s); ship 4 "$(good 4)"; until_log "release 4 a b" 90; say "release 4 is in use after $(($(date +%s) - at)) s"
 
