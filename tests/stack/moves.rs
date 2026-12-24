@@ -12,7 +12,7 @@ const HOLDERS: [&str; 2] = ["kai", "noor"];
 impl Case {
     /// The events and the bytes of the history of the update `id`, as the server counts them.
     async fn weight(&self, id: &str) -> (i64, i64) {
-        let handle = self.client.get_workflow_handle::<DashboardUpdate>(id);
+        let handle = self.client.get_workflow_handle::<TargetUpdate>(id);
         let described = handle.describe(WorkflowDescribeOptions::default()).await;
         let described = described.expect("describe the workflow");
         let info = described.raw_description.workflow_execution_info.as_ref();
