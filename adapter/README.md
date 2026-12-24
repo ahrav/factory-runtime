@@ -278,8 +278,9 @@ one, is the factory's own: none lies in the places, and no holder can write ther
 
 ## 6. A holder's part
 
-A factory can hand this part to its holders, with its own words for two things that the instruction
-leaves out: which duty it is, and what is changed. The text is the runtime's, byte for byte. It
+A factory can hand this part to its holders, with its own words for three things that the
+release's instruction leaves out: which duty it is, what is changed, and until when an answer
+counts. The text is the runtime's, byte for byte. It
 speaks of "the dashboard update" and gives the request's id and the cell under `change`, and neither
 the responsibility nor the target.
 
@@ -291,23 +292,39 @@ successor that `start` wrote into the request and no other, so an instruction th
 for a third holder is not delivered.
 Once a higher number stands, an answer to a lower one for the same id counts no more.
 
+**The time.** The release's instruction names no deadline, and nothing else that comes to a place
+does. The owner's answer counts only where the worker reads it ahead of the duty's deadline, which
+the factory's profile sets in seconds from the moment the server accepts the request (part 3); the
+waits of the factory's schedule come off that time (part 4). Behind that deadline a duty with no
+answer that counted goes to the successor, whose answer counts only where the worker reads it ahead
+of the request's deadline, and at that deadline an update that nobody answered fails. A delivered
+instruction stays in its place as it came, and nothing else comes there, so a place shows the same
+files for a duty that waits for its answer, for one that went on and for an update that has ended.
+
 **The answer** is a file `<id>.<n>.answer` beside it. It holds, as text, the line that ends the
 instruction, the one under `The answer:`, with no blank ahead of it, one line feed behind it and
 nothing else; the instruction shows that line behind four blanks. The holder does not run that line
 as a command, since `bring` runs the runtime's `answer` for a file that holds it. The holder writes
 the file whole under another name, readable by the adapter's user, and
-renames it, since a file read half is passed over. For the id `week-7` and the holder `ada`, in her
-place:
+renames it, since a file read half is passed over. One command takes the line from the delivered
+instruction by its words, less the four blanks, so the holder types the names of the files alone.
+For the instruction `week-7.1.md`, in the holder's place:
 
-    printf '%s\n' 'factory-runtime answer --request week-7 --as ada --authority 1' >week-7.1.tmp &&
-        mv -T week-7.1.tmp week-7.1.answer
+    sed -n 's/^    \(factory-runtime answer .*\)/\1/p' ./week-7.1.md >./week-7.1.tmp &&
+        mv -T ./week-7.1.tmp ./week-7.1.answer
+
+Each name stands behind `./`, since an id can begin with `-` (part 3), and a program takes a name
+that begins so for an option.
 
 The holder makes no change. A brought answer means that the server took it; it takes the duty only
 where the runtime counts it while its holder holds the duty, and the worker's applier makes the
 change behind an answer that counted.
 
 **What is passed over.** `bring` reads the one name `<id>.<n>.answer`, only for a version whose
-receipt of delivery stands and none of an answer brought. It passes over an entry there at every
+receipt of delivery stands and none of an answer brought. A file under another name, as
+`week-7.answer`, `week-7.1.md.answer`, `Week-7.1.Answer` or `week-7.1.tmp`, and a line written into
+the instruction itself are not read and get no line: for `bring` no answer stands then, and a run
+with nothing else to do ends at status 0. It passes over an entry at the one name at every
 call, at status 4 by the table of part 4, with a line that names the file and the cause:
 
 - `is a link or no regular file`;
@@ -471,6 +488,14 @@ line that none is due, since no instruction is laid yet or an earlier call deliv
 writes the answer file (part 6). `bring` is called
 until it prints `brought the answer`. `start` then prints the runtime's line of the end and ends at
 status 0 where the update completed, and `<work>/<id>/run/result.json` holds the outcome.
+
+The made-up factory's profile gives the owner's answer 60 seconds from the moment the server accepts
+the request, and the update 120 (part 3), so a reader at a keyboard first writes a larger pair into
+its copy of the profile. Behind the 60 seconds the duty has gone to `lin`. `bring` still brings the
+answer of `ada` at status 0, with the line that says that it counts for nothing once the
+instruction of `lin` stands laid; the next `deliver` carries that instruction to the place of
+`lin`; and with no answer of hers `start` prints `request <id>: failed at assignment`, with the
+result's path, at the 120 seconds and ends at status 1.
 
 ## 11. The limits
 
