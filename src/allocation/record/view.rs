@@ -37,6 +37,8 @@ pub(super) struct View {
     pub all: bool,
     /// The kept ends of the spare spans, each with its key.
     pub spans: BTreeSet<(SystemTime, Key)>,
+    /// The earliest lapse of each key with an ask that stands unanswered, with its key.
+    pub lapses: BTreeSet<(SystemTime, Key)>,
     /// The keys of the asked leads, not retired, that serve under each name.
     pub serving: BTreeMap<String, BTreeSet<Key>>,
     /// The time of the last evaluation.
@@ -55,6 +57,8 @@ pub(super) struct Place {
     /// The leads, and how many that are not retired serve under each name.
     pub leads: BTreeSet<u64>,
     pub served: Counts,
+    /// The key's moment in the view's `lapses`.
+    pub lapse: Option<SystemTime>,
 }
 
 /// Puts `item` into `set` where it `stands`, and else takes it out.
@@ -103,7 +107,31 @@ impl View {
         for (key, ruled) in &record.keys {
             view.spans.extend(ruled.due.map(|due| (due, key.clone())));
         }
+        for key in view.places.keys().cloned().collect::<Vec<Key>>() {
+            view.wait(&key, view.lapse(record, &key));
+        }
         view
+    }
+
+    /// The earliest lapse of the asks of `key` that stand with no counted answer, by the limits of
+    /// `record`.
+    pub fn lapse(&self, record: &Record, key: &Key) -> Option<SystemTime> {
+        let limit = record.requested()?.limit(&key.0, &key.1)?;
+        let leads = self.places.get(key)?.leads.iter();
+        let leads = leads.filter_map(|entry| record.leads.get(entry));
+        let waits = leads.filter(|l| l.name.is_none() && l.retired_at.is_none());
+        waits.filter_map(|l| limit.lapse(l.laid_at()?)).min()
+    }
+
+    /// `lapse` takes the place of the moment that `key` kept in `lapses`, which marks nothing.
+    pub fn wait(&mut self, key: &Key, lapse: Option<SystemTime>) {
+        let Some(place) = self.places.get_mut(key) else {
+            return;
+        };
+        if let Some(stood) = std::mem::replace(&mut place.lapse, lapse) {
+            self.lapses.remove(&(stood, key.clone()));
+        }
+        self.lapses.extend(lapse.map(|lapse| (lapse, key.clone())));
     }
 
     /// Changes the entries of `key` by `change`, marks the key, and keeps no place that holds

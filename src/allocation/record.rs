@@ -616,13 +616,12 @@ impl Record {
                 self.view.lead(entry, lead, false);
                 self.leads.remove(&entry);
             }
-            (false, None, Some(Laying::Owed)) => {
-                lead.ask = Some(if ok {
-                    Laying::Stands(at)
-                } else {
-                    Laying::Spent
-                })
+            (false, None, Some(Laying::Owed)) if ok => {
+                self.view.lead(entry, lead, false);
+                lead.ask = Some(Laying::Stands(at));
+                self.view.lead(entry, lead, true);
             }
+            (false, None, Some(Laying::Owed)) => lead.ask = Some(Laying::Spent),
             _ => {}
         }
     }
@@ -704,17 +703,19 @@ impl Record {
     ///
     /// What a key's ruling reads: its limits; its leads, open duties and unsettled moves; what the
     /// record kept of it; the names of its asked leads that another key's duties and moves hold;
-    /// and the task's time, against the end of its spare span alone. The view marks the key where
+    /// and the task's time, against two moments: the end of its spare span, and the lapse of an ask
+    /// of it that stands with no counted answer. The view marks the key where
     ///
     /// 1. an event, a reading of the record or a taken ruling changes its duties, leads or moves as
-    ///    [`rule`] reads them. Three changes of a member set no mark, since it reads none of them: a
-    ///    refused answer kept on a lead, the kept end of a move, and an ask's laying that stands or
-    ///    is spent;
+    ///    [`rule`] reads them, an ask's laying that stands among them. Three changes of a member set
+    ///    no mark, since it reads none of them: a refused answer kept on a lead, the kept end of a
+    ///    move, and an ask's laying that is spent, which it reads as one that is not laid;
     /// 2. a taking changes what the record keeps of it;
     /// 3. the duties and moves of every key come to hold a name of its asked leads, or hold it no
     ///    more: D6's gate lets a lead go only where none holds its name, so between the first one
     ///    and the last one the gate reads the same;
-    /// 4. `at` reaches the kept end of its spare span.
+    /// 4. `at` reaches the kept end of its spare span or the earliest lapse of its asks, which each
+    ///    taking keeps by the limits that stand.
     ///
     /// A taken change of the limits, a record read back and an evaluation earlier than the last
     /// one mark every key ([`Record::every`]).
@@ -725,7 +726,7 @@ impl Record {
     /// and the task's time: it reads them where it asks, retires or starts a span, each of which
     /// changes the record and marks the key, and where it keeps a span's end, which it does only
     /// while the end is later than its task. An end already due at the key's last ruling is due at
-    /// every later task, so it needs no wake.
+    /// every later task, so it needs no wake; nor does a lapse, since that ruling retired its lead.
     ///
     /// Two marks are redundant and kept. Mark 2: the rule rules the same from what it just kept.
     /// And every key of a record read back: the view's making marks each key that holds a member,
@@ -733,9 +734,11 @@ impl Record {
     fn evaluate(&mut self, at: SystemTime) {
         let view = &mut self.view;
         view.all |= view.last.replace(at).is_some_and(|last| at < last);
-        while view.spans.first().is_some_and(|(end, _)| *end <= at) {
-            let woken = view.spans.pop_first();
-            view.dirty.extend(woken.map(|(_, key)| key));
+        for moments in [&mut view.spans, &mut view.lapses] {
+            while moments.first().is_some_and(|(moment, _)| *moment <= at) {
+                let woken = moments.pop_first();
+                view.dirty.extend(woken.map(|(_, key)| key));
+            }
         }
         let marked = std::mem::take(&mut view.dirty);
         let every = std::mem::take(&mut view.all);
@@ -902,6 +905,7 @@ impl Record {
         };
         let stood = self.keys.remove(&key).unwrap_or_default();
         self.view.keep(&key, &stood, &ruled);
+        self.view.wait(&key, self.view.lapse(self, &key));
         if ruled != Ruled::default() {
             self.keys.insert(key, ruled);
         }
@@ -1778,16 +1782,18 @@ mod tests {
     /// a lead, which answers as `lin`, the holder of `s/b`'s one duty. The answer's taking starts a
     /// span, so the task behind it rules `s/a` once more, and behind that one that duty's first tell
     /// marks `s/a` by `lin`'s name alone; one under the same holder marks `s/b` alone, and one that
-    /// names another holder marks both. A task at the last one's time, a refused answer, the end of
-    /// an ask's laying and the kept end of a move each rule no key; the move is `a-3`'s, which `ada`
+    /// names another holder marks both. A task at the last one's time, a refused answer and the kept
+    /// end of a move each rule no key, and the end of an ask's laying that stands rules `s/a`; the
+    /// move is `a-3`'s, which `ada`
     /// holds above her bound and the rule sends to `lin`. A task 2 seconds earlier than the last one
     /// rules each key with a member, and the task 1 second behind that one rules none. Rejects a
     /// name let go and taken again by each tell of its duty, under which one key's tells have
     /// another key ruled at every task; marks that stand joined to the keys that a change of the
     /// limits rules, under which a second change rules each key at rest; no mark where the first
     /// holder of a name comes; every key ruled at a task that stands at the last one's time, or
-    /// behind a fall at each task until the time ahead of the fall is reached again; and a mark by
-    /// one of the three changes of a member that the rule does not read.
+    /// behind a fall at each task until the time ahead of the fall is reached again; a mark by a
+    /// refused answer or by the kept end of a move, which the rule does not read; and no mark by a
+    /// laying that stands, which it does.
     #[test]
     fn a_task_rules_the_keys_that_it_reaches_and_no_other() {
         let told =
@@ -1864,7 +1870,7 @@ mod tests {
             (8, vec![tell(told("b-1", 3, b, "kay"))], vec![a, b]),
             (8, vec![], vec![]),
             (9, vec![refused], vec![]),
-            (10, vec![stands], vec![]),
+            (10, vec![stands], vec![a]),
             (11, vec![tell(told("a-3", 1, a, "ada"))], vec![a]),
             (12, vec![], vec![a]),
             (13, vec![taken], vec![]),
