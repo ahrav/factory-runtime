@@ -64,6 +64,12 @@ pub struct RequestFile {
     text: String,
 }
 
+impl RequestFile {
+    pub(crate) fn new(path: String, text: String) -> Self {
+        RequestFile { path, text }
+    }
+}
+
 /// A request that the reader accepted. Every field holds a value inside the format's rules, and
 /// a relative path is resolved against the directory that holds the request file. It has no
 /// serde form: between the runtime's processes it travels as its [`RequestFile`].

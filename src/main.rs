@@ -1,6 +1,7 @@
 //! The binary `factory-runtime`: the worker, the request, the answer, the transfer and the record
-//! of one update of a target, the writer and the reader of a checkpoint, the change and the
-//! read-out of a namespace's allocation, the read of a namespace's open updates and kit adoption.
+//! of one update of a target, the writer, the reader and the resume of a checkpoint, the change and
+//! the read-out of a namespace's allocation, the read of a namespace's open updates and kit
+//! adoption.
 
 mod kit_commands;
 
@@ -25,12 +26,12 @@ use factory_runtime::update::hold::Hold;
 use factory_runtime::update::record::overlong;
 use factory_runtime::update::{
     check_id, modes, parse_rfc3339, read_text, rfc3339, Effect, FormatError, Holders, Outcome,
-    Request, RequestFile, Stage, UpdateResult, MOMENT_FORM, RESULT_BYTES,
+    Request, Stage, UpdateResult, MOMENT_FORM, RESULT_BYTES,
 };
 use factory_runtime::update::{shown, umask};
 use factory_runtime::workflow::{
-    self, Activities, Allocation, Change, TargetUpdate, Transfer, Transferred, ACTIVITY_TIMEOUT,
-    ALLOCATION_QUEUE, HEARTBEAT_INTERVAL, TASK_QUEUE,
+    self, Activities, Allocation, Change, Input, TargetUpdate, Transfer, Transferred,
+    ACTIVITY_TIMEOUT, ALLOCATION_QUEUE, HEARTBEAT_INTERVAL, TASK_QUEUE,
 };
 use futures::{stream, FutureExt, Stream, StreamExt, TryFutureExt, TryStreamExt};
 use temporalio_client::errors::{
@@ -80,6 +81,10 @@ const RECORD_TIMEOUT: Duration = Duration::from_secs(15);
 /// worker had started waits out its timeout before another worker takes it; a worker of this
 /// build keeps no run between tasks, so no task waits on a sticky queue of its own.
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(15);
+/// Working values: how long `resume` waits, from its start's call on, for the install of the
+/// version it raises, and how long between two queries of the record.
+const RESUME_TIMEOUT: Duration = Duration::from_secs(15);
+const RESUME_INTERVAL: Duration = Duration::from_millis(100);
 
 /// A working value: how long `allocate` waits in all for its change's end, and `allocation` for a
 /// worker's read-out.
@@ -117,7 +122,8 @@ const USAGE: &str = "usage:
   factory-runtime transfer --request <id> --to <name> --expect <n>
   factory-runtime record --request <id> --out <file>
   factory-runtime export --request <id> --to <dir>
-  factory-runtime next --from <dir> [--at <time>]
+  factory-runtime next --from <dir> [--at <time>] [--trees]
+  factory-runtime resume --from <dir>
   factory-runtime allocate --file <f> --expect <n>
   factory-runtime allocation --out <file>
   factory-runtime updates [--prefix <text>]
@@ -175,7 +181,19 @@ export: writes the checkpoint directory --to names, which must not stand, at a s
 the update, and refuses outside one, as while the update waits for its next run behind one that
 failed.
 next: reads the checkpoint directory --from names with no server and prints the next safe
-action at --at, a time of the form YYYY-MM-DDTHH:MM:SS.mmmZ, the present moment by default.
+action at --at, a time of the form YYYY-MM-DDTHH:MM:SS.mmmZ, the present moment by default. It
+speaks of the set alone; with --trees it adds one line for each instruction under assignments/
+and runs/<id>/ beside the result that states an authority version above the set's.
+resume: starts the duty of the checkpoint directory --from names on a server that knows no
+update of its id, under the next authority version and the original deadlines, and restores no
+file. It ends at 0 once the install of that version returned, also behind the request's
+deadline, or with nothing started where the update is closed; at 1 where it refuses, in this
+order: a set that is not whole, a record outside a safe pause or at the verification, a path of
+the request that its laying would refuse here, a result that stands and that the set lacks, an
+instruction beside the result that states a version above the set's, one line for each, a clock
+behind the record's last moment, an update of the id on the server, a start the update refused,
+an install the target refused, or a record it saw closed with no result; and at 3 with no
+outcome in 15 seconds behind the connection, which record settles.
 allocate: sends the limits' file <f> as a change of the namespace's allocation where it stands at
 version <n>, and ends at 0 where the allocation stands at n+1 with the file's limits, at 3
 where it still stands at n, no connection came or no value came in 15 seconds, and at 1 where
@@ -216,9 +234,14 @@ fn main() -> ExitCode {
             );
             Ok(ExitCode::SUCCESS)
         }
-        ["next", "--from", dir] => next(Path::new(dir), None),
-        ["next", "--from", dir, "--at", at] => next(Path::new(dir), Some(at)),
-        ["next" | "--version", ..] => return refuse_usage(&usage_fault(&args)),
+        ["next", rest @ ..] => match rest {
+            ["--from", dir] => next(Path::new(dir), None, false),
+            ["--from", dir, "--at", at] => next(Path::new(dir), Some(at), false),
+            ["--from", dir, "--trees"] => next(Path::new(dir), None, true),
+            ["--from", dir, "--at", at, "--trees"] => next(Path::new(dir), Some(at), true),
+            _ => return refuse_usage(&usage_fault(&args)),
+        },
+        ["--version", ..] => return refuse_usage(&usage_fault(&args)),
         ["kit", rest @ ..] => kit_commands::run(rest),
         _ => serve(commands(&args)),
     };
@@ -277,6 +300,7 @@ async fn commands(args: &[&str]) -> Result<ExitCode, String> {
         }
         (["record", "--request", id, "--out", out], _) => record(id, Path::new(out)).await,
         (["export", "--request", id, "--to", to], _) => export(id, Path::new(to)).await,
+        (["resume", "--from", dir], _) => resume(Path::new(dir)).await,
         (["allocate", "--file", file, "--expect", _], Some(n)) => {
             allocate(Path::new(file), n).await
         }
@@ -323,13 +347,14 @@ fn usage_fault(args: &[&str]) -> String {
         ["transfer", ..] => "transfer takes --request <id> --to <name> --expect <n>".to_owned(),
         ["record", ..] => "record takes --request <id> --out <file>".to_owned(),
         ["export", ..] => "export takes --request <id> --to <dir>".to_owned(),
-        ["next", ..] => "next takes --from <dir> [--at <time>]".to_owned(),
+        ["next", ..] => "next takes --from <dir> [--at <time>] [--trees]".to_owned(),
+        ["resume", ..] => "resume takes --from <dir>".to_owned(),
         ["allocate", ..] => "allocate takes --file <f> --expect <n>".to_owned(),
         ["allocation", ..] => "allocation takes --out <file>".to_owned(),
         ["updates", ..] => "updates takes [--prefix <text>]".to_owned(),
         [other, ..] => format!(
             "`{}` is none of the commands worker, request, answer, transfer, record, export, \
-             next, allocate, allocation, updates and kit",
+             next, resume, allocate, allocation, updates and kit",
             other.escape_debug()
         ),
     }
@@ -1114,7 +1139,8 @@ async fn both_by<A, B>(
 }
 
 /// The result's path that the update of `id` named in its own request: the first event of its
-/// history holds the file it was started from. `None` where the server gives no such event.
+/// history holds what it was started from, the request's file or, for a duty that a resume took
+/// up, the record that carries it. `None` where the server gives no such event.
 async fn named(client: &Client, target: &Target, id: &str) -> Option<PathBuf> {
     let asked = GetWorkflowExecutionHistoryRequest {
         namespace: target.namespace.clone(),
@@ -1139,11 +1165,11 @@ async fn named(client: &Client, target: &Target, id: &str) -> Option<PathBuf> {
     }
 }
 
-/// The `result` of the request that `input` holds, the JSON of a start's request file, where the
-/// one reader takes it as a request of `id`: the bytes come from outside the process.
+/// The `result` of the request that `input` holds, the JSON of a start's request file or of a
+/// resume's record, where the start's one reader takes it as a request of `id`: the bytes come
+/// from outside the process.
 fn started_from(input: &[u8], id: &str) -> Option<PathBuf> {
-    let file: RequestFile = serde_json::from_slice(input).ok()?;
-    let request = Request::parse(file).ok()?;
+    let request = Input::request(input)?;
     (request.id() == id).then(|| request.result().to_owned())
 }
 
@@ -2228,6 +2254,60 @@ async fn export(id: &str, to: &Path) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// Resumes the duty of the checkpoint at `dir` (the parent's D7). It refuses by the caller's
+/// files first, by [`checkpoint::resumable`], and starts nothing for a closed update. Ahead of any
+/// connection it holds its own clock to the record's last moment, which leaves the id free; the
+/// workflow holds the engine's start time to the same moment and spends the id where it refuses.
+/// Then it starts the workflow and reads its record until it shows the version that this resume
+/// raised, by its number, installed, or the record closed with no result. It ends at status 0 with
+/// the start time the
+/// engine recorded, at 1 with one line where it refuses, or one for each file that shows the set
+/// to be behind, and at 3 where `RESUME_TIMEOUT` passes
+/// or the start's call fails with no outcome: the update can have started all the same.
+async fn resume(dir: &Path) -> Result<ExitCode, String> {
+    // Each line of a set that is behind stands behind the program's name, as every refusal does.
+    let named = |lines: String| lines.replace('\n', "\nfactory-runtime: ");
+    let record = checkpoint::resumable(dir).map_err(named)?;
+    let (id, version) = (record.request().id(), record.version() + 1);
+    if record.stage().is_none() {
+        let ended = record.ended().unwrap_or_default();
+        let line = format!("request {id}: nothing was started: the update is closed, {ended}");
+        say(io::stdout(), &line);
+        return Ok(ExitCode::SUCCESS);
+    }
+    let clock = |e| {
+        format!(
+            "{}: this host's clock is behind the set: {e}",
+            dir.display()
+        )
+    };
+    record.reached(SystemTime::now()).map_err(clock)?;
+    let (target, client) = connect().await?;
+    let unknown = |why: String| {
+        let line = format!("factory-runtime: request {id}: {why}; record settles it");
+        say(io::stderr(), &format!("{line} once a worker answers"));
+        Ok(ExitCode::from(3))
+    };
+    let settled = async {
+        let handle = workflow::resume(&client, &record).await?;
+        Ok(workflow::raised(&handle, version, RESUME_INTERVAL).await)
+    };
+    match tokio::time::timeout(RESUME_TIMEOUT, settled).await {
+        Ok(Ok(Ok(started_at))) => {
+            let at = rfc3339(started_at);
+            let line = format!("request {id}: resumed at {at}; version {version} is installed");
+            say(io::stdout(), &line);
+            Ok(ExitCode::SUCCESS)
+        }
+        Ok(Ok(Err(refused))) => Err(format!("request {id}: {refused}")),
+        Ok(Err(WorkflowStartError::AlreadyStarted { .. })) => {
+            Err(seen(&client, &target, record.request()).await)
+        }
+        Ok(Err(e)) => unknown(format!("the start has no outcome: {e}")),
+        Err(_) => unknown(format!("no outcome in {RESUME_TIMEOUT:?}")),
+    }
+}
+
 /// Writes `line` and flushes it; where either fails, the error says that the set stands at `to`.
 fn announce(mut out: impl Write, line: &str, to: &Path) -> Result<(), String> {
     let failed = "the set stands whole, and its line could not be written";
@@ -2357,16 +2437,22 @@ fn publish(out: &Path, name: &OsStr, result: &Path, text: &str) -> Result<bool, 
 }
 
 /// Prints the next safe action of the checkpoint at `dir` at the moment `at`, the present moment
-/// where none is given, read behind the check of the set. It reads the directory alone: it calls
-/// no connection, starts nothing and changes no file.
-fn next(dir: &Path, at: Option<&str>) -> Result<ExitCode, String> {
+/// where none is given, read behind the check of the set, and behind it, where `trees` asks for
+/// them, the lines of [`checkpoint::behind`]. It reads the directory and those trees alone: it
+/// calls no connection, starts nothing and changes no file.
+fn next(dir: &Path, at: Option<&str>, trees: bool) -> Result<ExitCode, String> {
     let parsed = |text: &str| {
         parse_rfc3339(text).ok_or_else(|| {
             format!("--at: expected a time of the form {MOMENT_FORM}, found {text:?}")
         })
     };
     let at = at.map(parsed).transpose()?;
-    let lines = checkpoint::next(dir, at, SystemTime::now)?;
+    let mut lines = checkpoint::next(dir, at, SystemTime::now)?;
+    if trees {
+        for line in checkpoint::behind(&checkpoint::check(dir)?)? {
+            lines.push_str(&(line + "\n"));
+        }
+    }
     let mut out = io::stdout().lock();
     let written = out.write_all(lines.as_bytes()).and_then(|()| out.flush());
     written.map_err(|e| format!("the lines could not be written: {e}"))?;
@@ -2722,6 +2808,7 @@ mod child;
 mod tests {
     use super::*;
     use factory_runtime::checkpoint::access;
+    use factory_runtime::update::record::Record;
     use std::cell::Cell;
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -3844,7 +3931,10 @@ mod tests {
     /// The input of an update's start, written here by hand as one JSON object of `path` and
     /// `text`, gives the `result` of a request of the id, resolved against the directory of the
     /// file it was started from, and nothing for a request of another id, for bytes that are no
-    /// request file and for none.
+    /// request file and for none. The input of a resumed update's start, the object with the one
+    /// field `record`, gives the `result` of the request that the record carries, by the same
+    /// rule. Rejects a reader that takes a start from a request file alone, which names no path
+    /// for a duty that a resume took up.
     #[test]
     fn the_starts_input_gives_the_result_path_of_a_request_of_the_id() {
         let text = r#"{\"version\": 0, \"id\": \"an-id\", \"scope\": \"reports\", \"responsibility\": \"board\", \"target\": \"board\", \"change\": \"Add a row\", \"owner\": \"ada\", \"successor\": \"lin\", \"duty_deadline_seconds\": 5, \"deadline_seconds\": 30, \"result\": \"out/result.json\"}"#;
@@ -3855,6 +3945,16 @@ mod tests {
         let no_text = br#"{"path": "/first/request.json"}"#;
         assert_eq!(started_from(no_text, "an-id"), None);
         assert_eq!(started_from(b"", "an-id"), None);
+        let request = Request::parse(serde_json::from_str(&input).unwrap()).unwrap();
+        let record = Record::accept(request, UNIX_EPOCH + Duration::from_secs(1))
+            .expect("the acceptance reads")
+            .read_out();
+        let resumed = serde_json::json!({ "record": record }).to_string();
+        let read = |id| started_from(resumed.as_bytes(), id);
+        assert_eq!(read("an-id"), Some(PathBuf::from("/first/out/result.json")));
+        assert_eq!(read("another-id"), None);
+        let no_record = br#"{"record": "{}"}"#;
+        assert_eq!(started_from(no_record, "an-id"), None);
     }
 
     /// Of two questions asked at once, the one with no answer is passed over at the moment
