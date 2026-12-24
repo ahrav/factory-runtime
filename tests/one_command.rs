@@ -336,6 +336,10 @@ case "$name $*" in
     "rev-parse --show-toplevel") pwd ;;
     # The source of a commit that a line older names holds no word of the variable.
     "grep -q") ! grep -qx "older $5" "$STAND_IN_WORLD/commits" ;;
+    "show-ref --exists")
+        # In the case lookup the lookup fails, as git's does on a ref whose file holds no id.
+        [ "$STAND_IN_CASE" != lookup ] || { echo "error: a failed lookup" >&2; exit 1; }
+        awk -v r="$3" '$1 == r { f = 1 } END { exit f ? 0 : 2 }' "$STAND_IN_WORLD/commits" ;;
     "show-ref --verify") awk -v r="$4" '$1 == r { print $2; f = 1 } END { exit !f }' "$STAND_IN_WORLD/commits" ;;
     "merge-base HEAD") awk 'BEGIN { s = 1 }
         $1 == "merge-base" { print $2; s = 0 }
@@ -1136,8 +1140,8 @@ fn lay(world: &mut World, case: &str) {
             fs::create_dir(&world.archive).expect("a directory at the cache's entry");
         }
         "dot-git" => fs::create_dir(world.dir.join("tree/.git")).expect("a .git"),
-        "hostless" | "two-lines" | "built-other" | "link-built" => {
-            let commits = format!("HEAD^1 {FIRST_PARENT}\n");
+        "hostless" | "two-lines" | "built-other" | "link-built" | "lookup" => {
+            let commits = format!("HEAD^1 {FIRST_PARENT}\nHEAD {OTHER}\n");
             fs::write(world.dir.join("commits"), commits).expect("the commits");
         }
         "unmarked" => {
@@ -1473,6 +1477,11 @@ fn the_tests_get_a_copy_of_the_program_built_from_the_named_commit() {
         // An older commit's program names no commit, and the stage says that it cannot tell it.
         let untold = output.contains("so the stage cannot tell that program from another commit's");
         assert_eq!(untold, case == "base-older", "{case}: {output}");
+        // The stage's first line names the rule that gave the commit.
+        let variable = ", the commit that FACTORY_RUNTIME_REPLAY_BASE names, beside HEAD";
+        let (parent, set) = (", the first parent of HEAD, beside HEAD", case != "built");
+        let rules = [parent, variable].map(|rule| output.contains(rule));
+        assert!(code != 0 || rules == [!set, set], "{case}: {output}");
         // The program holds the names of the files of the tree it was built from.
         let words = program.map(|commit| format!("commit of-{commit}"));
         assert_eq!(handed(&calls), words, "{case}: {calls}");
@@ -1551,7 +1560,13 @@ fn the_tests_get_a_copy_of_the_program_built_from_the_named_commit() {
         let (status, output, calls) = world.next("built");
         let words = format!("commit of-{built}");
         assert_eq!((status, handed(&calls)), (Some(0), Some(words)), "{output}");
-        assert_eq!(output.contains("are equal"), built == OTHER, "{output}");
+        let by_base = ", the merge base of HEAD and refs/remotes/origin/main, beside HEAD";
+        let (equal, by_base) = (output.contains("are equal"), output.contains(by_base));
+        assert_eq!(
+            (equal, by_base),
+            (built == OTHER, built == OTHER),
+            "{output}"
+        );
     }
     // Where git fails to compute the merge base for another reason than no common commit, the
     // command ends with git's own line.
@@ -1779,6 +1794,7 @@ fn each_failing_step_ends_above_0_with_its_line_last_and_leaves_nothing() {
         ("two-lines", 1, "the compiler's version is not one line in the output of rustc --version", false, 1),
         ("built-other", 1, "failed: its program does not name that commit", false, 3),
         ("link-built", 1, "failed: its program factory-runtime was not built", false, 3),
+        ("lookup", 1, "git show-ref failed: error: a failed lookup", false, 1),
     ];
     for (case, status, line, started, cached) in cases {
         let run = run(case, false);

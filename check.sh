@@ -641,6 +641,7 @@ elif [ -n "${FACTORY_RUNTIME_REPLAY_BASE:-}" ]; then
         earlier=$(git rev-parse --verify -q "$earlier^{commit}" 2>/dev/null) &&
         [[ $earlier =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] ||
         fail "FACTORY_RUNTIME_REPLAY_BASE names no commit: $FACTORY_RUNTIME_REPLAY_BASE"
+    by="the commit that FACTORY_RUNTIME_REPLAY_BASE names"
 elif ! command -v git >/dev/null; then
     step "the two-build runs did not run: git is not on the PATH"
 elif ! top=$(git rev-parse --show-toplevel 2>/dev/null) || [ ! "$top" -ef "$repo" ]; then
@@ -648,17 +649,26 @@ elif ! top=$(git rev-parse --show-toplevel 2>/dev/null) || [ ! "$top" -ef "$repo
         "repository (git: $(git rev-parse --show-toplevel 2>&1 | head -n 1))"
     step "the two-build runs did not run: the tree is the top level of no repository"
 else
-    # The base is the ref refs/remotes/origin/main itself. git merge-base ends at 1 with no line
+    # The base is the ref refs/remotes/origin/main itself. git show-ref --exists, of git 2.43 or
+    # later, ends at 2 where no such ref stands, and the stage then takes the first parent; on any
+    # other failure of that lookup, or of the read of the ref's id behind it, the command ends with
+    # git's own line. git merge-base ends at 1 with no line
     # alone where the two commits have no common commit; on any other failure the command ends
-    # with git's own line.
-    ! git rev-parse --verify -q 'HEAD^{commit}' >/dev/null ||
-        ! base=$(git show-ref --verify --hash refs/remotes/origin/main 2>/dev/null) ||
-        earlier=$(git merge-base HEAD "$base" 2>"$scratch/merge-base") ||
-        { [ $? -eq 1 ] && [ ! -s "$scratch/merge-base" ]; } ||
-        fail "git merge-base failed: $(head -n 1 "$scratch/merge-base")"
-    [ -n "$earlier" ] && [ "$earlier" != "$(git rev-parse --verify -q 'HEAD^{commit}')" ] ||
+    # with git's own line. The stage's line names the rule that gave the commit.
+    by="the merge base of HEAD and refs/remotes/origin/main"
+    ! git rev-parse --verify -q 'HEAD^{commit}' >/dev/null || {
+        base=$(git show-ref --exists refs/remotes/origin/main 2>"$scratch/base" &&
+            git show-ref --verify --hash refs/remotes/origin/main 2>"$scratch/base") ||
+            [ $? -eq 2 ] || fail "git show-ref failed: $(head -n 1 "$scratch/base")"
+        [ -z "$base" ] || earlier=$(git merge-base HEAD "$base" 2>"$scratch/merge-base") ||
+            { [ $? -eq 1 ] && [ ! -s "$scratch/merge-base" ]; } ||
+            fail "git merge-base failed: $(head -n 1 "$scratch/merge-base")"
+    }
+    [ -n "$earlier" ] && [ "$earlier" != "$(git rev-parse --verify -q 'HEAD^{commit}')" ] || {
+        by="the first parent of HEAD"
         earlier=$(git rev-parse --verify -q 'HEAD^1^{commit}') ||
-        step "the two-build runs did not run: HEAD has no first parent in this clone"
+            step "the two-build runs did not run: HEAD has no first parent in this clone"
+    }
 fi
 if [ -n "$earlier" ]; then
     command -v flock >/dev/null || fail "the program flock is not on the PATH"
@@ -666,7 +676,7 @@ if [ -n "$earlier" ]; then
     "${tied[@]}" true 2>/dev/null ||
         fail "the program setpriv is not on the PATH, or refuses --pdeathsig"
     replay=$CACHE/replay
-    step "the earlier build of $earlier, beside HEAD"
+    step "the earlier build of $earlier, $by, beside HEAD"
     # A tree that tracks a symbolic link can lead the build out of the commit, so none is built.
     link=$(git ls-tree -r "$earlier" | awk '$1 == "120000" && !n++ { sub(/^[^\t]*\t/, ""); print }') ||
         fail "git lists no tree of $earlier"
