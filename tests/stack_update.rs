@@ -564,18 +564,42 @@ impl Drop for Case {
     /// Prints the end of each of the processes' logs where the case fails, ahead of the worker's
     /// end.
     fn drop(&mut self) {
-        if !std::thread::panicking() {
-            return;
-        }
-        let entries = fs::read_dir(self.dir.path()).into_iter().flatten();
-        let paths = entries.filter_map(|entry| Some(entry.ok()?.path()));
-        for path in paths.filter(|path| path.extension() == Some("log".as_ref())) {
-            if let Some(log) = log_end(&path) {
-                let log = String::from_utf8_lossy(&log);
-                eprintln!("--- {}\n{log}", path.file_name().unwrap().display());
-            }
+        if std::thread::panicking() {
+            print_logs(self.dir.path(), |log| eprintln!("{log}"));
         }
     }
+}
+
+/// Hands `print` the end of each log of `dir` under its name. A panic of `print`, as `eprintln!`
+/// gives where standard error takes no write, ends with that log: one that left the drop of a
+/// failed case would abort the process.
+fn print_logs(dir: &Path, print: fn(&str)) {
+    let entries = fs::read_dir(dir).into_iter().flatten();
+    let paths = entries.filter_map(|entry| Some(entry.ok()?.path()));
+    for path in paths.filter(|path| path.extension() == Some("log".as_ref())) {
+        if let Some(log) = log_end(&path) {
+            let log = String::from_utf8_lossy(&log);
+            let log = format!("--- {}\n{log}", path.file_name().unwrap().display());
+            let _ = std::panic::catch_unwind(|| print(&log));
+        }
+    }
+}
+
+/// Rejects a failed case whose print of a log that fails ends the process or leaves the next log
+/// out.
+#[test]
+fn a_print_that_fails_leaves_the_failed_case_its_next_log() {
+    static PRINTED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    let dir = TempDir::new();
+    dir.write("one.log", "1");
+    dir.write("two.log", "2");
+    print_logs(dir.path(), |log| {
+        PRINTED.lock().expect("the list").push(log.to_owned());
+        std::panic::resume_unwind(Box::new("no write"));
+    });
+    let mut printed = PRINTED.lock().expect("the list").clone();
+    printed.sort();
+    assert_eq!(printed, ["--- one.log\n1", "--- two.log\n2"]);
 }
 
 /// The last 64 KiB of the log at `path`, or none where no regular file stands there or a read of it
