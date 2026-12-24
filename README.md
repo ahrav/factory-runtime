@@ -1086,7 +1086,9 @@ to it without regard to case, and it cannot compare the two, as where a parent o
 no directory or its lookup fails, or, for a name that differs by case alone, where the file system
 does not tell whether the directory folds case, it ends at status 1 with `<out>: not compared with
 the result: <error>` and writes nothing, but for a result's directory that plainly does not stand
-yet: its first component that does not resolve is no entry at all, with no `..` behind it. A clear
+yet: its first component that does not resolve is no entry at all, with no `..` behind it. Under any
+other name it ends so where a lookup of either directory fails for another cause than that nothing
+stands there, as in a directory that gives no search right. A clear
 case-folding attribute tells that a directory does not fold case on ext4, F2FS, tmpfs and Btrfs
 alone. So on any other file system, XFS among them, `record` writes at no name in the result's
 directory that differs from the result's by case alone, whether or not that directory folds case.
