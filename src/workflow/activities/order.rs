@@ -783,9 +783,11 @@ fn the_walk_goes_up_by_the_directories_and_not_by_the_words_of_the_path() {
 
 /// A directory above the result's that takes a name from the worker and cannot be opened, here
 /// `blind` at mode 300, refuses the start: the stage ends with that directory and the failed open
-/// named, no command started, and nothing of the attempt is left. Rejects a walk that ends below
-/// such a directory, or passes it over, and starts the command, though a name that the runtime made
-/// can lie in it with no sync. Passed over where this process opens it all the same, as root does.
+/// named, no command started, and nothing of the attempt is left. A take of the hold and a laying
+/// below it are refused by the same words, with no hold and no instruction there, whole or staged.
+/// Rejects a walk that ends below such a directory, or passes it over, and starts the command,
+/// links the hold or lays the instruction, though a name that the runtime made can lie in it with
+/// no sync. Passed over where this process opens it all the same, as root does.
 #[test]
 fn a_directory_that_takes_a_name_and_cannot_be_opened_refuses_the_start() {
     for name in [INSTALL, APPLY] {
@@ -804,6 +806,25 @@ fn a_directory_that_takes_a_name_and_cannot_be_opened_refuses_the_start() {
         assert!(ended.contains(&refused), "{name}: {ended}");
         let left = fs::read_dir(request.runs().join(name)).unwrap().count();
         assert_eq!(left, 0, "{name}: the attempts left");
+    }
+    let take: fn(&Request) -> Result<(), FormatError> = |request| hold::take(request).map(drop);
+    let laid = ["blind/x/assignments", "blind/x"];
+    for (name, call, list, made) in [
+        ("a take", take, &laid[1..], "blind/x/holds"),
+        ("a laying", assign, &laid[..], "blind/x/assignments/ada"),
+    ] {
+        let fixture = Fixture::new("blind");
+        let request = fixture.request("blind/x/result.json");
+        fs::create_dir_all(request.beside()).unwrap();
+        let blind = Mode::new(fixture.0.join("blind"), 0o300);
+        recorder::start(None, None);
+        let ended = call(&request);
+        assert_eq!(fixture.paths(&recorder::take()), list, "{name}");
+        let ended = ended.expect_err("a directory with no sync").to_string();
+        let refused = format!("{}: the open for the sync failed", blind.0.display());
+        assert!(ended.starts_with(&refused), "{name}: {ended}");
+        let left = fs::read_dir(fixture.0.join(made)).unwrap().count();
+        assert_eq!(left, 0, "{name}: the entries published");
     }
 }
 
