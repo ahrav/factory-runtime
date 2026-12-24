@@ -219,7 +219,9 @@ counts for nothing and the duty goes to the successor.
 `request` starts the update and waits for its end, no longer than the request's deadline and 12
 seconds more; an update whose history passes the engine's limit ends with no reply, and a duty's
 moves alone do not take it there, by their count in "The authority version and the transfer"
-(issue 127).
+(issue 127). A cancel request that a client of the server sends is taken as the request's
+deadline: the open stage fails, and the update replies as behind that deadline (part 6 of
+the contract).
 It refuses, ahead of any start, a request file whose text is larger than
 196,608 bytes (192 KiB) of UTF-8, since each carried form escapes the text again and the engine
 refuses a payload above its limit: measured on a quote-dense request, at 256 KiB the record's
@@ -355,8 +357,8 @@ the file system, a link where the runtime expects its directory, and a program t
 stand or may not be run, with its reason in the attempt's `output.log`. An attempt that ends with
 no report of its run, past its bound, stopped at its script's limit or at its output's bound
 (both below), lost by the runner
-behind its start, behind a missed heartbeat, never started, ended by the engine otherwise, as at a
-cancel request, left open at a transfer or the update's end, or with a report that the workflow
+behind its start, behind a missed heartbeat, never started, ended by the engine otherwise,
+left open at a transfer or the update's end, or with a report that the workflow
 cannot read, ends
 `unknown`, and its later report counts for
 nothing. A start of an attempt that the host refuses, for want of a thread, is a failed attempt
@@ -1359,17 +1361,16 @@ the new version fences and what a result says.
    replay its history as well: take the ones you need ahead of that stop.
 6. **Ending an update.** An update ends by its reply, and no command withdraws it. A deadline settles
    the result, and the update stays open while its reply cannot be written.
-   A termination that a client of the server sends ends it at once with no reply. So does a cancel
-   request while a laying, a resolution, an application, a verification or the reply is open, and
-   behind a failed application or read once the wait for the next attempt ends, 1 or 2 seconds;
-   while an answer or an install is awaited, the update ends once an answer counts and else at the
-   request's deadline, since no action runs behind that request. Neither
-   stops a script that runs, so the target can still change behind it, and `request` ends at
-   status 3, also beside a result of its own id, where its wait sees that end.
+   A termination that a client of the server sends ends it at once with no reply. A cancel request is
+   taken as the request's deadline: the open stage fails, and the update ends with its reply, or with
+   none where a resume took the duty up and no install behind it returned. Neither stops a
+   script that runs, so the target can still change behind it. `request` ends at
+   status 3, also beside a result of its own id, where its wait sees an end with no reply.
 7. **The engine's own view.** An update is the workflow of type `TargetUpdate` whose id is the
    request's, on the task queue `factory-runtime-target-update`; a worker's identity there is
    `<process id>@<host name>`, and its build id is the one above. The engine ends an update with
-   no reply in four ways: terminated, cancelled, timed out, and failed, where its reply's attempts
+   no reply in four ways: terminated, cancelled, which only a worker of an earlier build does behind
+   a cancel request, timed out, and failed, where its reply's attempts
    failed or the workflow refused the request's file. These names stand outside the contract (its
    part 7).
 8. **An update that stopped.** An update that began under a build ahead of the change of issue 236
@@ -1760,6 +1761,15 @@ The cases of the uncertain effect:
 
 The case of the moves: a duty moved to its count, one move more refused, and the reply behind it.
 
+The cases of a cancel request:
+
+- over an open assignment;
+- over a running application, which the target then refuses;
+- ahead of the worker's first task;
+- over the duty's deadline with no worker, with an answer or a transfer behind it;
+- over the request's deadline with no worker and an application open, with an answer behind it;
+- over the open install of a resume, at whose return the duty closes.
+
 The cases of the address:
 
 - a request with no pair, resolved from a holders file and scanned for the engine's names;
@@ -1849,7 +1859,8 @@ uses:
   Ten are the stack's, and nine are those of a second server that one stack case starts; with the
   word `stack` the command takes the ten alone.
 - `FACTORY_RUNTIME_CACHE`: the directory of the cached server archive, of the earlier build and,
-  under `bench/`, of the trees that `./bench.sh --against` lays, a directory of the caller's own
+  under `bench/`, of the trees that `./bench.sh --against` lays, beside its locks
+  `bench.lay.lock` and `bench.use.lock`, a directory of the caller's own
   outside the tree; default `factory-runtime` under `$XDG_CACHE_HOME`, else under `~/.cache`.
   The earlier build takes one directory there,
   `replay`, beside its lock `replay.lock`; a `replay` that the stage did not make, with no `mark`
@@ -1902,8 +1913,8 @@ prints one report over 5 runs:
 recovery time, and `./bench.sh --against REVISION` compares the tree with the commit REVISION
 names. It needs the prerequisites of `./check.sh`. A comparison lays its commit's tree with a
 release build of it under `bench/<commit>/` of the cache directory, and keeps there the trees of
-the 3 commits compared against last; removing `bench/` clears them, and the next comparison
-lays and builds its own again.
+the 3 commits compared against last, and an older one while another comparison runs; removing
+`bench/` clears them, and the next comparison lays and builds its own again.
 
 ## Public text
 
