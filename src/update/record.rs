@@ -1233,6 +1233,12 @@ impl Record {
                 );
                 return Err(refuse("actions", problem));
             }
+            // The result's reader holds the result's own evidence to the same rule.
+            let relative = |path: &PathBuf| !path.is_absolute();
+            if action.evidence.as_ref().is_some_and(relative) {
+                let field = format!("actions[{n}].evidence");
+                return Err(refuse(&field, "expected an absolute path"));
+            }
             let stage = match (action.kind, action.outcome) {
                 ("apply", "completed" | "refused") => Some(Stage::Application),
                 ("verify", _) if checked && opened.is_none() && n + 1 == actions.len() => {
