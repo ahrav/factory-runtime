@@ -58,9 +58,11 @@ A request's and a duty's deadlines count by the engine's time, read at a workflo
 of that clock moves them, and it moves the heartbeat's timeout of an install, an application or a
 read: a forward step of a few seconds can end an attempt whose command heartbeats each second. A
 step of it moves neither an attempt's latest start, which the worker counts on its monotonic
-clock from the time the engine allowed the attempt, its deadline less its start as the engine
-stamped both, nor the worker's stop of a command at its 60 seconds, a timer of the worker that
-started the command. The operator sees to that clock as the caller sees to the directories.
+clock from the hand-over of the attempt's work to its thread, over the lesser of two lengths, the
+attempt's heartbeat timeout, where it has one, and the time that the engine allowed the attempt,
+its deadline less its start as the engine stamped both, nor the worker's stop of a command at its
+60 seconds, a timer of the worker that started the command. The operator sees to that clock as the
+caller sees to the directories.
 
 Inside that boundary the runtime keeps its own names apart from the caller's, refuses a request
 that is spelled wrongly, compares paths as they resolve, and writes each file so that its own
