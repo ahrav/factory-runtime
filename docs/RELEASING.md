@@ -444,10 +444,12 @@ tag and no release.
    - `docs/ADOPTION.md`, brought to these records.
 
    It runs the command of "The withdrawal" at its head ahead of its landing. Until it lands, each
-   kind of the release, and the release's own row, read `missing` in a reader's check. Behind the
-   landing the reader's check runs at `main` twice: asked for the five kinds, where it reads each
-   failure that a record states, and asked for the kinds whose records state none, where it ends at
-   status 0 with `current`.
+   kind of the release, and the release's own row, read `missing` in a reader's check. The change's
+   pull request names ahead of its landing the kinds expected to read `current` and, of each other
+   kind, the fault expected. Behind the landing the reader's check runs at `main` twice: asked for
+   the five kinds, where its faults are those named and no other, and asked for the kinds named as
+   `current`, where it ends at status 0. A fault that was not named is recorded on the release's
+   issue.
 
 ## How a reader checks a release
 
