@@ -131,25 +131,21 @@ fn main() -> ExitCode {
 }
 
 /// The arrivals of `rate` a second over `seconds`, each answered `answer_ms` behind its
-/// instruction; a window with no arrival is refused.
-fn arrivals(rate: f64, seconds: u64, answer_ms: u64) -> Result<drive::Arrivals, Fault> {
-    let count = rules::arrivals(rate, seconds);
-    if count == 0 {
-        let refused = format!("{rate} a second over {seconds} seconds starts no update");
-        return Err(Fault(refused));
-    }
-    Ok(drive::Arrivals {
-        count,
+/// instruction: one or more, since the send at the run's start stands ahead of the end of every
+/// window that the command takes, which is a second or more.
+fn arrivals(rate: f64, seconds: u64, answer_ms: u64) -> drive::Arrivals {
+    drive::Arrivals {
+        count: rules::arrivals(rate, seconds),
         interval: rules::interval(rate),
         window: Duration::from_secs(seconds),
         answer: Duration::from_millis(answer_ms),
-    })
+    }
 }
 
 /// What a run does with the caller's options: its scenario's arrivals, none in `idle`, its window
 /// in seconds and the parameters its line names. A value the caller gave none of is the
 /// scenario's default.
-pub fn plan(options: &Options) -> Result<(Option<drive::Arrivals>, u64, Value), Fault> {
+pub fn plan(options: &Options) -> (Option<drive::Arrivals>, u64, Value) {
     let grace = rules::GRACE_SECONDS;
     let (rate, seconds, answer) = match options.scenario {
         Scenario::Load => (rules::LOAD_RATE, rules::LOAD_SECONDS, rules::LOAD_ANSWER_MS),
@@ -161,7 +157,7 @@ pub fn plan(options: &Options) -> Result<(Option<drive::Arrivals>, u64, Value), 
         Scenario::Idle => {
             let seconds = options.seconds.unwrap_or(rules::IDLE_SECONDS);
             let parameters = json!({ "seconds": seconds, "grace_s": grace });
-            return Ok((None, seconds, parameters));
+            return (None, seconds, parameters);
         }
     };
     let rate = options.rate.unwrap_or(rate);
@@ -170,7 +166,7 @@ pub fn plan(options: &Options) -> Result<(Option<drive::Arrivals>, u64, Value), 
         "rate": rate, "seconds": seconds, "answer_ms": answer,
         "late_ms": rules::LATE_MS, "grace_s": grace,
     });
-    Ok((Some(arrivals(rate, seconds, answer)?), seconds, parameters))
+    (Some(arrivals(rate, seconds, answer)), seconds, parameters)
 }
 
 /// One run in a namespace of its own: its line of JSON on the output and status 0, or its
@@ -187,7 +183,7 @@ fn run(options: &Options) -> ExitCode {
         .as_nanos();
     let namespace = format!("factory-runtime-bench-{}-{nanos}", std::process::id());
     let ran = async {
-        let (arrivals, seconds, parameters) = plan(options)?;
+        let (arrivals, seconds, parameters) = plan(options);
         match (options.scenario, arrivals) {
             (Scenario::Load, Some(arrivals)) => {
                 let stack = meter::Stack::from_env()?;

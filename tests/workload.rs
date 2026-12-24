@@ -3696,7 +3696,7 @@ fn the_program_runs_the_definitions_values_where_the_caller_gives_none() {
     let plan = |args: &[&str]| {
         let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
         let options = program::parse(&args).expect("options");
-        let (arrivals, seconds, parameters) = program::plan(&options).expect("a plan");
+        let (arrivals, seconds, parameters) = program::plan(&options);
         let arrivals = arrivals.map(|a| (a.count, a.interval, a.window, a.answer));
         (arrivals, seconds, parameters)
     };
@@ -3720,6 +3720,35 @@ fn the_program_runs_the_definitions_values_where_the_caller_gives_none() {
     assert_eq!(plan(&args), given);
 }
 
+/// Every rate and window that the command takes plans a run that starts an update, since the send
+/// at the run's start stands ahead of the end of every window of a second or more. At 1e-12 a
+/// second over 60 s, where the rate times the seconds stands under a billionth, and at the least
+/// rate above 0 that a float holds over 1 s, the plan holds one arrival, and the moment behind it
+/// stands at or behind the window's end. At the greatest rate that a float holds the interval is
+/// 1 ns, and a window of 1 s holds a billion arrivals. Rejects a count with a margin, which holds
+/// no arrival at the first rate, and a plan that refuses a window as one with no arrival.
+#[test]
+fn every_window_that_the_command_takes_starts_an_update() {
+    let planned = |rate: &str, seconds: &str| {
+        let args = ["--rate", rate, "--seconds", seconds].map(String::from);
+        let options = program::parse(&args).expect("options");
+        let (arrivals, _, _) = program::plan(&options);
+        let arrivals = arrivals.expect("a load's arrivals");
+        (arrivals.count, arrivals.interval, arrivals.window)
+    };
+    for (rate, seconds) in [("1e-12", "60"), ("5e-324", "1")] {
+        let (count, interval, window) = planned(rate, seconds);
+        assert_eq!(count, 1, "{rate} a second over {seconds} s");
+        assert!(
+            interval >= window,
+            "{rate} a second: a moment at {interval:?}"
+        );
+    }
+    let greatest = f64::MAX.to_string();
+    let (count, interval, _) = planned(&greatest, "1");
+    assert_eq!((count, interval), (1_000_000_000, Duration::from_nanos(1)));
+}
+
 /// `cargo bench` hands the program the word `--bench` behind the caller's words. An option that
 /// stands last with no value is refused as one that takes a value, with that word behind it as
 /// without; behind an option with its value, and alone, the word changes nothing. Rejects a
@@ -3730,7 +3759,7 @@ fn an_option_with_no_value_is_refused_also_ahead_of_the_word_cargo_bench_adds() 
     // The parameters of the run the words ask for, or why the program refuses them.
     let asked = |args: &[&str]| {
         let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
-        program::parse(&args).map(|options| program::plan(&options).expect("a plan").2)
+        program::parse(&args).map(|options| program::plan(&options).2)
     };
     #[rustfmt::skip]
     let flags = ["--example", "--scenario", "--rate", "--seconds", "--runs", "--base", "--base-run"];
@@ -3933,7 +3962,7 @@ async fn recovery_on_the_stack(tag: &str, example: &Path) -> (Value, Vec<SystemT
     let mut target = Target::from_env().unwrap_or_else(|e| panic!("{e}"));
     let words = ["--scenario", "recovery"].map(String::from);
     let options = program::parse(&words).expect("the recovery's options");
-    let (arrivals, _, parameters) = program::plan(&options).unwrap_or_else(|f| panic!("{f}"));
+    let (arrivals, _, parameters) = program::plan(&options);
     let arrivals = &arrivals.expect("the recovery's arrivals");
     let run = |namespace: String| {
         let parameters = parameters.clone();
