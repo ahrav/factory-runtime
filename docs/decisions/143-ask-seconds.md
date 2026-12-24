@@ -46,11 +46,12 @@ does not read: the rule reads it, and it marks its key, as each change of a lead
 sets no mark still. Its fourth names the end of the spare span as the one moment that the rule reads
 the task's time against: there are two, that end and the lapse of an ask that stands with no counted
 answer, and the first task that reaches either rules the key. Its argument for a key that a task does
-not evaluate reads so: the key's last taking changed nothing of the record, and nothing that the rule
-reads for it changed since, its standing asks' layings among its leads, nor on which side of its
-span's end and of its asks' lapses the task's time stands. A lapse already due at the key's last
-evaluation retired its lead there and needs no wake. Each taking keeps the key's earliest lapse by the
-limits that stand, and a taken change of them evaluates every key.
+not evaluate reads so: a key at rest is passed over still, and of any other the last taking changed
+nothing of the record, and nothing that the rule reads for it changed since, its standing asks'
+layings among its leads, nor on which side of its span's end and of its asks' lapses the task's time
+stands. A lapse already due at the key's last evaluation retired its lead there and needs no wake.
+Each taking keeps the key's earliest lapse by the limits that stand, and a taken change of them marks
+every key.
 
 **Reason:** point 29 of the comments of issue #73, with point 31 on a lead that leaves already. An ask
 that nobody answered kept one of `leads_at_most` and the credit of `held_at_most` places for as long
