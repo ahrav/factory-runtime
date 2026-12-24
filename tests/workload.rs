@@ -6,9 +6,10 @@
 //! updates at once on one worker and reads the counts, the files' oracle and what the run leaves
 //! behind, and no figure: it holds each revision's harness to its own runtime, which a comparison
 //! of two revisions rests on. Beside it a run of a request with no pair starts no update; an idle
-//! run of 2 seconds gives its six figures; and the recovery runs at the definitions' values, where
-//! a slower applier moves its last result, and with two updates open, where a command that the
-//! killed worker left refuses the run and an ended child of a completed activity does not.
+//! run of 2 seconds gives its six figures; a load and an idle run over a process that a script left
+//! have no line; and the recovery runs at the definitions' values, where a slower applier moves its
+//! last result, and with two updates open, where a command that the killed worker left refuses the
+//! run and an ended child of a completed activity does not.
 
 mod common;
 #[allow(dead_code)]
@@ -4581,16 +4582,19 @@ async fn five_updates_at_once_complete_with_their_lines_once() {
 
 /// An idle run of 2 seconds on the stack has its line: its one update started and completed, and
 /// the CPU time over the window and the peak memory of each of the three groups, six figures, each
-/// a number and each peak above 0. Rejects an idle driver that never ends its hold of the owner,
+/// a number and each peak above 0. A run that the host's stall made invalid is no verdict and runs
+/// again, by [`judged`]. Rejects an idle driver that never ends its hold of the owner,
 /// under which the update fails at its deadline, and one that reads its groups to no end.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn an_idle_run_reads_its_three_groups_over_its_window() {
     let _one_at_a_time = ON_THE_STACK.lock().await;
-    let base = Target::from_env().unwrap_or_else(|e| panic!("{e}"));
-    let namespace = format!("{}-idle-{}", base.namespace, std::process::id());
-    let stack = meter::Stack::from_env().unwrap_or_else(|fault| panic!("{fault}"));
-    let ran = drive::idle(&namespace, &common::example(""), 2, &stack, json!({})).await;
+    let stack = &meter::Stack::from_env().unwrap_or_else(|fault| panic!("{fault}"));
+    let shipped = &common::example("");
+    let idle = |namespace: String| async move {
+        drive::idle(&namespace, shipped, 2, stack, json!({})).await
+    };
+    let (ran, _) = judged("idle", |fault| fault.ends_with("the run is invalid"), idle).await;
     let line = ran.unwrap_or_else(|fault| panic!("{fault}"));
     let line: Value = serde_json::from_str(&line).expect("the line is JSON");
     let counts = json!({"started": 1, "completed": 1, "failed": 0, "timed_out": 0});

@@ -6,8 +6,8 @@ gate never runs the workload". It reads now that the gate prints no report of
 the workload and compares nothing. With no argument `./check.sh` runs, among
 the ignored tests, the cases of `tests/workload.rs` that drive the harness on
 the stack: the short form of `load`, a request that names no pair, `idle` over
-2 seconds, and `recovery`, at the definitions' values and with two updates
-open. Each case judges whether the harness reads its own runtime correctly,
+2 seconds, `load` and `idle` over a process that a script left, and
+`recovery`, at the definitions' values and with two updates open. Each case judges whether the harness reads its own runtime correctly,
 under the workload's own bounds. The case that asks whether a slower applier
 moves the recovery's last result plants a delay whose half stands above what a
 neighbour's load adds to a recovery, and takes the least of up to three

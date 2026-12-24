@@ -320,15 +320,16 @@ completions a second fall under 0.9 of the rate or the queue delay's p95 passes 
   tree ahead of the workload, so a tree that fails one of them measures nothing. A comparison is two
   release builds, those checks and the runs of both arms.
 - A change of what the harness calls or reads changes the harness in the same pull request.
-- `./check.sh` with no argument runs six cases of the workload among the ignored tests and
+- `./check.sh` with no argument runs the workload's cases on the stack among the ignored tests and
   prints no report. The short form, 5 updates at once on one worker through the harness's code,
   is read for correctness and for what the run leaves behind, and for no figure. It holds each
   revision's harness to its own runtime, which a comparison rests on. Beside it a request that
-  names no pair ends its run, `idle` over 2 seconds gives its six figures, and `recovery` runs in
-  three cases: at the definitions' values, on the shipped applier and on one 1.6 s slower, which
-  must move the last result, and twice with two updates open, where a command that the killed
-  worker left refuses the run and an ended child of a completed activity does not. Each runs under
-  the workload's bounds that its scenario reads, of those on a late start, on the clocks, on the
-  meter's readings, on the kill and on the grace, so a host that stalls past one fails its case with
-  the bound named; a recovery that the kill's bound refuses is run again, three runs in all at the
-  most.
+  names no pair ends its run, `idle` over 2 seconds gives its six figures, `load` and `idle` over a
+  process that a script left are refused, and `recovery` runs in three cases: at the definitions'
+  values, on the shipped applier and on one 1.6 s slower, which must move the last result, and twice
+  with two updates open, where a command that the killed worker left refuses the run and an ended
+  child of a completed activity does not. Each runs under the workload's bounds that its scenario
+  reads, of those on a late start, on the clocks, on the meter's readings, on the kill and on the
+  grace, so a host that stalls past one can fail its case with the bound named. A recovery that the
+  kill's bound refuses, and a run of the cases of `idle` and of the process left that is invalid by
+  a bound, is run again, three runs in all at the most.
