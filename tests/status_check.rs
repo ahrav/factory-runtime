@@ -687,11 +687,13 @@ fn what_does_not_stand_reads_missing() {
 }
 
 /// Each case plants one difference from the reader's pin or its target on a world of its own,
-/// where `view` is the commit that landed the table, another one than the pin.
+/// where `view` is the commit that landed the table, another one than the pin. A record counts
+/// as the release's "where its row's commit is that commit, and by nothing else" ("The status" of
+/// `docs/RELEASING.md`): not by a tree that is the pin's, as the head that a cut's merge landed has.
 #[test]
 fn what_differs_from_the_readers_pin_reads_mismatched() {
     type Plant = fn(&mut World, &str);
-    let cases: [(&str, &[&str], &[&str], Plant); 8] = [
+    let cases: [(&str, &[&str], &[&str], Plant); 9] = [
         (
             "a record made at the commit below the pin, which changes the release's records alone",
             &[],
@@ -701,6 +703,24 @@ fn what_differs_from_the_readers_pin_reads_mismatched() {
                 world.write("release/evidence/v0.1.0/checks.md", "Another record.\n");
                 world.land(ANYONE);
                 world.release_head();
+            },
+        ),
+        (
+            "a record made at the head that the pin merged, whose tree is the pin's",
+            &[],
+            &["local checks"],
+            |world, _| {
+                world.git(ANYONE, &["checkout", "-q", "-b", "topic"]);
+                world.write("docs/topic.md", "A change.\n");
+                let head = world.land(ANYONE);
+                world.git(ANYONE, &["checkout", "-q", "main"]);
+                let merge = ["merge", "-q", "--no-ff", "-m", "The cut", "topic"];
+                world.git(ANYONE, &merge);
+                let trees = world.git(ANYONE, &["rev-parse", "HEAD^{tree}", "topic^{tree}"]);
+                assert_eq!(trees.lines().next(), trees.lines().last(), "one tree");
+                world.release_head();
+                world.record("local checks", &head);
+                world.land(ANYONE);
             },
         ),
         ("another pinned commit", &[], &[], |world, _| {
@@ -779,7 +799,7 @@ fn a_record_that_states_a_failed_command_reads_failed_for_its_kind() {
     let odd = "`./check.sh` with a status that is no bare number:";
     let two =
         format!("{head}\n| `cargo build` | 0 | |\n{failed}\n| `sum`, as the line has it | 127 | |");
-    let cases: [(String, &[&str]); 12] = [
+    let cases: [(String, &[&str]); 13] = [
         (two, &[one, "`sum`, as the line has it at status 127"]),
         (
             format!("{head}\n| `./check.sh` | 0 each | |"),
@@ -819,6 +839,11 @@ fn a_record_that_states_a_failed_command_reads_failed_for_its_kind() {
             format!("{head}\n| `./check.sh` | 101 | |\n\nOver another base:\n\n| `other` | 0 | |"),
             &["`./check.sh` at status 101"],
         ),
+        // Nor does a whole table of another section whose one command is at status 0.
+        (
+            format!("{head}\n| `./check.sh` | 101 | |\n\n## Its base\n\n{head}\n| `other` | 0 | |"),
+            &["`./check.sh` at status 101"],
+        ),
         (
             "| Command | Seconds |\n|---|---|\n| `./check.sh` | 1 |".to_owned(),
             &[],
@@ -848,12 +873,23 @@ fn a_record_that_states_a_failed_command_reads_failed_for_its_kind() {
 }
 
 /// A read of a record's table that fails is no read that found every command at status 0, a read of
-/// the table of records that fails names no record, whatever it printed ahead of its end, and an
+/// the table of records that fails names no record, whatever it printed ahead of its end, a read of
+/// an instant that fails or gives nothing dates nothing, whatever it printed, and an
 /// answer of git that is no `false` is none that the clone is full: git older than 2.15 prints the
-/// question back. By hand: the first two calls read `missing`, and each other one runs no check.
+/// question back. By hand: the first two calls read `missing`, and each other one runs no check. Of
+/// the two reads of an instant, the view's is the check's first and ends it with nothing printed, and
+/// the first landing's is the table's, behind the line of the release's tag.
 #[test]
 fn a_read_that_fails_does_not_read_current() {
     let world = World::new();
+    let view = world.git(ANYONE, &["rev-parse", "refs/remotes/origin/main"]);
+    let unread = "status.sh: the history that this clone holds does not read, and does not date";
+    let undated = format!("{unread} the view, {view}\n");
+    let unlanded = format!("{unread} the landing of release/status.tsv\n");
+    let tagged = format!(
+        "release: the tag v0.1.0 names the pinned commit {}",
+        world.pin
+    );
     let shallow =
         "status.sh: git does not say whether this clone is shallow, and git from 2.15 on \
                    does\n";
@@ -872,6 +908,24 @@ fn a_read_that_fails_does_not_read_current() {
         ("git", "is-shallow", "echo $2; exit", 2, None, shallow),
         ("git", "is-shallow", "exit", 2, None, shallow),
         ("git", "is-shallow", "echo false; exit 1", 2, None, shallow),
+        // The view's instant is printed whole ahead of the failure.
+        (
+            "git",
+            "rev-list",
+            "git \"$@\"; exit 1",
+            2,
+            None,
+            undated.as_str(),
+        ),
+        // No landing is printed, and git ends at 0.
+        (
+            "git",
+            "--first-parent",
+            "exit 0",
+            2,
+            Some(tagged.as_str()),
+            unlanded.as_str(),
+        ),
     ] {
         let (code, printed, said) = world.answering("origin/main", [program, asked, answer]);
         let found = (code, printed.lines().last(), said.as_str());

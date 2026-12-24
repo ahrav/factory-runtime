@@ -923,11 +923,13 @@ fn newest_fault(tree: &Path) -> Option<String> {
 
 /// The table of kinds of `docs/ADOPTION.md` is of the newest release whose records stand. By hand,
 /// on trees of the case: of records of 0.9.0 and of 0.10.0 the second are the newest, by number and
-/// not by letter, whatever the document's table names, and a tree with no records passes.
+/// not by letter, whatever the document's table names, and a tree with no records passes. Of 0.10.2
+/// and 0.10.10 the second are the newest, by the third number as by the second. A file under
+/// `release/evidence` and a directory whose name is no version are no newer release's records.
 #[test]
 fn the_table_of_kinds_is_of_the_newest_release_with_records() {
     assert_eq!(newest_fault(&tree()), None, "{ADOPTION}");
-    let fault = |dirs: &[&str], version: &str| {
+    let records = |dirs: &[&str], version: &str| {
         let scratch = TempDir::new();
         for dir in dirs {
             let dir = scratch.path().join(EVIDENCE).join(dir);
@@ -935,13 +937,22 @@ fn the_table_of_kinds_is_of_the_newest_release_with_records() {
         }
         fs::create_dir(scratch.path().join("docs")).expect("the directory is made");
         scratch.write(ADOPTION, &KINDS_TABLE.replace("0.1.0", version));
-        newest_fault(scratch.path())
+        scratch
     };
+    let fault = |dirs: &[&str], version: &str| newest_fault(records(dirs, version).path());
     let both = ["v0.9.0", "v0.10.0"];
     let due = "the table of kinds is of v0.9.0, and the newest records are v0.10.0's";
     assert_eq!(fault(&both, "0.9.0").as_deref(), Some(due));
     assert_eq!(fault(&both, "0.10.0"), None);
     assert_eq!(fault(&[], "0.9.0"), None);
+    let third = ["v0.10.2", "v0.10.10"];
+    let due = "the table of kinds is of v0.10.2, and the newest records are v0.10.10's";
+    assert_eq!(fault(&third, "0.10.2").as_deref(), Some(due));
+    assert_eq!(fault(&third, "0.10.10"), None);
+    assert_eq!(fault(&["v0.10.0", "drafts"], "0.10.0"), None);
+    let scratch = records(&both, "0.10.0");
+    scratch.write(&format!("{EVIDENCE}/v0.11.0"), "No directory.\n");
+    assert_eq!(newest_fault(scratch.path()), None);
 }
 
 /// The table of kinds of a document of uses written by hand, of the version 0.1.0.
@@ -1031,6 +1042,9 @@ fn each_row_of_the_records_is_named_by_the_row_of_its_kind_in_the_document() {
         "release/evidence/v0.2.0/rehearsal.md",
     ] {
         let due = format!("local checks: {stale} is no record of the kind for v0.2.0");
+        // Each record that the cell names is held, also behind the kind's own.
+        let two = format!("release/evidence/v0.2.0/checks.md and {stale}");
+        assert_eq!(newer(&two), [due.as_str()]);
         assert_eq!(newer(stale), [due]);
     }
 }
