@@ -20,11 +20,21 @@ What a factory does in each, what the runtime touches, and which kinds its acts 
   records.
 - Observe: the factory runs the runtime on a local stack, the stack that `./check.sh` starts,
   beside its own path, which keeps each live target; the runtime touches that stack alone, and
-  the factory's acts yield observation and target authorization for one live target.
+  the factory's acts yield observation and target authorization for one live target. A factory
+  that observes through the workshop adapter ([adapter/README.md](../adapter/README.md)) rests on
+  local checks of the pinned runtime and of the adapter: the adapter's cases run in the same
+  `cargo test` and `./check.sh` as the runtime's, so a record of local checks made at a commit that
+  holds the adapter shows both, by cases that run that commit's own build or a stand-in under the
+  pin's name; the whole path on a binary built from the tag was run by hand, as pull request 237
+  shows. The record of v0.1.0 was made ahead of the adapter.
 - One live target: the runtime updates one live target that the factory authorized; its acts
   yield a live update and a steward's acceptance for wider use.
 - Wider use: the runtime updates more than one target; its acts yield no kind, since no use
   stands behind it.
+
+Where a factory's own result names a capability, a runtime version, an adapter version and a
+target, the adapter's version is the one at the head of `adapter/workshop.sh`, which
+`sh adapter/workshop.sh version` prints with its pin.
 
 A use rests on every kind of the uses ahead of it as well, and a use whose kinds are not all
 recorded for a version is not reached for that version.
@@ -60,7 +70,7 @@ no use above the first, and a release cut with its records at its commit can.
 | target authorization | the factory | `pending`: it needs a live target and the factory's own acts, those of observe |
 | a live update | the factory | `pending`: it needs a live target and the factory's own acts, those of one live target |
 | a steward's acceptance | the factory | `pending`: it needs a live target and the factory's own acts, those of one live target |
-| target compatibility | this repository | `pending`: it needs the adapter, a later increment; its record stands with the adapter's release, which this repository does not hold yet |
+| target compatibility | this repository | `pending`: the adapter stands in the tree, `adapter/workshop.sh`; the adapter of version 0.1.0 is pinned to `v0.1.0`, and `sh adapter/workshop.sh version` prints the pin of the tree at hand. A record of this kind still waits for a live target |
 
 A kind's record is a file under `release/evidence/v<version>/`, named by its row in that
 directory's table; the table above then gives its path, the commit of its runs and whether that

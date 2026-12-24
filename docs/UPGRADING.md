@@ -48,8 +48,12 @@ own members alone; under any other build the run's tasks fail or reach no worker
 declared for it is the rollback over a run that a turn carried: `allocate` and `allocation` give
 no value until a build with the turn serves the run again, with nothing lost inside the server's
 bounds, and the duties go on. The stage's case of the turn takes over a run that an earlier build
-with no turn started, one way; no case carries an allocation back, so nothing holds the promise
-for the way back yet.
+with no turn started, one way. `a_run_carried_back_waits_whole_and_is_served_again` holds the way
+back for what the run took ahead of it, and shows it only under an earlier build that serves the
+allocation's own queue and holds no turn. Such a build knows no tell either, so while it serves a
+run that has not turned, `allocation` counts no duty, and a build with the tell counts each of them
+again. One command runs it so:
+`FACTORY_RUNTIME_REPLAY_BASE=2c316bbdd73d1a7ce9db05788886c29b60fdab47 ./check.sh`.
 
 A build with no allocation, as v0.1.0, does not know its workflow. Its worker takes no task of an
 allocation on the allocation's own queue. Where the run stands on the updates' queue of the earlier
@@ -301,15 +305,15 @@ From the present build to the next one:
    would send, and each other client that starts updates on the workflow's queue in the
    namespace holds back its own, until step 5 has passed.
 2. Each open update ends under the present build, by its answers or by its request's deadline.
-   For each request the factory sent, wait for `request` to end with its result, which it reads
-   once the update's workflow has closed. A record whose `state` reads `closed` shows no such
-   end: the state reads so once the result is fixed, while the reply can still stand under
+   For each request the factory sent, wait for `request` to end with its result, which it can
+   take ahead of the workflow's close. A record whose `state` reads `closed` shows no such
+   close: the state reads so once the result is fixed, while the reply can still stand under
    `open`, and the workflow's last task follows the reply. The record shows the update's
    progress, as the README has it:
 
        factory-runtime record --request dashboard-update-1 --out record.json
 
-   Where a `request` ended ahead of its result, the factory reads at its engine, by its own
+   Behind each `request`, with or without its result, the factory reads at its engine, by its own
    means, that the update's workflow has closed. A build later than v0.1.0 tries a reply with no
    count of tries and no deadline, so there an update whose result's path meets a system error
    stays open past its deadline until the error is cured or the update is ended from outside, and
@@ -392,11 +396,14 @@ From the present build to the next one:
    of either writes the read-out that a worker of the other returns, byte for byte; `export` and
    `next` refuse the other's at status 1, with nothing written and a line that names the field
    `instructions` and in it, on the build that writes no `outcome`, ``unknown field `outcome` ``,
-   and on the build that writes one, ``missing field `outcome` ``. A build that bounds an
-   answer's name refuses at `answers`, by the same two commands, a text of a build that does not
-   where it holds an answer in a longer name. v0.1.0 has neither of the two
-   commands. So a duty is exported, and its checkpoint read, by the build whose worker reads it
-   out.
+   and on the build that writes one, ``missing field `outcome` ``. `resume` refuses a set whose
+   entries state no `outcome` with that second line, ahead of any connection and with nothing
+   started. A build that bounds an
+   answer's name refuses at `answers`, by the same two commands and by `resume`, a text of a build
+   that does not where it holds an answer in a longer name. v0.1.0 has none of the three
+   commands. So a duty is exported, and its checkpoint read
+   and resumed, by the build whose worker reads it out. A set whose request holds `tell` is read
+   and resumed by a build that knows the field; an earlier build refuses the record at its request.
 
 6. Behind it read the first update that the next build carries: its result and its record,
    whose `versions` and `actions` say who held the duty and what ran at the target.
