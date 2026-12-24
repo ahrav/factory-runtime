@@ -115,8 +115,12 @@ One course holds: the update ends, its workflow closed, under the build that sta
 workers stay on the queue alone until then; one of them beside the other build's assures nothing,
 since a task goes to whichever polls first. Where the update crossed already, each worker of the
 other build stops, by the way back above, and a worker of the build whose task read the failed end
-carries it on, also where step 3 below names the present build. The two-build stage below does not
-show this, since its one schedule holds no failed attempt.
+carries it on, also where step 3 below names the present build. The two-build stage below crosses no
+such update over that merge. The schedule of the replay's first case holds no failed attempt. That
+of its second case holds a failed install and a failed read, each with the next attempt behind it,
+and over a pair with this break that case prints one line that names the break and passes over its
+two crossings; over v0.1.0 it fails ahead of that, as "What the replay's stage shows for a pair" has
+it.
 
 Two further updates of an earlier build do not replay on this one. One whose address v0.1.0
 resolved from a holders file to a name of over 200 bytes: this build holds the resolved pair to
@@ -221,10 +225,12 @@ tree of the later release with the earlier release named as its base:
     FACTORY_RUNTIME_REPLAY_BASE=v<earlier version> ./check.sh cargo test --locked --test stack_update -- --ignored --exact --show-output replay::an_update_ends_under_the_other_build_with_its_history_replayed
     FACTORY_RUNTIME_REPLAY_BASE=v<earlier version> ./check.sh cargo test --locked --test stack_update -- --ignored --exact --show-output rehearsal::an_update_moves_between_the_two_builds_each_way_and_applies_once
 
-The first crosses one schedule at one wait for that pair and makes the record of the kind
+The first crosses one schedule for that pair at one wait, that of the replay's first case, which
+holds no failed attempt, and makes the record of the kind
 rollback; the second moves one update by a transfer at one more place and makes the record of the
 kind rollback rehearsal ([docs/RELEASING.md](RELEASING.md), "Each kind's command"). The whole of
-`./check.sh` with the same base runs both among every ignored test. A failed case there hides no
+`./check.sh` with the same base runs both among every ignored test, and beside them the replay's
+second case, whose schedule holds a failed install and a failed read. A failed case there hides no
 case of another test binary: each binary runs, each failed case is named, and the command ends
 above status 0 with the outage's step not started. Read a run by the case and the step that ended
 it:
@@ -253,17 +259,21 @@ queue's name: the first task behind the stop went to v0.1.0's queue,
 judged there. The rehearsal ends each way at its step 5, where the transfer of one build, sent for an
 update of the other, has no outcome in 15 seconds; and at its step 12 the head's `record` of the duty
 that v0.1.0 closed gets no answer in as long. The whole of `./check.sh` over that pair ends at
-status 101 as well, and at this tree three further cases fail there. The
+status 101 as well, and at this tree three further cases fail there, two of them by the same break. The
 case that crosses a replay
 rule (`tests/stack/joined_tasks.rs`) fails there ahead of its transfer, from the head to v0.1.0 at
 its wait for the application behind the owner's answer, since the worker of v0.1.0 polls another
-queue and takes no task of the update. The replay's second case
-(`replay::an_update_behind_a_failed_install_ends_under_the_other_build`) fails in each run that
-holds v0.1.0: where v0.1.0 starts the update its history shows no failed install, since it leaves
-an install's tries to the engine, and where it is to carry the head's update no task reaches its
-worker. And the case of two duties that the earlier build closed at the assignment
+queue and takes no task of the update. The case of two duties that the earlier build closed at the
+assignment
 (`rehearsal::a_duty_closed_behind_a_failed_laying_or_resolution_reads_out_with_that_end_under_the_head`)
-fails where the head's `record` of such a duty gets no answer.
+fails at the head's `record` of the first of them, which gets no answer from a worker of the head.
+The third, the replay's second case
+(`replay::an_update_behind_a_failed_install_ends_under_the_other_build`), fails by two causes. The
+three runs that hold v0.1.0 end with no result in time. The two that v0.1.0 starts end ahead of the
+stop, where the case waits for one failed install in the history: v0.1.0 gives an install to the
+engine with three attempts (`ACTIVITY_ATTEMPTS` of its `src/workflow/mod.rs`), so an install that
+fails once and then passes leaves no failed end there. That is no break of the names. The one that
+the head starts ends behind the stop, where v0.1.0's worker polls the other queue, by the names.
 
 The stage as it stands does not run one kind of crossing: an update that one
 of the two builds moved over an open application or an open verification and that the other then
