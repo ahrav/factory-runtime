@@ -182,6 +182,8 @@ impl World {
     /// each shell, holds each run to `status`, and returns what each printed on its two streams.
     /// The caller's zone is nine hours ahead of UTC, and no instant of the check follows it. The
     /// caller also has git read each path by each of three other rules, and no path follows one.
+    /// It exports two names that the check gives a file's text, and no program is handed that text: the
+    /// system bounds one string of an environment below the bound of a file.
     /// A run that has not ended at 60 seconds, as one that waits at a FIFO, ends at 124.
     fn script(
         &self,
@@ -199,6 +201,7 @@ impl World {
             println!("under {shell}, {path}: {arguments:?}");
             let output = command("timeout", &self.dir.path().join(dir))
                 .env("TZ", "JST-9")
+                .envs([("text", "exported"), ("record", "exported")])
                 .env(format!("GIT_{path}_PATHSPECS"), "1")
                 .args(["-k", "1", "60", shell])
                 .args(*options)

@@ -21,6 +21,8 @@ LC_ALL=C
 export LC_ALL
 # Set in the reader's environment, these have git match the check's paths by another rule.
 unset GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS
+# Exported by the reader, one of these would hand a whole file to each program, and none would start.
+unset text table records record found failures
 # A replacement object of the clone would stand for the object whose id the check reads.
 export GIT_NO_REPLACE_OBJECTS=1
 usage() {
