@@ -93,15 +93,20 @@ space, so a script is named by a path free of blanks. It keeps no run of a workf
 each workflow task replays the update's history whole, at the tasks' own times, so an answer, a
 timer's end or an activity's end is judged in the task that reads it also where a read of the
 record reached a worker ahead of that task. The price is time on a long history. The worker serves
-up to 4 runs at once, each in a room of its own that takes one workflow task or read at a time
-and keeps its run only for that task or read. A room takes its next task as it reports the last,
-so a task taken in that moment waits in the room for the last run's eviction alone, and the
+up to 4 workflow runs at once, each in a room of its own. A room is one of the worker's 4 inner
+workers of the client library: it takes one workflow task or read at a time and keeps its workflow
+run only for that task or read. A room takes its next task as it reports the last,
+so a task taken in that moment waits in the room for the last workflow run's eviction alone, and the
 others wait on the server for a free room, where no start-to-close timeout of theirs runs: reads
 of one update no longer hold the other updates' tasks in the worker's hands. A task or a read
 costs the update's whole history, which its room replays for each, and the history grows with
 each move of the duty and with the request's text, which the input of each step carries. One
 task's time grows faster than the history's events do; inside the engine's bound of 2,000
-transfers of one duty an update still completes and no task is handed out twice. An answer's task
+transfers of one duty an update still completes and no task is handed out twice where one replay
+of its history takes its worker less than the workflow task's timeout of 10 seconds, since an
+update's tasks end only so. A debug build or a loaded host stretches a replay, and more workers on
+the same cores do not shorten it. An update whose replay takes longer goes on once its worker is
+fast enough again, and nothing is lost meanwhile, while its deadlines run on. An answer's task
 waits for a free room inside the duty's deadline, so on a worker whose rooms long updates fill an
 answer given in time can be read behind the deadline, where it counts for nothing; an operator
 who moves many duties under large requests starts more workers. A read of an update costs its
@@ -1472,7 +1477,11 @@ the new version fences and what a result says.
    behind the engine's end of the attempt, and a `request` that waits can end at status 3 with the
    outcome not known. `record`, which that line names, ends at status 3 as well until the server
    listens again. A worker stopped while the server is away does not end: its drain waits for the
-   server to end its polls, and behind the server's return for as long as a poll stands. A kill ends
+   server to end its polls, and behind the server's return for as long as a poll stands. Where no
+   script ran at the signal, its line there says so: `the worker stops: it runs no command now, takes
+   no new task but one that a poll standing at the signal still hands it, and ends once the server has
+   ended its polls`; it says nothing of a script that ended whose report the server has not taken. A
+   kill ends
    it, and loses the outcome of a script that runs, which `ps --ppid <the worker's process id>` shows,
    and of one that ended while the server was away, whose report the worker sends again for about ten
    seconds, its client library's default, and that list does not show; an open laying or reply loses
@@ -1488,7 +1497,11 @@ the new version fences and what a result says.
    and the first line of an attempt's `output.log` names the worker's process. The worker's line at
    its start shows both commands whole, so a credential belongs in the worker's environment or in a
    file that a command reads, not among a command's arguments; `<instruction> <evidence>` stands
-   there for the two paths that the worker adds to each.
+   there for the two paths that the worker adds to each. Behind them it names the holders file by the
+   path that the worker was given, or says that it was given none, so the lines of a namespace's
+   workers show one that differs. Where a start would find no program of a command, the worker says so
+   in a line of its own behind that one, `the worker cannot start the program ...`, and serves on:
+   each run of that command fails until the program stands.
 5. **Another build.** `factory-runtime --version`, the worker's line at its start and the build id
    at the engine name the build: the version, and behind a `+` the commit where the build was
    given one.
@@ -1514,8 +1527,12 @@ the new version fences and what a result says.
    A worker ends at the first read, by `record` or `export`, of a workflow run that its build cannot
    create, on a queue it polls, once that workflow run's first task has completed: a workflow of a
    type that the build does not hold. On the updates' queue it ends at status 1 with the line
-   `the worker stopped: workflow activation processing failed`, and a supervisor that starts it again
-   meets the next such read; on the allocation's queue it says that it serves the allocation no
+   `the worker stopped: a read reached run <run id>, whose workflow this build cannot create; a worker
+   of the build that started that run serves it, and the engine names the run's workflow and type:
+   workflow activation processing failed`, and a supervisor that starts it again
+   meets the next such read. The engine's list of workflows (item 7) finds that workflow run's workflow
+   and its type by the query `RunId="<run id>"`. On the allocation's queue the worker says, with the
+   run named the same way, that it serves the allocation no
    longer, and serves its duties on. A `transfer` to such a workflow run does not end the worker: by
    its pinned client library the worker fails that workflow task and polls on, and where no outcome
    comes in 15 seconds the command ends at status 3 with its line that says so. In a run against the

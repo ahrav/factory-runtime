@@ -405,40 +405,45 @@ async fn worker_connection() -> Result<(Target, Client, impl Future<Output = ()>
 /// holders file at `holders` once,
 /// ahead of its connection, and ends above status 0 where the file cannot be read by its rules.
 /// It says on its standard error that it serves, ahead of its first poll, with the build it is,
-/// its working directory and its two commands, and that it stops, at the signal; its activities
-/// say there why an attempt failed.
-/// The duties' worker holds one registration of the allocation's workflow as well, for a run that an
-/// earlier build of `main` left there. A failed run of the duties' ends the command above status 0,
+/// its working directory, its two commands and its holders file, then each command whose program
+/// it cannot start, by [`unstartable`], that it stops, at the signal, by [`stops`], and how it
+/// ended, by [`worker_exit`]; its activities say there why an attempt failed.
+/// The duties' worker registers the update's workflow alone, and the allocation's worker the
+/// allocation's. A failed run of the duties' ends the command above status 0,
 /// once the allocation's has ended.
 async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<ExitCode, String> {
     let apply = words("--apply", apply)?;
     let verify = words("--verify", verify)?;
+    let clause = resolves(holders);
     let holders = match holders {
-        Some(file) => Holders::read(file).map_err(|e| located(file, e))?,
-        None => Holders::default(),
+        Some(file) => {
+            let read = Holders::read(file).map_err(|e| located(file, e))?;
+            Some((file.to_owned(), read))
+        }
+        None => None,
     };
     let (target, client, signal) = worker_connection().await?;
-    let stop = async move {
-        signal.await;
-        // The wait for a running command can last its attempt's limit.
-        lines::say(&format!(
-            "the worker stops: it polls for no new task, runs one that a poll standing at the \
-             signal still hands it, and waits for the commands it runs, each of which it stops at \
-             its attempt's limit of {} seconds",
-            ACTIVITY_TIMEOUT.as_secs()
-        ));
-    };
     let version = version(COMMIT);
     let line = format!(
         "the worker serves the namespace {} of the server at {}; SIGTERM, SIGINT or SIGHUP stops \
          it; it is version {version}, works in {}, applies by `{} <instruction> <evidence>` and \
-         verifies by `{} <instruction> <evidence>`",
+         verifies by `{} <instruction> <evidence>`{clause}",
         target.namespace,
         target.address,
         lines::working_directory(),
         apply.join(" "),
         verify.join(" ")
     );
+    let path = std::env::var_os("PATH");
+    let unstartable = [("--apply", &apply), ("--verify", &verify)]
+        .map(|(flag, words)| unstartable(flag, &words[0], path.as_deref()));
+    let activities = Activities::new(apply, verify, holders);
+    let begun = activities.begun();
+    let stop = async move {
+        signal.await;
+        // The wait for a running command can last its attempt's limit.
+        lines::say(&stops(begun()));
+    };
     // The SDK's tuner asks for a supplier of each kind of task: a kind that a worker never takes
     // gets one slot, which stays free.
     let one = FixedSizeSlotSupplier::new(1);
@@ -470,7 +475,7 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
     // The activities' worker holds no run of a workflow, and takes each attempt by a poll: the
     // engine hands none to a room with the completion of the task that scheduled it.
     let activities = WorkerOptions::new(TASK_QUEUE)
-        .register_activities(Activities::new(apply, verify, holders))
+        .register_activities(activities)
         // An activity heartbeats each interval, and the worker sends each heartbeat in that time.
         .max_heartbeat_throttle_interval(HEARTBEAT_INTERVAL)
         .deployment_options(options.deployment_options.clone())
@@ -509,6 +514,10 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
     let allocation = Worker::new(&runtime, client, allocation);
     let allocation = allocation.map_err(|e| format!("no worker: {e}"))?;
     lines::say(&line);
+    unstartable
+        .iter()
+        .flatten()
+        .for_each(|line| lines::say(line));
     lines::written(LINE_WAIT);
     let halts: Vec<_> = workers.iter().map(Worker::shutdown_handle).collect();
     let (stop, failed) = (stop.shared(), std::cell::RefCell::new(None));
@@ -532,18 +541,96 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
     Ok(worker_exit(ran))
 }
 
-fn worker_exit(ran: Result<(), WorkerRunError>) -> ExitCode {
-    if let Err(e) = &ran {
-        lines::say(&format!("the worker stopped: {e}"));
+/// What the worker's line at its start says of the holders file `file` that it was given.
+fn resolves(file: Option<&Path>) -> String {
+    match file {
+        Some(file) => format!(
+            ", and resolves an address by the holders file {}",
+            file.display()
+        ),
+        None => ", and was given no holders file, so it resolves no address".to_owned(),
     }
+}
+
+/// The worker's line at its start for the command of `flag` whose program `program` it finds at
+/// no place where a start would look, `path` being the worker's `PATH`: at the program's own path
+/// where it holds a `/`, else in each directory of `PATH`, or of the C library's default where it
+/// is unset. None where a file stands there that the worker may execute. The look changes nothing:
+/// each attempt's own start decides.
+fn unstartable(flag: &str, program: &str, path: Option<&OsStr>) -> Option<String> {
+    let startable = |file: &Path| {
+        let executes = rustix::fs::access(file, rustix::fs::Access::EXEC_OK).is_ok();
+        executes && fs::metadata(file).is_ok_and(|entry| entry.is_file())
+    };
+    let (found, place) = if program.contains('/') {
+        (startable(Path::new(program)), "at that path")
+    } else {
+        let path = path.unwrap_or(OsStr::new("/bin:/usr/bin"));
+        let found = std::env::split_paths(path).any(|dir| startable(&dir.join(program)));
+        (found, "of that name in a directory of its PATH")
+    };
+    (!found).then(|| {
+        format!(
+            "the worker cannot start the program `{program}` of {flag}: it finds no file {place} \
+             that it may execute; it serves on, and each run of that command fails until one stands"
+        )
+    })
+}
+
+/// The worker's line at the signal that stops it, by the count `begun` of the installs,
+/// applications and reads that it has begun and not ended.
+fn stops(begun: usize) -> String {
+    if begun == 0 {
+        return "the worker stops: it runs no command now, takes no new task but one that a poll \
+                standing at the signal still hands it, and ends once the server has ended its \
+                polls"
+            .to_owned();
+    }
+    format!(
+        "the worker stops: it polls for no new task, runs one that a poll standing at the signal \
+         still hands it, and waits for the commands it runs, each of which it stops at its \
+         attempt's limit of {} seconds",
+        ACTIVITY_TIMEOUT.as_secs()
+    )
+}
+
+/// Says how the worker ended, by its last line, and returns its status.
+fn worker_exit(ran: Result<(), String>) -> ExitCode {
+    lines::say(&match &ran {
+        Ok(()) => "the worker has ended, at status 0: its polls are ended and each command it \
+                   started has ended"
+            .to_owned(),
+        Err(why) => format!("the worker stopped: {why}"),
+    });
     lines::written(LINE_WAIT);
     ExitCode::from(u8::from(ran.is_err()))
 }
 
+/// Why a worker's run failed, for its line: the library's message. The library names a run that
+/// it holds no workflow for, as where a read reached one of a type that this build has not, in
+/// the message's source alone, as its last word; that run stands ahead of the message.
+fn why(error: &WorkerRunError) -> String {
+    let source = std::error::Error::source(error).map(ToString::to_string);
+    let run = source.as_deref().and_then(|source| {
+        let (_, run) = source.rsplit_once(" for unknown workflow ")?;
+        let id = |c: char| c.is_ascii_hexdigit() || c == '-';
+        (run.len() == 36 && run.chars().all(id)).then_some(run)
+    });
+    let run = run.map_or(String::new(), |run| {
+        format!(
+            "a read reached run {run}, whose workflow this build cannot create; a worker of the \
+             build that started that run serves it, and the engine names the run's workflow and \
+             type: "
+        )
+    });
+    format!("{run}{error}")
+}
+
 /// Runs `worker` to its own end or, once `stop` comes, through its drain. Not by the library's
 /// `run_until`, which awaits an end that never comes behind a failed run: such a worker is asked
-/// for its shutdown alone, so that it takes no task that nothing would run.
-async fn run_to_end(mut worker: Worker, stop: impl Future) -> Result<(), WorkerRunError> {
+/// for its shutdown alone, so that it takes no task that nothing would run. A failed run's error
+/// is [`why`].
+async fn run_to_end(mut worker: Worker, stop: impl Future) -> Result<(), String> {
     let shut_down = worker.shutdown_handle();
     let drained = async {
         stop.await;
@@ -551,7 +638,10 @@ async fn run_to_end(mut worker: Worker, stop: impl Future) -> Result<(), WorkerR
         std::future::pending().await
     };
     let ended = tokio::select! { ended = worker.run() => ended, never = drained => never };
-    ended.inspect_err(|_| shut_down())
+    ended.map_err(|e| {
+        shut_down();
+        why(&e)
+    })
 }
 
 /// Runs the duties' worker and the allocation's to the end of both, and returns the duties' end,
@@ -5337,6 +5427,104 @@ mod tests {
         let failed = unsent(workflow::Unsent::Failed("Unavailable"));
         let cause = "the call that sent it failed: Unavailable";
         assert_eq!(failed, Ok(Err(cause.to_owned())));
+    }
+
+    /// What the line at the worker's start says of its holders file, by hand from the contract's
+    /// part 6: the path as it was given, or that there is none. Rejects a line that names no file.
+    #[test]
+    fn the_line_of_the_start_names_the_holders_file_or_says_that_there_is_none() {
+        assert_eq!(
+            resolves(Some(Path::new("../conf/holders.json"))),
+            ", and resolves an address by the holders file ../conf/holders.json"
+        );
+        assert_eq!(
+            resolves(None),
+            ", and was given no holders file, so it resolves no address"
+        );
+    }
+
+    /// The stop's two forms by the count of what the worker has begun, each by hand from the
+    /// contract's part 6. Rejects the form of a worker that runs no command above a count of 0.
+    #[test]
+    fn the_line_of_the_stop_says_whether_a_command_runs() {
+        let idle = "the worker stops: it runs no command now, takes no new task but one that a \
+                    poll standing at the signal still hands it, and ends once the server has \
+                    ended its polls";
+        let busy = "the worker stops: it polls for no new task, runs one that a poll standing at \
+                    the signal still hands it, and waits for the commands it runs, each of which \
+                    it stops at its attempt's limit of 60 seconds";
+        assert_eq!([0, 1, 100].map(stops), [idle, busy, busy]);
+    }
+
+    /// A failed run's line names the run that the library holds no workflow for, from the end of
+    /// the error's source, and any other error keeps the library's message alone: a source that
+    /// names a run elsewhere, one whose last word is no run's id, and an error of the validation.
+    /// Each text is by hand. Rejects a run's id read from another error's text.
+    #[test]
+    fn a_failed_runs_line_names_the_run_that_this_build_cannot_create() {
+        let run = "0194f0c2-7d1e-7a55-9b1c-3f2e5d6c7b8a";
+        let failed = |source: String| {
+            why(&WorkerRunError::Fatal {
+                message: "workflow activation processing failed".to_owned(),
+                source: source.into(),
+            })
+        };
+        assert_eq!(
+            failed(format!(
+                "Got activation for unknown workflow x for unknown workflow {run}"
+            )),
+            "a read reached run 0194f0c2-7d1e-7a55-9b1c-3f2e5d6c7b8a, whose workflow this build \
+             cannot create; a worker of the build that started that run serves it, and the engine \
+             names the run's workflow and type: workflow activation processing failed"
+        );
+        for other in [
+            format!("no word for unknown workflow {run} of this build"),
+            "no word for unknown workflow held-by-no-worker".to_owned(),
+            format!("the completion of {run} failed"),
+        ] {
+            assert_eq!(failed(other), "workflow activation processing failed");
+        }
+    }
+
+    /// The worker's look at its start for a command's program, over a directory of the case's own,
+    /// each line by hand from the contract's part 6. It finds none for a name that no directory of
+    /// `PATH` holds, for a path that names no file, for one that names a directory and for a file
+    /// with no execute bit; it finds a program in a later directory of `PATH` behind an entry of
+    /// that name that is none, and one by its path. Rejects a worker with no word of a program
+    /// that does not stand, and a look that ends at the first directory or takes a directory.
+    #[test]
+    fn a_program_that_no_start_would_find_is_told_at_the_workers_start() {
+        let dir = std::env::temp_dir().join(format!("factory-runtime-look-{}", std::process::id()));
+        fs::create_dir_all(dir.join("first/apply-tool")).unwrap();
+        fs::create_dir(dir.join("later")).unwrap();
+        let file = |name: &str, bits| {
+            fs::write(dir.join(name), "#!/bin/sh\n").unwrap();
+            fs::set_permissions(dir.join(name), fs::Permissions::from_mode(bits)).unwrap();
+        };
+        file("later/apply-tool", 0o755);
+        file("later/plain", 0o644);
+        let path = std::env::join_paths([dir.join("first"), dir.join("later")]).unwrap();
+        let look = |program: &str| unstartable("--apply", program, Some(&path));
+        let at = |name: &str| dir.join(name).display().to_string();
+        assert_eq!(look("apply-tool"), None);
+        assert_eq!(look(&at("later/apply-tool")), None);
+        for name in ["aply-tool", "plain"] {
+            let line = format!(
+                "the worker cannot start the program `{name}` of --apply: it finds no file of \
+                 that name in a directory of its PATH that it may execute; it serves on, and each \
+                 run of that command fails until one stands"
+            );
+            assert_eq!(look(name), Some(line));
+        }
+        for name in ["later/aply-tool", "first/apply-tool", "later/plain"].map(at) {
+            let line = format!(
+                "the worker cannot start the program `{name}` of --apply: it finds no file at \
+                 that path that it may execute; it serves on, and each run of that command fails \
+                 until one stands"
+            );
+            assert_eq!(look(&name), Some(line));
+        }
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     /// The duties are served to their own end behind a failure of the allocation's worker, and

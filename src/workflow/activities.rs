@@ -100,11 +100,14 @@ pub(super) mod tokio {
 }
 
 /// The activities, with the two commands the worker runs them on and the holders file it read
-/// at its start, the default where it was given none.
+/// at its start, behind the path it was given, where it was given one.
 pub struct Activities {
     apply: Vec<String>,
     verify: Vec<String>,
-    holders: Holders,
+    holders: Option<(PathBuf, Holders)>,
+    /// Each install, application and read holds a clone from its begin to its end, by which
+    /// [`Activities::begun`] counts them.
+    begun: Arc<()>,
 }
 
 /// The input of [`Activities::assign`]: the request's file, the name of the duty's holder with
@@ -136,14 +139,49 @@ pub struct Reply {
 
 impl Activities {
     /// The worker takes `apply` and `verify` as command argument vectors, and the holders file
-    /// it read.
-    pub fn new(apply: Vec<String>, verify: Vec<String>, holders: Holders) -> Self {
+    /// it read, behind the path it was given.
+    pub fn new(
+        apply: Vec<String>,
+        verify: Vec<String>,
+        holders: Option<(PathBuf, Holders)>,
+    ) -> Self {
         Activities {
             apply,
             verify,
             holders,
+            begun: Arc::default(),
         }
     }
+
+    /// How many installs, applications and reads have begun and not ended, at each call of what
+    /// this returns.
+    pub fn begun(&self) -> impl Fn() -> usize {
+        let begun = Arc::downgrade(&self.begun);
+        move || begun.strong_count().saturating_sub(1)
+    }
+}
+
+/// The holding of the address of `scope` and `responsibility` by the worker's holders file, or the
+/// reason of the resolution that found none: whether the worker was given a file, and which.
+fn holding(
+    holders: Option<&(PathBuf, Holders)>,
+    scope: &str,
+    responsibility: &str,
+) -> Result<Holding, String> {
+    let Some((file, holders)) = holders else {
+        return Err(format!(
+            "this worker was started with no holders file (--holders) and resolves no address: \
+             scope {scope}, responsibility {responsibility}"
+        ));
+    };
+    let found = holders.holding(scope, responsibility).cloned();
+    found.ok_or_else(|| {
+        format!(
+            "the holders file {} names no holder of scope {scope} and responsibility \
+             {responsibility}",
+            file.display()
+        )
+    })
 }
 
 #[activities]
@@ -161,12 +199,7 @@ impl Activities {
         own_write(&ctx, "resolve", || {
             let request = Request::parse(file).map_err(classified)?;
             let (scope, responsibility) = (request.scope(), request.responsibility());
-            let found = self.holders.holding(scope, responsibility).cloned();
-            found.ok_or_else(|| {
-                let missing = format!(
-                    "the worker's holders file names no holder of scope {scope} and \
-                     responsibility {responsibility}"
-                );
+            holding(self.holders.as_ref(), scope, responsibility).map_err(|missing| {
                 ActivityError::application(ApplicationFailure::non_retryable(missing))
             })
         })
@@ -191,6 +224,7 @@ impl Activities {
         ctx: ActivityContext,
         input: Act,
     ) -> Result<PathBuf, ActivityError> {
+        let _begun = Arc::clone(&self.begun);
         let request = admitted(&ctx, INSTALL, input.file)?;
         let instruction = install_instruction(&request, input.version);
         let gone = || ctx.is_cancelled();
@@ -215,6 +249,7 @@ impl Activities {
         ctx: ActivityContext,
         input: Act,
     ) -> Result<PathBuf, ActivityError> {
+        let _begun = Arc::clone(&self.begun);
         let request = admitted(&ctx, APPLY, input.file)?;
         let instruction = applier_instruction(&request, input.version);
         let gone = || ctx.is_cancelled();
@@ -234,6 +269,7 @@ impl Activities {
         ctx: ActivityContext,
         file: RequestFile,
     ) -> Result<Reading, ActivityError> {
+        let _begun = Arc::clone(&self.begun);
         let request = admitted(&ctx, VERIFY, file)?;
         let instruction = verifier_instruction(&request);
         let gone = || ctx.is_cancelled();
@@ -1858,6 +1894,30 @@ mod tests {
             assert_eq!(outputs.collect::<Vec<_>>(), [Some("a-line\n"); 3]);
         }
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The reason of a resolution that found no holder says whether the worker was given a holders
+    /// file, and which, each text by hand from the contract's part 6; an address that the file
+    /// names gives its holding. Rejects one text for both, under which a worker started without
+    /// its file reads as one whose file lacks the address.
+    #[test]
+    fn a_failed_resolution_says_whether_the_worker_had_a_holders_file() {
+        let text = r#"{"version": 0, "holders": [{"scope": "reports", "responsibility": "board",
+            "owner": "noor", "successor": "rue"}]}"#;
+        let read = Holders::parse(text.as_bytes()).unwrap();
+        let given = (PathBuf::from("conf/holders.json"), read);
+        let missing = |given, responsibility| holding(given, "reports", responsibility);
+        assert_eq!(
+            missing(None, "board").unwrap_err(),
+            "this worker was started with no holders file (--holders) and resolves no address: \
+             scope reports, responsibility board"
+        );
+        assert_eq!(
+            missing(Some(&given), "monthly-board").unwrap_err(),
+            "the holders file conf/holders.json names no holder of scope reports and \
+             responsibility monthly-board"
+        );
+        assert_eq!(missing(Some(&given), "board").unwrap().owner, "noor");
     }
 
     /// The worker's line for a failed attempt, each written by hand (issue #156). A laying's

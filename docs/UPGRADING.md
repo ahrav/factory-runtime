@@ -449,11 +449,13 @@ From the present build to the next one:
    ahead of a kill, and ends at status 0 behind the scripts it runs, and the factory keeps each
    worker it stopped from starting again and starts no further worker of the present build
    until the move back. The status is its launcher's to read. This build's worker writes one line at
-   the signal and none at a clean end; at a failed end, its own and not a script's, it writes
+   the signal and, at a clean end, `factory-runtime: the worker has ended, at status 0: its polls are
+   ended and each command it started has ended`; at a failed end, its own and not a script's, it writes
    `factory-runtime: the worker stopped: <cause>` and ends at status 1. A line can be lost, so the
    status is the sign. A worker started in a session of its own,
-   with nothing that waits for it, leaves its status with nobody: the factory sees only that the
-   process is gone. The factory then reads in the engine's own view (README, "Operating a worker",
+   with nothing that waits for it, leaves its status with nobody: the factory sees that the
+   process is gone, and reads how it ended in the worker's last line, where one was written. The
+   factory then reads in the engine's own view (README, "Operating a worker",
    item 7) that the workflow's task queue in the namespace holds no open update and that no
    worker of the present build polls it: steps 1 and 2 cover the requests the factory sent, and
    an update that another client of the namespace started stands open beside them. On the pinned
@@ -584,8 +586,10 @@ ended by another cause, leaves its updates open until a worker of the namespace 
 the build that started them starts again and carries them to their end ahead of the move. A read can
 be such a cause. On the updates' queue, the first `record` or `export` whose question reaches this
 build's worker for a workflow run of a type that the build does not hold, once that run's first task
-has completed, ends the process at status 1 with the line
-`factory-runtime: the worker stopped: workflow activation processing failed`. On the allocation's
+has completed, ends the process at status 1 with the line `factory-runtime: the worker stopped: a
+read reached run <run id>, whose workflow this build cannot create; a worker of the build that started
+that run serves it, and the engine names the run's workflow and type: workflow activation processing
+failed`. On the allocation's
 queue the worker says that it serves the allocation no longer and goes on with its duties. A
 `transfer` to such a workflow run ends at status 3 behind its 15 seconds with no outcome and ends no
 worker. Each script

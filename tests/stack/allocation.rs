@@ -714,12 +714,13 @@ async fn a_read_of_the_allocation_leaves_an_earlier_build_s_worker_at_work() {
 
 /// Starts on `queue` a workflow that no worker holds, whose first task, ahead of which the engine
 /// asks no run a query, the client completes itself while no worker of `queue` polls, and returns
-/// the query of it, which fails the run of the worker that takes it, each time it is sent; the
-/// task that sends one is returned, and its abort takes back a query that no worker took.
+/// the id of its run and the query of it, which fails the run of the worker that takes it, each
+/// time it is sent; the task that sends one is returned, and its abort takes back a query that no
+/// worker took.
 pub(super) async fn unheld(
     case: &Case,
     queue: &str,
-) -> impl Fn() -> tokio::task::JoinHandle<()> + use<> {
+) -> (String, impl Fn() -> tokio::task::JoinHandle<()> + use<>) {
     let options = WorkflowStartOptions::new(queue, format!("unheld-{queue}")).build();
     let kind = UntypedWorkflow::new("held-by-no-worker");
     let run = case.client.start_workflow(kind, RawValue::empty(), options);
@@ -734,46 +735,77 @@ pub(super) async fn unheld(
     done.task_token = task.await.expect("the first task").into_inner().task_token;
     let done = client.respond_workflow_task_completed(tonic::Request::new(done));
     done.await.expect("complete the first task");
-    move || {
+    let id = run.run_id().expect("the engine's id of the run").to_owned();
+    let read = move || {
         let (run, query) = (run.clone(), UntypedQuery::new("state"));
         let options = WorkflowQueryOptions::default();
         tokio::spawn(async move { drop(run.query(query, RawValue::empty(), options).await) })
-    }
+    };
+    (id, read)
 }
 
-/// Fails the run of the worker of `queue`, started here, by the query of [`unheld`].
-async fn fail_the_run(case: &mut Case, queue: &str) {
-    let read = unheld(case, queue).await;
+/// What the worker's line says of its run that the query of the run `run` of [`unheld`] failed,
+/// by hand from the contract's part 6, with the library's word behind it.
+pub(super) fn unserved(run: &str) -> String {
+    format!(
+        "a read reached run {run}, whose workflow this build cannot create; a worker of the build \
+         that started that run serves it, and the engine names the run's workflow and type: \
+         workflow activation processing failed"
+    )
+}
+
+/// Fails the run of the worker of `queue`, started here, by the query of [`unheld`], whose run's
+/// id it returns.
+async fn fail_the_run(case: &mut Case, queue: &str) -> String {
+    let (run, read) = unheld(case, queue).await;
     case.start_worker();
     read();
+    run
 }
 
 /// A failed run of each of the process's two workers. The allocation's is said inside 10 seconds, and
-/// a TERM then ends the process at 0; the duties' ends it by itself inside 20 seconds, at 1 with one
-/// line. Rejects a worker that awaits the library's own end behind a failed run, which says nothing
-/// and outlives its TERM, and a duties' end that leaves the allocation's worker to serve.
+/// a TERM then ends the process at 0, which its last line says; the duties' ends it by itself inside
+/// 20 seconds, at 1 with one line. Each line names the run whose query failed it, by the id that the
+/// engine gave at that run's start. Rejects a worker that awaits the library's own end behind a
+/// failed run, which says nothing and outlives its TERM, a duties' end that leaves the allocation's
+/// worker to serve, and a line with the library's message alone.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_failed_run_of_either_worker_ends_with_its_line() {
     let mut case = Case::allocating("failed-run").await;
     let until = Instant::now() + BOUND;
-    within(until, fail_the_run(&mut case, ALLOCATION_QUEUE)).await;
-    let line = "factory-runtime: the worker serves the allocation no longer, and its duties on: \
-                workflow activation processing failed; a worker started anew serves both\n";
+    let run = within(until, fail_the_run(&mut case, ALLOCATION_QUEUE)).await;
+    let line = format!(
+        "factory-runtime: the worker serves the allocation no longer, and its duties on: {}; a \
+         worker started anew serves both\n",
+        unserved(&run)
+    );
     let soon = Instant::now() + Duration::from_secs(10);
-    while !case.log("worker").contains(line) {
-        assert!(Instant::now() < soon, "nothing said of the failed run");
+    while !case.log("worker").contains(&line) {
+        assert!(Instant::now() < soon, "{}", case.log("worker"));
         tokio::time::sleep(POLL).await;
     }
     let mut worker = case.worker.take().expect("the worker");
     worker.terminate();
     assert_eq!(worker.wait(until).await.code(), Some(0));
+    let ended = line + STOPS_IDLE + HAS_ENDED;
+    assert!(
+        case.log("worker").ends_with(&ended),
+        "{}",
+        case.log("worker")
+    );
 
-    within(until, fail_the_run(&mut case, TASK_QUEUE)).await;
+    let run = within(until, fail_the_run(&mut case, TASK_QUEUE)).await;
     let mut worker = case.worker.take().expect("the worker");
     let ended = worker.wait(Instant::now() + Duration::from_secs(20)).await;
-    let line = "<evidence>`\nfactory-runtime: the worker stopped: workflow activation processing \
-                failed\n";
+    let line = format!(
+        "{UNHELD}factory-runtime: the worker stopped: {}\n",
+        unserved(&run)
+    );
     assert_eq!(ended.code(), Some(1));
-    assert!(case.log("worker").ends_with(line), "{}", case.log("worker"));
+    assert!(
+        case.log("worker").ends_with(&line),
+        "{}",
+        case.log("worker")
+    );
 }
