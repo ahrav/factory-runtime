@@ -40,3 +40,12 @@ the place of the major in "The pinned stack, and the local stack as processes of
 
 The schema of the visibility store creates the extension `btree_gin`; the README's prerequisites
 name the package that holds it.
+
+A host holds one major by the distribution's packages: on Amazon Linux 2023 the packages of two
+majors conflict with each other, and each set lays `initdb`, `pg_ctl` and `postgres` at one path.
+A reader that needs a second major on that host, as for a record of a release whose commit pins
+another one than `main` does, lays that major's four packages, `postgresql<major>`,
+`postgresql<major>-private-libs`, `postgresql<major>-server` and `postgresql<major>-contrib`, in
+a directory of its own with `rpm2cpio` and `cpio`, and runs the command with that directory's
+`usr/bin` first on the `PATH` and its `usr/lib64` in `LD_LIBRARY_PATH`. `./check.sh` passed so on
+PostgreSQL 19.0 laid beside an installed 17.12.
