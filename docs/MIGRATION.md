@@ -777,11 +777,14 @@ first tell states the version it raised, by the cause `resume` where neither dea
 (`resume::a_resumed_duty_that_tells_counts_every_entry_against_the_count_of_a_telling_request`, for
 what it states), and a tell that finds no allocation is not sent again. The allocation of the
 installation that was left keeps the duty's last summary until the request's deadline, and drops
-it at the first task behind that deadline that brings it a change or a tell. A resumed duty that
-ends with no result and no reply, where the target refused the resume's install or where the
-request's deadline came with no install returned, sends its closing tell in the task that ends its
-workflow, where a signal is lost. The new installation's allocation then holds that duty as moving
-until the request's deadline, and drops it in the same way (no case shows either allocation).
+it at the first task behind that deadline that brings it a change or a tell (no case shows it). A
+resumed duty that ends with no result and no reply, where the target refused the resume's install
+or where the request's deadline came with no install returned, closes its workflow once the outcome
+of its closing tell has come. So where the engine did not refuse that tell, the allocation that
+stands on the new installation has taken it by the duty's close, and a read-out behind that counts
+the duty no more
+(`three_duties_move_between_two_installations`, for the refused install; no case shows the
+deadline's end).
 
 The installation that was left must not take the duty up again: its workers stay stopped, or its
 server and databases go. That is a rule and no mechanism, since that server still holds the open

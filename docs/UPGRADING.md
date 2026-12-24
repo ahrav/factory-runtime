@@ -122,6 +122,22 @@ other build stops, by the way back above, and a worker of the build whose task r
 carries it on, also where step 3 below names the present build. The two-build stage below does not
 show this, since its one schedule holds no failed attempt.
 
+A closed duty of one kind that a build of `main` between the merge
+`001f6c3f5c76d08f38bcf258dbd121326386b292` (pull request 178, issue 52) and this change ended does
+not replay on this build: a duty whose request holds `tell`, that a resume took up, and that ended
+with no result and no reply, since the target refused the install behind the resume or since the
+request's deadline came with none returned. This is a declared break of replay, one way. The
+earlier build sends the closing tell and ends the workflow in one task, in which the engine drops
+that tell; this build ends it in the next task, behind the tell's outcome. So at that task this
+build's worker finds no command for the end that the history holds: `record` and `export` of such a
+duty end at status 1 with the engine's line on a history that does not replay, at each repeat, and
+its workflow stays closed as it was. A worker of the build that ended the duty reads it out, so the
+factory takes that read-out ahead of the move. Such a duty that is open ahead of its closing tell
+crosses either way, and ends as the build whose worker takes that task ends it; one that this
+build ended reads out under the earlier build as well. No build ahead of that merge holds such an
+end, v0.1.0 among them, since none resumes a duty. No case runs this across two builds, and no run
+shows one left open between its closing tell under this build and its end.
+
 Two further updates of an earlier build do not replay on this one. One whose address v0.1.0
 resolved from a holders file to a name of over 200 bytes: this build holds the resolved pair to
 the holders' rules and fails the assignment, where the earlier build laid the owner's instruction
