@@ -7,7 +7,7 @@ use crate::channel::{Parcel, Release};
 use crate::files::{self, At, Res};
 use crate::host::{retired, Config, Join, Top, HOST, SELF};
 use crate::lay::{self, Lay};
-use factory_runtime::deployment::{self, bundle, Observation, Subscription};
+use factory_runtime::deployment::{self, bundle, Keep, Observation, Subscription};
 use factory_runtime::update::{parse_rfc3339, rfc3339};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -580,7 +580,13 @@ fn tidy(top: &Top, config: &Config, joins: &[Laid], state: &mut State) -> Res<()
         let programs = [top.program(), top.previous()];
         let own = programs.iter().filter_map(|p| digest_of(p)).collect();
         let store = top.store(&join.campaign, &join.kit);
-        match deployment::clean(&store, &own, keep) {
+        // The store cannot see each job that a link started, so none of these trees goes ahead of its time.
+        let most = if join.links.is_empty() {
+            keep.most
+        } else {
+            usize::MAX
+        };
+        match deployment::clean(&store, &own, Keep { most, ..keep }) {
             Ok(cleaned) => {
                 state.removed.extend(cleaned.removed);
                 state.kept.extend(cleaned.kept);

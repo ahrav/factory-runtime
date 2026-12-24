@@ -159,6 +159,14 @@ impl Host {
         fs::write(path, config.to_string()).unwrap();
     }
 
+    /// The number of unneeded trees beyond which the oldest goes ahead of its time.
+    fn most(&self, most: usize) {
+        let path = self.dir.join("store/config.json");
+        let mut config: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        config["most"] = most.into();
+        fs::write(path, config.to_string()).unwrap();
+    }
+
     fn uses(&self) -> Vec<Value> {
         let path = self
             .dir
@@ -2284,11 +2292,8 @@ fn a_release_that_takes_a_named_revision_back_waits_and_says_which_file() {
 #[test]
 fn the_trees_of_a_join_with_links_outlive_a_leave_and_go_with_the_store() {
     let host = Host::new();
-    // The bound on unneeded trees is for a join that stands.
-    let path = host.dir.join("store/config.json");
-    let mut config: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    config["most"] = 0.into();
-    fs::write(&path, config.to_string()).unwrap();
+    // The bound on unneeded trees is for a join without links.
+    host.most(0);
     host.ship("echo release one \"$@\"");
     host.pass();
     host.top(&["leave", "made", "tool"], 0);
@@ -2602,11 +2607,17 @@ fn nothing_that_a_campaigns_test_started_writes_over_the_way_back() {
 #[test]
 fn more_unneeded_releases_than_the_bound_go_ahead_of_their_time_the_oldest_first() {
     let host = Host::new();
-    let path = host.dir.join("store/config.json");
-    let mut config: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let config = fs::read_to_string(host.dir.join("store/config.json")).unwrap();
+    let config: Value = serde_json::from_str(&config).unwrap();
     assert_eq!(config["most"], 8);
-    config["most"] = 3.into();
-    fs::write(&path, config.to_string()).unwrap();
+    host.most(3);
+    // The bound is for a join without links.
+    host.top(&["leave", "made", "tool"], 0);
+    let file = host.dir.join("made.json");
+    let mut join: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    join["links"] = json!([]);
+    fs::write(&file, join.to_string()).unwrap();
+    host.top(&["join", &host.path("made.json")], 0);
     host.ship("[ \"$1\" != wait ] || exec sleep 60\necho release 1 \"$@\"");
     host.pass();
     let mut job = Command::new(host.dir.join("work/tool"))
@@ -3179,4 +3190,21 @@ fn a_directory_that_no_one_may_list_holds_up_neither_a_lay_nor_its_way_back() {
     );
     assert_eq!(whole.read("box/a"), "3");
     assert_eq!(whole.modes(&["box"]), [0o300]);
+}
+
+#[test]
+fn no_tree_of_a_join_with_links_goes_ahead_of_its_time() {
+    let host = Host::new();
+    host.most(1);
+    // An interpreter that started on a path below the link holds no lease and names no release, so the store
+    // cannot see it.
+    for n in 1..6 {
+        host.ship(&format!("echo release {n} \"$@\""));
+        host.pass();
+    }
+    assert_eq!(host.releases(), 5);
+    // The time and the newest that stay beyond it count as before.
+    host.config(0, 1);
+    host.pass();
+    assert_eq!(host.releases(), 3);
 }

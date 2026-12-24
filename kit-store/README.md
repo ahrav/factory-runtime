@@ -23,8 +23,9 @@ were. Remove gives each campaign its own programs back first and then deletes th
 still runs from a release keeps the directory; the same call behind that job's end deletes it.
 
 One job is out of the store's sight: an interpreter that a unit of the campaign starts on a path below one
-of the join's `links`. It holds no lease and names no release. `leave` keeps the trees of such a join for
-seven days. End those jobs ahead of `remove`, which keeps nothing.
+of the join's `links`. It holds no lease and names no release. So each tree of such a join stays for seven
+days from the last need of it, however many there are, also behind a `leave`. End those jobs ahead of
+`remove`, which keeps nothing.
 
 `CHANNEL.json` names where releases come from and whose signature a host accepts:
 
@@ -142,7 +143,8 @@ Each pass removes the releases that nothing needs. A release stays while one of 
 - a process of the login refers to its path, by its program, an open file, its words or its environment;
 - it became unneeded less than seven days ago and is one of the last eight that did, or one of the last two.
 
-The last eight bound the disk: each revision of a campaign is a whole tree.
+The last eight bound the disk: each revision of a campaign is a whole tree. They do not count for a join with
+`links`, whose trees all stay for the seven days.
 
 A pass that ends inside the copy of a release leaves that copy unfinished under `releases/` or `registry/`,
 beside the finished ones. It is no release: no record names it and no start takes it. A cleanup removes it
