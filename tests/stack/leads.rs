@@ -19,8 +19,8 @@ use super::turn::{no_entry, payload, summary};
 use super::*;
 use factory_runtime::allocation::record::{self, Event, Open, Record};
 use factory_runtime::allocation::Move;
-use factory_runtime::update::parse_rfc3339;
 use factory_runtime::update::record::{Summary, WorkState};
+use factory_runtime::update::{parse_rfc3339, rfc3339};
 use factory_runtime::workflow::{Allocation, LeadActivities, ALLOCATION_ID, ALLOCATION_QUEUE};
 use serde_json::Value;
 use temporalio_client::WorkflowSignalOptions;
@@ -449,8 +449,8 @@ fn brought<'a>(events: &'a [HistoryEvent], file: &str) -> [&'a HistoryEvent; 2] 
 /// `ada`, takes three duties under a bound of one a lead. `duty-2` waits, lead 1 is asked for, and the
 /// adapter answers as `noor` and takes it. `duty-3` waits, lead 2 is asked for, a file in the place of
 /// its directory has the first try refused and is then taken away, and nobody answers. The one timer is
-/// due 6 seconds behind the end of that laying, by the allocation's history and by a read-out where one
-/// still shows the ask; its firing scheduled the task that lays `leads/2/retire.md`, whose end brings the ask
+/// due 6 seconds behind that laying's end, itself no earlier than the clearing cut to milliseconds, by the
+/// history and by a read-out that still shows the ask; it brings `leads/2/retire.md`, whose end brings the ask
 /// of lead 3, which the adapter answers as `pim`; the waiting duty moves to it. `pim` answers `duty-3`,
 /// whose application the made applier holds open, and `duty-2` completes at `noor`: behind the span
 /// `leads/1/retire.md` stands and `leads/3/retire.md` does not, though lead 3 was asked last. Once
@@ -491,7 +491,7 @@ async fn an_unanswered_ask_is_retired_by_the_timer_and_the_next_lead_takes_its_d
         assert!(Instant::now() < until, "no refused try in time");
         tokio::time::sleep(POLL).await;
     }
-    let cleared = SystemTime::now();
+    let cleared = parse_rfc3339(&rfc3339(SystemTime::now())).expect("a moment");
     fs::remove_file(case.path("for-leads/leads/2")).expect("clear the directory's place");
     let stands = |o: &Value| o["leads"][2]["state"] != "asked" || o["instructions"][1].is_object();
     let (_, out) = case.read_until(until, stands).await;
