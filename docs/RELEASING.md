@@ -262,7 +262,8 @@ place it does not list. No `result:` stands then, and the lines that the check p
 read state nothing. A commit that states no date, or the first second of 1970, which git prints for
 a time past its range, is undated to the check in a whole clone too, and a new clone reads the same.
 
-The check holds what it reads, and ends at status 2 with one of these lines where that fails:
+The check holds what it reads, and ends at status 2 with one of these lines, each behind the prefix
+`status.sh: `, where that fails:
 
 - `<path> is no regular file, and the check opens nothing there`: the grafts file's path, where a
   FIFO, a directory or a device stands there. Git opens it, and at a FIFO it waits;
