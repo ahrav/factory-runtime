@@ -39,7 +39,8 @@ walk=${WALK_SOURCE:-$repo/tests/replay_walk.rs}
 [ -f "$walk" ] || { echo "no file of the walk: $walk" >&2; exit 2; }
 under=${WALK_SCRATCH:-${TMPDIR:-/tmp}}
 mkdir -p -- "$under"
-# The builds run in the laid trees, so a path that the caller gave from here is made whole.
+# The builds run in the repository's directory, for its cargo settings and its toolchain and none
+# from above the scratch directory, so a path that the caller gave from here is made whole.
 scratch=$(mktemp -d "$(cd -- "$under" && pwd)/replay-walk.XXXXXX")
 if [ -n "${WALK_SCRATCH:-}" ]; then
     echo "== the trees and the traces: $scratch"
@@ -70,8 +71,8 @@ for at in 0 1; do
         { echo "the $build tree is not the commit's at the path ${differs%%$'\n'*}" >&2; exit 2; }
     mkdir -p -- "$scratch/$build/src/bin"
     cp -- "$scratch/replay_walk.rs" "$scratch/$build/src/bin/replay_walk.rs"
-    program=$(cd "$scratch/$build" && CARGO_TARGET_DIR="$target" CARGO_BUILD_BUILD_DIR="$target" \
-        cargo build --locked \
+    program=$(cd "$repo" && CARGO_TARGET_DIR="$target" CARGO_BUILD_BUILD_DIR="$target" \
+        cargo build --locked --manifest-path "$scratch/$build/Cargo.toml" \
         --bin replay_walk --message-format=json-render-diagnostics \
         2>"$scratch/$build.build.log" {lock}>&- |
         jq -r 'select(.reason == "compiler-artifact" and .target.name == "replay_walk")
