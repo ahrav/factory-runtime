@@ -1,0 +1,58 @@
+## 2026-12-24: A runtime that does not start, a stop with no thread and a write past a limit of a file's size end at a status the contract names
+
+**Decision:** three edges of the binary under a host's limits take statuses that
+part 6 of the contract already has, and no new one.
+
+A command whose runtime does not start ends by one line at the status that it
+has where no connection to the server was made: 3 for `request`, `transfer`,
+`record` and `allocate`, and 1 for every other command that connects, the three
+of `kit` among them. One function of `src/main.rs` gives that status, and the
+case of `tests/command.rs` holds each form to one status with no runtime and
+with no server, so a command whose status for no connection changes changes
+both. The call for help and a misuse are answered ahead of the runtime. Where
+the runtime's builder panics, a hook that stands for that one call writes the
+line and ends the command there.
+
+A worker stopped where its host refuses it a thread ends at 0. The library's
+stop asks the runtime's pool for one thread, behind the end of the worker's
+polls and of its activities, and panics where it gets none. The worker catches
+that panic, told by tokio's own words for it, around each run of a worker of the
+library, says it once and in one line, and leaves its text out. Any other panic
+of a run fails that run, at status 1, with the other runs drained.
+
+The binary holds a handler of SIGXFSZ that does nothing, from the first
+statement of `main`, set by one declared call of the C library's `signal` in
+`src/lines.rs`. A write past the limit of a file's size returns its error and
+takes the course of every refused write. A command that the worker starts has
+the signal at its default.
+
+This adds to the entries "SIGHUP stops the worker, a command's group ends with
+its leader, and what the stop relies on" (the worker's stop), "The runner
+signals the group behind a failed look, a refused signal is no pass, and the
+stop's texts say what the code gives" (a command's signals), "Each activity on a
+thread of its own, and no command behind its attempt's allowance" (the pool's
+panic, and an activity's caught one) and "An update rides out refused writes:
+two kinds of activity, one rule each, and an end of `request`", which stay as
+written.
+
+**Reason:** each of the three ended the process at 101 or by a signal, so a
+script read no status of the contract, and a worker that ended at its stop lost
+the report of the applier it ran. A caught unwind around the runtime's start,
+as around an activity's work, does not hold where the host refuses a thread
+behind one that did start: the unwind drops the pool, which waits with no bound
+for the threads that run, so the command never ends. A drain that did not
+complete must not read as 0, so the worker tells the one panic that the library
+can only raise behind its drain from every other. An ignore of SIGXFSZ is one
+call as well and passes to each command that the worker starts, whose write
+past its own limit would then fail and leave it running; a caught signal goes
+back to its default at a program's start, so the runner sets nothing. The
+handler is the tree's first `unsafe` block outside its tests: no dependency of
+the tree sets a signal's disposition by a safe call ahead of a runtime, and
+adding one for this call was declined.
+
+**What would change it:** a tokio whose builder returns the refusal of a thread
+as an error, or whose refusal reads in other words, which the case of
+`tests/stack/threads.rs` shows; a library whose stop needs no thread, or one
+that asks for a thread ahead of its drain's end; a dependency that sets a
+signal's disposition safely; or a command that must inherit an ignore of
+SIGXFSZ.

@@ -1548,6 +1548,23 @@ fn a_command_ended_by_a_signal_is_a_failure_also_with_evidence() {
     assert!(failure.evidence_written);
 }
 
+/// A command that the runner starts meets the signal of a limit of a file's size at its default,
+/// also where the process that starts it has set that signal aside as the binary does at its start:
+/// this process calls the binary's own function, and a command that writes a byte past its own
+/// limit of 0 (`ulimit -f 0`) ends by SIGXFSZ, with no status. The disposition is the whole test
+/// program's from here on, and no other case rests on the signal's default in this process: each
+/// other command meets it at its default as this one does. Rejects a binary that ignores the
+/// signal, since a started command inherits an ignore: its write then fails and it runs on.
+#[test]
+fn a_command_past_its_own_limit_of_a_files_size_ends_by_the_signal() {
+    factory_runtime::lines::take_file_size_signal();
+    let dir = TempDir::new();
+    let script = r#"ulimit -f 0; printf x >"${1%/*}/target"; exit 7"#;
+    let failure = failure(run(&words(script), "# Write\n", dir.path()));
+    let ended = (failure.status.signal(), failure.status.code());
+    assert_eq!(ended, (Some(Signal::XFSZ.as_raw()), None));
+}
+
 #[test]
 fn a_relative_directory_gives_absolute_paths() {
     let dir = TempDir::new();

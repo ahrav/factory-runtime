@@ -1374,13 +1374,19 @@ fn an_out_that_spells_a_staging_name_is_refused_ahead_of_any_connection() {
 }
 
 /// A command whose runtime does not start ends at the status that part 6 of the contract gives
-/// its form: a call for help at 0, a misuse at 2, a `request` "at status 3 in every other case
-/// that is no success", and "every other failure of `worker` and `answer`" at status 1. Two
+/// its form: a call for help at 0, a misuse at 2, and each other form where it ends when no
+/// connection to the server was made, `request`, `transfer`, `record` and `allocate` at 3 and the
+/// others, of which three stand here, at 1, by one line. Three
 /// worlds stop the runtime at its start: its worker threads set to 0, as
-/// `next_starts_no_runtime` of `tests/checkpoint.rs` sets them, and a limit of 4 open files, the
-/// three streams and one more, at which the runtime gets no handle for its events. Each
+/// `next_starts_no_runtime` of `tests/checkpoint.rs` sets them; a limit of 4 open files, the
+/// three streams and one more, at which the runtime gets no handle for its events; and a limit of
+/// 512 processes under 2,048 worker threads, at which some threads start ahead of the one that the
+/// host refuses, where it binds the caller. In a fourth the runtime starts and no server listens.
+/// Each
 /// expected status is written here from the contract. Rejects a command that is dispatched on a
-/// runtime whose start panics, which ends at 101, a status that the contract gives no command.
+/// runtime whose start panics, which ends at 101, a status that the contract gives no command, or
+/// waits for good for the threads that did start; a `transfer`, a `record` or an `allocate` that
+/// ends at 1; and a status for a runtime that did not start apart from the one for no connection.
 #[test]
 fn a_command_whose_runtime_does_not_start_ends_at_its_forms_status() {
     let (_dir, file) = request(r#""result.json""#, r#""result.json""#);
@@ -1389,15 +1395,25 @@ fn a_command_whose_runtime_does_not_start_ends_at_its_forms_status() {
         .and_then(|listener| listener.local_addr())
         .expect("a free port")
         .to_string();
-    let forms: [(&[&str], i32); 5] = [
+    let limits = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/docs/contract/v0/limits/accepted/an-empty-list.json"
+    );
+    let id = "dashboard-update-1";
+    let forms: [(&[&str], i32); 10] = [
         (&["--help"], 0),
         (&["deliver"], 2),
+        (&["updates", "--prefix", "a b"], 2),
         (&["request", &file], 3),
         (
-            &["answer", "--request", "dashboard-update-1", "--as", "ada"],
-            1,
+            &["transfer", "--request", id, "--to", "kai", "--expect", "1"],
+            3,
         ),
+        (&["record", "--request", id, "--out", "-"], 3),
+        (&["allocate", "--file", limits, "--expect", "0"], 3),
+        (&["answer", "--request", id, "--as", "ada"], 1),
         (&["worker", "--apply", "sh a", "--verify", "sh v"], 1),
+        (&["kit", "notify", "campaign-1", "kit-1"], 1),
     ];
     let binary = env!("CARGO_BIN_EXE_factory-runtime");
     let mut found = Vec::new();
@@ -1408,13 +1424,26 @@ fn a_command_whose_runtime_does_not_start_ends_at_its_forms_status() {
         no_handle
             .args(["-c", r#"ulimit -n 4 && exec "$@""#, "sh", binary])
             .args(args);
-        for (world, mut command) in [("no worker thread", no_threads), ("4 files", no_handle)] {
+        let mut no_further_thread = Command::new("timeout");
+        no_further_thread
+            .args(["-s", "KILL", "20", "prlimit", "--nproc=512", binary])
+            .args(args)
+            .env("TOKIO_WORKER_THREADS", "2048");
+        let mut no_server = Command::new(binary);
+        no_server.args(args);
+        for (world, mut command) in [
+            ("no worker thread", no_threads),
+            ("4 files", no_handle),
+            ("512 processes", no_further_thread),
+            ("no server", no_server),
+        ] {
             command
                 .env("TEMPORAL_ADDRESS", &address)
                 .env("TEMPORAL_NAMESPACE", "default");
             let output = command.output().expect("run the binary");
-            if output.status.code() != Some(status) {
-                let stderr = String::from_utf8_lossy(&output.stderr);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let one_line = stderr.lines().count() == 1 && stderr.starts_with("factory-runtime: ");
+            if output.status.code() != Some(status) || matches!(status, 1 | 3) && !one_line {
                 let first = stderr.lines().find(|line| !line.is_empty());
                 found.push(format!(
                     "{args:?} with {world}: expected status {status}, found {:?}: {}",

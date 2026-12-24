@@ -2,11 +2,14 @@
 //! their own, so that a stream that takes no byte holds back neither the worker's start, nor an
 //! activity's report, nor the stop.
 
+use std::ffi::c_int;
 use std::io::{self, Write};
 use std::sync::mpsc::{self, SyncSender};
 use std::sync::OnceLock;
 use std::thread;
 use std::time::Duration;
+
+use rustix::process::Signal;
 
 use crate::update::shown;
 
@@ -21,6 +24,27 @@ enum Said {
 
 /// The way to the thread, once [`open`] started it.
 static SAID: OnceLock<SyncSender<Said>> = OnceLock::new();
+
+/// Takes SIGXFSZ, by which the system ends a process that writes past its limit of a file's size,
+/// with a handler that does nothing, so that such a write returns its error as any refused write
+/// does. `main` calls it first, ahead of its first line and of every thread. A command that the
+/// process starts has the signal at its default, since a program's start resets a caught signal
+/// and keeps an ignored one.
+pub fn take_file_size_signal() {
+    extern "C" fn nothing(_: c_int) {}
+    extern "C" {
+        fn signal(signal: c_int, handler: extern "C" fn(c_int)) -> usize;
+    }
+    // SAFETY: the declaration is the C library's `signal`, whose handler is a function of one
+    // `int` and whose return, the former disposition, is of a pointer's size. The handler is a
+    // function of the program, so it stands for the process's life, and it reads and writes
+    // nothing, so it is safe at any moment at which a signal can interrupt a thread. The call
+    // changes the disposition of this signal alone and is safe from any thread. It has no error
+    // for a signal that exists and can be caught, and one would leave the default in place. In
+    // the binary it is the first statement of `main`, so the handler stands ahead of the first
+    // thread's start and of the first line, and nothing else there sets this signal's disposition.
+    unsafe { signal(Signal::XFSZ.as_raw(), nothing) };
+}
 
 /// Starts the thread that writes the process's lines on its standard error. The worker calls it
 /// once, ahead of its first line; in a process that does not, [`say`] writes nothing.

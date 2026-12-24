@@ -288,7 +288,8 @@ async fn an_install_that_no_thread_started_runs_no_applier_behind_its_failure() 
 /// waits for the activities it runs and ends at status 0." The case lowers the worker's own soft
 /// `RLIMIT_NPROC` once the worker has said that it serves, and sends SIGTERM. The expected
 /// status is the contract's. Rejects a worker whose stop needs a new thread and panics where the
-/// host refuses one, which ends at 101 behind its line of the stop. Where the limit binds
+/// host refuses one, which ends at 101 behind its line of the stop, and one that catches the panic
+/// and prints its text or a line for each of its rooms. Where the limit binds
 /// nothing, as for root, the worker ends at 0 and the case shows nothing.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
@@ -310,5 +311,10 @@ async fn a_worker_stopped_while_its_host_has_no_process_id_left_ends_at_status_0
         ended.code(),
         Some(0),
         "the worker ended with {ended}: {said}"
+    );
+    let refused = said.matches("the host refused the worker a thread").count();
+    assert!(
+        refused <= 1 && !said.contains("panicked at"),
+        "more than one line of the thread refused: {said}"
     );
 }

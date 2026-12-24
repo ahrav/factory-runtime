@@ -61,12 +61,12 @@ pub(super) fn run(args: &[&str]) -> Result<ExitCode, String> {
         ["worker", root, verify] => {
             let (root, verify) = (Path::new(root), Path::new(verify));
             deployment::validate_worker(root, verify).map_err(fault)?;
-            return serve(worker(root, verify));
+            return serve("kit", worker(root, verify));
         }
         ["notify", campaign, kit] => {
             let key = subscription(campaign, kit);
             key.validate().map_err(fault)?;
-            return serve(async {
+            return serve("kit", async {
                 let (_, client) = connect().await?;
                 workflow::notify(&client, key)
                     .await
@@ -81,7 +81,7 @@ pub(super) fn run(args: &[&str]) -> Result<ExitCode, String> {
         ["deliver", root, tree, file] => {
             let results = deployment::distribute(Path::new(root), Path::new(tree), Path::new(file))
                 .map_err(fault)?;
-            return serve(wake_subscribers(results));
+            return serve("kit", wake_subscribers(results));
         }
         ["publish", root, campaign, kit, file] => {
             deployment::publish(

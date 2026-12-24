@@ -11,9 +11,12 @@ use std::fs::{self, File};
 use std::future::Future;
 use std::io::{self, ErrorKind, Write};
 use std::os::unix::fs::OpenOptionsExt;
+use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::pin::pin;
 use std::process::ExitCode;
+use std::sync::Once;
+use std::thread;
 use std::time::{Duration, SystemTime};
 
 use factory_runtime::allocation::record::read_back;
@@ -33,6 +36,7 @@ use factory_runtime::workflow::{
     self, Activities, Allocation, Change, Input, TargetUpdate, Transfer, Transferred,
     ACTIVITY_TIMEOUT, ALLOCATION_QUEUE, HEARTBEAT_INTERVAL, TASK_QUEUE,
 };
+use futures::future::LocalBoxFuture;
 use futures::{stream, FutureExt, Stream, StreamExt, TryFutureExt, TryStreamExt};
 use temporalio_client::errors::{
     WorkflowGetResultError, WorkflowInteractionError, WorkflowQueryError, WorkflowStartError,
@@ -219,6 +223,7 @@ fn version(commit: Option<&str>) -> String {
 }
 
 fn main() -> ExitCode {
+    lines::take_file_size_signal();
     let Some(args) = std::env::args_os()
         .skip(1)
         .map(|arg| arg.into_string().ok())
@@ -227,7 +232,6 @@ fn main() -> ExitCode {
         return refuse_usage("an argument is not UTF-8 text");
     };
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    // Local commands need no Tokio runtime. TOKIO_WORKER_THREADS=0 would panic at startup.
     let ran = match args.as_slice() {
         ["--version"] => {
             say(
@@ -245,7 +249,7 @@ fn main() -> ExitCode {
         },
         ["--version", ..] => return refuse_usage(&usage_fault(&args)),
         ["kit", rest @ ..] => kit_commands::run(rest),
-        _ => serve(commands(&args)),
+        _ => commands(&args),
     };
     match ran {
         Ok(code) => code,
@@ -253,67 +257,97 @@ fn main() -> ExitCode {
     }
 }
 
-/// Runs a command on a runtime that it ends waiting no longer than
+/// Runs `work` of the command `command` on a runtime that it ends waiting no longer than
 /// `SHUTDOWN_TIMEOUT` for its blocking threads, so a host lookup that hangs keeps no command alive
 /// past the end it has printed, and the threads that end at once have ended ahead of the process.
-fn serve(command: impl Future<Output = Result<ExitCode, String>>) -> Result<ExitCode, String> {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
+/// Where the runtime does not start, `work` does not run, and the command ends by one line at the
+/// status that it has where no connection to the server was made.
+fn serve(
+    command: &str,
+    work: impl Future<Output = Result<ExitCode, String>>,
+) -> Result<ExitCode, String> {
+    let status = unconnected(command);
+    let line = |why: &str| shown(&format!("the command's runtime did not start: {why}"));
+    // The builder panics on a count of worker threads that it refuses, and where the host refuses
+    // it a thread. Behind a thread that did start that panic's unwind waits for the thread's end,
+    // which never comes, so the hook ends the command ahead of the unwind.
+    let standing = panic::take_hook();
+    panic::set_hook(Box::new(move |panic| {
+        let why = panic.payload_as_str().unwrap_or("its start panicked");
+        finish((status, Some(line(why))));
+        std::process::exit(status.into())
+    }));
+    let built = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
-        .build()
-        .expect("build the runtime");
-    let ran = runtime.block_on(command);
+        .build();
+    panic::set_hook(standing);
+    let runtime = match built {
+        Ok(runtime) => runtime,
+        Err(e) => return Ok(finish((status, Some(line(&e.to_string()))))),
+    };
+    let ran = runtime.block_on(work);
     runtime.shutdown_timeout(SHUTDOWN_TIMEOUT);
     ran
 }
 
-/// Runs one command on the runtime, with the call for help and the usage's refusal.
-async fn commands(args: &[&str]) -> Result<ExitCode, String> {
+/// The status of `command` where no connection to the server was made (part 6 of the contract).
+fn unconnected(command: &str) -> u8 {
+    match command {
+        "request" | "transfer" | "record" | "allocate" => NO_OUTCOME,
+        _ => 1,
+    }
+}
+
+/// Runs one command on a runtime, by [`serve`], with the call for help and the usage's refusal
+/// answered ahead of it.
+fn commands(args: &[&str]) -> Result<ExitCode, String> {
     let version = |n: &str| n.parse::<u64>().ok();
-    match (args, args.last().and_then(|n| version(n))) {
+    let work: LocalBoxFuture<_> = match (args, args.last().and_then(|n| version(n))) {
         (["--help" | "-h" | "help"], _) => {
             say(io::stdout(), USAGE);
-            Ok(ExitCode::SUCCESS)
+            return Ok(ExitCode::SUCCESS);
         }
         (
             ["worker", "--apply", apply, "--verify", verify]
             | ["worker", "--verify", verify, "--apply", apply],
             _,
-        ) => worker(apply, verify, None).await,
+        ) => Box::pin(worker(apply, verify, None)),
         (
             ["worker", "--apply", apply, "--verify", verify, "--holders", holders]
             | ["worker", "--verify", verify, "--apply", apply, "--holders", holders],
             _,
-        ) => worker(apply, verify, Some(Path::new(holders))).await,
+        ) => Box::pin(worker(apply, verify, Some(Path::new(holders)))),
         // A call for help behind `request` is a misuse, as behind each other command: a request
         // file of that name is named by a path, as `./--help`.
-        (["request", "--help" | "-h"], _) => Ok(refuse_usage(&usage_fault(args))),
-        (["request", file], _) => request(Path::new(file)).await,
+        (["request", "--help" | "-h"], _) => return Ok(refuse_usage(&usage_fault(args))),
+        (["request", file], _) => Box::pin(request(Path::new(file))),
         (
             ["answer", "--request", id, "--as", name] | ["answer", "--as", name, "--request", id],
             _,
-        ) => answer(id, name, None).await,
+        ) => Box::pin(answer(id, name, None)),
         (
             ["answer", "--request", id, "--as", name, "--authority", _]
             | ["answer", "--as", name, "--request", id, "--authority", _],
             Some(n),
-        ) => answer(id, name, Some(n)).await,
+        ) => Box::pin(answer(id, name, Some(n))),
         (["transfer", "--request", id, "--to", name, "--expect", _], Some(n)) => {
-            transfer(id, name, n).await
+            Box::pin(transfer(id, name, n))
         }
-        (["record", "--request", id, "--out", out], _) => record(id, Path::new(out)).await,
-        (["export", "--request", id, "--to", to], _) => export(id, Path::new(to)).await,
-        (["resume", "--from", dir], _) => resume(Path::new(dir)).await,
+        (["record", "--request", id, "--out", out], _) => Box::pin(record(id, Path::new(out))),
+        (["export", "--request", id, "--to", to], _) => Box::pin(export(id, Path::new(to))),
+        (["resume", "--from", dir], _) => Box::pin(resume(Path::new(dir))),
         (["allocate", "--file", file, "--expect", _], Some(n)) => {
-            allocate(Path::new(file), n).await
+            Box::pin(allocate(Path::new(file), n))
         }
-        (["allocation", "--out", out], _) => allocation(Path::new(out)).await,
-        (["updates"], _) => updates(None).await,
+        (["allocation", "--out", out], _) => Box::pin(allocation(Path::new(out))),
+        (["updates"], _) => Box::pin(updates(None)),
         (["updates", "--prefix", prefix], _) => match check_id("prefix", prefix) {
-            Ok(()) => updates(Some(prefix)).await,
-            Err(e) => Ok(refuse_usage(&format!("--prefix: {e}"))),
+            Ok(()) => Box::pin(updates(Some(prefix))),
+            Err(e) => return Ok(refuse_usage(&format!("--prefix: {e}"))),
         },
-        (other, _) => Ok(refuse_usage(&usage_fault(other))),
-    }
+        (other, _) => return Ok(refuse_usage(&usage_fault(other))),
+    };
+    serve(args[0], work)
 }
 
 /// Prints `message` and ends the failed `command`: `request` at `NO_OUTCOME`, since no outcome of
@@ -386,6 +420,15 @@ async fn worker_connection() -> Result<(Target, Client, impl Future<Output = ()>
             _ = interrupt.recv() => {}
             _ = hangup.recv() => {}
         }
+        // The library's stop takes a thread of the runtime's pool from this one, and where the
+        // host refuses it the call panics: `run_to_end` catches that panic and says it by a line.
+        let (standing, here) = (panic::take_hook(), thread::current().id());
+        panic::set_hook(Box::new(move |panic| {
+            let refused = panic.payload_as_str().is_some_and(no_thread);
+            if !refused || thread::current().id() != here {
+                standing(panic);
+            }
+        }));
     };
     Ok((target, client, stop))
 }
@@ -538,7 +581,10 @@ fn worker_exit(ran: Result<(), WorkerRunError>) -> ExitCode {
 
 /// Runs `worker` to its own end or, once `stop` comes, through its drain. Not by the library's
 /// `run_until`, which awaits an end that never comes behind a failed run: such a worker is asked
-/// for its shutdown alone, so that it takes no task that nothing would run.
+/// for its shutdown alone, so that it takes no task that nothing would run. A panic of the run
+/// fails it, but for the one of a thread that the host refuses: a run asks the pool for one only
+/// in the last step of its shutdown, behind the end of its polls and of its tasks, so its drain
+/// has completed, and one line says it for all the workers of the process.
 async fn run_to_end(mut worker: Worker, stop: impl Future) -> Result<(), WorkerRunError> {
     let shut_down = worker.shutdown_handle();
     let drained = async {
@@ -546,8 +592,31 @@ async fn run_to_end(mut worker: Worker, stop: impl Future) -> Result<(), WorkerR
         shut_down();
         std::future::pending().await
     };
-    let ended = tokio::select! { ended = worker.run() => ended, never = drained => never };
+    let run = AssertUnwindSafe(worker.run()).catch_unwind();
+    let ended = tokio::select! { ended = run => ended, never = drained => never };
+    let ended = ended.unwrap_or_else(|panic| match panic.downcast_ref::<String>() {
+        Some(why) if no_thread(why) => {
+            static SAID: Once = Once::new();
+            SAID.call_once(|| {
+                lines::say(&format!(
+                    "the host refused the worker a thread for the last step of its stop, behind \
+                     the end of its tasks: {why}"
+                ));
+            });
+            Ok(())
+        }
+        _ => Err(WorkerRunError::Fatal {
+            message: "a run of the library's worker panicked".to_owned(),
+            source: "the panic's own message stands on standard error".into(),
+        }),
+    });
     ended.inspect_err(|_| shut_down())
+}
+
+/// Whether `panic`, a panic's message, is tokio's of a pool for blocking work that has no thread
+/// and that the host refuses one.
+fn no_thread(panic: &str) -> bool {
+    panic.starts_with("OS can't spawn worker thread: ")
 }
 
 /// Runs the duties' worker and the allocation's to the end of both, and returns the duties' end,
