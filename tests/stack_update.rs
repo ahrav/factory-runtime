@@ -643,8 +643,9 @@ fn version() -> String {
 }
 
 /// The worker's line at the signal that stops it, on its standard error.
-const STOPS: &str = "factory-runtime: the worker stops: it takes no new task and waits for the \
-                     commands it runs, each of which it stops at its 60 seconds\n";
+const STOPS: &str = "factory-runtime: the worker stops: it polls for no new task, runs one that a \
+                     poll standing at the signal still hands it, and waits for the commands it \
+                     runs, each of which it stops at its attempt's limit of 60 seconds\n";
 
 /// The log `name` of a process that ran in `dir`: its standard error, or with the name
 /// `<process>.out` its standard output.
@@ -854,8 +855,9 @@ async fn the_whole_run_completes_behind_the_owners_one_answer() {
     // update.
     let took = "request dashboard-update-1: the server took the answer of ada; it counts where \
                 ada is the duty's present holder at the first version that it held and its \
-                assignment is open when a worker's task reads it, and the result's answered_by \
-                names whose answer counted\n";
+                assignment is open when a worker's task reads it, and then starts an application \
+                unless a transfer that the same task reads behind it takes the duty first; the \
+                result's answered_by names whose answer counted last\n";
     assert_eq!(case.out("answer-ada"), took);
     let ended = format!(
         "factory-runtime: no answer was delivered to request {id}: the namespace {} holds no \
@@ -991,7 +993,9 @@ async fn a_command_in_a_namespace_the_server_does_not_hold_ends_with_the_namespa
 
 /// A request whose file its owner keeps at mode 600, on a worker and a `record` that both run at
 /// umask 022: the owner's instruction with its two directories, and a record written where none
-/// stood, take the request file's bits, by hand 600 for a file and 700 for a directory. Rejects
+/// stood, take the request file's bits, by hand 600 for a file and 700 for a directory, and no
+/// set-ID or sticky bit but the set-group-ID bit that a directory takes from the one above it.
+/// Rejects
 /// an assignment or a new record left at the umask's mode, 644 and 755 there (issue #83).
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
@@ -1008,9 +1012,10 @@ async fn an_owner_only_request_leaves_an_owner_only_assignment_and_record() {
     case.wait_for(laid, until).await;
     let (status, _) = case.record(id, "record.json", until).await;
     assert!(status.success(), "record ended with {status}");
-    let mode = |name: &str| fs::metadata(case.path(name)).expect(name).mode() & 0o777;
+    let mode = |name: &str| fs::metadata(case.path(name)).expect(name).mode() & 0o7777;
     let modes = ["assignments", "assignments/ada", laid, "record.json"].map(mode);
-    assert_eq!(modes, [0o700, 0o700, 0o600, 0o600]);
+    let group = mode(".") & 0o2000;
+    assert_eq!(modes, [0o700 | group, 0o700 | group, 0o600, 0o600]);
 }
 
 /// Case 2, the lead stopped ahead of its answer: nobody answers in the owner's name by the
@@ -2050,14 +2055,22 @@ async fn a_request_one_byte_above_the_texts_bound_is_refused_ahead_of_any_start(
 
 /// A quote-dense request of exactly the text's bound, each quote spelled `\"` in the file, is
 /// held, answered and closed on the stack: the record reads out while it is held and behind its
-/// result, each read-out holding the request's text as filed, `request` gets its reply at status
-/// 0, and the target holds the change once. Rejects a bound at which the reply's input or the
-/// record's read-out is larger than one payload, and a read-out that carries another text.
+/// result, each read-out holding the request's text as filed with its state, `held` and `closed`,
+/// and the second the result as its file holds it; `request` gets its reply at status 0, and the
+/// target holds the change once, whole, behind what stood there. Rejects a bound at which the
+/// reply's input or the
+/// record's read-out is larger than one payload, a read-out that carries another text or none of
+/// the result, and an applier that writes the change short beside its marker.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_quote_dense_request_at_the_texts_bound_gets_its_reply() {
     let id = "text-at-bound";
-    let text = quote_dense(&request(id, 20, 120));
+    // The held read can take its 15 seconds on a slow host, ahead of the owner's answer.
+    let short = request(id, 60, 120);
+    let room = TEXT_BOUND - short.replace(CHANGE, "").len();
+    let change = format!("{}{}", "x".repeat(room % 2), r#"\""#.repeat(room / 2));
+    let text = short.replace(CHANGE, &change);
+    assert_eq!(text.len(), TEXT_BOUND);
     let case = Case::new(Some(&text), None).await;
     let (_, deadline) = case.deadlines();
     let (mut request, started, _) = case.request();
@@ -2070,12 +2083,13 @@ async fn a_quote_dense_request_at_the_texts_bound_gets_its_reply() {
             carried == Some(text.as_str()),
             "the read-out {when} holds another text"
         );
+        out
     };
     case.wait_for(&format!("assignments/ada/{id}.md"), until)
         .await;
     let (held, out) = case.record(id, "held.json", until).await;
     assert!(held.success(), "record ended with {held} while held");
-    carries(out, "while held");
+    assert_eq!(carries(out, "while held")["state"], "held");
     assert!(case.answer(id, "ada", until).await.success());
     let status = request.wait(until).await;
     assert!(status.success(), "request ended with {status}");
@@ -2084,11 +2098,17 @@ async fn a_quote_dense_request_at_the_texts_bound_gets_its_reply() {
     assert_eq!(result.answered_by.as_deref(), Some("ada"));
     let (closed, out) = case.record(id, "closed.json", until).await;
     assert!(closed.success(), "record ended with {closed} once closed");
-    carries(out, "once closed");
-    let marker = format!(" (request {id})");
-    let board = case.dashboard();
-    let lines = board.lines().filter(|line| line.ends_with(&marker)).count();
-    assert_eq!(lines, 1, "the target holds the change other than once");
+    let read = carries(out, "once closed");
+    assert_eq!(read["state"], "closed");
+    let replied = fs::read_to_string(case.path("result.json")).expect("read the result");
+    let replied: serde_json::Value = serde_json::from_str(&replied).expect("one JSON object");
+    assert_eq!(read["result"], replied);
+    let change = change.replace(r#"\""#, "\"");
+    let expected = format!("{DASHBOARD}- {change} (request {id})\n");
+    assert!(
+        case.dashboard() == expected,
+        "the target holds the change other than once, whole"
+    );
 }
 
 /// The request `short` with quote characters for its change, each `\"` in the file, up to the

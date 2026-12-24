@@ -27,11 +27,16 @@
 //! leaves the duty moving, with nothing started under its version, until the request's deadline
 //! fails it, unless a transfer or the handoff takes a further version first.
 //!
-//! Each install, application and read of the verifier is one entry of the record, one engine
+//! Each install, application and read of the verifier is one entry of the record, at most one engine
 //! attempt, and the record counts them (D5): [`ATTEMPTS`] of each kind under a version, a read
 //! counted behind the latest application. An entry ends once: `completed`, `refused` or
 //! `failed` by the runner's report, or `unknown` where no report came, its bound passed, its
-//! heartbeat missed, or the duty moved or ended while it was open; a later end counts for
+//! heartbeat missed, or the duty moved or ended while it was open, where the workflow cannot read
+//! its report's details, and where its report tells no
+//! end of its command's group: a run stopped at its limit or at its output's bound, or lost, and
+//! an application whose
+//! signal to that group was refused at its end, but for one that ended at status 3 with evidence,
+//! which stays `refused`; a later end counts for
 //! nothing. Behind an application that ended `failed` or `unknown`, the next action on the
 //! target, once no install is due, is a read: one that states the change present completes the
 //! update, one that states it absent alone lets a further application start, and an
@@ -54,7 +59,8 @@
 //!
 //! The record says why a closed duty failed by its entries, with no field for a cause: each
 //! laying that ended, its file laid or not, and a resolution that found no holder stand in
-//! `instructions`, a failed one with the reason its end brought. A laying that the engine tries
+//! `instructions`, a failed one with the reason its end brought. An address that no end has
+//! resolved at the deadline leaves no entry. A laying that the engine tries
 //! to its bound ends in the task that reads that bound's deadline: the last error of its tries,
 //! where the engine's end of them came ahead of that task or in it, gives the reason, else the
 //! reason is that the deadline came ahead of its end. A cancel request over a laying lists it the
@@ -575,9 +581,9 @@ struct Answer {
     reason: Option<String>,
 }
 
-/// An install, an application or a read the record opened, which the driver starts as one
-/// engine attempt. Its `outcome` reads `open`, `completed`, `failed`, `refused`, or `unknown`,
-/// with the `reason` no report came; `found` states what a read stated of the change and, on an
+/// An install, an application or a read that the record opened. Its `outcome` reads `open`,
+/// `completed`, `failed`, `refused`, or `unknown`,
+/// with the `reason` its end is not known; `found` states what a read stated of the change and, on an
 /// application, what the read behind it found.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -862,7 +868,8 @@ impl Record {
     /// byte for byte, else `text` is refused with the line and the member where the two first
     /// differ. Beside that comparison it refuses a text that is not one JSON object of `version`
     /// 0, a member or an entry's field of another name, a word or a moment of another form, or a
-    /// request its reader refuses, and it holds the entries to one another, each refusal by its
+    /// request its reader refuses, or one with the member `left_out`, whose lists are not whole,
+    /// and it holds the entries to one another, each refusal by its
     /// field, as `docs/MIGRATION.md` states them one by one: `versions` to the first holding and
     /// then the next number by a transfer to a name that a transfer takes, by the duty's
     /// deadline to the successor, by a resume to the same holder, or, last, by the close with no
@@ -898,6 +905,11 @@ impl Record {
     /// whether a version by the deadline stands. And every moment comes back to the millisecond.
     pub fn read_in(text: &str) -> Result<Record, FormatError> {
         let mut fields = Fields::parse(text.as_bytes())?;
+        if fields.take::<Value>("left_out")?.is_some() {
+            let problem = "a checkpoint needs the whole record, and this read-out leaves out the \
+                           oldest entries of its lists to stand under its cap";
+            return Err(refuse("left_out", problem));
+        }
         let request = Request::parse(fields.require("request")?)
             .map_err(|e| refuse("request", e.to_string()))?;
         let Moment(accepted_at) = fields.require("accepted_at")?;
@@ -1594,6 +1606,75 @@ impl Record {
     /// (D1), with a line's end behind it. A field that holds nothing is left out. The text is a
     /// function of the record alone, so two read-outs of one record are equal byte for byte.
     pub fn read_out(&self) -> String {
+        self.read_out_behind([0; 4])
+    }
+
+    /// [`Record::read_out`] held to an answer of `cap` bytes, by [`encoded`]: the whole read-out
+    /// where it holds no more. Else the lists `versions`, `instructions`, `answers` and `actions`
+    /// leave out their oldest entries, one at a time from the list whose kept entries hold the
+    /// most bytes, until the answer holds no more than `cap`; the member `left_out` names the
+    /// count each of them left out, and every other member is whole. A list may keep no entry.
+    /// Where the other members alone hold more, every entry is left out and the text is above
+    /// `cap`. The text is a function of the record and `cap`.
+    pub fn read_out_within(&self, cap: usize) -> String {
+        /// The lists in the order of [`LeftOut`].
+        const LISTS: [&str; 4] = ["versions", "instructions", "answers", "actions"];
+        /// `left_out` adds 24 bytes to an answer for its opening and closing lines combined. Each
+        /// positive count adds 13 bytes plus the length of the list's name and the count's digits.
+        fn named(left: [usize; 4]) -> usize {
+            let counts = LISTS.iter().zip(left).filter(|(_, count)| *count > 0);
+            let line = |(list, count): (&&str, usize)| list.len() + count.to_string().len() + 13;
+            24 + counts.map(line).sum::<usize>()
+        }
+        /// The bytes each entry of a list takes of an answer: its lines, each four spaces in, and
+        /// the comma and the escaped line's end behind them.
+        fn sizes<T: Serialize>(entries: &[T]) -> Vec<usize> {
+            let size = |entry| {
+                let text = serde_json::to_string_pretty(entry).unwrap_or_default();
+                encoded(&text) - 2 + 4 * text.lines().count() + 3
+            };
+            entries.iter().map(size).collect()
+        }
+        let whole = self.read_out();
+        let mut bytes = encoded(&whole);
+        if bytes <= cap {
+            return whole;
+        }
+        let entries = [
+            sizes(&self.versions),
+            sizes(&self.instructions),
+            sizes(&self.answers),
+            sizes(&self.actions),
+        ];
+        let mut held = entries.each_ref().map(|list| list.iter().sum::<usize>());
+        let mut left = [0; 4];
+        while bytes + named(left) > cap {
+            let heaviest = (0..4).max_by_key(|n| held[*n]).unwrap_or_default();
+            let Some(oldest) = entries[heaviest].get(left[heaviest]) else {
+                break;
+            };
+            left[heaviest] += 1;
+            held[heaviest] -= oldest;
+            bytes -= oldest;
+            if left[heaviest] == entries[heaviest].len() {
+                // An emptied list also loses its opening and closing lines: 17 bytes plus its
+                // name, less the comma that `sizes` counted for its last entry.
+                bytes -= LISTS[heaviest].len() + 16;
+            }
+        }
+        self.read_out_behind(left)
+    }
+
+    /// The read-out whose lists `versions`, `instructions`, `answers` and `actions` leave out
+    /// their first entries, `left` of each in that order.
+    fn read_out_behind(&self, left: [usize; 4]) -> String {
+        let [versions, instructions, answers, actions] = left;
+        let left_out = LeftOut {
+            versions,
+            instructions,
+            answers,
+            actions,
+        };
         let out = ReadOut {
             version: VERSION,
             request: self.request.file(),
@@ -1601,13 +1682,14 @@ impl Record {
             state: self.state(),
             holder: self.holder.as_deref(),
             authority_version: self.version(),
-            versions: &self.versions,
+            left_out: (left != [0; 4]).then_some(left_out),
+            versions: &self.versions[versions..],
             successor: self.successor.as_deref(),
             target_revision: self.target_revision(),
             open: open(self).iter().map(|a| self.opening(a)).collect(),
-            instructions: &self.instructions,
-            answers: &self.answers,
-            actions: &self.actions,
+            instructions: &self.instructions[instructions..],
+            answers: &self.answers[answers..],
+            actions: &self.actions[actions..],
             result: match (&self.result, self.replied) {
                 (Some(ended), Some(true)) => {
                     let answered_by = self.answered_by.clone();
@@ -2600,7 +2682,7 @@ fn stood(versions: &[Version], at: SystemTime) -> impl Iterator<Item = &Version>
     versions.iter().enumerate().filter(standing).map(|(_, v)| v)
 }
 
-/// The read-out's object, in the order of D1's table.
+/// The read-out's object, in the order of D1's table, with [`LeftOut`] ahead of the lists.
 #[derive(Serialize)]
 struct ReadOut<'a> {
     version: u64,
@@ -2610,6 +2692,8 @@ struct ReadOut<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     holder: Option<&'a str>,
     authority_version: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    left_out: Option<LeftOut>,
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     versions: &'a [Version],
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2626,6 +2710,29 @@ struct ReadOut<'a> {
     actions: &'a [Action],
     #[serde(skip_serializing_if = "Option::is_none")]
     result: Option<UpdateResult>,
+}
+
+/// How many entries, its oldest, each list of a read-out leaves out to stand under the cap on its
+/// answer; a list that leaves out none is not named.
+#[derive(Serialize)]
+struct LeftOut {
+    #[serde(skip_serializing_if = "none")]
+    versions: usize,
+    #[serde(skip_serializing_if = "none")]
+    instructions: usize,
+    #[serde(skip_serializing_if = "none")]
+    answers: usize,
+    #[serde(skip_serializing_if = "none")]
+    actions: usize,
+}
+
+fn none(count: &usize) -> bool {
+    *count == 0
+}
+
+/// How many bytes the read-out `text` holds as a query's answer carries it, one JSON string.
+pub(crate) fn encoded(text: &str) -> usize {
+    serde_json::to_string(text).map_or(usize::MAX, |answer| answer.len())
 }
 
 /// The request that the read-out `text` carries in its field `request`, by the request's one
@@ -2928,7 +3035,9 @@ pub fn safe_pause(record: &Record) -> Result<(), String> {
 /// ahead of that deadline, with their last error; an end behind it counts for nothing. Last, as the
 /// driver's step that starts what the record
 /// names, it opens the action that is due, so an entry stands only for an action the driver
-/// starts: a transfer or the duty's end in the task of an answer that made an application due
+/// starts, but where a later step of this task ends the entry first, as a further version does an
+/// install's: such an entry ends `unknown` and is never started. A transfer or the duty's end in the
+/// task of an answer that made an application due
 /// finds no entry of it (panel finding C21).
 ///
 /// The events reached the task from outside it: answers, transfers, and each end, once, of what
