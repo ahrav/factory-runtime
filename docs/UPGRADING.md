@@ -380,15 +380,19 @@ From the present build to the next one:
    namespace's description at the server shows the key as the capability
    `workerPollCompleteOnShutdown`, which the factory reads again behind this step, ahead of the next
    workers' start; a worker says nothing of a server that lacks it.
-5. The workers of the next build start, as the README starts one:
+5. The next build's program is chosen ahead of its first worker. Both builds answer to the name
+   `factory-runtime` and, between two releases, to one version, so a bare name starts whichever
+   program stands first on the `PATH`. The factory puts the next build's program first there for the
+   worker's launcher and for each caller, or has each call it by its path. `--version`, where the
+   build has it, and the worker's line at its start give the commit where the build was given one;
+   two builds of one version with no commit print the same word, so the word alone proves no change
+   of build. In each launcher's and caller's own environment the factory compares the file that the
+   name resolves to with the next build's program. Then the workers of the next build start, as the
+   README starts one:
 
        factory-runtime worker --apply "sh apply.sh" --verify "sh verify.sh"
 
-   Both builds answer to the name `factory-runtime` and, between two releases, to one version, so
-   this line starts whichever program stands first on the `PATH`. The factory puts the next build's
-   program first there for each caller, or replaces the program where it stands; `--version` and the
-   worker's line at its start name the build that a caller reaches, by its commit where it was given
-   one. Each command of an update and of the allocation moves to the next build with the workers,
+   Each command of an update and of the allocation moves to the next build with the workers,
    nine beside `worker`: `request`, `answer`, `transfer`, `record`, `export`, `next`, `allocate`,
    `allocation` and `updates`; and so do each other client that step 1 held back and each reader of
    the factory's result files. The nine are this tree's: a caller moves only for a command that the
