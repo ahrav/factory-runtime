@@ -1937,9 +1937,17 @@ mod tests {
             VERIFY => run_stage(&command, &request, stage, bound, "", limit, Ok),
             _ => run_applier(&command, &request, stage, bound, "", limit),
         };
-        let told = |ended: Result<PathBuf, ActivityError>| match ended {
-            Err(ActivityError::Application(failure)) => failure.source_error().to_string(),
-            other => format!("{other:?}"),
+        let runs = dir.join("runs");
+        // What the attempt left, taken away behind it: its reason, its starts and its directory.
+        let left = |ended: Result<PathBuf, ActivityError>| {
+            let told = match ended {
+                Err(ActivityError::Application(failure)) => failure.source_error().to_string(),
+                other => format!("{other:?}"),
+            };
+            let found = (told, starts(&dir), runs.exists());
+            let _ = fs::remove_file(dir.join("starts"));
+            let _ = fs::remove_dir_all(&runs);
+            found
         };
         let mut entry = Vec::new();
         for link in [false, true] {
@@ -1947,14 +1955,10 @@ mod tests {
                 true => std::os::unix::fs::symlink("nowhere", request.result()).unwrap(),
                 false => completed().write(request.result()).unwrap(),
             }
-            for name in [INSTALL, APPLY, VERIFY] {
-                let ended = told(stage(name, held(10_000)));
-                entry.push((name, ended, starts(&dir), dir.join("runs").exists()));
-            }
+            entry.extend([INSTALL, APPLY, VERIFY].map(|name| left(stage(name, held(10_000)))));
             fs::remove_file(request.result()).unwrap();
         }
-        let ridden = [true, false].map(|replied| {
-            let runs = dir.join("runs");
+        let [behind, ahead] = [true, false].map(|replied| {
             fs::write(&runs, "").unwrap();
             let asked = std::cell::Cell::new(0);
             // Asked at the entry, then ahead of the wait and behind it.
@@ -1971,17 +1975,18 @@ mod tests {
             let until = Instant::now() + Duration::from_secs(10);
             let ended = stage(VERIFY, Some(Bound { until, gone: &word }));
             let _ = fs::remove_file(request.result());
-            (told(ended), starts(&dir), runs.exists())
+            left(ended)
         });
         fs::remove_dir_all(&dir).unwrap();
-        let reason = |name| {
-            format!("an entry stood at the result's path ahead of the {name} command's start")
+        let none = |name| {
+            let reason = "an entry stood at the result's path ahead of the";
+            (format!("{reason} {name} command's start"), 0, false)
         };
-        let none = [INSTALL, APPLY, VERIFY].map(|name| (name, reason(name), 0, false));
-        assert_eq!(entry, [none.clone(), none].concat());
-        assert_eq!(ridden[0], (reason(VERIFY), 0, false), "behind a result");
-        assert!(ridden[1].0.starts_with("Ok("), "{:?}", ridden[1]);
-        assert_eq!((ridden[1].1, ridden[1].2), (1, true), "with none laid");
+        let expected = [INSTALL, APPLY, VERIFY].map(none);
+        assert_eq!(entry, [expected.clone(), expected].concat());
+        assert_eq!(behind, none(VERIFY), "behind a result");
+        assert!(ahead.0.starts_with("Ok("), "{ahead:?}");
+        assert_eq!((ahead.1, ahead.2), (1, true), "with none laid");
     }
 
     /// An activity's work runs on a thread of its own, which knows the moment of its hand-over
