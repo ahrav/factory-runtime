@@ -302,8 +302,10 @@ unmounted() {
             e = index(" \t\n\\", c)
             w = w (e ? "\\" substr("040011012134", 3 * e - 2, 3) : c)
         }
+        # A mount below the directory begins with its name and a slash; the name of the root is that slash.
+        below = w == "/" ? w : w "/"
     }
-    NF < 5 || $5 == w || index($5, w "/") == 1 { found = 1 } END { exit found || !NR }'
+    NF < 5 || $5 == w || index($5, below) == 1 { found = 1 } END { exit found || !NR }'
 }
 
 cleanup() {
@@ -724,13 +726,15 @@ if [ -n "$earlier" ]; then
         fail "the compiler names no host in the output of $RUSTC -vV"
     # The record ends with the compiler's host and a digest of the settings that cargo reads for
     # the build's units from the caller's environment: the compiler's flags under each of their
-    # four names, and each variable of the profile that cargo build takes, dev, an unset one
-    # apart from an empty one. Cargo's
-    # configuration files are no part of it. The host's name becomes the fourth name's under the
-    # C locale, since another locale's capitals of its letters can be other letters.
-    flags=CARGO_TARGET_$(LC_ALL=C tr 'a-z.-' 'A-Z__' <<<"$host")_RUSTFLAGS
-    settings=$(for name in RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS "$flags" \
-        "${!CARGO_PROFILE_DEV_@}"; do
+    # four names, its wrappers, the host's linker, whether the build is incremental, and each
+    # variable of the profile that cargo build takes, dev; an unset one apart from an empty one.
+    # Cargo's configuration files and the variables that a dependency's build script reads, as
+    # CC and CFLAGS, are no part of it. The host's name becomes its variables' under the C
+    # locale, since another locale's capitals of its letters can be other letters.
+    of_host=CARGO_TARGET_$(LC_ALL=C tr 'a-z.-' 'A-Z__' <<<"$host")
+    settings=$(for name in RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS \
+        "${of_host}_RUSTFLAGS" "${of_host}_LINKER" {,CARGO_BUILD_}RUSTC{,_WORKSPACE}_WRAPPER \
+        CARGO{,_BUILD}_INCREMENTAL "${!CARGO_PROFILE_DEV_@}"; do
         [ -z "${!name+set}" ] || printf '%s=%s\0' "$name" "${!name}"
     done | LC_ALL=C sort -z | sha256sum) || fail "the build's settings gave no digest"
     record+=" $host settings ${settings%% *}"

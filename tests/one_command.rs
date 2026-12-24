@@ -865,7 +865,8 @@ impl World {
         // No setting of the test's caller that a build's record holds reaches the command.
         for (name, _) in std::env::vars_os() {
             let name = name.to_string_lossy().into_owned();
-            if name.ends_with("RUSTFLAGS") || name.starts_with("CARGO_PROFILE_") {
+            let held = ["RUSTFLAGS", "_WRAPPER", "_LINKER", "_INCREMENTAL"];
+            if held.iter().any(|end| name.ends_with(end)) || name.starts_with("CARGO_PROFILE_") {
                 command.env_remove(name);
             }
         }
@@ -1955,9 +1956,10 @@ fn a_twin_that_an_earlier_test_process_left_is_no_later_temp_dir_s() {
         .filter(|twin| fs::create_dir(twin).is_ok())
         .take(4)
         .collect();
-    for twin in &laid {
-        fs::write(twin.join("left"), "an earlier process's").expect("a file in the twin");
-    }
+    // A failed write fails the case behind the laid twins' removal.
+    let wrote = laid
+        .iter()
+        .all(|twin| fs::write(twin.join("left"), "").is_ok());
     let dir = common::TempDir::new();
     let own = dir.programs("bin");
     let taken = own.parent().is_some_and(|twin| twin.join("left").exists());
@@ -1966,7 +1968,10 @@ fn a_twin_that_an_earlier_test_process_left_is_no_later_temp_dir_s() {
     for twin in &laid {
         let _ = fs::remove_dir_all(twin);
     }
-    assert!(!taken && stand, "taken: {taken}, all stand: {stand}");
+    assert!(
+        wrote && !taken && stand,
+        "taken: {taken}, all stand: {stand}"
+    );
 }
 
 /// Where the system's temporary directory is Cargo's directory for a test's files, a `TempDir`'s
@@ -3094,6 +3099,10 @@ fn the_teardown_reads_a_list_of_mounts_as_naming_one_at_the_directory_or_below_i
     for list in ["", "36 22 0:40 /\n"] {
         assert_eq!(named_as(&lists[0].0, list), Some(1), "{list:?}");
     }
+    // A mount below the root, in a list with no line of the root: by hand, status 1 for the root.
+    // Rejects a reading that looks below the root for a name of two slashes.
+    let below = lists[0].1.replace(" / / ", " / /x ");
+    assert_eq!(named_as("/", &below), Some(1), "the root in\n{below}");
 }
 
 /// The same function under a locale of UTF-8, which the script hands it from its caller, over a
