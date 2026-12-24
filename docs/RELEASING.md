@@ -291,15 +291,16 @@ names, behind the tag, and step 5 of "Behind the landing" lays them.
 2. The lock file's line: `cargo update --workspace` moves the package's one line of `Cargo.lock`.
    Until it runs, a command with `--locked` ends above status 0.
 3. The manifest's sum: `cargo test --locked --test release` fails on the sum left behind and
-   shows in its output the sum to write in `build.sha256`; behind the edit it passes, and
-   `cargo test --locked --test release -- --show-output` shows the sum on a passing run.
+   shows in its output the sum to write in `build.sha256`; behind the edit that case
+   passes, and the one that asks for the notes of the new version fails until step 4 writes them.
 4. The notes, `release/notes/v<version>.md`, as the section below has them, the README's
    section "Releases", which names the release's version, its tag and its notes, and the sentences
    of `docs/UPGRADING.md` on the move from the release before it and back. The notes' list
    of open issues is read against the tracker as the last act ahead of the tag, and a pull
    request that closes an issue the notes name changes the notes in the same change, ahead of the
    tag: a tagged release's notes stay as released, and a later release's notes take a later
-   change.
+   change. Behind the notes the whole of `cargo test --locked --test release` passes, and with
+   `-- --show-output` behind it the run shows the sum.
 5. The author's run at the pull request's head: the commit, the platform,
    the three plain checks and `./check.sh`, each with its status and its counts (tests passed and
    ignored, stack cases run), in the pull request's body. No second party runs them there, since
