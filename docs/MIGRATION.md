@@ -266,12 +266,15 @@ duty still answers: where it is lost, no build with the `outcome` resumes the du
 No released build wrote a checkpoint.
 
 A checkpoint written ahead of the bound of an answer's name (issue 182), whose record holds an
-answer in a name of more than 200 bytes, is not read in by a build with it: `next` refuses the
-record with one line that names `answers`, and `export` refuses so a read-out that a worker of
-that build gives (no case shows either command; the read-in's refusal is shown in
+answer in a name of more than 200 bytes, is not read in by a build with it: `next` and `resume`
+refuse the record with one line that names `answers`, and `export` refuses so a read-out that a
+worker of that build gives (no case shows any of the three commands; the read-in's refusal is
+shown in
 `tests/transitions.rs`, `an_answer_in_a_longer_name_than_a_holders_is_in_nobodys_name`). The way on
 is to export again once the command and the worker run this build, where the duty's history replays
-on it and the duty stands at a safe pause. No released build wrote a checkpoint.
+on it and the duty stands at a safe pause. That needs the installation that wrote the set: where it
+is lost, no build with the bound resumes the duty from that set. No released build wrote a
+checkpoint.
 
 A checkpoint directory is the one its caller names, trusted as [TRUST.md](TRUST.md) states.
 Its digests catch an accident, and no party that can write the directory; a checkpoint is not

@@ -124,6 +124,19 @@ allocation's history turns with its record whole", issue 106), since the checkpo
 count of them and the allocation orders a duty's summaries by the authority version first,
 which the resume raised.
 
+This change was joined as well with the three entries of issue 182, by four rules. The
+first narrows the entry "A duty's deadline is read by one task, and what stays a limit of the
+record and its driver": on a duty that a resume took up, that task is the first at or behind
+the deadline that finds an install behind the resume returned, and the first task of the
+resumed workflow reads a deadline that is due ahead of the raise. An answer in another name
+than the holder's is refused by its name on a resumed duty in each state, while the duty moves
+and while the read behind the install's return is owed, since neither return lets it count;
+the holder's own answer alone is told what it waits for. `resume` refuses at `answers`, by
+the one read-in, a set that holds an answer in a name of more than 200 bytes. And a counted
+answer that an earlier build took from a payload that repeated a field reads in as counted,
+and a resume carries it on: a set keeps the one name it counted under, so the read-in cannot
+tell it from an answer that gave each field once.
+
 The record tells the two ends with no reply by its entries: behind the resume's
 own entry of unknown end no install reads `completed`, and one reads `refused` or
 none does. What stays outside is a target that stores exactly the version that

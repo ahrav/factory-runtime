@@ -132,8 +132,9 @@ pub type Started = WorkflowHandle<Client, <TargetUpdate as HasWorkflowDefinition
 /// Starts the update of `request` on [`TASK_QUEUE`], under the request's id, refusing an id that
 /// ran before. It is the one start of an update: the binary's `request` and the workload of
 /// `./bench.sh` both call it, so the workload measures the start the runtime makes. A start by
-/// another client of the server in another form of input, one that does not decode as a request's
-/// file, leaves an update whose first task fails and is tried again until a party, or a timeout
+/// another client of the server in another form of input, one that decodes as neither form of
+/// [`Input`], a request's file or a record's read-out, leaves an update whose first task fails and
+/// is tried again until a party, or a timeout
 /// that its start set, ends it there; the server authenticates no client.
 pub async fn start(client: &Client, request: Request) -> Result<Started, WorkflowStartError> {
     let input = Input::Request(request.file().clone());
@@ -353,8 +354,8 @@ pub fn capped(text: String) -> Result<String, String> {
 /// One update of a target. Its id is the request's.
 #[workflow]
 pub struct TargetUpdate {
-    /// The update's record, or the refusal of the workflow's input: the reader's, the id's or the
-    /// acceptance's.
+    /// The update's record, or the refusal of the workflow's input: the reader's, the id's, the
+    /// acceptance's or the resume's.
     record: Result<Record, String>,
     /// The record as the acceptance left it, until the first task's driver starts what it
     /// names at that task's time: the actions the acceptance opens start in the first task also
@@ -440,9 +441,9 @@ impl TargetUpdate {
     }
 
     /// Drives the record until it keeps nothing open: the reply is sent also where the request's
-    /// deadline passed. Where the workflow's input was refused, by the reader, by the id's check or
-    /// by the acceptance, the workflow fails with that refusal before any activity starts, marked
-    /// non-retryable: the refusal is the same at every run.
+    /// deadline passed. Where the workflow's input was refused, by the reader, by the id's check, by
+    /// the acceptance or by the resume, the workflow fails with that refusal before any activity
+    /// starts, marked non-retryable: the refusal is the same at every run.
     #[run]
     pub async fn run(ctx: &mut WorkflowContext<Self>) -> WorkflowResult<()> {
         let ctx = &*ctx;
