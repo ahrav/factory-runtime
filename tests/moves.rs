@@ -31,7 +31,7 @@ fn accepted(text: &str) -> Record {
     let carried = serde_json::json!({ "path": "/updates/request.json", "text": text });
     let file: RequestFile = serde_json::from_value(carried).expect("the carried form decodes");
     let request = Request::parse(file).expect("the reader accepts the request");
-    Record::accept(request, at(0))
+    Record::accept(request, at(0)).expect("the acceptance reads")
 }
 
 /// The text of a request at the reader's bound of 196,608 bytes, of quote characters, each `\"`
@@ -101,7 +101,7 @@ fn returned(record: Record) -> Record {
 /// `record` behind the counted answer of its holder, with the application it opens.
 fn answered(record: Record) -> Record {
     let answer = Event::Answer {
-        name: record.holder().map(str::to_owned),
+        name: Ok(record.holder().expect("a holder").to_owned()),
         authority: Some(record.version()),
     };
     record::task(record, vec![answer], at(1))

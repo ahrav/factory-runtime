@@ -307,7 +307,8 @@ impl Walk {
                     continue;
                 }
                 let id = id(k, n);
-                let record = duty::Record::accept(request(&id, &scope(k)), at(t));
+                let record = duty::Record::accept(request(&id, &scope(k)), at(t))
+                    .expect("the acceptance reads");
                 let duty = Duty {
                     record,
                     told: None,
@@ -411,7 +412,7 @@ impl Walk {
                 .as_ref()
                 .is_some_and(|(n, when)| *n == id && *when == t);
             if first || busy.insert(key) {
-                let (name, authority) = (Some(holder.to_owned()), Some(d.record.version()));
+                let (name, authority) = (Ok(holder.to_owned()), Some(d.record.version()));
                 let answer = duty::Event::Answer { name, authority };
                 events.entry(id).or_default().push(answer);
             }

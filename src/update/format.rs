@@ -374,10 +374,10 @@ pub(crate) fn holds_string(text: &str) -> bool {
 }
 
 /// A JSON object's fields with the first value of each name, and each name that repeats, so
-/// that the reader refuses a repeated field by its name.
-struct Distinct {
-    fields: BTreeMap<String, Box<RawValue>>,
-    repeated: Vec<String>,
+/// that a file's reader refuses a repeated field by its name, and an answer's one of its two.
+pub(super) struct Distinct {
+    pub(super) fields: BTreeMap<String, Box<RawValue>>,
+    pub(super) repeated: Vec<String>,
 }
 
 impl<'de> Deserialize<'de> for Distinct {
