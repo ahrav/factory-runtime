@@ -32,7 +32,8 @@ const USAGE: &str = "usage:
   factory-runtime transfer --request <id> --to <name> --expect <n>
   factory-runtime record --request <id> --out <file>
   factory-runtime export --request <id> --to <dir>
-  factory-runtime next --from <dir> [--at <time>]
+  factory-runtime next --from <dir> [--at <time>] [--trees]
+  factory-runtime resume --from <dir>
   factory-runtime allocate --file <f> --expect <n>
   factory-runtime allocation --out <file>
   factory-runtime updates [--prefix <text>]
@@ -79,7 +80,7 @@ holder or the hold's file to remove, and one whose id's instruction stands besid
 starts nothing. Beside the result, the files of a failed application or verification stand
 under runs/<id>/, and any instruction that a failed assignment laid under assignments/.
 answer: prints that the server took the answer; the result's answered_by names whose answer
-counted.
+counted last.
 transfer: ends at 0 where the record took the next version and its holder, at 1 where the
 update or the server refused it or no open update of the id stands, and at 3 where no outcome
 came in 15 seconds, which the same command again returns.
@@ -91,7 +92,19 @@ export: writes the checkpoint directory --to names, which must not stand, at a s
 the update, and refuses outside one, as while the update waits for its next run behind one that
 failed.
 next: reads the checkpoint directory --from names with no server and prints the next safe
-action at --at, a time of the form YYYY-MM-DDTHH:MM:SS.mmmZ, the present moment by default.
+action at --at, a time of the form YYYY-MM-DDTHH:MM:SS.mmmZ, the present moment by default. It
+speaks of the set alone; with --trees it adds one line for each instruction under assignments/
+and runs/<id>/ beside the result that states an authority version above the set's.
+resume: starts the duty of the checkpoint directory --from names on a server that knows no
+update of its id, under the next authority version and the original deadlines, and restores no
+file. It ends at 0 once the install of that version returned, also behind the request's
+deadline, or with nothing started where the update is closed; at 1 where it refuses, in this
+order: a set that is not whole, a record outside a safe pause or at the verification, a path of
+the request that its laying would refuse here, a result that stands and that the set lacks, an
+instruction beside the result that states a version above the set's, one line for each, a clock
+behind the record's last moment, an update of the id on the server, a start the update refused,
+an install the target refused, or a record it saw closed with no result; and at 3 with no
+outcome in 15 seconds behind the connection, which record settles.
 allocate: sends the limits' file <f> as a change of the namespace's allocation where it stands at
 version <n>, and ends at 0 where the allocation stands at n+1 with the file's limits, at 3
 where it still stands at n, no connection came or no value came in 15 seconds, and at 1 where
@@ -597,17 +610,17 @@ fn a_misuse_is_named_on_the_last_line_behind_the_usage() {
         "verify.sh",
     ];
     let updates = "updates takes [--prefix <text>]";
-    let cases: [(Vec<&OsStr>, &str); 20] = [
+    let cases: [(Vec<&OsStr>, &str); 21] = [
         (vec![], "no command was given"),
         (
             vec![OsStr::new("deliver")],
             "`deliver` is none of the commands worker, request, answer, transfer, record, export, \
-             next, allocate, allocation, updates and kit",
+             next, resume, allocate, allocation, updates and kit",
         ),
         (
             vec![OsStr::new("de\nliver")],
             "`de\\nliver` is none of the commands worker, request, answer, transfer, record, \
-             export, next, allocate, allocation, updates and kit",
+             export, next, resume, allocate, allocation, updates and kit",
         ),
         (vec![not_utf8], "an argument is not UTF-8 text"),
         (unquoted.map(OsStr::new).to_vec(), worker),
@@ -651,7 +664,11 @@ fn a_misuse_is_named_on_the_last_line_behind_the_usage() {
             ["next", "--at", "2026-01-01T00:00:00.000Z"]
                 .map(OsStr::new)
                 .to_vec(),
-            "next takes --from <dir> [--at <time>]",
+            "next takes --from <dir> [--at <time>] [--trees]",
+        ),
+        (
+            words("resume --from set --at now"),
+            "resume takes --from <dir>",
         ),
         (words("updates --prefix"), updates),
         (words("updates north_"), updates),
@@ -857,8 +874,9 @@ fn no_connection_names_its_cause_and_the_server_the_commands_need() {
 
 /// A request file far above the text's bound, a sparse file of 1 TiB, and a source with no end,
 /// `/dev/zero`: the command ends at status 3 with the text's refusal ahead of any connection,
-/// which states the file's whole size, and `more` where the source states none. Rejects a read of
-/// the whole file ahead of the bound, which takes the file's size in memory or does not end.
+/// which states the file's whole size, and `more` where the source states none. The child runs in
+/// 4 GiB of address space and for 60 seconds at most. Rejects a read of the whole file ahead of the
+/// bound, which takes the file's size in memory or does not end, inside those limits.
 #[test]
 fn request_refuses_a_file_far_above_the_texts_bound_with_no_read_of_it_whole() {
     let dir = TempDir::new();
@@ -867,7 +885,14 @@ fn request_refuses_a_file_far_above_the_texts_bound_with_no_read_of_it_whole() {
     laid.expect("lay a sparse file");
     let sparse = sparse.to_str().expect("a UTF-8 path");
     for (file, found) in [(sparse, "1099511627776"), ("/dev/zero", "more")] {
-        let output = run(&["request", file]);
+        let output = Command::new("sh")
+            .args(["-c", r#"ulimit -v 4194304 && exec timeout 60 "$@""#, "sh"])
+            .args([env!("CARGO_BIN_EXE_factory-runtime"), "request", file])
+            .env("TOKIO_WORKER_THREADS", "2")
+            .env_remove("TEMPORAL_ADDRESS")
+            .env_remove("TEMPORAL_NAMESPACE")
+            .output()
+            .expect("run the binary under its limits");
         assert_eq!(output.status.code(), Some(3), "{file}");
         let stderr = String::from_utf8_lossy(&output.stderr);
         let refusal =
@@ -878,9 +903,9 @@ fn request_refuses_a_file_far_above_the_texts_bound_with_no_read_of_it_whole() {
 
 /// An unknown word prints the usage at status 2, and the usage names every command the binary
 /// takes, once each, in this order: the commands of issue 22, the transfer of issue 28, the export
-/// of issue 51, the reader of issue 40, the allocation's two commands of issue 102 and the read of
-/// the open updates of issue 191, and then the calls for help and for the version. Rejects a usage
-/// that leaves out a command a merge brought.
+/// of issue 51, the reader of issue 40, the resume of issue 52, the allocation's two commands of
+/// issue 102 and the read of the open updates of issue 191, and then the calls for help and for the
+/// version. Rejects a usage that leaves out a command a merge brought.
 #[test]
 fn an_unknown_subcommand_prints_the_usage_and_ends_at_status_2() {
     let output = run(&["deliver"]);
@@ -900,6 +925,7 @@ fn an_unknown_subcommand_prints_the_usage_and_ends_at_status_2() {
         "record",
         "export",
         "next",
+        "resume",
         "allocate",
         "allocation",
         "updates",
@@ -916,6 +942,40 @@ fn an_unknown_subcommand_prints_the_usage_and_ends_at_status_2() {
         stderr.contains("\n  factory-runtime export --request <id> --to <dir>\n"),
         "{stderr}"
     );
+}
+
+/// An `--out` that ends with `/` or `/.` names a directory: `record` ends at status 1 with one
+/// line that names it, with no server named, and leaves the directory as it was, also where it
+/// stands. An `--out` that ends in `..` gets the same line. Rejects a refusal behind the
+/// connection, which names the missing server instead, a
+/// path whose end is dropped, which would write the record at the directory's name (issue 65, W5
+/// and W6; issue 107, pull request 86's first run C4), and other words for a path that ends in
+/// `..`.
+#[test]
+fn a_record_to_a_path_that_names_a_directory_is_refused_ahead_of_any_connection() {
+    let dir = TempDir::new();
+    fs::create_dir(dir.path().join("kept")).expect("lay the directory");
+    let base = dir.path().to_str().expect("a UTF-8 path");
+    for end in [
+        "kept/",
+        "kept/.",
+        "record.json/",
+        "record.json/.",
+        "kept/..",
+    ] {
+        let out = format!("{base}/{end}");
+        let output = run(&["record", "--request", "dashboard-update-1", "--out", &out]);
+        assert_eq!(output.status.code(), Some(1), "{end}");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "", "{end}");
+        let line = format!(
+            "factory-runtime: {out}: --out names no file, as a path that ends with `/` or `/.` \
+             names a directory; no record was written; choose a file's path\n"
+        );
+        assert_eq!(String::from_utf8_lossy(&output.stderr), line);
+    }
+    let entries = |dir: &std::path::Path| fs::read_dir(dir).unwrap().count();
+    assert_eq!(entries(dir.path()), 1);
+    assert_eq!(entries(&dir.path().join("kept")), 0);
 }
 
 /// An export to a directory that stands ends at status 1 with one line on the error stream, with
