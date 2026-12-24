@@ -23,9 +23,20 @@ build. `docs/UPGRADING.md` declares it.
 
 **Reason:** the engine drops a signal sent in the task that ends its
 workflow, so the allocation counted such a duty until the first task behind
-the request's deadline that brought it a change or a tell. The signal's
-outcome comes from the engine whether or not an allocation stands, so the
-wait takes no timer and no activity.
+the request's deadline that brought it a change or a tell. The engine
+answers the signal also where no allocation stands, so the wait takes no
+timer and no activity.
+
+**Limits:** the engine records no outcome while it tries a signal again, as
+where it cannot reach the allocation's part of its own store. The workflow
+then stays open over a closed record, also past the request's deadline, and
+where no outcome comes a termination ends it. And the wait is for the closing
+tell alone: the engine keeps no order between two tells, so an earlier one
+that a later task of the allocation reads behind the closing one still puts
+the duty back until its request's deadline, as the entry "The allocation's
+record holds the requested limits under a version and each open duty's latest
+summary" (2026-12-21, issue 101) has it.
 
 **What would change it:** an engine that sends the signals of a workflow's
-last task.
+last task; or an engine's fault that holds such an end open in use, which
+asks for a bound on the wait.

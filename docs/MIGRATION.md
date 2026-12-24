@@ -781,10 +781,16 @@ it at the first task behind that deadline that brings it a change or a tell (no 
 resumed duty that ends with no result and no reply, where the target refused the resume's install
 or where the request's deadline came with no install returned, closes its workflow once the outcome
 of its closing tell has come. So where the engine did not refuse that tell, the allocation that
-stands on the new installation has taken it by the duty's close, and a read-out behind that counts
-the duty no more
+stands on the new installation has taken it by the duty's close, and counts the duty no more
 (`three_duties_move_between_two_installations`, for the refused install; no case shows the
-deadline's end).
+deadline's end). The engine keeps no order between two tells: an earlier one that a later task of
+the allocation reads behind the closing one puts the duty back into the count, until the first task
+behind the request's deadline that brings a change or a tell (in `tests/allocation.rs`,
+`a_tell_read_behind_the_closing_one_stands_until_closes_by`, for the allocation's record). And the
+wait has no bound of its own: while the engine tries the closing tell again and records no outcome,
+as where it cannot reach the allocation's part of its own store, the workflow stays open over a
+closed record, also past the request's deadline, and where no outcome comes a termination ends it
+(no case shows it).
 
 The installation that was left must not take the duty up again: its workers stay stopped, or its
 server and databases go. That is a rule and no mechanism, since that server still holds the open
