@@ -383,7 +383,9 @@ pub fn look(top: &Top, join: &Join) -> Res<bool> {
         return Ok(false);
     };
     let changed = changes(dir, &held.files);
-    if changed == held.changed {
+    // A record of an earlier build can hold a change and no time. Its rest begins now.
+    let timed = changed.is_empty() || parse_rfc3339(&held.changed_at).is_some();
+    if changed == held.changed && timed {
         return Ok(false);
     }
     held.changed = changed;
@@ -693,7 +695,7 @@ pub fn changed(top: &Top, join: &Join, to: &Path) -> Res<Vec<String>> {
 pub fn rested(top: &Top, join: &Join, age: Duration) -> Res<bool> {
     let held = record(top, join)?.unwrap_or_default();
     let since = parse_rfc3339(&held.changed_at).and_then(|at| at.elapsed().ok());
-    Ok(!held.changed.is_empty() && since.is_none_or(|since| since >= age))
+    Ok(!held.changed.is_empty() && since.is_some_and(|since| since >= age))
 }
 
 /// The files of the release that the campaign has removed.
