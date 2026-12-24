@@ -856,6 +856,13 @@ impl World {
         if trace {
             command.arg("-x");
         }
+        // No setting of the test's caller that a build's record holds reaches the command.
+        for (name, _) in std::env::vars_os() {
+            let name = name.to_string_lossy().into_owned();
+            if name.ends_with("RUSTFLAGS") || name.starts_with("CARGO_PROFILE_") {
+                command.env_remove(name);
+            }
+        }
         command
             .arg(&self.script)
             .args(given)
@@ -1000,7 +1007,8 @@ impl World {
 }
 
 /// The record of a build of `commit` in `world`: the commit, the machine, the version line of
-/// the stand-in compiler, which names the pin's channel, and the words of the paths' compare.
+/// the stand-in compiler, which names the pin's channel, the words of the paths' compare, and the
+/// digest of no settings, the SHA-256 of no byte, since `start` hands a world none of them.
 fn record(world: &World, commit: &str) -> String {
     let pin = fs::read_to_string(world.dir.join("tree/rust-toolchain.toml")).expect("the pin");
     let channel = pin
@@ -1008,7 +1016,8 @@ fn record(world: &World, commit: &str) -> String {
         .nth(1)
         .and_then(|s| s.split('"').next());
     let (channel, arch) = (channel.expect("a channel"), std::env::consts::ARCH);
-    format!("paths compared: {commit} {arch} rustc {channel} (stand-in)\n")
+    let none = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+    format!("paths compared: {commit} {arch} rustc {channel} (stand-in) settings {none}\n")
 }
 
 /// Takes `port` on the loopback address for a case. Another run of these tests can hold the one
@@ -1559,6 +1568,15 @@ fn the_tests_get_a_copy_of_the_program_built_from_the_named_commit() {
     let rebuilt = line(&output).is_some_and(|l| l.starts_with(&took));
     assert!(rebuilt, "{output}");
     assert_eq!(handed(&calls), ours, "{output}");
+    // The record holds the caller's settings: a run under a RUSTFLAGS builds anew, and the next
+    // run under the same value keeps that build.
+    world.vars.push(("RUSTFLAGS", "-C opt-level=1".into()));
+    for word in ["took ", "is kept"] {
+        let (_, output, _) = world.next("built");
+        let start = format!("the earlier build of {FIRST_PARENT} {word}");
+        let stage = line(&output).is_some_and(|l| l.starts_with(&start));
+        assert!(stage, "under a RUSTFLAGS, {word}: {output}");
+    }
     // Where refs/remotes/origin/main resolves, the default is HEAD's merge base with it, unless
     // that is HEAD; the stage names a pair of equal source.
     let commits = format!("HEAD^1 {FIRST_PARENT}\nmerge-base {OTHER}\nequal {OTHER}\n");

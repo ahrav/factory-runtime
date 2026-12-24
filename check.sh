@@ -705,6 +705,16 @@ if [ -n "$earlier" ]; then
     host=$("$RUSTC" -vV 2>/dev/null | sed -n 's/^host: //p') &&
         [[ $host =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] ||
         fail "the compiler names no host in the output of $RUSTC -vV"
+    # The record ends with a digest of the settings that cargo reads for the build's units from the
+    # caller's environment: the compiler's flags under each of their four names, and each
+    # variable of a profile, an unset one apart from an empty one. Cargo's configuration files
+    # are no part of it.
+    flags=CARGO_TARGET_${host^^}_RUSTFLAGS
+    settings=$(for name in RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS \
+        "${flags//[-.]/_}" "${!CARGO_PROFILE_@}"; do
+        [ -z "${!name+set}" ] || printf '%s=%s\0' "$name" "${!name}"
+    done | LC_ALL=C sort -z | sha256sum) || fail "the build's settings gave no digest"
+    record+=" settings ${settings%% *}"
     mkdir -p -- "$CACHE"
     # Each entry of the stage is its own plain directory or file and no link; on any other the
     # command ends with a line that names it, ahead of an open that could wait.
