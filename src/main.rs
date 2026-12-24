@@ -170,8 +170,8 @@ holder or the hold's file to remove, and one whose id's instruction stands besid
 starts nothing. Beside the result, the files of a failed application or verification stand
 under runs/<id>/, and any instruction that a failed assignment laid under assignments/.
 answer: prints that the server took the answer; the result's answered_by names whose answer
-counted last. With --lead it answers the ask of lead <k> in the name that lead serves under, and
-allocation shows whether that answer counted, while the record holds the lead.
+counted last. With --lead it answers the ask of lead <k> in the name that lead serves under,
+and allocation shows whether that answer counted, while the record holds the lead.
 transfer: ends at 0 where the record took the next version and its holder, at 1 where the
 update or the server refused it or no open update of the id stands, and at 3 where no outcome
 came in 15 seconds, which the same command again returns.
