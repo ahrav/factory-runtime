@@ -380,7 +380,8 @@ runs it whole, from the repository's root on the prerequisites of `./check.sh`:
 It starts the local stack, copies the example into a directory of its own, writes the sum of the
 binary it built into the profile under the pin's name, and starts a worker with the reference
 client's scripts. A reader sees `request workshop-1: completed` with the result's path, then each
-call of the adapter with its status and its lines: `deliver` until the instruction is delivered to
+call of the adapter with its status and its lines: `deliver` and `bring` at each round until the
+instruction is delivered to
 `ada`, the `bring` that brings her answer, and each command once more behind the end, `start` at
 status 1 and the other two at status 0. The case then passes, and `./check.sh` ends at status 0. The
 binary is this tree's build and not the release's.
