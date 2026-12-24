@@ -1106,7 +1106,10 @@ fn a_read_out_with_no_outcome_of_the_raise_is_no_refusal() {
         assert_eq!(record::raised(text, 2), None, "{text}");
     }
     let back = (Some(installed(2, returned())), "10.750");
-    let done = resumed(&awaiting(), "10", &[first, back]).read_out();
+    let back = resumed(&awaiting(), "10", &[first, back]);
+    let (done, trimmed) = (back.read_out(), back.read_out_within(0));
+    assert!(trimmed.contains("\"left_out\""), "{trimmed}");
+    assert_eq!(record::raised(&trimmed, 2), None);
     assert_eq!(record::raised(&done, 2), Some(Ok(moment(&t("10")))));
     assert_eq!(record::raised(&done, 3), None);
 }
@@ -1646,6 +1649,12 @@ fn a_resume_refuses_by_the_callers_files_ahead_of_any_connection() {
     let dir = set(&earlier, &copies);
     let missing = "record.json: field `instructions`: missing field `outcome` at line 7 column 5";
     refused(&resume(dir.path()), &at(&dir, missing));
+    // A read-out that left entries out, laid as a set by hand.
+    let awaited = Record::read_in(&awaiting()).expect("the awaited answer reads in");
+    let dir = set(&awaited.read_out_within(0), &copies);
+    let parts = "record.json: field `left_out`: a checkpoint needs the whole record, and this \
+        read-out leaves out the oldest entries of its lists to stand under its cap";
+    refused(&resume(dir.path()), &at(&dir, parts));
     let dir = set(&awaiting(), &copies);
     let spent = set(&install_failed(), &copies);
     for dir in [&spent, &dir] {
