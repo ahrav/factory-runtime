@@ -22,8 +22,15 @@ crates() {
         /^source = "registry\+https:\/\/github.com\/rust-lang\/crates.io-index"$/ {
             gsub(/"/, "", name); gsub(/"/, "", version); print name, version }' | sort -u
 }
+held=$(crates <Cargo.lock)
+# cargo accepts spellings of Cargo.lock that the awk program in `crates` does not match.
+named=$(grep -ci "crates\.io" Cargo.lock || true)
+if grep -q $'\r' Cargo.lock || [ "$named" -ne "$(grep -c . <<<"$held" || true)" ]; then
+    echo "crate-age.sh: Cargo.lock is not in the form that cargo writes" >&2
+    exit 1
+fi
 before=$(git show "$base:Cargo.lock" | crates)
-new=$(comm -13 <(echo "$before") <(crates <Cargo.lock))
+new=$(comm -13 <(echo "$before") <(echo "$held"))
 [ -n "$new" ] || {
     echo "crate-age.sh: no new version since $base"
     exit 0

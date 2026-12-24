@@ -88,24 +88,33 @@ jobs:
     timeout-minutes: 60
     steps: *stack
 
-  # The first parent is main ahead of this change, both for a pull request's
-  # merge and on main.
+  # For a pull request, the merge commit's first parent identifies the target
+  # revision. For a push to main, BEFORE identifies the previous tip.
   crates:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 2
+          fetch-depth: 0
           persist-credentials: false
-      - run: .github/crate-age.sh HEAD^1
-      - run: |
-          git diff --quiet HEAD^1 HEAD -- Cargo.lock deny.toml .github ||
+      - env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          case $EVENT in
+          pull_request) base=$(git rev-parse HEAD^1) ;;
+          push) base=$BEFORE ;;
+          *) base=$(git merge-base HEAD origin/main) ;;
+          esac
+          .github/crate-age.sh "$base"
+          git diff --quiet "$base" HEAD -- Cargo.lock deny.toml .github ||
             .github/advisories.sh
 
   # The one name to look for: it passes only where every part passed.
   checks:
-    if: always()
+    # A cancelled run skips this job, and a skipped one is no pass.
+    if: ${{ !cancelled() }}
     needs: [lint, tests, walks, stack-arm64, stack-amd64, crates]
     runs-on: ubuntu-24.04
     timeout-minutes: 5

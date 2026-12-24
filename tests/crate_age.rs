@@ -145,3 +145,23 @@ fn an_exception_admits_its_one_version_and_needs_a_reason() {
         assert_eq!(passed, admitted, "{line}: {said}");
     }
 }
+
+/// Rejects a script that finds no new version in a spelling that cargo builds from.
+#[test]
+fn a_lock_file_in_another_spelling_is_refused() {
+    let world = World::new(&[("old", "1.0.0")]);
+    let file = world.0.path().join("Cargo.lock");
+    let fresh = lock(&[("old", "1.0.0"), ("fresh", "2.0.0")]);
+    for text in [
+        fresh.replace("source = ", "  source = "),
+        fresh.replace("source = ", "source="),
+        fresh.replace('\n', "\r\n"),
+    ] {
+        fs::write(&file, &text).expect("the lock file");
+        let (passed, said) = world.run();
+        assert!(
+            !passed && said.contains("not in the form"),
+            "{said}: {text}"
+        );
+    }
+}

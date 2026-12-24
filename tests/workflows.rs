@@ -26,12 +26,17 @@ fn workflows() -> Vec<(PathBuf, String)> {
 fn faults(text: &str) -> Vec<String> {
     let mut faults = Vec::new();
     for line in text.lines() {
+        // YAML takes a word in quotes, in another spacing and, for a secret, in another case.
+        let plain = line.to_lowercase().replace(['"', '\''], "");
+        let plain = plain.split_whitespace().collect::<Vec<_>>().join(" ");
         let word = line.trim_start().trim_start_matches("- ");
-        let bad = if line.contains("runs-on") {
+        let bad = if plain.starts_with('#') {
+            false
+        } else if plain.contains("runs-on") {
             !word
                 .strip_prefix("runs-on: ")
                 .is_some_and(|runner| RUNNERS.contains(&runner))
-        } else if line.contains("uses") && line.contains('@') || word.starts_with("uses") {
+        } else if plain.contains("uses:") || plain.contains("uses :") {
             let commit = word
                 .strip_prefix("uses: ")
                 .and_then(|action| action.split_once('@'))
@@ -44,10 +49,15 @@ fn faults(text: &str) -> Vec<String> {
                 "pull_request_target",
                 "workflow_run",
                 "secrets",
-                ": write",
+                "github.token",
+                "github_token",
+                "container:",
+                "services:",
+                "docker://",
+                "write",
             ]
             .iter()
-            .any(|word| line.contains(word))
+            .any(|word| plain.contains(word))
         };
         if bad {
             faults.push(line.to_owned());
@@ -85,6 +95,15 @@ fn each_broken_rule_is_seen() {
         (&action, "      - uses: actions/checkout@v7 # v7"),
         (&action, "      - uses: actions/checkout@main # v7"),
         (&action, "      - { uses: actions/checkout@v7 }"),
+        (&action, "      - { uses: docker://alpine:latest }"),
+        (&action, "      - \"uses\": actions/checkout@v7"),
+        ("env:\n", "env:\n  T: ${{ SECRETS.TOKEN }}\n"),
+        ("env:\n", "env:\n  T: ${{ github.token }}\n"),
+        (&runner, "    container: someone/image:latest"),
+        (
+            "  contents: read\n",
+            "  contents: read\n  packages:  \"write\"\n",
+        ),
         ("  pull_request:", "  pull_request_target:"),
         ("  contents: read\n", "  contents: write\n"),
         (
@@ -288,6 +307,13 @@ fn no_other_head_is_merged() {
         (&open, with("checks", ""), &none, "checks is in_progress"),
         (
             &open,
+            runs(&[("a", ""), ("a", "success"), ("checks", "success")]),
+            &none,
+            "a is in_progress",
+        ),
+        (&open, String::new(), &none, "does not read"),
+        (
+            &open,
             green.clone(),
             &statuses(&["pending"]),
             "the status hold is pending",
@@ -334,8 +360,7 @@ fn no_other_head_is_merged() {
     }
 }
 
-/// The jobs share out every target that `cargo test --workspace` runs, and `checks` waits for each
-/// of them, so a job that is added and not named there fails here.
+/// A job that is added and that `checks` does not wait for fails here.
 #[test]
 fn the_job_checks_waits_for_every_other_job() {
     let path = common::tree().join(".github/workflows/checks.yml");

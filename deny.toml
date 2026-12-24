@@ -1,9 +1,10 @@
-# `cargo deny check advisories sources` reads this. .github/workflows/dependencies.yml runs it.
+# `.github/advisories.sh` applies this policy to Cargo.lock.
 
 [advisories]
 # An unmaintained crate counts where this workspace names it; another crate's choice of one is
 # not this workspace's to change.
 unmaintained = "workspace"
+unsound = "all"
 yanked = "deny"
 
 [sources]
