@@ -404,10 +404,10 @@ From the present build to the next one:
    whose place it takes (README, "Operating a worker", items 2 and 4).
 
    Each command of an update and of the allocation moves to the next build with the workers,
-   nine beside `worker`: `request`, `answer`, `transfer`, `record`, `export`, `next`, `allocate`,
-   `allocation` and `updates`; and so do each other client that step 1 held back and each reader of
-   the factory's result files. The nine are this tree's: a caller moves only for a command that the
-   build it moves to has. Those files carry `version` 0, which
+   ten beside `worker`: `request`, `answer`, `transfer`, `record`, `export`, `next`, `resume`,
+   `allocate`, `allocation` and `updates`; and so do each other client that step 1 held back and
+   each reader of the factory's result files. The ten are this tree's: a caller moves only for a
+   command that the build it moves to has. Those files carry `version` 0, which
    promises nothing from one release to the next (README, "Releases"), so a client of one build
    can refuse a result that a worker of the other writes. Between v0.1.0 and a later build a
    `completed` result and one that failed at `assignment` read alike; one that failed at
