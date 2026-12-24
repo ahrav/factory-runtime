@@ -139,10 +139,10 @@ on_the_stack() {
 }
 case "$name $*" in
 "rustc --version")
-    # The pin's channel, and in the case compiler another build of it; in the case two-lines a
-    # second line stands behind it, as of a caller's own wrapper, in the one write.
+    # The pin's channel, and in the case compiler another build of it; in the case two-lines an
+    # empty second line stands behind it, in the one write.
     [ "$STAND_IN_CASE" != compiler ] || build=" 2"
-    [ "$STAND_IN_CASE" != two-lines ] || second=$'\n'"a second line"
+    [ "$STAND_IN_CASE" != two-lines ] || second=$'\n'
     echo "rustc $(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml) (stand-in${build-})${second-}"
     ;;
 "rustc -vV")
@@ -1015,7 +1015,8 @@ impl World {
 /// The record of a build of `commit` in `world`: the commit, the machine, the version line of
 /// the stand-in compiler, which names the pin's channel, the words of the paths' compare, the
 /// stand-in compiler's host, and the
-/// digest of no settings, the SHA-256 of no byte, since `start` hands a world none of them.
+/// digest of no settings, the SHA-256 of no byte, since `start` hands a world none of them; and
+/// on its second line the SHA-256 of the stage's copy as it stands, by the host's `sha256sum`.
 fn record(world: &World, commit: &str) -> String {
     let pin = fs::read_to_string(world.dir.join("tree/rust-toolchain.toml")).expect("the pin");
     let channel = pin
@@ -1024,7 +1025,10 @@ fn record(world: &World, commit: &str) -> String {
         .and_then(|s| s.split('"').next());
     let (channel, arch) = (channel.expect("a channel"), std::env::consts::ARCH);
     let none = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
-    format!("paths compared: {commit} {arch} rustc {channel} (stand-in) {HOST} settings {none}\n")
+    let copy =
+        output(Command::new("sha256sum").arg(world.dir.join("cache/replay/factory-runtime")));
+    let line = format!("paths compared: {commit} {arch} rustc {channel} (stand-in) {HOST}");
+    format!("{line} settings {none}\n{}  -\n", &copy[..64])
 }
 
 /// Takes `port` on the loopback address for a case. Another run of these tests can hold the one
@@ -1572,8 +1576,9 @@ fn the_tests_get_a_copy_of_the_program_built_from_the_named_commit() {
     let kept = output.contains(&format!("the earlier build of {FIRST_PARENT} is kept"));
     assert!(kept, "the build anew is not kept: {output}");
     assert_eq!(handed(&calls), ours, "{output}");
-    // A copy that names another commit under this commit's record, as a writer that outlived a
-    // killed run leaves it, is no kept build: the tests get this commit's program, built anew.
+    // A copy of other bytes under this commit's record, here one that names another commit, as a
+    // writer that outlived a killed run leaves it, is no kept build: the tests get this commit's
+    // program, built anew.
     let theirs = format!("echo +{OTHER}; exit\ncommit\nof-{OTHER}\n");
     fs::write(replay.join("factory-runtime"), theirs).expect("another commit's program");
     let (_, output, calls) = world.next("built");

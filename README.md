@@ -1925,12 +1925,15 @@ uses:
   dependencies were built there. A build behind a changed commit rebuilds the package alone (16
   seconds), and the dependencies where they changed (24 seconds where one dependency's features
   did); one of the same commit, machine, compiler, compiler's host and settings is kept, where
-  the stage recorded it behind its compare of the laid tree's paths and its copy of the program
-  still names that commit as its version. The settings are the caller's `RUSTFLAGS`,
+  the stage recorded it behind its compare of the laid tree's paths, with the SHA-256 of its
+  copy of the program, which named that commit as its version, and the copy still has those
+  bytes. The settings are the caller's `RUSTFLAGS`,
   `CARGO_ENCODED_RUSTFLAGS`, `CARGO_BUILD_RUSTFLAGS`, the variable of that name for the
-  compiler's host (`CARGO_TARGET_<host>_RUSTFLAGS`) and each `CARGO_PROFILE_*` variable, so a
+  compiler's host (`CARGO_TARGET_<host>_RUSTFLAGS`) and each `CARGO_PROFILE_DEV_*` variable, so a
   run under another value of one of them builds anew; cargo's configuration files are no part
-  of the record.
+  of the record. A clone whose own attributes file (`info/attributes` of its git directory)
+  holds a byte or is no plain file fails the command ahead of the earlier build, since
+  `git archive` obeys that file.
 - `FACTORY_RUNTIME_REPLAY_BASE`: the commit of the earlier build, default HEAD's merge base with
   `refs/remotes/origin/main` where it is not HEAD, else `HEAD^1`; empty reads as unset. A value
   that names no commit fails the command, and so does a lookup of that ref that fails for

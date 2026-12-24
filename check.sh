@@ -708,10 +708,12 @@ if [ -n "$earlier" ]; then
         "cannot tell that program from another commit's"
     # The record of a build: the words of a tree whose paths the stage compared, which no record of
     # an earlier stage begins with, the commit, the machine and the compiler's version line, one
-    # line, to which the stage holds the compiler's output. The stage compares the record's file
-    # and the mark's with their line and its end by cmp, byte for byte: a shell's value of a file
-    # drops each NUL byte in it and each line's end at its end.
-    version=$("$RUSTC" --version) && [[ -n $version && $version != *$'\n'* ]] ||
+    # line, to which the stage holds the compiler's output as it is printed, by a mark behind it;
+    # and on a second line the SHA-256 of the stage's copy of the program. The stage compares the
+    # record's file and the mark's with those lines by cmp, byte for byte: a shell's value of a
+    # file drops each NUL byte in it and each line's end at its end.
+    version=$("$RUSTC" --version && echo .) && [[ $version == ?*$'\n.' ]] &&
+        version=${version%??} && [[ $version != *$'\n'* ]] ||
         fail "the compiler's version is not one line in the output of $RUSTC --version"
     record="paths compared: $earlier ${platform##* } $version"
     # The stage names its build's target to cargo itself, the compiler's host, so cargo lays the
@@ -722,12 +724,13 @@ if [ -n "$earlier" ]; then
         fail "the compiler names no host in the output of $RUSTC -vV"
     # The record ends with the compiler's host and a digest of the settings that cargo reads for
     # the build's units from the caller's environment: the compiler's flags under each of their
-    # four names, and each variable of a profile, an unset one apart from an empty one. Cargo's
+    # four names, and each variable of the profile that cargo build takes, dev, an unset one
+    # apart from an empty one. Cargo's
     # configuration files are no part of it. The host's name becomes the fourth name's under the
     # C locale, since another locale's capitals of its letters can be other letters.
     flags=CARGO_TARGET_$(LC_ALL=C tr 'a-z.-' 'A-Z__' <<<"$host")_RUSTFLAGS
     settings=$(for name in RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS "$flags" \
-        "${!CARGO_PROFILE_@}"; do
+        "${!CARGO_PROFILE_DEV_@}"; do
         [ -z "${!name+set}" ] || printf '%s=%s\0' "$name" "${!name}"
     done | LC_ALL=C sort -z | sha256sum) || fail "the build's settings gave no digest"
     record+=" $host settings ${settings%% *}"
@@ -767,6 +770,7 @@ if [ -n "$earlier" ]; then
     # names tells whether the stage's copy ends at 0 on the call for its version and prints the
     # earlier commit behind a + there, where the commit's source names it. The copy runs as a job
     # of the command's, tied to its shell, so that an interrupt stops one that does not return.
+    # The stage asks it behind a build; a kept copy is held to the bytes that the stage asked.
     names() {
         local said
         [ -n "$named" ] || return 0
@@ -774,8 +778,8 @@ if [ -n "$earlier" ]; then
             said=$(<"$scratch/earlier-version") && [[ $said == *"+$earlier" ]]
     }
     built_at=$(now)
-    if cmp -s -- "$replay/id" - <<<"$record" && [ -f "$kept" ] && [ ! -L "$kept" ] &&
-        [ -x "$kept" ] && names; then
+    if [ -f "$kept" ] && [ ! -L "$kept" ] && [ -x "$kept" ] &&
+        cmp -s -- "$replay/id" - <<<"$record"$'\n'"$(sha256sum 2>/dev/null <"$kept")"; then
         step "the earlier build of $earlier is kept"
     else
         # The list of mounts is read for the whole of $replay ahead of any removal, so a file
@@ -829,7 +833,8 @@ if [ -n "$earlier" ]; then
         partial=
         names || fail "the earlier build of $earlier failed: its program does not print that commit" \
             "as its version and end at 0"
-        printf '%s\n' "$record" >"$replay/id"
+        sum=$(sha256sum <"$kept") || fail "the earlier build's copy $kept gave no digest"
+        printf '%s\n' "$record" "$sum" >"$replay/id"
         step "the earlier build of $earlier took $(($(now) - built_at))s"
     fi
     cp -- "$kept" "$scratch/earlier-factory-runtime"
