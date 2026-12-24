@@ -287,10 +287,13 @@ lay() { # <instruction> <file>
 deliver() { # <profile> <id>
     open_request "$1" "$2"
     # jq quotes a text for the shell as one word and a list as one word each member, so the two
-    # are held to texts ahead of the eval, and no word of a request's file runs.
-    pair=$(jq -r 'select([.owner, .successor] | all(type == "string"))
+    # are held to names, as `start` writes them, ahead of the eval and of every path they are a
+    # part of, and no word of a request's file runs.
+    pair=$(jq -rs 'def name: type == "string" and (length | . > 0 and . < 201) and explode
+            - ("-0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz" | explode) == [];
+        select(length == 1) | .[0] | objects | select([.owner, .successor] | all(name))
         | @sh "owner=\(.owner) successor=\(.successor)"' "$home/request.json") && [ -n "$pair" ] ||
-        refuse "$home/request.json cannot be read, or names no owner and successor as texts"
+        refuse "$home/request.json cannot be read, or holds no one JSON object whose owner and successor are names of 1 to 200 ASCII letters, digits, - and _"
     eval "$pair"
     # The copies come ahead of the listing, so a copy that a later version overtook is not carried.
     for holder in "$owner" "$successor"; do

@@ -918,26 +918,56 @@ fn a_delivery_carries_the_instruction_of_the_highest_version_alone() {
     });
 }
 
-/// `deliver` takes the request's owner and successor as texts and runs no word of the request's
-/// file. The file of the work directory holds a list in the owner's place, whose second member
-/// names a program of the case's own that leaves the file `ran`. By hand: a list is no name, so
-/// the adapter refuses at status 3 with a line that names the file, delivers nothing, and no
-/// `ran` stands. Rejects a script that hands `eval` the member as jq quotes it for the shell,
-/// where a list is one quoted word each member and the shell starts the second.
+/// `deliver` takes the owner and the successor of the one request, each a name as `start` writes
+/// it, and runs no word of the request's file. Each round lays another file in the request's
+/// place behind a `start`, with the owner's instruction due; `other` is a program of the case's
+/// own that leaves the file `ran`. By hand: no round's file is one JSON object whose two holders
+/// are names of 1 to 200 ASCII letters, digits, `-` and `_`, so the adapter refuses each at
+/// status 3 with its one line, delivers nothing, and no `ran` stands. Rejects a script that hands
+/// `eval` a list as jq quotes it for the shell, one quoted word each member, where the shell
+/// starts the second; one that holds the owner alone; one that takes every text, an empty one
+/// and one with a `/` or a quote among them, or every value but a list; and one that reads each
+/// JSON value of the file by itself, or takes a file of no value for a request.
 #[test]
 fn a_delivery_runs_no_word_of_a_request_whose_holder_is_no_text() {
     under_each_shell(|shop| {
         shop.started();
         let ran = shop.path("ran");
         shop.program("other", &format!(": >'{}'", ran.display()));
+        let other = shop.path("other").display().to_string();
         let file = format!("work/{ID}/request.json");
-        let mut request: Value = serde_json::from_str(&shop.read(&file)).expect("the request");
-        request["owner"] = json!(["ada", shop.path("other").display().to_string()]);
-        shop.write(&file, &request.to_string());
-        refused(&shop.deliver(), 3, &["request.json"]);
-        assert!(!ran.exists(), "a word of the request's file was run");
-        assert!(shop.names("places/ada").is_empty());
-        assert!(shop.receipts("delivered").is_empty());
+        let written = shop.read(&file);
+        let line = format!(
+            "workshop.sh: {} cannot be read, or holds no one JSON object whose owner and \
+             successor are names of 1 to 200 ASCII letters, digits, - and _\n",
+            shop.path(&file).display()
+        );
+        let edits = [
+            ("owner", json!(["ada", other])),
+            ("successor", json!(["lin", other])),
+            ("owner", json!("")),
+            ("successor", json!("")),
+            ("owner", json!("../ada")),
+            ("successor", json!(format!("lin'; {other}; '"))),
+            ("owner", json!(7)),
+            ("successor", Value::Null),
+        ];
+        let edited = |(name, value): &(&str, Value)| {
+            let mut request: Value = serde_json::from_str(&written).expect("the request");
+            request[*name] = value.clone();
+            request.to_string()
+        };
+        let mut files: Vec<String> = edits.iter().map(edited).collect();
+        // A second JSON value behind the request as `start` wrote it, and a file of no value.
+        let second = format!("{written}{}", files[0]);
+        files.extend([format!("{written}{written}"), second, String::new()]);
+        for text in &files {
+            shop.write(&file, text);
+            assert_eq!(shop.deliver(), (3, String::new(), line.clone()), "{text}");
+            assert!(!ran.exists(), "a word of the request's file ran: {text}");
+            assert!(shop.names("places/ada").is_empty() && shop.names("places/lin").is_empty());
+            assert!(shop.receipts("delivered").is_empty());
+        }
     });
 }
 
