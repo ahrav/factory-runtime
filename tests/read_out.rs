@@ -2001,6 +2001,61 @@ fn five_refused_answers_in_each_stage_of_a_duty_leave_three_a_count_and_nothing_
     }
 }
 
+/// Group 5, with a cancel request (issue 185): the owner and another name answer twice each in
+/// the task that holds the request and twice each in the next one, over an open application at
+/// 3 s and 4 s, and in the first task of a resumed duty at the duty's deadline, at 20 s and 21 s.
+/// The request's own task judges its answers ahead of it, by the stage that still runs; the next
+/// finds the duty closed. Either way an answer joins its group: the owner's count is 4 and the
+/// others' is 4 as well, beside the one that [`held`] read, `lin`'s answers among them, since the
+/// request took back the handoff's version, the one that named it. Each group lists its last
+/// three, and the record reads in. Rejects a request read ahead of its task's answers, an answer
+/// that a closed duty leaves uncounted, and a version taken back that still gives its name a
+/// group.
+#[test]
+fn answers_in_and_behind_the_task_of_a_cancel_request_join_their_groups_counts() {
+    let awaited = run(accept(TEXT), &[(laid("ada", 1), 1000)]);
+    let started = awaited.resume(at(19_000)).expect("a safe pause");
+    let counted = "an answer counted already";
+    let moves = "the duty moves to version 2, whose install has not returned";
+    let cases = [
+        (held(), "noor", [3, 4], [counted; 2], 5),
+        (started, "lin", [20, 21], ["the duty is lin's", moves], 4),
+    ];
+    for (record, other, seconds, [owned, strange], others) in cases {
+        let ended = seconds.iter().fold(record, |record, second| {
+            let answers = ["ada", "ada", other, other].map(|name| answer(name, None));
+            let events = [vec![Event::Cancelled], Vec::from(answers)].concat();
+            record::task(record, events, at(second * 1000))
+        });
+        let out = value(&ended);
+        assert_eq!(out["state"], "closing");
+        let counts = serde_json::json!({
+            "held": [{ "name": "ada", "count": 4 }],
+            "others": others,
+        });
+        assert_eq!(out["refused"], counts);
+        let [first, next] = seconds;
+        let closed = "the duty is closed";
+        let expected = [
+            ("ada", first, owned),
+            (other, first, strange),
+            ("ada", next, closed),
+            ("ada", next, closed),
+            (other, next, closed),
+            (other, next, closed),
+        ];
+        let expected = expected.map(|(name, second, reason)| {
+            let at = format!("2027-01-01T00:00:{second:02}.000Z");
+            serde_json::json!({ "name": name, "at": at, "verdict": "refused", "reason": reason })
+        });
+        let mut answers = out["answers"].as_array().cloned().expect("the answers");
+        answers.retain(|answer| answer["verdict"] == "refused");
+        assert_eq!(answers, expected);
+        let read = Record::read_in(&ended.read_out()).expect("the record reads in");
+        assert_eq!(read.read_out(), ended.read_out());
+    }
+}
+
 /// Group 5: the record of the stated count of 50 moves. The request is a text at the reader's
 /// bound, dense with quotes; the duty passes to 51 names of 200 bytes, each version's answer
 /// counts, and its application is open when the next move comes. Under the last version, ahead of
