@@ -711,10 +711,10 @@ async fn request(file: &Path) -> Result<ExitCode, String> {
 /// and at the most for its one read of the update's history behind that wait.
 const REPLY_MARGIN: Duration = Duration::from_secs(12);
 
-/// RPC codes outside `refused` leave the start outcome unknown: a transport or server fault can
-/// occur after the server accepts the start request. `None` is a start with no answer by the
-/// wait's limit.
-fn unstarted(id: &str, error: Option<WorkflowStartError>) -> String {
+/// Whether `code` states that the server refused a call, so that nothing of it was taken. Any
+/// other leaves the call's outcome unknown: a transport or server fault can occur after the server
+/// took the call.
+fn states_refusal(code: Code) -> bool {
     let refused = [
         Code::InvalidArgument,
         Code::NotFound,
@@ -723,8 +723,14 @@ fn unstarted(id: &str, error: Option<WorkflowStartError>) -> String {
         Code::FailedPrecondition,
         Code::Unimplemented,
     ];
+    refused.contains(&code)
+}
+
+/// Why the update of the request `id` did not start or may have started, by [`states_refusal`].
+/// `None` is a start with no answer by the wait's limit.
+fn unstarted(id: &str, error: Option<WorkflowStartError>) -> String {
     match error {
-        Some(WorkflowStartError::Rpc(status)) if refused.contains(&status.code()) => format!(
+        Some(WorkflowStartError::Rpc(status)) if states_refusal(status.code()) => format!(
             "request {id}: the server refused its start: {}",
             status.code().description()
         ),
@@ -1449,27 +1455,33 @@ async fn answer(id: &str, name: &str, authority: Option<u64>) -> Result<ExitCode
         };
         return Err(undelivered(id, &target.namespace, &e, standing.as_ref()));
     }
+    say(io::stdout(), &delivered(id, name, authority));
+    Ok(ExitCode::SUCCESS)
+}
+
+/// The line of an answer in the name `name` that the server took, with what must hold for it to
+/// count. It counts `only if` those hold: on a duty that a resume took up they can hold while the
+/// record still refuses the answer, until a read has stated the target's change.
+fn delivered(id: &str, name: &str, authority: Option<u64>) -> String {
     let first = "the first version that it held";
     let at = authority.map_or(first.into(), |n| format!("version {n}"));
-    say(
-        io::stdout(),
-        &format!(
-            "request {id}: the server took the answer of {name}; it counts if, when a worker's \
-             task reads it, the duty is not moving, {name} is its present holder at {at} and its \
-             assignment is open; unless a transfer read later in that task takes the duty first, \
-             the next step for a counted answer is an application or, if a target read is due, a \
-             read that completes the update if it finds the change present; the result's \
-             answered_by, if present, names whose answer counted last"
-        ),
-    );
-    Ok(ExitCode::SUCCESS)
+    format!(
+        "request {id}: the server took the answer of {name}; it counts only if, when a worker's \
+         task reads it, the duty is not moving, {name} is its present holder at {at} and its \
+         assignment is open; unless a transfer read later in that task takes the duty first, the \
+         next step for a counted answer is an application or, if a target read is due, a read that \
+         completes the update if it finds the change present; the result's answered_by, if \
+         present, names whose answer counted last"
+    )
 }
 
 /// The line of an answer that the call's error `e` kept from the update: by [`gone`] where the
 /// server found no open update of the id and the engine then gave `standing`, and with the
 /// server's message where it refused the call's arguments, as at its bound of an update's
-/// signals. Any other error leaves open whether the server took the answer, and a not-found with
-/// no word of the engine whether the update has ended, so their lines take none of the six words.
+/// signals, or refused the call by another code of [`states_refusal`]. Any other error leaves open
+/// whether the server took the answer, and a not-found with no word of the engine whether the
+/// update has ended, so their lines take none of the six words; that of a call refused by another
+/// code takes none either.
 fn undelivered(
     id: &str,
     namespace: &str,
@@ -1489,10 +1501,15 @@ fn undelivered(
                  id; it has not started there, or it has ended; {ASK_AGAIN}"
             ),
         },
+        (WorkflowInteractionError::Rpc(s), None) if states_refusal(s.code()) => format!(
+            "{done} to request {id}: the server refused it ({}), and nothing was delivered; the \
+             same answer again once what the server names is settled",
+            told(s)
+        ),
         (e, None) => format!(
-            "{done} to request {id}: {}; `factory-runtime record --request {id} --out -` shows \
-             under `answers` whether the answer was taken, and where it is not there, the same \
-             answer is sent again",
+            "the answer to request {id} may have been taken: {}; `factory-runtime record --request \
+             {id} --out -` shows under `answers` whether it was, and where it is not there, the \
+             same answer is sent again",
             shown(&e.to_string())
         ),
     }
@@ -4034,21 +4051,79 @@ mod tests {
         }
     }
 
-    /// An answer whose call failed with no refusal, as where the server's acknowledgement was
-    /// lost, by hand: the server can have taken it, so the line takes no word and names the
-    /// record, which shows it. Rejects `invalid` or `unknown` on an answer that may count.
+    /// An answer whose call failed with neither a not-found nor a refusal of its arguments, by the
+    /// codes that sort a start's, each line by hand: a code that states the server's refusal says
+    /// that nothing was delivered; an acknowledgement that was lost, a call that timed out, and one
+    /// that no answer of the server ended may have been taken, and the record shows it. None takes a
+    /// word. Rejects "no answer was delivered" behind a lost acknowledgement (issue 114, C18), and
+    /// `invalid` or `unknown` on an answer that may count.
     #[test]
-    fn an_answer_whose_call_was_lost_takes_no_word_and_names_the_record() {
-        let lost = tonic::Status::new(Code::Unavailable, "the connection\nwas reset");
-        let lost = WorkflowInteractionError::Rpc(lost);
-        let said = undelivered("u-1", "ns", &lost, None);
-        let opens = "no answer was delivered to request u-1: ";
-        assert!(said.starts_with(opens), "{said}");
-        assert!(said.contains(r"the connection\nwas reset"), "{said}");
+    fn an_answer_whose_call_was_lost_may_have_been_taken_and_names_the_record() {
+        let said = |e| undelivered("u-1", "ns", &e, None);
+        let rpc = |code, why| WorkflowInteractionError::Rpc(tonic::Status::new(code, why));
+        let line =
+            "no answer was delivered to request u-1: the server refused it (no\\nright), and \
+                    nothing was delivered; the same answer again once what the server names is \
+                    settled";
+        assert_eq!(said(rpc(Code::PermissionDenied, "no\nright")), line);
+        let taken = "the answer to request u-1 may have been taken: ";
         let next =
             "; `factory-runtime record --request u-1 --out -` shows under `answers` whether \
-                    the answer was taken, and where it is not there, the same answer is sent again";
-        assert!(said.ends_with(next), "{said}");
+                    it was, and where it is not there, the same answer is sent again";
+        let none = WorkflowInteractionError::Other("the call got\nno answer".into());
+        assert_eq!(said(none), format!("{taken}the call got\\nno answer{next}"));
+        for code in [Code::Unavailable, Code::DeadlineExceeded] {
+            let lost = said(rpc(code, "the connection\nwas reset"));
+            assert!(lost.starts_with(taken), "{lost}");
+            assert!(lost.contains(r"the connection\nwas reset"), "{lost}");
+            assert!(lost.ends_with(next), "{lost}");
+        }
+    }
+
+    /// The line of an answer that the server took, by hand from the maintainers' ruling, with a
+    /// version and with none, and the course that its `only if` holds: on a duty that a resume took
+    /// up, whose install has returned, the duty is held and not moving, ada is its holder at the
+    /// version the answer names and the assignment is open, and the record still refuses the answer.
+    /// Rejects "it counts if", which is untrue there.
+    #[test]
+    fn a_taken_answers_line_names_what_must_hold_and_promises_no_count() {
+        let line = |at: &str| {
+            format!(
+                "request u-1: the server took the answer of ada; it counts only if, when a \
+                 worker's task reads it, the duty is not moving, ada is its present holder at {at} \
+                 and its assignment is open; unless a transfer read later in that task takes the \
+                 duty first, the next step for a counted answer is an application or, if a target \
+                 read is due, a read that completes the update if it finds the change present; the \
+                 result's answered_by, if present, names whose answer counted last"
+            )
+        };
+        let first = "the first version that it held";
+        assert_eq!(delivered("u-1", "ada", None), line(first));
+        assert_eq!(delivered("u-1", "ada", Some(2)), line("version 2"));
+
+        let start = UNIX_EPOCH + Duration::from_secs(1_797_847_200);
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let pair = r#""owner": "ada", "successor": "lin","#;
+        let resumed = accepted(pair, start).resume(at(3)).unwrap();
+        let resumed = record::task(resumed, vec![], at(3));
+        let ended = record::Acted::Completed(PathBuf::from("/r/evidence.md"));
+        let installed = record::Event::Installed { number: 2, ended };
+        let held = record::task(resumed, vec![installed], at(4));
+        let answer = record::Event::Answer {
+            name: Ok("ada".to_owned()),
+            authority: Some(2),
+        };
+        let read = |record: &Record| -> serde_json::Value {
+            serde_json::from_str(&record.read_out()).unwrap()
+        };
+        let out = read(&held);
+        assert_eq!(
+            (&out["state"], &out["holder"]),
+            (&"held".into(), &"ada".into())
+        );
+        assert_eq!((held.version(), held.stage()), (2, Some(Stage::Assignment)));
+        let judged = read(&record::task(held, vec![answer], at(5)));
+        assert_eq!(judged["answers"][0]["verdict"], "refused", "{judged}");
     }
 
     /// A call of `transfer` to kai that expects `expect`, with the token `t-1`.

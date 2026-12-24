@@ -6,9 +6,10 @@
 `stale`, `early`, `same`, `ended`, `unknown` and `invalid`, working values. The
 first word is the contract's (its part 6); the words behind it stay outside
 (part 7). A line at status 3 takes none, and so do two at status 1 of which
-none of the six is true: an `answer` whose call was lost, which the server can
-have taken, and an `answer` or a `transfer` behind whose not-found the engine
-gave no word of the update.
+none of the six is true: an `answer` whose call failed by another status than
+a not-found or a refusal of its arguments, which the server can have taken but
+where that status states a refusal, and an `answer` or a `transfer` behind whose
+not-found the engine gave no word of the update.
 
 The command writes the word from what the outcome, the engine's answer and the
 record carry. No payload and no command of a workflow task changes: the class
