@@ -129,7 +129,9 @@ Each pass removes the releases that nothing needs. A release stays while one of 
 - a record names it: the release in use, the one before it, the target or a staged one;
 - a job that started from it runs, or a child of that job;
 - a process of the login refers to its path, by its program, an open file, its words or its environment;
-- it became unneeded less than seven days ago, or is one of the last two that did.
+- it became unneeded less than seven days ago and is one of the last eight that did, or one of the last two.
+
+The last eight bound the disk: each revision of a campaign is a whole tree.
 
 Each join has a store of its own. Where a record of one does not read, the cleanup removes nothing there
 and says which.

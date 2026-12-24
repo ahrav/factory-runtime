@@ -2275,3 +2275,39 @@ fn nothing_that_a_campaigns_test_started_writes_over_the_way_back() {
     assert_eq!(whole.read("LEAD.md"), "read this\n");
     assert_eq!(whole.read("late"), "absent");
 }
+
+#[test]
+fn more_unneeded_releases_than_the_bound_go_ahead_of_their_time_the_oldest_first() {
+    let host = Host::new();
+    let path = host.dir.join("store/config.json");
+    let mut config: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(config["most"], 8);
+    config["most"] = 3.into();
+    fs::write(&path, config.to_string()).unwrap();
+    host.ship("[ \"$1\" != wait ] || exec sleep 60\necho release 1 \"$@\"");
+    host.pass();
+    let mut job = Command::new(host.dir.join("work/tool"))
+        .arg("wait")
+        .spawn()
+        .unwrap();
+    while host.uses().is_empty() {
+        std::thread::yield_now();
+    }
+    for n in 2..9 {
+        host.ship(&format!("echo release {n} \"$@\""));
+        host.pass();
+    }
+    // The one in use, the one before it, three more, and the first, from which a job runs.
+    assert_eq!(host.releases(), 6);
+    let trees = fs::read_dir(host.dir.join("store/store/made.tool/releases")).unwrap();
+    let held: Vec<_> = trees
+        .map(|tree| fs::read_to_string(tree.unwrap().path().join("bin/tool")).unwrap())
+        .collect();
+    for n in [1, 4, 5, 6, 7, 8] {
+        let word = format!("echo release {n} ");
+        assert!(held.iter().any(|text| text.contains(&word)), "release {n}");
+    }
+    assert!(job.try_wait().unwrap().is_none());
+    job.kill().unwrap();
+    job.wait().unwrap();
+}
