@@ -16,8 +16,8 @@ use crate::pass::{named, STEP};
 use factory_runtime::checkpoint::sha256;
 use factory_runtime::update::{parse_rfc3339, rfc3339};
 use rustix::fs::{
-    fchmod, fsync, mkdirat, openat, renameat, statat, unlinkat, AtFlags, Dir, FileType, Mode,
-    OFlags, CWD,
+    fchmod, fsync, mkdirat, openat, renameat, statat, syncfs, unlinkat, AtFlags, Dir, FileType,
+    Mode, OFlags, CWD,
 };
 use rustix::io::Errno;
 use rustix::process::{kill_process_group, waitid, Pid, Signal, WaitId, WaitIdOptions};
@@ -326,9 +326,13 @@ fn settle(dir: &Path, steps: &[Step]) -> Res<()> {
         .collect();
     for parent in changed {
         let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
-        let synced = enter(dir, parent, false)
-            .and_then(|held| openat(held, ".", flags, Mode::empty()))
-            .and_then(fsync);
+        let synced = enter(dir, parent, false).and_then(|held| {
+            match openat(held, ".", flags, Mode::empty()) {
+                // The owner may name a file in it and may not read it, so its file system is synced whole.
+                Err(Errno::ACCESS) => openat(CWD, dir, flags, Mode::empty()).and_then(syncfs),
+                held => held.and_then(fsync),
+            }
+        });
         match synced {
             // Where the directory is gone or another entry has its place, no name of the lay is left.
             Err(Errno::NOENT | Errno::NOTDIR) => {}

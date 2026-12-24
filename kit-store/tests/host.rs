@@ -3156,3 +3156,27 @@ fn a_revision_takes_no_file_through_a_link() {
     let said = whole.host.pass();
     assert!(!said.contains("own revision"), "{said}");
 }
+
+#[test]
+fn a_directory_that_no_one_may_list_holds_up_neither_a_lay_nor_its_way_back() {
+    let whole = Whole::new();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.ship(&[lead, tick, ("box/a", "1")]);
+    whole.host.pass();
+    whole.close("box", 0o300);
+    whole.ship(&[("LEAD.md", "poison\n"), tick, ("box/a", "2")]);
+    let said = whole.host.pass();
+    assert!(said.contains("the lead text is poisoned"), "{said}");
+    assert_eq!(
+        (whole.read("box/a"), whole.read("LEAD.md")),
+        ("1".into(), "read this\n".into())
+    );
+    whole.ship(&[lead, tick, ("box/a", "3")]);
+    let said = whole.host.pass();
+    assert!(
+        said.contains("camp holds release 3") && !said.contains("not laid"),
+        "{said}"
+    );
+    assert_eq!(whole.read("box/a"), "3");
+    assert_eq!(whole.modes(&["box"]), [0o300]);
+}
