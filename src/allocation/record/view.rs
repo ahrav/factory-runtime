@@ -160,6 +160,17 @@ impl View {
         });
     }
 
+    /// `later` takes the place of `earlier`, the same duty's summary. The later holder's name counts
+    /// once more meanwhile, so a name that both hold is neither let go nor taken, and marks no other
+    /// key.
+    pub fn retell(&mut self, earlier: &Summary, later: &Summary) {
+        let holder = later.holder.as_deref();
+        holder.inspect(|name| self.name(name, true));
+        self.duty(earlier, false);
+        self.duty(later, true);
+        holder.inspect(|name| self.name(name, false));
+    }
+
     /// The entries of `moving`, the `entry`th to enter, which enters the record where it `stands`
     /// and else settles.
     pub fn moving(&mut self, entry: u64, moving: &Moving, stands: bool) {

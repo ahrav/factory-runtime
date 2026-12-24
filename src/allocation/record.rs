@@ -945,10 +945,10 @@ impl Record {
                 let held = record.duties.get(&summary.request);
                 if held.is_none_or(|held| order(held) < order(summary)) {
                     let request = summary.request.clone();
-                    if let Some(earlier) = record.duties.insert(request, summary.clone()) {
-                        record.view.duty(&earlier, false);
+                    match record.duties.insert(request, summary.clone()) {
+                        Some(earlier) => record.view.retell(&earlier, summary),
+                        None => record.view.duty(summary, true),
                     }
-                    record.view.duty(summary, true);
                 }
             }
             Event::Answer { lead, name } => record.answer(*lead, name, at),
@@ -1737,5 +1737,80 @@ mod tests {
             assert_eq!(record, whole, "at {seconds}");
             assert_eq!(record.view, anew(&record), "at {seconds}");
         }
+    }
+
+    /// Which keys each task hands to the rule, by hand. `s/a` and `t/a` have limits; `s/a` asks for
+    /// a lead, which answers as `lin`, the holder of `s/b`'s one duty. That duty's first tell marks
+    /// `s/a`, one under the same holder marks `s/b` alone, and one that names another holder marks
+    /// both. Rejects a name let go and taken again by each tell of its duty, under which one key's
+    /// tells have another key ruled at every task.
+    #[test]
+    fn a_task_rules_the_keys_that_it_reaches_and_no_other() {
+        let told =
+            |request: &str, number, (scope, responsibility): (&str, &str), holder: &str| Summary {
+                request: request.to_owned(),
+                number,
+                scope: scope.to_owned(),
+                responsibility: responsibility.to_owned(),
+                accepted_at: moment(0),
+                closes_by: moment(900),
+                holder: Some(holder.to_owned()),
+                authority_version: 1,
+                cause: None,
+                successor: None,
+                state: "held".to_owned(),
+                work_state: Some(STATES[number as usize % 4]),
+                may_move: true,
+            };
+        let limits = |expect| Event::Change {
+            path: "/factory/limits.json".to_owned(),
+            text: r#"{"version": 0, "instructions": "leads", "limits": [
+                {"scope": "s", "responsibility": "a", "leads_at_most": 2, "held_at_most": 1,
+                 "spare_seconds": 600},
+                {"scope": "t", "responsibility": "a", "leads_at_most": 2, "held_at_most": 1,
+                 "spare_seconds": 600}]}"#
+                .to_owned(),
+            expect,
+        };
+        let [a, b, c, _] = KEYS;
+        let closed = Summary {
+            state: "closed".to_owned(),
+            work_state: None,
+            ..told("a-2", 2, a, "ada")
+        };
+        let answered = Event::Answer {
+            lead: 1,
+            name: "lin".to_owned(),
+        };
+        let tell = Event::Tell;
+        RULED.take();
+        let mut record = Record::default();
+        for (seconds, (events, ruled)) in (1..).zip([
+            (vec![limits(0)], vec![a, c]),
+            (
+                vec![
+                    tell(told("a-1", 1, a, "ada")),
+                    tell(told("a-2", 1, a, "ada")),
+                ],
+                vec![a, c],
+            ),
+            (vec![tell(closed), answered], vec![a]),
+            (vec![tell(told("b-1", 1, b, "lin"))], vec![a, b]),
+            (vec![], vec![]),
+            (vec![tell(told("b-1", 2, b, "lin"))], vec![b]),
+            (vec![tell(told("b-1", 3, b, "kay"))], vec![a, b]),
+        ]) {
+            record = task(record, events, moment(seconds));
+            let keys = RULED.take();
+            assert_eq!(
+                keys.iter().map(spelled).collect::<Vec<_>>(),
+                ruled,
+                "at {seconds}"
+            );
+        }
+        assert_eq!(
+            record.leads().filter_map(|l| l.number).collect::<Vec<_>>(),
+            [1]
+        );
     }
 }
