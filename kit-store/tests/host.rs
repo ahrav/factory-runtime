@@ -948,6 +948,44 @@ fn a_release_whose_checks_end_three_passes_gives_way_to_its_successor() {
 }
 
 #[test]
+fn the_cleanup_takes_an_unfinished_copy_by_its_whole_name_alone() {
+    let host = Host::new();
+    host.ship("echo release 1 \"$@\"");
+    host.pass();
+    let store = host.dir.join("store/store/made.tool");
+    let digest = "5".repeat(64);
+    // An unfinished copy of an install in each place, and one more that is not yet a day old.
+    let copies = ["releases", "registry/tool"]
+        .map(|place| store.join(place).join(format!(".{digest}.export-7-8-9")));
+    let young = store.join(format!("releases/.{digest}.export-7-8-10"));
+    // Directories whose names only hold the mark, and a file under the whole name.
+    let others = [
+        "notes.export-backup".to_owned(),
+        format!(".{digest}.export-7-8"),
+        format!(".{digest}.export-7-8-x"),
+        format!("{digest}.export-7-8-9"),
+    ]
+    .map(|name| store.join("releases").join(name));
+    let file = store.join(format!("releases/.{digest}.export-1-2-3"));
+    for dir in copies.iter().chain(&others).chain([&young]) {
+        fs::create_dir(dir).unwrap();
+    }
+    fs::write(&file, "").unwrap();
+    let day = std::time::SystemTime::now() - Duration::from_secs(25 * 3600);
+    for path in copies.iter().chain(&others).chain([&file]) {
+        fs::File::open(path).unwrap().set_modified(day).unwrap();
+    }
+    let said = host.pass();
+    assert!(!said.contains("fault"), "{said}");
+    for copy in &copies {
+        assert!(!copy.exists(), "{}", copy.display());
+    }
+    for kept in others.iter().chain([&file, &young]) {
+        assert!(kept.exists(), "{}", kept.display());
+    }
+}
+
+#[test]
 fn the_fleet_shows_what_every_host_last_said() {
     let host = Host::new();
     host.ship("exit 3");
