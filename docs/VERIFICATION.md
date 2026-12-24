@@ -182,7 +182,9 @@ copy to the tests in `FACTORY_RUNTIME_REPLAY_PROGRAM`, so no test holds a path t
 for another commit writes again. The stage prints the commit, a line where the two builds' `src`,
 `Cargo.toml` and `Cargo.lock` are equal, and the build's time or that the build is kept.
 Its git calls run with replacement refs off (`GIT_NO_REPLACE_OBJECTS`), so no replacement ref
-lays another tree under the named commit; the attributes of the caller's clone still apply.
+lays another tree under the named commit, and its archive reads no attributes file of the
+caller's configuration or of the system's; the clone's own still applies, and a path that it
+leaves out of the laid tree ends the command.
 
 Plain `cargo test` holds the stage on stand-ins of `git` and `cargo`
 (`tests/one_command.rs`): in a world that is a repository the tests get a copy, in the scratch
