@@ -1,7 +1,8 @@
 //! The turn of the allocation's history beside the stopped holder's case (issue #106): the head
 //! takes over a run that the earlier build drove past the engine's suggestion, the engine refuses
-//! a turn while a tell waits, a run carried back to a build with no turn is served again, and a run
-//! whose carried record does not read keeps its input. The allocation runs on the product's own
+//! a turn while a tell waits, a run carried back to a build with no turn or no driver is served
+//! again, and a run whose carried record does not read keeps its input. The allocation runs on the
+//! product's own
 //! worker; its changes and the tells of made-up duties come from a client of the case, by hand. The
 //! expectations come from the histories and from what the case sent.
 
@@ -177,24 +178,36 @@ impl Case {
         count(&runs[0], kind)
     }
 
-    /// Whether the build `alone` holds the turn: a run that no other build serves turns past the
-    /// engine's suggestion, or it does not.
-    async fn turns(&self, alone: &Path, until: Instant) -> bool {
+    /// Sends the tell of one made-up duty of `ada`, whose end lies an hour ahead.
+    async fn tells(&self, until: Instant) {
+        let handle = self.client.get_workflow_handle::<Allocation>(ALLOCATION_ID);
+        let made = tell("made-duty".to_owned(), "reports");
+        let sent = handle.signal(Allocation::tell, made, WorkflowSignalOptions::default());
+        within(until, sent).await.expect("send a tell");
+    }
+
+    /// Whether the build `alone` holds the turn, and whether it holds the driver: a run that no
+    /// other build serves turns past the engine's suggestion or does not, and has a timer for the
+    /// end of the duty it is told of or has none.
+    async fn turns_and_drives(&self, alone: &Path, until: Instant) -> (bool, bool) {
         let _worker = self.serve(alone);
         self.change(0, until).await;
+        self.tells(until).await;
         let first = self.current(until).await;
         loop {
             self.large(until).await;
             let runs = self.rested(&first, until).await;
             if runs.len() > 1 || suggested(&runs[0]) > 0 {
-                return runs.len() > 1;
+                let drives = count(&runs[0], EventType::TimerStarted) > 0;
+                return (runs.len() > 1, drives);
             }
         }
     }
 
     /// Hands `run`, which stands at `version` with no worker, to the build `to` and back to the
     /// head: `to` gives the read-out `owed` and takes the next version by a completed task, with no
-    /// failed one, and the head then counts the duty at that version.
+    /// failed one, and the head then counts the duty at that version. Where `owed` counts no duty,
+    /// one tells while `to` serves.
     async fn crosses(&self, to: &Path, run: &str, owed: &str, version: u64, until: Instant) {
         let tasks = async |end| self.held(run, end, until).await;
         let stood = tasks(EventType::WorkflowTaskCompleted).await;
@@ -202,6 +215,11 @@ impl Case {
         let mut worker = self.serve(to);
         assert_eq!(self.read_out("back", until).await, owed);
         self.take(version + 1, until).await;
+        let out: Value = serde_json::from_str(owed).expect("the read-out is one JSON object");
+        if out.get("actual").is_none() {
+            self.tells(until).await;
+            self.rested(run, until).await;
+        }
         worker.terminate();
         assert!(worker.wait(until).await.success(), "the earlier worker");
         assert!(tasks(EventType::WorkflowTaskCompleted).await > stood);
@@ -315,13 +333,16 @@ async fn a_run_past_the_suggestion_turns_at_its_next_task_and_a_refused_turn_los
     drop(worker);
 }
 
-/// An allocation carried back to a build with no turn, and forth again (`docs/UPGRADING.md`, the
-/// declared break). Under the head a first change starts the allocation, and changes that expect
+/// An allocation carried back to a build with no turn or no driver, and forth again
+/// (`docs/UPGRADING.md`, the two declared breaks). Under the head a first change starts the
+/// allocation, and changes that expect
 /// another version, of 1.5 MB each, pass the engine's own suggestion of a new history by its bytes
 /// and turn the run once. Behind the turn a change takes version 2, and a duty of `ada` that tells
-/// stands idle, by hand the one duty of the read-out, which the case keeps. The head's worker
+/// stands idle, by hand the one duty of the read-out, which the case keeps; for its end the driver
+/// starts the run's timer. The head's worker
 /// stops, and one of the earlier build serves the namespace: the run's next task, brought by a
-/// change that changes nothing, fails. At its third attempt the head's `allocation` ends at 1 and
+/// change that changes nothing, fails, at the carried form of a build with no turn or else at what
+/// the driver commanded. At its third attempt the head's `allocation` ends at 1 and
 /// writes nothing, and its `allocate` at 3, each with a line of its own; behind them that
 /// worker lays the instruction of a second duty inside [`BOUND`]. That worker stops, and the head's
 /// serves again: once the task completes, the read-out is the one kept, byte for byte, so it holds
@@ -329,13 +350,16 @@ async fn a_run_past_the_suggestion_turns_at_its_next_task_and_a_refused_turn_los
 /// change that expects version 2 is taken. The case takes twice [`BOUND`]: the engine learns of a
 /// task's first failure alone and waits out the 10 seconds of each further attempt.
 ///
-/// It needs an earlier build with the allocation on its own queue and with no turn, as `main` at
+/// It needs an earlier build with the allocation on its own queue. One with no turn is `main` at
 /// `2c316bbdd73d1a7ce9db05788886c29b60fdab47`, which `FACTORY_RUNTIME_REPLAY_BASE` names to
 /// `./check.sh`. A control run that the earlier build alone serves past the suggestion tells which
-/// build stands, and the case prints it. One with the turn owes the carried run [`Case::crosses`].
+/// build stands, by whether it turned and whether its history holds a timer behind the tell of a
+/// duty, and the case prints it. One with the turn and the driver owes the carried run
+/// [`Case::crosses`].
 ///
-/// A run that has not turned crosses the same way ahead of that. A build with the turn knows the
-/// tell and owes the read-out that counts the duty; one with neither owes the one ahead of the tell.
+/// A run that has not turned crosses the same way ahead of that. A build with the driver owes the
+/// read-out that counts the duty; one with none takes the run ahead of any duty, so ahead of any
+/// command of the driver, and the duty tells while that build serves.
 ///
 /// Rejects a head that loses a change or a duty's tell taken ahead of the way back, one that
 /// cannot serve a run again behind an earlier build's failed tasks, and a way back on which the
@@ -351,26 +375,27 @@ async fn a_run_carried_back_waits_whole_and_is_served_again() {
     let case = Case::allocating("carried-back").await;
     let control = Case::allocating("carried-back-control").await;
     let until = Instant::now() + 2 * BOUND;
-    let turns = control.turns(&earlier, until).await;
-    println!("the earlier build holds the turn and owes the carried run: {turns}");
+    let (turns, drives) = control.turns_and_drives(&earlier, until).await;
+    println!("the earlier build holds the turn: {turns}, and the driver: {drives}");
     let head = Path::new(env!("CARGO_BIN_EXE_factory-runtime"));
 
     let unturned = Case::allocating("not-turned").await;
     let mut worker = unturned.serve(head);
     unturned.take(1, until).await;
     let run = unturned.current(until).await;
-    let untold = unturned.read_out("untold", until).await;
-    unturned.holds(&untold, 1, false);
-    let _counted = unturned.duty("telling-duty", "ada", true);
-    unturned.instruction("telling-duty", "ada", until).await;
+    let mut owed = unturned.read_out("untold", until).await;
+    unturned.holds(&owed, 1, false);
     let idle = |told: &Summary| told.work_state == Some(WorkState::Idle);
-    unturned.told("telling-duty", until, idle).await;
-    let counted = unturned.read_out("counted", until).await;
-    unturned.holds(&counted, 1, true);
+    let _counted = drives.then(|| unturned.duty("telling-duty", "ada", true));
+    if drives {
+        unturned.instruction("telling-duty", "ada", until).await;
+        unturned.told("telling-duty", until, idle).await;
+        owed = unturned.read_out("counted", until).await;
+        unturned.holds(&owed, 1, true);
+    }
     worker.terminate();
     assert!(worker.wait(until).await.success(), "the head's worker");
-    let owed = if turns { &counted } else { &untold };
-    unturned.crosses(&earlier, &run, owed, 1, until).await;
+    unturned.crosses(&earlier, &run, &owed, 1, until).await;
 
     let mut worker = case.serve(head);
     case.take(1, until).await;
@@ -399,19 +424,25 @@ async fn a_run_carried_back_waits_whole_and_is_served_again() {
     let fell = tasks(WorkflowTaskFailed).await;
     fs::remove_file(case.path("out.json")).expect("remove the read-out");
     let signals = tasks(EventType::WorkflowExecutionSignaled).await;
-    if turns {
+    if turns && drives {
         return case.crosses(&earlier, &second, &kept, 2, until).await;
     }
     worker = case.serve(&earlier);
     case.change(9, until).await;
     while tasks(WorkflowTaskFailed).await == fell {
         let completed = tasks(WorkflowTaskCompleted).await;
-        assert_eq!(completed, stood, "a build with no turn completed it");
+        assert_eq!(completed, stood, "the earlier build completed it");
         tokio::time::sleep(POLL).await;
     }
     let failed = failed_task(&case.runs(&second, until).await[0]).expect("a failed task");
-    let creation = "WORKFLOW_WORKER_UNHANDLED_FAILURE: Failed to create workflow";
-    assert!(failed.contains(creation), "{failed}");
+    let cause = match turns {
+        true => {
+            "NON_DETERMINISTIC_ERROR: [TMPRL1100] Nondeterminism error: Non-deprecated patch \
+             marker encountered for change allocation-driver-"
+        }
+        false => "WORKFLOW_WORKER_UNHANDLED_FAILURE: Failed to create workflow",
+    };
+    assert!(failed.contains(cause), "{failed}");
     while case.pending(until).await.attempt < 3 {
         tokio::time::sleep(POLL).await;
     }

@@ -63,8 +63,11 @@ then names, and nothing that an earlier task named and that has settled since. U
 comes the run waits as the earlier build left it. A stack case of two builds holds that takeover
 (`tests/stack/leads.rs`). The second break declared for the allocation is the way back: a build
 ahead of that driver that serves a run in which this build started a move, a laying or the timer
-fails each task of that run, with the same signs and the same cure as above. An instruction that
-stands and a duty that moved stay as they are.
+fails each task of that run, with the same signs and the same cure as above. The way back to such a
+build holds only for an allocation in which the driver has begun nothing. Where it has, `allocation`
+writes no read-out and ends at 1 and `allocate` ends at 3 until a build with the driver serves the
+run again, as the case of the run carried back holds. An instruction that stands and a duty that
+moved stay as they are.
 
 A build with no allocation, as v0.1.0, does not know its workflow. Its worker takes no task of an
 allocation on the allocation's own queue. Where the run stands on the updates' queue of the earlier
