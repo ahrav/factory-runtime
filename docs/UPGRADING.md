@@ -430,6 +430,12 @@ From the present build to the next one:
    commands. So a duty is exported, and its checkpoint read, by the build whose worker reads it
    out.
 
+   Where the move left the namespace with no allocation, the requests that the new one is to count,
+   those with `tell`, stay held until the next build's first `allocate` stands at version 1, since a
+   duty accepted ahead of it is counted only once its summary changes. No change that was formed
+   against the earlier allocation is sent, whatever its end. An allocation that stayed on its own
+   queue needs no new first change.
+
 6. Behind it read the first update that the next build carries: its result and, by `record`, its
    record, whose `versions` and `actions` say who held the duty and what ran at the target. Step 2
    ended every update, so the first is one that a caller sends once the hold of step 1 is lifted, or
