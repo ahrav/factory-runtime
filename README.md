@@ -1507,8 +1507,8 @@ that `allocate` takes, between the 7,848th, where the file holds as many keys as
 10,034th, where it holds one.
 
 Two limits stand here. Both commands read the whole read-out, so one above that cap stops both,
-whatever brought it there, and the same command again settles nothing until duties have closed and
-the read-out is under the cap again. And a duty's `scope` and `responsibility` have no bound of
+whatever brought it there, and no retry reads the allocation while the read-out stands above the
+cap. And a duty's `scope` and `responsibility` have no bound of
 their own, only the 196,608 bytes of a request's file. A duty that names a holder, alone in its
 key, puts both into the read-out twice, in `actual` and in `leads`, and into the form that a turn
 carries twice, in its summary and in its lead. So three such duties of three keys, each with
