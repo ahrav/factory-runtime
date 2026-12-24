@@ -1227,7 +1227,7 @@ pub fn open_at_kill(
     ahead: SystemTime,
     kill: SystemTime,
 ) -> Result<(), Fault> {
-    let read = |id: &str| histories.iter().any(|(read, _)| read == id);
+    let read = |id: &str| (histories.iter()).any(|(read, events)| read == id && !events.is_empty());
     if let Some(id) = ids.iter().find(|id| !read(id)) {
         let none = format!("update {id}: no history at the audit of the kill");
         return Err(Fault(none));

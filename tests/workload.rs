@@ -2057,8 +2057,9 @@ fn the_kill_audit_reads_every_update_and_a_retried_activitys_earlier_attempt() {
 }
 
 /// The kill's audit names an update that it was handed no history of: of three updates with two
-/// histories, the third, which stands last, is that fault, and with its history the audit passes.
-/// Rejects an audit that walks the histories it has, which passes over an update without one.
+/// histories, the third, which stands last, is that fault, as it is with a history of no event, and
+/// with its history the audit passes. Rejects an audit that walks the histories it has, which
+/// passes over an update without one, and one that takes an empty history for one with nothing open.
 #[test]
 fn the_kill_audit_names_an_update_with_no_history() {
     use made::{completed, event, scheduled};
@@ -2075,6 +2076,10 @@ fn the_kill_audit_names_an_update_with_no_history() {
     let fault = "update u-3: no history at the audit of the kill";
     assert_eq!(audit(2), Err(Fault(fault.into())));
     assert_eq!(audit(3), Ok(()));
+    let mut empty = histories.clone();
+    empty[2].1.clear();
+    let audit = drive::open_at_kill(&ids, &empty, kill, kill);
+    assert_eq!(audit, Err(Fault(fault.into())), "an empty history");
 }
 
 /// A recovery is refused where an answer owed to an update open at the kill came due behind
