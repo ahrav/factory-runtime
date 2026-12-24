@@ -36,9 +36,8 @@ handed out in the moment in which a signal or a failed room ends its worker's
 polls can be lost, and its update then fails with no applier run (README, "The
 worker and its stop"); one handed over with its task met no such poll. A process
 holds one connection more. A first attempt can go to another process, a worker
-of an earlier build among them, where a laying or a reply now meets that build's
-missing heartbeat at its first attempt as well. A failed room stops every room
-of its process at once.
+of another build among them. A failed room stops every room of its process at
+once.
 
 What stays unbuilt: a bound on a failure of the activities' worker itself, as
 where the server refuses its polls for longer than the 60 seconds for which the
