@@ -125,6 +125,8 @@ cannot pass for one that holds. The case fails on the tree ahead of the ordered 
 - No rule reads an attempt's `instruction.md`. That it stands with its bytes ahead of a change of
   the target is held by the order of the calls alone, in the unit tests of
   `src/workflow/activities/order.rs`.
+- No rule reads a former holder's notice, and the case moves no duty: `published` asks for an
+  instruction's bytes to the record's end, which a notice in its place would break.
 - At most one chosen change, with the changes that made the directories on its path, is turned
   away from an end, the two changes of a rename inside one directory counting as one; a state
   that needs two such choices is not built.
@@ -394,7 +396,9 @@ schedule reaches no spent install and no refused answer.
 - A further break on a pair that the second case passes over: its crossings are not judged there.
 - A cancel request, and a timer other than the two deadlines' and those of a next install and a
   next read: neither schedule holds one, so a change of what a task gives behind either passes
-  both cases. A cancel request is a row of the record (issue 185).
+  both cases. A cancel request is a row of the record (issue 185). Neither holds a laying open at
+  its crossing, so a change of a laying's input passes both cases as well, and is a row of the
+  record (issue 156).
 - A command's attributes beyond its kind and its name, and a change that the schedule does not
   reach.
 - One host, one engine and one database.

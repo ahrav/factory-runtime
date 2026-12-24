@@ -6,7 +6,7 @@ mod common;
 use common::{example, recorded, signal_started, stat_of, TempDir};
 use factory_runtime::update::{
     self, applier_instruction, assignment_instruction, install_instruction, verifier_instruction,
-    Failure, Request, RunError, UpdateResult,
+    Failure, Request, RunError, Terms, UpdateResult,
 };
 use rustix::process::{Pid, Signal};
 use std::ffi::{OsStr, OsString};
@@ -323,12 +323,28 @@ fn the_instructions_give_the_request_the_target_and_the_change() {
     }
 }
 
+/// The terms of a made duty accepted at 2026-12-31T23:59:45.007Z and 900 microseconds, whose
+/// successor is `lin`.
+fn terms(answer_by: bool) -> Terms {
+    Terms {
+        accepted_at: std::time::UNIX_EPOCH + Duration::new(1_798_761_585, 7_900_000),
+        successor: "lin".into(),
+        answer_by,
+        former: None,
+    }
+}
+
 /// The verifier's instruction asks for no kind of target and no mark that every target leaves
-/// (issue 133): it holds the two ruled sentences whole and ends with its list, and it says
-/// "dashboard" nowhere. The other three instructions are held byte for byte, each with the word
-/// "target" for a target of every kind. Rejects a verifier's text under which
+/// (issue 133): it holds the two ruled sentences whole and ends with its list. No instruction
+/// says "dashboard", and the other three are, byte for byte, as written here by hand (issue 156).
+/// The assignment's two moments are worked by hand from the acceptance above: 5 seconds behind it
+/// is 23:59:50.007 of that day, and 30 seconds behind it 00:00:15.007 of the next year's first.
+/// Rejects the text at `c50101ca`, under which
 /// a complete read of a target that marks no line states the change absent, an item added to the
-/// verifier's list, and an instruction that names one kind of target.
+/// verifier's list, one deadline's seconds in the other's item, a moment rounded up, one counted
+/// from another moment than the acceptance, an `answer by` in the form that has none, and an
+/// assignment that names no target, leaves out what an answer is, or puts its command ahead of
+/// the record's, and an instruction that names one kind of target.
 #[test]
 fn the_verifiers_instruction_fits_a_target_that_marks_no_line_and_the_other_three_stand() {
     let dir = TempDir::new();
@@ -356,12 +372,41 @@ fn the_verifiers_instruction_fits_a_target_that_marks_no_line_and_the_other_thre
     let list = "no later line takes its place.\n\n- request: board-7\n- target: /srv/board\n\
                 - change: Show the count of builds\n";
     assert!(verify.ends_with(list), "{verify}");
+    let assignment = |answer_by: &str| {
+        format!(
+            "# Assignment\n\nYou own the update of request board-7. With your answer you take the \
+             duty; the application of the change and its verification follow your answer.\n\n\
+             - request: board-7\n- target: /srv/board\n- change: Show the count of builds\n\
+             - authority: 1\n- result: /srv/out/result.json\n{answer_by}\
+             - the update ends: 2027-01-01T00:00:15.007Z\n\n\
+             Where you come to this file late, read the update's record first, ahead of the \
+             answer:\n\n    factory-runtime record --request board-7 --out -\n\n\
+             It says who holds the duty (`holder`), under which version (`authority_version`), \
+             and what the update waits for (`open`). Where it names another holder, nothing is \
+             asked of you.\n\n\
+             The answer:\n\n    \
+             factory-runtime answer --request board-7 --as ada --authority 1\n\n\
+             Both commands need `TEMPORAL_ADDRESS` and `TEMPORAL_NAMESPACE` of the installation \
+             whose worker laid this file. The record's `answers` hold each answer that counted and, \
+             of those refused in your name since the duty first went to you, the last few, each \
+             with its verdict, `counted` or `refused`, and the reason of a refusal; only a counted \
+             answer starts the application. Where no answer counts by the moment the update ends, \
+             the update fails, at `assignment` where no application started.\n\n\
+             This file is the runtime's: leave its bytes as laid and keep notes elsewhere. An \
+             instruction of this request under a higher version, here or at another holder's \
+             path, takes this one's place. Where the duty comes back to you with an answer due, \
+             its instruction \
+             stands at this path under another `- authority: `; answer with the command of the \
+             file as it then stands.\n"
+        )
+    };
     assert_eq!(
-        assignment_instruction(&request, "ada", 1),
-        "# Assignment\n\nYou own the update of request board-7. Answer once you take \
-         the duty; the update goes on behind your answer.\n\n- request: board-7\n- change: Show \
-         the count of builds\n- authority: 1\n- result: /srv/out/result.json\n\nThe answer:\n\n    \
-         factory-runtime answer --request board-7 --as ada --authority 1\n"
+        assignment_instruction(&request, "ada", 1, &terms(true)),
+        assignment("- answer by: 2026-12-31T23:59:50.007Z, behind which the duty goes to lin\n")
+    );
+    assert_eq!(
+        assignment_instruction(&request, "ada", 1, &terms(false)),
+        assignment("")
     );
     assert_eq!(
         applier_instruction(&request, 1),
@@ -383,20 +428,24 @@ fn the_verifiers_instruction_fits_a_target_that_marks_no_line_and_the_other_thre
 fn the_assignment_gives_the_request_the_change_the_version_and_the_answer_in_its_own_name() {
     let request = Request::read(&example("request.json")).expect("the shipped request reads");
     for (name, version) in [("ada", 1), ("lin", 2), ("kai", 3)] {
-        let instruction = assignment_instruction(&request, name, version);
+        let instruction = assignment_instruction(&request, name, version, &terms(true));
         let items: Vec<&str> = instruction
             .lines()
             .filter(|line| line.starts_with("- "))
             .collect();
         let authority = format!("- authority: {version}");
         let result = format!("- result: {}", request.result().display());
+        let target = format!("- target: {}", request.target().display());
         assert_eq!(
             items,
             [
                 "- request: dashboard-update-1",
+                &target,
                 "- change: Show the count of builds that passed this week",
                 &authority,
                 &result,
+                "- answer by: 2027-01-01T00:00:05.007Z, behind which the duty goes to lin",
+                "- the update ends: 2027-01-01T00:01:45.007Z",
             ]
         );
         let answer = format!(

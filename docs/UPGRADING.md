@@ -193,8 +193,41 @@ beside the result; where a worker of v0.1.0 ends that update, the file stays, an
 build's `request` on that path starts nothing until the file is removed, as its line says. A
 worker of an earlier build takes no lock of `holds`, so the fence that keeps a late removal off a
 later request's hold stands for a directory once every worker that uses it runs this build. An
-instruction that one of the two builds laid is another entry to the other, so a duty moved back to
-a name that held it under the other build fails at `assignment`.
+instruction that one of the two builds laid is another entry to the other, so a duty moved back to,
+or resumed for, a name that held it under the other build fails at `assignment`, or at `application`
+where an application had started or, on a duty that a resume took up, an answer had counted; and a
+duty that moves on from a name whose instruction the other build laid leaves that
+file as it is, with its command that answers and no notice, and the record refuses that answer.
+Between a build with a former holder's notice
+(part 4 of [the contract's document](contract/v0.md)) and a build of `main` ahead of it whose
+instruction has the item `- result: `, both hold one way alone, for the earlier build's worker over
+the later build's file: the later build takes the earlier one's instruction for its own.
+
+Between those two builds the input of a laying differs, and that change stops no history from
+replaying, in either direction, since a replay compares an activity by its id and its type and reads
+no input; what the paragraphs above name still does not replay. What does
+not cross is a laying that stands open there: one that a build ahead of the notice and behind the
+change of the engine's names scheduled fails each attempt that a later build's worker takes, ahead
+of the activity's
+own code, so that worker prints no line of it. The engine tries it again until the deadline that
+bounds it, and there the update goes on as behind any laying with no file: the duty's deadline hands
+the duty to the successor, and the request's, or a cancel request taken as it, fails the update.
+A laying that v0.1.0 or another
+build ahead of that change scheduled stands on the other task queue, where no worker of a build
+with the notice takes it: its update waits, with no failed task, until a worker of its own group
+runs again, as this section says of the engine's names above. The other way an earlier build's
+worker takes a later build's laying, passes over what it does not know, and lays its own words with
+no notice; where the later build had laid its own words there already and the laying had not ended,
+the earlier build's worker refuses that file and the update fails at its open stage. The two-build
+stage below shows none of this, since no laying is open at its crossing; the row of issue 156 in
+[REPLAY-BREAKS.md](REPLAY-BREAKS.md) states it.
+
+A resume does not carry such a laying across: it stands at no safe pause, so `export` and `resume`
+refuse its duty with the laying named, or with `left_out` named where the read-out left entries out
+under its cap, or, where one of the two builds has the counts of refused answers and the other has
+not, with `answers` or `refused` named, as the row of issue 233 there states, and every laying of a
+resumed duty takes its input from the build that resumed it. A resumed duty whose own laying is open
+at the crossing is as any other here.
 
 v0.1.0 holds a request's paths to `assignments` and `runs` alone, and a later build to `holds` as
 well: where an update that v0.1.0 took has `holds` as its result's name or its result's
