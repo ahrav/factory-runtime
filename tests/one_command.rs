@@ -198,9 +198,8 @@ case "$name $*" in
         mv "$STAND_IN_WORLD/pid" "$STAND_IN_WORLD/cargo.pid"; exec sleep 600; }
     # The earlier build, as cargo keeps it: the package's artifact holds the names of the files of
     # the tree it was built from, and is built anew where it is missing or a file of the tree is
-    # newer than it; clean removes it, and the program is a copy of it. A commit of zeros, and a
-    # tree whose file commit holds a carriage return, as converted line ends leave one, has no
-    # worker's program.
+    # newer than it; clean removes it, and the program is a copy of it. A commit of zeros has no
+    # worker's program. Where the tree holds a file kept, the build records its bytes.
     # Cargo lays its output in debug/ of the target directory, and under the triple's directory
     # there where a build target is named: --target stands ahead of CARGO_BUILD_TARGET, and that
     # ahead of build.target in .cargo/config.toml of the working directory.
@@ -216,7 +215,9 @@ case "$name $*" in
     done
     target=$target${triple:+/$triple}/debug
     [ "$command" = build ] || { rm -f "$target/deps/factory-runtime"; exit; }
-    case $(cat "$tree/commit") in 0000* | *$'\r'*) exit 101 ;; esac
+    case $(cat "$tree/commit") in 0000*) exit 101 ;; esac
+    [ ! -e "$tree/kept" ] ||
+        echo "kept holds $(od -An -tx1 "$tree/kept" | tr -d ' \n')" >>"$STAND_IN_WORLD/calls"
     [ -e "$target/deps/factory-runtime" ] &&
         [ -z "$(find "$tree" -type f -newer "$target/deps/factory-runtime" | head -n 1)" ] ||
         { mkdir -p "$target/deps" && ls "$tree" >"$target/deps/factory-runtime"; }
@@ -2153,12 +2154,14 @@ fn the_command_reads_the_tree_that_holds_it_whatever_cdpath_the_caller_holds() {
 /// environment holds. By hand: the stand-in of git archives a commit as the two files `commit`
 /// and `of-<commit>`, and the stand-in of cargo writes the names of the tree's files into the
 /// program, so the program that the tests get holds both names. Rejects a command under which
-/// the caller's `TAR_OPTIONS` reaches tar: the option leaves a file out of the laid tree, and the
-/// earlier build is of another tree than its commit's.
+/// the caller's `TAR_OPTIONS` reaches tar: one option leaves a file out of the laid tree, so the
+/// earlier build is of another tree than its commit's, and the other leaves the pinned archive's
+/// schema tool out of the stack's programs, so the command ends above 0 at the schema.
 #[test]
 fn the_earlier_tree_is_laid_by_no_option_of_tar_in_the_callers_environment() {
     let mut world = world("tar-options");
-    world.vars.push(("TAR_OPTIONS", "--exclude=of-*".into()));
+    let options = "--exclude=of-* --exclude=temporal-sql-tool";
+    world.vars.push(("TAR_OPTIONS", options.into()));
     let commits = format!("HEAD^1 {FIRST_PARENT}\n");
     fs::write(world.dir.join("commits"), commits).expect("the commits");
     let command = world.start("tar-options", false, &[]);
@@ -2174,49 +2177,64 @@ fn the_earlier_tree_is_laid_by_no_option_of_tar_in_the_callers_environment() {
     left_nothing("tar-options", &run, 3);
 }
 
-/// The earlier build is of its commit's whole tree, whatever attributes file the caller's git
-/// configuration names and whatever line ends it asks for. The world's tree is a repository of
-/// the host's git, in the stand-in's place, whose first commit holds the files `commit` and
-/// `kept`; the caller's configuration names a file of the one line `kept export-ignore` and
-/// sets `core.autocrlf`. By hand: the laid tree holds `kept` and each file's one line feed, so
-/// the build stands, and the program that the tests get, which holds the names of its tree's
-/// files, holds `commit kept`. Rejects a command whose `git archive` reads the caller's
-/// attributes file, under which the archive lacks `kept`, and one whose archive converts the
-/// line ends, which the stand-in of cargo fails as it fails a commit with no worker's program.
+/// The earlier build is of its commit's whole tree, whatever the caller's git configuration asks
+/// for, and no tree that lacks a path of its commit is built. The world's tree is a repository of
+/// the host's git, in the stand-in's place, whose first commit holds the files `commit`, `kept`
+/// and one whose name is a line feed, of one line each. The caller's configuration, the file
+/// `.gitconfig` of its home, names an attributes file of the one line `kept export-ignore` and
+/// sets `core.autocrlf`. By hand: the laid tree holds `kept`, so the program that the tests get,
+/// which holds the names of its tree's files, holds `commit kept`, and `kept` holds the seven
+/// bytes of `a line` and its line feed. Then, with no build kept, the clone's own attributes file
+/// leaves the path of the line feed out. By hand: the command ends at 1 by that path, written
+/// `?`, ahead of the earlier build. Rejects a command whose `git archive` reads the caller's
+/// attributes file or converts line ends, and one that builds a tree which lacks a path, also
+/// where it reads the paths by lines, in which that name is none.
 #[test]
 fn the_earlier_tree_is_laid_by_nothing_of_the_callers_git_configuration() {
     let mut world = world("configuration");
-    let (tree, config) = (world.dir.join("tree"), world.dir.join("gitconfig"));
-    fs::remove_file(world.dir.join("bin/git")).expect("the stand-in of git goes");
-    for name in ["commit", "kept"] {
+    let (home, tree) = (world.dir.clone(), world.dir.join("tree"));
+    fs::remove_file(home.join("bin/git")).expect("the stand-in of git goes");
+    for name in ["commit", "kept", "\n"] {
         fs::write(tree.join(name), "a line\n").expect("a file of the commit");
     }
-    let attributes = world.dir.join("attributes");
-    fs::write(&attributes, "kept export-ignore\n").expect("the attributes file");
+    fs::write(home.join("attributes"), "kept export-ignore\n").expect("the attributes file");
     let git = |words: &[&str]| {
         let mut git = Command::new("git");
         // No variable of a git around the run, as around a hook, names another repository.
-        let git = git.current_dir(&tree).env_clear();
+        let git = git.current_dir(&tree).env_clear().env("HOME", &home);
         let git = git.env("PATH", std::env::var_os("PATH").expect("a PATH"));
-        let git = git.env("GIT_CONFIG_GLOBAL", &config);
         let git = git.env("GIT_CONFIG_NOSYSTEM", "1");
         let git = git.args(["-c", "user.name=t", "-c", "user.email=t"]);
         output(git.args(words));
     };
     git(&["init", "--quiet"]);
-    git(&["add", "commit", "kept"]);
+    git(&["add", "commit", "kept", "\n"]);
     git(&["commit", "--quiet", "-m", "the earlier commit"]);
     git(&["commit", "--quiet", "--allow-empty", "-m", "the head"]);
-    let named = attributes.to_str().expect("a path of text");
-    git(&["config", "--global", "core.attributesFile", named]);
-    git(&["config", "--global", "core.autocrlf", "true"]);
+    let text = |path: PathBuf| path.into_os_string().into_string().expect("a path of text");
+    let (config, named) = (text(home.join(".gitconfig")), text(home.join("attributes")));
+    git(&["config", "--file", &config, "core.attributesFile", &named]);
+    git(&["config", "--file", &config, "core.autocrlf", "true"]);
+    // The caller's home and configuration directory, for a git of any age, and its global file.
+    world.vars.push(("HOME", home.clone().into()));
+    let xdg = home.join("xdg").into();
+    world.vars.push(("XDG_CONFIG_HOME", xdg));
     world.vars.push(("GIT_CONFIG_GLOBAL", config.into()));
+    let (status, output, calls) = world.next("configuration");
+    assert_eq!(status, Some(0), "{output}");
+    let handed = calls.lines().find(|line| line.starts_with("earlier "));
+    let whole = handed.is_some_and(|line| line.ends_with(": commit kept"));
+    assert!(whole, "{calls}");
+    assert!(calls.contains("kept holds 61206c696e650a\n"), "{calls}");
+    fs::remove_dir_all(home.join("cache/replay")).expect("the kept build goes");
+    fs::create_dir_all(tree.join(".git/info")).expect("the clone's directory");
+    fs::write(tree.join(".git/info/attributes"), "\"\\n\" export-ignore\n").expect("its file");
     let command = world.start("configuration", false, &[]);
     let run = world.end(command);
-    assert_eq!(run.status.code(), Some(0), "{}", run.output);
-    let handed = run.calls.lines().find(|line| line.starts_with("earlier "));
-    let whole = handed.is_some_and(|line| line.ends_with(": commit kept"));
-    assert!(whole, "{}", run.calls);
+    let line = "the earlier tree is not the commit's at the path ?";
+    assert_eq!(run.status.code(), Some(1), "{}", run.output);
+    ends_with_line("configuration", &run, line);
+    assert!(!run.calls.contains("cargo build "), "{}", run.calls);
 }
 
 /// A relative TMPDIR is the caller's: it resolves against the directory the command starts in,
