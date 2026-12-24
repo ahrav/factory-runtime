@@ -1365,6 +1365,9 @@ fn a_lay_killed_at_any_moment_ends_at_one_whole_release() {
             assert!(whole.read(name) == word, "kill {n}, {name}");
         }
         assert!(whole.read(&slot) == word, "kill {n}, {slot}");
+        // A kill right behind the record leaves its last removals to the next look.
+        let seen = whole.host.path("changed");
+        whole.host.top(&["changed", "whole", "camp", &seen], 0);
         assert_eq!(whole.strays(), "", "kill {n}");
     }
 }
@@ -3004,4 +3007,152 @@ fn a_file_written_in_a_directory_that_gave_way_takes_the_lay_back() {
     assert!(said.contains("a file has arrived in config"), "{said}");
     assert_eq!(whole.read("LEAD.md"), "read this\n");
     assert_eq!(whole.strays(), "");
+}
+
+#[test]
+fn a_link_that_arrives_ahead_of_the_change_leads_no_removal_out_of_the_campaign() {
+    let whole = Whole::new();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.ship(&[lead, tick]);
+    whole.host.pass();
+    fs::create_dir_all(whole.at("config/deep")).unwrap();
+    let outside = whole.host.dir.join("outside");
+    fs::create_dir_all(outside.join("hollow")).unwrap();
+    // `ready` runs between the lay's look and its first change.
+    let away = whole.at("config/deep/away");
+    let link = format!("ln -s {} {}", outside.display(), away.display());
+    whole.test("ready", &link);
+    whole.ship(&[("LEAD.md", "read two\n"), tick, ("config", "2")]);
+    let said = whole.host.pass();
+    assert!(outside.join("hollow").is_dir(), "{said}");
+    assert_eq!(fs::read_link(&away).unwrap(), outside);
+    assert!(said.contains("config changed during the lay"), "{said}");
+    assert_eq!(whole.read("LEAD.md"), "read this\n");
+    assert_eq!(whole.strays(), "");
+}
+
+#[test]
+fn a_link_that_arrives_in_the_place_of_a_file_is_neither_read_nor_replaced() {
+    let whole = Whole::new();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.ship(&[lead, tick]);
+    whole.host.pass();
+    let secret = whole.host.dir.join("secret");
+    fs::write(&secret, "secret").unwrap();
+    whole.test("ready", "rm LEAD.md; ln -s ../secret LEAD.md");
+    whole.ship(&[("LEAD.md", "read two\n"), tick]);
+    let said = whole.host.pass();
+    assert!(said.contains("were not laid"), "{said}");
+    let link = fs::read_link(whole.at("LEAD.md"));
+    assert_eq!(link.unwrap(), Path::new("../secret"));
+    // The same in the place of a new file.
+    fs::remove_file(whole.at("LEAD.md")).unwrap();
+    fs::write(whole.at("LEAD.md"), "read this\n").unwrap();
+    whole.test("ready", "ln -s ../secret new");
+    whole.ship(&[("LEAD.md", "read three\n"), tick, ("new", "3")]);
+    let said = whole.host.pass();
+    assert!(said.contains("new changed during the lay"), "{said}");
+    let link = fs::read_link(whole.at("new"));
+    assert_eq!(link.unwrap(), Path::new("../secret"));
+    assert_eq!(whole.read("LEAD.md"), "read this\n");
+    assert_eq!(whole.strays(), "");
+}
+
+#[test]
+fn the_way_back_leads_through_no_link_that_arrived_behind_the_lay() {
+    let whole = Whole::new();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.ship(&[lead, tick, ("notes", "1"), ("page", "1")]);
+    whole.host.pass();
+    fs::create_dir_all(whole.at("config/deep")).unwrap();
+    whole.close("config/deep", 0o1750);
+    fs::create_dir_all(whole.at("seat/deep")).unwrap();
+    let outside = whole.host.dir.join("outside");
+    fs::create_dir(&outside).unwrap();
+    // The same bytes as two files of the release.
+    fs::write(outside.join("file"), "n").unwrap();
+    let text = "rm config notes; mv new new.was\n\
+                ln -s ../outside config; ln -s ../outside new; ln -s ../outside/file notes\n\
+                echo mine > seat\n\
+                rm page; mkdir page; echo mine > page/one; exit 3";
+    whole.test("after", text);
+    let (new, seat) = (("new/file", "n"), ("seat", "2"));
+    let two = ("LEAD.md", "read two\n");
+    let files = [two, tick, ("notes", "n"), ("page", "2"), ("config", "2")];
+    whole.ship(&[&files[..], &[new, seat]].concat());
+    let said = whole.host.pass();
+    assert!(said.contains("were not laid"), "{said}");
+    let all: Vec<_> = fs::read_dir(&outside)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(all, ["file"], "{said}");
+    assert_eq!(fs::read_to_string(outside.join("file")).unwrap(), "n");
+    // Each link is an entry of the campaign and stays.
+    for (path, to) in [
+        ("config", "../outside"),
+        ("new", "../outside"),
+        ("notes", "../outside/file"),
+    ] {
+        assert_eq!(fs::read_link(whole.at(path)).unwrap(), Path::new(to));
+    }
+    // So are a file and a directory.
+    assert_eq!([whole.read("seat"), whole.read("page/one")], ["mine\n"; 2]);
+    assert_eq!(whole.read("LEAD.md"), "read this\n");
+    assert_eq!(whole.strays(), "");
+    // The way back has ended, so the next release goes on.
+    whole.test("after", "exit 0");
+    let three = ("LEAD.md", "read three\n");
+    whole.ship(&[three, tick, ("notes", "1"), ("page", "1")]);
+    let said = whole.host.pass();
+    assert!(
+        said.contains("holds release 3, with 2 changed by the campaign: notes, page"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_way_back_that_a_link_holds_up_takes_the_others_back_and_ends_once_it_is_gone() {
+    let whole = Whole::new();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.ship(&[lead, tick]);
+    whole.host.pass();
+    let outside = whole.host.dir.join("outside");
+    script(&outside.join("tick"), "echo tick two");
+    whole.test("after", "mv ops ops.was; ln -s ../outside ops; exit 3");
+    whole.ship(&[("LEAD.md", "read two\n"), ("ops/tick", "echo tick two")]);
+    let said = whole.host.pass();
+    assert!(said.contains("ops/tick: "), "{said}");
+    assert_eq!(whole.read("LEAD.md"), "read this\n");
+    let body = fs::read_to_string(outside.join("tick")).unwrap();
+    assert!(body.contains("tick two"), "{body}");
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 1);
+    fs::remove_file(whole.at("ops")).unwrap();
+    fs::rename(whole.at("ops.was"), whole.at("ops")).unwrap();
+    whole.test("after", "exit 0");
+    whole.ship(&[("LEAD.md", "read this\n"), ("ops/tick", TICK), ("a", "3")]);
+    let said = whole.host.pass();
+    assert!(
+        said.contains("holds release 3") && !said.contains("changed by"),
+        "{said}"
+    );
+    assert!(whole.read("ops/tick").contains(TICK));
+    assert_eq!(whole.strays(), "");
+}
+
+#[test]
+fn a_revision_takes_no_file_through_a_link() {
+    let whole = Whole::new();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.ship(&[lead, tick, ("keep/list", "1")]);
+    whole.host.pass();
+    let outside = whole.host.dir.join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("list"), "secret").unwrap();
+    fs::rename(whole.at("keep"), whole.at("kept")).unwrap();
+    std::os::unix::fs::symlink(&outside, whole.at("keep")).unwrap();
+    let said = whole.host.top(&["revise", "whole", "camp"], 1);
+    assert!(said.contains("keep/list: Not a directory"), "{said}");
+    let said = whole.host.pass();
+    assert!(!said.contains("own revision"), "{said}");
 }
