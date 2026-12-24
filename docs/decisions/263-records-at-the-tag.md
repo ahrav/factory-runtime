@@ -26,7 +26,9 @@ row's commit is the pinned commit, and by nothing else: one made at the commit
 below the pin reads `mismatched`. Where git gives none of an instant that the
 check prints, or cannot list a file's place at the view, as in a clone that lacks
 a commit or a tree, the check ends at status 2 with one line that names what it
-did not read, and prints no `result:`. It walks no other object, so a clone
+did not read, and prints no `result:`. A commit that states no date, or the first
+second of 1970, which git prints for a time past its range, ends it there too,
+also in a whole clone. It walks no other object, so a clone
 whose commit graph outlived a removed commit can still be dated by that graph.
 
 **Reason:** a record in the tagged tree names the commit below its own, so it
