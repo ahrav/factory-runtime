@@ -40,6 +40,10 @@ such as every 15 minutes, for as long as the plan has work left. The holder of t
 instruction. Behind a silent owner the duty's deadline hands the duty to the successor, whose answer
 starts the driver.
 
+A factory that keeps its duties in a table asks through [the workshop adapter](../../adapter/README.md):
+one line of the table names the duty, its role and its successor, and the factory's schedule calls
+`start` with a new id at each interval.
+
 The verifier's evidence says what to do next:
 
 | `- driver:` | `- plan:` | Do |
