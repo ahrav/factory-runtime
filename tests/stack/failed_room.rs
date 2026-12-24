@@ -36,14 +36,14 @@ const FAILED: Duration = Duration::from_secs(2);
 const OBSERVED: Duration = Duration::from_secs(8);
 
 /// The request `id` of the case, whose owner is `owner` and whose result is its own.
-fn of(owner: &str, id: &str) -> String {
+pub(super) fn of(owner: &str, id: &str) -> String {
     request(id, 100, 200)
         .replace("\"ada\"", &format!("\"{owner}\""))
         .replace("result.json", &format!("{id}.json"))
 }
 
 /// Takes the turn of the layings for `holder`, each of which waits until the turn is dropped.
-fn turn(case: &Case, holder: &str) -> fs::File {
+pub(super) fn turn(case: &Case, holder: &str) -> fs::File {
     let holder = case.path(&format!("assignments/{holder}"));
     fs::create_dir_all(&holder).expect("make the holder's directory");
     let turn = fs::File::open(&holder).expect("open the holder's directory");
@@ -53,7 +53,7 @@ fn turn(case: &Case, holder: &str) -> fs::File {
 
 /// Starts the updates `<kind>-<n>`, one for each of `owners`, whose turns the case holds, and
 /// waits until each update's laying is open at its first attempt.
-async fn hold(case: &Case, kind: &str, owners: &[&str], until: Instant) -> Vec<String> {
+pub(super) async fn hold(case: &Case, kind: &str, owners: &[&str], until: Instant) -> Vec<String> {
     let held: Vec<String> = (0..owners.len()).map(|n| format!("{kind}-{n}")).collect();
     for (held, owner) in held.iter().zip(owners) {
         case.start_carried(held, &of(owner, held)).await;
@@ -353,25 +353,31 @@ async fn an_application_in_a_failed_room_starts_no_applier_behind_its_updates_en
 }
 
 /// A relay to the stack's server, with its address: it hands each connection on whole until the
-/// returned function is called, which ends the connection taken last. The relay answers each
+/// first returned function is called, which ends the connection taken last. The relay answers each
 /// connection behind that itself: every call ends by the status PERMISSION_DENIED, at which the
-/// client library sends a poll again for 60 seconds and then fails it.
-fn relay() -> (std::net::SocketAddr, impl FnOnce()) {
+/// client library sends a poll again for 60 seconds and then fails it. The second function ends
+/// the connections so answered, and the relay hands each one behind it on whole again.
+pub(super) fn relay() -> (std::net::SocketAddr, impl FnOnce(), impl FnOnce()) {
     use std::net::{Shutdown, TcpListener, TcpStream};
     let server = factory_runtime::connection::Target::from_env().expect("the server's variables");
     let relay = TcpListener::bind("127.0.0.1:0").expect("a free port");
     let address = relay.local_addr().expect("the relay's address");
-    let last = std::sync::Arc::new(std::sync::Mutex::new((false, None::<TcpStream>)));
-    let taken = last.clone();
+    let last = std::sync::Arc::new(std::sync::Mutex::new((
+        false,
+        None::<TcpStream>,
+        Vec::new(),
+    )));
+    let (taken, healed) = (last.clone(), last.clone());
     std::thread::spawn(move || {
         for client in relay.incoming().map_while(Result::ok) {
             let mut last = taken.lock().expect("the last connection");
+            let again = |end: &TcpStream| end.try_clone().expect("the connection's other half");
             if last.0 {
+                last.2.push(again(&client));
                 std::thread::spawn(move || refuse(client));
                 continue;
             }
             let server = TcpStream::connect(&server.address).expect("the server");
-            let again = |end: &TcpStream| end.try_clone().expect("the connection's other half");
             for (mut from, mut to) in [(again(&client), again(&server)), (server, again(&client))] {
                 std::thread::spawn(move || {
                     let _ = std::io::copy(&mut from, &mut to);
@@ -391,7 +397,30 @@ fn relay() -> (std::net::SocketAddr, impl FnOnce()) {
             .shutdown(Shutdown::Both);
         ended.expect("end the last connection");
     };
-    (address, cut)
+    let heal = move || {
+        let mut last = healed.lock().expect("the last connection");
+        last.0 = false;
+        for refused in last.2.drain(..) {
+            // One that the worker has closed is ended already.
+            let _ = refused.shutdown(Shutdown::Both);
+        }
+    };
+    (address, cut, heal)
+}
+
+/// Starts the case's worker so that it reaches the server at `address`, a relay's.
+pub(super) fn relayed(case: &Case, address: std::net::SocketAddr) -> Process {
+    let serve = [
+        &*format!("TEMPORAL_ADDRESS={address}"),
+        env!("CARGO_BIN_EXE_factory-runtime"),
+        "worker",
+        "--verify",
+        "sh verify.sh",
+        "--apply",
+        "sh apply.sh",
+    ];
+    let dir = case.dir.path();
+    Process::start(Path::new("env"), "worker", dir, &case.namespace, &serve)
 }
 
 /// Answers each call of `client`, a connection of HTTP/2, by `:status: 200` and `grpc-status: 7`.
@@ -424,7 +453,7 @@ fn refuse(mut client: std::net::TcpStream) -> std::io::Result<()> {
 
 /// How long the fourth case has the activities' polls refused: the 60 seconds in which the client
 /// library sends each again, the 10 between two of its tries, and 10 more.
-const REFUSED: Duration = Duration::from_secs(80);
+pub(super) const REFUSED: Duration = Duration::from_secs(80);
 
 /// A failure of the activities' worker itself, which the process does not bound: its rooms serve
 /// on until its open commands have ended. The worker reaches the server by a relay, which refuses
@@ -442,18 +471,8 @@ async fn a_failed_worker_of_the_activities_ends_the_process_behind_its_open_comm
     let id = "failed-activities";
     let case = Case::without_worker(Some(&request(id, 100, 200)), None).await;
     let held = turn(&case, "ada");
-    let (address, cut) = relay();
-    let serve = [
-        &*format!("TEMPORAL_ADDRESS={address}"),
-        env!("CARGO_BIN_EXE_factory-runtime"),
-        "worker",
-        "--verify",
-        "sh verify.sh",
-        "--apply",
-        "sh apply.sh",
-    ];
-    let dir = case.dir.path();
-    let worker = Process::start(Path::new("env"), "worker", dir, &case.namespace, &serve);
+    let (address, cut, _) = relay();
+    let worker = relayed(&case, address);
     let until = Instant::now() + Duration::from_secs(20);
     hold(&case, &format!("{id}-held"), &["ada"], until).await;
     cut();

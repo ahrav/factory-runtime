@@ -31,6 +31,8 @@
 //! The made delays of `stack/failed_room.rs` are the constants it names, its fourth case's 80
 //! seconds among them, and one second in its first case; its cases bound a wait for a laying or an
 //! application by up to 40 seconds, a failed worker's end by 30 and an update's end by up to 60.
+//! Those of `stack/healed_link.rs` are the same 80 seconds and the 12 behind them that it names; its
+//! case bounds each update's end by 120 seconds from its second worker's start.
 //! The export's
 //! case holds its applier until it has refused an export over the running application, and ends
 //! with one export that waits out the record's call timeout with its worker stopped. In
@@ -57,6 +59,8 @@ mod ends;
 mod export;
 #[path = "stack/failed_room.rs"]
 mod failed_room;
+#[path = "stack/healed_link.rs"]
+mod healed_link;
 #[path = "stack/held_path.rs"]
 mod held_path;
 #[path = "stack/interval.rs"]
