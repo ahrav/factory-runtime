@@ -60,7 +60,8 @@
 //! failed laying and a failed resolution; a laying that the engine ended at its bound; an item
 //! that the record names with its bound come, or a timer with its due moment come, for which the
 //! driver starts nothing and the model writes so: the record names none such in a task of the
-//! walk; a duty that a resume took up, since the walk starts from an acceptance; two ends
+//! walk; an update that `resume` started from a record, since the walk plays two requests from
+//! their acceptance; two ends
 //! of activities in one task, two answers in one task, a message that changes nothing beside
 //! another input; a message in the first task; a cancel request of the update; an answer that
 //! names a version that no longer stands, and the reader of an answer's payload, but for its

@@ -399,9 +399,11 @@ kinds that the script finds, `none` where it finds none. The line is held agains
 commit alone. A branch on a change that has not landed declares its kinds together with that
 change's, and a clone fetches `main` ahead of the command. The file is never merged by hand: the
 later of two changes takes the digest from its own run
-on the merged tree and keeps its own kinds. The declaration names a break and permits none. Neither
+on the merged tree and keeps its own kinds. A change that declares a kind adds its row to
+[REPLAY-BREAKS.md](REPLAY-BREAKS.md), and so does a break outside the walk's reach, which leaves
+the kept line as it stands. The declaration names a break and permits none. Neither
 it nor the walks' report excuses a refusal by the stack's two cases above, and whether a declared
-break is acceptable stays with the reviewer and the pull request's body.
+break is acceptable stays with the reviewer, the pull request's body and that record.
 
 What the walks do not establish:
 

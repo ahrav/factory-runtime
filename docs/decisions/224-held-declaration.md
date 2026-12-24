@@ -37,8 +37,17 @@ The walk's model of the driver follows `start_named`, `begin` and the first task
 of `run` for an update that starts from a request. A timer whose due moment has
 come is an item for which the driver starts nothing, as one at its bound is, and
 the model says so in the same words; no task of the walk names one, so the
-digest did not move. A duty that a resume took up is not reached: the walk
-starts from an acceptance and from no record's read-out.
+digest did not move. An update that `resume` started from a record is not
+reached: the walk plays two requests from their acceptance.
+
+A break of replay outside what the walk reaches is declared by its row of
+`docs/REPLAY-BREAKS.md` and leaves `tests/replay_walk/kept` as it stands. The
+word `none` in the kept line says that the last move of the walk's digest
+declared no kind, and nothing of a break outside the walk's reach. The earlier
+entry's clause "a break that lands with an unchanged kept line", under what
+would change it, means a break inside that reach. The first such rows are the
+two of issue 185, unit c: a cancel request, and a resumed duty. A change that
+declares a kind owes its row there as well.
 
 Both walks are built in the earlier build's own target directory. In the head's,
 a laid tree's artifacts would stand in for the work tree's own. The script holds
