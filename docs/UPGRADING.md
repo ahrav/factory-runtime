@@ -218,7 +218,11 @@ with the notice takes it: its update waits, with no failed task, until a worker 
 runs again, as this section says of the engine's names above. The other way an earlier build's
 worker takes a later build's laying, passes over what it does not know, and lays its own words with
 no notice; where the later build had laid its own words there already and the laying had not ended,
-the earlier build's worker refuses that file and the update fails at its open stage. The two-build
+the earlier build's worker refuses that file and the update fails at its open stage. That way back
+holds where the later build hands a laying the request's file. This build hands it to no activity,
+so an earlier build's worker fails each attempt of its laying and lays nothing, and the laying goes
+to its bound as above (the row of issue 185, unit d, in
+[REPLAY-BREAKS.md](REPLAY-BREAKS.md)). The two-build
 stage below shows none of this, since no laying is open at its crossing; the row of issue 156 in
 [REPLAY-BREAKS.md](REPLAY-BREAKS.md) states it.
 

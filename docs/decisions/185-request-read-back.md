@@ -3,8 +3,8 @@
 **Decision:** this entry changes "A request has one form and one reader". The carried form, the
 request file's path and its text, stands in an update's history once, as the workflow's input, and
 no activity's input holds it. An activity's input names what the record names of its action alone:
-a laying's holder and version, an install's and an application's version, a reply's answerer and
-end; a resolution and a read of the verifier are handed nothing. Each activity reads the carried
+a laying's holder and version with the record's terms of it (`156-laid-files.md`), an install's and
+an application's version, a reply's answerer and end; a resolution and a read of the verifier are handed nothing. Each activity reads the carried
 form back from the engine at its start, as the one payload of the input of the first event of its
 own run, and reads it by the one reader as before, so the version and every rule still travel with
 the request.
