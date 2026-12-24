@@ -35,8 +35,10 @@ words are the row's `platform`, then the cores, the first line of `rustc --versi
 `cc --version`, and the database's version); `Commands`, each command with its status and its
 counts in the form below, and the cases by name that the kind rests on; `Run it again`, the
 command from an
-anonymous clone at that commit on the README's prerequisites, and what a reader compares; and
-`What this record does not show`. It holds no output as it was printed, no name of a host, an
+anonymous clone at that commit, on the README's prerequisites at the commit the record names, and
+what a reader compares; and `What this record does not show`. A release's records name their
+database's major, which can be another than the one that `main` asks for today. A record holds no
+output as it was printed, no name of a host, an
 account or a session, no path under a home or a temporary directory, and no measured figure. It
 holds no NUL byte, since the reader's check reads a record through the shell, which drops one. The
 table beside the records, `records.tsv`, has the columns that `docs/ADOPTION.md` states, and a

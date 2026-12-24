@@ -76,9 +76,11 @@ A kind's record is a file under `release/evidence/v<version>/`, named by its row
 directory's table; the table above then gives its path, the commit of its runs and whether that
 commit is the release's. Each kind's command, with what decides it, stands in
 `docs/RELEASING.md` under "Each kind's command". For local checks and recovery it is the clean
-checkout's line ("Behind the landing", step 1, whole): a stranger runs it again at the commit the
-record names, on the README's prerequisites, and compares its own statuses, counts and binary's
-sum with the record's. What rests on the record alone: the platform of the record's own run, that
+checkout's line ("Behind the landing", step 1, whole): a stranger runs it again at the record's
+commit, on the README's prerequisites at the commit the record names, and compares its own statuses,
+counts and binary's sum with the record's. A release's records name their database's major, which
+can be another than the one that `main` asks for today. What rests on the record alone: the
+platform of the record's own run, that
 its clone was anonymous, and that run's statuses. The table, `records.tsv`, is tab-separated under
 a first line of its column names, a row a record: `kind`, one of the five kinds whose records this
 repository writes (local checks, recovery, rollback, budgets and rollback rehearsal); `version`,
