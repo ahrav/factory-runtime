@@ -1274,16 +1274,7 @@ fn a_mode_that_only_the_group_can_start_is_a_program_on_both_sides() {
     script(&tree.join("ops/tick"), TICK);
     fs::write(tree.join("LEAD.md"), "read this\n").unwrap();
     fs::set_permissions(tree.join("LEAD.md"), Permissions::from_mode(0o654)).unwrap();
-    let words = [
-        "ship",
-        &whole.host.path("channel.json"),
-        &whole.host.path("key"),
-        "camp",
-        "v1",
-    ];
-    whole
-        .host
-        .ok(&[&words[..], &[tree.to_str().unwrap(), "reads"][..]].concat());
+    whole.ship_tree(&tree, &[]);
     // The umask of the host's login takes no permission from a release.
     let out = Command::new("sh")
         .args(["-c", "umask 077; exec \"$@\"", "sh", PROGRAM, "--no-units"])
@@ -1304,6 +1295,13 @@ fn a_mode_that_only_the_group_can_start_is_a_program_on_both_sides() {
         said.contains("camp holds release 1") && !said.contains("changed"),
         "{said}"
     );
+    // The release's next bytes of that file take its mode in the campaign.
+    fs::write(tree.join("LEAD.md"), "read that\n").unwrap();
+    whole.ship_tree(&tree, &[]);
+    whole.host.pass();
+    let mode = whole.at("LEAD.md").metadata().unwrap().permissions().mode();
+    assert_eq!(whole.read("LEAD.md"), "read that\n");
+    assert_eq!(mode & 0o7777, 0o654);
 }
 
 #[test]
@@ -2721,7 +2719,8 @@ fn a_file_takes_the_place_of_a_directory_that_an_earlier_release_left_empty() {
     assert_eq!(whole.read("config"), "2");
 }
 
-/// A made `aws` over a directory. With MADE_HOLD the write of the newest release waits for the gate.
+/// A made `aws` over a directory. The version that it gives and takes is an ETag of S3, whose quotes are part
+/// of it. With MADE_HOLD the write of the newest release waits for the gate.
 const AWS: &str = r#"root=$MADE_S3; if_match=; none=; at=; form=text
 while case $1 in --cli-*) true ;; *) false ;; esac; do shift 2; done
 if [ "$1 $2" = "s3 cp" ]; then f=$3; b=${4#s3://}; k=${b#*/}; b=${b%%/*}; shift 4; else verb=$2; shift 2; fi
@@ -2729,10 +2728,10 @@ while [ $# -gt 0 ]; do case $1 in
   --only-show-errors) shift ;; --bucket) b=$2; shift 2 ;; --key) k=$2; shift 2 ;; --body) f=$2; shift 2 ;; --range) shift 2 ;; --output) form=$2; shift 2 ;;
   --if-none-match) none=1; shift 2 ;; --if-match) if_match=$2; shift 2 ;; *) at=$1; shift ;;
 esac; done
-o=$root/$b/$k; version() { cksum < "$o" | tr -d ' '; }
+o=$root/$b/$k; version() { printf '"%s"' "$(cksum < "$o" | tr -d ' ')"; }
 if [ "$verb" = get-object ]; then
   [ -e "$o" ] || { echo NoSuchKey >&2; exit 254; }
-  cp "$o" "$at"; [ $form = json ] && echo "{\"ETag\": \"$(version)\"}" || version; exit
+  cp "$o" "$at"; [ $form = json ] && printf '{"ETag": "%s"}' "$(version | sed 's/"/\\"/g')" || version; exit
 fi
 body=$(cat "$f")
 late=; case $MADE_HOLD$k in 1*latest.json) late=1; : > "$root/held"; until [ -e "$root/gate" ]; do sleep 0.02; done ;; esac
