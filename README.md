@@ -581,7 +581,9 @@ that the record no longer names is left to run: while the update waits for its r
 such an attempt can still make its files and start its command once a refused directory opens,
 inside its bound. A laying that the record no longer names is cancelled: a try that waits is never
 made, an attempt in flight runs on, and the next holder's instruction waits for the end that the
-engine records of it, at the attempt's own timeouts at the latest (parts 4 and 5 of the contract). A write that hangs has these
+engine records of it, at one of the attempt's own timeouts at the latest, and for the task that
+reads that end, for which there is no bound (parts 4 and 5 of the contract). A write that hangs has
+these
 limits at the hold, read and not run, and so has
 one whose worker is stopped, or cut from the engine, past the heartbeat timeout: an attempt
 that hangs while it removes its hold, or while an application puts its hold's line written again in
