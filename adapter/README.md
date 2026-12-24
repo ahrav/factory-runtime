@@ -416,11 +416,14 @@ The two commands that it does not call stand at the release outside its contract
 `transfer` hands a duty to the name that its caller gives, under the next authority version.
 `record`, as `factory-runtime record --request <id> --out <file>`, writes an update's record as a
 worker of the namespace returns it, with each answer the update read and whether it counted. At
-the release `v0.1.0` a read of the record that waits for a worker, as where none serves, and is
-under way when an answer or a deadline's timer reaches the update makes the next worker judge them
-at an earlier task's time (the release's notes, item 122). So a factory reads the record of an
-open update only once a serving worker has taken a task of that update since the worker's start; a
-read of the record of an update that has ended needs no such care. A
+the release `v0.1.0` a read of the record is unsafe whenever the server hands it to a worker while
+no task of that update is pending or running, with a worker serving or with none: the worker
+applies the events that reached the update since its last task, in a pass of its own, at that
+earlier task's time, and with a kept run, which the release's worker has, the next task sends the
+commands of that pass. An answer or a timer's end among them is so judged at an earlier task's
+time (the release's notes, item 122, and `docs/decisions/122-no-kept-run.md`). The care that the
+notes name is that a reader starts a worker and lets it take its first task before it reads the
+record of an open update. A
 factory that asks only how an update ended needs neither: it reads the result, or the engine where
 an update ended with none (part 4).
 
