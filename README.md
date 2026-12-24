@@ -961,8 +961,8 @@ the record as one JSON string, holds more than 1,048,576 bytes cannot be read ou
 refusal reaches `record`, or a worker of an earlier build returns such an answer, it ends at
 status 1 with that size and the cap and writes nothing. Each transfer
 adds an entry to three of the record's lists, and each former holder can keep 3 refused answers and
-their count, so the read-out of a duty moved many hundreds of
-times passes that cap, and that of a large request's duty behind some tens of moves
+their count, so the read-out of a duty moved 173 times
+passes that cap with no answer kept, and that of a large request's duty behind some tens of moves
 (the decision that a record keeps a count and the last three of its refused answers, in
 `docs/DECISIONS.md` or `docs/decisions/`, works three sizes); `record` then ends at status 1
 while the update itself goes on and
@@ -1056,10 +1056,13 @@ but `open` the order of its table in part 11:
   that bounds the laying's tries, it lists the laying as `failed`, as it does a laying whose
   tries the engine ended ahead of that task, with the last try's error. The record tells
   a task by its time, so it reads two tasks at one moment as one (part 11 of the contract).
-- `answers`: each answer that counted, and the last 3 refused ones, a working value, in each name
-  that held the duty ahead of their reading and of all others together: for one in a name, that
+- `answers`: each answer that counted, and the last 3 refused ones, a working value, of each
+  name that has refused answers of its own and of all others together: for one in a name, that
   name, of at most 200 bytes, and
-  the version where it named one; when; and `counted`, or `refused` with the reason.
+  the version where it named one; when; and `counted`, or `refused` with the reason. A refused
+  answer is its name's own where the first version of the request's pair names that name as holder,
+  or where a version that names it stands at an earlier millisecond than the answer; else it joins
+  the others, and it stays where it joined.
 - `refused`: how many answers were refused, `held` for each such name, in the order of `versions`,
   and `others` for all others, each once it is above the 3 that `answers` lists.
 - `actions`: each install, application and read of the verifier the workflow starts, each one

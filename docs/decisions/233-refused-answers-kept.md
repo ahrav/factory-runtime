@@ -64,8 +64,10 @@ answer kept.
 The read-out prints a moment to the millisecond, and nothing tells the order of two tasks in one,
 nor of a task and of what a read in a pass of its own hands the workflow at that task's time. So the
 step reads the millisecond as well: an answer in the very millisecond of the version that first gives
-its name the duty is of all others', also where the task read it behind that version. The read-in
-tells each group by the same rule, so it takes back every read-out that the record writes.
+its name the duty is of all others', also where the task read it behind that version, unless that
+version is the first of the request's pair, whose holder's answers are its own from that millisecond
+on. The read-in tells each group by the same rule, so it takes back every read-out that the record
+writes.
 
 The rate of answers stays a limit that the README states, with the server's
 `frontend.namespaceRPS` as the operator's bound.
