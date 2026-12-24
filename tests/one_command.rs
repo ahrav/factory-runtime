@@ -1323,6 +1323,28 @@ fn the_outage_stage_runs_its_one_case_behind_the_ignored_tests_on_the_commands_c
     left_nothing("stage", &run, 1);
 }
 
+/// The commands that `docs/RELEASING.md` and `docs/UPGRADING.md` give for a pair of releases each
+/// name one case by `--exact`, and each name is an ignored case of the stack's sources. Rejects a
+/// tree whose stack case bears another name than the documents: the test binary then runs no case
+/// for the documented command and ends at status 0.
+#[test]
+fn the_documented_commands_of_a_pair_name_cases_of_the_stack() {
+    for document in ["docs/RELEASING.md", "docs/UPGRADING.md"] {
+        let text = fs::read_to_string(common::tree().join(document)).expect("the document");
+        let named = |line: &str| Some(line.split_once(" --exact --show-output ")?.1.to_owned());
+        let names: Vec<String> = text.lines().filter_map(named).collect();
+        assert_eq!(names.len(), 2, "{document}: {names:?}");
+        for name in names {
+            let (module, case) = name.split_once("::").expect("a module and its case");
+            let source = common::tree().join(format!("tests/stack/{module}.rs"));
+            let source = fs::read_to_string(source).expect("the module's source");
+            let case =
+                format!("#[ignore = \"needs the stack that ./check.sh starts\"]\nasync fn {case}(");
+            assert!(source.contains(&case), "{document}: no ignored case {name}");
+        }
+    }
+}
+
 #[test]
 fn a_run_on_an_empty_cache_fetches_the_archive_from_its_release_and_caches_it() {
     let run = run("fetch", false);
