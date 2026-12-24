@@ -1170,8 +1170,8 @@ fn an_object_of_other_bytes_than_its_id_names_ends_at_status_2() {
 
 /// The bound of "The status" of `docs/RELEASING.md`, 1048576 bytes: a record that prose fills up to
 /// the bound reads as before, and each of the three files at one byte more ends the check at status
-/// 2 with one line of the file, its size and the bound. It ends there ahead of the read: with a git
-/// that fails at the read of that file, a check that reads first says `missing`.
+/// 2 with one line of the file, its size and the bound. It ends there ahead of the read: no call of
+/// git names the file by its path or its id but to ask its size.
 #[test]
 fn a_file_above_the_bound_ends_at_status_2_and_is_not_read() {
     for file in OPENED {
@@ -1179,13 +1179,25 @@ fn a_file_above_the_bound_ends_at_status_2_and_is_not_read() {
         let sound = fs::read_to_string(world.dir.path().join(file)).expect("the file reads");
         let filled =
             |size| (sound.clone() + &"A line of prose.\n".repeat(size / 16))[..size].to_owned();
+        // Whether git is called for the file's contents, by its path at the view or by its id.
+        let mark = world.dir.path().join(".git/read");
+        let marks = format!("case $* in *' -s '*) ;; *) : >'{}' ;; esac", mark.display());
+        let read = || {
+            let path = format!(":{file}");
+            let id = world.git(ANYONE, &["rev-parse", &format!("HEAD{path}")]);
+            let ends =
+                [path, id].map(|name| world.answering("origin/main", ["git", &name, &marks]));
+            (ends.map(|(status, _, said)| (status, said)), mark.exists())
+        };
         if file.ends_with(".md") {
             world.write(file, &filled(1_048_576));
             world.land(ANYONE);
             world.holds(file, &[], &["local checks"], 0, &world.current());
+            assert!(read().1, "the mark shows a read");
+            fs::remove_file(&mark).expect("the mark is removed");
         }
         world.write(file, &filled(1_048_577));
-        let view = world.land(ANYONE);
+        world.land(ANYONE);
         let due = format!(
             "status.sh: {file} is of 1048577 bytes, and the check reads a file of at most 1048576\n"
         );
@@ -1193,9 +1205,8 @@ fn a_file_above_the_bound_ends_at_status_2_and_is_not_read() {
             assert!(!output.contains("result:"), "{file}: {output}");
             assert_eq!(errors, due, "{file}: {output}");
         }
-        let read = format!("blob {view}:{file}");
-        let (status, _, said) = world.answering("origin/main", ["git", &read, "exit 1"]);
-        assert_eq!((status, said), (Some(2), due), "{file}");
+        let end = (Some(2), due);
+        assert_eq!(read(), ([end.clone(), end], false), "{file}");
     }
 }
 
