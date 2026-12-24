@@ -48,7 +48,10 @@ schedule waits for another worker, but for an attempt that a poll out at the
 failure still takes, at most one a poll, which nothing runs; and an open action
 hears no word of the engine, so one that has started no command can start it
 behind its update's end, inside its own 60 seconds. The fourth case of
-`tests/stack/failed_room.rs` shows the end and the wait where all are refused.
+`tests/stack/failed_room.rs` shows the end and the wait where all are refused, and
+`a_failed_worker_of_the_activities_takes_no_attempt_once_its_polls_are_taken_again`
+of `tests/stack/healed_link.rs` passes only while the loss of such an attempt
+stands, whose repair issue 247 tracks.
 
 **What would change it:** an SDK that tells its caller of a failed run ahead of
 its open activities' end, or that ends such a run's polls by itself; a form that
