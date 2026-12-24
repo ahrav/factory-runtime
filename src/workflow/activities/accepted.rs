@@ -200,23 +200,30 @@ mod tests {
 
     /// The first event of a resumed duty's run, the object with the one field `record`, gives the
     /// file of the request that the record carries, byte for byte the file written here by hand,
-    /// and a record that does not read in is refused by what it lacks. Rejects a read-back that
+    /// and a record that does not read in is refused by what it lacks, a read-out that leaves its
+    /// oldest entries out among them, as the start refuses it. Rejects a read-back that
     /// takes a start from a request's file alone, under which every activity of a resumed duty
-    /// fails.
+    /// fails, and one that reads a record's `version` and `request` alone, which gives the request of
+    /// a record that the start refuses.
     #[test]
     fn a_resumed_dutys_first_event_gives_the_file_that_its_record_carries() {
         let text = r#"{\"version\": 0, \"id\": \"an-id\", \"scope\": \"reports\", \"responsibility\": \"board\", \"target\": \"board\", \"change\": \"Add a row\", \"owner\": \"ada\", \"successor\": \"lin\", \"duty_deadline_seconds\": 5, \"deadline_seconds\": 30, \"result\": \"result.json\"}\n"#;
         let file = format!(r#"{{"path":"/updates/request.json","text":"{text}"}}"#);
         let request = UpdateRequest::parse(serde_json::from_str(&file).expect("the file decodes"));
         let accepted = Record::accept(request.expect("the request reads"), UNIX_EPOCH);
-        let record = accepted.expect("the acceptance reads").read_out();
-        let resumed = serde_json::json!({ "record": record }).to_string();
-        let read = carried(start(&[("json/plain", &resumed)])).expect("the record reads in");
+        let accepted = accepted.expect("the acceptance reads");
+        let resumed = |record: String| serde_json::json!({ "record": record }).to_string();
+        let whole = resumed(accepted.read_out());
+        let read = carried(start(&[("json/plain", &whole)])).expect("the record reads in");
         let written = serde_json::to_string(&read).expect("the file encodes");
         assert_eq!(written, file);
         let refused = carried(start(&[("json/plain", r#"{"record":"{}"}"#)]));
         let lacks = "the start's payload: field `version`: missing";
         assert_eq!(refused.expect_err("no record"), lacks);
+        let trimmed = resumed(accepted.read_out_within(0));
+        let refused = carried(start(&[("json/plain", &trimmed)])).expect_err("entries left out");
+        let lacks = "the start's payload: field `left_out`: a checkpoint needs the whole record";
+        assert!(refused.starts_with(lacks), "{refused}");
     }
 
     /// Two calls with no answer are followed by a third, whose answer stands; a refusal of the
