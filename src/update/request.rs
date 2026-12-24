@@ -641,10 +641,13 @@ fn umask_in(status: &[u8]) -> Option<u32> {
     u32::from_str_radix(std::str::from_utf8(mask).ok()?.trim(), 8).ok()
 }
 
-/// The device and the inode of the directory `dir`, links followed.
+/// `identity` follows symbolic links and returns the device and the inode of the directory `dir`,
+/// or `ENOTDIR` if the resolved entry is not a directory.
 fn identity(dir: &Path) -> io::Result<(u64, u64)> {
-    // The trailing separator that `join("")` adds asks the kernel for a directory.
-    fs::metadata(dir.join("")).map(|dir| (dir.dev(), dir.ino()))
+    // A trailing separator would push a 4,095-byte `dir` past the kernel's pathname limit.
+    let entry = fs::metadata(dir)?;
+    let place = entry.is_dir().then(|| (entry.dev(), entry.ino()));
+    place.ok_or(rustix::io::Errno::NOTDIR.into())
 }
 
 /// Whether `dir`, which a lookup did not find, does not stand yet: its first component that does
@@ -776,6 +779,9 @@ mod tests {
     /// apart; that part is passed over where the file system keeps one entry for both. Rejects an
     /// error read as a rule that does not fold, a rule that is not read, the first name alone
     /// compared, and directories that stand compared by a rule (issue #271).
+    ///
+    /// At the kernel's 4,095-byte pathname limit, `check_paths` identifies the result's directory by
+    /// device and inode.
     #[test]
     fn a_results_directory_is_told_by_its_folded_names_until_it_stands() {
         let base = std::path::absolute(std::env::temp_dir()).unwrap();
@@ -812,7 +818,22 @@ mod tests {
         let kept = fs::create_dir(dir.join("OUT"));
         let unread = |at: &Path| panic!("the rule of {} is read", at.display());
         let stand = ["OUT/runs/x", "out/runs/x"].map(|at| refused("out/result.json", at, &unread));
+        let name = "d".repeat(200);
+        symlink(&name, dir.join("link")).unwrap();
+        let first = dir.canonicalize().unwrap().join(&name);
+        let mut deep = first.clone();
+        while deep.as_os_str().len() < 3839 {
+            deep.push(&name);
+        }
+        deep.push("d".repeat(4094 - deep.as_os_str().len()));
+        fs::create_dir_all(&deep).unwrap();
+        let deepest = deep.strip_prefix(&first).unwrap().to_str().unwrap();
+        let long = ["runs/x", "board"].map(|at| {
+            let beside = |name: &str| format!("link/{deepest}/{name}");
+            refused(&beside("result.json"), &beside(at), &unread)
+        });
         fs::remove_dir_all(&dir).unwrap();
+        assert_eq!((deep.as_os_str().len(), long), (4095, [true, false]));
         assert_eq!(found, cases);
         if let Err(e) = kept {
             return eprintln!("one entry for out and OUT here, that part passed over: {e}");
