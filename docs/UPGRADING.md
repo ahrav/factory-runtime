@@ -436,7 +436,10 @@ From the present build to the next one:
    Where the move left the namespace with no allocation, the requests that the new one is to count,
    those with `tell`, stay held until the next build's first `allocate` stands at version 1, since a
    duty accepted ahead of it is counted only once its summary changes. No change that was formed
-   against the earlier allocation is sent, whatever its end. An allocation that stayed on its own
+   against the earlier allocation is sent, whatever its end. Where that allocation had ended and the
+   engine still kept its run, its callers stop ahead of the end of the namespace's retention: from
+   that end the id is free, and a waiting change that expects 0 would start the new allocation. An
+   allocation that stayed on its own
    queue needs no new first change.
 
 6. Behind it read the first update that the next build carries: its result and, by `record`, its
