@@ -478,8 +478,12 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
         // itself while the worker serves, and polls again behind a pause of up to 12 seconds:
         // the run of this worker does not fail over refused polls, and a poll that the server
         // takes again brings its task to code that runs it (issue #247). A stop is the
-        // exception: a refused poll that ends behind it, or that stands in its pause at it,
-        // hands its error over, and the run of this worker ends there.
+        // exception, for a refusal by a status that the library does not mark, such as
+        // PERMISSION_DENIED: such a poll that ends behind the stop, or that stands in its pause
+        // at it, hands its error over, and the run of this worker ends there. A refusal by
+        // RESOURCE_EXHAUSTED, CANCELLED or DEADLINE_EXCEEDED, which the library marks for its
+        // scaling of polls, is handed over at no time, and an error that the client retries
+        // inside itself, such as UNAVAILABLE, does not reach the poller.
         .activity_task_poller_behavior(PollerBehavior::Autoscaling(
             AutoscalingOptions::builder()
                 .minimum(1)

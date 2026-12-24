@@ -14,9 +14,11 @@ use temporalio_client::WorkflowTerminateOptions;
 /// How many updates the first case has wait at their application.
 const ASKED: usize = 4;
 
-/// How long the first case gives its updates to end once the polls are taken again: the client
-/// library's 10 seconds between two tries of a poll, a fifth more by its spread, and 58 for the
-/// applications, the reads and the replies.
+/// How long the first case gives its updates to end once the polls are taken again: the 10
+/// seconds that the client library leaves behind a poll's last refusal before it sends that poll
+/// again, which it spreads by nothing, or the poller's pause behind a poll that the client handed
+/// on, at most 10 seconds with a spread of a fifth, so 12; and 58 for the applications, the reads
+/// and the replies.
 const ENDED: Duration = Duration::from_secs(70);
 
 /// How long a case gives the worker to end at its SIGTERM.

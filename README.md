@@ -150,10 +150,16 @@ ships no unit file. A room whose run fails stops the other rooms and the worker 
 at once, as a signal does: the process waits for the scripts it runs, reports them and ends at
 status 1 with the failure's line, and an application handed out in that moment can be lost as at a
 signal (below), its update then failed with no applier run. While it serves, the worker of the
-activities does not fail over polls for activities that the server refuses, by a status such as
-PERMISSION_DENIED: the SDK's client sends a refused poll again every 10 seconds inside 60 from
-that poll's first refusal, the SDK then keeps the poll's error to itself, and the worker polls
-again behind a pause of up to 12 seconds, for as long as the server refuses. Such a worker
+activities does not fail over polls for activities that the server refuses. By a status that
+the SDK does not mark, such as PERMISSION_DENIED, the SDK's client sends the poll again 10
+seconds behind each refusal that reaches it up to 60 seconds behind that poll's first, so a
+refusal at 59 seconds is followed by a send at 69; the first refusal later than those 60 goes
+to the SDK's poller, which keeps the error to itself and polls anew behind a pause of its own,
+at most 10 seconds with a spread of a fifth, for as long as the server refuses. By
+RESOURCE_EXHAUSTED, CANCELLED or DEADLINE_EXCEEDED, which the SDK marks for its scaling of
+polls, the client sends no poll again, and the poller pauses and polls anew. An error that the
+client retries inside itself, such as UNAVAILABLE, reaches the poller at no time (below).
+A worker whose polls are refused
 neither ends by itself nor says a line of the refusal. `updates` shows the work that waits, an
 item with `taken` false whose `at` has passed ("Every open update in one read", item 6), and
 names neither a worker nor a cause. Meanwhile its rooms serve on, what they schedule waits for a
@@ -166,16 +172,24 @@ error of a refused poll, the room's run fails as above; no case refuses a room's
 the server refuses the worker's heartbeats and reports as well, as behind a cut link, a script
 that ends is reported to no one, the engine ends its attempt at the attempt's timeout, and an
 open action hears no word of the engine, so one that has started no script can start it behind
-its update's end, inside its own 60 seconds. A stop is the exception. Behind a SIGTERM, SIGINT
-or SIGHUP, and behind the stop that a failed room brings, the SDK hands the worker the error of
-the first refused poll that ends, and at once that of a poll that stands in its pause, which can
-be up to 12 seconds behind the refusal's end: the run of the activities ends there, and the
-process ends at status 1 with the line of the failed polls once the scripts it runs have ended.
-With the server's key (below) a refused poll in the SDK's hands at the stop is sent again until
-its 60 seconds are over; without the key, by the SDK's code, such a poll is dropped at the stop,
-and a worker with no poll in its pause ends at status 0. A poll that still stands behind that
-error can take a task that is neither run nor given back, as at any stop (below), where the
-server takes polls again before the process has ended.
+its update's end: its last check stood inside its own 60 seconds, and the making and the syncs
+behind that check can carry the script's start past them ("Attempts, the close and a rerun").
+A stop is the exception, in two courses. Behind a SIGTERM, SIGINT or SIGHUP the SDK hands the
+worker the error of the first poll, refused by a status that it does not mark, that its client
+hands on, and at once that of one that stands in its pause: the run of the activities ends
+there, and the process, which reports the first error of its workers' runs, ends at status 1
+with the line of the failed polls once the scripts it runs have ended. A poll refused by one
+of the three marked statuses hands no error over, and a worker with such polls alone drains and
+ends at status 0. Behind the stop that a failed room brings, the run of the activities ends by
+such an error or by its drain, and the first error is the room's either way: the process ends
+at status 1 with the room's line. With the server's key (below) a refused poll in the SDK's
+hands at the stop is sent again until the client hands it on; without the key the SDK races
+such a poll against an interrupt of its own, which its variable
+`TEMPORAL_POLL_SHUTDOWN_INTERRUPT_WAIT_MS` delays, so the poll can be dropped at the stop, and
+a signal's stop ends at status 0 where no failure reaches the runtime; neither end of that race is
+promised. A poll that is still sent again behind the end of the activities' run can take a task
+that is neither run nor given back, as at any stop (below), where the server takes polls again
+before the process has ended.
 A worker that ends by another cause than SIGTERM, SIGINT or SIGHUP starts
 nothing again by itself: until a worker of the namespace runs, the update stays open. A worker
 killed over an open

@@ -8,20 +8,33 @@ with a poller target of 1 to 5 and 5 at first. For "a bound on a failure of the 
 worker itself, as where the server refuses its polls for longer than the 60 seconds for which
 the SDK sends each again. The process ends at status 1 behind that worker's open commands,
 however long they take" there stands now: while that worker serves, a refusal of its polls fails
-no run of it; the SDK's client sends a refused poll again every 10 seconds inside 60 from that
-poll's first refusal, the SDK keeps the error to itself, and the worker polls again behind a
-pause of up to 12 seconds for as long as the refusal lasts, neither ends nor says a line of it,
+no run of it. By a status that the SDK does not mark, such as PERMISSION_DENIED, the SDK's
+client sends the poll again 10 seconds behind each refusal that reaches it up to 60 seconds
+behind that poll's first, and the SDK's poller keeps the first later refusal to itself and
+polls anew behind a pause of its own, at most 10 seconds with a spread of a fifth, for as long
+as the refusal lasts; by RESOURCE_EXHAUSTED, CANCELLED or DEADLINE_EXCEEDED, which the SDK
+marks for its scaling of polls, the client sends no poll again and the poller pauses and polls
+anew; and an error that the client retries inside itself, such as UNAVAILABLE, does not reach
+the poller. The worker neither ends nor says a line of the refusal,
 and runs what waits once the server takes its polls again. For "Until then the rooms serve on,
 and what they schedule waits for another worker, but for an attempt that a poll out at the
 failure still takes, at most one a poll, which nothing runs" there stands: while the refusal
 lasts the rooms serve on and what they schedule waits for a worker that polls, this one among
 them, and no poll of a process that no signal and no failed room has stopped takes an attempt
 that nothing runs. Its sentence on an open action holds where the server refuses the worker's
-heartbeats and reports as well. A stop is the exception: behind a signal or a failed room the
-first refused poll that ends, or one that stands in its pause, hands the worker its error, the
-run of the activities ends there, and the process ends at status 1 with the line of the failed
-polls behind its open commands; a poll that still stands behind that error can take an attempt
-that nothing runs, where the server takes polls again before the process has ended. For its
+heartbeats and reports as well, but for its last words: the action's last check stood inside
+its own 60 seconds, and the making and the syncs behind that check can start the command past
+them (the README's "Attempts, the close and a rerun"). A stop is the exception, in two courses.
+Behind a signal the first poll refused by an unmarked status that the client hands on, or one
+that stands in its pause, gives the worker its error: the run of the activities ends there,
+and the process ends at status 1 with the line of the failed polls, its first error, behind
+its open commands; a poll refused by a marked status gives no error, and a worker with such
+polls alone ends at status 0. Behind a failed room the run of the activities ends the same way
+or by its drain, and the process ends at status 1 with the room's line, the first error, either
+way. Without the server's key for a worker's polls the SDK races a poll in its hands against an
+interrupt of its own, so a signal's stop can also end at status 0, where no failure reaches the
+runtime. A poll that is still sent again behind the end of the activities' run can take an
+attempt that nothing runs, where the server takes polls again before the process has ended. For its
 two sentences on the cases there stands: the fourth case of `tests/stack/failed_room.rs` holds
 the worker that serves on and runs what waits, and the cases of `tests/stack/healed_link.rs`
 hold the same over waiting applications, an open application and a transfer, and the stop while

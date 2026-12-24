@@ -464,8 +464,9 @@ pub(super) const REFUSED: Duration = Duration::from_secs(80);
 const SERVED_ON: Duration = Duration::from_secs(5);
 
 /// How long the fourth case gives a worker whose polls are taken again to lay a waiting
-/// instruction: the client library's 10 seconds between two tries of a poll, a fifth more by its
-/// spread, and the laying.
+/// instruction: the 10 seconds that the client library leaves behind a poll's last refusal before
+/// it sends that poll again, which it spreads by nothing, or the poller's pause behind a poll that
+/// the client handed on, at most 10 seconds with a spread of a fifth, so 12; and the laying.
 const TAKEN_AGAIN: Duration = Duration::from_secs(20);
 
 /// A worker whose polls for activities the server refuses rides the refusal out: it does not end,
