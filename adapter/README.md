@@ -111,7 +111,9 @@ at the stage then open, the application and the verification among them. An entr
 gives both numbers. An entry whose name no line of the table holds is held to this form and used for
 no duty, with no line, so behind a misspelled name the profile's own pair stays in force.
 
-**What stands ahead of a command.** The profile, the binary, the table and the holders' file stand.
+**What stands ahead of a command.** The profile and the binary stand ahead of every command but
+`version`, and the table and the holders' file ahead of `start`, which alone reads them; `deliver`
+and `bring` read the request and the receipts.
 `start` makes `work` and what lies under it. The factory makes `places` and in it each holder's
 place, a directory of the holder's name and no link, ahead of the first `deliver`; the adapter never
 makes one. A factory whose holders keep their files elsewhere carries them on from the place by a
@@ -147,6 +149,10 @@ and read nothing of it: it proves no end of the update, and the factory lays not
 | 3 | `deliver`, `bring` | no request of `<id>` stands; or a holder's place, where the run has a delivery or an answer to look for there, is a link or no directory that opens, and the other holder is still served |
 | 3 | `deliver` | an instruction laid for `<id>` states no one authority, and nothing is delivered; or in a place the staging name stands or cannot be made, or the copy's name holds another entry or cannot be written, and the other holder is still served |
 | 4 | `bring` | it passed over an entry of a holder's place (part 6), also where it brought another answer or passed over a place |
+
+`version` reads no profile and refuses nothing. Each other command refuses in this order: the
+`PATH`, a profile that does not stand or is no JSON, its release, the rest of its `runtime`, the
+binary, its other fields, the paths, the `<id>`, and then what the command itself reads.
 
 At status 1 a run of `bring` ends there, and its other answers wait for the next. Its line for a
 call that the bound ended reads `the runtime's answer did not end inside its bound, TERM at 30
@@ -200,7 +206,8 @@ record; a copy can stand ahead of its receipt (part 11).
 `TEMPORAL_NAMESPACE`, from the adapter's caller; the profile names no server. The worker, `start`
 and every `bring` of an id run with the same two values, and the adapter records neither: a `bring`
 under others can leave a receipt that stops the right one (part 7). `start` reaches the
-server, and so does a `bring` that finds an answer. `deliver` reaches none, so a schedule with
+server, and so does a `bring` that finds an answer, and both need the two set.
+`deliver` reaches none, so a schedule with
 neither variable set runs clean until the first answer. With no worker in the namespace `start`
 prints nothing and does not end, also behind both deadlines, while `deliver` and `bring` end at
 status 0 with no line.
@@ -280,8 +287,8 @@ of the binary, the table, the holders' file, the work directory, the target and 
 lies inside the places by its resolved path, or has the places among the directories of its path as
 given, made absolute, so that a path which passes through the places is refused also where it
 resolves outside them. The cost: a factory that reaches one of its own files through a link inside
-the places is refused at status 3 for every command of the adapter and names the file's real path
-instead.
+the places is refused at status 3 for every command of the adapter but `version` and names the
+file's real path instead.
 
 **The layout that the operator sees to**, since the adapter does not check it: no place lies below
 the target, the work directory does not lie inside the target, and no link of the factory's own
