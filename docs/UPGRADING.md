@@ -392,6 +392,10 @@ From the present build to the next one:
 
        factory-runtime worker --apply "sh apply.sh" --verify "sh verify.sh"
 
+   The line is the shipped example's. An installation starts each worker in the directory, with the
+   commands and the environment, and, where it has one, with the `--holders` file of the worker
+   whose place it takes (README, "Operating a worker", items 2 and 4).
+
    Each command of an update and of the allocation moves to the next build with the workers,
    nine beside `worker`: `request`, `answer`, `transfer`, `record`, `export`, `next`, `allocate`,
    `allocation` and `updates`; and so do each other client that step 1 held back and each reader of
