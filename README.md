@@ -654,8 +654,9 @@ worker's rights there, or, for a worker that may write everywhere, behind the ro
 second line of an install's and an application's `output.log` says where the walk ahead of its start
 ended. A directory that takes a name from the worker and that it cannot open for the sync, as one
 at mode 1733 of another user, fails the walk as a failed sync does: it refuses each start, laying
-and reply below it, also where the whole path stood ahead of the update, so give the worker read
-there or no write. A stage whose
+and reply below it, also where the whole path stood ahead of the update, and a reply so refused
+writes no result and is tried again with no bound, so give the worker read there or no write. A
+stage whose
 command leaves its evidence as a symbolic link fails its attempt ahead of every sync behind the
 command, since the
 walk reaches the link's name alone. The example's verifier syncs the dashboard's content ahead of

@@ -525,15 +525,33 @@ async fn completed(case: &Case, id: &str, activities: usize, until: Instant) {
     }
 }
 
+/// Leaves `result` at the case's result path as a reply does whose sync behind its link failed: by
+/// the result's own writer, over the result's directory at mode 300, which takes the link and
+/// cannot be opened for its sync. The worker's own reply writes nothing there: its take of the hold
+/// syncs that directory first and is refused, as its line says, which this waits for (issue 190).
+async fn leave_unsynced(case: &Case, result: &UpdateResult, until: Instant) {
+    let refused = "the open for the sync failed";
+    while !case.log("worker").contains(refused) {
+        assert!(Instant::now() < until, "no reply was refused in time");
+        tokio::time::sleep(POLL).await;
+    }
+    let path = case.path("result.json");
+    assert!(!path.exists(), "a refused reply wrote its result");
+    let failed = result.write(&path).expect_err("a directory with no sync");
+    assert!(failed.to_string().contains(refused), "{failed}");
+}
+
 /// Group 4, a sync that failed behind its link. The result's directory takes no name from the
 /// answer on, with `runs` made ahead as an earlier request leaves it, so the stages pass and the
 /// reply cannot stage its file; once the verification has ended, the directory takes names and
-/// cannot be read, so the reply links its result, which reads `completed`, and its sync of the
-/// directory fails. A later `request` of the file says that the update is open and where its
+/// cannot be read, so the reply is refused at its take of the hold, and the result that stands
+/// there, `completed`, is one whose sync behind its link failed ([`leave_unsynced`]). A later
+/// `request` of the file says that the update is open and where its
 /// result stands, while the first one waits; with the directory readable the reply's next try
-/// settles the equal result, and the first `request` ends at status 0. Rejects a reply that ends
-/// at that sync, behind which `request` names no result that stands, and one that reports the
-/// result written on an unconfirmed sync.
+/// settles the equal result, and the first `request` ends at status 0. Rejects a reply that
+/// reports the result written over a directory that it cannot sync, one that writes its result
+/// ahead of the syncs of its take, and one that ends at such a refusal, behind which `request`
+/// names no update that is open.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_result_whose_directory_cannot_be_read_stands_open_until_it_can() {
@@ -560,7 +578,14 @@ async fn a_result_whose_directory_cannot_be_read_stands_open_until_it_can() {
         return;
     }
     let path = case.path("result.json");
-    case.wait_for("result.json", until).await;
+    let result = UpdateResult {
+        id: id.to_owned(),
+        outcome: Outcome::Completed,
+        answered_by: Some("ada".to_owned()),
+        effect: None,
+        evidence: Some(case.path(&format!("runs/{id}/verify/attempt-1/evidence.md"))),
+    };
+    leave_unsynced(&case, &result, until).await;
     let standing = UpdateResult::read(&path).expect("the result reads");
     assert_eq!(standing.outcome, Outcome::Completed);
     let file = case.path("request.json");
@@ -583,7 +608,8 @@ async fn a_result_whose_directory_cannot_be_read_stands_open_until_it_can() {
     assert_eq!(case.status(id).await, WorkflowExecutionStatus::Completed);
 }
 
-/// The failed assignment result is visible while the first `request` is still running.
+/// The failed assignment result is visible, its sync failed ([`leave_unsynced`]), while the first
+/// `request` is still running.
 /// The later `request` reports the open update under the failed request's `id`.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
@@ -603,7 +629,14 @@ async fn a_failed_result_over_an_open_update_names_no_further_update() {
         eprintln!("the directory reads under mode 300 here: case passed over");
         return;
     }
-    case.wait_for("result.json", until).await;
+    let result = UpdateResult {
+        id: id.to_owned(),
+        outcome: Outcome::Failed(Stage::Assignment),
+        answered_by: None,
+        effect: None,
+        evidence: None,
+    };
+    leave_unsynced(&case, &result, until).await;
     let file = case.path("request.json");
     let file = file.to_str().expect("a UTF-8 path");
     let later = case
