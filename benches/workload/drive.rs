@@ -17,7 +17,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use factory_runtime::connection::Target;
 use factory_runtime::update::{Outcome, Request};
-use factory_runtime::workflow::{self, Activities, DashboardUpdate};
+use factory_runtime::workflow::{self, Activities, TargetUpdate};
 use serde_json::{json, Map, Value};
 use temporalio_client::errors::WorkflowInteractionError;
 use temporalio_client::grpc::WorkflowService;
@@ -912,7 +912,7 @@ async fn start_one(client: Client, request: Request) -> Result<(), Fault> {
 
 /// The history of the update `id`'s workflow, as the server holds it, or why it does not read.
 async fn history(client: &Client, id: &str) -> Result<Vec<HistoryEvent>, String> {
-    let handle = client.get_workflow_handle::<DashboardUpdate>(id);
+    let handle = client.get_workflow_handle::<TargetUpdate>(id);
     let options = WorkflowFetchHistoryOptions::default();
     let events = handle.fetch_history(options).into_events().await;
     events.map_err(|e| e.to_string())
