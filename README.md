@@ -547,11 +547,13 @@ update end on the earlier build first. So too, read in the code and not run, an 
 `target` an earlier build took inside one of the three by a second spelling of the result's
 directory. Where that spelling is another name of the same directory, by a second mount of it that
 shows the same device or in another letter case on a directory that folds case, each such activity
-is refused, whether the directory stands or not. Else, where the `target` differs by letter case
+is refused, whether the directory stands or not, but while it does not stand another letter case is
+told only as `str::to_lowercase` joins the names. Else, where the `target` differs by letter case
 alone from a path in one of the three and the host does not tell whether the directory folds
 case, it is refused only while the result's directory does not stand, which is at its first
-laying, with nothing laid. Where the host tells that the directory does not fold case, this build
-refuses no `target` for its letter case that the earlier build takes.
+laying, with nothing laid, and at the reply behind it. A result that a worker of the earlier build
+published ahead of a reply that did not end stays. Where the host tells that the directory does not
+fold case, this build refuses no `target` for its letter case that the earlier build takes.
 The record's timers are relative: the server counts
 each from the completion of the
 task that starts it, as it counts an activity's timeout, so a timer carries the same lag as an

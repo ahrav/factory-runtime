@@ -26,7 +26,8 @@ builds ends changes, in the three cases that `docs/UPGRADING.md` states under
 These limits remain. Where the host does not tell the rule, as on XFS, a path
 under a second spelling of a result's directory that does not stand yet is
 refused, though the directory may keep the two apart; once it stands, the path
-is taken. A name of a directory that does not stand yet which the directory's
+is taken, but for a true other name of the directory, which stays refused.
+A name of a directory that does not stand yet which the directory's
 own folding joins and `str::to_lowercase` does not is not told, nor is a letter
 outside ASCII or an ignored code point in a tree's own name, a link to a
 directory that does not stand yet (issue #12), a second mount of the result's
