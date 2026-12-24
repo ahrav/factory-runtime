@@ -42,7 +42,8 @@ install that finds it is a failed attempt. Where none returns, the duty ends
 with no result and no reply: at the request's deadline or, where an install is
 open then, at that install's end, as at the end of the one install of a duty
 resumed behind that deadline (`reckon` and `installed`,
-`src/update/record.rs`, lines 2066 to 2072 and 2543 to 2546). Behind an
+`src/update/record.rs`, lines 2066 to 2072 and 2543 to 2546, both files as
+`main` has them at deb9451a). Behind an
 install's return it goes on and closes as any other, and its reply fails at
 the entry.
 
