@@ -13,9 +13,10 @@ lead's latest refused answer, and nothing once the lead is off the record.
 **The time counts from the end of the laying.** The moment is that of the task that reads the ask's
 file laid. An ask whose laying is refused, or ended with its attempts spent, has none: it does not
 lapse, retires nobody and frees no place, and a laying that fails and then succeeds starts the time at
-its success. A lead that was never told cannot be late, and a directory that refuses writes keeps the
-bound it had, `leads_at_most`; counted from the ask, each lapse there added a retired lead and a laying
-that never ends. A bound on what a lapse leaves behind, held some other way, would change it.
+its success. A lead that was never told cannot be late, and asks that a directory refuses stay inside
+`leads_at_most`, as ahead of the lapse; counted from the ask, each lapse there added a retired lead
+and a laying that never ends. The bound is on that growth alone: a retired lead whose `retire.md` is
+refused stands outside it. A bound on what a lapse leaves behind, held some other way, would change it.
 
 A lead whose ask's laying ended with its attempts spent reads `asked` and keeps its place and its room
 for waiting duties until its answer counts, spare or a lowered `leads_at_most` retires it, or its key's

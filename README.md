@@ -1447,7 +1447,10 @@ record with no instruction. Neither `instructions` nor `open` names an ask whose
 the read-out gives no reason: the worker's line and the failed activity in the run's history do. Both
 files of a lead stand under the `instructions` of its ask: until
 the lead is gone, a retirement can be laid into a directory that the standing limits no longer
-name, and while one is refused there the lead stays on record as `retired`. An ask's laying that never
+name, and while one is refused there the lead stays on record as `retired`, outside `leads_at_most`.
+Such leads gather, an open laying each among the 1,000 items that run at once, where spare retires
+leads as demand comes and goes, or where asks are laid and retirements alone are refused. An ask's
+laying that never
 ends holds its lead's place and its waiting duties for as long as the directory refuses writes, and no
 more such leads stand than `leads_at_most` allows. Two namespaces name two
 directories, since the leads of each allocation are numbered from 1.
