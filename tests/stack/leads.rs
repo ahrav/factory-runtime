@@ -145,15 +145,29 @@ impl Case {
         self.told(id, until, idle).await;
     }
 
-    /// Waits until the allocation has settled each of its moves and no workflow task of it stands
-    /// open, holds that its read-out counts each open duty of `ids` once, where the duties' own
-    /// records place it, and returns the read-out.
+    /// Waits until the allocation holds no open workflow task and no open activity, so each signal
+    /// and each end that stands in its history is read, and returns the history.
+    async fn quiet(&self, until: Instant) -> Vec<HistoryEvent> {
+        loop {
+            let events = within(until, self.history(ALLOCATION_ID)).await;
+            let of = |kind| count(&events, kind);
+            let started = of(EventType::ActivityTaskScheduled);
+            if rests(&events) && started == of(EventType::ActivityTaskCompleted) {
+                return events;
+            }
+            tokio::time::sleep(POLL).await;
+        }
+    }
+
+    /// Waits until the allocation is quiet and has settled each of its moves, holds that its
+    /// read-out counts each open duty of `ids` once, where the duties' own records place it, and
+    /// returns the read-out.
     async fn at_rest(&self, ids: &[&str], until: Instant) -> Value {
         loop {
-            let (text, out) = self
-                .read_until(until, |out| opened(out, "move").is_empty())
-                .await;
-            if rests(&within(until, self.history(ALLOCATION_ID)).await) {
+            self.quiet(until).await;
+            let text = self.read_out("allocation", until).await;
+            let out: Value = serde_json::from_str(&text).expect("one JSON object");
+            if opened(&out, "move").is_empty() {
                 assert_eq!(counted(&text), self.tally(ids, until).await, "{text}");
                 return out;
             }
@@ -271,11 +285,12 @@ async fn duties_move_ahead_of_an_ask_and_a_lead_retires_behind_its_duties_instal
     let moving = |s: &Summary| (s.authority_version, s.state.as_str()) == (3, "moving");
     case.told(HELD, behind, moving).await;
     case.idle_at("duty-5", "ada", 3, behind).await;
-    let one = |out: &Value| opened(out, "move").len() == 1;
-    let (_, out) = case.read_until(behind, one).await;
+    case.quiet(behind).await;
+    let (_, out) = case.read_until(behind, |_| true).await;
     let three = [("ada", "serving"), ("kai", "serving"), ("noor", "leaving")];
     assert_eq!(leads(&out), named(&three));
     assert_eq!(case.laid(), ["leads/1/ask.md"], "laid ahead of an install");
+    assert_eq!(opened(&out, "move").len(), 1);
     case.dir.write("go", "");
     let (_, out) = case.read_until(behind, |out| leads(out).len() == 2).await;
     assert_eq!(
@@ -341,19 +356,21 @@ async fn duties_move_ahead_of_an_ask_and_a_lead_retires_behind_its_duties_instal
 }
 
 /// A run that a build with no driver wrote (`docs/UPGRADING.md`). The earlier build that
-/// `./check.sh` hands starts the allocation, and three made-up duties at `ada` have its record
-/// name one ask, whose laying it leaves open. The head's worker takes the run over and lays
-/// nothing until a task comes; the next one, a tell read twice, which changes nothing, carries the
-/// laying out: `ask.md` stands with its text by hand, by one activity that a task of the head's
-/// scheduled, and no task failed over the tasks that the earlier build completed.
+/// `./check.sh` hands starts the allocation, and tells of five made-up duties have its record name
+/// a move, which it does not send and which the duty's next tell settles, and then one ask, whose
+/// laying it leaves open. The head's worker takes the run over and lays nothing until a task
+/// comes; the next one, the tell of a sixth duty, carries the laying out: `ask.md` stands with its
+/// text by hand, by the one activity that the head's tasks scheduled, and no task failed over
+/// those that the earlier build completed. The sixth duty tells no more, and once its request's
+/// deadline has passed the one timer has woken a task, with no signal, that counts it no longer.
 ///
 /// The case tells by the history whether the first build left the item open. None does where no
 /// earlier program is handed, nor where that build has the driver: the case says so in one line,
-/// and holds that the head lays the instruction no second time.
+/// and holds that the head carries out nothing a second time.
 ///
-/// Rejects a driver under no patch, which commands the laying in a task that the earlier build
-/// completed, so that every task of the run fails, one under a patch of one name, which never
-/// drives such a run, and a head that starts again what the engine holds.
+/// Rejects a driver under no patch, whose replay names the settled move in the earlier build's
+/// own task and sends it, one under a patch of one name, which never drives such a run, a head
+/// that starts again what the engine holds, and an overdue duty counted until the next signal.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_run_that_an_earlier_build_wrote_has_its_open_item_carried_out_at_its_next_task() {
@@ -372,29 +389,29 @@ async fn a_run_that_an_earlier_build_wrote_has_its_open_item_carried_out_at_its_
     );
 
     let allocation = case.client.get_workflow_handle::<Allocation>(ALLOCATION_ID);
-    let send = async |number: u64| {
-        let duty = summary(format!("made-{number}"), "reports", true);
+    let send = async |number: u64, holder: &str, version: u64, lasts: u64| {
+        let duty = Summary {
+            closes_by: SystemTime::now() + Duration::from_secs(lasts),
+            number: version,
+            holder: Some(holder.to_owned()),
+            authority_version: version,
+            ..summary(format!("made-{number}"), "reports", true)
+        };
         let tell = payload(serde_json::to_string(&duty).expect("a summary encodes"));
         let sent = allocation.signal(Allocation::tell, tell, WorkflowSignalOptions::default());
         within(until, sent).await.expect("send a tell");
     };
-    for number in 1..=3 {
-        send(number).await;
+    for (number, holder) in [(1, "ada"), (2, "ada"), (3, "kai"), (4, "ada")] {
+        send(number, holder, 1, 3600).await;
     }
-    let asked = |out: &Value| leads(out) == named(&[("ada", "serving"), ("1", "asked")]);
+    case.read_until(until, |out| opened(out, "move").len() == 1)
+        .await;
+    send(4, "kai", 2, 3600).await;
+    send(5, "ada", 1, 3600).await;
+    let asked = [("ada", "serving"), ("kai", "serving"), ("1", "asked")];
+    let asked = |out: &Value| leads(out) == named(&asked);
     case.read_until(until, asked).await;
-    let rested = async || loop {
-        let events = within(until, case.history(ALLOCATION_ID)).await;
-        if rests(&events)
-            && events
-                .last()
-                .is_some_and(|e| e.event_type() == EventType::WorkflowTaskCompleted)
-        {
-            break events;
-        }
-        tokio::time::sleep(POLL).await;
-    };
-    let ahead = rested().await;
+    let ahead = case.quiet(until).await;
     let driven = count(&ahead, EventType::ActivityTaskScheduled);
     drop(worker);
     let _worker = case.serve(head);
@@ -403,23 +420,22 @@ async fn a_run_that_an_earlier_build_wrote_has_its_open_item_carried_out_at_its_
     } else {
         println!("the first build carried its item out: the head finds none left open");
     }
-    send(3).await;
+    send(6, "kai", 1, 3).await;
     case.wait_for("for-leads/leads/1/ask.md", until).await;
     let stands = |out: &Value| out["instructions"].is_array();
     case.read_until(until, stands).await;
-    let events = rested().await;
-    let laid = events.iter().filter_map(|event| match &event.attributes {
-        Some(Attributes::ActivityTaskScheduledEventAttributes(scheduled)) => {
-            Some(scheduled.workflow_task_completed_event_id)
+    let events = loop {
+        let events = case.quiet(until).await;
+        if count(&events, EventType::TimerFired) > 0 {
+            break events;
         }
-        _ => None,
-    });
-    let laid: Vec<bool> = laid.map(|task| task > ahead.len() as i64).collect();
-    assert_eq!(
-        laid,
-        [driven == 0],
-        "the laying is not one, by the stated build"
-    );
+        tokio::time::sleep(POLL).await;
+    };
+    let read = case.read_out("allocation", until).await;
+    let by_hand = counts(&[("ada", "idle", 3), ("kai", "idle", 2)]);
+    assert_eq!(counted(&read), by_hand);
+    let carried = count(&events, EventType::ActivityTaskScheduled) - driven;
+    assert_eq!(carried, usize::from(driven == 0), "the laying alone, once");
     assert_eq!(count(&events, EventType::WorkflowTaskFailed), 0);
     let ask = fs::read_to_string(case.path("for-leads/leads/1/ask.md")).expect("read the ask");
     assert_eq!(ask, ASK);

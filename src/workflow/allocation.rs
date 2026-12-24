@@ -71,9 +71,10 @@ pub const ALLOCATION_ID: &str = "factory-runtime.allocation";
 const TURN: &str = "allocation-turn";
 
 /// The patch whose marker the driver's first start of a run writes, its name ended by the
-/// history's length at that task, as [`TURN`]'s is and for the same reason: the tasks that a build
-/// with no driver completed answer no on a replay and so command nothing, and the first task
-/// behind them starts what the record names. The answer stands for the rest of the run.
+/// history's length at that task, as [`TURN`]'s is and for the same reason. The tasks that a build
+/// with no driver completed answer no on a replay, so what the record named in them and has
+/// settled since is not commanded late, and the first task behind them starts what it names then.
+/// The answer stands for the rest of the run.
 const DRIVER: &str = "allocation-driver";
 
 /// A working value: the most bytes of a carried record that a turn hands on. The pinned server

@@ -15,7 +15,7 @@ campaign opts in with a compatibility policy and a trusted adapter. This feature
 has no live campaign configured in the repository.
 
 The tree holds these parts of the runtime: the seven commands of one update of a target with its
-record, its transfer, and its checkpoint's export and reader, the two commands of a namespace's
+record, its transfer, and its checkpoint's export and reader, the commands of a namespace's
 allocation, the read of a namespace's open updates, the request, result, record, holders and
 limits' files, the checkpoint's layout, the
 local process runner, and the local stack with its checks; no command resumes a duty from a
@@ -762,7 +762,7 @@ without `tell` has 125.
 default of its setting `history.maxTotalUpdates` for the engine's updates of one execution;
 behind them it refuses each further transfer, and `transfer` ends at status 1 with the server's
 message and no word of a repeat, while the duty goes on: its holder's answer and its deadlines
-still move it (issue 127). `transfer` tells that refusal by the server's message, which opens
+still move it (issue 127). A move of the allocation that meets it reads `refused`. `transfer` tells that refusal by the server's message, which opens
 with `The limit on the total number of distinct updates`; the server's other failed
 preconditions of an update, of a paused execution or of one whose workflow task failed three
 times, end at status 3, since a repeat can cure them. A read of the record of an open update
@@ -1361,9 +1361,51 @@ the millisecond, the time of the task that took it:
   holder's answer is awaited; or timers alone are open. A key's leads stand beside them by
   state, and `waiting` where the key has limits.
 - `leads`, `instructions`, `answers` and `open`: the leads on record, a holder that a duty names
-  among them, and what the allocation's rule names under the standing limits, its asks and moves
-  among it. The read-out states those and nothing carries them out yet: no lead is asked, no duty
-  is moved and no lead retires.
+  among them; each ask instruction that stands; each lead's counted answer and its latest refused
+  one; and what stands open: the timer, each laying, and each move with how its transfer last
+  ended, `open`, `accepted`, `refused` or `unknown`.
+
+**What the allocation carries out.** The allocation's worker starts each item that stands open and
+hands its end back to the record; it starts and stops no session. By supplying limits a factory
+delegates the moves of the keys that they name: with no entry for a key no move of it is sent.
+
+- **A move** hands a duty to a lead with room by one `transfer`, under that command's update id
+  and at the version that the duty last told, and the duty's own record shows it under the cause
+  `transfer`. A move ends as the command would: `accepted` at its status 0; `refused` at its status
+  1, the count of the duty's moves and the server's bound of 2,000 updates among the reasons; and
+  `unknown` at its status 3. A refused move is not sent again. One of unknown end is, once its
+  attempt's 15 seconds, a working value, have passed, so an outcome that was lost is read; a stop
+  of the worker waits for such an attempt, up to 20 seconds. A move
+  settles by what its duty tells, not by its own end: the duty held above the version that the
+  move expects, or with another holder than the target above it, or closed. Until then it counts,
+  and a lead that it names does not retire, so a refused move can keep a lead until its duty's
+  version rises, the duty closes or its request's deadline passes.
+- **An ask** is the file `leads/<k>/ask.md` under the limits' `instructions`, laid once the duties
+  that no lead has room for need a further lead inside `leads_at_most`. It states the lead's
+  number, its key and the command by which an adapter answers once the lead serves:
+
+      factory-runtime answer --lead 1 --as noor
+
+  The command ends at 0 once the server took the answer. The record judges it at its next task: it
+  counts where the lead is asked and no other lead on record serves under the name, and
+  `allocation` shows it under `answers`, counted or refused. One whose number names no lead on
+  record changes nothing and shows nowhere; a retired lead's shows as refused until its
+  retirement's laying has ended, and nowhere behind it. The command ends at 1, with one line, for a
+  name that no transfer takes, ahead of any connection, where no open allocation stands and where
+  the server did not take the answer.
+- **A retirement** is the file `leads/<k>/retire.md`, which states that lead k is retired for its
+  key and says to stop serving the key as lead k. It is laid once no open duty and no unsettled
+  move names the lead, so behind the install of each duty that moved off it, and the runtime waits
+  on nothing behind it.
+
+Both files are Markdown, and take the modes that the worker's umask leaves. A file that stands with
+its own text counts as laid. A laying that a system error refuses is tried again, 1 second and then
+up to 30 seconds apart, for as long as it is refused, and stands under `open` meanwhile. Another
+file at its path ends it at once, and the worker says so on its standard error: the lead of such an
+ask stays `asked` and counts toward `leads_at_most`, and the lead of such a retirement leaves the
+record with no instruction. Both files of a lead stand under the `instructions` of its ask: until
+the lead is gone, a retirement can be laid into a directory that the standing limits no longer
+name, and one that cannot be laid there keeps the lead on record as `retired`.
 
 A request with `"tell": "allocation"` says that its duty tells the allocation of its namespace.
 The duty then sends its summary, who holds it, under which version and in which of the four
@@ -1384,12 +1426,15 @@ The read-out needs one polling worker and no holder: `allocation` reads the coun
 holder is stopped and answers nothing, and that holder's duties read `idle` in it until their own
 deadlines hand them on. A read-out shows what the tells that reached the allocation said; it waits
 for none on its way. A summary leaves the record with its duty's last tell, and at the request's
-deadline at the latest, at the first task behind it that brings the allocation a change or a tell.
+deadline at the latest: the allocation's one timer wakes a task there, as at the end of a spare
+span, with no signal.
 
 The allocation never ends by itself. Where its history reaches 4,096 events or 4 MiB, the pinned
 server's figures for the suggestion of a new history, the turn of the allocation's history starts
-one at its next task that brings a change or a tell, under the same id and with the record whole,
-and a read-out behind the turn equals the one ahead of it. The replay's time ends the allocation's
+one at its next task, under the same id and with the record whole,
+and a read-out behind the turn equals the one ahead of it. The new history starts again what the
+record names open: a move sent twice so returns its first outcome, and a file laid ahead of the
+turn counts as laid. The replay's time ends the allocation's
 service first, the sooner the more keys it holds: the worker keeps no run between tasks, each task
 replays the history, and one that passes the engine's 10 seconds does not complete, nor turn. The
 server's limit of 10,000 signals of one history is met where that many arrive and the history does
@@ -1418,7 +1463,8 @@ that `allocate` takes, between the 7,848th, where the file holds as many keys as
 A worker of a build that has no turn cannot serve an allocation whose history turned: its tasks
 fail, or reach no worker of a build that polls the duties' queue alone, `allocate` and
 `allocation` give no value, and the record waits, inside the server's 50 MiB,
-for a worker of a build with the turn. A build that does not know `tell`, the release v0.1.0 among
+for a worker of a build with the turn. A build that has the turn and carries nothing out fails the
+tasks of a run in which this build carried something out, in the same way. A build that does not know `tell`, the release v0.1.0 among
 them, refuses a request that holds it, and so does its worker: where that worker takes such a
 duty's first task it fails the update for good, and one that takes an activity of it can fail it;
 any later task alone fails and waits for a worker that knows the field. So start a request with
@@ -1433,11 +1479,12 @@ version starts again at 1; the leads' numbers start again at 1, so the factory g
 `instructions` directory and ends the earlier leads' sessions itself; and no duty accepted earlier
 is counted until its summary next changes.
 
-Neither command prints the allocation's id in the engine, the namespace or a task queue's name,
-and the read-out holds none of them. The namespace is the one `TEMPORAL_NAMESPACE` names, and it
+None of these commands prints the allocation's id in the engine, the namespace or a task queue's
+name, and neither the read-out nor a lead's instruction holds one. The namespace is the one
+`TEMPORAL_NAMESPACE` names, and it
 stands ahead of the first change: no command creates one. The directories a limits' file names are
 trusted as [docs/TRUST.md](docs/TRUST.md) states for those a request names, and no command admits a request
-or a change from another party. Who may call `allocate` is the factory's.
+or a change from another party. Who may call `allocate` and `answer --lead` is the factory's.
 
 ## What the runtime owns
 
@@ -1499,7 +1546,8 @@ states no value.
 - The seconds that `request` waits for its update: part 6, "`request`".
 - A limits' file's `spare_seconds`: part 10.
 - The events and the signals of the allocation's history, the bytes of its record at a turn and
-  of its read-out, and the call timeout of its two commands: "The allocation" above, which part 7
+  of its read-out, the call timeout of its commands, and the seconds of a move's attempt and
+  between the tries of a laying: "The allocation" above, which part 7
   puts outside the contract.
 - The seconds of each call of `updates` and how many updates it asks about at once: part 7.
 - The call timeout of `transfer` and the count of transfers of one duty: part 6, "`transfer`",
@@ -1616,6 +1664,12 @@ The cases of the uncertain effect:
 - a transfer taken while the verifier runs.
 
 The case of the moves: a duty moved to its count, one move more refused, and the reply behind it.
+
+The cases of the allocation's leads:
+
+- six duties over two named leads: a move, one ask, an adapter's answer, a worker killed and
+  started again while the spare span's timer stands, and a retirement behind its duties' installs;
+- an allocation that an earlier build wrote, whose open ask this build lays at its next task.
 
 The cases of the address:
 

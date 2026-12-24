@@ -14,7 +14,9 @@ export stages the set and renames it into place, the scratch and cache directori
 Those directories, and every directory through which their paths resolve, are trusted. They are
 writable by that user and by parties it trusts with its own rights, and by nobody else. The caller
 sees to that, as it sees to it that no untrusted local user reaches the local stack's server,
-which authenticates no client.
+which authenticates no client. So is the directory that a limits' file names as `instructions`, into
+which the runtime lays, for as long as a lead asked under it stands, also where the standing limits
+name another.
 
 A new file or directory that the runtime creates for a request takes the request file's access
 bits only while that file holds the accepted request's bytes, a file its read and write bits with

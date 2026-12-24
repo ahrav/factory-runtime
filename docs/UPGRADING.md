@@ -44,12 +44,22 @@ across every move, on a task queue of its own. A build that holds the allocation
 polls the run's queue replays it, whichever build wrote it, until a turn has carried it. A build
 with the turn turns such a run where the engine suggests a new history, and hands the record
 on in a form under a `version` of its own, which a build reads at its own version and with its
-own members alone; under any other build the run's tasks fail or reach no worker. The one break
+own members alone; under any other build the run's tasks fail or reach no worker. The first break
 declared for it is the rollback over a run that a turn carried: `allocate` and `allocation` give
 no value until a build with the turn serves the run again, with nothing lost inside the server's
 bounds, and the duties go on. The stage's case of the turn takes over a run that an earlier build
 with no turn started, one way; no case carries an allocation back, so nothing holds the promise
 for the way back yet.
+
+A build that carries out what the allocation names, its moves, its two instructions and its one
+timer, takes up a run that a build with no such driver wrote at the first task under it that names
+something open, which a change, a tell or an answer brings: from there it starts what the record
+then names, and nothing that an earlier task named and that has settled since. Until such a task
+comes the run waits as the earlier build left it. A stack case of two builds holds that takeover
+(`tests/stack/leads.rs`). The second break declared for the allocation is the way back: a build
+ahead of that driver that serves a run in which this build started a move, a laying or the timer
+fails each task of that run, with the same signs and the same cure as above. An instruction that
+stands and a duty that moved stay as they are.
 
 A build with no allocation, as v0.1.0, does not know its workflow. Its worker takes no task of an
 allocation on the allocation's own queue. Where the run stands on the updates' queue of the earlier

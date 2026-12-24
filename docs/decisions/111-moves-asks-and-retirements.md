@@ -1,0 +1,53 @@
+## 2026-12-24: The allocation carries out its moves, asks and retirements as activities, and takes up an earlier build's run at its next task
+
+**Decision:** the allocation's workflow starts what `open(record)` names, each item once, and hands
+each end to the record's `task`. This entry takes the place of the sentences of "The allocation runs
+as one workflow a namespace, changed by `allocate` and read out by `allocation`" that it "starts no
+activity or timer"; the turn and the queue stand as their entries have them. The activities run on
+the allocation's own worker and queue, beside its workflow, and no further queue or worker comes.
+
+A move is one activity that runs what the command `transfer` runs behind its connection: the same
+update id, a token of its own, the further id behind a refusal judged below the version, and one
+match of the call's end. The binary hands that function to the worker's activities, so the match
+stays where the command's lines stand and is not written twice. Where the command ends at 0 the move
+is `accepted`, at 1 `refused` and at 3 of unknown end. A move of unknown end reports nothing: the
+engine ends its one attempt at 15 seconds, the call's own bound, and the record names it again, so
+no wait of the runtime's own paces a repeat. The driver sends no query for a refused move and no
+second move while one is unsettled; it settles as the record's entry says.
+
+A laying is one activity, tried with no count of attempts, 1 to 30 seconds apart, with the
+heartbeat of the runtime's other writes. Its input carries the text, so a try under another build
+lays the same bytes. A file that stands with those bytes counts as laid, which a turn that starts a
+laying twice relies on; other bytes end it for good. The two files take the modes that the worker's
+umask leaves: the lead's entry keeps no limits' file whose bits it could lend.
+
+One timer stands. The record's due moment moves with each duty that comes and goes, so a timer that
+is due no later than the one named goes on, and only a later one is cancelled for it: a wake
+decides nothing, and the task behind it starts the one then named. Such a wake is also the task in
+which a duty past its request's deadline leaves the record, with no signal.
+
+Behind a worker's restart the engine keeps what was started, and the replay starts nothing again.
+Behind a turn the new run's first task starts what the carried record names.
+
+**Across builds:** the driver's first start of a run stands under a patch, `allocation-driver` with
+the history's length at that task behind it, as the turn's does. A run that a build with no driver
+wrote is so taken up at its first task under this build that names something open, and not at its
+next turn, which a quiet factory may not reach for months: its moves and asks would stand open with
+no sign of why. The earlier build's tasks answer no on a replay. Without a patch the library does
+not fail such a replay; it holds the commands of those tasks back and sends them in the task at hand,
+a move that has settled since among them, also one of a key whose limits were taken away. The way
+back is a declared break: a build with no driver fails the tasks of a run in which this one started
+something, until a build with it serves the run again. The carried form stays at version 0.
+
+`answer --lead <k> --as <name>` sends the adapter's answer as a signal, `answer`, and ends at 0 once
+the server took it. It refuses a name that no transfer takes ahead of any connection, so no name of
+unbounded length stands on the record as refused.
+
+**Reason:** D2, D4 and D6 of the specification of scaling (issue #73) with points 14, 17, 19, 20 and
+27 of its comments, and issue #111. Every wait and retry is the engine's; delivery completes
+nothing; and a retirement stands behind the installs because a move settles on the summary that
+reads `held`, and never on the transfer's own end.
+
+**What would change it:** a caller of the command's match outside the binary, which moves it into
+the library; an adapter that runs as another user than one whom the umask admits; or a time for an
+ask that nobody answers (point 29), which adds a moment to the timer.
