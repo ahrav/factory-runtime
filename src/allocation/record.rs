@@ -1610,4 +1610,42 @@ mod tests {
         }
         assert!(tasks.values().all(|&met| met > 0), "{tasks:?}");
     }
+
+    /// A duty told again, under a higher number, at another key and a later `closes_by`: a task at
+    /// the first `closes_by` leaves it standing, and `ada` leads the second key alone. Behind each
+    /// of the three tasks the record is the whole task's and the view is one made anew. Rejects a
+    /// view that takes the earlier summary's entries out by the later one's key or deadline.
+    #[test]
+    fn a_duty_told_again_at_another_key_and_deadline_leaves_nothing_behind() {
+        let told = |number, (scope, responsibility): (&str, &str), closes| Summary {
+            request: "duty-0".to_owned(),
+            number,
+            scope: scope.to_owned(),
+            responsibility: responsibility.to_owned(),
+            accepted_at: moment(0),
+            closes_by: moment(closes),
+            holder: Some("ada".to_owned()),
+            authority_version: 1,
+            cause: None,
+            successor: None,
+            state: "held".to_owned(),
+            work_state: Some(WorkState::Idle),
+            may_move: true,
+        };
+        let (first, second) = (told(1, KEYS[0], 10), told(2, KEYS[1], 20));
+        let (mut record, mut whole) = (Record::default(), Record::default());
+        for (events, seconds, stands, key) in [
+            (vec![Event::Tell(first.clone())], 1, &first, KEYS[0]),
+            (vec![Event::Tell(second.clone())], 2, &second, KEYS[1]),
+            (vec![], 10, &second, KEYS[1]),
+        ] {
+            record = task(record, events.clone(), moment(seconds));
+            whole = whole.task_whole(events, moment(seconds));
+            assert_eq!(record.duties.values().collect::<Vec<_>>(), [stands]);
+            let led: Vec<Key> = record.leads().map(Lead::key).collect();
+            assert_eq!(led.iter().map(spelled).collect::<Vec<_>>(), [key]);
+            assert_eq!(record, whole, "at {seconds}");
+            assert_eq!(record.view, anew(&record), "at {seconds}");
+        }
+    }
 }
