@@ -1,5 +1,5 @@
 //! The binary `factory-runtime`: the worker, the request, the answer, the transfer and the record
-//! of one dashboard update, the writer and the reader of a checkpoint, the change and the
+//! of one update of a target, the writer and the reader of a checkpoint, the change and the
 //! read-out of a namespace's allocation, and the read of a namespace's open updates.
 
 use std::cmp::Ordering;
@@ -26,7 +26,7 @@ use factory_runtime::update::{
 };
 use factory_runtime::update::{shown, umask};
 use factory_runtime::workflow::{
-    self, Activities, Allocation, Change, DashboardUpdate, Transfer, Transferred, ACTIVITY_TIMEOUT,
+    self, Activities, Allocation, Change, TargetUpdate, Transfer, Transferred, ACTIVITY_TIMEOUT,
     ALLOCATION_QUEUE, HEARTBEAT_INTERVAL, TASK_QUEUE,
 };
 use futures::{stream, FutureExt, Stream, StreamExt, TryFutureExt, TryStreamExt};
@@ -398,11 +398,8 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
     let runtime = Runtime::from_current_tokio(Default::default())
         .map_err(|e| format!("no worker runtime: {e}"))?;
     let options = WorkerOptions::new(TASK_QUEUE)
-        .register_workflow::<DashboardUpdate>()
+        .register_workflow::<TargetUpdate>()
         .map_err(|e| format!("the workflow did not register: {e}"))?
-        // A run that a build of main started on this queue is served here; a new one starts on its own.
-        .register_workflow::<Allocation>()
-        .map_err(|e| format!("the allocation did not register: {e}"))?
         .register_activities(Activities::new(apply, verify, holders))
         // An activity heartbeats each interval, and the worker sends each heartbeat in that time.
         .max_heartbeat_throttle_interval(HEARTBEAT_INTERVAL)
@@ -1002,7 +999,7 @@ enum Holder {
 /// fails other than on an id the server does not know, or the status is one this build does not
 /// name. The caller's one wait bounds it.
 async fn of_holder(client: &Client, holder: &str) -> Option<Holder> {
-    let handle = client.get_workflow_handle::<DashboardUpdate>(holder);
+    let handle = client.get_workflow_handle::<TargetUpdate>(holder);
     match handle.describe(WorkflowDescribeOptions::default()).await {
         Ok(described) => match open(described.raw())? {
             true => Some(Holder::Open),
@@ -1136,7 +1133,7 @@ async fn word(
     id: &str,
     by: tokio::time::Instant,
 ) -> (Option<DescribeWorkflowExecutionResponse>, Option<PathBuf>) {
-    let handle = client.get_workflow_handle::<DashboardUpdate>(id);
+    let handle = client.get_workflow_handle::<TargetUpdate>(id);
     let described = handle.describe(WorkflowDescribeOptions::default());
     let (described, named) = both_by(by, described, named(client, target, id)).await;
     let described = described.and_then(Result::ok);
@@ -1384,7 +1381,7 @@ async fn transfer(id: &str, to: &str, expect: u64) -> Result<ExitCode, String> {
         return Ok(tell(Told::unknown(id, why)));
     }
     held(&target, asked)?;
-    let handle = client.get_workflow_handle::<DashboardUpdate>(id);
+    let handle = client.get_workflow_handle::<TargetUpdate>(id);
     let call = Call {
         id,
         to,
@@ -1399,11 +1396,7 @@ async fn transfer(id: &str, to: &str, expect: u64) -> Result<ExitCode, String> {
         Judged::Told(line) => return Ok(tell(line)),
         Judged::Below { judged, marked } => (judged, marked),
     };
-    let query = handle.query(
-        DashboardUpdate::version,
-        (),
-        WorkflowQueryOptions::default(),
-    );
+    let query = handle.query(TargetUpdate::version, (), WorkflowQueryOptions::default());
     let stands = tokio::time::timeout(RECORD_TIMEOUT, query)
         .await
         .ok()
@@ -1422,7 +1415,7 @@ async fn transfer(id: &str, to: &str, expect: u64) -> Result<ExitCode, String> {
         }
         // The poll retrieves an existing update's outcome by its `further` id.
         Some(Ordering::Greater) => {
-            let update = handle.get_update_handle(DashboardUpdate::transfer, further(expect, to));
+            let update = handle.get_update_handle(TargetUpdate::transfer, further(expect, to));
             let asked = update.get_result(RpcOptions::default());
             match tokio::time::timeout(TRANSFER_TIMEOUT, asked).await {
                 Ok(Ok(outcome)) => Ok(outcome),
@@ -1524,7 +1517,7 @@ enum Unsettled {
 /// Sends the transfer of `call` under the update id `update_id`, with the call's token, and waits
 /// `TRANSFER_TIMEOUT` for its outcome.
 async fn send(
-    handle: &WorkflowHandle<Client, DashboardUpdate>,
+    handle: &WorkflowHandle<Client, TargetUpdate>,
     call: &Call<'_>,
     update_id: String,
 ) -> Result<Transferred, Unsettled> {
@@ -1536,7 +1529,7 @@ async fn send(
     let options = WorkflowExecuteUpdateOptions::builder()
         .update_id(update_id)
         .build();
-    let sent = handle.execute_update(DashboardUpdate::transfer, input, options);
+    let sent = handle.execute_update(TargetUpdate::transfer, input, options);
     match tokio::time::timeout(TRANSFER_TIMEOUT, sent).await {
         Ok(Ok(outcome)) => Ok(outcome),
         Ok(Err(WorkflowUpdateError::NotFound(_))) => Err(Unsettled::NotFound),
@@ -1806,7 +1799,7 @@ enum UpdateStanding {
 /// Asks the engine once, inside `bound`, how the update `id` stands. It names the update by its
 /// id alone.
 async fn ask_standing(client: &Client, id: &str, bound: Duration) -> UpdateStanding {
-    let handle = client.get_workflow_handle::<DashboardUpdate>(id);
+    let handle = client.get_workflow_handle::<TargetUpdate>(id);
     let described = handle.describe(WorkflowDescribeOptions::default());
     let answer = tokio::time::timeout(bound, described).await.ok();
     let answer = answer.map(|told| told.map(|described| update_standing_of(described.raw())));
@@ -2199,8 +2192,8 @@ async fn allocation(out: &Path) -> Result<ExitCode, String> {
 /// `RECORD_TIMEOUT`; `record` and `export` take it by this function alone. It is `None` where no
 /// answer came in that time.
 async fn record_query(client: &Client, id: &str) -> Option<Result<String, WorkflowQueryError>> {
-    let handle = client.get_workflow_handle::<DashboardUpdate>(id);
-    let query = handle.query(DashboardUpdate::record, (), WorkflowQueryOptions::default());
+    let handle = client.get_workflow_handle::<TargetUpdate>(id);
+    let query = handle.query(TargetUpdate::record, (), WorkflowQueryOptions::default());
     tokio::time::timeout(RECORD_TIMEOUT, query).await.ok()
 }
 
@@ -2464,7 +2457,7 @@ where
     D: Future<Output = Result<DescribeWorkflowExecutionResponse, tonic::Status>>,
     Q: Future<Output = Result<DescribeTaskQueueResponse, tonic::Status>>,
 {
-    let kind = DashboardUpdate::run.name();
+    let kind = TargetUpdate::run.name();
     let begins = prefix.map_or_else(String::new, |prefix| {
         format!(" AND WorkflowId STARTS_WITH \"{prefix}\"")
     });
@@ -2863,7 +2856,7 @@ mod tests {
         }
         let update = temporalio_client::WorkflowExecutionInfo::builder();
         let update = update.namespace("default").workflow_id("update-7").build();
-        let handle = WorkflowHandle::<_, DashboardUpdate>::new(Closed, update);
+        let handle = WorkflowHandle::<_, TargetUpdate>::new(Closed, update);
         let end = handle.get_result(Default::default());
         futures::executor::block_on(end).expect_err("a cancelled end")
     }
@@ -4015,7 +4008,7 @@ mod tests {
             run_id: "019b-run".to_owned(),
         });
         info.r#type = Some(WorkflowType {
-            name: DashboardUpdate::run.name().to_owned(),
+            name: TargetUpdate::run.name().to_owned(),
         });
         info.start_time = at(0);
         info.task_queue = TASK_QUEUE.to_owned();
@@ -4318,8 +4311,7 @@ mod tests {
         refused: Option<&str>,
         queue: Result<DescribeTaskQueueResponse, tonic::Status>,
     ) -> (Result<(), Code>, usize) {
-        let open =
-            r#"WorkflowType = "DashboardUpdate" AND ExecutionStatus IN ("Running", "Paused")"#;
+        let open = r#"WorkflowType = "TargetUpdate" AND ExecutionStatus IN ("Running", "Paused")"#;
         let open = match prefix {
             Some(prefix) => format!(r#"{open} AND WorkflowId STARTS_WITH "{prefix}""#),
             None => open.to_owned(),

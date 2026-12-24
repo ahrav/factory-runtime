@@ -145,7 +145,7 @@ async fn laying(case: &Case, id: &str) -> Option<(i32, bool)> {
 pub(super) async fn attempt(case: &Case, id: &str, activity: &str) -> Option<(i32, bool)> {
     let described = case
         .client
-        .get_workflow_handle::<DashboardUpdate>(id)
+        .get_workflow_handle::<TargetUpdate>(id)
         .describe(WorkflowDescribeOptions::default())
         .await
         .expect("describe the workflow");

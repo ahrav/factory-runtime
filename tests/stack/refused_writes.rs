@@ -654,7 +654,7 @@ async fn a_terminated_update_ends_its_request_with_how_the_engine_ended_it() {
     let (mut request, started, _) = case.request();
     let until = started + deadline;
     case.accepted(id, until).await;
-    let handle = case.client.get_workflow_handle::<DashboardUpdate>(id);
+    let handle = case.client.get_workflow_handle::<TargetUpdate>(id);
     let ended = handle.terminate(WorkflowTerminateOptions::default()).await;
     ended.expect("the server ends the update");
     let status = request.wait(until).await;
@@ -687,7 +687,7 @@ async fn a_cancelled_update_ends_its_request_with_how_the_engine_ended_it() {
     let (mut request, started, _) = case.request();
     let until = started + Duration::from_secs(15);
     case.worker_log(2, until).await;
-    let handle = case.client.get_workflow_handle::<DashboardUpdate>(id);
+    let handle = case.client.get_workflow_handle::<TargetUpdate>(id);
     let asked = handle.cancel(WorkflowCancelOptions::default()).await;
     asked.expect("the server takes the cancel request");
     let status = request.wait(until).await;
@@ -1148,7 +1148,7 @@ async fn no_result_is_taken_behind_an_end_that_the_engine_reads_as_failed() {
     completes_first(&mut case, id, &mut request, until).await;
     let _worker = worker_beside(&case, &namespace);
     let client = support::client(&unserved).await;
-    let handle = client.get_workflow_handle::<DashboardUpdate>(id);
+    let handle = client.get_workflow_handle::<TargetUpdate>(id);
     let ended = handle.terminate(WorkflowTerminateOptions::default()).await;
     ended.expect("the server ends the update");
     let statuses = [beside.wait(until).await, stopped.wait(until).await];
