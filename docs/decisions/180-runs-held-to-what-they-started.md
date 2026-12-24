@@ -12,9 +12,7 @@ parameters are read from every update's request, which comes from the run's
 own copy of the example, which holds the request's text also where the
 example holds a link, and two updates whose deadlines differ are a fault.
 An instruction, a result and a target are read only where the entry at the
-name is itself a regular file; any other entry is a fault. A directory of
-those paths that resolves elsewhere than at the run's preparation is a
-fault as well. The recovery's
+name is itself a regular file; any other entry is a fault. The recovery's
 owner reads the arrival window's end on the monotonic clock in each pass and
 ahead of each answer, and decides on none from that moment until the recovery
 ends the hold behind the kill, when the held answers go. An event of a
