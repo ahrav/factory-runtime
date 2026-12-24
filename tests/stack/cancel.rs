@@ -3,7 +3,9 @@
 //! file, a completed workflow and no activity cancelled; the results come from the request's
 //! deadline as D5, D6 and E2 have it, and the activities from the workflow's history.
 
+use super::checkpoint::SLOW_INSTALL;
 use super::*;
+use factory_runtime::update::rfc3339;
 use serde_json::{json, Value};
 use temporalio_client::WorkflowCancelOptions;
 
@@ -168,9 +170,9 @@ async fn a_cancel_request_ahead_of_the_first_task_leaves_the_reply_alone() {
 /// a transfer to `kai` that expects the version of the due handoff. The first task judges the
 /// message behind the handoff, and the cancel request then fails the assignment. So the reply is
 /// the one activity it schedules, no install of the versions it took runs or is an entry, and
-/// each later task and each read-out replays with no failed task. The owner's answer is refused
-/// by its name, since the handoff gave the duty to `lin`: an answer in another name than the
-/// holder's is refused by the name, ahead of the install's reasons. The transfer reaches the
+/// each later task and each read-out replays with no failed task. The owner's answer is refused by
+/// its name, since the handoff gave the duty to `lin`: an answer in another name than the holder's
+/// is refused by the name, ahead of the install's reasons. The transfer reaches the
 /// server in the made delay of 2 seconds ahead of the worker's start. Rejects a first task that
 /// ends the update with no reply or leaves no command (the build ahead of issue 185), one
 /// that names an install that no driver started, one that drops the answer or judges it behind
@@ -268,5 +270,63 @@ async fn a_cancel_request_ahead_of_an_answer_over_the_requests_deadline_leaves_t
     case.dir.write("released", "");
     let late = format!("runs/{id}/apply/attempt-1/evidence.md");
     case.wait_for(&late, until).await;
+    assert_eq!(case.dashboard(), DASHBOARD);
+}
+
+/// A cancel request over the open install of a resume, which runs for 7 seconds: the task that
+/// takes the request changes nothing, and the task that reads the install's return closes the duty,
+/// so version 3 with no holder is taken at that return's moment, its install, its read and the
+/// reply follow, and the result, with no answer counted, fails at the assignment. The resume's
+/// own command ends at status 0, since the version it raised was installed. Seven tasks are the
+/// most: the first, one for the request, one for each end of the two installs, the read and the
+/// reply, and one left to the engine. Rejects a request that a resumed duty loses, which leaves
+/// the duty with its holder to its deadlines, one that closes over the open install, and a
+/// driver that wakes again and again on a request that waits.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_cancel_request_over_a_resumes_open_install_closes_the_duty_at_its_return() {
+    let id = "cancel-resumed";
+    let case = Case::without_worker(Some(&request(id, 60, 120)), Some(SLOW_INSTALL)).await;
+    let duty = checkpoint::exported(case, id).await;
+    let (mut case, until) = (duty.case, duty.until);
+    case.namespace = support::namespace("cancel-resumed-fresh");
+    case.move_to(&address()).await;
+    case.start_worker();
+    let mut resume = case.start("resume", &["resume", "--from", "set"]);
+    case.accepted(id, until).await;
+    let raised = [("apply", 1, "unknown"), ("install", 2, "open")];
+    let installs = |out: &Value| refusal::actions(out) == raised;
+    let ahead = record::read_out(&case, id, installs, until).await;
+    case.cancel(id).await;
+    case.reached(id, EventType::WorkflowTaskCompleted, 2, until)
+        .await;
+    assert_eq!(record::read_out(&case, id, |_| true, until).await, ahead);
+    assert_eq!(resume.wait(until).await.code(), Some(0));
+
+    let replied = |out: &Value| out["result"].is_object();
+    let out = record::read_out(&case, id, replied, until).await;
+    let course = [
+        ("apply", 1, "unknown"),
+        ("install", 2, "completed"),
+        ("install", 3, "completed"),
+        ("verify", 3, "failed"),
+    ];
+    assert_eq!(refusal::actions(&out), course);
+    let (resumed, close) = (&out["versions"][1], &out["versions"][2]);
+    assert_eq!([&resumed["cause"], &close["cause"]], ["resume", "close"]);
+    assert_eq!(close.get("holder"), None, "{out}");
+    assert_eq!(close["at"], resumed["installed_at"], "{out}");
+    let due = rfc3339(duty.accepted + Duration::from_secs(60));
+    assert!(close["at"].as_str() < Some(due.as_str()), "{out}");
+    assert_eq!(out["result"], failed_assignment(id));
+    let status = case.closed(id, until).await;
+    assert_eq!(status, WorkflowExecutionStatus::Completed);
+    let history = case.history(id).await;
+    let count = |kind| driver::count(&history, kind);
+    assert_eq!(count(EventType::WorkflowExecutionCancelRequested), 1);
+    assert_eq!(count(EventType::ActivityTaskCancelRequested), 0);
+    assert_eq!(count(EventType::WorkflowTaskFailed), 0);
+    let tasks = count(EventType::WorkflowTaskCompleted);
+    assert!(tasks <= 7, "{tasks} workflow tasks");
     assert_eq!(case.dashboard(), DASHBOARD);
 }

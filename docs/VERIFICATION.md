@@ -745,7 +745,8 @@ applier's wait, by a wait whose condition never holds
   keeps open, as the walk's group 2 holds them. A cancel request stands behind the messages of its
   task, as the engine hands a task's jobs over, and ahead of the ends; where its task reads a
   handoff that is due and no message, it stands ahead of that handoff, as the request's deadline
-  does.
+  does. One that waits for the open install of a resume is read behind that install's end, ahead of
+  what the end would bring.
 - The target keeps T1 and T2 as the refusal's direct tests hold them, with no workflow in the
   path: groups 1 to 3 of `tests/processes.rs`.
 - One duty of one request, and the trust that `docs/TRUST.md` states.
@@ -760,6 +761,13 @@ applier's wait, by a wait whose condition never holds
   ahead, in the handoff's; behind it the walk delivers each end and no message, in that task and
   at the request's deadline. Behind each message that reads the request's deadline and so ends the
   duty, a cancel request of the message's own task leaves what that task leaves with none.
+- Over the records that a resume starts, the walk across a resume holds a cancel request to what the
+  same task leaves at the request's deadline: in the first task, alone and behind one answer that names
+  the checkpoint's version; over the open install, alone and with each end of it, at the first task's
+  moment, the duty's deadline and the request's; in the wait behind one failed install; and over the
+  read and behind each end of it. Left out there, and held by the plain cases of group 2 on a resumed
+  duty: the wait's due moment, installs that are spent, and an answer that counts in the request's own
+  task.
 - A duty from its first holding; `unassigned` is outside.
 
 ### What is not established

@@ -73,11 +73,11 @@ pub(super) fn counted(read_out: &str) -> Counts {
         let holder = held["holder"].as_str().expect("a holder").to_owned();
         for word in ["active", "queued", "idle", "blocked"] {
             let count = held[word].as_u64().expect("a count");
-            if count > 0 {
-                counts.insert((holder.clone(), word), count);
-            }
+            let twice = counts.insert((holder.clone(), word), count);
+            assert_eq!(twice, None, "{holder} stands twice: {out}");
         }
     }
+    counts.retain(|_, count| *count > 0);
     counts
 }
 
@@ -149,7 +149,7 @@ pub(super) fn rests(events: &[HistoryEvent]) -> bool {
 impl Case {
     /// Starts `request` of the duty `id`, owned by `owner` with the successor `lin`, whose request
     /// says that it tells the allocation where `tells`, from a file of its own.
-    fn duty(&self, id: &str, owner: &str, tells: bool) -> Process {
+    pub(super) fn duty(&self, id: &str, owner: &str, tells: bool) -> Process {
         let mut text: Value = serde_json::from_str(&request(id, 60, 120)).expect("a request");
         text["owner"] = owner.into();
         text["result"] = format!("{id}-result.json").into();
@@ -192,10 +192,11 @@ impl Case {
 
     /// Waits until the last tell of the duty `id` is one of which `done` holds and the engine has
     /// delivered each of its tells: a read-out waits for no tell on its way.
-    async fn told(&self, id: &str, until: Instant, done: impl Fn(&Summary) -> bool) {
+    pub(super) async fn told(&self, id: &str, until: Instant, done: impl Fn(&Summary) -> bool) {
         loop {
             let events = within(until, self.history(id)).await;
             let sent = tells(&events);
+            assert!(sent.iter().all(|told| told.request == id), "{id}: {sent:?}");
             let delivered = count(&events, EventType::ExternalWorkflowExecutionSignaled);
             if delivered == sent.len() && sent.last().is_some_and(&done) {
                 return;

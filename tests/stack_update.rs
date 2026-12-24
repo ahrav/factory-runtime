@@ -14,7 +14,8 @@
 //! request bounds, the 5 seconds of a read of an id that the namespace never held, the 10
 //! seconds in which the script's processes end behind it, those that the
 //! cases of the stop (`stack/signals.rs`) name, and the 30 seconds of each case of the allocation
-//! (`stack/allocation.rs`, `stack/stopped_holder.rs`, `stack/turn.rs`), which waits on no
+//! (`stack/allocation.rs`, `stack/stopped_holder.rs`, `stack/turn.rs`), twice that for the run
+//! carried back to an earlier build, which waits on no
 //! request's deadline; and the made delays are case 5's, ahead of
 //! its worker's start, the second that the applier of case 9 and of the hangup case takes, in
 //! which the signal reaches its worker, those that the cases of the stop name, and the two
@@ -34,7 +35,10 @@
 //! 10 or 15 seconds from a worker's kill.
 //! The export's
 //! case holds its applier until it has refused an export over the running application, and ends
-//! with one export that waits out the record's call timeout with its worker stopped. In
+//! with one export that waits out the record's call timeout with its worker stopped, beside a
+//! resume that waits out its own, whose waits end 40 seconds behind its start. The case of two
+//! installations in `stack/checkpoint.rs` starts and removes two servers of its own, one behind
+//! the other, each of which has 30 seconds to serve. In
 //! `stack/rehearsal.rs` the made delay of 2 seconds ahead of its second worker's start, inside its
 //! request's deadline of 30 seconds.
 //! The outage's case of
@@ -42,6 +46,8 @@
 //! stops for 18 seconds the cluster they share and a case beside it would fail by that outage.
 
 mod common;
+#[path = "support/installation.rs"]
+mod installation;
 mod support;
 
 #[path = "stack/address.rs"]
@@ -50,6 +56,8 @@ mod address;
 mod allocation;
 #[path = "stack/cancel.rs"]
 mod cancel;
+#[path = "stack/checkpoint.rs"]
+mod checkpoint;
 #[path = "stack/deployment.rs"]
 mod deployment;
 #[path = "stack/driver.rs"]
@@ -121,7 +129,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use common::{example, kill_started, start_of, tree, TempDir};
 use factory_runtime::update::{Effect, Outcome, Request, RequestFile, Stage, UpdateResult};
-use factory_runtime::workflow::{Activities, TargetUpdate, TASK_QUEUE};
+use factory_runtime::workflow::{Activities, Input, TargetUpdate, TASK_QUEUE};
 use rustix::process::{
     kill_process, kill_process_group, waitid, Pid, Signal, WaitId, WaitIdOptions,
 };
@@ -250,6 +258,8 @@ struct Case {
     namespace: String,
     client: Client,
     applier: &'static str,
+    /// The address of the server the case's commands use, where it is no longer the shared one.
+    server: Option<String>,
 }
 
 impl Case {
@@ -292,7 +302,16 @@ impl Case {
             namespace,
             client,
             applier,
+            server: None,
         }
+    }
+
+    /// Moves the case with its directory to the server at `address`, in a namespace of the same
+    /// name there, with no worker.
+    async fn move_to(&mut self, address: &str) {
+        self.worker = None;
+        self.client = support::client_at(address.to_owned(), &self.namespace).await;
+        self.server = Some(address.to_owned());
     }
 
     /// The worker runs in the case's directory, where the scripts' relative paths resolve. Its
@@ -306,6 +325,14 @@ impl Case {
 
     fn start(&self, name: &str, args: &[&str]) -> Process {
         let head = Path::new(env!("CARGO_BIN_EXE_factory-runtime"));
+        // `env` names the case's own server and becomes the command under the same process id.
+        if let Some(address) = &self.server {
+            let head = head.to_str().expect("a UTF-8 path");
+            let named = [&format!("TEMPORAL_ADDRESS={address}"), head];
+            let args = [&named[..], args].concat();
+            let env = Path::new("env");
+            return Process::start(env, name, self.dir.path(), &self.namespace, &args);
+        }
         Process::start(head, name, self.dir.path(), &self.namespace, args)
     }
 
@@ -353,7 +380,7 @@ impl Case {
         .expect("the carried form decodes");
         let options = WorkflowStartOptions::new(TASK_QUEUE, id).build();
         self.client
-            .start_workflow(TargetUpdate::run, file.clone(), options)
+            .start_workflow(TargetUpdate::run, Input::Request(file.clone()), options)
             .await
             .expect("the server takes the update");
         file
@@ -1455,15 +1482,16 @@ async fn an_application_whose_request_is_refused_is_told_and_completes_once_repa
 }
 
 /// Case 4, neither the owner nor the successor answers: the update fails at its assignment,
-/// with its result written no earlier than the request's deadline and earlier than the duty's
-/// deadline added to it. Rejects a handoff that sets the request's deadline again.
+/// with the reply that writes its result asked for no earlier than the request's deadline and
+/// earlier than the duty's deadline added to it. Rejects a handoff that sets the request's deadline
+/// again.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn no_answer_fails_the_assignment_at_the_original_deadline() {
     let id = "nobody-answers";
     let case = Case::new(Some(&request(id, 4, 6)), None).await;
     let (duty, deadline) = case.deadlines();
-    let (mut request, started, started_at) = case.request();
+    let (mut request, started, _) = case.request();
 
     // The instruction is due inside the deadline, and the result no later than a deadline set
     // again would bring it.
@@ -1481,14 +1509,15 @@ async fn no_answer_fails_the_assignment_at_the_original_deadline() {
     assert_eq!(result.outcome, Outcome::Failed(Stage::Assignment));
     assert_eq!(result.answered_by, None);
     assert_eq!(result.evidence, None);
-    let written = case.written();
+    let accepted = case.accepted(id, started + deadline + duty).await;
+    let replied = case.replied(id).await;
     assert!(
-        written >= started_at + deadline,
-        "written ahead of the deadline"
+        replied >= accepted + deadline,
+        "replied ahead of the deadline"
     );
     assert!(
-        written < started_at + deadline + duty,
-        "written as late as a deadline set again"
+        replied < accepted + deadline + duty,
+        "replied as late as a deadline set again"
     );
     assert_eq!(
         case.assignments(),
@@ -1528,10 +1557,10 @@ async fn a_late_worker_finds_the_duty_handed_off_and_the_deadline_from_the_start
     let id = "late-worker";
     let mut case = Case::without_worker(Some(&request(id, 2, 6)), None).await;
     let (duty, deadline) = case.deadlines();
-    let (mut request, started, started_at) = case.request();
+    let (mut request, started, _) = case.request();
     let until = started + deadline;
 
-    case.accepted(id, until).await;
+    let accepted = case.accepted(id, until).await;
     assert!(case.answer(id, "ada", until).await.success());
     assert!(
         started.elapsed() < duty,
@@ -1551,14 +1580,14 @@ async fn a_late_worker_finds_the_duty_handed_off_and_the_deadline_from_the_start
     let result = case.result(id);
     assert_eq!(result.outcome, Outcome::Failed(Stage::Assignment));
     assert_eq!(result.answered_by, None);
-    let written = case.written();
+    let replied = case.replied(id).await;
     assert!(
-        written >= started_at + deadline,
-        "written ahead of the deadline"
+        replied >= accepted + deadline,
+        "replied ahead of the deadline"
     );
     assert!(
-        written < started_at + deadline + duty,
-        "written as late as a deadline counted from the first workflow task"
+        replied < accepted + deadline + duty,
+        "replied as late as a deadline counted from the first workflow task"
     );
     assert_eq!(case.assignments(), ["lin/late-worker.md"]);
     assert_eq!(case.status(id).await, WorkflowExecutionStatus::Completed);

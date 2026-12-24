@@ -12,7 +12,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use factory_runtime::update::record::{self, Acted, Event, Open, Read, Reading, Record};
+use factory_runtime::update::record::{self, Acted, Event, Laying, Open, Read, Reading, Record};
 use factory_runtime::update::{Request, RequestFile};
 use factory_runtime::workflow::{door, room};
 
@@ -401,4 +401,57 @@ fn the_refusal_names_the_limit_that_refused_it() {
     let words = "no further move: a duty has 2000 moves, the updates that the engine takes of it, \
                  and the record opened 2000 installs, 0 applications and 0 reads;";
     assert!(refused.starts_with(words), "{refused}");
+}
+
+/// The duty of a request that tells under a scope of 180,000 letters, which has 78 moves, moved
+/// `count` times, each move behind the return of the one before and its laid instruction, then read
+/// in from its read-out and resumed at one moment, ahead of the resumed workflow's first task.
+fn resumed_behind(count: usize) -> Record {
+    let scope = format!("\"{}\"", "s".repeat(180_000));
+    let tells = "\"result.json\", \"tell\": \"allocation\"}";
+    let text = text("x").replace("\"reports\"", &scope);
+    let mut record = accepted(&text.replace("\"result.json\"}", tells));
+    for _ in 0..count {
+        record = returned(moved(record));
+        let laid = Event::Laid {
+            name: record.holder().expect("a holder").to_owned(),
+            version: record.version(),
+            ended: Laying::Laid,
+        };
+        record = record::task(record, vec![laid], at(1));
+    }
+    let set = Record::read_in(&record.read_out()).expect("the read-out reads in");
+    set.resume(at(1)).expect("the set resumes")
+}
+
+/// The count over a duty that a resume took up is the whole record's: the installs of the
+/// installation it left, the application of unknown end that the resume entered, and the resume's
+/// own install and read. Behind 75 moves these are 76 installs, 1 application and 1 read, 154
+/// inputs of the 156, and a move is taken; behind 76 they are 77, 1 and 1, 156, and it is refused
+/// with that application in its line. A duty resumed at its count, 78 moves, reads the record's
+/// own refusal ahead of the first task, by the version that stands and by the next. Rejects a
+/// count of the resumed workflow's own history, 3 inputs, one that leaves out the resume's entry,
+/// 155, a door that asks the count ahead of the record, and one that does not ask whether the
+/// raise is owed.
+#[test]
+fn a_resumed_duty_is_counted_with_every_entry_its_record_holds() {
+    let settling = |count| {
+        let raised = record::task(resumed_behind(count), Vec::new(), at(1));
+        returned(raised)
+    };
+    let record = settling(75);
+    assert_eq!(record.opened_actions(), [76, 1, 1]);
+    assert_eq!(door(&record, "zoe", 77), Ok(()));
+    let record = settling(76);
+    assert_eq!(record.opened_actions(), [77, 1, 1]);
+    let refused = door(&record, "zoe", 78).expect_err("the count is reached");
+    let words = "and the record opened 77 installs, 1 applications and 1 reads; the duty stays at \
+                 version 78, the deadline of the duty alone still moves it, to the successor, and \
+                 what remains is the answer of ada or the deadline of the request";
+    assert!(refused.ends_with(words), "{refused}");
+    let owed = resumed_behind(78);
+    let line = "the duty resumes from version 79 and takes no transfer until its install returns";
+    for expect in [79, 80] {
+        assert_eq!(door(&owed, "zoe", expect), Err(line.to_owned()));
+    }
 }
