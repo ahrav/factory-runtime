@@ -308,8 +308,7 @@ impl<'a> Duty<'a> {
 /// `failed`, `refused` or `unknown`"), with D4 ("A refusal is recorded `refused` and never
 /// retried"): each entry keeps its number, kind and version, and an end once written with what
 /// it brought; an end other than `unknown` comes by the event of that entry's end, with the
-/// evidence and, on a read, the finding and the revision (D1, D7) that end reports, and leaves no
-/// entry open behind it, and an entry
+/// evidence and, on a read, the finding and the revision (D1, D7) that end reports, and an entry
 /// becomes `unknown` by its own end, by a version the step takes or by the fix ("left open at a
 /// transfer or a close"); an install's return stands on its version; behind a refused
 /// application no action starts under
@@ -344,7 +343,8 @@ fn ends_once(b: &Duty, (event, t): (&Event, SystemTime), a: &Duty) -> Result<(),
         if opened && e["outcome"] != "open" && !own && (reported(e) || !left) {
             return Err("an entry ends by another event than its own end, a move or the fix");
         }
-        if own && e["outcome"] == "open" {
+        // An end of an entry that its own task opened is passed over, and that entry stays open.
+        if own && at < was.len() && e["outcome"] == "open" {
             return Err("an entry stays open behind its own end");
         }
         // D2 reads a task's deadlines and its moves ahead of its ends: an own end is left
@@ -445,8 +445,8 @@ fn ends_once(b: &Duty, (event, t): (&Event, SystemTime), a: &Duty) -> Result<(),
 /// by a transfer that expected the standing version, by the duty's handoff, once, while the
 /// read-out names the duty's timer, or by a close that is owed, once, at the request's deadline
 /// or at an end that can leave the duty unsettled; `moving` becomes `held` by its
-/// install's return alone, which alone marks a version, and a returned install's mark stays;
-/// `closing` is left for `closed` alone, and `closed` never.
+/// install's return alone, and a returned install's mark stays; `closing` is left for
+/// `closed` alone, and `closed` never.
 fn guards(b: &Duty, (event, t): (&Event, SystemTime), a: &Duty) -> Result<(), &'static str> {
     let (was, now) = (list(b.out, "versions"), list(a.out, "versions"));
     let kept = |(w, n): (&Value, &Value)| {
@@ -503,9 +503,9 @@ fn guards(b: &Duty, (event, t): (&Event, SystemTime), a: &Duty) -> Result<(), &'
     let returned = ending(event).is_some_and(|(kind, number)| {
         a.action(number).is_some_and(|install| {
             kind == "install"
-                && install["version"] == a.version
+                && install["version"] == b.version
                 && install["outcome"] == "completed"
-                && a.entry(a.version)["installed_at"] == rfc3339(t)
+                && a.entry(b.version)["installed_at"] == rfc3339(t)
         })
     });
     let illegal = match (b.state, a.state) {
@@ -515,9 +515,10 @@ fn guards(b: &Duty, (event, t): (&Event, SystemTime), a: &Duty) -> Result<(), &'
         (State::Closed, later) => later != State::Closed,
         _ => false,
     };
-    // A mark that the step sets: on a version it adds, or on one that stood without it.
+    // A mark that the step sets is the return of the install of the version that stood ahead of it,
+    // on that version.
     let marked = |(at, n): (usize, &Value)| {
-        let own = returned && n["version"] == a.version;
+        let own = returned && n["version"] == b.version;
         let set = |w: &Value| w["installed_at"].is_null() && !own;
         !n["installed_at"].is_null() && was.get(at).is_none_or(set)
     };
@@ -935,6 +936,8 @@ mod steps {
             { "name": "kai", "verdict": "refused", "at": when(7) },
         ]);
         let timer = json!({ "kind": "timer", "deadline": "duty" });
+        let resumed = put(moving(KAI, "resume", 5), "/open/1", timer.clone());
+        let marked = put(resumed["versions"][1].clone(), "/installed_at", when(20));
         let answered = put(put(returned(), "/open/1", timer), "/answers", answers);
         let handed_on = out(
             "moving",
@@ -1036,7 +1039,22 @@ mod steps {
             (
                 answered.clone(),
                 (Event::Due(Deadline::Duty), 20),
-                put(handed_on, "/answers", answered["answers"].clone()),
+                put(handed_on.clone(), "/answers", answered["answers"].clone()),
+                &["moving", "a move by the deadline's handoff"],
+            ),
+            // The handoff that opens the entry 1 passes over an end of that number.
+            (
+                held(),
+                (installed(1), 20),
+                moving(LIN, "deadline", 20),
+                &["moving", "a move by the deadline's handoff"],
+            ),
+            // The duty's deadline waits for the install that a resume took, whose return marks its
+            // version ahead of the handoff in one task.
+            (
+                resumed,
+                (installed(1), 20),
+                put(handed_on, "/versions/1", marked),
                 &["moving", "a move by the deadline's handoff"],
             ),
         ];
@@ -1067,9 +1085,9 @@ mod steps {
         let fixed = Some(at(120));
         let step = model.step((&failed, fixed), (&lay, at(120)), &listed);
         step.unwrap_or_else(|broken| panic!("{broken}"));
-        // The thirteen steps and this one: each state and each kind of step, counted by hand.
-        let counted = "held: 2, moving: 6, closing: 3, closed: 3, \
-            a move by an explicit transfer: 3, a move by the deadline's handoff: 4, \
+        // The fifteen steps and this one: each state and each kind of step, counted by hand.
+        let counted = "held: 2, moving: 8, closing: 3, closed: 3, \
+            a move by an explicit transfer: 3, a move by the deadline's handoff: 6, \
             the install's return: 1, a close: 2, a fixed result: 2";
         assert_eq!(model.counted(), Ok(counted.to_owned()));
     }
@@ -1706,6 +1724,10 @@ mod steps {
         let rises = "a version does not rise by one, in the step's task";
         let marks = "a version is marked by another step than its own install's return";
         let kai = put(returned(), "/actions", json!([]));
+        let returns = Event::Installed {
+            number: 1,
+            ended: passed(),
+        };
         let last = put(kai.clone(), "/versions/1/version", json!(u64::MAX));
         let last = put(last, "/authority_version", json!(u64::MAX));
         let added = json!({ "version": 0, "holder": "kai", "cause": "transfer", "at": when(7) });
@@ -1724,6 +1746,13 @@ mod steps {
                 held(),
                 (due(), 5),
                 put(held(), "/versions/0/installed_at", when(5)),
+                (S2, marks),
+            ),
+            refused(
+                "a former version marked at the return of the standing one's install",
+                moving(KAI, "transfer", 5),
+                (returns, 6),
+                put(returned(), "/versions/0/installed_at", when(6)),
                 (S2, marks),
             ),
             refused(
