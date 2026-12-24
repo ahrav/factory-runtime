@@ -2333,8 +2333,20 @@ async fn record_text(client: &Client, id: &str) -> Result<String, String> {
         })
 }
 
+/// The read-out `text` that a worker returned for the request `id`, refused where the request it
+/// carries is of another id. A text that carries none that reads is the export's to refuse.
+fn asked(id: &str, text: String) -> Result<String, String> {
+    match factory_runtime::update::record::request_of(&text) {
+        Ok(request) if request.id() != id => Err(format!(
+            "the record that came for request {id} is that of request {}; no set was written",
+            request.id()
+        )),
+        _ => Ok(text),
+    }
+}
+
 /// Writes the checkpoint of the request `id` at `to` by [`checkpoint::export`], which takes the
-/// record twice by [`record_text`] on one connection, made at the first read, so that a `to`
+/// record twice by [`record_text`] and [`asked`] on one connection, made at the first read, so a `to`
 /// that stands is refused ahead of any call of the server. It ends at status 0 with one line that
 /// names `to`, and above it with one line, where nothing new stands at `to` unless the line says
 /// that the set stands there. Every path of the export is derived from `to` resolved once, first.
@@ -2346,7 +2358,8 @@ async fn export(id: &str, to: &Path) -> Result<ExitCode, String> {
         if client.is_none() {
             client = Some(connect().await?.1);
         }
-        record_text(client.as_ref().expect("a connection"), id).await
+        let text = record_text(client.as_ref().expect("a connection"), id).await?;
+        asked(id, text)
     };
     checkpoint::export(&resolved, &staging, read, |_| false).await?;
     let line = shown(&format!("request {id}: checkpoint {}", to.display()));
@@ -5233,6 +5246,42 @@ mod tests {
             assert_eq!(["set", "set/files"].map(mode), [dirs; 2]);
             fs::remove_dir_all(&dir).unwrap();
         }
+    }
+
+    /// The export's read of request `a` that brings the record of request `b`, at a safe pause and
+    /// with its file in place, is refused with both ids and stages nothing; asked for `b`, the same
+    /// record is exported. Rejects a read that hands on any record that reads in, whose set stands
+    /// under a line that names `a`.
+    #[test]
+    fn an_export_refuses_the_record_of_another_request() {
+        use factory_runtime::update::record::{transition, Event, Laying, Record};
+        let dir =
+            std::env::temp_dir().join(format!("factory-runtime-other-{}", std::process::id()));
+        let text = r#"{"version": 0, "id": "b", "scope": "s", "responsibility": "b", "target": "t",
+            "change": "c", "owner": "ada", "successor": "lin", "duty_deadline_seconds": 5,
+            "deadline_seconds": 30, "result": "r.json"}"#;
+        fs::create_dir_all(dir.join("assignments/ada")).unwrap();
+        fs::write(dir.join("request.json"), text).unwrap();
+        fs::write(dir.join("assignments/ada/b.md"), "").unwrap();
+        let laid = Event::Laid {
+            name: "ada".to_owned(),
+            version: 1,
+            ended: Laying::Laid,
+        };
+        let request = Request::read(&dir.join("request.json")).unwrap();
+        let record = Record::accept(request, UNIX_EPOCH).unwrap();
+        let text = transition(record, &laid, UNIX_EPOCH).read_out();
+        let (to, staging) = (dir.join("set"), dir.join(".set"));
+        let [refused, exported] = ["a", "b"].map(|id| {
+            let read = async || asked(id, text.clone());
+            let export = checkpoint::export(&to, &staging, read, |_| false);
+            let ended = futures::executor::block_on(export);
+            (ended, fs::read_dir(&dir).unwrap().count())
+        });
+        fs::remove_dir_all(&dir).unwrap();
+        let line = "the record that came for request a is that of request b; no set was written";
+        assert_eq!(refused, (Err(line.to_owned()), 2));
+        assert_eq!(exported, (Ok(()), 3));
     }
 
     /// A writer that refuses its writes, or its flush alone, as a pipe whose reader has closed.

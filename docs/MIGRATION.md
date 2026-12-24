@@ -606,7 +606,9 @@ takes the record by the query that `record` uses, twice, each within a call time
 (`an_export_at_each_safe_pause_holds_the_list_and_none_is_written_over_an_application`, with
 the duty's worker stopped, for the first read), and a worker of the namespace answers each of the
 two, also for a closed update, so one runs while the export does (the same case, for a closed
-update; no case stops a worker between the two). `record.json` is that
+update; no case stops a worker between the two). A read that brings the record of another request
+is refused with both ids named (in `src/main.rs`, `an_export_refuses_the_record_of_another_request`,
+by the command's look at what it read; no case runs a worker that gives such a record). `record.json` is that
 read-out byte for byte
 (`an_export_at_each_safe_pause_holds_the_list_and_none_is_written_over_an_application`). In a
 staging directory beside `<dir>`, `.<name>.export-<pid>-<nanoseconds>-<n>`, with `<name>` cut to
