@@ -318,9 +318,10 @@ From the present build to the next one:
    Each worker of the present build is stopped by SIGTERM, with the wait the README states
    ahead of a kill, and ends at status 0 behind the scripts it runs, and the factory keeps each
    worker it stopped from starting again and starts no further worker of the present build
-   until the move back. The process that started a worker reads that status. This build's worker
-   writes one line at the signal and none at a clean end; behind a failed run it writes
-   `the worker stopped: <cause>` and ends at status 1. A worker started in a session of its own,
+   until the move back. The status is its launcher's to read. This build's worker writes one line at
+   the signal and none at a clean end; at a failed end, its own and not a script's, it writes
+   `factory-runtime: the worker stopped: <cause>` and ends at status 1. A line can be lost, so the
+   status is the sign. A worker started in a session of its own,
    with nothing that waits for it, leaves its status with nobody: the factory sees only that the
    process is gone. The factory then reads in the engine's own view (README, "Operating a worker",
    item 7) that the workflow's task queue in the namespace holds no open update and that no
@@ -420,7 +421,7 @@ ended by another cause, leaves its updates open until a worker of the namespace 
 the build that started them starts again and carries them to their end ahead of the move. A read can
 be such a cause: the first `record` or `export` of a run that this build cannot create, on the
 updates' queue, ends this build's worker at status 1 with the line
-`the worker stopped: workflow activation processing failed`, once the run's first task has
+`factory-runtime: the worker stopped: workflow activation processing failed`, once the run's first task has
 completed. Such a run is a workflow of a type the build does not hold. A `transfer` to it ends with
 no outcome and leaves the worker at work. Each script
 a worker starts is the leader of a process group of its own. A later build's worker kills
