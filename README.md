@@ -575,7 +575,18 @@ runtime's own names beside the result (`assignments`, `runs`, `holds`) in anothe
 case, or whose `result` stands in a directory so named as `holds`, does replay, and each activity
 that this build runs for it, save the resolution of an address, is refused, its reply among them:
 it ends with no result, and what an application changed and any hold it took stay. Let such an
-update end on the earlier build first.
+update end on the earlier build first. So too, read in the code and not run, an update whose
+`target` an earlier build took inside one of the three by a second spelling of the result's
+directory. Where that spelling is another name of the same directory, by a second mount of it that
+shows the same device or in another letter case on a directory that folds case, each such activity
+is refused, whether the directory stands or not, but while it does not stand another letter case is
+told only as `str::to_lowercase` joins the names; where a worker of the earlier build published the
+result and stopped ahead of the reply's end, that result stays, and the hold may be gone. Else,
+where the `target` differs by letter case alone from a path in one of the three and the host does
+not tell whether the directory folds case, it is refused only while the result's directory does
+not stand, which is at its first laying, with nothing laid, and at the reply behind it. Where the
+host tells that the directory does not fold case, this build refuses no `target` for its letter
+case that the earlier build takes.
 The record's timers are relative: the server counts
 each from the completion of the
 task that starts it, as it counts an activity's timeout, so a timer carries the same lag as an
@@ -1115,12 +1126,14 @@ does not resolve whole, through a link that points to nothing or a directory tha
 it ends at status 1 ahead of any staging with `<out>: not compared with the directories the runtime
 writes beside the result of request <id>: <error>; no record was written` and creates nothing.
 Those directories are told by `--out`'s directory resolved, so that neither a link in it nor a `..`
-passes, its last name as given, and the names alone where the directories do not stand yet; unlike
-`request`'s check, each name as it is spelled.
-They are told by their resolved paths and not by the directories' identities, so a second
-spelling of the same directory that resolves to another path, as on a directory that folds case
-or through a second mount of it, is not told, and the paths are read as the record carries the
-request's and as the `record` process resolves them.
+passes, its last name as given, and the names alone where the directories do not stand yet; as in
+`request`'s check, each of the three names in any ASCII letter case.
+The result's directory is told by its identity, so also under another spelling of it, as on a
+directory that folds case, and through a second mount of it that shows the same device; the names
+of one that does not stand yet are told without regard to case unless the host tells that the
+directory above them does not fold case. A second mount of one of the three directories alone is
+not told. The paths are read as the record carries the request's and as the `record` process
+resolves them.
 An `--out` whose final name begins with `.result-staging-`, in any ASCII case and in any
 directory, is a name the runtime reserves for its staging files: `record` ends at status 1 ahead
 of any staging with `<out>: a name the runtime reserves for its staging files; no record was
@@ -1306,7 +1319,7 @@ It writes `record.json`, a copy of each instruction and evidence file the record
 names and the manifest in a new directory beside `--to`, which one rename puts in place. It
 ends at status 0 with one line that names `--to`. Outside a safe pause,
 where `--to` stands or the directory above it does not, where `--to` is the request's result or
-lies in `assignments`, `runs` or `holds` beside it, told by their resolved paths as for `record`,
+lies in `assignments`, `runs` or `holds` beside it, told as for `record`,
 where a file the record names does not
 read, where the read-out leaves entries out under its cap, since a checkpoint needs the whole
 record, or where the two read-outs differ, with the first place where they do named,
