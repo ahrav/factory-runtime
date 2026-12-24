@@ -507,7 +507,8 @@ the file `mark` that the stage writes in the directory it makes, the stage names
 nothing and fails.
 Where `replay`, `replay/target`, its `debug`, its directory of the host's name or that one's
 `debug` is a symbolic link or no plain directory, or
-`replay.lock`, `mark` or `id` a link or no plain file, the
+`replay.lock`, `mark`, `id` or the script's lock `replay-walk.lock` in `replay/target` a link or no
+plain file, the
 stage names it, removes nothing and fails ahead of any open that could wait; so does a commit
 whose tree tracks a symbolic link, by the link's name, and a merge base that git fails to compute
 for another reason than no common commit, by git's own line.

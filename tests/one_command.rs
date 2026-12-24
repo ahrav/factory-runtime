@@ -1130,6 +1130,7 @@ fn lay(world: &mut World, case: &str) {
     // The stage's entries where they are links or no plain files, with its mark where it stands.
     let entry = match case {
         "id-link" => Some("id".to_owned()),
+        "script-lock-link" => Some("target/replay-walk.lock".to_owned()),
         "target-link" => Some("target".to_owned()),
         "debug-link" => Some("target/debug".to_owned()),
         "host-link" => Some(format!("target/{HOST}")),
@@ -1779,6 +1780,7 @@ fn each_failing_step_ends_above_0_with_its_line_last_and_leaves_nothing() {
         ("lock-fifo", 1, "/cache/replay.lock is a symbolic link or no plain file; it is left as it stands", false, 2),
         ("mark-fifo", 1, "/cache/replay/mark is a symbolic link or no plain file; it is left as it stands", false, 3),
         ("id-link", 1, "/cache/replay/id is a symbolic link or no plain file; it is left as it stands", false, 3),
+        ("script-lock-link", 1, "/cache/replay/target/replay-walk.lock is a symbolic link or no plain file; it is left as it stands", false, 3),
         ("target-link", 1, "/cache/replay/target is a symbolic link or no plain directory; it is left as it stands", false, 3),
         ("debug-link", 1, "/cache/replay/target/debug is a symbolic link or no plain directory; it is left as it stands", false, 3),
         ("host-link", 1, "/cache/replay/target/HOST is a symbolic link or no plain directory; it is left as it stands", false, 3),

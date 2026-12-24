@@ -710,6 +710,7 @@ if [ -n "$earlier" ]; then
     own "$replay/mark" -f
     own "$replay/id" -f
     own "$replay/target" -d directory
+    own "$replay/target/replay-walk.lock" -f
     own "$replay/target/debug" -d directory
     own "$replay/target/$host" -d directory
     own "$replay/target/$host/debug" -d directory
