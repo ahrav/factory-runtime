@@ -575,10 +575,15 @@ the export asked for, and removes its staging directory, while a copy made narro
 with the reading handed in, since no host of the checks has such a mount, and
 `a_copy_whose_bits_read_wider_than_asked_is_refused_and_a_narrower_one_stands`); where it
 refuses the change, the export ends with its error (no case shows it). `record.json`
-and the manifest are created at 0666 less the caller's umask, and where the
-directory above holds a default ACL, that ACL decides in the umask's place
+and the manifest are created at the file mode, and the set's directory and `files/` at the directory
+mode, that the request file named in the record lends for the record's text, 600 and 700 less the
+umask where none does (`a_set_s_own_entries_take_the_bits_that_the_request_file_lends` in
+`src/checkpoint.rs`); a default ACL of the directory above can narrow them further
 (`a_copy_under_a_default_acl_holds_no_entry_of_it` shows `record.json` holding such an ACL's
-entries; no case shows the umask).
+entries). Where the file system grants group or others a bit beyond those modes, a file's execute
+bit apart, the export ends with a line that names the entry while it is empty, and removes its staging directory
+(`an_export_refuses_an_entry_of_its_own_read_wider_than_asked_while_it_is_empty` in
+`src/checkpoint.rs`, with the reading handed in, since no host of the checks has such a mount).
 
 The export syncs each file as it writes it, `files/` and the staging directory ahead of the
 manifest, the staging directory again ahead of the rename, and the directory of `<dir>`, which
@@ -607,7 +612,9 @@ of the open item's path escaped, as `next` shows it
 (`an_export_s_refusal_outside_a_safe_pause_is_one_line`, by the export's function). The
 export's function refuses, with the line the command prints, a staging name that stands
 (`an_export_to_a_name_that_stands_is_refused_and_leaves_it_as_it_was`), a file the record names
-that is missing or does not read, two read-outs that differ, and a second read that fails
+that is missing, does not read or is no plain file, a named pipe or a link among them
+(`an_export_refuses_an_evidence_path_that_holds_no_plain_file_at_once`), two read-outs that
+differ, and a second read that fails
 (`an_export_across_a_change_outside_a_safe_pause_or_of_a_missing_file_leaves_nothing`); the
 command ends at status 1 on each
 (no case runs the command on these). It ends at status 2 with the usage for other arguments (in

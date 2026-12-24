@@ -40,6 +40,26 @@ An allocation that an unreleased build of `main` started on the duties' queue is
 that stop as well, as the README's "The allocation" states, and a first change of the next build
 starts it anew.
 
+The rule speaks of updates alone. A namespace's allocation never ends by itself and stays open
+across every move, on a task queue of its own. A build that holds the allocation and
+polls the run's queue replays it, whichever build wrote it, until a turn has carried it. A build
+with the turn turns such a run where the engine suggests a new history, and hands the record
+on in a form under a `version` of its own, which a build reads at its own version and with its
+own members alone; under any other build the run's tasks fail or reach no worker. The one break
+declared for it is the rollback over a run that a turn carried: `allocate` and `allocation` give
+no value until a build with the turn serves the run again, with nothing lost inside the server's
+bounds, and the duties go on. The stage's case of the turn takes over a run that an earlier build
+with no turn started, one way; no case carries an allocation back, so nothing holds the promise
+for the way back yet.
+
+A build with no allocation, as v0.1.0, does not know its workflow. Its worker takes no task of an
+allocation on the allocation's own queue. Where the run stands on the updates' queue of the earlier
+name, one read of it that reaches such a worker, by `allocation` or by `allocate`, which reads
+first, stops it for good: it serves nothing more, writes nothing and does not end at a stop, so it
+needs a kill, which loses nothing where it runs no script. While such a worker polls, a client of a
+later build may send both commands where the run stands on its own queue or none stands, and
+neither where it stands on the updates' queue of the earlier name; it sends no request with `tell`.
+
 An update that v0.1.0 moved by a transfer, at its assignment as over an open application or an
 open verification, and that then crossed against the rule, does not replay on a later build: a
 later build reads the token of the call in a transfer's input, which v0.1.0's `transfer` does not
@@ -274,7 +294,9 @@ From the present build to the next one:
    to its end, and this step is taken anew. Behind the next build's first poll the same act
    holds: once each update that the next build started has ended, the next build's workers stop,
    a worker of the present build starts and carries the update to its end, and this step is
-   taken anew.
+   taken anew. The namespace's allocation stands among the executions that run, for good, and is no
+   open update; a worker that polls the updates' queue polls the allocation's as well, where its
+   build gives the allocation a queue of its own.
 4. The server holds the dynamic configuration key `frontend.enableCancelWorkerPollsOnShutdown`
    ahead of the next build's first worker, which reads it at its start and whose stop relies on
    it (README, "The worker and its stop"). A server that was started with no dynamic
