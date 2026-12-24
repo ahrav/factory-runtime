@@ -347,10 +347,12 @@ From the present build to the next one:
    lists each poller by its process id and host with the time of its last poll, which tells no
    stopped worker from an idle one whose poll stands. It keeps one such list for each part of the
    queue and each of its two types of task, workflow tasks and activities. Where it holds the key of
-   step 4, as the local stack's does, a clean stop takes the worker from one part's list of each
+   step 4, as the local stack's does, and takes the call that the worker sends it at the stop, a
+   clean stop takes the worker from one part's list of each
    type within seconds, and the worker can stand in another part's, of either type, for 5 minutes
    behind its last poll there, the pinned server's default of `matching.PollerHistoryTTL`. Without
-   the key, and behind a killed worker, it stands for those 5 minutes in every list that holds it,
+   the key, behind a call that was lost, and behind a killed worker, it stands for those 5 minutes
+   in every list that holds it,
    of either type. The runtime's `updates` gives `polled_at` in its last line: the latest poll for a
    workflow task that one part's list holds, or `null`. It names no worker and no build, and a
    worker can stand in another part's list, so a `null` is a sign and no proof. Where the factory
@@ -374,7 +376,8 @@ From the present build to the next one:
    `updates` where it is open. The stack that `./check.sh stack` serves is removed at its stop with
    every history, and the stack of the next build's tree starts with an empty namespace. The
    namespace's description at the server shows the key as the capability
-   `workerPollCompleteOnShutdown`; a worker says nothing of a server that lacks it.
+   `workerPollCompleteOnShutdown`, which the factory reads again behind this step, ahead of the next
+   workers' start; a worker says nothing of a server that lacks it.
 5. The workers of the next build start, as the README starts one:
 
        factory-runtime worker --apply "sh apply.sh" --verify "sh verify.sh"
