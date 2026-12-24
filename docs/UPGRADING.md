@@ -128,6 +128,18 @@ other build stops, by the way back above, and a worker of the build whose task r
 carries it on, also where step 3 below names the present build. The two-build stage below does not
 show this, since its one schedule holds no failed attempt.
 
+Two further updates of an earlier build do not replay on this one. One whose address v0.1.0
+resolved from a holders file to a name of over 200 bytes: this build holds the resolved pair to
+the holders' rules and fails the assignment, where the earlier build laid the owner's instruction
+or, at or behind the duty's deadline, installed the successor's version. And one whose application
+the earlier build started on an answer that gives its name or its version twice, which `answer`
+never sends: this build refuses that answer. The signs and the way back are those above, by a
+worker of the build that read the resolution or counted the answer; the holder of a name of over
+200 bytes answers by the `answer` of v0.1.0 as well, since this build's refuses that name. Where
+this build is the first
+to read such a resolution's return, no task fails: the update fails at `assignment` with its
+result, and no worker brings it back.
+
 An install whose attempts are spent leaves its duty `moving`; under the rule the update fails at
 its request's deadline under the build that started it, unless the duty moves on first. Against
 the rule, a later build counts the three failed runs of v0.1.0's install as one attempt spent: at
@@ -186,7 +198,9 @@ of v0.1.0 readable only in part: a later build's worker reads out and exports th
 completed or failed at the assignment, one that the duty's deadline handed to the successor at its
 assignment among them, and none of these: one that v0.1.0 moved by a transfer, at whichever stage,
 completed or failed; one moved whose install failed at each of its attempts; one closed at a failed
-application or verification; and one whose request the later build's reader refuses, as it
+application or verification; one whose address v0.1.0 resolved from a holders file to a name of
+over 200 bytes; one whose application an earlier build started on an answer that gives its name or
+its version twice; and one whose request the later build's reader refuses, as it
 refuses a result's path of more than one line. For these `record` and `export` end
 at status 1 with the engine's line on a history that does not replay. A worker of v0.1.0 reads
 those out, so the factory takes its read-outs under the build that ran the duties, ahead of the
@@ -202,7 +216,10 @@ such duties out under both builds, an instruction's name that held other bytes a
 no holder
 (`a_duty_closed_behind_a_failed_laying_or_resolution_reads_out_with_that_end_under_the_head`). A
 duty whose laying failed to the duty's deadline and that the successor then held gains the
-owner's entry the same way as the code reads, and no case runs that across two builds.
+owner's entry the same way as the code reads, and no case runs that across two builds. An answer
+in a name of more than 200 bytes, which an earlier build's read-out gives with its name and the
+version it named, reads out under this build with neither, refused for that length or, where it
+was read behind the duty's close, as the duty is closed. No case runs that across two builds.
 
 ## What the replay's stage shows for a pair
 
@@ -347,7 +364,9 @@ From the present build to the next one:
    of either writes the read-out that a worker of the other returns, byte for byte; `export` and
    `next` refuse the other's at status 1, with nothing written and a line that names the field
    `instructions` and in it, on the build that writes no `outcome`, ``unknown field `outcome` ``,
-   and on the build that writes one, ``missing field `outcome` ``. v0.1.0 has neither of the two
+   and on the build that writes one, ``missing field `outcome` ``. A build that bounds an
+   answer's name refuses at `answers`, by the same two commands, a text of a build that does not
+   where it holds an answer in a longer name. v0.1.0 has neither of the two
    commands. So a duty is exported, and its checkpoint read, by the build whose worker reads it
    out.
 

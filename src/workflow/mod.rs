@@ -117,7 +117,10 @@ pub type Started = WorkflowHandle<Client, <TargetUpdate as HasWorkflowDefinition
 
 /// Starts the update of `request` on [`TASK_QUEUE`], under the request's id, refusing an id that
 /// ran before. It is the one start of an update: the binary's `request` and the workload of
-/// `./bench.sh` both call it, so the workload measures the start the runtime makes.
+/// `./bench.sh` both call it, so the workload measures the start the runtime makes. A start by
+/// another client of the server in another form of input, one that does not decode as a request's
+/// file, leaves an update whose first task fails and is tried again until a party, or a timeout
+/// that its start set, ends it there; the server authenticates no client.
 pub async fn start(client: &Client, request: Request) -> Result<Started, WorkflowStartError> {
     let options = WorkflowStartOptions::new(TASK_QUEUE, request.id())
         .id_reuse_policy(WorkflowIdReusePolicy::RejectDuplicate)
@@ -227,7 +230,8 @@ pub fn capped(text: String) -> Result<String, String> {
 /// One update of a target. Its id is the request's.
 #[workflow]
 pub struct TargetUpdate {
-    /// The update's record, or the reader's refusal of the workflow's input.
+    /// The update's record, or the refusal of the workflow's input: the reader's, the id's or the
+    /// acceptance's.
     record: Result<Record, String>,
     /// The record as the acceptance left it, until the first task's driver starts what it
     /// names at that task's time: the actions the acceptance opens start in the first task also
@@ -282,7 +286,7 @@ impl TargetUpdate {
             _ if request.id() != ctx.workflow_id() => {
                 Err("field `id`: expected the id the update was started under".to_owned())
             }
-            Some(at) => Ok(Record::accept(request, at)),
+            Some(at) => Record::accept(request, at).map_err(|e| e.to_string()),
             None => Err("the engine recorded no start time for the update".to_owned()),
         };
         let record = Request::parse(file)
@@ -296,9 +300,9 @@ impl TargetUpdate {
     }
 
     /// Drives the record until it keeps nothing open: the reply is sent also where the request's
-    /// deadline passed. Where the reader refused the request's file, the workflow fails with the
-    /// reader's message before any activity starts, marked non-retryable: the refusal is the same
-    /// at every run.
+    /// deadline passed. Where the workflow's input was refused, by the reader, by the id's check or
+    /// by the acceptance, the workflow fails with that refusal before any activity starts, marked
+    /// non-retryable: the refusal is the same at every run.
     #[run]
     pub async fn run(ctx: &mut WorkflowContext<Self>) -> WorkflowResult<()> {
         let ctx = &*ctx;
@@ -356,9 +360,11 @@ impl TargetUpdate {
     }
 
     /// Takes an answer in any form of payload and judges it at once: one JSON payload of an
-    /// object with a string `name` and, where given, a whole number `authority` answers in that
-    /// name, and any other input is an answer in nobody's name, which the record refuses. A
-    /// payload the SDK takes as a reference to external storage fails ahead of this handler.
+    /// object with a string `name` of at most 200 bytes and, where given, a whole number
+    /// `authority`, each given once,
+    /// answers in that name, and any other input is an answer in nobody's name, which the record
+    /// refuses. A payload the SDK takes as a reference to external storage fails ahead of this
+    /// handler.
     #[signal]
     pub fn answer(&mut self, ctx: &mut SyncWorkflowContext<Self>, input: RawValue) {
         let data = json_data(&input);
@@ -419,7 +425,7 @@ impl TargetUpdate {
     }
 
     /// The record as it stands, read out whole; it reads the record alone and changes nothing.
-    /// Where the reader refused the request's file, it ends with the reader's message, and where
+    /// Where the workflow's input was refused, it ends with that refusal, and where
     /// [`capped`] refuses the read-out, with that refusal: the query's failure, not the task's,
     /// though on an open task its bytes travel in that task's completion, as an answer's do.
     #[query]
