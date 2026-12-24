@@ -67,12 +67,12 @@ that could incur its cost again, the run claims the whole cost against what
 remains of that balance, in one step that checks the remainder and takes the
 cost from it and that cannot succeed twice against one remainder: no count is
 read once for two purchases. The claim is the one entry of that purchase or
-repeat in the run's count, under the name of its posting. Where a claim
-fails, the run sends nothing of that purchase. Each part of a claimed amount
-stays charged until the run reads it as posted or released in the state of
-the record from which it reads the balance. The run asks for the release of a
-part of that balance only under a claim of that part: the claim of a purchase
-that was not sent or was refused with a clear answer, or a new claim.
+repeat in the run's count, under the name of its posting; where it fails, the
+run sends nothing of that purchase. Each part of a claimed amount stays
+charged until the run reads it as posted or released in the state of the
+record from which it reads the balance. The run asks for the release of a
+part of that balance only under a claim of that part, a new one or one whose
+purchase was clearly refused or not sent, and then sends nothing under it.
 The count fails closed: a run that cannot establish every commitment against
 its reservation incurs no cost from it. A run that restarted, that lost its
 context or that shares the balance with a helper is such a run.
