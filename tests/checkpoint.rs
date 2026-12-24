@@ -5193,6 +5193,47 @@ async fn an_export_into_a_staging_directory_is_refused_ahead_of_any_read() {
     assert_eq!(ended, Ok(()));
 }
 
+/// Group 4: while a first export is inside its second read, with its copies staged, a second export
+/// whose destination lies in the first one's staging directory is refused, and what the first one
+/// staged stands as it was. The same caller's set beside that directory then stands whole behind the
+/// first one's failure, which removes its own staging directory alone. Rejects an export that takes
+/// any destination whose parent stands: its set ends `Ok` and goes with the first one's cleanup.
+#[tokio::test]
+async fn a_second_export_into_the_first_ones_staging_directory_is_refused_and_loses_no_set() {
+    let work = TempDir::new();
+    let text = lay(&work, &awaiting(), &[ADA_MD]);
+    let to = work.path().join("first");
+    let staging = checkpoint::staging(&to).expect("a name");
+    let second = |to: PathBuf| {
+        let reads = scripted(vec![text.clone(), text.clone()]);
+        let staging = checkpoint::staging(&to).expect("a name");
+        async move { checkpoint::export(&to, &staging, reads, |_| false).await }
+    };
+    let mut reads = 0;
+    let read = async || {
+        reads += 1;
+        if reads == 1 {
+            return Ok(text.clone());
+        }
+        let staged = contents(&staging);
+        let inside = staging.join("second");
+        let line = format!(
+            "{}: it lies in {}, an export's staging directory, which that export renames or \
+             removes; choose another directory",
+            inside.display(),
+            staging.file_name().unwrap().display()
+        );
+        assert_eq!(second(inside).await, Err(line));
+        assert_eq!(contents(&staging), staged);
+        assert_eq!(second(work.path().join("second")).await, Ok(()));
+        Err("the second read failed".to_owned())
+    };
+    let ended = checkpoint::export(&to, &staging, read, |_| false).await;
+    assert_eq!(ended, Err("the second read failed".to_owned()));
+    checkpoint::check(&work.path().join("second")).expect("the second export's set stands");
+    assert!(!staging.exists() && !to.exists());
+}
+
 /// Tells this test binary, run again as a child, the directory of the case below.
 const BOUND: &str = "FACTORY_RUNTIME_TEST_BOUND";
 /// A destination and a staging path that follow the working directory, though both are absolute.
