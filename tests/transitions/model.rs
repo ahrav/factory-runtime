@@ -312,9 +312,14 @@ impl<'a> Duty<'a> {
 /// becomes `unknown` by its own end, by a version the step takes or by the fix ("left open at a
 /// transfer or a close"); an install's return stands on its version; behind a refused
 /// application no action starts under
-/// its version.
+/// its version. A cancel request in the task of a move takes out the installs that the
+/// move opened, which no driver started (issue 185).
 fn ends_once(b: &Duty, (event, t): (&Event, SystemTime), a: &Duty) -> Result<(), &'static str> {
-    let (was, now) = (b.actions(), a.actions());
+    let (mut was, now) = (b.actions(), a.actions());
+    let opened = |e: &Value| e["kind"] == "install" && e["started_at"] == rfc3339(t);
+    while *event == Event::Cancelled && now.len() < was.len() && was.last().is_some_and(opened) {
+        was = &was[..was.len() - 1];
+    }
     let kept = |(w, n): (&Value, &Value)| {
         let brought: &[&str] = match w["kind"].as_str() {
             Some("verify") => &["outcome", "evidence", "found", "revision"],
@@ -439,8 +444,9 @@ fn ends_once(b: &Duty, (event, t): (&Event, SystemTime), a: &Duty) -> Result<(),
 /// Closing when "the duty ends with no passed read over an action open or of unknown end",
 /// Closed when "the result is fixed"): each version a step adds rises by one in the step's task,
 /// by a transfer that expected the standing version, by the duty's handoff, once, while the
-/// read-out names the duty's timer, or by a close that is owed, once, at the request's deadline
-/// or at an end that can leave the duty unsettled; `moving` becomes `held` by its
+/// read-out names the duty's timer, or by a close that is owed, once, at the request's deadline,
+/// at a cancel request, which is taken as that deadline, or at an end that can leave the duty
+/// unsettled; `moving` becomes `held` by its
 /// install's return alone, and a returned install's mark stays; `closing` is left for
 /// `closed` alone, and `closed` never.
 fn guards(b: &Duty, (event, t): (&Event, SystemTime), a: &Duty) -> Result<(), &'static str> {
@@ -480,7 +486,7 @@ fn guards(b: &Duty, (event, t): (&Event, SystemTime), a: &Duty) -> Result<(), &'
                 let ends = match event {
                     Event::Laid { ended, .. } => matches!(ended, Laying::Failed(_)),
                     Event::Installed { ended, .. } | Event::Applied { ended, .. } => !passed(ended),
-                    Event::Verified { .. } => true,
+                    Event::Verified { .. } | Event::Cancelled => true,
                     _ => false,
                 };
                 let owed = (b.due(t, b.deadlines.1) || ends) && !taken("close");

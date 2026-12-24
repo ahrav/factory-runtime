@@ -137,7 +137,8 @@ holds each entry to the others, and refuses a text by the field where one does n
 - `actions`: each entry's `number` is its place, and one entry is open at a time, so each opens
   at or behind the end of the one before (`each_counted_answer_has_an_application_of_its_own`);
   each action stands under a version that stood at its start, in that version's holder's name,
-  in none under the close's. Each later version has its install at its step, and a retry at
+  in none under the close's. Each later version has its install at its step, but for one that the
+  task which took it ended or closed by a cancel request, and a retry at
   the end of an install of unknown end, or, behind a failed one, in the first task at or behind
   its due moment, 1 second behind the first failed end of an install under the version and 2
   seconds behind the second (issue 135), so that no entry of a later millisecond than the due
@@ -1010,6 +1011,15 @@ behind that deadline, whose close has one install, ends so at that install's end
 installation then wrote no result file and sent no reply, and `record` says why. Once one install
 has returned, a refusal closes the
 duty as it closes any other.
+
+A cancel request that a client of the server sends is taken on a resumed duty as the request's
+deadline is ([contract](contract/v0.md), part 6): it waits for the end of an install that is open,
+ends the duty with a closed record and no result where none has returned and none is open, and in the
+first task has the close take the version that the resume would have raised
+(`a_cancel_request_over_a_resumes_open_install_closes_the_duty_at_its_return` of
+`tests/stack/cancel.rs`; `a_resume_from_every_safe_pause_installs_then_reads_ahead_of_all_else`).
+The record names no cancel request there, so the line that `resume` and `next` print for a duty that
+ended with no install returned names the request's deadline for it too.
 
 Two ways are not fenced, since a target admits a version equal to the one it stores: a raise that
 the installation that was left makes itself behind the export, by its handoff, a transfer or a
