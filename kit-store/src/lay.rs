@@ -63,6 +63,9 @@ struct Step {
     path: String,
     from: Option<Entry>,
     to: Option<Entry>,
+    /// The permissions of `from`.
+    #[serde(default)]
+    mode: Option<u32>,
 }
 
 struct Places {
@@ -157,14 +160,17 @@ fn stage_of(dir: &Path, path: &str, digest: &str) -> PathBuf {
 }
 
 // The new file keeps the mode of the one it replaces, but for the bits that make it a program.
-fn stage(from: &Path, dir: &Path, path: &str, program: bool, digest: &str) -> Res<PathBuf> {
+fn stage(
+    from: &Path,
+    dir: &Path,
+    path: &str,
+    program: bool,
+    mode: Option<u32>,
+    digest: &str,
+) -> Res<PathBuf> {
     real_parent(dir, path, true)?;
-    let standing = dir
-        .join(path)
-        .symlink_metadata()
-        .map(|m| m.permissions().mode() & 0o777);
-    let mode = match standing {
-        Ok(mode) if (mode & 0o100 != 0) == program => mode,
+    let mode = match mode {
+        Some(mode) if (mode & 0o100 != 0) == program => mode,
         _ if program => 0o755,
         _ => 0o644,
     };
@@ -208,7 +214,7 @@ fn undo(dir: &Path, places: &Places) -> Res<()> {
                     lost.push(step.path.clone());
                     continue;
                 }
-                let staged = stage(&kept, dir, &step.path, *program, &journal.digest)?;
+                let staged = stage(&kept, dir, &step.path, *program, step.mode, &journal.digest)?;
                 fs::rename(&staged, &full).at(full.display())?;
             }
         }
@@ -338,8 +344,13 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
             continue;
         }
         if now.as_ref() == old && (old.is_some() || !stands) {
+            let mode = dir.join(path).symlink_metadata();
             steps.push(Step {
                 path: path.clone(),
+                mode: now
+                    .as_ref()
+                    .and(mode.ok())
+                    .map(|m| m.permissions().mode() & 0o777),
                 from: now,
                 to: to.cloned(),
             });
@@ -371,7 +382,14 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
     let laid = (|| {
         for step in &steps {
             if let Some(Entry(_, program)) = &step.to {
-                stage(&tree.join(&step.path), dir, &step.path, *program, digest)?;
+                stage(
+                    &tree.join(&step.path),
+                    dir,
+                    &step.path,
+                    *program,
+                    step.mode,
+                    digest,
+                )?;
             }
         }
         // Every copy stands beside its place now, so the change itself is one run of renames. The
@@ -390,6 +408,17 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
                 }
                 None => files::remove(&full)?,
             }
+        }
+        // The record may say that the release stands only once its names are on disk.
+        let changed: std::collections::BTreeSet<_> = steps
+            .iter()
+            .flat_map(|step| Path::new(&step.path).ancestors().skip(1))
+            .map(|parent| dir.join(parent))
+            .collect();
+        for parent in changed {
+            File::open(&parent)
+                .and_then(|d| d.sync_all())
+                .at(parent.display())?;
         }
         match &join.after {
             Some(_) => after(

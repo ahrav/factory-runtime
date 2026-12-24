@@ -66,8 +66,13 @@ fn hold(root: &Path, digest: &str) -> io::Result<File> {
 fn note(root: &Path, key: &Subscription, start: &Start) -> io::Result<()> {
     let dir = key.dir(root)?;
     let path = dir.join(USES);
-    if fs::symlink_metadata(&path).is_ok_and(|seen| seen.len() > MAX_USES) {
-        fs::rename(&path, dir.join(EARLIER_USES))?;
+    let long = || fs::symlink_metadata(&path).is_ok_and(|seen| seen.len() > MAX_USES);
+    if long() {
+        // Of the starts at one moment one moves the file, and it looks again under the lock.
+        let turn = open(&dir.join("uses.lock"))?;
+        if flock(&turn, FlockOperation::NonBlockingLockExclusive).is_ok() && long() {
+            fs::rename(&path, dir.join(EARLIER_USES))?;
+        }
     }
     // One write of one line, so the lines of starts at one moment stay whole.
     open(&path)?.write_all(format!("{}\n", serde_json::to_string(start)?).as_bytes())

@@ -958,8 +958,14 @@ fn a_campaigns_own_change_stays_and_a_release_that_changes_the_same_file_waits_w
 #[test]
 fn a_lay_that_fails_the_campaigns_own_test_goes_back_whole() {
     let whole = Whole::new();
-    whole.ship(&[("LEAD.md", "read this\n"), ("ops/tick", TICK)]);
+    whole.ship(&[
+        ("LEAD.md", "read this\n"),
+        ("ops/tick", TICK),
+        ("quiet", "q"),
+    ]);
     whole.host.pass();
+    // A file that the release leaves out comes back with the mode that the campaign gave it.
+    fs::set_permissions(whole.at("quiet"), Permissions::from_mode(0o600)).unwrap();
     let before = whole.tree();
     whole.ship(&[
         ("LEAD.md", "poison\n"),

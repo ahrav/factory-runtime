@@ -361,8 +361,9 @@ pub fn give_back(top: &Top, config: &Config, laid: &Laid, kept: Option<&Path>) -
         if launches(path, held) {
             // The program is back ahead of the removal of its other name, which a launcher that
             // has begun still starts.
-            let new = PathBuf::from(format!("{}.back", path.display()));
-            files::remove(&new)?;
+            // The link is refused where a file of this name stands.
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let new = path.with_file_name(format!(".{name}.kit-store-{}", std::process::id()));
             fs::hard_link(&held.own, &new).at(new.display())?;
             fs::rename(&new, path).at(path.display())?;
             behind.push(&held.own);
@@ -371,8 +372,10 @@ pub fn give_back(top: &Top, config: &Config, laid: &Laid, kept: Option<&Path>) -
         } else {
             said.push(format!("{} was changed by hand and stays", path.display()));
             if let (Some(dir), true) = (kept, held.own.exists()) {
-                files::directory(dir)?;
-                let to = dir.join(path.file_name().unwrap_or_default());
+                let to = dir
+                    .join("programs")
+                    .join(path.strip_prefix("/").unwrap_or(path));
+                files::directory(files::directory_of(&to))?;
                 fs::copy(&held.own, &to).at(to.display())?;
                 said.push(format!(
                     "the program it had ahead of the store is {}",

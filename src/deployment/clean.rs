@@ -13,7 +13,7 @@ use std::io::{self, Error, ErrorKind};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 const TRASH: &str = "trash";
 /// The attempts of a subscription's checks that stay for a reader, each with a log of up to 16 MiB.
@@ -269,6 +269,28 @@ pub fn clean(
     let mut spared = 0;
     let mut in_use = None;
     for (idle, place, digest, shown, mark) in due {
+        let path = root.join(&place).join(&digest);
+        // The held lock keeps a new start from taking the release during its removal.
+        let mut held = None;
+        if place == Path::new("releases") {
+            let lock = free(root, &digest)?;
+            let why = if lock.is_none() {
+                Some("a job that started from it runs")
+            } else {
+                if in_use.is_none() {
+                    in_use = Some(running()?);
+                }
+                let used = in_use.as_ref().is_some_and(|used| used.contains(&digest));
+                used.then_some("a process refers to it")
+            };
+            if let Some(why) = why {
+                // Its time counts from the end of its last use.
+                lease(root, &format!("{mark}.left"))?.set_modified(SystemTime::now())?;
+                done.kept.insert(shown, why.into());
+                continue;
+            }
+            held = lock;
+        }
         // The installed copy serves every later need of the publisher's copy.
         let doubled =
             place != Path::new("releases") && root.join("releases").join(&digest).is_dir();
@@ -285,24 +307,6 @@ pub fn clean(
                 format!("unneeded for less than its time; {left} h left"),
             );
             continue;
-        }
-        let path = root.join(&place).join(&digest);
-        // The held lock keeps a new start from taking the release during its removal.
-        let mut held = None;
-        if place == Path::new("releases") {
-            let Some(lock) = free(root, &digest)? else {
-                done.kept
-                    .insert(shown, "a job that started from it runs".into());
-                continue;
-            };
-            held = Some(lock);
-            if in_use.is_none() {
-                in_use = Some(running()?);
-            }
-            if in_use.as_ref().is_some_and(|used| used.contains(&digest)) {
-                done.kept.insert(shown, "a process refers to it".into());
-                continue;
-            }
         }
         fs::DirBuilder::new()
             .recursive(true)
