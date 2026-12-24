@@ -48,8 +48,12 @@ own members alone; under any other build the run's tasks fail or reach no worker
 declared for it is the rollback over a run that a turn carried: `allocate` and `allocation` give
 no value until a build with the turn serves the run again, with nothing lost inside the server's
 bounds, and the duties go on. The stage's case of the turn takes over a run that an earlier build
-with no turn started, one way; no case carries an allocation back, so nothing holds the promise
-for the way back yet.
+with no turn started, one way. `a_run_carried_back_waits_whole_and_is_served_again` holds the way
+back for what the run took ahead of it, and shows it only under an earlier build that serves the
+allocation's own queue and holds no turn. Such a build knows no tell either, so while it serves a
+run that has not turned, `allocation` counts no duty, and a build with the tell counts each of them
+again. One command runs it so:
+`FACTORY_RUNTIME_REPLAY_BASE=2c316bbdd73d1a7ce9db05788886c29b60fdab47 ./check.sh`.
 
 A build with no allocation, as v0.1.0, does not know its workflow. Its worker takes no task of an
 allocation on the allocation's own queue. Where the run stands on the updates' queue of the earlier
@@ -427,11 +431,14 @@ From the present build to the next one:
    of either writes the read-out that a worker of the other returns, byte for byte; `export` and
    `next` refuse the other's at status 1, with nothing written and a line that names the field
    `instructions` and in it, on the build that writes no `outcome`, ``unknown field `outcome` ``,
-   and on the build that writes one, ``missing field `outcome` ``. A build that bounds an
-   answer's name refuses at `answers`, by the same two commands, a text of a build that does not
-   where it holds an answer in a longer name. v0.1.0 has neither of the two
-   commands. So a duty is exported, and its checkpoint read, by the build whose worker reads it
-   out.
+   and on the build that writes one, ``missing field `outcome` ``. `resume` refuses a set whose
+   entries state no `outcome` with that second line, ahead of any connection and with nothing
+   started. A build that bounds an
+   answer's name refuses at `answers`, by the same two commands and by `resume`, a text of a build
+   that does not where it holds an answer in a longer name. v0.1.0 has none of the three
+   commands. So a duty is exported, and its checkpoint read
+   and resumed, by the build whose worker reads it out. A set whose request holds `tell` is read
+   and resumed by a build that knows the field; an earlier build refuses the record at its request.
 
    Where the move left the namespace with no allocation, the requests that the new one is to count,
    those with `tell`, stay held until the next build's first `allocate` stands at version 1, since a
