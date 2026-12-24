@@ -1437,6 +1437,9 @@ ask stays `asked` and counts toward `leads_at_most`, and the lead of such a reti
 record all the same, with no instruction. Both files of a lead stand under the `instructions` of its
 ask: until the lead is gone, a retirement can be laid into a directory that the standing limits no
 longer name, and while one is refused there the lead stays on record as `retired`.
+A directory `leads/<k>` that holds `retire.md` is a retired lead's, whatever else stands in it or
+comes to stand in it, as an `ask.md` whose try outlasted a turn of the history: an adapter looks for
+`retire.md` beside an `ask.md` ahead of serving under that number.
 
 A request with `"tell": "allocation"` says that its duty tells the allocation of its namespace.
 The duty then sends its summary, who holds it, under which version and in which of the four

@@ -24,7 +24,8 @@ lays the same bytes. A file that stands with those bytes counts as laid, which a
 laying twice relies on; other bytes end it for good. The two files take the modes that the worker's
 umask leaves: the lead's entry keeps no limits' file whose bits it could lend. An ask that is still
 tried as its lead retires is cancelled, and the retirement is laid once the ask has ended, so no
-ask appears behind it.
+ask appears behind it but by a try that outlasts a turn of the history, and a lead's directory that
+holds `retire.md` is a retired lead's, whatever else stands in it or comes to stand in it.
 
 At most 1,000 items run at once, half of the 2,000 pending activities past which the pinned server
 fails a workflow task at every try; the record names the others again at each end. One task begins at
