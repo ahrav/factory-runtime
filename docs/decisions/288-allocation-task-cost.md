@@ -15,7 +15,9 @@ stands, at any later task, until an event gives the key a duty or a lead or chan
 The record keeps its members by key beside them, in a view: each key's open duties, leads and
 unsettled moves with the names they hold, every name's count over all keys, the duties by
 `closes_by`, each asked lead by its number and each duty's moves. Each change of a duty, a lead or
-a move changes its own entries, and a task reads the record by what changed since it was last read.
+a move changes its own entries, and the reading of the record, behind a task's events, walks what
+changed since it was last read. The evaluation behind it still reads the members of every key that
+is not at rest.
 Of the names that the other keys' open duties and unsettled moves hold, the rule is handed those
 that an asked lead of the key serves under. It looks for no other: D6's gate is the one place where
 it reads them.

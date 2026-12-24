@@ -1,5 +1,6 @@
 //! The record's members by key, kept beside them. Each change of a duty, a lead or a move changes
-//! its own entries here, so a task reads what its events reached and not every member. The view is
+//! its own entries here, so the reading of the record walks what its events reached and not every
+//! member. An evaluation still reads the members of each key that is not at rest. The view is
 //! a function of the members and of what changed since the record was last read; no carried form
 //! holds it, and a record read back makes it anew at its next task ([`View::of`]).
 
