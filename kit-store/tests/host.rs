@@ -1790,10 +1790,10 @@ fn changes_at_rest_become_a_revision_with_no_hand() {
         fs::write(state, value.to_string()).unwrap();
         whole.host.pass()
     };
-    let age = || {
+    let age = |since: &str| {
         let record = whole.host.dir.join("store/lays/whole.camp.json");
         let mut held: Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
-        held["changed_at"] = "2026-12-01T00:00:00Z".into();
+        held["changed_at"] = since.into();
         fs::write(&record, held.to_string()).unwrap();
         // A job that writes the same bytes anew.
         fs::write(whole.at("LEAD.md"), whole.read("LEAD.md")).unwrap();
@@ -1806,7 +1806,15 @@ fn changes_at_rest_become_a_revision_with_no_hand() {
     fs::write(whole.at("LEAD.md"), "repaired\n").unwrap();
     let said = read_again();
     assert!(said.contains("1 changed by the campaign"), "{said}");
-    age();
+    // A record of an earlier build holds the change and no time.
+    age("");
+    read_again();
+    let said = whole.host.pass();
+    assert!(said.contains("1 changed by the campaign"), "{said}");
+    let record = whole.host.dir.join("store/lays/whole.camp.json");
+    let held: Value = serde_json::from_slice(&fs::read(record).unwrap()).unwrap();
+    assert_ne!(held["changed_at"], "", "its rest never begins");
+    age("2026-12-01T00:00:00.000Z");
     read_again();
     let said = whole.host.pass();
     assert!(
@@ -2485,17 +2493,17 @@ fn a_file_takes_the_place_of_a_directory_that_an_earlier_release_left_empty() {
 }
 
 /// A made `aws` over a directory. With MADE_HOLD the write of the newest release waits for the gate.
-const AWS: &str = r#"root=$MADE_S3; if_match=; none=; at=
+const AWS: &str = r#"root=$MADE_S3; if_match=; none=; at=; form=text
 while case $1 in --cli-*) true ;; *) false ;; esac; do shift 2; done
 if [ "$1 $2" = "s3 cp" ]; then f=$3; b=${4#s3://}; k=${b#*/}; b=${b%%/*}; shift 4; else verb=$2; shift 2; fi
 while [ $# -gt 0 ]; do case $1 in
-  --only-show-errors) shift ;; --bucket) b=$2; shift 2 ;; --key) k=$2; shift 2 ;; --body) f=$2; shift 2 ;; --range) shift 2 ;;
+  --only-show-errors) shift ;; --bucket) b=$2; shift 2 ;; --key) k=$2; shift 2 ;; --body) f=$2; shift 2 ;; --range) shift 2 ;; --output) form=$2; shift 2 ;;
   --if-none-match) none=1; shift 2 ;; --if-match) if_match=$2; shift 2 ;; *) at=$1; shift ;;
 esac; done
 o=$root/$b/$k; version() { cksum < "$o" | tr -d ' '; }
 if [ "$verb" = get-object ]; then
   [ -e "$o" ] || { echo NoSuchKey >&2; exit 254; }
-  cp "$o" "$at"; echo "{\"ETag\": \"$(version)\"}"; exit
+  cp "$o" "$at"; [ $form = json ] && echo "{\"ETag\": \"$(version)\"}" || version; exit
 fi
 body=$(cat "$f")
 late=; case $MADE_HOLD$k in 1*latest.json) late=1; : > "$root/held"; until [ -e "$root/gate" ]; do sleep 0.02; done ;; esac

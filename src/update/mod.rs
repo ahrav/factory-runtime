@@ -24,7 +24,8 @@ pub(crate) use format::{holds_string, refuse, Fields, VERSION};
 pub use holders::{Holders, Holding};
 pub(crate) use instruction::stated_authority;
 pub use instruction::{
-    applier_instruction, assignment_instruction, install_instruction, verifier_instruction,
+    applier_instruction, assignment_instruction, install_instruction, moved_notice, own_file,
+    verifier_instruction, Own, Terms,
 };
 pub use request::{modes, read_text, umask, Request, RequestFile};
 pub(crate) use request::{usable, APPLY, INSTALL, MAX_DEADLINE_SECONDS, VERIFY};
