@@ -4125,7 +4125,8 @@ fn bench_sh_lays_and_builds_a_tree_by_no_option_of_the_callers_environment() {
 /// `./bench.sh --against` lays its commit's whole tree, whatever the caller's git configuration and
 /// its `GIT_DIR` ask for, and lays no tree that lacks a path of its commit. The script's directory
 /// is a repository of the host's git, in the stand-in's place. Its first commit, the base, holds
-/// `benches/workload`, `build.rs` and a file whose name is `build.rs`, a line feed and `build.rs`,
+/// `benches/workload`, `build.rs`, a file whose name is `build.rs`, a line feed and `build.rs`,
+/// and one under `benches` whose name begins with a line feed,
 /// of one line each, and its head holds one path more. The caller's configuration, the file
 /// `.gitconfig` of its home, names an attributes file of the one line `build.rs export-ignore`
 /// and sets `core.autocrlf`, and the caller's `GIT_DIR` names another repository of two commits,
@@ -4146,7 +4147,7 @@ fn bench_sh_lays_a_tree_by_nothing_of_the_callers_git_configuration() {
         fs::create_dir_all(at.join(name)).expect("a directory of a commit");
         fs::write(at.join(name).join("workload"), "a line\n").expect("a workload");
     }
-    for name in ["build.rs", "build.rs\nbuild.rs"] {
+    for name in ["build.rs", "build.rs\nbuild.rs", "benches/\nfed"] {
         fs::write(tree.join(name), "a line\n").expect("a file of a commit");
     }
     fs::write(at.join("attributes"), "build.rs export-ignore\n").expect("the attributes file");
