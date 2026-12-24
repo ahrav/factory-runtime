@@ -1185,6 +1185,31 @@ fn a_file_above_the_bound_ends_at_status_2_and_is_not_read() {
     }
 }
 
+/// A shell drops a NUL byte of what it captures, and what is left can be a line that the file does
+/// not hold. By hand: `#`, a NUL and `# Later` are no heading in the record, so its table with
+/// `./check.sh` at status 1 stands under `Commands`; without the byte they are the heading that ends
+/// that section, and the failure goes unseen. The check ends at status 2 with one line that names
+/// the file, for the record and for each table with a NUL in its last cell.
+#[test]
+fn a_file_that_holds_a_nul_byte_ends_at_status_2() {
+    let hidden = "#\0# Later\n\n| Command | Status |\n|---|---|\n| `./check.sh` | 1 |";
+    for file in OPENED {
+        let world = World::new();
+        let sound = fs::read_to_string(world.dir.path().join(file)).expect("the file reads");
+        let text = match file.ends_with(".md") {
+            true => stating(hidden),
+            false => format!("{}\0\n", sound.trim_end()),
+        };
+        world.write(file, &text);
+        world.land(ANYONE);
+        let due = format!("status.sh: {file} holds a NUL byte, and the check reads text\n");
+        for (output, errors) in world.runs("", &["0.1.0", &world.pin, "local checks"], 2) {
+            assert!(!output.contains("result:"), "{file}: {output}");
+            assert_eq!(errors, due, "{file}: {output}");
+        }
+    }
+}
+
 /// In a shallow clone the history ends at the commits that were fetched, and the commit at its end
 /// reads as the one that last changed each file. "The check prints the table's landing, the commit
 /// on `main`'s first-parent line that last changed the table" ("The status" of

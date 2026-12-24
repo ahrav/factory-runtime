@@ -80,6 +80,8 @@ esac
 STATUS=release/status.tsv
 # The bytes that a table or a record has at most, a working value: the check holds each whole.
 BOUND=1048576
+# Between these two stands each byte but NUL.
+LOWEST=$(printf '\001') HIGHEST=$(printf '\377')
 NAMES='version	commit	subject	state	issues'
 RECORD_NAMES='kind	version	commit	platform	record'
 TAB='	'
@@ -135,7 +137,9 @@ landing() { committed "the landing of $1" --first-parent "$view" -- ":/$1"; }
 # that lacks the entry: the check ends there, as at an instant. It ends as well at a file above the
 # bound, ahead of the read, and at one whose bytes do not hash to the id that the tree names, which
 # git gives with no word of it. A variable drops a NUL byte and the last lines' ends, so the hash is
-# of the bytes as git gives them.
+# of the bytes as git gives them. A file with a NUL byte ends the check as well: without it a line
+# can be a heading that the file does not hold. A shell that keeps the byte could hand it to an awk
+# that ends a line there, so each byte is looked at beside the count of them.
 read_file() { # <path>
     text=''
     entry=$(git ls-tree --full-tree "$view" -- "$1" 2>/dev/null) ||
@@ -144,10 +148,17 @@ read_file() { # <path>
     size=$(git cat-file -s "$view:$1" 2>/dev/null) || return 1
     [ "$size" -le $BOUND ] ||
         why "$1 is of $size bytes, and the check reads a file of at most $BOUND"
-    text=$(git cat-file blob "$view:$1" 2>/dev/null) || return 1
+    # A shell may say on the standard error that it dropped a byte. The dot keeps the last lines' ends.
+    { text=$(git cat-file blob "$view:$1" && echo .); } 2>/dev/null || return 1
+    text=${text%.}
     entry=${entry%%"$TAB"*}
     [ "$(git cat-file blob "$view:$1" 2>/dev/null | git hash-object --stdin)" = "${entry##* }" ] ||
         why "this clone's store gives other bytes for $1 than the tree names"
+    if [ ${#text} -ne "$size" ] ||
+        case $text in *[!"$LOWEST"-"$HIGHEST"]*) ;; *) false ;; esac; then
+        why "$1 holds a NUL byte, and the check reads text"
+    fi
+    text=$(printf '%s' "$text")
 }
 # Prints the one row of the table on the input whose cells <a> and <b> are <the two cells>, a tab
 # between. It ends at 1 where no row is, at 2 where several are, and at 3 where the row has not
