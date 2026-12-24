@@ -1963,17 +1963,18 @@ fn a_lead_retires_by_the_names_of_every_key() {
     assert_eq!(record::open(&left), [closing()]);
 
     // A task with no event changes nothing. Then `g-1` closes, at a task that brings `board` no
-    // event, and lead 1 retires there; so it does in a record read back from its carried form.
-    let rested = record::task(left.clone(), vec![], at(5));
-    assert_eq!(rested, left);
-    let form = rested.carry().to_string();
+    // event, and lead 1 retires there; so it does in a record read back from its carried form ahead
+    // of both tasks.
+    let form = left.carry().to_string();
     let back = Record::carried(form.as_bytes()).expect("the carried form reads");
     let gone = Summary {
         responsibility: "ledger".to_owned(),
         ..told("g-1", 1, 2, Some("lin"), None)
     };
-    for record in [rested, back] {
-        let retired = record::task(record, vec![tell(&gone)], at(6));
+    for record in [left.clone(), back] {
+        let rested = record::task(record, vec![], at(5));
+        assert_eq!(rested, left);
+        let retired = record::task(rested, vec![tell(&gone)], at(6));
         let expected = states(&[("ada", "serving"), ("1", "retired")]);
         assert_eq!(leads(&retired), expected);
         assert_eq!(record::open(&retired), [closing(), lay(1, true)]);
