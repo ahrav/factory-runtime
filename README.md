@@ -256,7 +256,8 @@ successor `lin` under the next authority version, with an instruction of its own
 count from the moment the server accepts the request, and the line of `request` behind its start
 names both. The deadlines count by the engine's time, which the host that
 serves the engine keeps: that host's clock is slewed and never stepped while an update is open,
-since a step of it moves both deadlines and the heartbeat's timeout of an action on the target.
+since a step of it moves both deadlines and the heartbeat's timeout of an install, an application, a
+read, a reply or a laying.
 A step moves neither an attempt's latest start, the lesser of its heartbeat timeout, where it has
 one, and the time the engine allowed it, counted on the worker's monotonic clock from the hand-over
 of its work to its thread, nor the worker's stop of a command at its 60 seconds, a
