@@ -422,6 +422,15 @@ instruction is delivered to
 status 1 and the other two at status 0. The case then passes, and `./check.sh` ends at status 0. The
 binary is this tree's build and not the release's.
 
+**The same round by hand**, for a factory that holds the adapter's directory and the release's
+binary and not this repository. What part 3 names stands, and the server's two variables are set for
+the worker, `start` and `bring`. The worker runs (part 9). `start` runs in the background, since it
+waits for the update's end. `deliver` is called until it prints `delivered <path>`: status 3 with
+`no request of <id> stands` means that `start` has not written the request yet, and status 0 with no
+line that no instruction is laid yet. The holder writes the answer file (part 6). `bring` is called
+until it prints `brought the answer`. `start` then prints the runtime's line of the end and ends at
+status 0 where the update completed, and `<work>/<id>/run/result.json` holds the outcome.
+
 ## 11. The limits
 
 - **A second offer of an instruction.** Where a run of `deliver` died between the copy and its
