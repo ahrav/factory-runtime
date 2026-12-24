@@ -28,7 +28,7 @@ pub(crate) const ADDRESS_VAR: &str = "TEMPORAL_ADDRESS";
 pub(crate) const NAMESPACE_VAR: &str = "TEMPORAL_NAMESPACE";
 
 const ATTEMPT: &str = "attempt-";
-const INSTRUCTION: &str = "instruction.md";
+pub(crate) const INSTRUCTION: &str = "instruction.md";
 const EVIDENCE: &str = "evidence.md";
 const OUTPUT: &str = "output.log";
 

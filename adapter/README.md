@@ -128,7 +128,10 @@ of its failure (part 9).
 `start` makes `work` and what lies under it. The factory makes `places` and in it each holder's
 place, a directory of the holder's name and no link, ahead of the first `deliver`; the adapter never
 makes one. A run enters the places of the owner and the successor that `start` wrote into the
-request and no other. So each holder that a duty of the table can name needs a place, and another
+request and no other. `deliver` enters one only where an instruction is due for its holder, the owner's
+at first and the successor's behind the handoff; `bring` enters one while the receipt of its delivery
+stands and none of an answer brought. So each holder that a duty of the table can name needs a
+place, and another
 line of the holders' file needs none. A factory whose holders keep their files elsewhere carries
 them on from the place by a step of its own.
 
@@ -202,6 +205,7 @@ in `the table <holders' file> holds 2 lines with <role> under <column>`:
     the table <file> has no one column <column>
     no request of <id> stands at <work>/<id>/request.json
     the field `<field>`, <path>, lies inside the field `places`, <places>
+    the field `places`, <places>, lies inside the field `work`, <work>
 
 **What stands under `<work>/<id>/`.**
 
@@ -330,7 +334,8 @@ resolves outside them. The cost: a factory that reaches one of its own files thr
 the places is refused at status 3 for every command of the adapter but `version`, and it writes the
 file's real path into its profile instead.
 
-The refusal's line (part 4) holds the resolved path of a file that lies inside the places. For a
+The refusal's line (part 4) names the places first where they are the work directory or lie inside
+it. Else it holds the resolved path of a file that lies inside the places. For a
 path that only passes through them it holds the last directory of that path that lies in the places,
 the places themselves for a link that stands directly in them, and neither the path as given nor the
 file's real path.
@@ -363,6 +368,13 @@ target. A brought answer means that the server took it: the result's `answered_b
 answer counted, and an update completes by the verifier's read of the target alone. A duty whose
 instruction nobody answers goes to the successor at its deadline, and the update fails at
 `assignment` at the request's.
+
+The two commands that it does not call stand at the release outside its contract (part 7 there).
+`transfer` hands a duty to the name that its caller gives, under the next authority version.
+`record`, as `factory-runtime record --request <id> --out <file>`, writes an update's record as a
+worker of the namespace returns it, with each answer the update read and whether it counted. A
+factory that asks only how an update ended needs neither: it reads the result, or the engine where
+an update ended with none (part 4).
 
 ## 8. The four cells that are not carried
 
@@ -400,7 +412,9 @@ the form of the reference client's two scripts, `apply.sh` and `verify.sh` of
 `examples/dashboard-update` at the release's tag; the adapter's directory holds neither. That form
 is a directory in which the factory has made `dashboard.md`, into which the applier writes the cell
 under `change`, as it stands, as the line `- <change> (request <id>)`, and where the verifier reads
-it. An update over a target with no `dashboard.md` fails at `application`, or behind a handoff at
+it. The file can be empty at first, or hold text with no NUL byte in which no line ends with the
+`(request <id>)` of an update still to run.
+An update over a target with no `dashboard.md` fails at `application`, or behind a handoff at
 `assignment`, as above.
 
 An applier receives the cell under `change` verbatim, one line, and makes that change once. For each
@@ -436,7 +450,8 @@ binary and not this repository. What part 3 names stands, and the server's two v
 the worker, `start` and `bring`. The worker runs (part 9). `start` runs in the background, since it
 waits for the update's end. `deliver` is called until it prints `delivered <path>`: status 3 with
 `no request of <id> stands` means that `start` has not written the request yet, and status 0 with no
-line that no instruction is laid yet. The holder writes the answer file (part 6). `bring` is called
+line that none is due, since no instruction is laid yet or an earlier call delivered it. The holder
+writes the answer file (part 6). `bring` is called
 until it prints `brought the answer`. `start` then prints the runtime's line of the end and ends at
 status 0 where the update completed, and `<work>/<id>/run/result.json` holds the outcome.
 
