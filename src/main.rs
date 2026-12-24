@@ -1,6 +1,8 @@
 //! The binary `factory-runtime`: the worker, the request, the answer, the transfer and the record
 //! of one update of a target, the writer and the reader of a checkpoint, the change and the
-//! read-out of a namespace's allocation, and the read of a namespace's open updates.
+//! read-out of a namespace's allocation, the read of a namespace's open updates and kit adoption.
+
+mod kit_commands;
 
 use std::cmp::Ordering;
 use std::ffi::OsStr;
@@ -88,6 +90,10 @@ const UPDATES_AT_ONCE: usize = 4;
 /// The line of an allocation that ended: its run closed, and while the engine keeps that run no
 /// change starts the allocation again.
 const ENDED: &str = "the allocation of this namespace has ended";
+/// The line of a change that the engine refused at its limit of signals of one run.
+const FULL: &str = "the allocation holds as many signals as the engine takes in one history, and \
+                    the change was not taken; the same command can send it again once a worker's \
+                    task has turned the history, which a record too large to carry does not do";
 /// The line of the allocation's two commands in a namespace that the server does not hold, which
 /// names the variable, since no line of theirs names the namespace.
 const NO_NAMESPACE: &str = "the server holds no namespace of the name TEMPORAL_NAMESPACE holds, \
@@ -114,6 +120,7 @@ const USAGE: &str = "usage:
   factory-runtime allocate --file <f> --expect <n>
   factory-runtime allocation --out <file>
   factory-runtime updates [--prefix <text>]
+  factory-runtime kit --help
   factory-runtime --help
   factory-runtime --version
 The server is the one TEMPORAL_ADDRESS names, in the namespace TEMPORAL_NAMESPACE names; the
@@ -168,11 +175,11 @@ the update, and refuses outside one, as while the update waits for its next run 
 failed.
 next: reads the checkpoint directory --from names with no server and prints the next safe
 action at --at, a time of the form YYYY-MM-DDTHH:MM:SS.mmmZ, the present moment by default.
-allocate: sends the limits' file <f> as a change of the namespace's allocation that expects its
+allocate: sends the limits' file <f> as a change of the namespace's allocation where it stands at
 version <n>, and ends at 0 where the allocation stands at n+1 with the file's limits, at 3
 where it still stands at n, no connection came or no value came in 15 seconds, and at 1 where
 it stands at another version, at n+1 with other limits, or has ended, and where the server holds
-no such namespace.
+no such namespace or the engine takes no further signal of the allocation.
 allocation: writes the allocation's read-out, and waits up to 15 seconds for one.
 updates: prints one JSON line for each open update of the namespace, or for each whose id begins
 with <text>, and then a last line with their count, without which the lines are a part of them. It
@@ -199,8 +206,7 @@ fn main() -> ExitCode {
         return refuse_usage("an argument is not UTF-8 text");
     };
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    // `main` handles `next` and `--version` before Tokio starts. `TOKIO_WORKER_THREADS=0` would
-    // make Tokio panic at startup.
+    // Local commands need no Tokio runtime. TOKIO_WORKER_THREADS=0 would panic at startup.
     let ran = match args.as_slice() {
         ["--version"] => {
             say(
@@ -212,7 +218,8 @@ fn main() -> ExitCode {
         ["next", "--from", dir] => next(Path::new(dir), None),
         ["next", "--from", dir, "--at", at] => next(Path::new(dir), Some(at)),
         ["next" | "--version", ..] => return refuse_usage(&usage_fault(&args)),
-        _ => serve(&args),
+        ["kit", rest @ ..] => kit_commands::run(rest),
+        _ => serve(commands(&args)),
     };
     match ran {
         Ok(code) => code,
@@ -220,15 +227,15 @@ fn main() -> ExitCode {
     }
 }
 
-/// Runs every command but `next` and `--version` on a runtime that it ends waiting no longer than
+/// Runs a command on a runtime that it ends waiting no longer than
 /// `SHUTDOWN_TIMEOUT` for its blocking threads, so a host lookup that hangs keeps no command alive
 /// past the end it has printed, and the threads that end at once have ended ahead of the process.
-fn serve(args: &[&str]) -> Result<ExitCode, String> {
+fn serve(command: impl Future<Output = Result<ExitCode, String>>) -> Result<ExitCode, String> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .expect("build the runtime");
-    let ran = runtime.block_on(commands(args));
+    let ran = runtime.block_on(command);
     runtime.shutdown_timeout(SHUTDOWN_TIMEOUT);
     ran
 }
@@ -321,10 +328,38 @@ fn usage_fault(args: &[&str]) -> String {
         ["updates", ..] => "updates takes [--prefix <text>]".to_owned(),
         [other, ..] => format!(
             "`{}` is none of the commands worker, request, answer, transfer, record, export, \
-             next, allocate, allocation and updates",
+             next, allocate, allocation, updates and kit",
             other.escape_debug()
         ),
     }
+}
+
+/// Both workers install the signal handlers only after connecting to the namespace.
+async fn worker_connection() -> Result<(Target, Client, impl Future<Output = ()>), String> {
+    // Under such a umask each laying and reply would meet its refused mode at every attempt.
+    if let Some(umask) = umask().filter(|umask| umask & 0o700 != 0) {
+        return Err(format!(
+            "the worker's umask {umask:04o} takes the owner's bits {:04o} off the files and \
+             directories it creates: start it under one that leaves them, as 0022 or 0077",
+            umask & 0o700
+        ));
+    }
+    let (target, client) = connect().await?;
+    let mut terminate = stop_signal(SignalKind::terminate())?;
+    let mut interrupt = stop_signal(SignalKind::interrupt())?;
+    let mut hangup = stop_signal(SignalKind::hangup())?;
+    // A handler in place of an inherited ignore of SIGCHLD, under which the kernel would reap
+    // each command's leader ahead of the runner's wait; it stays for the process's life.
+    let _ = signal(SignalKind::child()).map_err(|e| format!("no handler of SIGCHLD: {e}"))?;
+    lines::open().map_err(|e| format!("no thread for the worker's lines: {e}"))?;
+    let stop = async move {
+        tokio::select! {
+            _ = terminate.recv() => {}
+            _ = interrupt.recv() => {}
+            _ = hangup.recv() => {}
+        }
+    };
+    Ok((target, client, stop))
 }
 
 /// Registers the workflow and its activities on the task queue, and the allocation on a queue of
@@ -351,28 +386,9 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
         Some(file) => Holders::read(file).map_err(|e| located(file, e))?,
         None => Holders::default(),
     };
-    // Under such a umask each laying and reply would meet its refused mode at every attempt.
-    if let Some(umask) = umask().filter(|umask| umask & 0o700 != 0) {
-        return Err(format!(
-            "the worker's umask {umask:04o} takes the owner's bits {:04o} off the files and \
-             directories it creates: start it under one that leaves them, as 0022 or 0077",
-            umask & 0o700
-        ));
-    }
-    let (target, client) = connect().await?;
-    let mut terminate = stop_signal(SignalKind::terminate())?;
-    let mut interrupt = stop_signal(SignalKind::interrupt())?;
-    let mut hangup = stop_signal(SignalKind::hangup())?;
-    // A handler in place of an inherited ignore of SIGCHLD, under which the kernel would reap
-    // each command's leader ahead of the runner's wait; it stays for the process's life.
-    let _ = signal(SignalKind::child()).map_err(|e| format!("no handler of SIGCHLD: {e}"))?;
-    lines::open().map_err(|e| format!("no thread for the worker's lines: {e}"))?;
+    let (target, client, signal) = worker_connection().await?;
     let stop = async move {
-        tokio::select! {
-            _ = terminate.recv() => {}
-            _ = interrupt.recv() => {}
-            _ = hangup.recv() => {}
-        }
+        signal.await;
         // The wait for a running command can last its attempt's limit.
         lines::say(&format!(
             "the worker stops: it takes no new task and waits for the commands it runs, each of \
@@ -457,11 +473,15 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
     let duties = rooms.map(|_| failed.take().map_or(Ok(()), Err));
     let end = allocation.shutdown_handle();
     let ran = both(duties, run_to_end(allocation, stop), end).await;
+    Ok(worker_exit(ran))
+}
+
+fn worker_exit(ran: Result<(), WorkerRunError>) -> ExitCode {
     if let Err(e) = &ran {
         lines::say(&format!("the worker stopped: {e}"));
     }
     lines::written(LINE_WAIT);
-    Ok(ExitCode::from(u8::from(ran.is_err())))
+    ExitCode::from(u8::from(ran.is_err()))
 }
 
 /// Runs `worker` to its own end or, once `stop` comes, through its drain. Not by the library's
@@ -1996,9 +2016,11 @@ fn no_record(
     }
 }
 
-/// Sends the limits' file `file` as a change of the namespace's allocation that expects the
-/// version `expect`, then reads the record once by the read-out's query, all inside
-/// `ALLOCATION_TIMEOUT`, and ends as [`judged`] says. It reads the file by the limits' reader
+/// Reads the namespace's allocation, sends the limits' file `file` as a change where it stands at
+/// the version `expect`, and reads it again, all inside `ALLOCATION_TIMEOUT`; each read ends as
+/// [`judged`] says, so no repeat, refused change or change with no first read lengthens the history
+/// that every task replays. It ends at 1 with the line [`FULL`] where the engine refused the
+/// change at its limit of signals. It reads the file by the limits' reader
 /// ahead of any call and ends at status 1 with the reader's words where the reader refuses it,
 /// and at 1 where the server's variables do not name a server or the server holds no such
 /// namespace. With no outcome it names the cause.
@@ -2015,10 +2037,18 @@ async fn allocate(file: &Path, expect: u64) -> Result<ExitCode, String> {
         if let Err(why) = refuse_unheld(&target, &client).await? {
             return Ok(Err(why));
         }
-        if let Err(why) = workflow::send_change(&client, &change).await {
-            return Ok(Err(format!("the call that sent it failed: {why}")));
+        let stood = workflow::read_allocation(&client).await;
+        if stood == workflow::Standing::Unknown {
+            let why = "the engine gave no read-out ahead of it, and it was not sent";
+            return Ok(Err(why.to_owned()));
         }
-        Ok(Ok(workflow::read_allocation(&client).await))
+        if judged(Some(stood.clone()), &limits, expect) != Err(None) {
+            return Ok(Ok(stood));
+        }
+        match workflow::send_change(&client, &change).await {
+            Ok(()) => Ok(Ok(workflow::read_allocation(&client).await)),
+            Err(why) => unsent(why),
+        }
     };
     let unsettled = |why| {
         format!("the change has no outcome: {why}; the same command again or allocation settles it")
@@ -2049,6 +2079,16 @@ async fn allocate(file: &Path, expect: u64) -> Result<ExitCode, String> {
             say(io::stderr(), &format!("factory-runtime: {no_outcome}"));
             Ok(ExitCode::from(3))
         }
+    }
+}
+
+/// What `allocate`'s read gives where the engine did not take its change: at the engine's limit
+/// of signals the line [`FULL`] as the command's error, which is status 1, since no repeat is taken
+/// either; and behind a failed call no read, by the call's cause, which is no outcome.
+fn unsent(why: workflow::Unsent) -> Result<Result<workflow::Standing, String>, String> {
+    match why {
+        workflow::Unsent::Full => Err(FULL.to_owned()),
+        workflow::Unsent::Failed(why) => Ok(Err(format!("the call that sent it failed: {why}"))),
     }
 }
 
@@ -4698,6 +4738,20 @@ mod tests {
             let row = format!("{read:?} expecting {expect}");
             assert_eq!(judged(read, &limits, expect), ended, "{row}");
         }
+    }
+
+    /// A change that the engine did not take, by hand: at the engine's limit of signals of one
+    /// run `allocate` ends with an error, so at status 1, whose line says that the change was not
+    /// taken, and a failed call leaves the change with no outcome, by its cause. Rejects the
+    /// limit read as no outcome, at status 3, whose line sends the caller to the same command
+    /// again, which the engine refuses again.
+    #[test]
+    fn a_change_refused_at_the_engines_limit_of_signals_ends_allocate_with_its_own_line() {
+        let full = unsent(workflow::Unsent::Full).expect_err("an end at status 1");
+        assert!(full.contains("the change was not taken"), "{full}");
+        let failed = unsent(workflow::Unsent::Failed("Unavailable"));
+        let cause = "the call that sent it failed: Unavailable";
+        assert_eq!(failed, Ok(Err(cause.to_owned())));
     }
 
     /// The duties are served to their own end behind a failure of the allocation's worker, and

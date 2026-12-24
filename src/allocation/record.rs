@@ -8,8 +8,9 @@
 //! clock, a file or an engine: the task's time is an argument. [`open`] names what a driver
 //! starts, and [`Record::read_out`] writes the record as one JSON object with the requested limits
 //! beside the actual leads and counts; [`read_back`] reads from such a text the standing version
-//! and whether its limits are a file's. The record encodes whole by serde as the one value a turn
-//! of the history carries, its limits as their file's path and text, and reads back equal.
+//! and whether its limits are a file's. [`Record::carry`] encodes the record whole as the one value
+//! a turn of the allocation's history carries, its limits as their file's path and text, under a
+//! version of that form, and [`Record::carried`] reads it back equal.
 //!
 //! A change, a tell, an answer and the ends of a laying and of a move are judged as [`transition`]
 //! states; the leads the factory named, the settling of a move and the overdue duties as
@@ -28,6 +29,10 @@ use crate::update::rfc3339;
 
 /// The version of the read-out's form.
 const VERSION: u64 = 0;
+
+/// The version of the carried form, the record's own encoding, which a turn of the allocation's
+/// history hands to the next run.
+const CARRIED_VERSION: u64 = 0;
 
 /// A key: a scope and a responsibility.
 type Key = (String, String);
@@ -104,6 +109,7 @@ pub enum Open {
 /// alone. Each moment in
 /// it is the time of the task that took it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Record {
     /// Each version the record took, with the moment of its task, in order; the last one
     /// stands. It keeps no earlier limits.
@@ -133,6 +139,7 @@ struct Requested {
 
 /// A limits' file as a change carries it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct File {
     path: String,
     text: String,
@@ -158,6 +165,7 @@ impl TryFrom<File> for Requested {
 /// the directory of its instructions, its ask's laying, its counted answer's moment, its latest
 /// refused answer with the reason, and the task that retired it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Lead {
     scope: String,
     responsibility: String,
@@ -180,8 +188,17 @@ enum Laying {
     Spent,
 }
 
+/// The carried form: the record under the form's version, which is read ahead of the record.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Carried {
+    version: u64,
+    record: serde_json::Value,
+}
+
 /// An unsettled move of a key, and how its transfer last ended: `open` while no end is read.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Moving {
     scope: String,
     responsibility: String,
@@ -202,6 +219,7 @@ enum Outcome {
 /// `waiting` for the read-out, and the end of the spare span that stands where it is later than
 /// the evaluation's task.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Ruled {
     kept: Kept,
     leaving: Vec<u64>,
@@ -276,6 +294,30 @@ impl Record {
     /// The standing version: the last one the record took, and 0 until a change is taken.
     pub fn allocation_version(&self) -> u64 {
         self.versions.last().map_or(0, |&(version, _)| version)
+    }
+
+    /// The record in its carried form: one JSON object of the form's `version` and the `record`
+    /// whole.
+    pub fn carry(&self) -> serde_json::Value {
+        let record = serde_json::to_value(self).expect("the record encodes");
+        let version = CARRIED_VERSION;
+        serde_json::to_value(Carried { version, record }).expect("the carried form encodes")
+    }
+
+    /// Reads the text of a carried form back into the record it carries, or says why it does not
+    /// read: a text of another shape or with a member that the form does not hold, a form of
+    /// another version, or limits that the limits' reader refuses. It holds no rule that one of
+    /// the record's parts keeps with another: a run's record is the one the run ahead of it wrote.
+    /// A change of the form takes its next version.
+    pub fn carried(text: &[u8]) -> Result<Record, String> {
+        let carried: Carried = serde_json::from_slice(text).map_err(|e| e.to_string())?;
+        if carried.version != CARRIED_VERSION {
+            let version = carried.version;
+            return Err(format!(
+                "expected a carried record of version {CARRIED_VERSION}, found version {version}"
+            ));
+        }
+        serde_json::from_value(carried.record).map_err(|e| e.to_string())
     }
 
     /// Each version the record took, its number with the moment of its task, in order.

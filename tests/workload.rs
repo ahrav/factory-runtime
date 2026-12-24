@@ -18,7 +18,8 @@ use std::time::{Duration, SystemTime};
 
 use common::TempDir;
 use factory_runtime::connection::Target;
-use factory_runtime::update::{Outcome, Stage};
+use factory_runtime::update::{Outcome, Request, Stage};
+use factory_runtime::workflow;
 use program::{drive, meter, record, rules};
 use record::{line, Fault, Kind, Run, Times, Update, Window};
 use rules::{Ended, Reading, Worse};
@@ -603,27 +604,304 @@ fn a_result_that_appeared_past_the_grace_leaves_the_run_with_no_figure() {
     );
 }
 
+/// The events of a made history, each typed and with its attributes as the server records them.
+mod made {
+    use std::time::{Duration, SystemTime};
+    use temporalio_common::protos::temporal::api::common::v1::ActivityType;
+    use temporalio_common::protos::temporal::api::enums::v1::EventType;
+    use temporalio_common::protos::temporal::api::history::v1::history_event::Attributes;
+    pub use temporalio_common::protos::temporal::api::history::v1::HistoryEvent;
+    use temporalio_common::protos::temporal::api::history::v1::*;
+
+    /// The moment `ms` behind 1000 s of the epoch, where each made history starts.
+    pub fn at(ms: u64) -> SystemTime {
+        SystemTime::UNIX_EPOCH + Duration::from_millis(1_000_000 + ms)
+    }
+
+    /// The event `event_id` at the moment `ms`.
+    pub fn event(event_id: i64, ms: u64, attributes: Attributes) -> HistoryEvent {
+        let kind = match &attributes {
+            Attributes::ActivityTaskScheduledEventAttributes(_) => EventType::ActivityTaskScheduled,
+            Attributes::ActivityTaskStartedEventAttributes(_) => EventType::ActivityTaskStarted,
+            Attributes::ActivityTaskCompletedEventAttributes(_) => EventType::ActivityTaskCompleted,
+            Attributes::ActivityTaskFailedEventAttributes(_) => EventType::ActivityTaskFailed,
+            Attributes::ActivityTaskCanceledEventAttributes(_) => EventType::ActivityTaskCanceled,
+            Attributes::ActivityTaskTimedOutEventAttributes(_) => EventType::ActivityTaskTimedOut,
+            other => panic!("no event of an activity: {other:?}"),
+        };
+        HistoryEvent {
+            event_id,
+            event_time: Some(at(ms).into()),
+            event_type: kind as i32,
+            attributes: Some(attributes),
+            ..Default::default()
+        }
+    }
+
+    /// The scheduling of the activity `name`, with a start-to-close timeout of `timeout` seconds
+    /// where one is given.
+    pub fn scheduled(name: &str, timeout: Option<u64>) -> Attributes {
+        let timeout = timeout.map(Duration::from_secs);
+        Attributes::ActivityTaskScheduledEventAttributes(ActivityTaskScheduledEventAttributes {
+            activity_type: Some(ActivityType { name: name.into() }),
+            start_to_close_timeout: timeout.and_then(|timeout| timeout.try_into().ok()),
+            ..Default::default()
+        })
+    }
+
+    /// The start of the attempt `attempt` of the activity that the event `of` scheduled.
+    pub fn started(of: i64, attempt: i32) -> Attributes {
+        Attributes::ActivityTaskStartedEventAttributes(ActivityTaskStartedEventAttributes {
+            scheduled_event_id: of,
+            attempt,
+            ..Default::default()
+        })
+    }
+
+    /// The completion of the activity that the event `of` scheduled.
+    pub fn completed(of: i64) -> Attributes {
+        Attributes::ActivityTaskCompletedEventAttributes(ActivityTaskCompletedEventAttributes {
+            scheduled_event_id: of,
+            ..Default::default()
+        })
+    }
+
+    /// The failure that a worker reported of the activity that the event `of` scheduled.
+    pub fn failed(of: i64) -> Attributes {
+        Attributes::ActivityTaskFailedEventAttributes(ActivityTaskFailedEventAttributes {
+            scheduled_event_id: of,
+            ..Default::default()
+        })
+    }
+
+    /// The cancellation of the activity that the event `of` scheduled.
+    pub fn canceled(of: i64) -> Attributes {
+        Attributes::ActivityTaskCanceledEventAttributes(ActivityTaskCanceledEventAttributes {
+            scheduled_event_id: of,
+            ..Default::default()
+        })
+    }
+
+    /// The server's timeout of the activity that the event `of` scheduled.
+    pub fn timed_out(of: i64) -> Attributes {
+        Attributes::ActivityTaskTimedOutEventAttributes(ActivityTaskTimedOutEventAttributes {
+            scheduled_event_id: of,
+            ..Default::default()
+        })
+    }
+}
+
 /// An answer that did not go is a fault of the run whatever became of its update, as one that
 /// failed on its way under load while a handoff gave the update its result by the successor's
-/// answer; only the server's refusal of an answer to a workflow that had closed ahead of it
-/// owes nothing. Rejects an owner that forgives a failed answer where the update has its result.
+/// answer; only the server's refusal of an answer to a workflow whose history records its close,
+/// by any of the six events that close one, owes nothing. Rejects an owner that forgives a failed
+/// answer where the update has its result, one that forgives every `NotFound`, as one to a
+/// workflow that the server does not know, and one that reads a completion alone as a close.
 #[test]
 fn an_answer_that_did_not_go_is_a_fault_and_one_to_a_closed_workflow_is_none() {
     use temporalio_client::errors::WorkflowInteractionError;
     use temporalio_client::tonic::Status;
-    let failed = Err(WorkflowInteractionError::Rpc(Status::unavailable(
+    use temporalio_common::protos::temporal::api::enums::v1::EventType;
+    let of = |kinds: &[EventType]| -> Result<Vec<made::HistoryEvent>, String> {
+        let event = |kind: &EventType| made::HistoryEvent {
+            event_type: *kind as i32,
+            ..Default::default()
+        };
+        Ok(kinds.iter().map(event).collect())
+    };
+    let open = of(&[EventType::WorkflowExecutionStarted]);
+    let closed = of(&[
+        EventType::WorkflowExecutionStarted,
+        EventType::WorkflowExecutionCompleted,
+    ]);
+    let overloaded = Err(WorkflowInteractionError::Rpc(Status::unavailable(
         "overloaded",
     )));
-    let why = drive::answer_failed("u-1", "ada", &failed).expect("a fault");
-    assert!(
-        why.starts_with("update u-1: the answer of ada did not go: "),
-        "{why}"
-    );
-    let closed = Err(WorkflowInteractionError::NotFound(Status::not_found(
+    let refused = Err(WorkflowInteractionError::NotFound(Status::not_found(
         "workflow execution already completed",
     )));
-    assert_eq!(drive::answer_failed("u-1", "ada", &closed), None);
-    assert_eq!(drive::answer_failed("u-1", "ada", &Ok(())), None);
+    let failure = |sent, history| drive::answer_failed("u-1", "ada", sent, history);
+    let prefix = "update u-1: the answer of ada did not go: ";
+    let why = failure(&overloaded, &closed).expect("a fault");
+    assert!(why.starts_with(prefix), "{why}");
+    assert_eq!(failure(&refused, &closed), None);
+    for close in [
+        EventType::WorkflowExecutionFailed,
+        EventType::WorkflowExecutionTimedOut,
+        EventType::WorkflowExecutionCanceled,
+        EventType::WorkflowExecutionTerminated,
+        EventType::WorkflowExecutionContinuedAsNew,
+    ] {
+        let ended = of(&[EventType::WorkflowExecutionStarted, close]);
+        let forgiven = drive::answer_failed("u-1", "ada", &refused, &ended);
+        assert_eq!(forgiven, None, "{close:?}");
+    }
+    assert_eq!(failure(&Ok(()), &open), None);
+    let why = failure(&refused, &open).expect("no close recorded");
+    assert!(why.starts_with(prefix), "{why}");
+    assert!(why.ends_with("its history records no close"), "{why}");
+    let why = failure(&refused, &Err("no server".into())).expect("no history");
+    assert!(
+        why.ends_with("its history does not read: no server"),
+        "{why}"
+    );
+}
+
+/// The join of the answers waits for an answer that a pass of the owner has decided on and not
+/// yet started: while the pass is held in its call of the send, ahead of the answer's task, the
+/// join has not returned, and once the send goes on and fails 50 ms later, its failure is the
+/// join's. An instruction that stands and does not read, a link to itself, is the join's fault as
+/// well, by the owner's next look. Rejects a join that takes the answers registered so far with no
+/// regard to a pass at work, or ahead of the pass's lock, under which the run's line is made ahead
+/// of that answer's failure, and an owner that drops the fault of an instruction's read, under
+/// which the run owes that answer nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_join_of_the_answers_waits_for_one_that_a_pass_has_decided_on() {
+    use std::sync::mpsc;
+    let dir = TempDir::new();
+    let open = update(&dir, "u-1", None, 0);
+    let instruction = dir.write("instruction.md", "");
+    let (deciding, decided) = mpsc::channel();
+    let (go, held) = mpsc::channel::<()>();
+    let owner = drive::Owner::start(move |id, name| {
+        let _ = deciding.send(());
+        let _ = held.recv_timeout(Duration::from_secs(10));
+        async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            Some(format!("{id}: the answer of {name} failed"))
+        }
+    });
+    owner.owe(&open, "ada", &instruction, Duration::ZERO);
+    let limit = Duration::from_secs(5);
+    decided.recv_timeout(limit).expect("a pass that decides");
+    let join = tokio::spawn(async move { owner.settled().await });
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(!join.is_finished(), "the join passed the held answer by");
+    go.send(()).expect("the pass waits");
+    let fault = join.await.expect("the join").expect_err("a failed answer");
+    assert_eq!(fault.0, "u-1: the answer of ada failed");
+    let owner = drive::Owner::start(|_, _| async { None });
+    let itself = dir.path().join("itself");
+    std::os::unix::fs::symlink("itself", &itself).expect("a link to itself");
+    owner.owe(&open, "ada", &itself, Duration::ZERO);
+    let deadline = std::time::Instant::now() + limit;
+    let fault = loop {
+        if let Err(fault) = owner.settled().await {
+            break fault.0;
+        }
+        let looked = std::time::Instant::now() < deadline;
+        assert!(looked, "the owner kept no fault of the instruction's read");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    let named = format!("the instruction {} does not read: ", itself.display());
+    assert!(fault.starts_with(&named), "{fault}");
+}
+
+/// A pass of the recovery's settle ends the run where the owner has a failure, and lets the kill
+/// go only where no activity of any update is open. Of two updates the first waits on its owner,
+/// its instruction laid at 1 s and its answer due. The second, its reply completed at 2 s with a
+/// verification scheduled at 1 s and not ended, holds the kill back; with that verification
+/// completed at 3 s nothing does. The first holds it back where its answer went or is not due, or
+/// its history does not read, or while a second assignment of it, a handoff's, scheduled at 2 s,
+/// is open. Rejects a settle that passes a replied update whatever else of it runs, which kills a
+/// worker at work, one that reads an open activity of a replied update alone, and one that reads
+/// no failure of the owner.
+#[test]
+fn a_settles_pass_reads_the_owners_failure_and_passes_no_update_with_an_activity_open() {
+    use made::{completed, event, scheduled};
+    let seen = |id: &str, history| drive::Seen {
+        id: id.into(),
+        history,
+        answered: false,
+        due: true,
+    };
+    let laid = [
+        event(5, 0, scheduled("Activities::assign", Some(60))),
+        event(7, 1_000, completed(5)),
+    ];
+    let mut replied = vec![
+        event(9, 1_000, scheduled("Activities::verify", Some(60))),
+        event(11, 1_000, scheduled("Activities::reply", Some(60))),
+        event(13, 2_000, completed(11)),
+    ];
+    let waits = || seen("u-1", Ok(laid.to_vec()));
+    let pass = |seen: &[drive::Seen]| drive::unsettled(None, seen, made::at(4_000));
+    let open = |id: &str| {
+        let why = "an activity is open, or an answer went or is not due";
+        Ok(Some(format!("update {id}: {why}")))
+    };
+    let runs = pass(&[waits(), seen("u-2", Ok(replied.clone()))]);
+    assert_eq!(runs, open("u-2"), "a verification runs");
+    replied.push(event(15, 3_000, completed(9)));
+    let settled = [waits(), seen("u-2", Ok(replied))];
+    assert_eq!(pass(&settled), Ok(None));
+    let failed = drive::unsettled(Some("no answer".into()), &settled, made::at(4_000));
+    assert_eq!(failed, Err(Fault("no answer".into())));
+    let (mut went, mut early) = (waits(), waits());
+    went.answered = true;
+    early.due = false;
+    assert_eq!(pass(&[went]), open("u-1"), "its answer went");
+    assert_eq!(pass(&[early]), open("u-1"), "its answer is not due");
+    let mut handed = laid.to_vec();
+    handed.push(event(9, 2_000, scheduled("Activities::assign", Some(60))));
+    let handed = pass(&[seen("u-1", Ok(handed))]);
+    assert_eq!(handed, open("u-1"), "a handoff's assignment runs");
+    let unread = pass(&[seen("u-1", Err("no server".into()))]);
+    let why = "update u-1: its history does not read: no server";
+    assert_eq!(unread, Ok(Some(why.into())));
+}
+
+/// An instruction's time is its file's change time, and its answer comes due the owner's delay of
+/// 1.5 s behind that time; neither is where no entry stands at the name. A name below a plain
+/// file, a link to itself and a link to a name that does not stand are faults that name the file.
+/// Rejects a rule that takes every error as an instruction not laid, under which the owner owes
+/// nothing, one that takes a link that leads nowhere so by the error's kind, and one that has the
+/// answer due at the instruction's appearance.
+#[test]
+fn an_instruction_that_does_not_read_is_a_fault_and_one_not_laid_is_none() {
+    use std::os::unix::fs::symlink;
+    let dir = TempDir::new();
+    let (delay, instruction) = (Duration::from_millis(1_500), dir.path().join("u-1.md"));
+    assert_eq!(drive::comes_due(&instruction, delay), Ok(None));
+    let below = dir.path().join("ada/u-1.md");
+    assert_eq!(drive::instructed(&below), Ok(None), "no directory yet");
+    fs::write(&instruction, "").expect("the instruction");
+    let laid = drive::appeared(&instruction).expect("its change time");
+    assert_eq!(drive::instructed(&instruction), Ok(Some(laid)));
+    let due = drive::comes_due(&instruction, delay);
+    assert_eq!(due, Ok(Some(laid + delay)));
+    let (itself, nowhere) = (dir.path().join("itself"), dir.path().join("nowhere"));
+    symlink("itself", &itself).expect("a link to itself");
+    symlink("absent", &nowhere).expect("a link to no entry");
+    for path in [instruction.join("u-1.md"), itself, nowhere] {
+        let fault = drive::comes_due(&path, delay).expect_err("a fault");
+        let named = format!("the instruction {} does not read: ", path.display());
+        assert!(fault.0.starts_with(&named), "{fault}");
+    }
+}
+
+/// The idle window's end, with the meter's bound of 50 ms behind it, stands ahead of both of the
+/// request's deadlines, counted from the acceptance: a window that ends 60.030 s behind it is a
+/// fault with either deadline at 60.080 s, which the fault names, and stands with it at 60.081 s.
+/// Rejects a check of one deadline alone, one that leaves the bound out, and one that takes a
+/// deadline at the bound's end as behind it.
+#[test]
+fn an_idle_window_that_reaches_a_deadline_is_refused_by_the_deadlines_name() {
+    let (ms, accepted) = (Duration::from_millis, made::at(0));
+    let window = |duty, deadline| {
+        let (end, bound) = (accepted + ms(60_030), ms(50));
+        drive::ahead_of_deadlines(accepted, end, bound, ms(duty), ms(deadline))
+    };
+    let fault = |name: &str| {
+        Err(Fault(format!(
+            "update idle: the window's end, with the bound of 50 ms behind it, does not stand \
+             ahead of the {name}, 60.08 s behind the acceptance; the run is invalid"
+        )))
+    };
+    assert_eq!(window(60_080, 160_000), fault("duty deadline"));
+    assert_eq!(window(160_000, 60_080), fault("deadline"));
+    assert_eq!(window(60_081, 160_000), Ok(()));
+    assert_eq!(window(160_000, 60_081), Ok(()));
 }
 
 /// The run's worker runs on a copy of the example's whole directory, so a script finds what
@@ -910,6 +1188,8 @@ fn a_workers_teardown_stops_every_process_of_the_run_that_outlived_it() {
     let worker = "setsid \"$S\" -c '\"$S\" -c \"sleep 31; :\" & exit 0' &\n\
                   setsid \"$S\" -c 'sleep 31; :' &\nexit 0";
     let mut command = Command::new("sh");
+    let cwd = fs::canonicalize(dir.path()).expect("the scripts' directory");
+    command.current_dir(&cwd);
     command.args(["-c", worker]).env("S", &named);
     // The scripts hold no pipe of the test's, so a test that fails ends.
     let null = std::process::Stdio::null;
@@ -943,15 +1223,24 @@ fn a_workers_teardown_stops_every_process_of_the_run_that_outlived_it() {
     }
     let script = scripts()[0];
     assert!(String::from_utf8(comm(script)).is_err(), "a name of UTF-8");
+    // Other runs can have the same command line. Only these scripts use this directory.
+    let sleeps = || {
+        fs::read_dir("/proc")
+            .expect("/proc")
+            .flatten()
+            .filter(|entry| {
+                let path = entry.path();
+                fs::read_link(path.join("cwd")).is_ok_and(|dir| dir == cwd)
+                    && fs::read(path.join("cmdline")).is_ok_and(|line| line == b"sleep\x0031\x00")
+            })
+            .count()
+    };
+    while sleeps() != 2 {
+        assert!(std::time::Instant::now() < deadline, "the scripts' sleeps");
+        std::thread::sleep(Duration::from_millis(10));
+    }
     drop(worker);
-    let sleeps = fs::read_dir("/proc")
-        .expect("/proc")
-        .flatten()
-        .filter(|entry| {
-            let cmdline = fs::read(entry.path().join("cmdline")).unwrap_or_default();
-            cmdline == b"sleep\x0031\x00"
-        });
-    assert_eq!(sleeps.count(), 0, "a sleep of the scripts runs on");
+    assert_eq!(sleeps(), 0, "a sleep of the scripts runs on");
     let children = meter::children(std::process::id()).expect("the run's children");
     assert_eq!(children, [], "processes of the run stand");
     assert_eq!(drive::survivor(), None);
@@ -962,9 +1251,14 @@ fn a_workers_teardown_stops_every_process_of_the_run_that_outlived_it() {
 /// behind the reap, which counts the child's 5 ticks twice, the child is gone behind it; where it
 /// read the parent ahead of the reap and the child gone, which loses them, the parent's time of
 /// its reaped children grows behind it. A pair in which only a process's own time grows holds
-/// still, and its groups read the ticks worked by hand. Rejects a census read once, and a check
-/// of the members alone or of their reaped children's time alone, each of which passes one of
-/// the two cuts.
+/// still, and its groups read the ticks worked by hand. A member that came between the two, whose
+/// ticks the first lacks, one that went to another parent in its group, and one of another start
+/// under the same id leave the pair not agreed, though every member of the first stands in the
+/// second with its time; so does a pair in which the third group alone differs, its root's time of
+/// its reaped children grown. Rejects a census read once, a check of the members alone or of their
+/// reaped children's time alone, each of which passes one of the two cuts, a check of the first
+/// census's members alone, one that leaves a member's start out, and one of the first two groups
+/// alone.
 #[test]
 fn a_census_that_a_reap_cuts_across_gives_no_cpu_time() {
     use std::collections::HashMap;
@@ -997,11 +1291,39 @@ fn a_census_that_a_reap_cuts_across_gives_no_cpu_time() {
         "a census that held still"
     );
     assert_eq!(meter::group_ticks(&first, roots), Ok([8, 7, 9]));
+    let came = [
+        (10, stat(1, 3, 0)),
+        (11, stat(10, 5, 0)),
+        (12, stat(10, 2, 0)),
+    ];
+    let three = with(&came);
+    assert!(!meter::held_still(&first, &three, roots), "a member came");
+    let mut moved = came;
+    moved[2].1.parent = 11;
+    assert!(
+        !meter::held_still(&three, &with(&moved), roots),
+        "a member went to another parent"
+    );
+    let mut again = came;
+    again[2].1.started = 2;
+    assert!(
+        !meter::held_still(&three, &with(&again), roots),
+        "a member of another start"
+    );
+    let mut third = first.clone();
+    third.insert(30, stat(1, 9, 4));
+    assert!(
+        !meter::held_still(&first, &third, roots),
+        "the third group's reaped time grew"
+    );
 }
 
 /// A group's memory sums every member's: a member's record of 300 KiB reads 300, one gone reads
 /// none, and one that states no size, or does not read for another cause, is a fault that names
-/// it. Rejects a sum that passes such a member by and reports the rest as the group's.
+/// it, as is one whose directory stands with its `stat` record and no record of its memory, and
+/// the group of that member has no sum. On the host's own `/proc` a process that ended and is not
+/// reaped reads none. Rejects a sum that passes such a member by and reports the rest as the
+/// group's, and a fault for a process whose end the run has not reaped.
 #[test]
 fn a_member_whose_memory_does_not_read_leaves_the_group_with_no_memory_figure() {
     let dir = TempDir::new();
@@ -1024,6 +1346,26 @@ fn a_member_whose_memory_does_not_read_leaves_the_group_with_no_memory_figure() 
         fault.0.starts_with("the memory of process 7 does not read"),
         "{fault}"
     );
+    let mut ended = std::process::Command::new("true").spawn().expect("a child");
+    let ends = || {
+        let stat = fs::read_to_string(format!("/proc/{}/stat", ended.id()));
+        stat.is_ok_and(|stat| stat.contains(") Z"))
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !ends() {
+        assert!(std::time::Instant::now() < deadline, "the child runs on");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(meter::pss_of(Path::new("/proc"), ended.id()), Ok(0));
+    ended.wait().expect("its end");
+    fs::create_dir(dir.path().join("9")).expect("a process's directory");
+    let stat = "9 (p) S 1 0 0 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 9\n";
+    fs::write(dir.path().join("9/stat"), stat).expect("its record");
+    let unread = "the memory of process 9 does not read";
+    let fault = meter::pss_of(dir.path(), 9).expect_err("no record of its memory");
+    assert!(fault.0.starts_with(unread), "{fault}");
+    let fault = meter::pss_kib(dir.path(), [9, 9, 9]).expect_err("a group of that member");
+    assert!(fault.0.starts_with(unread), "{fault}");
 }
 
 /// In the worker's group a member other than its root that bears the kernel's mark of a process
@@ -1070,10 +1412,16 @@ fn alone(test: &str) -> bool {
     false
 }
 
-/// A worker that ended on its own runs no more, and its end is no kill's; one that runs, killed,
-/// ended by the kill. Rejects a recovery that kills its worker unasked whether it runs, under
-/// which a worker that had crashed makes the kill a no-op and its recovery times count from a
-/// kill behind the worker's end.
+/// How the fault of a kill whose two readings stand past its bound begins.
+const APART: &str = "the clocks' readings on either side of the kill stand ";
+
+/// A worker that ended on its own runs no more, and its kill is the fault that names its status,
+/// which is no kill's; one that runs, killed, ended by the kill, whose later reading stands behind
+/// its earlier one; and a kill under a bound of 0, which no two readings meet, is the fault of the
+/// readings. Rejects a kill that goes unasked whether the worker runs, under which a worker that
+/// had crashed makes the kill a no-op and its recovery times count from a kill behind the worker's
+/// end, one that holds its readings to no bound, and one that gives the reading ahead of the
+/// signal as the kill's moment.
 #[test]
 fn a_worker_that_ended_ahead_of_its_kill_is_told_from_a_killed_one() {
     use std::process::Command;
@@ -1087,16 +1435,103 @@ fn a_worker_that_ended_ahead_of_its_kill_is_told_from_a_killed_one() {
         assert!(std::time::Instant::now() < deadline, "the worker runs on");
         std::thread::sleep(Duration::from_millis(10));
     }
-    ended.kill();
+    // No reading of this test's stands this far from another.
+    let bound = Duration::from_secs(60);
+    let fault = ended.kill(bound).expect_err("a kill of an ended worker");
+    let named = "the worker ended ahead of its kill, exit status: 3";
+    assert_eq!(fault.0, named);
     let status = ended.reap().expect("its status");
     assert!(!drive::ended_by_kill(status), "{status}");
     let mut alive = drive::Worker::spawn(Command::new("sleep").arg("30"));
     let alive = alive.as_mut().expect("a worker that runs");
     assert!(alive.running(), "a worker that runs");
-    alive.kill();
+    let (ahead, kill) = alive.kill(bound).expect("the kill's readings");
+    assert!(ahead < kill, "{ahead:?} to {kill:?}");
     let status = alive.reap().expect("its status");
     assert!(drive::ended_by_kill(status), "{status}");
     assert!(!alive.running(), "a killed worker runs");
+    let mut unheld = drive::Worker::spawn(Command::new("sleep").arg("30"));
+    let unheld = unheld.as_mut().expect("a worker that runs");
+    let fault = unheld.kill(Duration::ZERO).expect_err("readings apart");
+    assert!(fault.0.starts_with(APART), "{fault}");
+}
+
+/// What came since a list of processes was taken is each process of the later list that the
+/// earlier does not hold by its id and its start time both: one of another id, and one that took
+/// an ended one's id and so started later. One that both hold, and one that is gone, did not
+/// come. Rejects a comparison by the id alone or by the start alone, each of which passes a
+/// command that the killed worker left.
+#[test]
+fn a_process_came_since_a_list_that_does_not_hold_its_id_with_its_start() {
+    let ahead = [(10, 500), (11, 500), (12, 600)];
+    let behind = [(10, 500), (12, 700), (13, 500)];
+    assert_eq!(drive::came_since(&ahead, &behind), [12, 13]);
+    assert_eq!(drive::came_since(&ahead, &ahead), [0u32; 0]);
+    assert_eq!(drive::came_since(&[], &behind), [10, 12, 13]);
+}
+
+/// A command that a killed worker started and left is a fault of the run, read behind the
+/// worker's reap: a stand-in of a worker whose `sleep` runs on behind its kill leaves it, where a
+/// stand-in that started nothing leaves none, and a worker that runs is not counted. A child that
+/// ended ahead of each kill and that the run has not reaped, as a completed activity's command
+/// leaves, is no fault and is not named, where one of the killed worker's that ended is both. The
+/// test runs in a process of its own that reaps its orphans, as a run does. Rejects a recovery
+/// that reads the histories alone, which record no command that runs on behind its attempt's end,
+/// one that counts every child of the run, and one that passes an ended child by.
+#[test]
+fn a_command_that_a_killed_worker_left_is_a_fault_of_the_run() {
+    use std::process::Command;
+    if !alone("a_command_that_a_killed_worker_left_is_a_fault_of_the_run") {
+        return;
+    }
+    let me = rustix::process::getpid();
+    rustix::process::set_child_subreaper(Some(me)).expect("the test reaps its orphans");
+    let null = std::process::Stdio::null;
+    let spawned = |script: &str| {
+        let mut worker = Command::new("sh");
+        let worker = worker.args(["-c", script]).stdout(null()).stderr(null());
+        drive::Worker::spawn(worker).expect("a stand-in")
+    };
+    let bound = Duration::from_secs(60);
+    let ended = |pid: u32| {
+        let stat = fs::read_to_string(format!("/proc/{pid}/stat"));
+        stat.expect("a child not reaped").contains(") Z")
+    };
+    // The first child that `list` gives, once it stands, ended where `ends` asks it.
+    let first = |list: &dyn Fn() -> Vec<u32>, ends: bool| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(&pid) = list().first().filter(|pid| !ends || ended(**pid)) {
+                return pid;
+            }
+            assert!(std::time::Instant::now() < deadline, "no command started");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let listed = || drive::left_behind().expect("the run's children");
+    // The inner shell ends at once, so its own child is the run's, and ends unreaped.
+    let _next = spawned("(sleep 0.2 &); exec sleep 30");
+    first(&|| listed().iter().map(|(pid, _)| *pid).collect(), true);
+    let mut idle = spawned("exec sleep 30");
+    let stood = listed();
+    idle.kill(bound).expect("its kill");
+    idle.reap().expect("its end");
+    assert_eq!(drive::none_left(&stood), Ok(()));
+    let left = "the killed worker left commands that it had started: processes";
+    // A shell that turns into `sleep` reaps no child, so the second one's ended command stands.
+    for (script, ends) in [
+        ("sleep 32 & wait", false),
+        ("sleep 0.2 & exec sleep 30", true),
+    ] {
+        let mut busy = spawned(script);
+        let of = || meter::descendants(busy.id()).expect("the processes");
+        let command = first(&of, ends);
+        let stood = listed();
+        busy.kill(bound).expect("its kill");
+        busy.reap().expect("its end");
+        let fault = Fault(format!("{left} [{command}]"));
+        assert_eq!(drive::none_left(&stood), Err(fault), "{script}");
+    }
 }
 
 /// A recovery's audit of the kill reads every update's history, one with its reply completed
@@ -1105,52 +1540,22 @@ fn a_worker_that_ended_ahead_of_its_kill_is_told_from_a_killed_one() {
 /// open. A retried activity stands open inside the start-to-close timeout of 60 s behind its
 /// last attempt's start, at 61 s: at 75 s, behind the retry's completion at 70 s, and not at
 /// 121 s; one with no timeout recorded at 200 s; one of one attempt behind its completion, not.
-/// Rejects an audit of the updates with no result or reply alone, and a retried activity taken
-/// as ended at its completion, which a timed-out attempt still running at the kill passes.
+/// Over a kill read between 1000.000 s and 1000.001 s an activity scheduled at the later reading
+/// is open and one at 1000.002 s is not, and one completed between the two, at 1000.0005 s, is
+/// open and one at the earlier is not, and the audit of the kill hands both readings on. Rejects an
+/// audit of the updates with no result or reply alone, a retried activity taken as ended at its
+/// completion, which a timed-out attempt still running at the kill passes, and an audit at the
+/// later reading alone, in the rule or in its call, which passes an activity that ran at the
+/// earlier.
 #[test]
 fn the_kill_audit_reads_every_update_and_a_retried_activitys_earlier_attempt() {
-    use temporalio_common::protos::temporal::api::history::v1::history_event::Attributes;
-    use temporalio_common::protos::temporal::api::history::v1::*;
-    type EventKind = temporalio_common::protos::temporal::api::enums::v1::EventType;
-    let t = |s: u64| SystemTime::UNIX_EPOCH + Duration::from_secs(1_000 + s);
-    let event = |event_id, s, kind: EventKind, attributes| HistoryEvent {
-        event_id,
-        event_time: Some(t(s).into()),
-        event_type: kind as i32,
-        attributes: Some(attributes),
-        ..Default::default()
-    };
-    let scheduled = |timeout: Option<u64>| {
-        let seconds = timeout.map(Duration::from_secs);
-        let start_to_close_timeout = seconds.and_then(|seconds| seconds.try_into().ok());
-        Attributes::ActivityTaskScheduledEventAttributes(ActivityTaskScheduledEventAttributes {
-            start_to_close_timeout,
-            ..Default::default()
-        })
-    };
-    let started = |of: i64, attempt: i32| {
-        Attributes::ActivityTaskStartedEventAttributes(ActivityTaskStartedEventAttributes {
-            scheduled_event_id: of,
-            attempt,
-            ..Default::default()
-        })
-    };
-    let completed = |of: i64| {
-        Attributes::ActivityTaskCompletedEventAttributes(ActivityTaskCompletedEventAttributes {
-            scheduled_event_id: of,
-            ..Default::default()
-        })
-    };
+    use made::{completed, event, scheduled, started};
+    let t = |s: u64| made::at(s * 1_000);
     let activity = |timeout, attempt, start: u64, end: u64| {
         vec![
-            event(5, 0, EventKind::ActivityTaskScheduled, scheduled(timeout)),
-            event(
-                6,
-                start,
-                EventKind::ActivityTaskStarted,
-                started(5, attempt),
-            ),
-            event(7, end, EventKind::ActivityTaskCompleted, completed(5)),
+            event(5, 0, scheduled("Activities::verify", timeout)),
+            event(6, start * 1_000, started(5, attempt)),
+            event(7, end * 1_000, completed(5)),
         ]
     };
     let retried = activity(Some(60), 2, 61, 70);
@@ -1169,17 +1574,33 @@ fn the_kill_audit_reads_every_update_and_a_retried_activitys_earlier_attempt() {
     // An update with its reply completed at 1 s and its verification across the kill at 3 s.
     let mut replied = activity(Some(60), 1, 0, 1);
     replied.extend([
-        event(9, 2, EventKind::ActivityTaskScheduled, scheduled(Some(60))),
-        event(10, 2, EventKind::ActivityTaskStarted, started(9, 1)),
-        event(11, 5, EventKind::ActivityTaskCompleted, completed(9)),
+        event(9, 2_000, scheduled("Activities::verify", Some(60))),
+        event(10, 2_000, started(9, 1)),
+        event(11, 5_000, completed(9)),
     ]);
     let histories = [
         ("u-1".to_owned(), activity(Some(60), 1, 0, 1)),
         ("u-2".to_owned(), replied),
     ];
-    let fault = drive::open_at_kill(&histories, t(3)).expect_err("an activity across the kill");
+    let audit = |count| drive::open_at_kill(&histories[..count], t(3), t(3));
+    let fault = audit(2).expect_err("an activity across the kill");
     assert_eq!(fault.0, "update u-2: an activity stood open at the kill");
-    assert_eq!(drive::open_at_kill(&histories[..1], t(3)), Ok(()));
+    assert_eq!(audit(1), Ok(()));
+    // Over the kill's two readings, at the history's start and 1 ms behind it.
+    let over = |events: &[made::HistoryEvent]| drive::open_over(events, t(0), made::at(1));
+    let laid = |ms| over(&[event(5, ms, scheduled("Activities::verify", Some(60)))]);
+    assert_eq!([1, 2].map(laid), [true, false], "scheduled");
+    let ended = |behind: Duration| {
+        let mut events = activity(Some(60), 1, 0, 0);
+        events[2].event_time = Some((t(0) + behind).into());
+        events
+    };
+    let between = ended(Duration::from_micros(500));
+    assert!(over(&between), "completed between them");
+    assert!(!over(&ended(Duration::ZERO)), "completed at the earlier");
+    let histories = [("u-3".to_owned(), between)];
+    let fault = drive::open_at_kill(&histories, t(0), made::at(1)).expect_err("both readings");
+    assert_eq!(fault.0, "update u-3: an activity stood open at the kill");
 }
 
 /// A recovery is refused where an answer owed to an update open at the kill came due behind
@@ -1261,7 +1682,9 @@ fn a_groups_cpu_time_holds_its_ended_children_and_its_descendants_over_its_windo
     // Each window ends where the run sees the file `end`, laid behind the work.
     let dir = TempDir::new();
     let end = || meter::End::Files(vec![dir.path().join("end")]);
-    let around = meter::Meter::start(roots, end()).expect("a meter");
+    // A bound that no reading of this test's comes near.
+    let bound = Duration::from_secs(60);
+    let around = meter::Meter::start(roots, end(), bound).expect("a meter");
     let mut go = shell.stdin.take().expect("the shell's input");
     go.write_all(b"go\n").expect("start the work");
     let mut burned = String::new();
@@ -1269,7 +1692,7 @@ fn a_groups_cpu_time_holds_its_ended_children_and_its_descendants_over_its_windo
     output.read_line(&mut burned).expect("the work's end");
     dir.write("end", "");
     let (cpu, _) = around.finish().expect("the readings around the work");
-    let behind = meter::Meter::start(roots, end()).expect("a second meter");
+    let behind = meter::Meter::start(roots, end(), bound).expect("a second meter");
     let (idle, _) = behind.finish().expect("the readings behind the work");
     let pid = rustix::process::Pid::from_raw(shell.id() as i32).expect("the group's id");
     let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
@@ -1308,9 +1731,20 @@ fn a_meters_window_ends_at_its_end_and_not_at_its_finish() {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped());
         let mut shell = piped.spawn().expect("a group");
-        let meter = meter::Meter::start([shell.id(); 3], end.clone()).expect("a meter");
+        // The second end stands the first turn's time ahead of its window's last reading.
+        let (roots, bound) = ([shell.id(); 3], Duration::from_secs(60));
+        let meter = meter::Meter::start(roots, end.clone(), bound).expect("a meter");
         dir.write("end", "");
-        std::thread::sleep(Duration::from_millis(100));
+        // Start the extra work only after the meter has taken its last reading.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !meter.reader_finished() {
+            if std::time::Instant::now() >= deadline {
+                let _ = shell.kill();
+                let _ = shell.wait();
+                panic!("the meter did not finish reading {end:?}");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let mut go = shell.stdin.take().expect("the shell's input");
         go.write_all(b"go\n").expect("start the work");
         let mut burned = String::new();
@@ -1324,6 +1758,36 @@ fn a_meters_window_ends_at_its_end_and_not_at_its_finish() {
         assert!(cpu[0] < 100.0, "{end:?}: the window took {} ms", cpu[0]);
         let _ = fs::remove_file(dir.path().join("end"));
     }
+}
+
+/// A meter's readings of the CPU time stand inside its bound at each end of the window, or the
+/// window has no figure: over a child that sleeps, a bound of 0 is the first reading's fault, as is
+/// one of a microsecond, under which no reading of the processes takes; an end a second back is
+/// the last reading's at a bound of 500 ms and gives readings at one of 5 s. Rejects a meter that
+/// reads whenever it comes to, under which the CPU time of a window is that of a longer one, and
+/// one that starts its clock behind the first reading, which holds any bound above 0.
+#[test]
+fn a_meter_whose_reading_stands_past_its_bound_gives_no_figure() {
+    let mut sleep = std::process::Command::new("sleep");
+    let mut sleep = sleep.arg("30").spawn().expect("a child");
+    let roots = [sleep.id(); 3];
+    let read = |bound| {
+        let end = SystemTime::now() - Duration::from_secs(1);
+        meter::Meter::start(roots, meter::End::At(end), bound)?.finish()
+    };
+    let reads = [0, 1, 500_000, 5_000_000].map(|us| read(Duration::from_micros(us)));
+    let _ = sleep.kill();
+    let _ = sleep.wait();
+    let [none, first, last, held] = reads;
+    let took = "the window's first reading of the CPU time took ";
+    for first in [none, first] {
+        let fault = first.expect_err("a first reading past the bound").0;
+        assert!(fault.starts_with(took), "{fault}");
+    }
+    let fault = last.expect_err("a last reading past the bound").0;
+    let behind = "the window's last reading of the CPU time stands behind its end by ";
+    assert!(fault.starts_with(behind), "{fault}");
+    assert!(held.is_ok(), "{held:?}");
 }
 
 /// The warm update's workflow has closed where its history records the close, and not at its
@@ -1457,56 +1921,58 @@ fn an_activity_scheduled_and_not_completed_by_a_moment_stands_open_at_it() {
     assert_eq!(open, [true, false, true, false]);
 }
 
-/// An activity that was canceled, failed or timed out by a moment has ended by it, as the
-/// owner's assignment that a handoff cancels while the successor's completes. Rejects a reading
-/// that ends an activity on its completion alone, under which such an assignment stands open
-/// for good.
+/// An activity of one attempt that was canceled ahead of its start, as the owner's assignment
+/// that a handoff cancels while the successor's completes, or timed out ahead of it, has ended by
+/// that event, and so has an install whose worker reported its failure. An install started at 1 s
+/// that the server timed out at 4 s, 3 s of no heartbeat behind its start, stands open until the
+/// start-to-close timeout of 60 s behind its start: at 60 s, and not at 61 s. Rejects a reading
+/// that ends an activity on its completion alone, under which a canceled assignment stands open
+/// for good, and one that takes the server's timeout as the end of a command that the worker may
+/// still run. The server writes no start of a retried activity that ends between two attempts, so
+/// the first half holds while the runtime retries no activity that starts a command. Each activity
+/// is read by its own events: beside that install an application of one attempt, with 120 s, that
+/// completed at 1 s changes none of the four readings. Rejects a reading that takes the last
+/// attempt's start, or the timeout, of another activity of the history as this one's.
 #[test]
 fn an_activity_canceled_failed_or_timed_out_by_a_moment_has_ended_by_it() {
-    use temporalio_common::protos::temporal::api::enums::v1::EventType;
-    use temporalio_common::protos::temporal::api::history::v1::history_event::Attributes;
-    use temporalio_common::protos::temporal::api::history::v1::*;
-    let t = |s: u64| SystemTime::UNIX_EPOCH + Duration::from_secs(1_000 + s);
-    // An event at `s` that schedules the activity `event_id`, or that ends one as `end` says.
-    let event = |event_id, s, end: Option<Attributes>| HistoryEvent {
-        event_id,
-        event_time: Some(t(s).into()),
-        event_type: end
-            .as_ref()
-            .map_or(EventType::ActivityTaskScheduled, |_| EventType::Unspecified)
-            as i32,
-        attributes: end,
-        ..Default::default()
+    use made::{canceled, completed, event, failed, scheduled, started, timed_out};
+    let assign = || scheduled("Activities::assign", Some(60));
+    let open = |events: &[made::HistoryEvent], at: [u64; 4]| {
+        at.map(|s| drive::open_at(events, made::at(s * 1_000)))
     };
-    let completed =
-        Attributes::ActivityTaskCompletedEventAttributes(ActivityTaskCompletedEventAttributes {
-            scheduled_event_id: 9,
-            ..Default::default()
-        });
-    let ends = [
-        Attributes::ActivityTaskCanceledEventAttributes(ActivityTaskCanceledEventAttributes {
-            scheduled_event_id: 5,
-            ..Default::default()
-        }),
-        Attributes::ActivityTaskFailedEventAttributes(ActivityTaskFailedEventAttributes {
-            scheduled_event_id: 5,
-            ..Default::default()
-        }),
-        Attributes::ActivityTaskTimedOutEventAttributes(ActivityTaskTimedOutEventAttributes {
-            scheduled_event_id: 5,
-            ..Default::default()
-        }),
-    ];
-    for end in ends {
+    for end in [canceled(5), timed_out(5)] {
         let events = [
-            event(5, 0, None),
-            event(7, 1, Some(end.clone())),
-            event(9, 3, None),
-            event(11, 5, Some(completed.clone())),
+            event(5, 0, assign()),
+            event(7, 1_000, end),
+            event(9, 3_000, assign()),
+            event(11, 5_000, completed(9)),
         ];
-        let open: Vec<bool> = [0, 2, 4, 6].map(|s| drive::open_at(&events, t(s))).into();
-        assert_eq!(open, [true, false, true, false], "{end:?}");
+        let read = open(&events, [0, 2, 4, 6]);
+        assert_eq!(read, [true, false, true, false], "{events:?}");
     }
+    let ran = |end| {
+        [
+            event(5, 0, scheduled("Activities::install", Some(60))),
+            event(6, 1_000, started(5, 1)),
+            event(7, 4_000, end),
+        ]
+    };
+    let read = open(&ran(failed(5)), [3, 4, 60, 61]);
+    assert_eq!(read, [true, false, false, false], "a failure reported");
+    let read = open(&ran(timed_out(5)), [3, 4, 60, 61]);
+    assert_eq!(
+        read,
+        [true, true, true, false],
+        "a started attempt timed out"
+    );
+    let mut beside = vec![
+        event(1, 0, scheduled("Activities::apply", Some(120))),
+        event(2, 0, started(1, 1)),
+        event(3, 1_000, completed(1)),
+    ];
+    beside.extend(ran(timed_out(5)));
+    let read = open(&beside, [3, 4, 60, 61]);
+    assert_eq!(read, [true, true, true, false], "beside an application");
 }
 
 /// An update's times are read from its history as the stack recorded one of the short form's
@@ -2763,6 +3229,8 @@ fn the_definitions_state_the_programs_defaults() {
         ),
         ("The grace", format!("{} seconds", rules::GRACE_SECONDS)),
         ("The files' tick", format!("{} ms", rules::TICK_MS)),
+        ("The kill's bound", format!("{} ms", rules::KILL_MS)),
+        ("The meter's bound", format!("{} ms", rules::METER_MS)),
         (
             "The idle window",
             format!("{} seconds", rules::IDLE_SECONDS),
@@ -2865,6 +3333,11 @@ fn an_option_with_no_value_is_refused_also_ahead_of_the_word_cargo_bench_adds() 
     assert_eq!(asked(&["--bench"]), asked(&[]));
 }
 
+/// Held by each case on the stack, so they run one at a time: a driver's drop stops every child
+/// of the test's process but its running workers, and a recovery lists them, so a case meets no
+/// process that another's run left.
+static ON_THE_STACK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// The short form: 5 updates at once on one worker, through the harness's driver; every one
 /// completes, with its one result and its line once in its target, and the run leaves no
 /// process that works in its directory and no directory behind. Rejects a run that leaves its
@@ -2872,6 +3345,7 @@ fn an_option_with_no_value_is_refused_also_ahead_of_the_word_cargo_bench_adds() 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn five_updates_at_once_complete_with_their_lines_once() {
+    let _one_at_a_time = ON_THE_STACK.lock().await;
     let base = Target::from_env()
         .unwrap_or_else(|e| panic!("{e}"))
         .namespace;
@@ -2921,6 +3395,7 @@ async fn five_updates_at_once_complete_with_their_lines_once() {
 async fn a_request_that_names_no_pair_ends_the_run_and_starts_no_update() {
     use factory_runtime::workflow::TargetUpdate;
     use temporalio_client::{errors::WorkflowInteractionError as Error, WorkflowDescribeOptions};
+    let _one_at_a_time = ON_THE_STACK.lock().await;
     let mut target = Target::from_env().unwrap_or_else(|e| panic!("{e}"));
     target.namespace = format!("{}-no-pair-{}", target.namespace, std::process::id());
     let (dir, shipped) = (TempDir::new(), common::example(""));
@@ -2991,6 +3466,34 @@ fn the_drop_reads_a_list_of_mounts_as_naming_one_at_the_directory_or_below_it() 
     }
 }
 
+/// The end of a recovery by `run`, which takes the run's namespace, and that namespace. A run
+/// refused since its kill's two readings stand past their bound, as on a busy host, is no verdict
+/// of a case and runs again in a namespace of its own, three runs at the most; the third's end,
+/// and any other, is the case's to judge.
+async fn recovered<F>(tag: &str, run: impl Fn(String) -> F) -> (Result<String, Fault>, String)
+where
+    F: std::future::Future<Output = Result<String, Fault>>,
+{
+    let base = Target::from_env().unwrap_or_else(|e| panic!("{e}"));
+    let base = format!("{}-{tag}-{}", base.namespace, std::process::id());
+    let mut nth = 1;
+    loop {
+        let nanos = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .expect("a clock behind 1970")
+            .as_nanos();
+        let namespace = format!("{base}-{nanos}");
+        let ran = run(namespace.clone()).await;
+        match &ran {
+            Err(fault) if nth < 3 && fault.0.starts_with(APART) => {
+                eprintln!("{tag}: run {nth} is no verdict: {fault}");
+                nth += 1;
+            }
+            _ => return (ran, namespace),
+        }
+    }
+}
+
 /// One recovery on the stack by the definitions' values, on the example at `example`: the run's
 /// line, and the moment of each update's answer on the server's clock, the signal its history
 /// records, in the order of the arrivals.
@@ -2999,19 +3502,17 @@ async fn recovery_on_the_stack(tag: &str, example: &Path) -> (Value, Vec<SystemT
     use temporalio_client::WorkflowFetchHistoryOptions;
     use temporalio_common::protos::temporal::api::enums::v1::EventType;
     let mut target = Target::from_env().unwrap_or_else(|e| panic!("{e}"));
-    let nanos = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .expect("a clock behind 1970")
-        .as_nanos();
-    let (base, pid) = (&target.namespace, std::process::id());
-    target.namespace = format!("{base}-recovery-{tag}-{pid}-{nanos}");
     let words = ["--scenario", "recovery"].map(String::from);
     let options = program::parse(&words).expect("the recovery's options");
     let (arrivals, _, parameters) = program::plan(&options).unwrap_or_else(|f| panic!("{f}"));
-    let arrivals = arrivals.expect("the recovery's arrivals");
-    let line = drive::recovery(&target.namespace, example, &arrivals, parameters)
-        .await
-        .unwrap_or_else(|fault| panic!("{fault}"));
+    let arrivals = &arrivals.expect("the recovery's arrivals");
+    let run = |namespace: String| {
+        let parameters = parameters.clone();
+        async move { drive::recovery(&namespace, example, arrivals, parameters).await }
+    };
+    let (ran, namespace) = recovered(&format!("recovery-{tag}"), run).await;
+    target.namespace = namespace;
+    let line = ran.unwrap_or_else(|fault| panic!("{fault}"));
     let line: Value = serde_json::from_str(&line).expect("the line is JSON");
     let client = target.connect().await.expect("a client");
     let mut answers = Vec::new();
@@ -3028,6 +3529,19 @@ async fn recovery_on_the_stack(tag: &str, example: &Path) -> (Value, Vec<SystemT
     (line, answers)
 }
 
+/// A copy in `dir` of the shipped example, whose applier runs `lines` at each call, with the
+/// request's id in `id` and the change, empty in an install, in `change`, ahead of its work.
+fn example_whose_applier_runs(dir: &TempDir, lines: &str) -> std::path::PathBuf {
+    let example = dir.path().join("example");
+    drive::copy_example(&common::example(""), &example).expect("the copy");
+    let applier = fs::read_to_string(example.join("apply.sh")).expect("the applier");
+    let install = "\nif [ -z \"$change\" ]; then\n";
+    assert_eq!(applier.matches(install).count(), 1, "the install's branch");
+    let applier = applier.replacen(install, &format!("\n{lines}{install}"), 1);
+    fs::write(example.join("apply.sh"), applier).expect("the changed applier");
+    example
+}
+
 /// The recovery's last result counts the recovery of the updates open at the kill, and not the
 /// scripted owner's delay: an answer to an update open at the kill goes at the kill, and an
 /// applier that takes 0.4 s more for each application moves the last result by its part of it.
@@ -3039,16 +3553,10 @@ async fn recovery_on_the_stack(tag: &str, example: &Path) -> (Value, Vec<SystemT
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn the_recoverys_last_result_reads_the_recovery_and_not_the_owners_delay() {
     const SLOWED: f64 = 0.4;
+    let _one_at_a_time = ON_THE_STACK.lock().await;
     let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/dashboard-update");
     let dir = TempDir::new();
-    let slowed = dir.path().join("slowed");
-    drive::copy_example(&shipped, &slowed).expect("the copy");
-    let applier = fs::read_to_string(slowed.join("apply.sh")).expect("the applier");
-    let install = "\nif [ -z \"$change\" ]; then\n";
-    assert_eq!(applier.matches(install).count(), 1, "the install's branch");
-    let sleeps = format!("\n[ -z \"$change\" ] || sleep {SLOWED}{install}");
-    let applier = applier.replacen(install, &sleeps, 1);
-    fs::write(slowed.join("apply.sh"), applier).expect("the slowed applier");
+    let slowed = example_whose_applier_runs(&dir, &format!("[ -z \"$change\" ] || sleep {SLOWED}"));
     let mut read = Vec::new();
     for (tag, example) in [("shipped", &shipped), ("slowed", &slowed)] {
         let (line, mut answers) = recovery_on_the_stack(tag, example).await;
@@ -3089,4 +3597,120 @@ async fn the_recoverys_last_result_reads_the_recovery_and_not_the_owners_delay()
         ));
     }
     assert!(faults.is_empty(), "{}", faults.join("; "));
+}
+
+/// What an applier leaves in its own group at its end, which the worker's runner then kills: an
+/// ended child of the run's process, which no one reaps until the run's end.
+const LEAVES: &str = "sleep 33 </dev/null >/dev/null 2>&1 &";
+
+/// The run of the cases of what stands under the run at the kill: two updates at once, both open
+/// in their assignment at it, so the warm update alone has had its applier run.
+const TWO_OPEN: drive::Arrivals = drive::Arrivals {
+    count: 2,
+    interval: Duration::ZERO,
+    window: Duration::from_secs(1),
+    answer: Duration::from_secs(1),
+};
+
+/// Starts the update `other` on the worker of the run of `namespace`, once the run has one, from
+/// a request in the run's directory, answers it, and gives the process id that its applier writes
+/// to `other/pid`.
+async fn another_update(namespace: &str) -> String {
+    let mut target = Target::from_env().unwrap_or_else(|e| panic!("{e}"));
+    target.namespace = namespace.to_owned();
+    let stands = |path: std::path::PathBuf| async move {
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        while !path.exists() {
+            let late = std::time::Instant::now() >= deadline;
+            assert!(!late, "{} does not stand", path.display());
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        path
+    };
+    let run = std::env::temp_dir().join(namespace);
+    stands(run.join("warm/request.json")).await;
+    let other = run.join("other");
+    let text = fs::read_to_string(common::example("request.json")).expect("read");
+    let request = drive::laid_request(&text, "other", 0).expect("the request");
+    fs::create_dir_all(other.join("dashboard")).expect("its target");
+    fs::write(other.join("dashboard/dashboard.md"), "# Dashboard\n").expect("its dashboard");
+    fs::write(other.join("request.json"), request).expect("its request");
+    let request = Request::read(&other.join("request.json")).expect("its request reads");
+    let name = request.pair().expect("its pair").owner.clone();
+    let client = target.connect().await.expect("a client");
+    let started = workflow::start(&client, request).await;
+    started.expect("the other update starts");
+    stands(other.join("assignments").join(&name).join("other.md")).await;
+    let answered = workflow::answer(&client, "other", name, None).await;
+    answered.expect("the other update's answer goes");
+    let pid = fs::read_to_string(stands(other.join("pid")).await);
+    pid.expect("the applier's id").trim().to_owned()
+}
+
+/// A recovery whose killed worker left a command that it had started has no line, and the fault
+/// names that command alone. On the stack, an update that is none of the run's, `other`, is on
+/// the run's worker as well, so no history that the recovery reads tells of it: its applier
+/// writes its process id and sleeps 33 s, and the warm update's applier waits for that id, so the
+/// sleep stands from ahead of the arrivals to the run's end and the applier runs at the kill. The
+/// warm update's applier has left an ended child under the run by then, which the fault does not
+/// name. A command that a completed application left in a session of its own would not do: it is
+/// the run's child from the application's end on, and so ahead of the kill. Rejects a recovery
+/// that does not list what its killed worker left, which gives such a run its line, and one that
+/// takes every child of the run for the killed worker's.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_recovery_whose_killed_worker_left_a_command_has_no_line() {
+    let _one_at_a_time = ON_THE_STACK.lock().await;
+    let dir = TempDir::new();
+    let lines = format!(
+        "case $id in\n\
+         other) echo $$ >other/pid.new && mv other/pid.new other/pid && sleep 33 ;;\n\
+         warm) until [ -e other/pid ]; do sleep 0.01; done ;;\n\
+         esac\n{LEAVES}"
+    );
+    let example = &example_whose_applier_runs(&dir, &lines);
+    // The run's end, and the process that the other update's applier runs as, none where the run
+    // ended ahead of it.
+    let command = std::cell::Cell::new(String::new());
+    let run = |namespace: String| {
+        let command = &command;
+        async move {
+            command.set(String::new());
+            let run = drive::recovery(&namespace, example, &TWO_OPEN, json!({}));
+            tokio::pin!(run);
+            tokio::select! {
+                ran = &mut run => ran,
+                pid = another_update(&namespace) => {
+                    command.set(pid);
+                    run.await
+                }
+            }
+        }
+    };
+    let (ran, _) = recovered("left", run).await;
+    let fault = ran.expect_err("a recovery whose worker left a command").0;
+    let left = "the killed worker left commands that it had started: processes";
+    let command = command.into_inner();
+    assert_eq!(fault, format!("{left} [{command}]"));
+}
+
+/// A recovery with no command on its worker at the kill has its line, though a completed
+/// activity ahead of it left a child of the run's process: on the stack, each applier leaves a
+/// `sleep 33` in its own group, which the worker's runner kills at the applier's end, so the warm
+/// update's stands ended and not reaped at the kill. Rejects a recovery that takes every child of
+/// the run for what its killed worker left, which refuses each run of such an example.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_recovery_whose_completed_activity_left_an_ended_child_has_its_line() {
+    let _one_at_a_time = ON_THE_STACK.lock().await;
+    let dir = TempDir::new();
+    let example = &example_whose_applier_runs(&dir, LEAVES);
+    let run = |namespace: String| async move {
+        drive::recovery(&namespace, example, &TWO_OPEN, json!({})).await
+    };
+    let (ran, _) = recovered("ended", run).await;
+    let line = ran.unwrap_or_else(|fault| panic!("{fault}"));
+    let line: Value = serde_json::from_str(&line).expect("the line is JSON");
+    assert_eq!(line["counts"]["completed"], 2, "{line}");
+    assert_eq!(line["counts"]["open_at_kill"], 2, "{line}");
 }

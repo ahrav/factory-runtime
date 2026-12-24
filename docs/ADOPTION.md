@@ -37,6 +37,24 @@ target, the adapter's version is the one at the head of `adapter/workshop.sh`, w
 A use rests on every kind of the uses ahead of it as well, and a use whose kinds are not all
 recorded for a version is not reached for that version.
 
+A reader holds a use to the kinds whose records this repository writes by the check that
+`docs/RELEASING.md` gives under "The status", asked for the kinds of that use and of each use
+ahead of it:
+
+- the existing factory alone: `sh release/status.sh <version> <commit>`;
+- observe: `sh release/status.sh <version> <commit> 'local checks' recovery rollback budgets`;
+- one live target and wider use: the same with `'rollback rehearsal'` behind `budgets`.
+
+The check ends at status 0 only where the project has not withdrawn the release and each kind
+asked for has a record that stands, was made at the pinned commit and states no failed command. It
+reads no line of a budget: one that reads over is the factory's to weigh.
+It takes the five kinds alone whose records this repository writes. A factory holds the kinds that
+it supplies to its own records, target compatibility has no record of this repository yet, and a
+kind left out of the call is not met by that. For v0.1.0 the check ends at status 1 with
+`mismatched` from observe on: the records of rollback, of budgets and of rollback rehearsal were
+made at later commits of `main`, whose trees are not the release's. By that check v0.1.0 reaches
+no use above the first, and a release cut with its records at its commit can.
+
 ## The kinds of evidence
 
 | Kind | Who supplies it | Its record for v0.1.0 |
@@ -44,7 +62,7 @@ recorded for a version is not reached for that version.
 | local checks | this repository | Its record shows the documented build and `./check.sh` at the release's commit, with their statuses and counts: `release/evidence/v0.1.0/checks.md`, from one run at 521b75be2114ac6b7b60acac5163492b9ddc075e, the release's commit, which the tag `v0.1.0` names: the clean checkout's line of `docs/RELEASING.md`, from an anonymous clone. A stranger runs that line again as the record's `Run it again` has it, and compares each status, the counts and, on the record's platform with its two compilers, the binary's sum. On the record alone rest the platform of its run, that its clone was anonymous, and the clean checkout's record that it restates from issue 45 |
 | recovery | this repository | Its record shows how an update ends behind a silent owner, a late worker and a stopped one: `release/evidence/v0.1.0/recovery.md`, from the same run at 521b75be2114ac6b7b60acac5163492b9ddc075e, the release's commit: three of the stack's cases, by their tests' names, in which the owner does not answer, a worker starts late and a worker is stopped, each with its end. A stranger runs the same line again, and reads the three cases' lines in its output and their source at that commit. On the record alone rest the platform of its run and that its clone was anonymous |
 | rollback | this repository | Its record shows the replay's stage carrying one update between two builds of the runtime, each way, with its history replayed, once for a commit of `main` with its first parent and once for that commit with the release's build: `release/evidence/v0.1.0/rollback.md`, from two runs of `./check.sh` at d02db250bcf01ad2d94ece084b13c55b9a2998bf, a commit of `main` behind the tag and not the release's. A stranger runs both commands again at that commit as the record's `Run it again` has it, and compares each status, the counts and the replay case's line; the section "Replay across two builds" of `docs/VERIFICATION.md` says what a pass shows. On the record alone rest the platform of its runs and that its clone was anonymous |
-| budgets | this repository | Its record shows the workload's figures read against the budget of `docs/PERFORMANCE.md`, each line within or over its working value, and no figure: `release/evidence/v0.1.0/budgets.md`, from one run each of `./bench.sh` and `./bench.sh --scenario idle` at d02db250bcf01ad2d94ece084b13c55b9a2998bf, a commit of `main` behind the tag and not the release's. A stranger runs both commands again at that commit on a host of 16 cores as the record's `Run it again` has it, and compares each status, the counts and its own figures with the budget's lines. On the record alone rest the platform of its runs, that its clone was anonymous and the readings of its own figures, whose reports stand in the body of pull request 164 |
+| budgets | this repository | Its record shows the workload's figures read against the budget of `docs/PERFORMANCE.md`, each line within or over its working value, and no figure; one line reads over, the worker's CPU time for each verified completion, in each of the 5 runs: `release/evidence/v0.1.0/budgets.md`, from one run each of `./bench.sh` and `./bench.sh --scenario idle` at d02db250bcf01ad2d94ece084b13c55b9a2998bf, a commit of `main` behind the tag and not the release's. A stranger runs both commands again at that commit on a host of 16 cores as the record's `Run it again` has it, and compares each status, the counts and its own figures with the budget's lines. On the record alone rest the platform of its runs, that its clone was anonymous and the readings of its own figures, whose reports stand in the body of pull request 164 |
 | rollback rehearsal | this repository | Its record shows one update moved between two builds' workers by a transfer, each way, with one change of the target and a former holder's late action refused there: `release/evidence/v0.1.0/rehearsal.md`, from a run of `./check.sh` at b9bd833e5e53551408383d580d0f9691551472d4, a commit behind the tag and not the release's; no build of v0.1.0 is in its pair, and the two builds' sources are equal. The record states a first run beside it, which failed by a timed case of the workload's tests with this kind's case passed. A stranger runs the command again at that commit as the record's `Run it again` has it, and compares its status, the counts, the stage's line on equal sources and the case's line; the section "The cutover and the rollback rehearsed" of `docs/VERIFICATION.md` says what a pass shows. On the record alone rest the platform of its runs and the first run |
 | observation | the factory | `pending`: it needs a live target and the factory's own acts, those of observe |
 | target authorization | the factory | `pending`: it needs a live target and the factory's own acts, those of observe |
@@ -73,7 +91,8 @@ different paths, a reader takes the kind as having no record.
 
 A record and its row state a run at a commit, and nothing of a later day. What the project states
 of a release today, `current` or `withdrawn`, stands on `main` in `release/status.tsv`, and is read
-there behind a fetch by the check that `docs/RELEASING.md` gives under "The status".
+there behind a fetch by the check that `docs/RELEASING.md` gives under "The status", asked for the
+kinds the use rests on, by its call under "The uses".
 
 ## Steps a factory can remove
 
