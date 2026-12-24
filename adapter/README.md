@@ -148,13 +148,14 @@ and read nothing of it: it proves no end of the update, and the factory lays not
 | 3 | `start` | no line or two lines of the table for the responsibility; an empty cell under either role, under `change` or under the holder; a role that the holders' file lacks or gives on two lines; a named column that is missing or doubled; a holder's name of another form or an answer line above 256 bytes (part 3); a `change` that is no UTF-8 text or is too long; a `request.json` of another text under this `<id>` |
 | 3 | `deliver`, `bring` | no request of `<id>` stands; or a holder's place, where the run has a delivery or an answer to look for there, is a link or no directory that opens, and the other holder is still served |
 | 3 | `deliver` | an instruction laid for `<id>` states no one authority, and nothing is delivered; or in a place the staging name stands or cannot be made, or the copy's name holds another entry or cannot be written, and the other holder is still served |
-| 4 | `bring` | it passed over an entry of a holder's place (part 6), also where it brought another answer or passed over a place |
+| 4 | `bring` | it passed over an entry of a holder's place (part 6), also where it brought another answer or passed over a place, and nothing ended the run at 1 or 3 |
 
 `version` reads no profile and refuses nothing. Each other command refuses in this order: the
 `PATH`, a profile that does not stand or is no JSON, its release, the rest of its `runtime`, the
 binary, its other fields, the paths, the `<id>`, and then what the command itself reads.
 
-At status 1 a run of `bring` ends there, and its other answers wait for the next. Its line for a
+A call of `answer` that fails ends the run of `bring` at 1 at once, and a receipt that cannot be
+written ends it at 3; its other answers wait for the next run. Its line for a
 call that the bound ended reads `the runtime's answer did not end inside its bound, TERM at 30
 seconds and KILL 5 seconds behind it`.
 
@@ -254,8 +255,8 @@ where the runtime counts it while its holder holds the duty, and the worker's ap
 change behind an answer that counted.
 
 **What is passed over.** `bring` reads the one name `<id>.<n>.answer`, only for a version whose
-receipt of delivery stands and none of an answer brought. It passes over an entry there, at status 4
-at every call, with a line that names the file and the cause:
+receipt of delivery stands and none of an answer brought. It passes over an entry there at every
+call, at status 4 by the table of part 4, with a line that names the file and the cause:
 
 - `is a link or no regular file`;
 - `cannot be read`;
@@ -363,10 +364,10 @@ binary is this tree's build and not the release's.
 - **A second offer of an instruction.** Where a run of `deliver` died between the copy and its
   receipt and the holder has removed the copy, the next run delivers it again.
 - **A second answer.** Where the server takes a call of `answer` later than the bound behind the end
-  of its process, no receipt stands and the next `bring` sends the answer again. The runtime counts
-  it once.
+  of its process, no receipt stands, and the next `bring` sends the answer again while no entry
+  stands at the result's name and the file holds that line. The runtime counts it at most once.
 - **No lock.** Two runs of `deliver` at once leave one copy. Two runs of `bring` at once can each
-  send the answer, which the runtime counts once.
+  send the answer, which the runtime counts at most once.
 - **The bound of `answer`.** A call that it ends leaves no receipt and ends the run at status 1.
 - **The staging names.** `deliver` writes a copy under `.<id>.<n>.md.<pid>.staging` in the place,
   with its own process id, and links it to its name. Names of that form are the adapter's. A run
