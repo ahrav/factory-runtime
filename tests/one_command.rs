@@ -1976,7 +1976,7 @@ fn the_word_stack_serves_the_stack_alone_until_a_signal_and_leaves_nothing() {
             continue;
         }
         let world = world(&format!("stack-{signal}"));
-        let _held = TcpListener::bind(("127.0.0.1", world.base + 10)).expect("a free port");
+        let _held = taken(world.base + 10).expect("a free port");
         // A repository with an earlier commit, which the word builds no program of.
         let commits = format!("HEAD^1 {FIRST_PARENT}\n");
         fs::write(world.dir.join("commits"), commits).expect("the commits");
