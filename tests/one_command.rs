@@ -321,7 +321,8 @@ case "$name $*" in
     # each revision of the file as the commit beside it, and archives a commit as a tree of two
     # files, of which one is named for the commit, with a time of the year 2000, as a commit's
     # time lies ahead of a build's. Its line merge-base names HEAD's merge base with the ref
-    # refs/remotes/origin/main, which show-ref finds by that word, and a line equal names a commit whose
+    # refs/remotes/origin/main, which show-ref finds by that word and whose id the walk takes as
+    # its other operand, failing on another, and a line equal names a commit whose
     # source diff finds equal to HEAD's; merge-fails fails the merge base. A line whose third
     # word is tree names a tree, also behind ^{commit}, as git reads it behind a colon as the
     # path's; git peels an id of a commit's line, and of no tree's, to a commit. A line link names
@@ -341,10 +342,12 @@ case "$name $*" in
         [ "$STAND_IN_CASE" != lookup ] || { echo "error: a failed lookup" >&2; exit 1; }
         awk -v r="$3" '$1 == r { f = 1 } END { exit f ? 0 : 2 }' "$STAND_IN_WORLD/commits" ;;
     "show-ref --verify") awk -v r="$4" '$1 == r { print $2; f = 1 } END { exit !f }' "$STAND_IN_WORLD/commits" ;;
-    "merge-base HEAD") awk 'BEGIN { s = 1 }
+    "merge-base HEAD") awk -v b="$3" 'BEGIN { s = 1 }
         $1 == "merge-base" { print $2; s = 0 }
         $1 == "merge-fails" { print "fatal: a bad object" >"/dev/stderr"; s = 1 }
-        END { exit s }' "$STAND_IN_WORLD/commits" ;;
+        $1 == "refs/remotes/origin/main" && $2 != b { other = 1 }
+        END { if (other) print "fatal: the operand " b " is not the id of the ref" >"/dev/stderr"
+            exit other ? 128 : s }' "$STAND_IN_WORLD/commits" ;;
     "diff --quiet") grep -qx "equal $3" "$STAND_IN_WORLD/commits" ;;
     "rev-parse --verify")
         revision=${4%"^{commit}"} && not=${revision%%[!^]*} revision=${revision#^} awk '
