@@ -422,13 +422,14 @@ completions a second fall under 0.9 of the rate or the queue delay's p95 passes 
   is read for correctness and for what the run leaves behind, and for no figure. It holds each
   revision's harness to its own runtime, which a comparison rests on. Beside it a request that
   names no pair ends its run, `idle` over 2 seconds gives its six figures, `load` and `idle` over a
-  process that a script left are refused, and `recovery` runs in three cases: at the definitions'
-  values, on the shipped applier and on one slower by a planted delay whose half stands above what a
+  process that a script left are refused, a `load` of one arrival states its copy's digest and the
+  worker's two parts, and `recovery` runs in three cases: at the definitions' values, on the shipped
+  applier and on one slower by a planted delay whose half stands above what a
   neighbour's load adds to a recovery, which must move the last result, and twice
   with two updates open, where a command that the killed worker left refuses the run and an ended
   child of a completed activity does not. Each runs under the workload's bounds that its scenario
   reads, of those on a late start, on the clocks, on the meter's readings, on the kill and on the
   grace, so a host that stalls past one can fail its case with the bound named. A recovery that the
-  kill's bound refuses, and a run of the cases of `idle` and of the process left that is invalid by
-  a bound, is made again, since a busy host can make it so, up to the count of runs that the cases
-  set.
+  kill's bound refuses, and a run of the cases of `idle`, of the process left and of the `load` of
+  one arrival that is invalid by a bound, is made again, since a busy host can make it so, up to the
+  count of runs that the cases set.

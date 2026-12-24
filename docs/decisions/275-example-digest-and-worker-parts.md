@@ -18,7 +18,10 @@ refused with the word as well. `load` states the worker's CPU time for each
 completed update also in two parts, the worker process's own and its
 commands', and a comparison judges both; the budget holds their sum alone. A
 report whose harness was built in another tree, or with another worker's
-program, than cargo names at its run starts no run.
+program, than cargo names at its run starts no run. The cases on the stack that
+the entry of 2026-12-24, "The gate runs the workload's cases on the stack, and
+no report of it" (issue 181), lists gain one: a `load` of one arrival, whose
+line states its copy's digest and the worker's two parts.
 
 **Reason:** cargo sets the library path for the harness, and the loader of
 every program that the example's scripts start searched it, a cost that no
