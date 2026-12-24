@@ -253,8 +253,9 @@ count from the moment the server accepts the request, and the line of `request` 
 names both. The deadlines count by the engine's time, which the host that
 serves the engine keeps: that host's clock is slewed and never stepped while an update is open,
 since a step of it moves both deadlines and the heartbeat's timeout of an action on the target.
-A step moves neither an attempt's latest start, counted on the worker's monotonic clock from the
-time the engine allowed the attempt, nor the worker's stop of a command at its 60 seconds, a
+A step moves neither an attempt's latest start, the lesser of its heartbeat timeout, where it has
+one, and the time the engine allowed it, counted on the worker's monotonic clock from the hand-over
+of its work to its thread, nor the worker's stop of a command at its 60 seconds, a
 timer of the worker; [docs/TRUST.md](docs/TRUST.md) states it. One process applies the change,
 another reads the target and verifies it, and
 `request` ends at status 0 once `result.json` reads `completed` with the verifier's evidence, and
