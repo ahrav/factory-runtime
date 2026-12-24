@@ -308,7 +308,8 @@ impl<'a> Duty<'a> {
 /// `failed`, `refused` or `unknown`"), with D4 ("A refusal is recorded `refused` and never
 /// retried"): each entry keeps its number, kind and version, and an end once written with what
 /// it brought; an end other than `unknown` comes by the event of that entry's end, with the
-/// evidence and, on a read, the finding and the revision (D1, D7) that end reports, and an entry
+/// evidence and, on a read, the finding and the revision (D1, D7) that end reports, and leaves no
+/// entry open behind it, and an entry
 /// becomes `unknown` by its own end, by a version the step takes or by the fix ("left open at a
 /// transfer or a close"); an install's return stands on its version; behind a refused
 /// application no action starts under
@@ -342,6 +343,9 @@ fn ends_once(b: &Duty, (event, t): (&Event, SystemTime), a: &Duty) -> Result<(),
         let own = ending(event).is_some_and(|(kind, n)| e["kind"] == kind && e["number"] == n);
         if opened && e["outcome"] != "open" && !own && (reported(e) || !left) {
             return Err("an entry ends by another event than its own end, a move or the fix");
+        }
+        if own && e["outcome"] == "open" {
+            return Err("an entry stays open behind its own end");
         }
         // D2 reads a task's deadlines and its moves ahead of its ends: an own end is left
         // `unknown` behind a move the step takes, or in a task at or behind the request's
@@ -1105,6 +1109,7 @@ mod steps {
     const NO_TRIES: &str = "a laying's reason in open stands with no end of its tries";
     const NOT_REPORTED: &str = "an entry ends other than its own end reports";
     const NOT_KEPT: &str = "an entry's end changed, or an entry left the record";
+    const STAYS_OPEN: &str = "an entry stays open behind its own end";
     const NOT_MOVED: &str =
         "a version rises by no transfer of the standing version, due handoff or owed close";
 
@@ -2300,6 +2305,13 @@ mod steps {
                 ),
             ),
             refused(
+                "an application's own end that leaves it open",
+                applying(),
+                (applied(passed()), 5),
+                applying(),
+                (S3, STAYS_OPEN),
+            ),
+            refused(
                 "an application left unknown by a timer, with no move and no fix",
                 applying(),
                 (due(), 5),
@@ -2583,7 +2595,7 @@ mod steps {
                 reading(),
                 (no_report, 122),
                 closed(reading()),
-                (S4, behind),
+                (S3, STAYS_OPEN),
             ),
         ];
         rows.extend([
