@@ -19,6 +19,16 @@ well the entry "An answer's name in a duty's record holds at most a holder's byt
 "keeps its entry `refused`" for an answer in a longer name while that entry is among the last 3 of
 all others', and counts it from there on.
 
+The entry "A read-out above its cap leaves out the oldest entries of its lists and counts them"
+(`docs/decisions/186-read-out-under-its-cap.md`) stands beside this one, over the lists as this one
+keeps them. An entry of `answers` that the cap leaves out is counted in `left_out`, and a refused
+answer that the record keeps no longer is not; the counts in `refused` are no list and stay whole,
+so a trimmed read-out can state a count beside fewer than its group's last 3, or beside none. Two
+sentences of that entry's reason change: many thousand answers no longer bring a record to the cap,
+and the number of the kept answers has a bound, the one below, which the duty's moves set. The
+list of the answers still gives way as the others do, since the names that held a duty can make it
+the longest.
+
 A duty resumed from its checkpoint, as the entry "A duty is resumed from its checkpoint by one
 workflow that raises the version once, installs it and reads the target first"
 (`docs/decisions/52-resume.md`) decides, keeps the counts with the entries that the set lists and
@@ -65,16 +75,16 @@ application for a request at the reader's bound and at about half where each ver
 answer and an open application, so `transfer` brings no such duty to 50 moves; the read-out's cap
 binds under small requests, where the validator takes moves up to the engine's 2,000 updates.
 
-Past the cap `record` refuses the read-out, as it does for a duty moved 173 times with no
-answer kept.
+Past the cap the read-out leaves out the oldest entries of its lists, as it does for a duty moved
+173 times under such a request and among such names with no answer kept.
 
 The read-out prints a moment to the millisecond, and nothing tells the order of two tasks in one,
 nor of a task and of what a read in a pass of its own hands the workflow at that task's time. So the
 step reads the millisecond as well: an answer in the very millisecond of the version that first gives
 its name the duty is of all others', also where the task read it behind that version, unless that
 version is the first of the request's pair, whose holder's answers are its own from that millisecond
-on. The read-in tells each group by the same rule, so it takes back every read-out that the record
-writes.
+on. The read-in tells each group by the same rule, so it takes back every whole read-out that the
+record writes.
 
 The rate of answers stays a limit that the README states, with the server's
 `frontend.namespaceRPS` as the operator's bound.
