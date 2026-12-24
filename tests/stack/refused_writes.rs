@@ -29,10 +29,10 @@ use temporalio_common::protos::temporal::api::workflowservice::v1::{
 
 /// A directory whose mode a case changed. Dropping it gives the directory back whole, so that
 /// the case reads what the update left and its directory goes with it.
-struct Mode(PathBuf);
+pub(super) struct Mode(PathBuf);
 
 impl Mode {
-    fn set(path: PathBuf, mode: u32) -> Mode {
+    pub(super) fn set(path: PathBuf, mode: u32) -> Mode {
         fs::set_permissions(&path, fs::Permissions::from_mode(mode)).expect("set the mode");
         Mode(path)
     }
@@ -50,7 +50,7 @@ impl Drop for Mode {
 }
 
 /// Whether `dir` takes a new name; a file the probe made is removed.
-fn takes_a_name(dir: &Path) -> bool {
+pub(super) fn takes_a_name(dir: &Path) -> bool {
     let probe = dir.join("probe");
     let made = fs::File::create_new(&probe).is_ok();
     if made {
