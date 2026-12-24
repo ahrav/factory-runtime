@@ -104,10 +104,26 @@ fn words(script: &str) -> Vec<OsString> {
     vec!["sh".into(), "-c".into(), script.into()]
 }
 
+/// Writes the stand-in `name` through a child, so this program never holds it open for writing: a
+/// process that another case starts at that moment would inherit the descriptor, and Linux runs no
+/// file that a process holds open for writing (`ETXTBSY`).
 fn stub(dir: &TempDir, name: &str, text: &str) -> PathBuf {
     let bin = dir.programs("bin");
     let path = bin.join(name);
-    fs::write(&path, text).expect("write the stub");
+    let mut child = std::process::Command::new("sh")
+        .args(["-c", "cat >\"$1\"", "sh"])
+        .arg(&path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap_or_else(|error| panic!("start the child that writes the stub {name}: {error}"));
+    let input = child.stdin.as_mut().expect("the child's standard input");
+    let handed = std::io::Write::write_all(input, text.as_bytes());
+    // The wait closes the child's standard input first, so `cat` ends.
+    let ended = child.wait();
+    assert!(
+        handed.is_ok() && ended.as_ref().is_ok_and(|status| status.success()),
+        "the child did not write the stub {name}: {handed:?}, {ended:?}"
+    );
     fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("make the stub run");
     bin
 }
