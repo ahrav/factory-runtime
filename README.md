@@ -1432,7 +1432,9 @@ follows.
 The limits' file is the one part 10 of [docs/contract/v0.md](docs/contract/v0.md) states. The
 directory that it names as `instructions` serves one namespace's allocation: each numbers the leads
 it asks for from 1, so two allocations that share a directory give lead 1 of each the same `ask.md`
-and the same `retire.md`.
+and the same `retire.md`. An allocation that starts anew numbers its leads from 1 again, so it is
+given a directory that holds no earlier lead's files, else its ask is declined where an earlier
+`retire.md` stands, and that lead stays `asked`.
 
 `allocate` reads the file by the limits' reader ahead of any call, as a request is read, and a
 file the reader refuses ends it at status 1 with the reader's words and no connection. It then
@@ -1499,7 +1501,7 @@ the millisecond, the time of the task that took it:
 **What the allocation carries out.** The allocation's worker starts each item that stands open and
 hands its end back to the record; it starts and stops no session. At most 1,000 moves and layings,
 a working value, run at once; a further one starts as one of them ends. One task starts at most 1 MiB
-of their names and paths, a working value too, moves ahead of layings and its first item whatever its
+of their names and paths as JSON writes them, a working value too, moves ahead of layings and its first item whatever its
 size, and its next task starts more. By supplying limits a factory
 delegates the moves of the keys that they name: with no entry for a key no move of it is started, and
 one on its way as the entry goes is not recalled.
@@ -1508,7 +1510,8 @@ one on its way as the entry goes is not recalled.
   and at the version that the duty last told, and the duty's own record shows it under the cause
   `transfer`. A move ends as the command would: `accepted` at its status 0; `refused` at its status
   1, the count of the duty's moves and the server's bound of 2,000 updates among the reasons; and
-  `unknown` at its status 3. A refused move is not sent again. One of unknown end is, once its
+  `unknown` at its status 3, and at 1 where, behind a replayed refusal, the version or the further
+  id's outcome could not be read. A refused move is not sent again. One of unknown end is, once its
   attempt's 15 seconds, a working value, have passed: under one id it has one effect at most, and it
   is judged anew where the first sending never reached the duty or was refused at the door; a stop
   of the worker waits for such an attempt, up to 20 seconds. A move
@@ -1550,8 +1553,9 @@ record all the same, with no instruction. Both files of a lead stand under the `
 ask: until the lead is gone, a retirement can be laid into a directory that the standing limits no
 longer name, and while one is refused there the lead stays on record as `retired`.
 A directory `leads/<k>` that holds `retire.md` is a retired lead's, whatever else stands in it or
-comes to stand in it, as an `ask.md` whose try outlasted a turn of the history: an adapter looks for
-`retire.md` beside an `ask.md` ahead of serving under that number.
+comes to stand in it: an adapter looks for `retire.md` beside an `ask.md` ahead of serving under
+that number. The runtime lays no `ask.md` into a lead's directory in which `retire.md` stands, so a
+number's two files come in their order whichever run lays them.
 
 A request with `"tell": "allocation"` says that its duty tells the allocation of its namespace.
 The duty then sends its summary, who holds it, under which version and in which of the four

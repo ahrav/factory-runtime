@@ -13,7 +13,8 @@ A move is one activity that runs what the command `transfer` runs behind its con
 update id, a token of its own, the further id behind a refusal judged below the version, and one
 match of the call's end. The binary hands that function to the worker's activities, so the match
 stays where the command's lines stand and is not written twice. Where the command ends at 0 the move
-is `accepted`, at 1 `refused` and at 3 of unknown end. A move of unknown end reports nothing: the
+is `accepted`, at 1 `refused` and at 3 of unknown end; so it is at 1 where, behind a replayed
+refusal, the version or the further id's outcome was not read. A move of unknown end reports nothing: the
 engine ends its one attempt at 15 seconds, the call's own bound, and the record names it again, so
 no wait of the runtime's own paces a repeat. The driver sends no query for a refused move and no
 second move while one is unsettled; it settles as the record's entry says.
@@ -24,12 +25,13 @@ lays the same bytes. A file that stands with those bytes counts as laid, which a
 laying twice relies on; other bytes end it for good. The two files take the modes that the worker's
 umask leaves: the lead's entry keeps no limits' file whose bits it could lend. An ask that is still
 tried as its lead retires is cancelled, and the retirement is laid once the ask has ended, so no
-ask appears behind it but by a try that outlasts a turn of the history, and a lead's directory that
+ask appears behind it in one run. The layings of one lead, also those of two runs, take turns under a
+lock of its directory, and no ask is laid where `retire.md` stands: a lead's directory that
 holds `retire.md` is a retired lead's, whatever else stands in it or comes to stand in it.
 
 At most 1,000 items run at once, half of the 2,000 pending activities past which the pinned server
 fails a workflow task at every try; the record names the others again at each end. One task begins at
-most 1 MiB of their names and paths, moves ahead of layings, since the server takes no message above
+most 1 MiB of their names and paths as JSON, moves ahead of layings, since the server takes no message above
 4 MiB and ends a run whose completion it refuses for its size; the next task begins more. A run's first
 task reads the record at its own time, with its events, ahead of any start, so a carried move whose
 limits or whose duty has gone since the turn is not sent.
@@ -54,7 +56,8 @@ something, until a build with it serves the run again. The carried form stays at
 
 `answer --lead <k> --as <name>` sends the adapter's answer as a signal, `answer`, and ends at 0 once
 the server took it. It refuses a name that no transfer takes ahead of any connection, so no name of
-unbounded length stands on the record as refused.
+unbounded length comes to the record by the command; the record's own bound on a refused name that
+reaches it by another road is a later change.
 
 **Reason:** D2, D4 and D6 of the specification of scaling (issue #73) with points 14, 17, 19, 20 and
 27 of its comments, and issue #111. Every wait and retry is the engine's; delivery completes
