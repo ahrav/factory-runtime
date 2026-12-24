@@ -53,6 +53,9 @@ pub struct State {
     /// Each join whose own revision holds back a release of the channel, with the sentence on it.
     #[serde(default)]
     pub held: BTreeMap<String, String>,
+    /// What the last look at such a release was of, so that no pass brings the same one again.
+    #[serde(default)]
+    pub judged: BTreeMap<String, (String, String)>,
     /// The last revision of each join that the channel has a copy of.
     #[serde(default)]
     pub sent: BTreeMap<String, String>,
@@ -202,19 +205,19 @@ fn take(
             return Ok(());
         }
     }
+    let mut own = None;
     if let Some(seen) = observed(top, &key_of(join))? {
         let revised = seen.exercised.is_some_and(|g| g % STEP != 0);
         let digest = seen.exercised_digest.unwrap_or_default();
         if revised && !parcel.holds.contains(&digest) {
-            let short = &digest[..digest.len().min(12)];
-            state.held.insert(
-                part,
-                format!(
-                    "Release {release} waits: it does not state that it holds this campaign's own \
-                     revision {short}"
-                ),
-            );
-            return Ok(());
+            let look = format!("{}/{digest}", parcel.archive);
+            if let Some((last, why)) = state.judged.get(&part) {
+                if *last == look {
+                    state.held.insert(part, why.clone());
+                    return Ok(());
+                }
+            }
+            own = Some((digest, look));
         }
     }
     let tree = config
@@ -223,9 +226,62 @@ fn take(
         .at(format!("release {release} did not arrive"))?;
     let mut description = parcel.release.clone();
     description.generation = release * STEP;
+    if let Some((digest, look)) = own {
+        let why = match carried(top, join, &parcel, &tree, &digest)? {
+            Ok(false) => None,
+            Ok(true) => {
+                // The joined tree is the campaign's own revision of the new release.
+                description.generation += 1;
+                description.digest = bundle::digest(&tree).at(tree.display())?;
+                None
+            }
+            Err(why) => Some(why),
+        };
+        if let Some(why) = why {
+            files::remove(&tree)?;
+            let short = &digest[..digest.len().min(12)];
+            let why = format!(
+                "Release {release} waits: it does not state that it holds this campaign's own \
+                 revision {short}, {why}"
+            );
+            state.judged.insert(part.clone(), (look, why.clone()));
+            state.held.insert(part, why);
+            return Ok(());
+        }
+    }
+    state.judged.remove(&part);
     let told = enter(top, join, &tree, &description);
     files::remove(&tree)?;
     told
+}
+
+// Brings the campaign's own revision DIGEST forward into TREE, or says why it cannot.
+fn carried(
+    top: &Top,
+    join: &Join,
+    parcel: &Parcel,
+    tree: &Path,
+    digest: &str,
+) -> Res<Result<bool, String>> {
+    let releases = top.store(&join.campaign, &join.kit).join("releases");
+    let before: Vec<_> = parcel
+        .holds
+        .iter()
+        .map(|held| releases.join(held))
+        .collect();
+    let before: Vec<_> = before.into_iter().filter(|tree| tree.is_dir()).collect();
+    if before.is_empty() && !parcel.holds.is_empty() {
+        return Ok(Err(
+            "and the revision that it names stands here no more".into()
+        ));
+    }
+    // The record of the lay says what the campaign changed in the release.
+    let laid = lay::record(top, join)?.is_some_and(|held| held.digest == digest);
+    if before.is_empty() && !laid {
+        return Ok(Err("which stands in no directory of the campaign".into()));
+    }
+    let joined = lay::carry(top, join, tree, &releases.join(digest), &before)?;
+    Ok(joined.map_err(|both| format!("and both changed {}", lay::list(&both))))
 }
 
 fn enter(top: &Top, join: &Join, tree: &Path, description: &Release) -> Res<()> {
@@ -567,6 +623,7 @@ pub fn pass(top: &Top) -> Res<()> {
     });
     state.held.retain(|part, _| parts.contains(part));
     state.sent.retain(|part, _| parts.contains(part));
+    state.judged.retain(|part, _| parts.contains(part));
     let mut newest = Newest::new();
     let read = older(&state.read_at, READ_EVERY);
     if read {

@@ -295,7 +295,7 @@ fn undo(dir: &Path, places: &Places) -> Res<()> {
     files::remove(&places.back)
 }
 
-fn list(paths: &[String]) -> String {
+pub fn list(paths: &[String]) -> String {
     let named = paths
         .iter()
         .take(NAMED)
@@ -629,10 +629,13 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
     let mut own = BTreeMap::new();
     if !generation.is_multiple_of(STEP) {
         own = held.own;
-        for path in held.files.keys().chain(new.keys()) {
-            let before = held.files.get(path);
-            if before != new.get(path) {
-                own.entry(path.clone()).or_insert(before.cloned());
+        // Between two releases the other changes are the release's and not the campaign's.
+        if held.generation / STEP == generation / STEP {
+            for path in held.files.keys().chain(new.keys()) {
+                let before = held.files.get(path);
+                if before != new.get(path) {
+                    own.entry(path.clone()).or_insert(before.cloned());
+                }
             }
         }
         own.retain(|path, before| before.as_ref() != new.get(path));
@@ -650,6 +653,89 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
     files::remove(&places.journal)?;
     files::remove(&places.back)?;
     Ok(Lay::Done)
+}
+
+/// Joins into TREE, a release, the changes of the campaign's own revision that stands at NOW and that
+/// the release does not state that it holds. BEFORE are the trees of the earlier revisions that it
+/// does. Path by path, a file that the campaign changed and the release left as it was stays the
+/// campaign's. The answer is whether TREE changed, or the files that both changed.
+pub fn carry(
+    top: &Top,
+    join: &Join,
+    tree: &Path,
+    now: &Path,
+    before: &[PathBuf],
+) -> Res<Result<bool, Vec<String>>> {
+    let read = |root: &Path| {
+        let mut found = BTreeMap::new();
+        walk(root, "", &mut found).map(|()| found)
+    };
+    let (new, own) = (read(tree)?, read(now)?);
+    let differ = |base: &BTreeMap<String, Entry>| {
+        let paths: BTreeSet<_> = base.keys().chain(new.keys()).collect();
+        paths
+            .into_iter()
+            .filter(|path| base.get(*path) != new.get(*path))
+            .count()
+    };
+    let mut bases = before
+        .iter()
+        .map(|root| read(root))
+        .collect::<Res<Vec<_>>>()?;
+    // The release was made from the one that it is nearest to.
+    bases.sort_by_key(differ);
+    let base = match bases.into_iter().next() {
+        Some(base) => base,
+        // It names none, so it was made from the release that the revision is of.
+        None => {
+            let mut base = own.clone();
+            let held = record(top, join)?.unwrap_or_default();
+            for (path, entry) in held.own {
+                match entry {
+                    Some(entry) => base.insert(path, entry),
+                    None => base.remove(&path),
+                };
+            }
+            base
+        }
+    };
+    let paths: BTreeSet<_> = own.keys().chain(base.keys()).collect();
+    let (mut mine, mut both) = (Vec::new(), Vec::new());
+    for path in paths {
+        let (now, was, to) = (own.get(path), base.get(path), new.get(path));
+        if now == was || now == to {
+            continue;
+        }
+        if to == was {
+            mine.push((path, now));
+        } else if !join.renewed.contains(path) {
+            both.push(path.clone());
+        }
+    }
+    if !both.is_empty() {
+        return Ok(Err(both));
+    }
+    if mine.is_empty() {
+        return Ok(Ok(false));
+    }
+    for (path, entry) in mine {
+        let to = tree.join(path);
+        match entry {
+            None => files::remove(&to)?,
+            Some(Entry(_, program)) => {
+                files::directory(to.parent().unwrap_or(tree))?;
+                let bytes = fs::read(now.join(path)).at(path)?;
+                files::write(&to, &bytes, if *program { 0o755 } else { 0o644 })?;
+            }
+        }
+    }
+    if join.renew.is_some() {
+        let renew = top.checks(&join.campaign, &join.kit).join("renew");
+        if let Some(why) = ask(&renew, tree, (now, 0), &top.scratch(), AFTER)? {
+            return Err(format!("the campaign's `renew` ended with {why}"));
+        }
+    }
+    Ok(Ok(true))
 }
 
 /// Notes a lay that did not happen, with its first time and its count.

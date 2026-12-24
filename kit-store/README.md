@@ -52,6 +52,7 @@ seven days. End those jobs ahead of `remove`, which keeps nothing.
 | `ready` | The campaign's test of whether a lay would cut something in hand. While it fails, the lay waits, and each pass asks again. A wait of more than a day is a fault in `status`. |
 | `after` | The campaign's test behind each lay in `tree`. Its failure takes the lay back. |
 | `revise_after_minutes` | The campaign's changes in `tree` become its own revision once they have read the same this long. |
+| `renewed`, `renew` | Files that follow from the others, such as a list of digests, and the campaign's program that writes them anew. It runs in a tree that joins a release with the campaign's own changes, and `TREE` is the campaign's last revision. |
 
 A test runs in an empty directory with `TREE`, `CAMPAIGN` and `GENERATION` set, and the kit's checks
 have 45 seconds together. `ready` and `after` run in the campaign's directory with `TREE` and `GENERATION`
@@ -99,9 +100,17 @@ this by itself. A revision passes the same checks as a release, and
 the campaign stays on the last good one where it fails them.
 
 No release takes a revision away unseen. The store sends each revision to `revisions/` in the channel. The
-publisher joins it into the next release and names its digest behind the words of `ship`. Until a release
-names it, that release waits, and `status` says so. The name is the publisher's word that the release holds
-the change. For a kit that `tree` lays, the store tests the plain error alone: where a file of the release is as it
+publisher joins it into the next release and names its digest behind the words of `ship`. The name is the
+publisher's word that the release holds the change.
+
+A release that does not name the newest revision takes it along where the two change different files. The
+store joins them path by path: a file that the campaign changed and the release left as it was stays the
+campaign's, and every other file is the release's. It compares with the earlier revision that the release
+names, or, where it names none, with the release that the revision is of. The joined tree is the campaign's
+own first revision of the new release, and it passes the same checks as any other. Where both changed one
+file, the release waits, and `status` names the file. A file in `renewed` is written anew in place of that.
+
+For a kit that `tree` lays, the store tests the plain error alone: where a file of the release is as it
 was ahead of the campaign's change, no file is laid and `status` names it. It cannot judge a joined text. A
 wrong word there costs the campaign that change; the channel keeps the revision. To drop a change on purpose, the
 campaign puts the earlier file back by its own hand.

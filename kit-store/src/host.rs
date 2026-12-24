@@ -82,9 +82,17 @@ pub struct Join {
     /// The campaign's changes in `tree` become its own revision once they have rested this long.
     #[serde(default)]
     pub revise_after_minutes: Option<u64>,
+    /// Files of the release that follow from its others, such as a list of digests, and the campaign's
+    /// program that writes them anew in a tree that joins a release with the campaign's own changes.
+    #[serde(default)]
+    pub renewed: BTreeSet<String>,
+    #[serde(default)]
+    pub renew: Option<PathBuf>,
 }
 
-const FIELDS: [&str; 11] = [
+const FIELDS: [&str; 13] = [
+    "renewed",
+    "renew",
     "ready",
     "revise_after_minutes",
     "campaign",
@@ -104,6 +112,7 @@ struct Asked {
     tests: BTreeMap<String, Vec<u8>>,
     after: Option<Vec<u8>>,
     ready: Option<Vec<u8>>,
+    renew: Option<Vec<u8>>,
 }
 
 impl Asked {
@@ -183,8 +192,14 @@ impl Asked {
         } else if join.after.is_some()
             || join.ready.is_some()
             || join.revise_after_minutes.is_some()
+            || join.renew.is_some()
         {
-            return Err("`ready`, `after` and `revise_after_minutes` need a `tree`".into());
+            return Err(
+                "`ready`, `after`, `renew` and `revise_after_minutes` need a `tree`".into(),
+            );
+        }
+        if join.renew.is_some() == join.renewed.is_empty() {
+            return Err("`renew` and `renewed` stand together".into());
         }
         let base = file.parent().unwrap_or(Path::new("."));
         let read = |path: &PathBuf| fs::read(base.join(path)).at(base.join(path).display());
@@ -197,11 +212,13 @@ impl Asked {
         }
         let after = join.after.as_ref().map(read).transpose()?;
         let ready = join.ready.as_ref().map(read).transpose()?;
+        let renew = join.renew.as_ref().map(read).transpose()?;
         Ok(Asked {
             join,
             tests,
             after,
             ready,
+            renew,
         })
     }
 }
@@ -389,7 +406,11 @@ fn subscribe(top: &Top, asked: &Asked) -> Res<()> {
     }
     files::remove(&own)?;
     fs::rename(&new, &own).at(own.display())?;
-    for (name, text) in [("after", &asked.after), ("ready", &asked.ready)] {
+    for (name, text) in [
+        ("after", &asked.after),
+        ("ready", &asked.ready),
+        ("renew", &asked.renew),
+    ] {
         if let Some(text) = text {
             files::write(&checks.join(name), text, 0o700)?;
         }

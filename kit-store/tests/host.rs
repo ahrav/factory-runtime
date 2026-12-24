@@ -1061,6 +1061,11 @@ impl Whole {
     }
 
     fn ship(&self, files: &[(&str, &str)]) {
+        self.ship_on(files, &[]);
+    }
+
+    /// Ships a release that states that it holds the revisions HOLDS.
+    fn ship_on(&self, files: &[(&str, &str)], holds: &[&str]) {
         let tree = self
             .host
             .dir
@@ -1082,8 +1087,21 @@ impl Whole {
             "v1",
             tree.to_str().unwrap(),
             "reads",
+            "made",
         ];
-        self.host.ok(&words);
+        self.host.ok(&[&words[..], holds].concat());
+    }
+
+    /// Makes what stands in the campaign's directory its own revision, and returns its digest.
+    fn revise(&self) -> String {
+        self.host.top(&["revise", "whole", "camp"], 0);
+        self.revision()
+    }
+
+    fn revision(&self) -> String {
+        let record = self.host.dir.join("store/lays/whole.camp.json");
+        let held: Value = serde_json::from_slice(&fs::read(record).unwrap()).unwrap();
+        held["digest"].as_str().unwrap().to_owned()
     }
 }
 
@@ -2716,4 +2734,130 @@ fn the_late_write_of_a_killed_ship_leaves_the_newest_release_as_it_is() {
     fs::write(root.join("gate"), "").unwrap();
     wait_for("landed");
     assert_eq!(newest(), 3);
+}
+
+#[test]
+fn a_release_carries_the_campaigns_own_changes_forward_where_it_leaves_their_files() {
+    let whole = Whole::new();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.ship(&[lead, tick, ("a", "1"), ("b", "1"), ("c", "1")]);
+    whole.host.pass();
+    fs::write(whole.at("a"), "mine").unwrap();
+    fs::remove_file(whole.at("c")).unwrap();
+    fs::write(whole.at("new"), "the campaign's state").unwrap();
+    whole.revise();
+    // Its publisher knows of no revision.
+    whole.ship(&[lead, tick, ("a", "1"), ("b", "2"), ("c", "1"), ("d", "2")]);
+    let said = whole.host.pass();
+    assert!(
+        said.contains("holds release 2 in this campaign's own revision 1"),
+        "{said}"
+    );
+    let all = |paths: [&str; 5]| paths.map(|path| whole.read(path));
+    let paths = ["a", "b", "c", "d", "new"];
+    assert_eq!(
+        all(paths),
+        ["mine", "2", "absent", "2", "the campaign's state"]
+    );
+    // The file that both change stops the next one, by its name.
+    whole.ship(&[lead, tick, ("a", "3"), ("b", "3"), ("c", "1"), ("d", "3")]);
+    let said = whole.host.pass();
+    assert!(said.contains("Release 3 waits"), "{said}");
+    assert!(said.contains("and both changed a\n"), "{said}");
+    assert_eq!(
+        all(paths),
+        ["mine", "2", "absent", "2", "the campaign's state"]
+    );
+    assert!(whole.host.pass().contains("and both changed a\n"));
+    // The campaign's change counts through the release that carried it, so none takes it back unseen.
+    let held = whole.revision();
+    let files = [lead, tick, ("a", "1"), ("b", "4"), ("d", "4")];
+    whole.ship_on(&files, &[&held]);
+    let said = whole.host.pass();
+    assert!(
+        said.contains("takes the campaign's change away from a"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_release_made_from_an_earlier_revision_takes_the_later_changes_along() {
+    let whole = Whole::new();
+    let tick = ("ops/tick", TICK);
+    whole.ship(&[
+        ("LEAD.md", "read this\n"),
+        tick,
+        ("a", "1"),
+        ("b", "1"),
+        ("c", "1"),
+    ]);
+    whole.host.pass();
+    fs::write(whole.at("LEAD.md"), "repaired here\n").unwrap();
+    fs::write(whole.at("a"), "2").unwrap();
+    let first = whole.revise();
+    // Behind the publisher's copy the campaign takes one change back and makes another.
+    fs::write(whole.at("a"), "1").unwrap();
+    fs::write(whole.at("b"), "mine").unwrap();
+    fs::write(whole.at("c"), "the same repair").unwrap();
+    whole.revise();
+    let files = [
+        ("LEAD.md", "repaired there\n"),
+        tick,
+        ("a", "2"),
+        ("b", "1"),
+        ("c", "the same repair"),
+    ];
+    whole.ship_on(&files, &[&first]);
+    let said = whole.host.pass();
+    assert!(
+        said.contains("holds release 2 in this campaign's own revision 1"),
+        "{said}"
+    );
+    let all = ["LEAD.md", "a", "b"].map(|path| whole.read(path));
+    assert_eq!(all, ["repaired there\n", "1", "mine"]);
+}
+
+#[test]
+fn a_file_that_follows_from_the_others_is_written_anew_for_the_joined_tree() {
+    let whole = Whole::new();
+    let list =
+        "find . -type f ! -name SUMS ! -path './.kit/*' | LC_ALL=C sort | xargs cksum > SUMS && grep -q campaign \"$TREE/SUMS\"";
+    script(&whole.host.dir.join("renew.sh"), list);
+    let file = whole.host.dir.join("whole.json");
+    let mut join: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    join["renewed"] = json!(["SUMS"]);
+    fs::write(&file, join.to_string()).unwrap();
+    let said = whole.host.top(&["join", &whole.host.path("whole.json")], 1);
+    assert!(said.contains("stand together"), "{said}");
+    join["renew"] = "renew.sh".into();
+    fs::write(&file, join.to_string()).unwrap();
+    whole.host.top(&["join", &whole.host.path("whole.json")], 0);
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.ship(&[lead, tick, ("a", "1"), ("SUMS", "of release 1\n")]);
+    whole.host.pass();
+    fs::write(whole.at("a"), "mine").unwrap();
+    fs::write(whole.at("SUMS"), "of the campaign\n").unwrap();
+    whole.revise();
+    whole.ship(&[
+        ("LEAD.md", "read that\n"),
+        tick,
+        ("a", "1"),
+        ("SUMS", "of release 2\n"),
+    ]);
+    let said = whole.host.pass();
+    assert!(
+        said.contains("holds release 2 in this campaign's own revision 1"),
+        "{said}"
+    );
+    // cksum of "read that\n", "mine" and the tick, by the coreutils program and no code of the store.
+    let sum = |path: &str| {
+        let out = Command::new("cksum")
+            .arg(path)
+            .current_dir(whole.at(""))
+            .output();
+        text(&out.unwrap().stdout)
+    };
+    let wanted = ["./LEAD.md", "./a", "./ops/tick"].map(sum).join("\n");
+    assert_eq!(whole.read("SUMS").trim(), wanted);
+    assert_eq!(whole.read("a"), "mine");
 }
