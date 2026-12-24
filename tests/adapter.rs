@@ -1,0 +1,1294 @@
+//! The workshop adapter, `adapter/workshop.sh`, on made-up factories. The plain cases hand it a
+//! stand-in for the runtime, a script that records each call, and run it under `sh` and under each
+//! shell of another family that stands on the `PATH`; the two cases marked `#[ignore]` hand it the
+//! build under test, on the stack that `./check.sh` starts. Each expectation is written by hand
+//! from the contract of the release `v0.1.0`, `docs/contract/v0.md` at that tag, and from the
+//! statuses that the script's head states.
+
+mod common;
+mod support;
+
+use common::{example, tree, TempDir};
+use factory_runtime::update::Request;
+use rustix::process::{kill_process_group, Pid, Signal};
+use serde_json::{json, Value};
+use std::fs;
+use std::os::unix::fs::{symlink, MetadataExt};
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+/// The shells the plain cases run under, each with the arguments that make it read `sh`'s language.
+const SHELLS: [(&str, &[&str]); 4] = [
+    ("sh", &[]),
+    ("dash", &[]),
+    ("ksh", &[]),
+    ("zsh", &["--emulate", "sh"]),
+];
+const ID: &str = "report-7";
+const CHANGE: &str = "Show the count of builds that passed this week";
+/// The answer line of the owner's instruction, and the call that brings it.
+const LINE: &str = "factory-runtime answer --request report-7 --as ada --authority 1\n";
+const CALL: &str = "answer --request report-7 --as ada --authority 1\n";
+
+/// A made-up factory in a directory of its own, the shell its case runs the adapter under, and the
+/// text of the adapter it runs. Its table holds a second duty whose name is the same number as the
+/// first's, and a column that no profile names.
+struct Shop {
+    dir: TempDir,
+    shell: (&'static str, &'static [&'static str]),
+}
+
+/// How one run of the adapter ended: its status, its standard output and its standard error.
+type End = (i32, String, String);
+
+/// The `PATH` of the cases' own run.
+fn search_path() -> String {
+    std::env::var("PATH").expect("a PATH of UTF-8 text stands")
+}
+
+/// Runs the case on a fresh factory under each shell that stands.
+fn under_each_shell(case: impl Fn(&Shop)) {
+    let dirs = search_path();
+    let stands = |name: &str| std::env::split_paths(&dirs).any(|dir| dir.join(name).is_file());
+    // The first shell has to stand, so that no case passes with nothing run.
+    let runs = |name: &str| name == SHELLS[0].0 || stands(name);
+    for shell in SHELLS.into_iter().filter(|(name, _)| runs(name)) {
+        println!("under {}", shell.0);
+        case(&Shop::new(shell));
+    }
+}
+
+impl Shop {
+    fn new(shell: (&'static str, &'static [&'static str])) -> Shop {
+        let dir = TempDir::new();
+        let shop = Shop { dir, shell };
+        for place in ["places/ada", "places/lin"] {
+            fs::create_dir_all(shop.path(place)).expect("make a place");
+        }
+        shop.write(
+            "duties.tsv",
+            &format!(
+                "check\towed\tholder\tnext\toutcome\n\
+                 look\t1e1\tdeputy\treporter\tAnother change\n\
+                 read\t10\treporter\tdeputy\t{CHANGE}\n"
+            ),
+        );
+        shop.write(
+            "holders.tsv",
+            "holder\trole\nlin\tdeputy\nada\treporter\nkai\tlead\n",
+        );
+        shop.stand_in("");
+        shop
+    }
+
+    /// A path of the factory, resolved as the adapter prints it.
+    fn path(&self, name: &str) -> PathBuf {
+        let root = fs::canonicalize(self.dir.path()).expect("the directory resolves");
+        root.join(name)
+    }
+
+    fn write(&self, name: &str, text: &str) {
+        self.dir.write(name, text);
+    }
+
+    fn read(&self, name: &str) -> String {
+        fs::read_to_string(self.path(name)).unwrap_or_else(|e| panic!("{name}: {e}"))
+    }
+
+    /// Lays a stand-in for the runtime that records its words and then runs `behavior`, and the
+    /// profile that names it.
+    fn stand_in(&self, behavior: &str) {
+        let calls = self.path("calls");
+        let record = format!("printf '%s\\n' \"$*\" >>'{}'", calls.display());
+        self.program("runtime", &format!("{record}\n{behavior}"));
+        self.profile(|_| {});
+    }
+
+    /// Lays a program of the shell. A process of its own writes it, so that no case that starts a
+    /// process meanwhile holds it open for a write when the adapter runs it.
+    fn program(&self, name: &str, body: &str) {
+        let laid = Command::new("sh")
+            .args([
+                "-c",
+                "printf '#!/bin/sh\\n%s\\n' \"$1\" >\"$0\" && chmod +x \"$0\"",
+            ])
+            .args([self.path(name).as_os_str(), body.as_ref()])
+            .status();
+        assert!(laid.expect("sh runs").success());
+    }
+
+    /// Runs the adapter with `body` in the place of the program `tool`, whose own `PATH` is the
+    /// cases'.
+    fn run_with(&self, tool: &str, body: &str, words: &[&str]) -> End {
+        let real = search_path();
+        fs::create_dir_all(self.path("tools")).expect("make a directory");
+        self.program(&format!("tools/{tool}"), &format!("PATH='{real}'\n{body}"));
+        let path = format!("{}:{real}", self.path("tools").display());
+        self.run_on(&path, &tree().join("adapter/workshop.sh"), words)
+    }
+
+    /// Writes the factory's profile for the runtime that stands, with `edit` made to it.
+    fn profile(&self, edit: impl Fn(&mut Value)) {
+        let mut profile = json!({
+            "profile": 0,
+            "runtime": {
+                "binary": "runtime", "release": "v0.1.0", "sha256": sum(&self.path("runtime"))
+            },
+            "table": {
+                "file": "duties.tsv", "responsibility": "owed", "role": "holder",
+                "successor": "next", "change": "outcome"
+            },
+            "holders": {"file": "holders.tsv", "role": "role", "holder": "holder"},
+            "scope": "reports",
+            "target": "board",
+            "duty_deadline_seconds": 20,
+            "deadline_seconds": 120,
+            "places": "places",
+            "work": "work"
+        });
+        edit(&mut profile);
+        self.write("profile.json", &profile.to_string());
+    }
+
+    /// Runs the adapter with `words`, a run that has not ended at 20 seconds ending at 124.
+    fn run(&self, words: &[&str]) -> End {
+        self.run_text(&tree().join("adapter/workshop.sh"), words)
+    }
+
+    fn run_text(&self, adapter: &Path, words: &[&str]) -> End {
+        self.run_on(&search_path(), adapter, words)
+    }
+
+    /// Runs the text `adapter` with `path` as its `PATH`.
+    fn run_on(&self, path: &str, adapter: &Path, words: &[&str]) -> End {
+        let output = Command::new("timeout")
+            .args(["-k", "1", "20", self.shell.0])
+            .args(self.shell.1)
+            .arg(adapter)
+            .args(words)
+            .current_dir(self.path(""))
+            .env_clear()
+            .env("PATH", path)
+            .output()
+            .expect("timeout runs");
+        let text = |bytes| String::from_utf8(bytes).expect("the adapter prints UTF-8");
+        let status = output.status.code().expect("the adapter ends by no signal");
+        (status, text(output.stdout), text(output.stderr))
+    }
+
+    /// The words that run the adapter under the case's shell, for a text of the shell.
+    fn command(&self) -> String {
+        let adapter = tree().join("adapter/workshop.sh");
+        format!(
+            "{} {} '{}'",
+            self.shell.0,
+            self.shell.1.join(" "),
+            adapter.display()
+        )
+    }
+
+    fn start(&self) -> End {
+        self.run(&["start", "profile.json", "10", ID])
+    }
+
+    fn deliver(&self) -> End {
+        self.run(&["deliver", "profile.json", ID])
+    }
+
+    fn bring(&self) -> End {
+        self.run(&["bring", "profile.json", ID])
+    }
+
+    /// The calls that the stand-in recorded so far, which are then forgotten.
+    fn calls(&self) -> String {
+        let calls = standing(fs::read_to_string(self.path("calls"))).unwrap_or_default();
+        standing(fs::remove_file(self.path("calls")));
+        calls
+    }
+
+    /// Starts the update and lays the owner's instruction, as the runtime does.
+    fn started(&self) {
+        assert_eq!(self.start().0, 0);
+        self.calls();
+        self.lay("ada", 1);
+    }
+
+    /// Lays the instruction of `name` under version `n` where part 4 of the contract has it.
+    fn lay(&self, name: &str, n: u8) {
+        let laid = format!("work/{ID}/run/assignments/{name}");
+        fs::create_dir_all(self.path(&laid)).expect("make the assignment's directory");
+        self.write(&format!("{laid}/{ID}.md"), &instruction(name, n));
+    }
+
+    /// The entries of a directory of the factory in order, none where it does not stand.
+    fn names(&self, dir: &str) -> Vec<String> {
+        let entries = standing(fs::read_dir(self.path(dir))).into_iter().flatten();
+        let mut names: Vec<String> = entries
+            .map(|entry| entry.expect("an entry").file_name())
+            .map(|name| name.into_string().expect("a UTF-8 name"))
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// The receipts of the update's deliveries, or of the answers brought.
+    fn receipts(&self, kind: &str) -> Vec<String> {
+        self.names(&format!("work/{ID}/{kind}"))
+    }
+}
+
+/// The instruction of part 4 of the contract, for the shop's request.
+fn instruction(name: &str, n: u8) -> String {
+    format!(
+        "# Assignment\n\n\
+         You own the dashboard update of request {ID}. Answer once you take the duty; the update \
+         goes on behind your answer.\n\n\
+         - request: {ID}\n- change: {CHANGE}\n- authority: {n}\n\n\
+         The answer:\n\n    \
+         factory-runtime answer --request {ID} --as {name} --authority {n}\n"
+    )
+}
+
+/// What a look at a path found, or nothing where nothing stands; another error fails the case.
+fn standing<T>(look: std::io::Result<T>) -> Option<T> {
+    match look {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        look => Some(look.expect("the look fails by absence alone")),
+    }
+}
+
+/// The sha256 of a file, as `sha256sum` prints it.
+fn sum(file: &Path) -> String {
+    let output = Command::new("sha256sum").arg(file).output();
+    let text = String::from_utf8(output.expect("sha256sum runs").stdout).expect("a sum");
+    text.split(' ').next().expect("a sum").to_owned()
+}
+
+/// Holds a run to `status`, to nothing on its standard output, and to one line of the adapter's
+/// own on its standard error that holds each of `words`.
+fn refused(end: &End, status: i32, words: &[&str]) {
+    let (ended, output, errors) = end;
+    assert_eq!((*ended, output.as_str()), (status, ""), "{errors}");
+    assert_eq!(errors.matches('\n').count(), 1, "{errors}");
+    assert!(errors.starts_with("workshop.sh: "), "{errors}");
+    for word in words {
+        assert!(errors.contains(word), "{word}: {errors}");
+    }
+}
+
+/// The request holds the duty's own line of the table, the holders that the holders' file gives its
+/// two roles, and the pair of deadlines that the profile gives this duty by its name. Rejects a
+/// cell of another column or line, a compare of cells as numbers, under which the table holds two
+/// lines of the duty, and the pair of every duty.
+#[test]
+fn start_writes_the_request_of_the_dutys_own_line() {
+    under_each_shell(|shop| {
+        shop.profile(|profile| {
+            let own = json!({"duty_deadline_seconds": 30, "deadline_seconds": 90});
+            profile["deadlines"] = json!({"10": own});
+        });
+        // A link of the factory's own, which the request names as the profile does.
+        symlink("wall", shop.path("board")).expect("lay a link");
+        assert_eq!(shop.start(), (0, String::new(), String::new()));
+        let file = shop.path("work/report-7/request.json");
+        // The file's own text: the reader resolves the result's path.
+        let text: Value =
+            serde_json::from_str(&shop.read("work/report-7/request.json")).expect("JSON");
+        assert_eq!(text["result"], "run/result.json");
+        let request = Request::read(&file).expect("the runtime's reader takes the request");
+        assert_eq!(request.id(), "report-7");
+        assert_eq!(request.scope(), "reports");
+        assert_eq!(request.responsibility(), "10");
+        assert_eq!(request.target(), shop.path("board"));
+        assert_eq!(request.change(), CHANGE);
+        let pair = request.pair().expect("the request names its pair");
+        assert_eq!(
+            (pair.owner.as_str(), pair.successor.as_str()),
+            ("ada", "lin")
+        );
+        assert_eq!(request.duty_deadline_seconds(), 30);
+        assert_eq!(request.deadline_seconds(), 90);
+        assert_eq!(request.result(), shop.path("work/report-7/run/result.json"));
+        assert_eq!(shop.calls(), format!("request {}\n", file.display()));
+        assert_eq!(shop.names("work/report-7"), ["request.json"]);
+        // The first duty has no pair of its own there, and takes the profile's two figures.
+        assert_eq!(shop.run(&["start", "profile.json", "1e1", "look-1"]).0, 0);
+        let request = Request::read(&shop.path("work/look-1/request.json")).expect("it reads");
+        assert_eq!(request.duty_deadline_seconds(), 20);
+        assert_eq!(request.deadline_seconds(), 120);
+    });
+}
+
+/// Under another release and under another sum each command ends ahead of every act, with an update
+/// under way whose instruction waits for its delivery and whose answer waits to be brought, also
+/// where the profile holds another field that is refused; a release of two lines is no release.
+/// Rejects a pin that `start` alone checks, a release that is compared by its first letters alone,
+/// and a profile's form that is held ahead of its release or of its binary's sum.
+#[test]
+fn no_command_acts_on_a_runtime_that_is_not_the_pins() {
+    under_each_shell(|shop| {
+        assert_eq!(
+            shop.run(&["version"]),
+            (
+                0,
+                "workshop.sh: version 0.1.0, pinned to the release v0.1.0 with its contract's \
+                 version 0\n"
+                    .to_owned(),
+                String::new()
+            )
+        );
+        let stated = "1".repeat(64);
+        let held = sum(&shop.path("runtime"));
+        let faults: [(&str, &str, [&str; 2]); 4] = [
+            ("release", "v0.2.0", ["v0.2.0", "v0.1.0"]),
+            ("release", "v0.1.01", ["v0.1.01", "to v0.1.0\n"]),
+            ("sha256", &stated, [&stated, &held]),
+            ("release", "v0.1.0\n", ["`runtime.release`", "no text"]),
+        ];
+        for (field, value, words) in faults {
+            // Also a profile that holds an unknown field.
+            for other_form in [false, true] {
+                shop.profile(|profile| {
+                    profile["runtime"][field] = json!(value);
+                    if other_form {
+                        profile["lanes"] = json!(3);
+                    }
+                });
+                for end in [shop.start(), shop.deliver(), shop.bring()] {
+                    refused(&end, 3, &words);
+                    assert_eq!(shop.calls(), "");
+                    assert!(!shop.path("work").exists());
+                    assert!(shop.names("places/ada").is_empty());
+                    assert!(shop.names("places/lin").is_empty());
+                }
+            }
+        }
+
+        shop.profile(|_| {});
+        shop.started();
+        assert_eq!(shop.deliver().0, 0);
+        fs::remove_file(shop.path("work/report-7/delivered/ada.1")).expect("a receipt stood");
+        fs::remove_file(shop.path("places/ada/report-7.1.md")).expect("a copy stood");
+        for (field, value, words) in faults {
+            shop.profile(|profile| profile["runtime"][field] = json!(value));
+            refused(&shop.deliver(), 3, &words);
+            assert!(shop.names("places/ada").is_empty());
+            assert!(shop.receipts("delivered").is_empty());
+        }
+        shop.profile(|_| {});
+        assert_eq!(shop.deliver().0, 0);
+        shop.write("places/ada/report-7.1.answer", LINE);
+        for (field, value, words) in faults {
+            shop.profile(|profile| profile["runtime"][field] = json!(value));
+            refused(&shop.bring(), 3, &words);
+        }
+        assert_eq!(shop.calls(), "");
+        assert!(shop.receipts("brought").is_empty());
+    });
+}
+
+/// A `PATH` that finds a tool in the working directory is refused by each command, with a holder's
+/// program under the name of a tool in its place and an update whose instruction waits there.
+/// Rejects an adapter that runs a holder's program as the factory's user.
+#[test]
+fn no_command_looks_its_tools_up_in_a_holders_place() {
+    under_each_shell(|shop| {
+        shop.started();
+        shop.write("places/ada/report-7.1.answer", LINE);
+        let ran = format!(": >'{}'", shop.path("ran").display());
+        shop.program("places/ada/rm", &ran);
+        let (real, adapter) = (search_path(), tree().join("adapter/workshop.sh"));
+        for path in [
+            format!(":{real}"),
+            format!("{real}:"),
+            format!("/made-up::{real}"),
+            format!("./tools:{real}"),
+        ] {
+            for words in [
+                &["start", "profile.json", "10", ID][..],
+                &["deliver", "profile.json", ID],
+                &["bring", "profile.json", ID],
+            ] {
+                refused(&shop.run_on(&path, &adapter, words), 3, &["PATH"]);
+            }
+        }
+        assert!(!shop.path("ran").exists());
+        assert_eq!(shop.names("places/ada"), ["report-7.1.answer", "rm"]);
+        assert_eq!(shop.calls(), "");
+    });
+}
+
+/// Each refusal of `start` names what it refuses, and no call, no work directory stands behind it.
+#[test]
+fn start_refuses_a_duty_a_holder_a_profile_an_id_and_places_ahead_of_an_act() {
+    under_each_shell(|shop| {
+        let holds = |end: End, words: &[&str]| {
+            refused(&end, 3, words);
+            assert_eq!(shop.calls(), "");
+            assert!(!shop.path("work").exists() && !shop.path("x").exists());
+        };
+        holds(
+            shop.run(&["start", "profile.json", "11", ID]),
+            &["duties.tsv", "11"],
+        );
+        let long = "a".repeat(201);
+        for id in ["../x", "", &long] {
+            holds(
+                shop.run(&["start", "profile.json", "10", id]),
+                &["the id", id],
+            );
+        }
+        let outside = [
+            ("kai\tdeputy\n", ["holders.tsv", "reporter"]),
+            (
+                "lin\tdeputy\nada\treporter\nkai\treporter\n",
+                ["2 lines", "reporter"],
+            ),
+            ("lin\tdeputy\n../ada\treporter\n", ["the holder", "../ada"]),
+        ];
+        for (lines, words) in outside {
+            shop.write("holders.tsv", &format!("holder\trole\n{lines}"));
+            holds(shop.start(), &words);
+        }
+        // A duty with no successor and a duty with no change, beside a person who holds no role; and
+        // a change in another encoding, whose third letter is no UTF-8 text.
+        let duties = shop.read("duties.tsv");
+        shop.write("holders.tsv", "holder\trole\nkai\t\nada\treporter\n");
+        shop.write("duties.tsv", &duties.replace("\tdeputy\tShow", "\t\tShow"));
+        holds(shop.start(), &["nothing under next", "10"]);
+        shop.write("holders.tsv", "holder\trole\nlin\tdeputy\nada\treporter\n");
+        // By hand: the line's own words and its line feed take 53 bytes and the longest authority
+        // 18, so 185 letters of an id and a holder's name reach 256 bytes, and one more passes them.
+        shop.write("duties.tsv", &duties);
+        let near = "a".repeat(182);
+        let over = shop.run(&["start", "profile.json", "10", &format!("{near}a")]);
+        holds(over, &["ada", "257 bytes", "256"]);
+        shop.write("holders.tsv", "holder\trole\nlind\tdeputy\nada\treporter\n");
+        let over = shop.run(&["start", "profile.json", "10", &near]);
+        holds(over, &["lind", "257 bytes", "256"]);
+        shop.write("holders.tsv", "holder\trole\nlin\tdeputy\nada\treporter\n");
+        assert_eq!(shop.run(&["start", "profile.json", "10", &near]).0, 0);
+        shop.calls();
+        fs::remove_dir_all(shop.path("work")).expect("the work directory goes");
+        shop.write("duties.tsv", &duties.replace(CHANGE, ""));
+        holds(shop.start(), &["nothing under outcome", "10"]);
+        let mut latin = duties.replace(CHANGE, "Pr@fung").into_bytes();
+        latin
+            .iter_mut()
+            .filter(|b| **b == b'@')
+            .for_each(|b| *b = 0xfc);
+        fs::write(shop.path("duties.tsv"), latin).expect("write the table");
+        holds(shop.start(), &["outcome", "UTF-8"]);
+        shop.write("duties.tsv", &duties);
+
+        type Edit = fn(&mut Value);
+        let edits: [(Edit, &str); 11] = [
+            (|p| p["work"] = json!("work\n"), "`work`"),
+            (|p| p["table"]["role"] = json!("a\u{1b}b"), "`table.role`"),
+            (|p| p["deadlines"] = json!({"1\n": {}}), "`deadlines`"),
+            (|p| p["profile"] = json!(1), "`profile`"),
+            (
+                |p| drop(p.as_object_mut().map(|p| p.remove("places"))),
+                "`places`",
+            ),
+            (
+                |p| drop(p["table"].as_object_mut().map(|t| t.remove("change"))),
+                "`table.change`",
+            ),
+            (|p| p["runtime"]["note"] = json!("x"), "\"runtime.note\""),
+            (
+                |p| p["deadline_seconds"] = json!("120"),
+                "`deadline_seconds`",
+            ),
+            (
+                |p| p["deadlines"] = json!({"10": {"deadline_seconds": 9}}),
+                "`deadlines.10.duty_deadline_seconds`",
+            ),
+            (|p| p["holders"]["holder"] = json!("name"), "column name"),
+            (|p| p["scope"] = json!(""), "`scope`"),
+        ];
+        for (edit, word) in edits {
+            shop.profile(edit);
+            holds(shop.start(), &[word]);
+        }
+        shop.profile(|_| {});
+        fs::create_dir(shop.path("own\n")).expect("make a directory");
+        fs::rename(shop.path("profile.json"), shop.path("own\n/profile.json")).expect("it moves");
+        holds(
+            shop.run(&["start", "own\n/profile.json", "10", ID]),
+            &["line feed"],
+        );
+
+        // By hand: the places inside the work directory, the work directory, the target and the
+        // profile's own directory inside the places, the first of them through a link; and the root,
+        // which holds every path, as the places and as the work directory.
+        symlink(shop.path("places"), shop.path("spot")).expect("lay a link");
+        let inside: [(Edit, &str); 6] = [
+            (|p| p["places"] = json!("/"), "`places`, /\n"),
+            (|p| p["work"] = json!("/"), "`work`, /\n"),
+            (|p| p["places"] = json!("work/places"), "`places`"),
+            (|p| p["work"] = json!("spot/ada/work"), "`work`"),
+            (|p| p["target"] = json!("places/ada/board"), "`target`"),
+            (
+                |p| {
+                    p["places"] = json!("..");
+                    p["work"] = json!("/made-up/work");
+                    p["target"] = json!("/made-up/board");
+                },
+                "the profile's directory",
+            ),
+        ];
+        for (edit, word) in inside {
+            shop.profile(edit);
+            holds(shop.start(), &[word, "lies inside"]);
+        }
+        assert!(shop.names("places/ada").is_empty());
+        // A copy of each file that the profile names, inside the places and named through the link.
+        for (at, name) in [
+            ("/runtime/binary", "runtime"),
+            ("/table/file", "duties.tsv"),
+            ("/holders/file", "holders.tsv"),
+        ] {
+            fs::copy(shop.path(name), shop.path("places").join(name)).expect(name);
+            shop.profile(|p| *p.pointer_mut(at).expect(at) = json!(format!("spot/{name}")));
+            holds(shop.start(), &[&at[1..].replace('/', "."), "lies inside"]);
+        }
+        shop.profile(|_| {});
+        fs::rename(shop.path("profile.json"), shop.path("places/profile.json")).expect("it moves");
+        symlink("places/profile.json", shop.path("profile.json")).expect("lay a link");
+        holds(shop.start(), &["the profile's own file", "lies inside"]);
+        fs::remove_file(shop.path("profile.json")).expect("the link goes");
+        // A holder's link that leads out of the places again.
+        symlink("..", shop.path("places/out")).expect("lay a link");
+        for (at, name) in [
+            ("/target", "board"),
+            ("/work", "work"),
+            ("/runtime/binary", "runtime"),
+            ("/table/file", "duties.tsv"),
+            ("/holders/file", "holders.tsv"),
+        ] {
+            shop.profile(|p| *p.pointer_mut(at).expect(at) = json!(format!("spot/out/{name}")));
+            let field = format!("the field `{}`", at[1..].replace('/', "."));
+            holds(shop.start(), &[&field, "inside the field `places`"]);
+        }
+        shop.profile(|_| {});
+        for own in [
+            "places/out/profile.json",
+            &shop.path("spot/out/profile.json").display().to_string(),
+        ] {
+            let end = shop.run(&["start", own, "10", ID]);
+            holds(end, &["the profile's own file", "the field `places`"]);
+        }
+        // By hand: a directory beside the places whose name begins with theirs lies in none of them.
+        shop.profile(|p| {
+            p["work"] = json!("places.work");
+            p["target"] = json!("places.board");
+        });
+        assert_eq!(shop.start(), (0, String::new(), String::new()));
+        assert_eq!(shop.names("places.work/report-7"), ["request.json"]);
+    });
+}
+
+/// A table and a holders' file that are replaced while `start` runs, here by the first run of
+/// `awk`, give a request of the edition that stood at the start. Rejects a read for each cell.
+#[test]
+fn start_takes_every_cell_from_one_read_of_each_file() {
+    under_each_shell(|shop| {
+        let edit = "sed -i 's/Show the/Hide the/' duties.tsv\nsed -i 's/ada/kai/' holders.tsv";
+        let words = ["start", "profile.json", "10", ID];
+        let end = shop.run_with("awk", &format!("{edit}\nexec awk \"$@\""), &words);
+        assert_eq!(end, (0, String::new(), String::new()));
+        assert!(shop.read("duties.tsv").contains("Hide the"));
+        let request = Request::read(&shop.path("work/report-7/request.json")).expect("it reads");
+        assert_eq!(request.change(), CHANGE);
+        assert_eq!(request.pair().expect("a pair").owner, "ada");
+    });
+}
+
+/// The runtime's own line and status of a refusal stand ahead of the adapter's.
+#[test]
+fn a_refusal_of_the_runtime_ends_start_at_1_behind_its_own_line() {
+    under_each_shell(|shop| {
+        shop.stand_in("echo 'factory-runtime: field `change`' >&2; exit 4");
+        let errors = "factory-runtime: field `change`\n\
+                      workshop.sh: the runtime's request ended at status 4\n";
+        assert_eq!(shop.start(), (1, String::new(), errors.to_owned()));
+    });
+}
+
+/// In a holder's place a delivery follows no link and replaces nothing that stands: each entry
+/// laid there stays as it was, and only an equal copy counts as delivered.
+#[test]
+fn a_delivery_follows_no_link_and_replaces_nothing_in_a_place() {
+    under_each_shell(|shop| {
+        shop.started();
+        let copy = "places/ada/report-7.1.md";
+        let passed = |words: &[&str]| {
+            refused(&shop.deliver(), 3, words);
+            assert!(shop.receipts("delivered").is_empty());
+        };
+        fs::remove_dir(shop.path("places/ada")).expect("the place goes");
+        passed(&["places/ada"]);
+        symlink(shop.path("places/lin"), shop.path("places/ada")).expect("lay a link");
+        passed(&["places/ada"]);
+        assert!(shop.names("places/lin").is_empty());
+        fs::remove_file(shop.path("places/ada")).expect("the link goes");
+        // A link to a directory whose name is the place's with a line feed behind it.
+        fs::create_dir(shop.path("places/ada\n")).expect("make a directory");
+        symlink("ada\n", shop.path("places/ada")).expect("lay a link");
+        passed(&["places/ada"]);
+        assert!(shop.names("places/ada\n").is_empty());
+        fs::remove_file(shop.path("places/ada")).expect("the link goes");
+        fs::create_dir(shop.path("places/ada")).expect("make the place");
+
+        // The link's target holds the very bytes of the instruction, and is no copy in the place.
+        shop.write("outside", &instruction("ada", 1));
+        symlink(shop.path("outside"), shop.path(copy)).expect("lay a link");
+        passed(&["report-7.1.md"]);
+        shop.write("outside", "As it was.\n");
+        passed(&["report-7.1.md"]);
+        assert_eq!(shop.read("outside"), "As it was.\n");
+        assert_eq!(shop.names("places/ada"), ["report-7.1.md"]);
+        assert!(shop.path(copy).is_symlink());
+        fs::remove_file(shop.path(copy)).expect("the link goes");
+        symlink(shop.path("absent"), shop.path(copy)).expect("lay a link");
+        passed(&["report-7.1.md"]);
+        assert!(!shop.path("absent").exists());
+        fs::remove_file(shop.path(copy)).expect("the link goes");
+        shop.write(copy, "The holder's own words.\n");
+        passed(&["report-7.1.md"]);
+        assert_eq!(shop.read(copy), "The holder's own words.\n");
+        // The instruction with one byte behind it, and with its last byte gone.
+        let whole = instruction("ada", 1);
+        for other in [format!("{whole}\n"), whole[..whole.len() - 1].to_owned()] {
+            shop.write(copy, &other);
+            passed(&["report-7.1.md"]);
+            assert_eq!(shop.read(copy), other);
+        }
+
+        // A copy that a killed run left with no receipt.
+        shop.write(copy, &instruction("ada", 1));
+        let stood = fs::metadata(shop.path(copy)).expect("the copy").ino();
+        let line = format!("workshop.sh: delivered {}\n", shop.path(copy).display());
+        assert_eq!(shop.deliver(), (0, line, String::new()));
+        assert_eq!(shop.receipts("delivered"), ["ada.1"]);
+        assert_eq!(
+            fs::metadata(shop.path(copy)).expect("the copy").ino(),
+            stood
+        );
+    });
+}
+
+/// A link and a FIFO at the run's own staging name stay as they were, unwritten and unremoved, and
+/// the place is passed over; a wrapper that becomes the adapter, and so keeps its process id, lays
+/// them. The next run, of another id, delivers. Rejects a removal of a name that the run did not
+/// make.
+#[test]
+fn a_delivery_passes_over_a_place_whose_staging_name_stands() {
+    under_each_shell(|shop| {
+        shop.started();
+        shop.write("outside", "As it was.\n");
+        for lay in ["ln -s ../../outside", "mkfifo"] {
+            let name = "places/ada/.report-7.1.md.$$.staging";
+            let text = format!("{lay} \"{name}\"\nexec {} \"$@\"\n", shop.command());
+            shop.write("behind.sh", &text);
+            let words = ["deliver", "profile.json", ID];
+            let end = shop.run_text(&shop.path("behind.sh"), &words);
+            refused(&end, 3, &["places/ada/.report-7.1.md.", ".staging stands"]);
+            assert_eq!(
+                shop.names("places/ada").len(),
+                1,
+                "{lay}: the entry stays alone"
+            );
+            assert_eq!(shop.read("outside"), "As it was.\n");
+            assert!(shop.receipts("delivered").is_empty());
+            fs::remove_dir_all(shop.path("places/ada")).expect("the place goes");
+            fs::create_dir(shop.path("places/ada")).expect("make the place");
+        }
+        assert_eq!(shop.deliver().0, 0);
+        assert_eq!(shop.names("places/ada"), ["report-7.1.md"]);
+        assert_eq!(shop.read("places/ada/report-7.1.md"), instruction("ada", 1));
+    });
+}
+
+/// A factory whose umask closes its files to others delivers a copy that a holder of another user
+/// can read, and writes its own files as that umask has them. Rejects a copy whose mode is the
+/// umask's, which counts as delivered and which its holder cannot open.
+#[test]
+fn a_delivered_copy_can_be_read_by_its_holder_under_a_closed_umask() {
+    under_each_shell(|shop| {
+        shop.started();
+        let text = format!("umask 077\nexec {} \"$@\"\n", shop.command());
+        shop.write("closed.sh", &text);
+        let words = ["deliver", "profile.json", ID];
+        assert_eq!(shop.run_text(&shop.path("closed.sh"), &words).0, 0);
+        let mode = |name: &str| fs::metadata(shop.path(name)).expect(name).mode() & 0o777;
+        assert_eq!(mode("places/ada/report-7.1.md"), 0o644);
+        assert_eq!(mode("work/report-7/delivered/ada.1"), 0o600);
+    });
+}
+
+/// Two deliveries of one instruction that overlap at the staging step, each run's tools held where
+/// the other's step falls. In the first schedule the second run stands ahead of its create while
+/// the first links, and is through it when the first removes its staging name; in the second the
+/// first run stands ahead of its link while the second is killed behind its create. Rejects one
+/// staging name for both, under which the first leaves no copy and the second an empty one with a
+/// receipt.
+#[test]
+fn two_deliveries_at_once_leave_one_whole_copy() {
+    under_each_shell(|shop| {
+        shop.started();
+        let real = search_path();
+        let tool = |run: &str, name: &str, body: &str| {
+            fs::create_dir_all(shop.path(run)).expect("make a directory");
+            let wait = "until_stands() { until [ -e \"$at/$1\" ]; do sleep 0.01; done; }";
+            let head = format!("PATH='{real}' at='{}'", shop.path("").display());
+            shop.program(&format!("{run}/{name}"), &format!("{head}\n{wait}\n{body}"));
+        };
+        let path = |run: &str| format!("{}:{real}", shop.path(run).display());
+        let deliver = format!("{} deliver \"$at/profile.json\" {ID}", shop.command());
+        let words = ["deliver", "profile.json", ID];
+        let adapter = tree().join("adapter/workshop.sh");
+        let whole = || {
+            assert_eq!(shop.read("places/ada/report-7.1.md"), instruction("ada", 1));
+            assert_eq!(shop.receipts("delivered"), ["ada.1"]);
+        };
+
+        let second = format!("PATH='{}' {deliver} >\"$at/second\" 2>&1", path("two"));
+        let link = format!(
+            "{{ {second}; echo $? >\"$at/ended\"; }} &\nuntil_stands creates\n\
+             ln \"$@\"; end=$?; : >\"$at/linked\"; exit $end"
+        );
+        tool("one", "ln", &link);
+        let remove = "[ -e \"$at/linked\" ] || exec rm \"$@\"\nuntil_stands created\n\
+                      rm \"$@\"; : >\"$at/removed\"";
+        tool("one", "rm", remove);
+        let create = "case $* in *of=.report*) ;; *) exec dd \"$@\" ;; esac\n: >\"$at/creates\"\n\
+                      until_stands linked\ndd \"$@\"; end=$?; : >\"$at/created\"; exit $end";
+        tool("two", "dd", create);
+        tool("two", "ln", "until_stands removed\nexec ln \"$@\"");
+        let (end, _, errors) = shop.run_on(&path("one"), &adapter, &words);
+        let until = Instant::now() + Duration::from_secs(20);
+        while fs::read_to_string(shop.path("ended")).map_or(true, |text| text.is_empty()) {
+            assert!(Instant::now() < until, "the second run did not end");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!((end, errors.as_str()), (0, ""));
+        assert_eq!(shop.read("ended"), "0\n", "{}", shop.read("second"));
+        whole();
+        assert_eq!(shop.names("places/ada"), ["report-7.1.md"]);
+
+        fs::remove_file(shop.path("places/ada/report-7.1.md")).expect("the copy goes");
+        fs::remove_file(shop.path("work/report-7/delivered/ada.1")).expect("it stood");
+        let killed = format!(
+            "PATH='{}' setsid -w {deliver} >\"$at/second\" 2>&1",
+            path("killed")
+        );
+        tool("held", "ln", &format!("{killed}\nexec ln \"$@\""));
+        let empty = "case $* in *of=.report*) dd \"$@\" if=/dev/null; kill -KILL 0 ;; esac\n\
+                     exec dd \"$@\"";
+        tool("killed", "dd", empty);
+        assert_eq!(shop.run_on(&path("held"), &adapter, &words).0, 0);
+        whole();
+        assert_eq!(
+            shop.names("places/ada").len(),
+            2,
+            "the killed run's name stays"
+        );
+    });
+}
+
+/// A standing copy whose read fails is not delivered, a copy whose write fails leaves no name in
+/// the place, and an answer file of which one read gives a part alone is read whole: a `dd` that
+/// ends above 0 behind the last byte, one that may write one block of 512 or of 1,024 bytes to its
+/// staging name, and one that gives the answer line alone of a longer file where the adapter does
+/// not ask for a full block.
+#[test]
+fn a_failed_read_and_a_short_one_count_for_nothing() {
+    under_each_shell(|shop| {
+        shop.started();
+        // The file's limit is below the instruction's 2,000 letters and above the line of `dd`,
+        // which a shell may keep in a file, and the signal of the limit is ignored, so the write
+        // fails behind its create.
+        let laid = "work/report-7/run/assignments/ada/report-7.md";
+        let long = instruction("ada", 1).replace(CHANGE, &"a".repeat(2000));
+        shop.write(laid, &long);
+        let full = "case $* in *of=.report*) trap '' XFSZ; ulimit -f 1 ;; esac\nexec dd \"$@\"";
+        let end = shop.run_with("dd", full, &["deliver", "profile.json", ID]);
+        refused(&end, 3, &["report-7.1.md", "cannot be written"]);
+        assert!(shop.names("places/ada").is_empty());
+        assert!(shop.receipts("delivered").is_empty());
+        shop.lay("ada", 1);
+        shop.write("places/ada/report-7.1.md", &instruction("ada", 1));
+        let failed = "case $* in *if=report-7.1.md*) dd \"$@\"; exit 1 ;; esac\nexec dd \"$@\"";
+        let end = shop.run_with("dd", failed, &["deliver", "profile.json", ID]);
+        refused(&end, 3, &["report-7.1.md"]);
+        assert!(shop.receipts("delivered").is_empty());
+        assert_eq!(shop.deliver().0, 0);
+
+        shop.write("places/ada/report-7.1.answer", &format!("{LINE}not yet\n"));
+        let short = format!(
+            "case $* in *fullblock*) ;; *) set -- \"$@\" bs={} ;; esac\nexec dd \"$@\"",
+            LINE.len()
+        );
+        let end = shop.run_with("dd", &short, &["bring", "profile.json", ID]);
+        refused(&end, 4, &["report-7.1.answer", "the answer line"]);
+        assert_eq!(shop.calls(), "");
+    });
+}
+
+/// An entry of a holder's place that is swapped behind the adapter's test of its kind, here by the
+/// `dd` that reads it, is read as bytes, through no link and with no wait: a link to a file that
+/// holds the very bytes and a FIFO, each in the place of a standing copy with no receipt and in the
+/// place of an answer. Rejects a read that leaves the kind to the test ahead of it.
+#[test]
+fn an_entry_swapped_behind_its_test_is_read_through_no_link_and_with_no_wait() {
+    under_each_shell(|shop| {
+        shop.started();
+        let swapped = |name: &str, lay: &str| {
+            format!("case $* in *if={name}*) rm {name}; {lay} {name} ;; esac\nexec dd \"$@\"")
+        };
+        let copy = "places/ada/report-7.1.md";
+        shop.write("outside", &instruction("ada", 1));
+        for lay in ["ln -s ../../outside", "mkfifo"] {
+            shop.write(copy, &instruction("ada", 1));
+            let dd = swapped("report-7.1.md", lay);
+            let end = shop.run_with("dd", &dd, &["deliver", "profile.json", ID]);
+            refused(&end, 3, &["report-7.1.md", "another entry"]);
+            assert!(shop.receipts("delivered").is_empty(), "{lay}");
+            fs::remove_file(shop.path(copy)).expect("the entry goes");
+        }
+        assert_eq!(shop.deliver().0, 0);
+
+        let answer = "places/ada/report-7.1.answer";
+        shop.write("outside", LINE);
+        for (lay, cause) in [
+            ("ln -s ../../outside", "cannot be read"),
+            ("mkfifo", "the answer line"),
+        ] {
+            shop.write(answer, LINE);
+            let dd = swapped("report-7.1.answer", lay);
+            let end = shop.run_with("dd", &dd, &["bring", "profile.json", ID]);
+            refused(&end, 4, &["report-7.1.answer", cause]);
+            assert_eq!(shop.calls(), "", "{lay}");
+            assert!(shop.receipts("brought").is_empty(), "{lay}");
+            fs::remove_file(shop.path(answer)).expect("the entry goes");
+        }
+    });
+}
+
+/// Behind a handoff the runtime leaves the owner's instruction beside the successor's, and one run
+/// carries the successor's alone; behind a transfer to a third name it carries neither, and where
+/// an instruction of the request states no authority it carries none.
+#[test]
+fn a_delivery_carries_the_instruction_of_the_highest_version_alone() {
+    under_each_shell(|shop| {
+        shop.started();
+        shop.lay("lin", 2);
+        assert_eq!(shop.deliver().0, 0);
+        assert!(shop.names("places/ada").is_empty());
+        assert_eq!(shop.names("places/lin"), ["report-7.2.md"]);
+        assert_eq!(shop.read("places/lin/report-7.2.md"), instruction("lin", 2));
+        assert_eq!(shop.receipts("delivered"), ["lin.2"]);
+        shop.lay("kai", 10);
+        shop.lay("ada", 9);
+        assert_eq!(shop.deliver(), (0, String::new(), String::new()));
+        assert!(shop.names("places/ada").is_empty());
+        let laid = "work/report-7/run/assignments/kai/report-7.md";
+        let text = instruction("kai", 10).replace("- authority: 10\n", "- authority: ten\n");
+        shop.write(laid, &text);
+        refused(&shop.deliver(), 3, &["kai", "authority"]);
+        assert!(shop.names("places/ada").is_empty());
+        assert_eq!(shop.calls(), "");
+        // A change that ends as the authority's item does: the item is read at its line's start.
+        shop.lay("kai", 10);
+        let text = instruction("lin", 11).replace(CHANGE, "Count each - authority: 12");
+        shop.write("work/report-7/run/assignments/lin/report-7.md", &text);
+        assert_eq!(shop.deliver().0, 0);
+        assert_eq!(
+            shop.names("places/lin"),
+            ["report-7.11.md", "report-7.2.md"]
+        );
+        assert_eq!(shop.read("places/lin/report-7.11.md"), text);
+        // Each laid instruction stands as the runtime laid it.
+        let laid = shop.read("work/report-7/run/assignments/ada/report-7.md");
+        assert_eq!(laid, instruction("ada", 9));
+    });
+}
+
+/// Each entry of a holder's place that is no answer of its own is passed over with a line that
+/// names it and the cause, and brings nothing. Rejects an adapter that reads through a link, that
+/// waits at a FIFO, that cuts a longer file to its bound, that takes another holder's line, and
+/// one that takes the delivered instruction for an answer.
+#[test]
+fn only_the_holders_own_plain_answer_line_is_brought() {
+    under_each_shell(|shop| {
+        shop.started();
+        let answer = "places/ada/report-7.1.answer";
+        shop.write(answer, LINE);
+        assert_eq!(shop.bring(), (0, String::new(), String::new()));
+        assert_eq!(
+            shop.calls(),
+            "",
+            "an answer to an instruction that was not delivered"
+        );
+        fs::remove_file(shop.path(answer)).expect("the answer goes");
+        assert_eq!(shop.deliver().0, 0);
+        assert_eq!(shop.bring(), (0, String::new(), String::new()));
+
+        shop.write("outside", LINE);
+        let long = format!("{LINE}{}", "\n".repeat(257 - LINE.len()));
+        let named = LINE.replace("ada", "lin");
+        let stale = LINE.replace("--authority 1", "--authority 2");
+        let entries: [(&str, &str, &str); 8] = [
+            ("ln -s ../../outside \"$0\"", "", "link"),
+            ("mkfifo \"$0\"", "", "no regular file"),
+            ("mkdir \"$0\"", "", "no regular file"),
+            ("printf %s \"$1\" >\"$0\"", &long, "more than 256 bytes"),
+            ("printf %s \"$1\" >\"$0\"", &named, "the answer line"),
+            ("printf %s \"$1\" >\"$0\"", &stale, "the answer line"),
+            (
+                "printf %s \"$1\" >\"$0\"",
+                LINE.trim_end(),
+                "the answer line",
+            ),
+            ("cp report-7.1.md \"$0\"", "", "report-7.1.answer"),
+        ];
+        for (lay, text, cause) in entries {
+            let laid = Command::new("sh")
+                .args(["-c", lay, "report-7.1.answer", text])
+                .current_dir(shop.path("places/ada"))
+                .status();
+            assert!(laid.expect("sh runs").success(), "{lay}");
+            refused(&shop.bring(), 4, &["report-7.1.answer", cause]);
+            assert_eq!(shop.calls(), "", "{lay}");
+            assert!(shop.receipts("brought").is_empty(), "{lay}");
+            let gone = Command::new("rm").arg("-r").arg(shop.path(answer)).status();
+            assert!(gone.expect("rm runs").success());
+        }
+
+        // The owner's entry is passed over, and the successor's answer is brought by the same run.
+        shop.lay("lin", 2);
+        assert_eq!(shop.deliver().0, 0);
+        shop.write(answer, "yes\n");
+        let line = "factory-runtime answer --request report-7 --as lin --authority 2\n";
+        shop.write("places/lin/report-7.2.answer", line);
+        assert_eq!(shop.bring().0, 4);
+        assert_eq!(
+            shop.calls(),
+            "answer --request report-7 --as lin --authority 2\n"
+        );
+        assert_eq!(shop.receipts("brought"), ["lin.2"]);
+        shop.write(answer, LINE);
+        assert_eq!(shop.bring().0, 0);
+        assert_eq!(shop.calls(), CALL);
+        assert_eq!(shop.receipts("brought"), ["ada.1", "lin.2"]);
+    });
+}
+
+/// Each command again over the same files, the holder having taken its copy away between two
+/// deliveries: one request file, one copy and one call of `answer`, whose line names the request,
+/// the holder and the version. A second `start` reaches the runtime, whose refusal it is, and one
+/// of another change does not.
+#[test]
+fn a_second_run_of_each_command_does_nothing_twice() {
+    under_each_shell(|shop| {
+        shop.started();
+        let file = "work/report-7/request.json";
+        let (text, stood) = (shop.read(file), fs::metadata(shop.path(file)));
+        assert_eq!(shop.start().0, 0);
+        assert_eq!(
+            fs::metadata(shop.path(file)).unwrap().ino(),
+            stood.unwrap().ino()
+        );
+        let request = format!("request {}\n", shop.path(file).display());
+        assert_eq!(shop.calls(), request, "the second start's own call");
+        let duties = shop.read("duties.tsv");
+        shop.write("duties.tsv", &duties.replace(CHANGE, "Show nothing"));
+        refused(&shop.start(), 3, &["request.json"]);
+        assert_eq!((shop.read(file), shop.calls()), (text, String::new()));
+
+        assert_eq!(shop.deliver().0, 0);
+        fs::remove_file(shop.path("places/ada/report-7.1.md")).expect("the copy stood");
+        assert_eq!(shop.deliver(), (0, String::new(), String::new()));
+        assert!(shop.names("places/ada").is_empty());
+        shop.write("places/ada/report-7.1.answer", LINE);
+        let line =
+            "workshop.sh: brought the answer of ada to the request report-7 under authority 1\n";
+        assert_eq!(shop.bring(), (0, line.to_owned(), String::new()));
+        assert_eq!(shop.bring(), (0, String::new(), String::new()));
+        assert_eq!(shop.calls(), CALL);
+    });
+}
+
+/// A call of `answer` that does not end is ended at the bound that the script's head states, here
+/// a copy of the script whose bound reads one second and whose kill follows two seconds behind it,
+/// and one that ends above 0 ends the run: each leaves no receipt, so the next run sends the answer
+/// again. A call that ignores the bound's first signal is killed, and its line names the bound too.
+/// The call runs outside the places. Rejects a call from the holder's place, where the adapter
+/// stands when it has read the answer.
+#[test]
+fn an_answer_that_fails_or_does_not_end_leaves_no_receipt() {
+    under_each_shell(|shop| {
+        shop.started();
+        assert_eq!(shop.deliver().0, 0);
+        shop.write("places/ada/report-7.1.answer", LINE);
+        let text = fs::read_to_string(tree().join("adapter/workshop.sh")).expect("the adapter");
+        let bounds = "\nANSWER_SECONDS=30\nKILL_SECONDS=5\n";
+        assert_eq!(text.matches(bounds).count(), 1);
+        let text = text.replace(bounds, "\nANSWER_SECONDS=1\nKILL_SECONDS=2\n");
+        shop.write("bounded.sh", &text);
+        shop.stand_in("exec sleep 60");
+        let end = shop.run_text(&shop.path("bounded.sh"), &["bring", "profile.json", ID]);
+        refused(&end, 1, &["answer", "TERM at 1 seconds", "KILL 2 seconds"]);
+        // The shell may say on a line of its own that the bound's process was killed.
+        shop.stand_in("trap '' TERM\nexec sleep 60");
+        let end = shop.run_text(&shop.path("bounded.sh"), &["bring", "profile.json", ID]);
+        let line = "its bound, TERM at 1 seconds and KILL 2 seconds behind it\n";
+        assert_eq!((end.0, end.1.as_str()), (1, ""), "{}", end.2);
+        assert!(end.2.ends_with(line), "{}", end.2);
+        shop.stand_in("exit 7");
+        refused(&shop.bring(), 1, &["answer", "status 7"]);
+        assert!(shop.receipts("brought").is_empty());
+        // The runtime works in no directory that a holder writes in, the places among them.
+        shop.stand_in(&format!("pwd -P >'{}'", shop.path("where").display()));
+        assert_eq!(shop.bring().0, 0);
+        assert_eq!(shop.receipts("brought"), ["ada.1"]);
+        assert_eq!(shop.calls(), CALL.repeat(4));
+        let at = shop.read("where");
+        assert!(!Path::new(&at).starts_with(shop.path("places")), "{at}");
+    });
+}
+
+/// An entry at the result's path ends the update for the adapter, whatever the entry holds.
+#[test]
+fn an_update_that_ended_is_delivered_and_brought_nothing() {
+    under_each_shell(|shop| {
+        shop.started();
+        assert_eq!(shop.deliver().0, 0);
+        shop.write("places/ada/report-7.1.answer", LINE);
+        shop.lay("lin", 2);
+        shop.write("work/report-7/run/result.json", "no result\n");
+        for end in [shop.deliver(), shop.bring()] {
+            let line = "workshop.sh: the update report-7 has ended; nothing is left to do\n";
+            assert_eq!(end, (0, line.to_owned(), String::new()));
+        }
+        assert!(shop.names("places/lin").is_empty());
+        assert_eq!(shop.calls(), "");
+    });
+}
+
+/// A child of a stack case, the leader of a process group that ends with it. Once the child is
+/// reaped its number can name another group, so nothing is signalled then.
+struct Group {
+    child: Child,
+    reaped: bool,
+}
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        if !self.reaped {
+            let _ = kill_process_group(Pid::from_child(&self.child), Signal::KILL);
+            let _ = self.child.wait();
+        }
+    }
+}
+
+/// The made-up factory of `adapter/example` with the build under test as its runtime, in a
+/// namespace of its own whose worker runs the reference client's two scripts.
+struct Factory {
+    _worker: Group,
+    shop: Shop,
+    namespace: String,
+}
+
+impl Factory {
+    async fn new(case: &str, edit: impl Fn(&mut Value)) -> Factory {
+        let shop = Shop {
+            dir: TempDir::new(),
+            shell: SHELLS[0],
+        };
+        for dir in ["board", "places/ada", "places/lin"] {
+            fs::create_dir_all(shop.path(dir)).expect("make a directory");
+        }
+        for name in [
+            "profile.json",
+            "duties.tsv",
+            "holders.tsv",
+            "board/dashboard.md",
+        ] {
+            fs::copy(tree().join("adapter/example").join(name), shop.path(name)).expect(name);
+        }
+        for name in ["apply.sh", "verify.sh"] {
+            fs::copy(example(name), shop.path(name)).expect(name);
+        }
+        let runtime = env!("CARGO_BIN_EXE_factory-runtime");
+        let mut profile = serde_json::from_str(&shop.read("profile.json")).expect("a profile");
+        edit(&mut profile);
+        profile["runtime"]["binary"] = json!(runtime);
+        profile["runtime"]["sha256"] = json!(sum(Path::new(runtime)));
+        shop.write("profile.json", &profile.to_string());
+        let namespace = support::namespace(case);
+        support::client(&namespace).await;
+        let mut worker = Command::new(runtime);
+        worker.args([
+            "worker",
+            "--apply",
+            "sh apply.sh",
+            "--verify",
+            "sh verify.sh",
+        ]);
+        let worker = group(worker.current_dir(shop.path("")), &namespace);
+        Factory {
+            _worker: worker,
+            shop,
+            namespace,
+        }
+    }
+
+    fn adapter(&self, words: &[&str]) -> Command {
+        let mut command = Command::new("sh");
+        command.arg(tree().join("adapter/workshop.sh")).args(words);
+        command.current_dir(self.shop.path(""));
+        command
+    }
+
+    /// Runs the adapter once in the case's namespace, prints how it ended and returns its status.
+    fn run(&self, words: &[&str]) -> i32 {
+        let mut command = self.adapter(words);
+        let output = command.env("TEMPORAL_NAMESPACE", &self.namespace).output();
+        let output = output.expect("sh runs");
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        let (out, errors) = (text(&output.stdout), text(&output.stderr));
+        let status = output.status.code().expect("the adapter ends by no signal");
+        println!("{words:?}: {status}\n{out}{errors}");
+        status
+    }
+
+    /// Delivers until `file` stands in the factory, each run at status 0 and with a `bring` at
+    /// status 0 behind it, and fails the case at `until`.
+    fn delivered(&self, id: &str, file: &str, until: Instant) {
+        while !self.shop.path(file).exists() {
+            assert!(Instant::now() < until, "{file} is not there in time");
+            std::thread::sleep(Duration::from_millis(200));
+            assert_eq!(self.run(&["deliver", "profile.json", id]), 0);
+            assert_eq!(self.run(&["bring", "profile.json", id]), 0);
+        }
+    }
+
+    /// The result of the update `id`.
+    fn result(&self, id: &str) -> Value {
+        let text = self.shop.read(&format!("work/{id}/run/result.json"));
+        serde_json::from_str(&text).expect("the result is JSON")
+    }
+}
+
+fn group(command: &mut Command, namespace: &str) -> Group {
+    command.env("TEMPORAL_NAMESPACE", namespace);
+    let child = command.stdin(Stdio::null()).process_group(0).spawn();
+    Group {
+        child: child.expect("the process starts"),
+        reaped: false,
+    }
+}
+
+/// Waits for `start` to end and returns its status, and fails the case at `until`.
+fn ended(start: &mut Group, until: Instant) -> Option<i32> {
+    loop {
+        if let Some(status) = start.child.try_wait().expect("look at the process") {
+            start.reaped = true;
+            return status.code();
+        }
+        assert!(Instant::now() < until, "the update did not end in time");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// The whole path: from the made-up table, holders' file and profile to `completed`, behind the
+/// answer file that the owner copies out of its delivered instruction; and each command once more
+/// behind the end, which leaves the one result as it was.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn an_update_runs_from_the_table_to_completed_behind_the_owners_own_answer() {
+    let id = "workshop-1";
+    let factory = Factory::new(id, |_| {}).await;
+    let shop = &factory.shop;
+    let start = ["start", "profile.json", "build-report", id];
+    // The profile's deadline of the request, with ten seconds for the reply behind it.
+    let until = Instant::now() + Duration::from_secs(130);
+    let mut started = group(&mut factory.adapter(&start), &factory.namespace);
+    let copy = "places/ada/workshop-1.1.md";
+    while !shop.path("work/workshop-1/request.json").exists() {
+        assert!(Instant::now() < until, "no request was written");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    factory.delivered(id, copy, until);
+    assert_eq!(shop.read("board/dashboard.md"), "# Dashboard\n");
+    let line = "factory-runtime answer --request workshop-1 --as ada --authority 1\n";
+    assert!(shop.read(copy).ends_with(&format!("\n    {line}")));
+    shop.write("places/ada/workshop-1.1.answer", line);
+    assert_eq!(factory.run(&["bring", "profile.json", id]), 0);
+    assert_eq!(ended(&mut started, until), Some(0));
+    let result = factory.result(id);
+    assert_eq!(result["outcome"], "completed", "{result}");
+    assert_eq!(result["answered_by"], "ada", "{result}");
+    let board =
+        "# Dashboard\n- Show the count of builds that passed this week (request workshop-1)\n";
+    assert_eq!(shop.read("board/dashboard.md"), board);
+
+    assert_eq!(factory.run(&start), 1);
+    assert_eq!(factory.run(&["deliver", "profile.json", id]), 0);
+    assert_eq!(factory.run(&["bring", "profile.json", id]), 0);
+    assert_eq!(factory.result(id), result);
+    assert_eq!(shop.read("board/dashboard.md"), board);
+    assert_eq!(
+        shop.names("places/ada"),
+        ["workshop-1.1.answer", "workshop-1.1.md"]
+    );
+    assert!(shop.names("places/lin").is_empty());
+}
+
+/// Two instructions delivered and never answered: the owner's, and the successor's behind the
+/// duty's deadline, with a `bring` behind each delivery. The update fails at its assignment, and
+/// no answer was brought. Rejects an adapter that answers on a delivery, or that reads a receipt
+/// or an instruction as an answer.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn an_update_whose_instructions_are_delivered_and_never_answered_fails_at_assignment() {
+    let id = "workshop-2";
+    // The handoff's install has the 28 seconds between the two deadlines, as in the handoff case
+    // of tests/stack_update.rs.
+    let factory = Factory::new(id, |profile| {
+        profile["duty_deadline_seconds"] = json!(6);
+        profile["deadline_seconds"] = json!(34);
+    })
+    .await;
+    let shop = &factory.shop;
+    let start = ["start", "profile.json", "build-report", id];
+    let until = Instant::now() + Duration::from_secs(44);
+    let mut started = group(&mut factory.adapter(&start), &factory.namespace);
+    while !shop.path("work/workshop-2/request.json").exists() {
+        assert!(Instant::now() < until, "no request was written");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    for (copy, version) in [
+        ("places/ada/workshop-2.1.md", "- authority: 1\n"),
+        ("places/lin/workshop-2.2.md", "- authority: 2\n"),
+    ] {
+        factory.delivered(id, copy, until);
+        assert!(shop.read(copy).contains(version), "{copy}");
+        assert_eq!(factory.run(&["bring", "profile.json", id]), 0);
+    }
+    assert_eq!(ended(&mut started, until), Some(1));
+    let result = factory.result(id);
+    assert_eq!(result["outcome"], "failed", "{result}");
+    assert_eq!(result["failed_stage"], "assignment", "{result}");
+    assert_eq!(result.get("answered_by"), None, "{result}");
+    assert_eq!(shop.names("places/ada"), ["workshop-2.1.md"]);
+    assert_eq!(shop.names("places/lin"), ["workshop-2.2.md"]);
+    assert_eq!(shop.names("work/workshop-2/delivered"), ["ada.1", "lin.2"]);
+    assert!(shop.names("work/workshop-2/brought").is_empty());
+    assert_eq!(shop.read("board/dashboard.md"), "# Dashboard\n");
+}
