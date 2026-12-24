@@ -1242,8 +1242,9 @@ what a checkpoint carries, each line, and what a safe pause is.
    listens again. A worker stopped while the server is away does not end: its drain waits for the
    server to end its polls, and behind the server's return for as long as a poll stands. A kill ends
    it, and loses the outcome of a script that runs, which `ps --ppid <the worker's process id>` shows,
-   and of one that ended while the server was away, whose report the worker still holds and that list
-   does not show; an open laying or reply loses that attempt alone, which the engine tries again.
+   and of one that ended while the server was away, whose report the worker sends again for about ten
+   seconds, its client library's default, and that list does not show; an open laying or reply loses
+   that attempt alone, which the engine tries again, a laying inside the deadline that bounds it.
 4. **Several workers of one namespace.** Any of them takes any task of any update, so each is
    started with the same two commands, in a directory where they name the same scripts, and with the
    same holders file, and reaches the requests'
