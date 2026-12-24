@@ -10,10 +10,13 @@ across two builds"). This takes the place of issue 13's line "Within M2 a
 history is replayable by the build that wrote it and by no other", under which
 issues 22 and 28 to 31 landed. A pull request that must break replay declares
 it by its row of `docs/REPLAY-BREAKS.md`, in the same change, with one word:
-`refused` where this case fails on the pull request's pair by that change, and
-`unseen` where it passes. A change of the kind, the name or the order of the
-commands that the case's schedule reaches, also behind the SDK's `patched`, is
-refused; such a pair comes to the maintainers with the stage's output.
+`refused` where this case, or the second that
+`docs/decisions/200-failed-attempt-across-builds.md` names, fails on the pull
+request's pair by that change, and `unseen` where both pass. A change of the
+kind, the name or the order of the commands that either case's schedule
+reaches, also behind the SDK's `patched`, is refused, but for the one break
+that the second case passes over; a refused pair comes to the maintainers with
+the stage's output.
 
 **Reason:** the requirement asks for replay across an upgrade and a rollback,
 and at a landing the head's pair is the base branch and the combined commit:

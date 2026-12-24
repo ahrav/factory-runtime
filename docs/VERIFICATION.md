@@ -320,16 +320,17 @@ What fails the case, the first or the second by its own schedule:
   compares as well as the lists.
 
 A pull request that must break replay declares it: it adds its row to
-[REPLAY-BREAKS.md](REPLAY-BREAKS.md) in the same change, with the word `refused` where
-`./check.sh` with no argument fails on the pull request's pair by that change, and `unseen` where
-it passes. A pair that the case refuses comes to the maintainers with the stage's output, and the
-pull request's body shows beside it a run with `FACTORY_RUNTIME_REPLAY_BASE` naming its own head,
-where every case passes.
+[REPLAY-BREAKS.md](REPLAY-BREAKS.md) in the same change, with the word `refused` where one of the
+two cases, run by `./check.sh` with no argument, fails on the pull request's pair by that change,
+and `unseen` where both pass. A pair that a case refuses comes to the maintainers with the stage's
+output, and the pull request's body shows beside it a run with `FACTORY_RUNTIME_REPLAY_BASE` naming
+its own head, where every case passes.
 
 What does not fail it: a change of a command's other attributes that alters neither a list nor
 a result, and a change that the schedule does not reach. Its pass is then no word on that change:
-the schedule holds no attempt that ended `failed`, so the wait between two attempts (issue 135)
-landed with the case passing, and no cancel request (issue 185); each is a row of the record.
+neither schedule holds a cancel request (issue 185). The second holds two failed attempts, so it
+reaches the wait between two attempts (issue 135), which landed ahead of it and which it passes
+over. Each of the two is a row of the record.
 
 The second case passes over one break, the one that the next section states. Where the earlier
 build's own run of its schedule holds no timer of an attempt, and the head's own run holds both,
