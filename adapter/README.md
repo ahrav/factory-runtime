@@ -302,6 +302,9 @@ outside the places leads through them, since such a link is held by where it end
   alone, and the caller's environment names the server and the namespace at each call. A `bring`
   under another namespace can answer an open update of the same id there and record the answer as
   brought, so the right update never gets it.
+- An id keeps, for all its rounds, the profile and the server's two variables of its start. `start`
+  carries the target as the profile spells it, made absolute, so a later `start` with another
+  spelling of the same target is another request and is refused at status 3.
 - Each path is given in one spelling. The refusals compare resolved paths as text, so on a directory
   that folds case a work directory or a target inside the places passes them under another spelling.
 
