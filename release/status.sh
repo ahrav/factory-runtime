@@ -136,10 +136,10 @@ landing() { committed "the landing of $1" --first-parent "$view" -- ":/$1"; }
 # link's target as a blob, so only the entry's mode shows a regular file. A listing that fails is none
 # that lacks the entry: the check ends there, as at an instant. It ends as well at a file above the
 # bound, ahead of the read, and at one whose bytes do not hash to the id that the tree names, which
-# git gives with no word of it. A variable drops a NUL byte and the last lines' ends, so the hash is
-# of the bytes as git gives them. A file with a NUL byte ends the check as well: without it a line
-# can be a heading that the file does not hold. A shell that keeps the byte could hand it to an awk
-# that ends a line there, so each byte is looked at beside the count of them.
+# git gives with no word of it. The text that the check parses is itself what it hashes, with the last
+# lines' ends that a substitution drops. A file with a NUL byte ends the check as well: a shell drops
+# the byte, and a line can then open a block that the file does not open. A shell that keeps it could
+# hand it to an awk that ends a line there, so each byte is looked at beside the count of them.
 read_file() { # <path>
     text=''
     entry=$(git ls-tree --full-tree "$view" -- "$1" 2>/dev/null) ||
@@ -151,13 +151,13 @@ read_file() { # <path>
     # A shell may say on the standard error that it dropped a byte. The dot keeps the last lines' ends.
     { text=$(git cat-file blob "$view:$1" && echo .); } 2>/dev/null || return 1
     text=${text%.}
-    entry=${entry%%"$TAB"*}
-    [ "$(git cat-file blob "$view:$1" 2>/dev/null | git hash-object --stdin)" = "${entry##* }" ] ||
-        why "this clone's store gives other bytes for $1 than the tree names"
     if [ ${#text} -ne "$size" ] ||
         case $text in *[!"$LOWEST"-"$HIGHEST"]*) ;; *) false ;; esac; then
         why "$1 holds a NUL byte, and the check reads text"
     fi
+    entry=${entry%%"$TAB"*}
+    [ "$(printf '%s' "$text" | git hash-object --stdin)" = "${entry##* }" ] ||
+        why "this clone's store gives other bytes for $1 than the tree names"
     text=$(printf '%s' "$text")
 }
 # Prints the one row of the table on the input whose cells <a> and <b> are <the two cells>, a tab

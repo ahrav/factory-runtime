@@ -1186,18 +1186,19 @@ fn a_file_above_the_bound_ends_at_status_2_and_is_not_read() {
 }
 
 /// A shell drops a NUL byte of what it captures, and what is left can be a line that the file does
-/// not hold. By hand: `#`, a NUL and `# Later` are no heading in the record, so its table with
-/// `./check.sh` at status 1 stands under `Commands`; without the byte they are the heading that ends
-/// that section, and the failure goes unseen. The check ends at status 2 with one line that names
-/// the file, for the record and for each table with a NUL in its last cell.
+/// not hold. By hand: a NUL and three backquotes are no fence in the record, so the heading
+/// `Commands` behind them stands, with `./check.sh` at status 1 under it; without the byte they
+/// open a block in which no heading counts, and the failure goes unseen. The check ends at status 2
+/// with one line that names the file, for the record and for each table with a NUL in its last cell.
 #[test]
 fn a_file_that_holds_a_nul_byte_ends_at_status_2() {
-    let hidden = "#\0# Later\n\n| Command | Status |\n|---|---|\n| `./check.sh` | 1 |";
+    let failed = stating("| Command | Status |\n|---|---|\n| `./check.sh` | 1 |");
+    let hidden = failed.replace("## Commands\n\n", "\0```\n\n## Commands\n\n");
     for file in OPENED {
         let world = World::new();
         let sound = fs::read_to_string(world.dir.path().join(file)).expect("the file reads");
         let text = match file.ends_with(".md") {
-            true => stating(hidden),
+            true => hidden.clone(),
             false => format!("{}\0\n", sound.trim_end()),
         };
         world.write(file, &text);
