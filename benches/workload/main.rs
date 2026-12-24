@@ -140,12 +140,11 @@ fn main() -> ExitCode {
 }
 
 /// The arrivals of `rate` a second over `seconds`, each answered `answer_ms` behind its
-/// instruction. A plan that the schedule cannot hold is refused: a rate whose interval is under a
-/// nanosecond or above the nanoseconds that [`rules::interval`] counts, and a count above the
-/// greatest place of [`rules::send_at`].
+/// instruction. The schedule accepts intervals of at least 1 nanosecond and less than 2^53
+/// nanoseconds (about 104 days) and counts up to `u32::MAX`.
 fn arrivals(rate: f64, seconds: u64, answer_ms: u64) -> Result<drive::Arrivals, Fault> {
     let count = rules::arrivals(rate, seconds);
-    if !(1.0..u64::MAX as f64).contains(&(1e9 / rate)) || count > u64::from(u32::MAX) {
+    if !(1.0..(1_u64 << 53) as f64).contains(&(1e9 / rate)) || count > u64::from(u32::MAX) {
         return Err(Fault(format!(
             "{rate} a second over {seconds} seconds is no schedule the run can hold"
         )));
