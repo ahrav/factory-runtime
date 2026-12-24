@@ -2074,10 +2074,12 @@ mod tests {
     /// whose first making is refused, by a file at the name of `runs` that goes where the
     /// riding-out first asks the engine ahead of its wait, makes its files again a second later:
     /// with a result laid in that moment no command of the install, the application or the read
-    /// starts and each gives the same reason, and with none laid each starts its command once;
-    /// these six run at one time, each in a directory of its own. The engine holds each attempt
-    /// throughout. Rejects a look at the application alone, one at the entry alone, one ahead of a
-    /// read's further makings alone, one that follows a link, one that reads the entry for a result
+    /// starts and each gives the same reason, and with none laid each starts its command once; nor
+    /// does one start where the file goes and the result is laid one making later, ahead of the
+    /// third. These nine run at one time, each in a directory of its own. The engine holds each
+    /// attempt throughout. Rejects a look at the application alone, one at the entry alone, one
+    /// ahead of a read's further makings alone, one that leaves the third making out, one that
+    /// follows a link, one that reads the entry for a result
     /// or for its id, one that stands beside the engine's deadline alone, and an end that the
     /// record reads `unknown`.
     #[test]
@@ -2145,16 +2147,16 @@ mod tests {
             }
         }
         fs::remove_dir_all(&dir).unwrap();
-        let row = |name: &'static str, replied: bool| {
-            let dir = hold_dir(&format!("stage-ridden-{name}-{replied}"));
+        let row = |name: &'static str, replied: bool, refused: u32| {
+            let dir = hold_dir(&format!("stage-ridden-{name}-{replied}-{refused}"));
             let request = request_in(&dir, "result.json");
             let runs = dir.join("runs");
             fs::write(&runs, "").unwrap();
             let asked = std::cell::Cell::new(0);
-            // Asked at the entry, then ahead of the wait and behind it.
+            // Asked at the entry, then ahead of each wait and behind it.
             let word = || {
                 asked.set(asked.get() + 1);
-                if asked.get() == 2 {
+                if asked.get() == 2 * refused {
                     fs::remove_file(&runs).unwrap();
                     if replied {
                         fs::write(request.result(), "a result\n").unwrap();
@@ -2168,11 +2170,13 @@ mod tests {
             fs::remove_dir_all(&dir).unwrap();
             found
         };
-        let rows = stages.map(|name| [true, false].map(|replied| (name, replied)));
+        // Whether a result is laid where `runs` opens, and how many refused makings lie ahead.
+        let rows = [(true, 1), (false, 1), (true, 2)];
+        let rows = stages.map(|name| rows.map(|(replied, refused)| (name, replied, refused)));
         let rode: Vec<Left> = std::thread::scope(|scope| {
             let rows = rows.as_flattened().iter();
             let rows: Vec<_> = rows
-                .map(|&(name, replied)| scope.spawn(move || row(name, replied)))
+                .map(|&(name, replied, refused)| scope.spawn(move || row(name, replied, refused)))
                 .collect();
             rows.into_iter().map(|row| row.join().unwrap()).collect()
         });
@@ -2182,9 +2186,10 @@ mod tests {
         };
         let expected = stages.map(none);
         assert_eq!(entry, vec![expected; 8].concat());
-        for (&(name, replied), found) in rows.as_flattened().iter().zip(rode) {
+        for (&(name, replied, refused), found) in rows.as_flattened().iter().zip(rode) {
             if replied {
-                assert_eq!(found, none(name), "{name} behind a result");
+                let behind = format!("{name} behind a result and {refused} refused");
+                assert_eq!(found, none(name), "{behind}");
             } else {
                 assert!(found.0.starts_with("Ok("), "{name}: {found:?}");
                 assert_eq!((found.1, found.2), (1, true), "{name} with none laid");
