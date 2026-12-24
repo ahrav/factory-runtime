@@ -314,6 +314,27 @@ fn only_a_release_signed_by_the_publisher_enters_a_host() {
         said.contains("runs release 2, the newest") && !said.contains("fault"),
         "{said}"
     );
+    // A description that no host would read never becomes the newest.
+    let many: Vec<_> = (0..1200).map(|n| format!("{n:064}")).collect();
+    let tree = host.dir.join("long");
+    script(&tree.join("bin/tool"), "echo release long");
+    let words = [
+        "ship",
+        &host.path("channel.json"),
+        &host.path("key"),
+        "tool",
+        "v1",
+    ];
+    let tail = [tree.to_str().unwrap(), "says", "from"];
+    let out = host
+        .command()
+        .args(words)
+        .args(tail)
+        .args(&many)
+        .output()
+        .unwrap();
+    assert!(text(&out.stderr).contains("too long to ship"), "{out:?}");
+    assert_eq!(fs::read(&latest).unwrap(), good);
     // An earlier signed release laid again as the newest takes nothing back.
     fs::copy(host.dir.join("channel/tool/releases/1.json"), &latest).unwrap();
     host.pass();

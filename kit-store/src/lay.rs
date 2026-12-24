@@ -9,7 +9,7 @@ use crate::pass::named;
 use factory_runtime::checkpoint::sha256;
 use factory_runtime::update::rfc3339;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, Permissions};
 use std::io::ErrorKind;
 use std::os::unix::fs::PermissionsExt;
@@ -184,6 +184,22 @@ fn stage(
     Ok(to)
 }
 
+/// Brings the names that STEPS change to the disk.
+fn settle(dir: &Path, steps: &[Step]) -> Res<()> {
+    let changed: BTreeSet<_> = steps
+        .iter()
+        .flat_map(|step| Path::new(&step.path).ancestors().skip(1))
+        .map(|parent| dir.join(parent))
+        .filter(|parent| parent.is_dir())
+        .collect();
+    for parent in changed {
+        File::open(&parent)
+            .and_then(|d| d.sync_all())
+            .at(parent.display())?;
+    }
+    Ok(())
+}
+
 fn undo(dir: &Path, places: &Places) -> Res<()> {
     let Some(journal) = files::optional::<Journal>(&places.journal)? else {
         return Ok(());
@@ -222,6 +238,8 @@ fn undo(dir: &Path, places: &Places) -> Res<()> {
     if !lost.is_empty() {
         return Err(format!("the way back lacks {}", list(&lost)));
     }
+    // The way back stays until what it restored is on disk.
+    settle(dir, &journal.steps)?;
     files::remove(&places.journal)?;
     files::remove(&places.back)
 }
@@ -334,7 +352,7 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
     let mut steps = Vec::new();
     let mut kept = BTreeMap::new();
     let mut both = Vec::new();
-    let paths: std::collections::BTreeSet<_> = held.files.keys().chain(new.keys()).collect();
+    let paths: BTreeSet<_> = held.files.keys().chain(new.keys()).collect();
     for path in paths {
         let (old, to) = (held.files.get(path), new.get(path));
         real_parent(dir, path, false)?;
@@ -410,16 +428,7 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
             }
         }
         // The record may say that the release stands only once its names are on disk.
-        let changed: std::collections::BTreeSet<_> = steps
-            .iter()
-            .flat_map(|step| Path::new(&step.path).ancestors().skip(1))
-            .map(|parent| dir.join(parent))
-            .collect();
-        for parent in changed {
-            File::open(&parent)
-                .and_then(|d| d.sync_all())
-                .at(parent.display())?;
-        }
+        settle(dir, &steps)?;
         match &join.after {
             Some(_) => after(
                 &top.checks(&join.campaign, &join.kit).join("after"),

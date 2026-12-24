@@ -301,6 +301,7 @@ impl Channel {
         // One publisher ships at a time, on whichever host holds the key.
         let turn = File::open(key).at(key.display())?;
         turn.lock().at(key.display())?;
+        let tree = &fs::canonicalize(tree).at(tree.display())?;
         let digest = bundle::digest(tree).at(tree.display())?;
         let newest = self.newest(kit, scratch)?;
         let last = newest.as_ref().map(|p| p.release.clone());
@@ -340,7 +341,13 @@ impl Channel {
                 from: from.to_owned(),
                 holds: holds.clone(),
             };
-            files::write(&file, &sealed(key, &parcel)?, 0o600)?;
+            let sealed = sealed(key, &parcel)?;
+            if sealed.len() as u64 > MAX_ENVELOPE {
+                return Err(format!(
+                    "{kit}: its description is too long to ship; name fewer revisions"
+                ));
+            }
+            files::write(&file, &sealed, 0o600)?;
             // A numbered object is made once and stays as the history. A number that an
             // interrupted call took is passed over.
             let numbered = format!("{kit}/releases/{}.json", release.generation);
