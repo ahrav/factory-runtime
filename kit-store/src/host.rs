@@ -689,10 +689,11 @@ fn enroll_self(top: &Top) -> Res<()> {
     // The new program proves the whole cycle in a made store, by its own test and by the test of the
     // program that runs now, which starts, passes and reads through the new one. It also has to read
     // each record of this host as the program that runs now does. The rule stands here, outside any
-    // build of the store, so no build can change its own examination.
+    // build of the store, so no build can change its own examination. The status 2 is the answer of an
+    // earlier program in use that does not know this test.
     let test = format!(
         "#!/bin/sh\np=\"$TREE/bin/kit-store-$(uname -m)\"\n\"$p\" self-test \"$PWD/made\" || exit\n\
-         {program} self-test \"$PWD/tried\" \"$p\" || exit\n\
+         {program} self-test \"$PWD/tried\" \"$p\" || [ $? = 2 ] || exit 1\n\
          now=$({program} records {top})\nnew=$(\"$p\" records {top}) || exit\n\
          [ \"$now\" = \"$new\" ] || {{ echo \"it reads this host's records as: $new\"; \
          echo \"and the program in use as: $now\"; exit 1; }}\n",

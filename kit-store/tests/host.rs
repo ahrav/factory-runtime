@@ -2232,3 +2232,27 @@ fn a_campaigns_test_with_endless_output_ends_and_the_lay_goes_back() {
     );
     assert_eq!(whole.read("LEAD.md"), "read this\n");
 }
+
+#[test]
+fn a_store_whose_program_is_older_than_its_setup_takes_the_next_build() {
+    let host = Host::new();
+    let link = host.dir.join("store/program");
+    let old = host.dir.join("store/bin/old");
+    let body = format!(
+        "[ \"$1 $#\" != 'self-test 3' ] || {{ echo usage >&2; exit 2; }}\nexec {PROGRAM} \"$@\""
+    );
+    script(&old, &body);
+    fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&old, &link).unwrap();
+    host.top(&["setup", &host.path("channel.json")], 0);
+    assert_eq!(program(&host), old);
+    ship_self(&host, |p| {
+        File::append(p, b"next");
+    });
+    let said = host.pass();
+    assert!(
+        said.contains("this-host kit-store: runs release 1, the newest"),
+        "{said}"
+    );
+    assert_ne!(program(&host), old);
+}
