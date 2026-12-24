@@ -626,6 +626,23 @@ fn bound(path: &Path, stood: bool) -> Result<PathBuf, String> {
     }
 }
 
+/// The place of `to`, a file or a set that a command is to write, as [`bound`] now; refused where
+/// it lies in a directory of a [`staging`] name, which that name's export renames or removes.
+pub fn outside_staging(to: &Path) -> Result<PathBuf, String> {
+    let to = &resolved(to)?;
+    let at = bound(to, to.parent().is_some_and(Path::exists))?;
+    let mut above = at.ancestors().skip(1).filter_map(Path::file_name);
+    if let Some(name) = above.find(|name| stages(name)) {
+        let problem = format!(
+            "it lies in {}, an export's staging directory, which that export renames or removes; \
+             choose another directory",
+            name.display()
+        );
+        return Err(fault(to, problem));
+    }
+    Ok(at)
+}
+
 /// Refuses a `path` that the duty of `request` needs: its result, by [`Request::is_result`], and a
 /// place in a tree that the runtime writes beside it, by [`Request::in_trees`], as `record --out`
 /// refuses them; so it does where either cannot tell, and names the directory above `path` where
@@ -694,16 +711,7 @@ pub async fn export(
 ) -> Result<(), String> {
     let (to, staging) = (&resolved(to)?, &resolved(staging)?);
     let stood = to.parent().is_some_and(Path::exists);
-    let (at, staged) = (&bound(to, stood)?, &bound(staging, stood)?);
-    let mut above = at.ancestors().skip(1).filter_map(Path::file_name);
-    if let Some(name) = above.find(|name| stages(name)) {
-        let problem = format!(
-            "it lies in {}, an export's staging directory, which that export renames or removes; \
-             choose another directory",
-            name.display()
-        );
-        return Err(fault(to, problem));
-    }
+    let (at, staged) = (&outside_staging(to)?, &bound(staging, stood)?);
     // One directory holds both, so the one sync behind the rename keeps both names.
     if staged == at || staged.parent() != at.parent() || staging.file_name().is_none() {
         let problem = "expected the staging directory under another name beside the destination";

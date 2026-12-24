@@ -1083,6 +1083,8 @@ written; choose a separate output file` and creates nothing.
 Ahead of any connection `record` and `allocation` refuse with that line an `--out` whose final
 name ends in `.<digits>-<digits>.tmp`, in any ASCII case, the form under which either stages its
 file beside `--out`; one that a command that died left there is the operator's to remove.
+Both refuse as well, ahead of any connection, an `--out` in the staging directory of an export, told
+by its name as for `export`, since that export removes the directory where it fails.
 The staging name is cut where it would pass the 255 bytes of a file name. `allocation` refuses a
 name that begins with `.result-staging-` as well, with that line and ahead of any connection.
 Where `--out` ends in the result's name, or in one equal

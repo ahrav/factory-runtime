@@ -2446,8 +2446,10 @@ const RESERVED: &str = "a name the runtime reserves for its staging files; no re
 
 /// The last name of `out`, refused where it ends in `.<digits>-<digits>.tmp` in any ASCII case, the
 /// form under which [`publish`] stages a file, so that no command writes over another's.
+/// An `out` in an export's staging directory is refused by [`checkpoint::outside_staging`].
 fn out_name(out: &Path) -> Result<&OsStr, String> {
     let name = out.file_name().ok_or("the --out path names no file")?;
+    checkpoint::outside_staging(out)?;
     let text = name.to_string_lossy().to_ascii_lowercase();
     let stem = text
         .strip_suffix(".tmp")
