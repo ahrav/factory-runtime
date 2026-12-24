@@ -3558,7 +3558,10 @@ fn bench_sh_lays_and_builds_a_tree_by_no_option_of_the_callers_environment() {
 fn bench_sh_lays_a_tree_by_no_attributes_file_of_the_callers_configuration() {
     let bench = Bench::new("");
     let (at, tree, config) = (&bench.at, bench.at.join("tree"), bench.at.join("gitconfig"));
-    fs::remove_file(at.join("bin/git")).expect("the stand-in of git goes");
+    // The host's git in the stand-in's place, which reads no variable of a git around the run.
+    let host = "#!/bin/sh\nunset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
+                GIT_COMMON_DIR\nPATH=${PATH#*:} exec git \"$@\"\n";
+    stand_in(&at.join("bin"), "git", host);
     fs::create_dir(tree.join("benches")).expect("a directory of the commit");
     for name in ["benches/workload", "build.rs"] {
         fs::write(tree.join(name), "").expect("a file of the commit");
@@ -3567,7 +3570,10 @@ fn bench_sh_lays_a_tree_by_no_attributes_file_of_the_callers_configuration() {
     fs::write(&attributes, "build.rs export-ignore\n").expect("the attributes file");
     let git = |words: &[&str]| {
         let mut git = std::process::Command::new("git");
-        let git = git.current_dir(&tree).env("GIT_CONFIG_GLOBAL", &config);
+        // No variable of a git around the run, as around a hook, names another repository.
+        let git = git.current_dir(&tree).env_clear();
+        let git = git.env("PATH", std::env::var_os("PATH").expect("a PATH"));
+        let git = git.env("GIT_CONFIG_GLOBAL", &config);
         let git = git.env("GIT_CONFIG_NOSYSTEM", "1");
         let git = git.args(["-c", "user.name=t", "-c", "user.email=t"]);
         let output = git.args(words).output().expect("git runs");

@@ -2180,7 +2180,10 @@ fn the_earlier_tree_is_laid_by_no_attributes_file_of_the_callers_configuration()
     fs::write(&attributes, "kept export-ignore\n").expect("the attributes file");
     let git = |words: &[&str]| {
         let mut git = Command::new("git");
-        let git = git.current_dir(&tree).env("GIT_CONFIG_GLOBAL", &config);
+        // No variable of a git around the run, as around a hook, names another repository.
+        let git = git.current_dir(&tree).env_clear();
+        let git = git.env("PATH", std::env::var_os("PATH").expect("a PATH"));
+        let git = git.env("GIT_CONFIG_GLOBAL", &config);
         let git = git.env("GIT_CONFIG_NOSYSTEM", "1");
         let git = git.args(["-c", "user.name=t", "-c", "user.email=t"]);
         output(git.args(words));
