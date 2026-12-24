@@ -13,7 +13,8 @@
 //! end of one that it cancelled (`start_named`). It then waits until one of them or that cancelled
 //! laying ends, a named timer is due, a cancel request comes, or a message's handler changes what
 //! the record names, and, where the first task left the cancel of a laying to the next one, until
-//! any later task (`next_task`). Every wait, retry
+//! any later task (`next_task`). Where the record closes with nothing open and the task sent a
+//! tell, it waits once more, for that tell's outcome, ahead of its end. Every wait, retry
 //! and timeout of the workflow is Temporal's, and each further attempt of an action on the target
 //! is an entry the record opens. Only the methods of [`Activities`] touch files and processes;
 //! inside one attempt of an action
@@ -132,9 +133,10 @@ use temporalio_common::{HasWorkflowDefinition, RetryPolicy};
 use temporalio_macros::{workflow, workflow_methods};
 use temporalio_sdk::{
     ActivityCancellationType, ActivityCloseTimeouts, ActivityExecutionError, ActivityOptions,
-    ApplicationFailure, RetryState, SignalWorkflowOptions, SyncWorkflowContext, TimeoutType,
-    TimerOptions, WaitConditionOptions, WorkflowCancellationToken, WorkflowContext,
-    WorkflowContextView, WorkflowResult,
+    ApplicationFailure, ExternalWorkflowHandle, RetryState, SignalWorkflowOptions,
+    SyncWorkflowContext, TimeoutType, TimerOptions, WaitConditionOptions,
+    WorkflowCancellationToken, WorkflowContext, WorkflowContextView, WorkflowResult,
+    WorkflowSignalError,
 };
 
 use crate::update::record::{
@@ -515,6 +517,7 @@ impl TargetUpdate {
                 started.push(action);
             }
         }
+        let allocation = ctx.external_workflow(ALLOCATION_ID, None);
         let mut unreplied = None;
         let mut first = true;
         loop {
@@ -528,10 +531,14 @@ impl TargetUpdate {
             if let Some(error) = unreplied {
                 return Err(error);
             }
-            tell(ctx);
+            let told = tell(ctx, &allocation);
             let named = start_named(ctx, token, &mut started, &mut waiting, at, first);
             first = false;
             let Some(named) = named else {
+                // An end with no reply: the closing tell goes out only while the run is open.
+                if let Some(told) = told {
+                    let _ = told.await;
+                }
                 return Ok(());
             };
             // One that came already, which the record took or holds back, wakes no further task.
@@ -664,27 +671,30 @@ fn update(ctx: &WorkflowContext<TargetUpdate>, change: impl FnOnce(Record) -> Re
 /// the step changed. A handler that changes the summary changes what the record names, which
 /// wakes the loop in the same task. The last tell is the closed record's, in the task that fixes
 /// the result: the reply is still open then, and a signal sent in the task that ends the
-/// workflow is lost.
+/// workflow is lost. Where the record closes with nothing open, the run loop so waits for that
+/// tell's outcome ahead of its end.
 ///
 /// The tell is a signal to the allocation's id with no run id, whose outcome nothing reads: with
 /// no allocation, or where the engine refuses the signal, the duty's history holds the failed
-/// signal and the duty goes on as it would. It takes a token of its own, since a cancel request
-/// would else drop every later tell.
-fn tell(ctx: &WorkflowContext<TargetUpdate>) {
+/// signal and the duty goes on, or ends, as it would. It takes a token of its own, since a cancel
+/// request would else drop every later tell.
+fn tell<'a>(
+    ctx: &WorkflowContext<TargetUpdate>,
+    allocation: &'a ExternalWorkflowHandle,
+) -> Option<impl Future<Output = Result<(), WorkflowSignalError>> + 'a> {
     let next = ctx.state(|s| {
         let record = s.record.as_ref().ok()?;
         let count = s.told.as_ref().map_or(0, |told| told.number);
         let changed = record.request().tells() && s.told != Some(record.summary(count));
         changed.then(|| record.summary(count + 1))
     });
-    let Some(summary) = next else { return };
+    let summary = next?;
     let input = json(&serde_json::to_value(&summary).expect("a summary encodes"));
     ctx.state_mut(|s| s.told = Some(summary));
     let options = SignalWorkflowOptions::builder()
         .cancellation_token(WorkflowCancellationToken::new())
         .build();
-    let allocation = ctx.external_workflow(ALLOCATION_ID, None);
-    drop(allocation.signal(Allocation::tell, input, options));
+    Some(allocation.signal(Allocation::tell, input, options))
 }
 
 /// Starts what the record names and the driver has not started, in the order the record names
