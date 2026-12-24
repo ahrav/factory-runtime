@@ -445,20 +445,27 @@ fn emptied(dir: &Path, path: &str, found: &mut Vec<(String, u32)>) -> Res<()> {
     Ok(())
 }
 
-/// Makes the directories again that gave way. One that stands stays as it is. A file or a link in the
-/// place of one has arrived since: it stays, and nothing is made below it.
+/// Makes the directories again that gave way, and gives each that stands the permissions it had: a
+/// way back that a kill ended can have made one and not yet set it. A file or a link in the place of
+/// one has arrived since: it stays, and nothing is made below it.
 fn refill(dir: &Path, cleared: &[(String, u32)]) -> Res<()> {
-    let mut made = Vec::new();
+    let mut stand = Vec::new();
     for (path, mode) in cleared {
-        if real(dir, path)?.is_none() {
-            let full = dir.join(path);
-            fs::create_dir(&full).at(path)?;
-            made.push((full, *mode));
+        let full = dir.join(path);
+        match real(dir, path)? {
+            Some(false) => continue,
+            Some(true) => {}
+            None => fs::create_dir(&full).at(path)?,
         }
+        stand.push((full, *mode));
     }
-    // The inner ones first, so that no permission of an outer one is in the way.
-    for (full, mode) in made.iter().rev() {
-        fs::set_permissions(full, Permissions::from_mode(*mode)).at(full.display())?;
+    // The inner ones first, so that no permission of an outer one is in the way. One that has its
+    // permissions is not touched.
+    for (full, mode) in stand.iter().rev() {
+        let kind = full.symlink_metadata().at(full.display())?;
+        if kind.is_dir() && kind.permissions().mode() & 0o7777 != *mode {
+            fs::set_permissions(full, Permissions::from_mode(*mode)).at(full.display())?;
+        }
     }
     Ok(())
 }

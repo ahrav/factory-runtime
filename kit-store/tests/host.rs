@@ -2693,6 +2693,41 @@ fn a_link_in_the_place_of_a_laid_file_keeps_the_way_back_out_of_its_target() {
     assert_eq!(mode, 0o711);
 }
 
+/// The journal of a lay that cleared `config` and `config/deep` with the modes SAVED, as a kill on
+/// its way back leaves it beside the directories STOOD, and the next lay, which goes that way first.
+/// The answer is the modes of the two behind it.
+fn went_back(stood: &[(&str, u32)], saved: [u32; 2]) -> [u32; 2] {
+    let whole = Whole::new();
+    whole.ship(&[("LEAD.md", "read this\n"), ("ops/tick", TICK)]);
+    whole.host.pass();
+    for (path, _) in stood {
+        fs::create_dir(whole.at(path)).unwrap();
+    }
+    for (path, mode) in stood.iter().rev() {
+        fs::set_permissions(whole.at(path), Permissions::from_mode(*mode)).unwrap();
+    }
+    let cleared = json!([["config", saved[0]], ["config/deep", saved[1]]]);
+    let step = json!({"path": "config", "from": null, "to": null, "cleared": cleared});
+    let journal = whole.host.dir.join("store/lays/whole.camp.journal");
+    let cut = json!({"digest": "cut", "steps": [step]});
+    fs::write(&journal, cut.to_string()).unwrap();
+    whole.ship(&[("LEAD.md", "read two\n"), ("ops/tick", TICK)]);
+    let said = whole.host.pass();
+    assert!(said.contains("holds release 2"), "{said}");
+    assert!(!journal.exists(), "{said}");
+    ["config", "config/deep"].map(|path| {
+        let kind = whole.at(path).symlink_metadata().unwrap();
+        kind.permissions().mode() & 0o7777
+    })
+}
+
+#[test]
+fn a_directory_that_a_killed_way_back_made_takes_its_mode_from_the_next() {
+    // The kill fell between the making of the two directories and the first of their permissions.
+    let stood = [("config", 0o755), ("config/deep", 0o755)];
+    assert_eq!(went_back(&stood, [0o750, 0o700]), [0o750, 0o700]);
+}
+
 /// A made `aws` over a directory. With MADE_HOLD the write of the newest release waits for the gate.
 const AWS: &str = r#"root=$MADE_S3; if_match=; none=; at=; form=text
 while case $1 in --cli-*) true ;; *) false ;; esac; do shift 2; done
