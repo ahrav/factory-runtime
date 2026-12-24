@@ -6,8 +6,9 @@
 mod common;
 
 use common::planned_job::Job;
-use common::{kill_started, start_of};
+use common::{signal_started, start_of};
 use factory_runtime::update::{install_instruction, Failure, RunError};
+use rustix::process::Signal;
 use std::fs;
 use std::time::Duration;
 
@@ -71,10 +72,8 @@ fn a_killed_driver_reads_absent_and_the_next_application_starts_another() {
     job.apply(1).expect("the applier passes");
     job.wait("no driver started", || job.starts() == 1);
     let (pid, start) = job.driver();
-    kill_started(pid, &start).expect("kill the driver");
-    job.wait("the driver runs on", || {
-        start_of(pid).as_ref() != Some(&start)
-    });
+    signal_started(pid, &start, Signal::KILL).expect("kill the driver");
+    job.wait("the driver runs on", || Job::over(pid, &start));
     let (status, evidence) = failed(job.verify());
     assert_eq!(status, Some(1));
     assert!(evidence.ends_with("- found: absent\n"), "{evidence}");

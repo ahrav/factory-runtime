@@ -9,7 +9,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 pub mod planned_job;
 
-/// A directory of its own under the system's temporary directory, removed when dropped.
+/// A directory of its own under the system's temporary directory, removed when dropped. The process
+/// id in its name picks a candidate alone: `create_dir` refuses a name that stands, and the next
+/// number is taken.
 pub struct TempDir(PathBuf);
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -66,24 +68,47 @@ impl Drop for TempDir {
     }
 }
 
-/// When the process `pid` started, which a later process of its number does not share. A process that
-/// ended and that its parent has not reaped has none.
-pub fn start_of(pid: Pid) -> Option<String> {
-    let stat = fs::read_to_string(format!("/proc/{}/stat", pid.as_raw_nonzero())).ok()?;
-    let mut fields = stat.rsplit_once(')')?.1.split_whitespace();
-    if fields.next()? == "Z" {
-        return None;
-    }
-    fields.nth(18).map(str::to_owned)
+/// The fields of the process `pid`'s record in `/proc` behind its name, the state first, or `None`
+/// where no process has that number. A read that fails otherwise says nothing of the process, so it
+/// fails the case.
+pub fn stat_of(pid: &str) -> Option<String> {
+    let read = fs::read(format!("/proc/{pid}/stat"));
+    // A process that ends between the open and the read gives ESRCH.
+    let gone = |error: &std::io::Error| {
+        error.kind() == ErrorKind::NotFound
+            || error.raw_os_error() == Some(rustix::io::Errno::SRCH.raw_os_error())
+    };
+    let stat = match read {
+        Err(error) if gone(&error) => return None,
+        read => read.unwrap_or_else(|error| panic!("read the record of process {pid}: {error}")),
+    };
+    let stat = String::from_utf8_lossy(&stat);
+    let (_, fields) = stat.rsplit_once(") ").expect("a name in brackets");
+    Some(fields.to_owned())
 }
 
-/// Kills the process `pid` that started at `start`, or says that its number names it no longer.
-pub fn kill_started(pid: Pid, start: &str) -> rustix::io::Result<()> {
+/// When the process `pid` started, which a later process of its number does not share.
+pub fn start_of(pid: Pid) -> Option<String> {
+    let fields = stat_of(&pid.as_raw_nonzero().to_string())?;
+    fields.split_whitespace().nth(19).map(str::to_owned)
+}
+
+/// Sends `signal` to the process `pid` that started at `start`, or says that its number names it
+/// no longer. The number can still pass to another process between that look and the signal.
+pub fn signal_started(pid: Pid, start: &str, signal: Signal) -> rustix::io::Result<()> {
     if start_of(pid).as_deref() == Some(start) {
-        return kill_process(pid, Signal::KILL);
+        return kill_process(pid, signal);
     }
     println!("the number {pid:?} no longer names that process: nothing sent");
     Ok(())
+}
+
+/// The process that a script recorded in the text `named` as its number and its start, apart by a
+/// blank, by the shell's words `"$$ $(cut -d' ' -f22 /proc/$$/stat)"`.
+pub fn recorded(named: &str) -> (Pid, &str) {
+    let (pid, start) = named.trim().split_once(' ').expect("a number and a start");
+    let pid = pid.parse().ok().and_then(Pid::from_raw);
+    (pid.expect("a number above 0"), start)
 }
 
 /// The tree under test: the package's directory as Cargo names it to the running test. Cargo

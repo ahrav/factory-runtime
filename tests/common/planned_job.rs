@@ -1,7 +1,7 @@
 //! A planned job for the tests of `examples/planned-job`: the shipped request over a job's
 //! directory whose driver and whose state are made programs.
 
-use super::{start_of, tree, TempDir};
+use super::{start_of, stat_of, tree, TempDir};
 use factory_runtime::update::{self, applier_instruction, verifier_instruction, Request, RunError};
 use rustix::process::Pid;
 use std::ffi::OsString;
@@ -96,6 +96,14 @@ impl Job {
             .expect("the driver's process id");
         let pid = Pid::from_raw(pid).expect("a process id");
         (pid, start_of(pid).expect("the driver runs"))
+    }
+
+    /// Whether the process `pid` that started at `start` has ended. One that its parent has not reaped
+    /// has, and so has one whose number a later process holds.
+    pub fn over(pid: Pid, start: &str) -> bool {
+        let ended = |record: String| record.starts_with('Z');
+        stat_of(&pid.as_raw_nonzero().to_string()).is_none_or(ended)
+            || start_of(pid).as_deref() != Some(start)
     }
 
     pub fn wait(&self, what: &str, holds: impl Fn() -> bool) {

@@ -84,8 +84,8 @@ async fn a_plans_driver_is_kept_through_a_silent_owner_and_the_workers_end() {
     let ended = worker.wait(until).await;
     assert!(ended.success(), "the worker ended with {ended}");
     assert_eq!(
-        common::start_of(pid),
-        Some(start),
+        common::start_of(pid).as_ref(),
+        Some(&start),
         "the driver ended with the worker"
     );
     case.start_worker();
@@ -94,7 +94,7 @@ async fn a_plans_driver_is_kept_through_a_silent_owner_and_the_workers_end() {
     assert_eq!(job.starts(), 1);
 
     job.write("finish", "");
-    job.wait("the driver runs on", || common::start_of(pid).is_none());
+    job.wait("the driver runs on", || Job::over(pid, &start));
     let evidence = kept(&case, &job, "job-3", "ada").await;
     assert!(
         evidence.contains("- driver: none\n- plan: done\n"),
