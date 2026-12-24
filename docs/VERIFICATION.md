@@ -315,14 +315,22 @@ What fails the case, the first or the second by its own schedule:
   it: the marker lets the later build replay the earlier build's histories, the upgrade, while
   the earlier build, which has no `patched` call at the marker's place, fails the task where it
   meets the marker in the later build's history, the rollback; and in any case the later build's
-  list holds the marker and the new commands, which the earlier build's lacks. Until a pull
-  request can declare a break of replay (see What waits in the parent specification, issue 37),
-  such a change comes to the maintainer.
+  list holds the marker and the new commands, which the earlier build's lacks.
 - A change of a command's attribute that changes a result, by the results, which the case
   compares as well as the lists.
 
+A pull request that must break replay declares it: it adds its row to
+[REPLAY-BREAKS.md](REPLAY-BREAKS.md) in the same change, with the word `refused` where one of the
+two cases, run by `./check.sh` with no argument, fails on the pull request's pair by that change,
+and `unseen` where both pass. A pair that a case refuses comes to the maintainers with the stage's
+output, and the pull request's body shows beside it a run with `FACTORY_RUNTIME_REPLAY_BASE` naming
+its own head, where every case passes.
+
 What does not fail it: a change of a command's other attributes that alters neither a list nor
-a result, and a change that the schedule does not reach.
+a result, and a change that the schedule does not reach. Its pass is then no word on that change:
+neither schedule holds a cancel request (issue 185). The second holds two failed attempts, so it
+reaches the wait between two attempts (issue 135), which landed ahead of it and which it passes
+over. Each of the two is a row of the record.
 
 The second case passes over one break, the one that the next section states. Where the earlier
 build's own run of its schedule holds no timer of an attempt, and the head's own run holds both,
@@ -381,6 +389,9 @@ schedule reaches no spent install and no refused answer.
   runs or a read is open. A crossing replays no failed read: the lists alone compare what the two
   builds do behind one.
 - A further break on a pair that the second case passes over: its crossings are not judged there.
+- A cancel request, and a timer other than the two deadlines' and those of a next install and a
+  next read: neither schedule holds one, so a change of what a task gives behind either passes
+  both cases. A cancel request is a row of the record (issue 185).
 - A command's attributes beyond its kind and its name, and a change that the schedule does not
   reach.
 - One host, one engine and one database.
@@ -584,7 +595,8 @@ or no deadlines in its request, fails the check by the map.
    at or behind the duty's deadline (the read-out ahead of it names the duty's timer), where no
    answer counted under the standing version and its holder is another than the successor, to
    the successor; or by a close, once, the last version with no holder, at a task at or behind
-   the request's deadline or at an end that can leave the duty unsettled (a laying's failure, an
+   the request's deadline, at a cancel request, which is taken as that deadline, or at an end that
+   can leave the duty unsettled (a laying's failure, an
    install's or an application's end other than a return, a read's end), over an action open or
    of unknown end with no read behind it that found the change present. A returned install's
    mark stays, and only the return of the standing version's install makes `moving` `held`.
@@ -730,7 +742,11 @@ applier's wait, by a wait whose condition never holds
   own rules read each deadline from the events' moments, to the nanosecond.
 - One task's events apply in the order of the duty contract's D2, the request's deadline, a
   handoff that is due, the task's answers, its transfers, and then the ends of what the record
-  keeps open, as the walk's group 2 holds them.
+  keeps open, as the walk's group 2 holds them. A cancel request stands behind the messages of its
+  task, as the engine hands a task's jobs over, and ahead of the ends; where its task reads a
+  handoff that is due and no message, it stands ahead of that handoff, as the request's deadline
+  does. One that waits for the open install of a resume is read behind that install's end, ahead of
+  what the end would bring.
 - The target keeps T1 and T2 as the refusal's direct tests hold them, with no workflow in the
   path: groups 1 to 3 of `tests/processes.rs`.
 - One duty of one request, and the trust that `docs/TRUST.md` states.
@@ -740,7 +756,18 @@ applier's wait, by a wait whose condition never holds
 - The walk's own moments (the two due moments and the last nanosecond ahead of each), its
   transfers (one taken a walk, to three names, expecting version 1 or 2) and its attempts (three
   a stage under a version); one event a task, with the driver's step behind a message. The walk
-  behind a fixed result starts from one course, a task at the request's deadline.
+  behind a fixed result starts from one course, a task at the request's deadline. A cancel request
+  comes over each record whose stage runs, in the task that reached it and, where a handoff is
+  ahead, in the handoff's; behind it the walk delivers each end and no message, in that task and
+  at the request's deadline. Behind each message that reads the request's deadline and so ends the
+  duty, a cancel request of the message's own task leaves what that task leaves with none.
+- Over the records that a resume starts, the walk across a resume holds a cancel request to what the
+  same task leaves at the request's deadline: in the first task, alone and behind one answer that names
+  the checkpoint's version; over the open install, alone and with each end of it, at the first task's
+  moment, the duty's deadline and the request's; in the wait behind one failed install; and over the
+  read and behind each end of it. Left out there, and held by the plain cases of group 2 on a resumed
+  duty: the wait's due moment, installs that are spent, and an answer that counts in the request's own
+  task.
 - A duty from its first holding; `unassigned` is outside.
 
 ### What is not established
