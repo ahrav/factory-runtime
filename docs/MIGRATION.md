@@ -188,7 +188,10 @@ holds each entry to the others, and refuses a text by the field where one does n
   moved while it was open, at the next version's step, the duty ended while it was open, at the
   close's step or, where no application started, as the assignment failed, or its runner's
   (`a_count_below_the_handoffs_version_and_an_unknown_verification_read_in`); one the record read
-  ended ahead of the next version's step; a completed one names its evidence; a verification is
+  ended ahead of the next version's step; a completed one names its evidence, and evidence that
+  is no absolute path is refused in every action
+  (`resume::a_set_whose_action_names_a_relative_evidence_path_is_refused_at_that_evidence`);
+  a verification is
   never `refused`; a read's `found` states `present` on a pass and `absent` on a failure beside
   its evidence, and an application's is the last that a read behind it stated; a refusal at the
   target under a running version is followed by the close's entries alone, and the close's

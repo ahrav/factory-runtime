@@ -564,7 +564,8 @@ file that stands with its sync unconfirmed. Ended at once, the same at every att
 that the reader refuses; an entry at a publication's name other than its own (at the result's
 path anything readable but its own equal result, another request's result among it; at an
 instruction's name other bytes, a link or a directory); a link where the runtime expects its
-directory; a name too long for the file system; a holders file that names no holder of the
+directory; a name too long for the file system; a laying for a name that no holder can have, one
+of more than 200 bytes or no id; a holders file that names no holder of the
 address. Where the engine ends the tries at the deadline, the deadline's timer ends the stage,
 so no refused write ends a stage early, and a holder's instruction refused to the duty's deadline
 hands the duty to the successor. The record lists such a laying as `failed` in the task that reads
@@ -990,8 +991,9 @@ of `dashboard.lock` beside them for the whole of its run, which the kernel relea
 process of the holder holds the file open, so a killed applier leaves no lock behind. Under that
 lock it compares the instruction's version with the stored one, none reading as 0. It reads the
 stored version by its file's path, and reads none only where a listing of the target names no
-such file either; a failed read or listing, or a listing that names the file its path does not,
-ends it at status 1 with nothing written. On a target that folds case, two ids that differ by
+such file either; a failed read or listing, a listing that names the file its path does not, or a
+stored version in anything but a plain file of at most 19 bytes, a link among them, ends it at
+status 1 with nothing written. On a target that folds case, two ids that differ by
 case alone share one stored version, and the applier lowers no stored version. A lower
 version ends it at status 3, with evidence of both versions in the list items `- stated: <n>` and
 `- stored: <n>`, and leaves the dashboard and the stored version as they were. Else it writes the
@@ -1053,6 +1055,8 @@ field's name, an entry's field by its place, `holders[<n>].<field>`:
 Each name is an id, the successor differs from the owner, and an address stands at most once.
 The file holds at most 1,048,576 bytes, a working value: the worker reads no further than one byte
 above it, and refuses a longer file with the file and that bound named.
+It refuses at once a path that leads to no regular file, as to a named pipe, and follows a link to
+one.
 The worker reads the file once, at its start: a change of the file takes effect at each worker's
 next start, and a file it cannot read by these rules ends the worker above status 0 at its
 start, ahead of its first task. The resolution runs on whichever worker of the namespace takes
@@ -1184,7 +1188,9 @@ to it without regard to case, and it cannot compare the two, as where a parent o
 no directory or its lookup fails, or, for a name that differs by case alone, where the file system
 does not tell whether the directory folds case, it ends at status 1 with `<out>: not compared with
 the result: <error>` and writes nothing, but for a result's directory that plainly does not stand
-yet: its first component that does not resolve is no entry at all, with no `..` behind it. A clear
+yet: its first component that does not resolve is no entry at all, with no `..` behind it. Under any
+other name it ends so where a lookup of either directory fails for another cause than that nothing
+stands there, as in a directory that gives no search right. A clear
 case-folding attribute tells that a directory does not fold case on ext4, F2FS, tmpfs and Btrfs
 alone. So on any other file system, XFS among them, `record` writes at no name in the result's
 directory that differs from the result's by case alone, whether or not that directory folds case.
@@ -1400,6 +1406,8 @@ A duty paused in its verification, whose latest `apply` in `record.json` reads `
 the duty is open, is exported and read by `next` and is not resumed: leave it to the installation
 that holds it. For any other, stop every worker of the installation that the duty leaves first, and
 resume one checkpoint once.
+`next` and `resume` refuse a checkpoint whose record names as an action's evidence a path that is
+not absolute.
 The resumed update installs its version at the target ahead of anything else, reads the target,
 and goes on as the checkpoint had it. `resume` ends at status 0 once that install returned, also
 behind the request's deadline, or
