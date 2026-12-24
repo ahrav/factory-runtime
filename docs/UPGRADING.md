@@ -64,6 +64,22 @@ to the successor, and the request's fails the update at its open stage, which a 
 `application` for an assignment behind one. An answer sent meanwhile counts from that task, where
 the duty still waits for it.
 
+A run's replay rule is fixed at its first completed workflow task (issue 236). A build ahead of that
+change, v0.1.0 among them, can replay two workflow tasks as one, at the later one's time, on one
+pass over a history and apart on the next, so the record can rule on one answer at two times. This
+build has the engine's library keep each task's own time, and the library records that in the
+history as the run's first task completes. Each later worker follows what stands there, of this
+build or of an earlier one: v0.1.0 holds the same library, which reads the record though it writes
+none. So an update that began under an earlier build keeps that build's rule for its life, also
+under a worker of this build, and can still stop for good, as the README has it ("Operating a
+worker", item 8). An update that began under this build keeps its tasks' own times on a replay under
+such an earlier build as well, which undoes none of the other differences that this section names.
+An update that has stopped stays stopped under either build. Neither direction lifts the rule
+above: open updates end under the build that started them ahead of the other build's first
+poll, in the move and in its rollback. The stack case
+`limit_an_update_keeps_the_replay_rule_of_the_build_that_began_it` crosses one update each way
+between the head and its base.
+
 An update with a failed attempt does not replay across the merge
 `2b6eb88bc61e66b428e26b524d20dc90c57dcf52` (pull request 140, issue 135), in neither direction:
 one whose history holds an install, an application or a read that ended `failed`, with the next
@@ -186,7 +202,9 @@ above 0 at the rehearsal's step 12, since the head reads out no duty that v0.1.0
 closed at a failed application, and at its run back, at its step 6, a crossing: the worker of v0.1.0
 that takes the update behind the transfer reads the target ahead of no further application and
 waits for the successor's answer, so `request` ends at no status 0 inside the request's deadline,
-with no failed workflow task; the replay's case passes on that pair. A third kind on that pair
+with no failed workflow task; the replay's case passes on that pair. The case that crosses a replay
+rule (`tests/stack/joined_tasks.rs`) fails there at its transfer, which crosses neither way (step
+5 below). A kind of crossing on that pair that is neither of these
 ends with a failed workflow task, and the stage as it stands does not run it: an update that one
 of the two builds moved over an open application or an open verification and that the other then
 took, as above. The stage's two-build case, which is the replay's, moves no update over an open
@@ -217,7 +235,9 @@ From the present build to the next one:
    means, that the update's workflow has closed. A build later than v0.1.0 tries a reply with no
    count of tries and no deadline, so there an update whose result's path meets a system error
    stays open past its deadline until the error is cured or the update is ended from outside, and
-   the move waits for it.
+   the move waits for it. An update that has stopped, as the README has it ("Operating a worker",
+   item 8), ends by no answer and no deadline: a termination ends it (item 6 there), with no
+   result, and the move goes on once the engine lists it no more.
 
 3. Ahead of this stop the factory takes each read-out of a closed duty that it needs under the
    present build, by `record`, or by `export` where that build has it, which v0.1.0 has not. Where
@@ -242,8 +262,11 @@ From the present build to the next one:
    last poll, which tells no stopped worker from an idle one whose poll stands, and where it does
    not hold the key of step 4 it keeps a stopped worker in that list for some minutes: the factory
    waits until the list is empty, or finds each entry's process among those it stopped. The
-   runtime has no command that lists either; where the factory cannot read both, the move
-   waits. Where the read finds an update open, the move goes back to step 2: a worker of the
+   runtime's `updates` lists the open updates and gives the worker's last poll in its last line;
+   v0.1.0 has no such command, and none lists the pollers, so the engine's own list of them is read
+   as above. Where the factory cannot read both, the move
+   waits. Where the read finds an update open, the move goes back to step 2: one that has stopped is
+   terminated there, and for any other a worker of the
    present build starts once more, the one exception to the hold above, and carries the update
    to its end, and this step is taken anew. Behind the next build's first poll the same act
    holds: once each update that the next build started has ended, the next build's workers stop,
