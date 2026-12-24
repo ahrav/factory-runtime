@@ -2179,3 +2179,56 @@ fn a_copy_of_one_campaign_is_an_ordinary_release_for_another() {
     let said = whole.host.top(&["join", &whole.host.path("both.json")], 1);
     assert!(said.contains("name two kits"), "{said}");
 }
+
+#[test]
+fn a_join_whose_programs_could_not_start_or_come_back_changes_nothing() {
+    let host = Host::new();
+    host.top(&["leave", "made", "tool"], 0);
+    let own = fs::read(host.dir.join("work/tool")).unwrap();
+    let refused = |programs: Value, why: &str| {
+        let join = json!({"campaign": "made", "kit": "tool", "contract": "v1", "checks": {"says": "says"},
+            "programs": programs});
+        fs::write(host.dir.join("odd.json"), join.to_string()).unwrap();
+        let said = host.top(&["join", &host.path("odd.json")], 1);
+        assert!(said.contains(why), "{said}");
+        assert_eq!(fs::read(host.dir.join("work/tool")).unwrap(), own);
+        assert!(!host.dir.join("work/tool.own").exists());
+    };
+    refused(
+        json!({host.path("work/tool"): "/bin/echo"}),
+        "expected a path inside the release",
+    );
+    refused(
+        json!({host.path("work/tool"): "../echo"}),
+        "expected a path inside the release",
+    );
+    let both = json!({host.path("work/tool"): "bin/tool", host.path("work/tool.own"): "bin/tool"});
+    refused(both, "the join names this path too");
+    // The same across two joins.
+    host.top(&["join", &host.path("made.json")], 0);
+    let join = json!({"campaign": "second", "kit": "tool", "contract": "v1", "checks": {"says": "says"},
+        "programs": {host.path("work/tool.own"): "bin/tool"}});
+    fs::write(host.dir.join("odd.json"), join.to_string()).unwrap();
+    let said = host.top(&["join", &host.path("odd.json")], 1);
+    assert!(said.contains("belongs to the join of made/tool"), "{said}");
+    host.top(&["leave", "made", "tool"], 0);
+    assert_eq!(fs::read(host.dir.join("work/tool")).unwrap(), own);
+}
+
+#[test]
+fn a_campaigns_test_with_endless_output_ends_and_the_lay_goes_back() {
+    let whole = Whole::new();
+    let tick = ("ops/tick", TICK);
+    whole.ship(&[("LEAD.md", "read this\n"), tick]);
+    whole.host.pass();
+    script(&whole.host.dir.join("after"), "yes the last words");
+    whole.host.top(&["join", &whole.host.path("whole.json")], 0);
+    whole.ship(&[("LEAD.md", "read two\n"), tick]);
+    let said = whole.host.pass();
+    assert!(said.contains("more than 16 MiB of output: "), "{said}");
+    assert!(
+        said.contains("the last words") && said.len() < 8000,
+        "{said}"
+    );
+    assert_eq!(whole.read("LEAD.md"), "read this\n");
+}

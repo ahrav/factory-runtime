@@ -94,9 +94,9 @@ at=$(date +%s); ship 4 "$(good 4)"; until_log "release 4 a b" 90; say "release 4
 ship_self() { # WORD: this build as a release of the store. The words bad and lame add a fault: one
     # program fails each pass of this store alone, and the other starts no job
     t=$dir/self-$1; mkdir -p "$t/bin"; p=$t/bin/kit-store-$(uname -m)
-    case $1 in bad) fault="pass $top" ;; lame) fault="run " ;; *) fault= ;; esac
+    case $1 in bad) fault="'pass $top'" ;; lame) fault="'run '*" ;; *) fault= ;; esac
     if [ -n "$fault" ]; then cp "$program" "$t/bin/real"
-        printf '#!/bin/sh\ncase "$1 $2" in "%s"*) echo fails in use >&2; exit 5 ;; esac\nexec "$(dirname "$(readlink -f "$0")")/real" "$@"\n' "$fault" > "$p"
+        printf '#!/bin/sh\ncase "$1 $2" in %s) echo fails in use >&2; exit 5 ;; esac\nexec "$(dirname "$(readlink -f "$0")")/real" "$@"\n' "$fault" > "$p"
     else cp "$program" "$p"; echo "$1" >> "$p"; fi
     chmod 755 "$p"; "$program" ship "$dir/channel.json" "$key" kit-store v1 "$t" self-test "rehearsal"
 }

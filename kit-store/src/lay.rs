@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, Permissions};
 use std::io::ErrorKind;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{FileExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -28,6 +28,9 @@ const NAMED: usize = 5;
 /// The time of a campaign's own test behind a lay, and of the one ahead of it.
 const AFTER: Duration = Duration::from_secs(120);
 const READY: Duration = Duration::from_secs(30);
+/// The output of such a test, and the part of it that a reason can come from.
+const SAID: u64 = 16 * 1024 * 1024;
+const LAST: u64 = 16 * 1024;
 
 /// A file's SHA-256 and whether it is a program.
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
@@ -203,7 +206,13 @@ fn stage(
         _ => 0o644,
     };
     let to = stage_of(dir, path, digest);
-    let mut out = File::create_new(&to).at(to.display())?;
+    // Nobody else reads the copy ahead of its own permissions.
+    let mut out = File::options()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&to)
+        .at(to.display())?;
     let mut read = File::open(from).at(from.display())?;
     std::io::copy(&mut read, &mut out).at(to.display())?;
     out.set_permissions(Permissions::from_mode(mode))
@@ -311,23 +320,38 @@ fn ask(
         if let Some(status) = child.try_wait().at(script.display())? {
             break status.to_string();
         }
-        if Instant::now() > until {
+        let long = log.metadata().is_ok_and(|seen| seen.len() > SAID);
+        if long || Instant::now() > until {
             // Nothing of the test may go on behind the way back.
             if let Some(group) = rustix::process::Pid::from_raw(child.id() as i32) {
                 let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
             }
             let _ = child.wait();
-            break format!("no end within {} s", limit.as_secs());
+            break if long {
+                format!("more than {} MiB of output", SAID / 1024 / 1024)
+            } else {
+                format!("no end within {} s", limit.as_secs())
+            };
         }
         std::thread::sleep(Duration::from_millis(20));
     };
     if status == "exit status: 0" {
         return Ok(None);
     }
-    let said = String::from_utf8_lossy(&fs::read(&log).unwrap_or_default()).into_owned();
+    let said = tail(&log).unwrap_or_default();
+    let said = String::from_utf8_lossy(&said);
     let last: Vec<_> = said.lines().collect();
     let last = last[last.len().saturating_sub(10)..].join("\n");
     Ok(Some(format!("{status}: {last}")))
+}
+
+fn tail(path: &Path) -> std::io::Result<Vec<u8>> {
+    let file = File::open(path)?;
+    let from = file.metadata()?.len().saturating_sub(LAST);
+    let mut bytes = vec![0; LAST as usize];
+    let read = file.read_at(&mut bytes, from)?;
+    bytes.truncate(read);
+    Ok(bytes)
 }
 
 /// Reads the laid files again and notes what the campaign has changed. The answer says whether

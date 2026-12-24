@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -120,6 +120,23 @@ impl Asked {
         }
         if join.checks.is_empty() {
             return Err(format!("{}: a join needs a check", file.display()));
+        }
+        for program in join.units.values().chain(join.programs.values()) {
+            let mut parts = Path::new(program).components();
+            if program.is_empty() || !parts.all(|part| matches!(part, Component::Normal(_))) {
+                return Err(format!("{program:?}: expected a path inside the release"));
+            }
+        }
+        if let Some(path) = join
+            .programs
+            .keys()
+            .find(|p| join.programs.contains_key(&attach::own(p)))
+        {
+            return Err(format!(
+                "{}: the join names this path too, where the campaign's own program {} goes",
+                attach::own(path).display(),
+                path.display()
+            ));
         }
         let paths = join.programs.keys().chain(&join.links).chain(&join.tree);
         for path in paths {
@@ -434,10 +451,13 @@ fn apart(top: &Top, join: &Join) -> Res<()> {
             continue;
         }
         let units = join.units.keys().find(|u| laid.units.contains_key(*u));
-        let programs = join
-            .programs
-            .keys()
-            .find(|p| laid.programs.contains_key(*p));
+        let taken = |path: &&PathBuf| {
+            let held = |p: &PathBuf| laid.programs.contains_key(p);
+            held(path)
+                || held(&attach::own(path))
+                || laid.programs.keys().any(|p| attach::own(p) == **path)
+        };
+        let programs = join.programs.keys().find(taken);
         let links = join.links.iter().find(|l| laid.links.contains_key(*l));
         let paths = programs.or(links).map(|p| p.display().to_string());
         if let Some(shared) = units.cloned().or(paths) {

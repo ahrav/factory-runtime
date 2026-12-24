@@ -259,6 +259,11 @@ pub fn attach(top: &Top, config: &Config, join: &Join, laid: &mut Laid) -> Res<(
     Ok(())
 }
 
+/// The other name of the campaign's own program at PATH.
+pub fn own(path: &Path) -> PathBuf {
+    PathBuf::from(format!("{}.own", path.display()))
+}
+
 fn attach_program(
     top: &Top,
     join: &Join,
@@ -269,7 +274,7 @@ fn attach_program(
 ) -> Res<()> {
     plain(&path.to_string_lossy(), "path")?;
     plain(program, "program")?;
-    let own = PathBuf::from(format!("{}.own", path.display()));
+    let own = own(path);
     if let Some(held) = laid.programs.get(path) {
         // Where the program ahead of the store still stands, an earlier join did not finish. Else the
         // launcher stands, or the campaign has put another program there since.
