@@ -221,3 +221,51 @@ async fn a_cancel_request_ahead_of_a_message_over_the_duty_deadline_leaves_the_r
     let reason = "the duty moves to version 2, whose install has not returned";
     assert_eq!(answered["answers"][0]["reason"], reason);
 }
+
+/// A cancel request and the owner's second answer that wait at the server over the request's
+/// deadline, with no worker, while an application stands open: its worker was killed behind its
+/// start. The next worker's first task judges the answer, whose reading of that deadline closes
+/// the duty, and the cancel request behind it changes nothing of the close. So its install, the
+/// read and the reply follow, `request` ends at status 1, and the result names `application`
+/// with the change absent and the close's evidence. The application, held until the reply has
+/// ended, is then refused at the target. Rejects a cancel request that takes the close's
+/// install away, which ends the update in that first task with no fence, no read and no result.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_cancel_request_ahead_of_an_answer_over_the_requests_deadline_leaves_the_close() {
+    let id = "cancel-over-close";
+    let mut case = Case::new(Some(&request(id, 8, 20)), Some(HELD_APPLIER)).await;
+    let (_, deadline) = case.deadlines();
+    let (request, started, _) = case.request();
+    // `request` waits 12 seconds behind the deadline.
+    let until = started + deadline + Duration::from_secs(12);
+    case.instruction(id, "ada", until).await;
+    assert!(case.answer(id, "ada", until).await.success());
+    case.wait_for("applying", until).await;
+    drop(case.worker.take());
+    case.reached(id, EventType::TimerFired, 2, until).await;
+    case.cancel(id).await;
+    assert!(case.answer(id, "ada", until).await.success());
+    case.start_worker();
+    let run = named(&["assign", "apply", "install", "verify", "reply"]);
+    let (_, result) = case.ended_by_cancel(id, request, &run, until).await;
+    let evidence = case.path(&format!("runs/{id}/verify/attempt-1/evidence.md"));
+    let expected = json!({
+        "version": 0, "id": id, "outcome": "failed", "failed_stage": "application",
+        "answered_by": "ada", "effect": "absent", "evidence": evidence,
+        "live_adoption": "pending",
+    });
+    assert_eq!(result, expected);
+    let failed = EventType::WorkflowTaskFailed;
+    assert_eq!(driver::count(&case.history(id).await, failed), 0);
+    let out = record::read_out(&case, id, |_| true, until).await;
+    // The answer's own reading closed the duty: both stand at the moment of one task.
+    let refused = &out["answers"][1];
+    assert_eq!(refused["reason"], "the duty is closed", "{out}");
+    assert_eq!(out["versions"][1]["cause"], "close", "{out}");
+    assert_eq!(refused["at"], out["versions"][1]["at"], "{out}");
+    case.dir.write("released", "");
+    let late = format!("runs/{id}/apply/attempt-1/evidence.md");
+    case.wait_for(&late, until).await;
+    assert_eq!(case.dashboard(), DASHBOARD);
+}
