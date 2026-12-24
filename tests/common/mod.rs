@@ -7,15 +7,15 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// A directory of its own under the system's temporary directory, removed when dropped.
+/// A directory of its own under the system's temporary directory, named as it resolves, removed when
+/// dropped.
 pub struct TempDir(PathBuf);
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
 impl TempDir {
     pub fn new() -> Self {
-        let base =
-            std::path::absolute(std::env::temp_dir()).expect("an absolute temporary directory");
+        let base = fs::canonicalize(std::env::temp_dir()).expect("the temporary directory");
         loop {
             let name = format!(
                 "factory-runtime-test-{}-{}",

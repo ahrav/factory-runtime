@@ -373,6 +373,59 @@ fn a_result_or_a_target_that_is_no_regular_file_is_a_fault_of_its_update() {
     }
 }
 
+/// An update's files are read from the directories that the run laid: where a link to a directory
+/// that holds the same files took the place of one of them since, the run has no line and its
+/// fault names the directory and where it resolves now, for the target's directory, for the
+/// result's and for one above the instruction's; with each untouched the update counts completed
+/// and the instruction has its time. The run's own directory, with which each such path starts, is
+/// named as it resolves at its making, so one made through a link is no fault. Rejects a look at
+/// the last name alone, the file's or its directory's, a comparison of the path's text with the
+/// one laid, which no link changes, and a run's directory named through a link.
+#[test]
+fn a_directory_of_an_updates_files_that_a_link_replaced_is_a_fault() {
+    use std::os::unix::fs::symlink;
+    let dir = TempDir::new();
+    let at = |name: &str| dir.path().join(name);
+    let replace = |name: &str, by: &str| {
+        fs::rename(at(name), at(by)).expect("the directory moves");
+        symlink(at(by), at(name)).expect("a link in its place");
+    };
+    let moved = |from: &str, to: &str| {
+        let (from, to) = (at(from), at(to));
+        format!(
+            "does not read: its directory {} resolves to {}",
+            from.display(),
+            to.display()
+        )
+    };
+    for (id, name, what) in [("u-1", "u-1/dashboard", "target"), ("u-2", "u-2", "result")] {
+        let mut update = update(&dir, id, Some(Outcome::Completed), 1);
+        update.times = Some(times(&update, 10, 100));
+        let end = written(&update);
+        let run = load_run(vec![update], end - Duration::from_secs(1), end);
+        let whole = line(&run).unwrap_or_else(|fault| panic!("untouched: {fault}"));
+        let whole: Value = serde_json::from_str(&whole).expect("the line is JSON");
+        assert_eq!(whole["counts"]["completed"], 1, "{whole}");
+        replace(name, "moved");
+        let fault = format!("update {id}: its {what} {}", moved(name, "moved"));
+        assert_eq!(line(&run), Err(Fault(fault)));
+        fs::rename(at("moved"), at(&format!("{id}-was"))).expect("the name is free again");
+    }
+    fs::create_dir_all(at("assignments/ada")).expect("the instruction's directory");
+    let instruction = dir.write("assignments/ada/u-3.md", "");
+    let laid = drive::instructed(&instruction).expect("the instruction reads");
+    assert!(laid.is_some(), "no instruction");
+    replace("assignments", "elsewhere");
+    let why = moved("assignments/ada", "elsewhere/ada");
+    let fault = format!("the instruction {} {why}", instruction.display());
+    assert_eq!(drive::instructed(&instruction), Err(Fault(fault)));
+    fs::create_dir(at("real")).expect("a directory");
+    symlink("real", at("named")).expect("a link to it");
+    let through = at("named/run");
+    let work = drive::Workdir::new(through.to_str().expect("UTF-8")).expect("a work directory");
+    assert_eq!(work.0, at("real/run"));
+}
+
 /// A recovery run reads the times worked by hand from the kill. Two updates stand open, each
 /// with a task a second ahead of the kill: one has its next task 0.2 seconds behind the kill and its
 /// result half a second behind, the other its next task 0.3 seconds behind and its result 1.5

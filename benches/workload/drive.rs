@@ -29,7 +29,7 @@ use temporalio_common::ActivityDefinition;
 
 use crate::meter::{children, stat, End, Meter, Stack};
 use crate::record::{
-    accepted_late, line, oracle, plain, untimed, Fault, Kind, Run, Times, Update, Window,
+    accepted_late, in_place, line, oracle, plain, untimed, Fault, Kind, Run, Times, Update, Window,
 };
 use crate::rules::{
     drift, send_at, CLOCK_MS, GRACE_SECONDS, GROUPS, KILL_MS, LOAD_ANSWER_MS, METER_MS,
@@ -49,17 +49,16 @@ pub fn survivor() -> Option<String> {
 }
 
 /// A directory of the run's own, removed with what it holds when dropped, unless a mount is in it.
-/// One that stays, by a mount or by a removal that failed, is a fault of the run.
+/// One that stays, by a mount or by a removal that failed, is a fault of the run. Its path is the
+/// one it resolved to at its making, against which [`in_place`] reads each file below it.
 pub struct Workdir(pub PathBuf);
 
 impl Workdir {
     pub fn new(name: &str) -> Result<Workdir, Fault> {
         let fault = |e: std::io::Error| Fault(format!("no work directory {name}: {e}"));
-        let path = std::path::absolute(std::env::temp_dir())
-            .map_err(fault)?
-            .join(name);
-        fs::create_dir(&path).map_err(fault)?;
-        Ok(Workdir(path))
+        let path = std::env::temp_dir().join(name);
+        let made = fs::create_dir(&path).and_then(|()| fs::canonicalize(&path));
+        Ok(Workdir(made.map_err(fault)?))
     }
 }
 
@@ -316,8 +315,9 @@ pub fn all_due(laid: &[SystemTime], now: SystemTime) -> bool {
 }
 
 /// When the instruction at the name `path` appeared, by [`appeared`]; none where no entry stands
-/// at the name itself. Any other error is a fault, an entry that is no regular file among them: an
-/// instruction that stands and does not read is owed its answer.
+/// at the name itself. Any other error is a fault, among them an entry that is no regular file and a
+/// directory that a link replaced, by [`in_place`]: an instruction that stands and does not read is
+/// owed its answer.
 pub fn instructed(path: &Path) -> Result<Option<SystemTime>, Fault> {
     match appeared(path) {
         Ok(at) => Ok(Some(at)),
@@ -1041,10 +1041,10 @@ async fn history(client: &Client, id: &str) -> Result<Vec<HistoryEvent>, String>
 /// The moment a file of the runtime appeared at its name: the runtime lays it under another name,
 /// syncs it and links it into place, and the link sets the inode's change time, where the file's
 /// modification time stands at its writing ahead of the sync. The entry at the name is read itself,
-/// by [`plain`], since the runtime links a regular file there and no other entry.
+/// by [`in_place`], since the runtime links a regular file there and no other entry.
 pub fn appeared(path: &Path) -> std::io::Result<SystemTime> {
     use std::os::unix::fs::MetadataExt;
-    let metadata = plain(path)?;
+    let metadata = in_place(path)?;
     let nanos = u32::try_from(metadata.ctime_nsec()).unwrap_or(0);
     let seconds = u64::try_from(metadata.ctime()).unwrap_or(0);
     Ok(SystemTime::UNIX_EPOCH + Duration::new(seconds, nanos))

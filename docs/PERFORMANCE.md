@@ -191,7 +191,10 @@ Correctness is read from the files behind each run: every update started has its
 and every `completed` one has its request's line exactly once in its target; the target of a
 failed or timed-out update is asked nothing. A run that fails either names the update and the
 fault, prints no performance figure and ends the command above status 0, as an invalid run
-does.
+does. Each result, target and instruction is read in the directory that the run named for it: a
+directory of its path that resolves elsewhere at the read than at the run's preparation, as one
+that a command of the example replaced by a link does, is a fault of the run that names the
+directory.
 
 CPU time and memory are read from `/proc` for three groups: the worker, the server, and the
 database's postmaster, each with its descendants. CPU time is the group's user and system time,
