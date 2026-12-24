@@ -273,6 +273,8 @@ pub struct Observation {
     pub activated_at: Option<String>,
     pub exercised_at: Option<String>,
     pub desired: u64,
+    #[serde(default)]
+    pub desired_digest: String,
     pub installed: Option<u64>,
     pub active: Option<u64>,
     pub previous: Option<u64>,
@@ -693,6 +695,7 @@ fn report(
         activated_at: local.activated_at.clone(),
         exercised_at: local.exercised_at.clone(),
         desired: target.release.generation,
+        desired_digest: target.release.digest.clone(),
         installed: number(&local.installed),
         active: number(&local.active),
         previous: number(&local.previous),

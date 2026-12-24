@@ -451,6 +451,20 @@ pub fn changed(top: &Top, join: &Join, to: &Path) -> Res<Vec<String>> {
     Ok(held.changed.into_keys().collect())
 }
 
+/// Whether the campaign has changed a file and none of the changed ones for AGE. A removed file has
+/// no time of its own and counts as at rest.
+pub fn rested(top: &Top, join: &Join, age: Duration) -> Res<bool> {
+    let Some(dir) = &join.tree else {
+        return Ok(false);
+    };
+    let held = record(top, join)?.unwrap_or_default();
+    let young = |path: &String| {
+        let changed = dir.join(path).metadata().and_then(|m| m.modified());
+        changed.is_ok_and(|at| at.elapsed().unwrap_or_default() < age)
+    };
+    Ok(!held.changed.is_empty() && !held.changed.keys().any(young))
+}
+
 /// The files of the release that the campaign has removed.
 pub fn gone(top: &Top, join: &Join) -> Res<Vec<String>> {
     let held = record(top, join)?.unwrap_or_default();

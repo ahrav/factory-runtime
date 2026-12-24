@@ -54,10 +54,22 @@ pub struct Join {
     /// The campaign's test behind each lay in `tree`. Where it fails, the lay goes back.
     #[serde(default)]
     pub after: Option<PathBuf>,
+    /// The campaign's changes in `tree` become its own revision once they have rested this long.
+    #[serde(default)]
+    pub revise_after_minutes: Option<u64>,
 }
 
-const FIELDS: [&str; 9] = [
-    "campaign", "kit", "contract", "checks", "units", "programs", "links", "tree", "after",
+const FIELDS: [&str; 10] = [
+    "revise_after_minutes",
+    "campaign",
+    "kit",
+    "contract",
+    "checks",
+    "units",
+    "programs",
+    "links",
+    "tree",
+    "after",
 ];
 
 /// A join's file with the text of each test it names, read ahead of any change.
@@ -99,8 +111,8 @@ impl Asked {
                     dir.display()
                 ));
             }
-        } else if join.after.is_some() {
-            return Err("`after` tests a lay, and this join names no `tree`".into());
+        } else if join.after.is_some() || join.revise_after_minutes.is_some() {
+            return Err("`after` and `revise_after_minutes` need a `tree`".into());
         }
         let base = file.parent().unwrap_or(Path::new("."));
         let read = |path: &PathBuf| fs::read(base.join(path)).at(base.join(path).display());

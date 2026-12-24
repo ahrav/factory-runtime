@@ -1622,3 +1622,45 @@ fn a_damaged_tree_stays_while_a_job_reads_it() {
     host.pass();
     assert_eq!(fs::read_dir(&trash).unwrap().count(), 0);
 }
+
+#[test]
+fn changes_at_rest_become_a_revision_with_no_hand() {
+    let whole = Whole::new();
+    let file = whole.host.dir.join("whole.json");
+    let mut join: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    join["revise_after_minutes"] = 30.into();
+    fs::write(&file, join.to_string()).unwrap();
+    whole.host.top(&["join", &whole.host.path("whole.json")], 0);
+    whole.ship(&[("LEAD.md", "read this\n"), ("ops/tick", TICK)]);
+    whole.host.pass();
+    fs::write(whole.at("LEAD.md"), "poison for now\n").unwrap();
+    let read_again = || {
+        let state = whole.host.dir.join("store/state.json");
+        let mut value: Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+        value["read_at"] = "".into();
+        fs::write(state, value.to_string()).unwrap();
+        whole.host.pass()
+    };
+    let age = |path: &str| {
+        let status = Command::new("touch")
+            .args(["-d", "1 hour ago"])
+            .arg(whole.at(path))
+            .status();
+        assert!(status.unwrap().success());
+    };
+    let said = read_again();
+    assert!(
+        said.contains("holds release 1, with 1 changed by the campaign: LEAD.md"),
+        "{said}"
+    );
+    fs::write(whole.at("LEAD.md"), "repaired\n").unwrap();
+    age("LEAD.md");
+    read_again();
+    let said = whole.host.pass();
+    assert!(
+        said.contains("holds release 1 in this campaign's own revision 1"),
+        "{said}"
+    );
+    assert!(!said.contains("changed by the campaign"), "{said}");
+    assert_eq!(whole.read("LEAD.md"), "repaired\n");
+}

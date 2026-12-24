@@ -258,6 +258,12 @@ pub fn revise(top: &Top, join: &Join, tree: Option<&Path>) -> Res<String> {
             named(base.generation)
         ));
     }
+    if seen.desired_digest == digest {
+        return Ok(format!(
+            "{} holds this tree and has not passed",
+            named(seen.desired)
+        ));
+    }
     let last = deployment::delivered(&store, &join.kit).at("store")?;
     let (last, kept) = last.unwrap_or_default();
     let generation = last.max(seen.desired).max(base.generation) + 1;
@@ -468,6 +474,13 @@ fn advance(top: &Top, key: &Subscription, join: &Join, read: bool) -> Res<()> {
     };
     let tree = store.join("releases").join(digest);
     furnish(top, join, &seen, &tree, read)?;
+    // A refused lay waits for the publisher, and a revision made then would hold half of it.
+    let whole = lay::record(top, join)?.is_some_and(|held| held.refusal.is_none());
+    if let (true, true, Some(minutes)) = (read, whole, join.revise_after_minutes) {
+        if lay::rested(top, join, Duration::from_secs(minutes * 60))? {
+            revise(top, join, None)?;
+        }
+    }
     for link in &join.links {
         match link.symlink_metadata() {
             Ok(seen) if !seen.is_symlink() => {

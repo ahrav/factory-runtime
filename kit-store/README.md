@@ -45,6 +45,7 @@ still runs from a release keeps the directory; the same call behind that job's e
 | `links` | A link that leads to the whole tree in use. It moves in one step. |
 | `tree` | A directory that holds the release's files as its own, between the campaign's state. |
 | `after` | The campaign's test behind each lay in `tree`. Its failure takes the lay back. |
+| `revise_after_minutes` | The campaign's changes in `tree` become its own revision once they have rested this long. |
 
 A test runs in an empty directory with `TREE`, `CAMPAIGN` and `GENERATION` set, and the kit's checks
 have 45 seconds together.
@@ -78,7 +79,8 @@ store knows from what each later change starts.
 ## A campaign's own changes
 
 `kit-store revise CAMPAIGN KIT` makes the campaign's changes a revision of the release it runs. With a tree
-behind these words, that tree becomes the revision. A revision passes the same checks as a release, and
+behind these words, that tree becomes the revision. With `revise_after_minutes` in the join the store does
+this by itself. A revision passes the same checks as a release, and
 the campaign stays on the last good one where it fails them.
 
 No release takes a revision away. The store sends each revision to `revisions/` in the channel. The
