@@ -144,7 +144,8 @@ worker sends SIGKILL to the process group of a run that reaches its 60 seconds, 
 makings of its attempt and an application's take of its hold took, and of a run whose command ends,
 and waits with no deadline for its own process alone, SIGCHLD ignored or not. Behind a run that failed, the next of its kind starts 1 second
 later, and 2 seconds behind the second such failure; a read that states no finding counts as failed,
-so an update over a target that shows a change up to about 3 seconds late completes on a later read.
+so an update over a target that shows a change up to about 3 seconds late completes on a later read
+where the request's deadline leaves time for it.
 Behind an application that failed or whose end the update did
 not see, the verifier reads the target once any install that is due has run and ahead of any further
 application, which runs only behind a read that found the change absent, and not at all behind an
