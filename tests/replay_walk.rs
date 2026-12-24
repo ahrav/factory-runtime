@@ -1115,6 +1115,68 @@ fn a_kept_line_has_one_form() {
     assert_eq!(declared("00c50101caf3847e"), None);
 }
 
+/// The script of two builds, run in a scratch repository on a commit that tracks `src/bin` as a
+/// symbolic link to a directory outside it, once as the earlier and once as the later commit.
+/// Rejects a script that lays such a commit, whose copy of the walk's file then lands in that
+/// directory, and one that reads the later commit's tree only behind the earlier one's build,
+/// which fails here: the repository holds no package.
+#[test]
+fn a_commit_that_tracks_a_link_is_refused_ahead_of_any_build() {
+    let dir = common::TempDir::new();
+    let repository = dir.path().join("repository");
+    let outside = dir.path().join("outside");
+    for made in [
+        &outside,
+        &repository.join("src"),
+        &repository.join("tests/replay_walk"),
+    ] {
+        std::fs::create_dir_all(made).expect("make a directory");
+    }
+    let script = "tests/replay_walk/two_builds.sh";
+    std::fs::copy(common::tree().join(script), repository.join(script)).expect("copy the script");
+    dir.write("repository/tests/replay_walk.rs", "fn main() {}\n");
+    let run = |program: &str, arguments: &[&str]| {
+        std::process::Command::new(program)
+            .args(arguments)
+            .current_dir(&repository)
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").expect("a PATH stands"))
+            .env("TMPDIR", dir.path())
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .output()
+            .expect("the program starts")
+    };
+    let git = |arguments: &str| {
+        let output = run("git", &arguments.split(' ').collect::<Vec<_>>());
+        assert!(output.status.success(), "git {arguments}: {output:?}");
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    };
+    let commit = || {
+        git("add --all");
+        git("-c user.name=t -c user.email=t commit --quiet -m.");
+        git("rev-parse HEAD")
+    };
+    git("init --quiet");
+    let plain = commit();
+    std::os::unix::fs::symlink(&outside, repository.join("src/bin")).expect("lay the link");
+    let linked = commit();
+    for (build, earlier, later) in [("earlier", &linked, &plain), ("later", &plain, &linked)] {
+        let output = run("bash", &[script, earlier, later]);
+        let printed = String::from_utf8_lossy(&output.stderr).into_owned();
+        let entries = std::fs::read_dir(&outside).expect("read the link's target");
+        let landed: Vec<_> = entries
+            .map(|entry| entry.expect("an entry").file_name())
+            .collect();
+        let refusal = format!("the {build} commit {linked} tracks the symbolic link src/bin\n");
+        assert_eq!(
+            (output.status.code(), printed, landed),
+            (Some(2), refusal, Vec::new()),
+            "the status, the standard error and the files in the link's target"
+        );
+    }
+}
+
 /// A command as a history's events name it: a timer by its deadline, an activity by its name,
 /// the workflow's end.
 #[cfg(test)]

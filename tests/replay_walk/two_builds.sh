@@ -13,7 +13,8 @@
 # equal, at 1 where one differs, with that replay's report and, for a difference of the record's
 # read-out, the two read-outs behind the same task compared; at 2 on any other failure, a laid
 # tree whose paths are not its commit's among them. No setting of the caller's converts the line
-# ends of a laid file; its bytes are not compared.
+# ends of a laid file; its bytes are not compared. Ahead of any build it refuses, at 2, a commit
+# that tracks a symbolic link, since the copy of the walk's file could follow it out of the tree.
 #
 # Both builds share one target directory, WALK_TARGET or one in the scratch directory, so the
 # second builds the package alone. Each tree is laid with the time of its laying, since cargo
@@ -57,10 +58,20 @@ exec {lock}>>"$target/replay-walk.lock"
 flock "$lock"
 
 names=(earlier later)
+commits=()
 for at in 0 1; do
     build=${names[$at]}
     commit=$(git -C "$repo" rev-parse --verify -q "${@:$((at + 1)):1}^{commit}") ||
         { echo "no commit: ${@:$((at + 1)):1}" >&2; exit 2; }
+    link=$(git -C "$repo" ls-tree -r "$commit" |
+        awk '$1 == "120000" && !n++ { sub(/^[^\t]*\t/, ""); print }') ||
+        { echo "git lists no tree of the $build commit $commit" >&2; exit 2; }
+    [ -z "$link" ] ||
+        { echo "the $build commit $commit tracks the symbolic link $link" >&2; exit 2; }
+    commits+=("$commit")
+done
+for at in 0 1; do
+    build=${names[$at]} commit=${commits[$at]}
     echo "== the $build build: $commit"
     mkdir -- "$scratch/$build"
     git -C "$repo" -c core.attributesFile=/dev/null -c core.autocrlf=false -c core.eol=lf \
