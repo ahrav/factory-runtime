@@ -28,7 +28,8 @@ form. A read-out at a lower version than the one last seen is a sign of it, as a
 that nobody answered kept one of `leads_at_most` and the credit of `held_at_most` places for as long
 as the duties it was asked for waited. In an outside reader's model of "5 times demand" with one of
 four asks unanswered, duties waited 327 duty-seconds in all, against 156 with 60 seconds for an ask.
-The upper bound is a working value, so that no moment's sum overflows.
+The upper bound is a working value: with the engine's own times it keeps an ask's sum in range, and the
+sum is checked, so an ask that starts near the greatest moment lapses at no task.
 
 **What would change it:** a bound on repeated lapses with no answer between them, which waits for a
 run of the built rule; or a release that promises an allocation's history across builds.
