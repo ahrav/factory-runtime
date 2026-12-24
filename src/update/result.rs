@@ -123,9 +123,10 @@ const RESULT_BYTES: usize = 64 * 1024;
 const STANDING_BYTES: usize = 256 * 1024;
 
 /// The room above the request's text bound that the longest instruction may take, beside the
-/// request's text: 4,096 bytes, the system's bound on a path, for the directory that makes the
-/// path in its item `- result: ` absolute, and 1,024 for the instruction's own lines.
-const INSTRUCTION_ROOM: usize = 4096 + 1024;
+/// request's text: 4,096 bytes twice, the system's bound on a path, for the directories that make
+/// the paths in its items `- target: ` and `- result: ` absolute, and 4,096 for the instruction's
+/// own lines, with the names and the ids they repeat.
+const INSTRUCTION_ROOM: usize = 2 * 4096 + 4096;
 
 const _: () = assert!(STANDING_BYTES >= MAX_TEXT_BYTES + INSTRUCTION_ROOM);
 const _: () = assert!(STANDING_BYTES >= RESULT_BYTES);

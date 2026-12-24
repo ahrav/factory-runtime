@@ -2,7 +2,8 @@
 //! stack that `./check.sh` starts, on its own copy of the
 //! shipped example in a temporary directory and with its own request id. Every expectation comes
 //! from the dashboard target, the result file, the instruction files, the workflow's state as
-//! the client reads it, and the commands' standard output and error, each read on its own.
+//! the client reads it, what a case's made scripts write in its directory, and the commands'
+//! standard output and error, each read on its own.
 //!
 //! Each case registers a namespace of its own and hands it to its `worker`, `request` and
 //! `answer` in `TEMPORAL_NAMESPACE`, or to its own client where a case starts the workflow
@@ -17,8 +18,8 @@
 //! (`stack/allocation.rs`, `stack/stopped_holder.rs`, `stack/turn.rs`), twice that for the run
 //! carried back to an earlier build, which waits on no
 //! request's deadline; and the made delays are case 5's, ahead of
-//! its worker's start, the second that the applier of case 9 and of the hangup case takes, in
-//! which the signal reaches its worker, those that the cases of the stop name, and the two
+//! its worker's start, the gate of the applier of case 9 and of the hangup case, which holds it
+//! open through the signal to its worker, those that the cases of the stop name, and the two
 //! seconds that each load case gives its read-out's query to reach the server ahead of its
 //! worker's start, and in `stack/threads.rs` the idle 11 seconds and the waits of 3 seconds and
 //! of 1 second, with two bounds of its own: the 10 seconds past its first case's request
@@ -27,10 +28,19 @@
 //! the interval cases' faults, and in `stack/updates.rs` the 60 seconds of a case whose requests'
 //! deadlines lie hours ahead and the 15 seconds in which each of its reads ends. In
 //! `stack/overlapping_reads.rs` the 5 seconds between its readers' start and the example's are a
-//! made delay.
+//! made delay, and in `stack/transfer.rs` the waits and delays that its constants and its made
+//! applier name, and in `stack/cancel.rs` the two seconds ahead of its worker's second start; its
+//! case over the request's deadline ends each wait where `request` ends its own, 12 seconds
+//! behind that deadline.
 //! The cases of `stack/joined_tasks.rs` end each wait 15 seconds behind their request's deadline.
 //! The cases of `stack/killed_writes.rs` hold a write for 4 seconds, and bound the update's end by
 //! 10 or 15 seconds from a worker's kill.
+//! The made delays of `stack/failed_room.rs` are the constants it names, its fourth case's 80
+//! seconds among them, and one second in its first case; its cases bound a wait for a laying or an
+//! application by up to 40 seconds, a failed worker's end by 30 and an update's end by up to 60.
+//! Those of `stack/healed_link.rs` are the same 80 seconds and the 12 behind them that it names; its
+//! case bounds each update's end by 120 seconds from its second worker's start, in each of its up to
+//! three tries.
 //! The export's
 //! case holds its applier until it has refused an export over the running application, and ends
 //! with one export that waits out the record's call timeout with its worker stopped, beside a
@@ -53,6 +63,8 @@ mod support;
 mod address;
 #[path = "stack/allocation.rs"]
 mod allocation;
+#[path = "stack/cancel.rs"]
+mod cancel;
 #[path = "stack/checkpoint.rs"]
 mod checkpoint;
 #[path = "stack/deployment.rs"]
@@ -65,6 +77,10 @@ mod effect;
 mod ends;
 #[path = "stack/export.rs"]
 mod export;
+#[path = "stack/failed_room.rs"]
+mod failed_room;
+#[path = "stack/healed_link.rs"]
+mod healed_link;
 #[path = "stack/held_path.rs"]
 mod held_path;
 #[path = "stack/interval.rs"]
@@ -124,7 +140,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 
-use common::{example, kill_started, start_of, tree, TempDir};
+use common::{example, recorded, signal_started, start_of, stat_of, tree, TempDir};
 use factory_runtime::update::{Effect, Outcome, Request, RequestFile, Stage, UpdateResult};
 use factory_runtime::workflow::{Activities, Input, TargetUpdate, TASK_QUEUE};
 use rustix::process::{
@@ -225,6 +241,14 @@ impl Process {
     /// Sends the process SIGTERM, the signal a supervisor stops it by.
     fn terminate(&self) {
         self.signal(Signal::TERM);
+    }
+
+    /// The process's number and its start, one line, as a made applier reads them to
+    /// look for that process ahead of its signal.
+    fn recorded(&self) -> String {
+        let pid = Pid::from_child(&self.child);
+        let start = start_of(pid).unwrap_or_else(|| panic!("{} is gone", self.name));
+        format!("{} {start}\n", pid.as_raw_nonzero())
     }
 
     /// Waits for the process to end, and fails the case where it has not ended at `until`.
@@ -641,6 +665,17 @@ fn log(dir: &Path, name: &str) -> String {
     fs::read_to_string(dir.join(format!("{name}.log"))).expect("read a command's log")
 }
 
+/// What stands in an applier's attempt's log at `log` behind the runner's two lines: `runner`, and
+/// the one that says where the syncs ahead of the applier's start ended.
+fn behind_the_walk(log: &Path, runner: &str) -> String {
+    let printed = fs::read_to_string(log).expect("read the attempt's log");
+    let behind = printed.strip_prefix(runner).expect("the runner's line");
+    let (walk, behind) = behind.split_once('\n').expect("the line of the syncs");
+    let said = "the runner: synced the instruction and each directory up to /";
+    assert!(walk.starts_with(said), "{walk}");
+    behind.to_owned()
+}
+
 /// The address of the stack's server, as `TEMPORAL_ADDRESS` names it.
 fn address() -> String {
     factory_runtime::connection::Target::from_env()
@@ -837,17 +872,21 @@ async fn the_whole_run_completes_behind_the_owners_one_answer() {
         !case.answer(id, "ada", until).await.success(),
         "an answer to the closed update was taken"
     );
-    // The first answer's line, on the standard output, says that the server took it and where
-    // to read whose answer counted; the refusal behind the update's end, on the standard error,
-    // names the namespace and how the update stands, where the library names its type for an
-    // update.
-    let took = "request dashboard-update-1: the server took the answer of ada; it counts only \
-                if, when a worker's task reads it, the duty is not moving, ada is its present \
-                holder at the first version that it held and its assignment is open; unless a \
-                transfer read later in that task takes the duty first, the next step for a counted answer is an \
-                application or, if a target read is due, a read that completes the update if it \
-                finds the change present; the result's answered_by, if present, names whose \
-                answer counted last\n";
+    // The first answer's line, on the standard output, says which server took it, in which
+    // namespace, what must hold for it to count, and where to read whose answer counted last; the
+    // refusal behind the update's end, on the standard error, says how the update stands, where the
+    // library names its type for an update.
+    let took = format!(
+        "request dashboard-update-1: the server at {} took the answer of ada in the namespace {}; \
+         it counts only if, when a worker's task reads it, the duty is not moving, ada is its \
+         present holder at the first version that it held and its assignment is open; unless a \
+         transfer read later in that task takes the duty first, or that task holds a cancel \
+         request, the next step for a counted answer is an application or, if a target read is \
+         due, a read that completes the update if it finds the change present; the result's \
+         answered_by, if present, names whose answer counted last\n",
+        address(),
+        case.namespace
+    );
     assert_eq!(case.out("answer-ada"), took);
     let ended = format!(
         "factory-runtime: request {id}: ended: the update has ended by its reply, and no answer was \
@@ -1309,14 +1348,16 @@ exit 3
 ";
 
 /// What a failing applier prints stays in its attempt's directory (issue #81): the marker stands
-/// in each attempt's `output.log`, behind the runner's one line with the worker's process id and
+/// in each attempt's `output.log`, behind the runner's line with the worker's process id and
 /// working directory; each of the applier's three failures in the update's history
 /// is the exit status with that attempt's log's path, and each read behind it the verifier's
 /// status with its own log's path, written out by hand here, and no event of the history holds
 /// the marker. The worker says each of the six on its standard error, one line an engine
 /// attempt, with its directory's number and the history's message (issue #156). The history is
 /// read as its events' debug text, which shows each string of an event
-/// whole and a payload's bytes in base64. Rejects an activity whose message carries the last
+/// whole and, of a payload of more than 64 bytes, the first and the last 32 alone, in base64: so
+/// the case sees no output that an activity put in a payload. Rejects an activity whose message
+/// carries the last
 /// lines of its command's output, and a worker that says nothing of a failed attempt, or numbers
 /// each action's by the engine's attempt, which is 1 for all.
 #[tokio::test]
@@ -1344,11 +1385,8 @@ async fn a_failed_appliers_output_stands_in_its_log_and_not_in_the_history() {
         case.dir.path().display()
     );
     for (log, _) in &logs {
-        let printed = fs::read_to_string(log).expect("read the attempt's log");
-        assert_eq!(
-            printed,
-            format!("{runner}a-marker-of-the-appliers-output\n")
-        );
+        let printed = behind_the_walk(log, &runner);
+        assert_eq!(printed, "a-marker-of-the-appliers-output\n");
     }
     let events = case
         .client
@@ -1389,7 +1427,7 @@ async fn a_failed_appliers_output_stands_in_its_log_and_not_in_the_history() {
     assert_eq!(case.worker_log(1 + failures.len(), until).await, said);
     let history = format!("{events:?}");
     assert!(
-        !history.contains("a-marker"),
+        !history.contains("a-marker-of-the-appliers-output"),
         "the history holds the marker"
     );
 }
@@ -1425,13 +1463,12 @@ async fn an_applier_that_cannot_start_is_told_by_its_attempts_directory() {
     let cause = "No such file or directory (os error 2)";
     let lines = [1, 2, 3].map(|n| {
         let log = runs.join(format!("apply/attempt-{n}/output.log"));
-        let printed = fs::read_to_string(log).expect("read the attempt's log");
         let runner = format!(
-            "the runner: the worker's process {worker}, in the working directory {}\n\
-             the runner did not start {program}: {cause}\n",
+            "the runner: the worker's process {worker}, in the working directory {}\n",
             case.dir.path().display()
         );
-        assert_eq!(printed, runner);
+        let said = format!("the runner did not start {program}: {cause}\n");
+        assert_eq!(behind_the_walk(&log, &runner), said);
         format!(
             "factory-runtime: request {id}: apply failed at attempt {n}: the process cannot \
              start: {cause}\n\
@@ -1652,20 +1689,21 @@ async fn a_linked_assignments_directory_fails_the_assignment_with_nothing_laid_t
     assert_eq!(case.dashboard(), DASHBOARD);
 }
 
-/// A made applier: it records its start, takes a second, and then applies as the shipped applier
-/// does.
-const SLOW_APPLIER: &str = "#!/bin/sh
+/// A made applier: it records its start, waits for the case's gate, ten seconds at most, and then
+/// applies as the shipped applier does.
+const GATED_APPLIER: &str = "#!/bin/sh
 echo started >> applications.log
-sleep 1
+i=0; while [ ! -e gate ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i + 1)); done
 exec sh apply.sh \"$1\" \"$2\"
 ";
 
 /// A stop of the worker over an open application: `signal` reaches the worker of the request
-/// `id` while its applier runs. The worker ends at status 0 behind the application, with the
+/// `id` while its applier waits at its gate, which the case opens once it has read what the worker
+/// says at the signal. The worker ends at status 0 behind the application, with the
 /// target changed, and a second worker carries the update to `completed` on the one
 /// application.
 async fn a_stop_over_an_open_application(id: &str, signal: Signal) {
-    let mut case = Case::new(Some(&request(id, 20, 120)), Some(SLOW_APPLIER)).await;
+    let mut case = Case::new(Some(&request(id, 20, 120)), Some(GATED_APPLIER)).await;
     let (_, deadline) = case.deadlines();
     let (mut request, started, _) = case.request();
     let until = started + deadline;
@@ -1681,14 +1719,14 @@ async fn a_stop_over_an_open_application(id: &str, signal: Signal) {
     );
     let mut worker = case.worker.take().expect("the case's worker");
     worker.signal(signal);
-    // The worker says at the signal that it waits for its commands, while the applier's second
-    // runs: an operator who sent the signal over an open application otherwise reads nothing
+    // The worker says at the signal that it waits for its commands, while the applier stands at
+    // its gate: an operator who sent the signal over an open application otherwise reads nothing
     // for up to 60 seconds. Rejects a worker that says it behind its wait.
     while !case.log("worker").ends_with(STOPS) {
         assert!(Instant::now() < until, "{}", case.log("worker"));
         tokio::time::sleep(POLL).await;
     }
-    // The applier's second still runs, so a line written behind the wait finds the target
+    // The applier still stands at its gate, so a line written behind the wait finds the target
     // changed.
     assert_eq!(
         case.dashboard(),
@@ -1703,6 +1741,7 @@ async fn a_stop_over_an_open_application(id: &str, signal: Signal) {
             .is_none(),
         "the worker ended ahead of its line"
     );
+    case.dir.write("gate", "");
     let ended = worker.wait(until).await;
 
     assert!(
@@ -1716,6 +1755,15 @@ async fn a_stop_over_an_open_application(id: &str, signal: Signal) {
     );
     // The stopped worker said its two lines and no other.
     assert_eq!(case.log("worker"), format!("{}{STOPS}", serves(&case)));
+    // The engine holds no open application behind the worker's end and ahead of the second
+    // worker's start, so it took the first one's report. Rejects a worker that ends at status 0
+    // with its application unreported, over which the second reads the change and completes.
+    let apply = ActivityDefinition::name(&Activities::apply);
+    let open = signals::attempt(&case, id, apply).await;
+    assert_eq!(
+        open, None,
+        "the worker ended with no report of its application"
+    );
     drop(worker);
     case.start_worker();
     let status = request.wait(until).await;
@@ -2221,11 +2269,30 @@ fn worker_in(demo: &Path) -> Option<(Pid, String)> {
 #[test]
 fn a_number_that_names_a_process_of_another_start_is_sent_nothing() {
     let mut other = Command::new("sleep").arg("9").spawn().expect("sleep runs");
-    kill_started(Pid::from_child(&other), "another start").expect("nothing sent");
+    signal_started(Pid::from_child(&other), "another start", Signal::KILL).expect("nothing sent");
     std::thread::sleep(Duration::from_millis(200));
     let ended = other.try_wait().ok().flatten();
     let _ = other.kill();
     assert_eq!(ended, None, "another process was signalled");
+}
+
+/// A made applier's look at its worker, as a child of this process: over this process's number with
+/// another start it ends at status 1 and says so in `unsent`, and with the true start it goes on to
+/// its signal, here a file. Rejects a look at the number alone, and one that refuses each start.
+#[test]
+fn a_made_applier_signals_no_process_of_its_workers_number_and_another_start() {
+    let dir = TempDir::new();
+    let script = format!("set -eu\n{}own_worker\n: >signal\n", effect::OWN_WORKER);
+    let own = rustix::process::getpid();
+    let start = start_of(own).expect("this process's start");
+    let ends = [format!("{start}0"), start].map(|start| {
+        dir.write("worker.pid", &format!("{} {start}\n", own.as_raw_nonzero()));
+        let mut shell = Command::new("sh");
+        let ended = shell.args(["-c", &script]).current_dir(dir.path()).status();
+        let marks = ["unsent", "signal"].map(|name| fs::remove_file(dir.path().join(name)).is_ok());
+        (ended.expect("sh runs").code(), marks)
+    });
+    assert_eq!(ends, [(Some(1), [true, false]), (Some(0), [false, true])]);
 }
 
 /// The one directory that the script made in its `TMPDIR`, the example's copy.
@@ -2321,7 +2388,7 @@ async fn run_readme_script(
             if let Some((worker, start)) = laid.and_then(|demo| worker_in(&demo)) {
                 let _ = match once {
                     Once::Term => kill_process(shell, Signal::TERM),
-                    _ => kill_started(worker, &start),
+                    _ => signal_started(worker, &start, Signal::KILL),
                 };
                 acted = true;
             }

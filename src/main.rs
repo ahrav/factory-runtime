@@ -72,11 +72,10 @@ use tokio::signal::unix::{signal, Signal, SignalKind};
 /// behind further reads of another update; the case of `tests/stack/read_under_way.rs` with more
 /// reads than rooms counts on more reads than this.
 const ROOMS: usize = 4;
-/// How many activities the worker runs at once, split among its rooms, 25 each: the number of the
-/// SDK's default, set here. The workflow starts no local activity and the worker serves no Nexus
-/// task; their slots take the same share.
+/// How many activities the worker runs at once, all on the one worker of the SDK that takes them
+/// beside the rooms, which take none: the number of the SDK's default, set here.
 const ACTIVITY_SLOTS: usize = 100;
-const _: () = assert!(ROOMS > 0 && ACTIVITY_SLOTS.is_multiple_of(ROOMS));
+const _: () = assert!(ROOMS > 0);
 /// A working value: how long `record` and `export` wait for a worker to answer each query, and
 /// `record` and `answer` for the engine's word of an update.
 const RECORD_TIMEOUT: Duration = Duration::from_secs(15);
@@ -172,8 +171,10 @@ another update holds, or under a hold that an ended update left, starts nothing 
 holder or the hold's file to remove, and one whose id's instruction stands beside the result
 starts nothing. Beside the result, the files of a failed application or verification stand
 under runs/<id>/, and any instruction that a failed assignment laid under assignments/.
-answer: prints that the server took the answer; the result's answered_by names whose answer
-counted last.
+answer: status 0 and its line say that the server took the answer, and not that the answer
+counts; the line names the server and the namespace that took it. Once a worker's task has read
+the answer, factory-runtime record --request <id> --out - shows it under answers, counted or
+refused with its reason; the result's answered_by names whose answer counted last.
 transfer: ends at 0 where the record took the next version and its holder, at 1 where the
 update or the server refused it or no open update of the id stands, and at 3 where no outcome
 came in 15 seconds, which the same command again returns.
@@ -415,7 +416,8 @@ fn polls_at_a_stop(ends_polls: bool) -> &'static str {
 /// are installed one by one behind the connection, and each signal keeps its inherited disposition
 /// until its own stands. The runner sends SIGKILL to a command's group where the command's limit
 /// ends, and a command whose wait stays open keeps the drain open; an attempt
-/// has its allowance, and the syncs behind a command have no bound of their own. It reads the
+/// has its allowance, and the syncs behind a command, and ahead of an install's or an
+/// application's, have no bound of their own. It reads the
 /// holders file at `holders` once,
 /// ahead of its connection, and ends above status 0 where the file cannot be read by its rules.
 /// It says on its standard error that it serves, ahead of its first poll, with the build it is,
@@ -455,15 +457,16 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
         verify.join(" "),
         polls_at_a_stop(ends_polls)
     );
-    let share = FixedSizeSlotSupplier::new(ACTIVITY_SLOTS / ROOMS);
+    // The SDK's tuner asks for a supplier of each kind of task: a kind that a worker never takes
+    // gets one slot, which stays free.
+    let one = FixedSizeSlotSupplier::new(1);
     let runtime = Runtime::from_current_tokio(Default::default())
         .map_err(|e| format!("no worker runtime: {e}"))?;
+    // A room takes workflow tasks and no activity, so it polls for none: a room whose run failed
+    // has no open command to wait for and no poll that an attempt can reach.
     let options = WorkerOptions::new(TASK_QUEUE)
         .register_workflow::<TargetUpdate>()
         .map_err(|e| format!("the workflow did not register: {e}"))?
-        .register_activities(Activities::new(apply, verify, holders))
-        // An activity heartbeats each interval, and the worker sends each heartbeat in that time.
-        .max_heartbeat_throttle_interval(HEARTBEAT_INTERVAL)
         // A named build id: without one the SDK checksums the whole executable at each start.
         .deployment_options(WorkerDeploymentOptions::from_build_id(version))
         // No run is kept between tasks (issue #122). A query's pass over a kept run hands the
@@ -475,10 +478,26 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
         // waits in the room for the eviction alone, and the others on the server.
         .tuner(
             TunerHolder::builder()
-                .workflow_task_slot_supplier(FixedSizeSlotSupplier::new(1))
-                .activity_task_slot_supplier(share)
-                .local_activity_task_slot_supplier(share)
-                .nexus_task_slot_supplier(share)
+                .workflow_task_slot_supplier(one)
+                .activity_task_slot_supplier(one)
+                .local_activity_task_slot_supplier(one)
+                .nexus_task_slot_supplier(one)
+                .build(),
+        )
+        .build();
+    // The activities' worker holds no run of a workflow, and takes each attempt by a poll: the
+    // engine hands none to a room with the completion of the task that scheduled it.
+    let activities = WorkerOptions::new(TASK_QUEUE)
+        .register_activities(Activities::new(apply, verify, holders))
+        // An activity heartbeats each interval, and the worker sends each heartbeat in that time.
+        .max_heartbeat_throttle_interval(HEARTBEAT_INTERVAL)
+        .deployment_options(options.deployment_options.clone())
+        .tuner(
+            TunerHolder::builder()
+                .workflow_task_slot_supplier(one)
+                .activity_task_slot_supplier(FixedSizeSlotSupplier::new(ACTIVITY_SLOTS))
+                .local_activity_task_slot_supplier(one)
+                .nexus_task_slot_supplier(one)
                 .build(),
         )
         .build();
@@ -492,13 +511,17 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
         .max_cached_workflows(options.max_cached_workflows)
         .build();
     let mut workers = Vec::new();
-    for room in 0..ROOMS {
-        // The SDK takes one worker of a task queue on a connection.
-        let client = match room {
+    for (n, options) in std::iter::repeat_n(options, ROOMS)
+        .chain([activities])
+        .enumerate()
+    {
+        // The SDK takes one room of a task queue on a connection, and the activities' worker has
+        // one of its own as well.
+        let client = match n {
             0 => client.clone(),
             _ => target.connect().await.map_err(|e| e.to_string())?,
         };
-        let worker = Worker::new(&runtime, client, options.clone());
+        let worker = Worker::new(&runtime, client, options);
         workers.push(worker.map_err(|e| format!("no worker: {e}"))?);
     }
     let allocation = Worker::new(&runtime, client, allocation);
@@ -507,18 +530,21 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
     lines::written(LINE_WAIT);
     let halts: Vec<_> = workers.iter().map(Worker::shutdown_handle).collect();
     let (stop, failed) = (stop.shared(), std::cell::RefCell::new(None));
-    let rooms = futures::future::join_all(workers.into_iter().map(|w| {
+    let served = futures::future::join_all(workers.into_iter().map(|w| {
         let (stop, halts, failed) = (stop.clone(), &halts, &failed);
         async move {
-            // A room that fails stops the others, which wait for their commands as at a signal,
-            // and the worker reports the first room's error once every room has ended.
+            // A failed run of a room returns at once and stops the other rooms and the activities'
+            // worker, which waits for its commands as at a signal. A failed run of the activities'
+            // worker returns behind its own open commands, which hear no word of the engine
+            // meanwhile, and the rooms serve until then. The process reports the first error once
+            // all of them have ended.
             if let Err(e) = run_to_end(w, stop).await {
                 failed.borrow_mut().get_or_insert(e);
                 halts.iter().for_each(|halt| halt());
             }
         }
     }));
-    let duties = rooms.map(|_| failed.take().map_or(Ok(()), Err));
+    let duties = served.map(|_| failed.take().map_or(Ok(()), Err));
     let end = allocation.shutdown_handle();
     let ran = both(duties, run_to_end(allocation, stop), end).await;
     Ok(worker_exit(ran))
@@ -687,7 +713,7 @@ async fn request(file: &Path) -> Result<ExitCode, String> {
         Err(_) => return Err(unstarted(id, None)),
     };
     // The request holds both deadlines, so the line says how long the owner has: a caller who
-    // sends the answer by hand reads it nowhere else ahead of the handoff.
+    // sends the answer by hand reads it ahead of the owner's instruction, which states the moment.
     let (laid, owner, successor) = match request.pair() {
         Some(pair) => (
             format!("at {}", request.instruction(&pair.owner).display()),
@@ -1538,12 +1564,13 @@ fn reasons(request: &Request, stage: Stage, effect: Option<Effect>) -> String {
 
 /// Sends one answer in the name `name`, naming the authority version `authority` where given, to
 /// the update of the request `id`. The server's taking it completes nothing: the record judges
-/// it, the result's `answered_by` names whose answer counted last but where the update failed at
-/// the assignment,
-/// and the line this prints on its
-/// standard output says so. A name that no holder can have, by its length or its form, and the
-/// version 0 are refused ahead of the connection, since the record counts no such answer. Behind a
-/// not-found it asks the engine once how the update stands, and ends as [`undelivered`] says.
+/// it and keeps it with its verdict, a refused one while it is among the last 3 of its group, the
+/// result's `answered_by` names whose answer counted last but where the update failed at the
+/// assignment, and the line this prints on its standard output, by [`delivered`], says that the
+/// server took it and what must hold for it to count. A name that no holder can have, by its length
+/// or its form, and the version 0 are refused ahead of the connection, since the record counts no
+/// such answer. Behind a not-found it asks the engine once how the update stands, and ends as
+/// [`undelivered`] says.
 async fn answer(id: &str, name: &str, authority: Option<u64>) -> Result<ExitCode, String> {
     check_id("id", id).map_err(|e| format!("--request: {e}"))?;
     if let Some(long) = overlong(name) {
@@ -1565,23 +1592,27 @@ async fn answer(id: &str, name: &str, authority: Option<u64>) -> Result<ExitCode
         };
         return Err(undelivered(id, &target.namespace, &e, standing.as_ref()));
     }
-    say(io::stdout(), &delivered(id, name, authority));
+    say(io::stdout(), &delivered(&target, id, name, authority));
     Ok(ExitCode::SUCCESS)
 }
 
-/// The line of an answer in the name `name` that the server took, with what must hold for it to
-/// count. It counts `only if` those hold: on a duty that a resume took up they can hold while the
-/// record still refuses the answer, until a read has stated the target's change.
-fn delivered(id: &str, name: &str, authority: Option<u64>) -> String {
+/// The line of an answer in the name `name` that the server of `target` took, with what must hold
+/// for it to count. It names the server and the namespace, since an id serves one update in each
+/// namespace: behind a resume the installation that the duty left takes the same words, and no worker
+/// reads them there. It counts `only if` those hold: on a duty that a resume took up they can hold
+/// while the record still refuses the answer, until a read has stated the target's change.
+fn delivered(target: &Target, id: &str, name: &str, authority: Option<u64>) -> String {
     let first = "the first version that it held";
     let at = authority.map_or(first.into(), |n| format!("version {n}"));
     format!(
-        "request {id}: the server took the answer of {name}; it counts only if, when a worker's \
-         task reads it, the duty is not moving, {name} is its present holder at {at} and its \
-         assignment is open; unless a transfer read later in that task takes the duty first, the \
-         next step for a counted answer is an application or, if a target read is due, a read that \
-         completes the update if it finds the change present; the result's answered_by, if \
-         present, names whose answer counted last"
+        "request {id}: the server at {} took the answer of {name} in the namespace {}; it counts \
+         only if, when a worker's task reads it, the duty is not moving, {name} is its present \
+         holder at {at} and its assignment is open; unless a transfer read later in that task \
+         takes the duty first, or that task holds a cancel request, the next step for a counted \
+         answer is an application or, if a target read is due, a read that completes the update if \
+         it finds the change present; the result's answered_by, if present, names whose answer \
+         counted last",
+        target.address, target.namespace
     )
 }
 
@@ -1704,6 +1735,7 @@ async fn transfer(id: &str, to: &str, expect: u64) -> Result<ExitCode, String> {
     let call = Call {
         id,
         to,
+        namespace: &target.namespace,
         expect,
         token: token(),
     };
@@ -1830,11 +1862,12 @@ fn token() -> String {
     format!("{}-{}", std::process::id(), since.as_nanos())
 }
 
-/// One call of `transfer`: the request's id, the name it hands the duty to, the version it
-/// expects and the call's own token.
+/// One call of `transfer`: the request's id, the name it hands the duty to, the namespace it is
+/// sent in, the version it expects and the call's own token.
 struct Call<'a> {
     id: &'a str,
     to: &'a str,
+    namespace: &'a str,
     expect: u64,
     token: String,
 }
@@ -1967,7 +2000,7 @@ fn judge(call: &Call<'_>, outcome: &Transferred, again: bool) -> Judged {
                     ),
                 ));
             }
-            let line = taken(id, *version, holder, *stage, *token != call.token);
+            let line = taken(call, *version, *stage, *token != call.token);
             Judged::Told(Told {
                 status: 0,
                 out: true,
@@ -2074,33 +2107,36 @@ const AGAIN: &str =
     "the same command again returns its outcome, and record shows the version only where it was \
      taken";
 
-/// The taken line of a transfer that took `version` for `holder` with `stage` open behind it, in
-/// the past tense behind the mark `replayed` where an earlier call took it: the record's state
+/// The taken line of `call`, a transfer that took `version` for its holder with `stage` open behind
+/// it, in the past tense behind the mark `replayed` where an earlier call took it: the namespace
+/// that took it, since another one can hold an update of the same id, the record's state
 /// until the install of that version has returned, and whether an instruction is laid for the
 /// holder, where the assignment is open, or the holder is asked nothing.
-fn taken(id: &str, version: u64, holder: &str, stage: Option<Stage>, replayed: bool) -> String {
+fn taken(call: &Call<'_>, version: u64, stage: Option<Stage>, replayed: bool) -> String {
+    let (id, holder, namespace) = (call.id, call.to, call.namespace);
     let file = format!("assignments/{holder}/{id}.md");
     let going = stage.filter(|stage| *stage != Stage::Assignment);
     let on = going.map_or("update", Stage::name);
     match (replayed, going) {
         (false, None) => format!(
-            "request {id}: version {version}, moving to {holder}; the record reads moving until \
-             the install has returned, and then an instruction is laid for {holder} at {file} \
-             beside the result"
+            "request {id}: version {version}, moving to {holder} in the namespace {namespace}; the \
+             record reads moving until the install has returned, and then an instruction is laid for \
+             {holder} at {file} beside the result"
         ),
         (false, Some(_)) => format!(
-            "request {id}: version {version}, moving to {holder}; the record reads moving until \
-             the install has returned, and {holder} is asked nothing: the {on} that is open goes \
-             on"
+            "request {id}: version {version}, moving to {holder} in the namespace {namespace}; the \
+             record reads moving until the install has returned, and {holder} is asked nothing: the \
+             {on} that is open goes on"
         ),
         (true, None) => format!(
-            "request {id}: replayed: version {version} went to {holder} by an earlier call of \
-             this transfer, and an instruction was due for {holder} at {file} beside the result \
-             once its install returned"
+            "request {id}: replayed: version {version} went to {holder} in the namespace {namespace} \
+             by an earlier call of this transfer, and an instruction was due for {holder} at {file} \
+             beside the result once its install returned"
         ),
         (true, Some(_)) => format!(
-            "request {id}: replayed: version {version} went to {holder} by an earlier call of \
-             this transfer, and {holder} was asked nothing: the {on} that was open went on"
+            "request {id}: replayed: version {version} went to {holder} in the namespace {namespace} \
+             by an earlier call of this transfer, and {holder} was asked nothing: the {on} that was \
+             open went on"
         ),
     }
 }
@@ -2763,9 +2799,10 @@ fn unexported(id: &str, namespace: &str, unread: Unread) -> (u8, String) {
 /// Writes the checkpoint of the request `id` at `to` by [`checkpoint::export`], which takes the
 /// record twice, by [`came`] of [`record_query`], on one connection, made at the first read, so
 /// that a `to` that stands is refused ahead of any call of the server. It ends at status 0 with one
-/// line that names `to`, and above it with one line, where nothing new stands at `to` unless the
-/// line says that the set stands there: at 3 where a read brought no record, by [`unexported`], and
-/// else at 1. Every path of the export is derived from `to` resolved once, first.
+/// line that names the namespace of the two reads and, last, `to`, and above it with one line, where
+/// nothing new stands at `to` unless the line says that the set stands there: at 3 where a read
+/// brought no record, by [`unexported`], and else at 1. Every path of the export is derived from
+/// `to` resolved once, first.
 async fn export(id: &str, to: &Path) -> Result<ExitCode, String> {
     let resolved = checkpoint::resolved(to)?;
     let staging = checkpoint::staging(&resolved)?;
@@ -2784,7 +2821,12 @@ async fn export(id: &str, to: &Path) -> Result<ExitCode, String> {
     if let Err(line) = checkpoint::export(&resolved, &staging, read, |_| false).await {
         return Ok(finish((status, Some(line))));
     }
-    let line = shown(&format!("request {id}: checkpoint {}", to.display()));
+    let (target, _) = connected.as_ref().expect("a connection");
+    let line = shown(&format!(
+        "request {id}: read in the namespace {}; checkpoint {}",
+        target.namespace,
+        to.display()
+    ));
     announce(std::io::stdout().lock(), &line, &resolved)?;
     Ok(ExitCode::SUCCESS)
 }
@@ -4267,25 +4309,36 @@ mod tests {
     }
 
     /// The line of an answer that the server took, by hand from the maintainers' ruling, with a
-    /// version and with none, and the course that its `only if` holds: on a duty that a resume took
-    /// up, whose install has returned, the duty is held and not moving, ada is its holder at the
-    /// version the answer names and the assignment is open, and the record still refuses the answer.
-    /// Rejects "it counts if", which is untrue there.
+    /// version and with none, the server and the namespace that took it, and the course that its
+    /// `only if` holds: on a duty that a resume took up, whose install has returned, the duty is held
+    /// and not moving, ada is its holder at the version the answer names and the assignment is open,
+    /// and the record still refuses the answer. Rejects "it counts if", which is untrue
+    /// there, and a line that reads alike where the same words went to the installation that a duty
+    /// left and where they went to the one that holds it.
     #[test]
     fn a_taken_answers_line_names_what_must_hold_and_promises_no_count() {
         let line = |at: &str| {
             format!(
-                "request u-1: the server took the answer of ada; it counts only if, when a \
-                 worker's task reads it, the duty is not moving, ada is its present holder at {at} \
-                 and its assignment is open; unless a transfer read later in that task takes the \
-                 duty first, the next step for a counted answer is an application or, if a target \
+                "request u-1: the server at 127.0.0.1:7233 took the answer of ada in the namespace \
+                 held; it counts only if, when a worker's task reads it, the duty is not moving, \
+                 ada is its present holder at {at} and its assignment is open; unless a transfer \
+                 read later in that task takes the duty first, or that task holds a cancel \
+                 request, the next step for a counted answer is an application or, if a target \
                  read is due, a read that completes the update if it finds the change present; the \
                  result's answered_by, if present, names whose answer counted last"
             )
         };
         let first = "the first version that it held";
-        assert_eq!(delivered("u-1", "ada", None), line(first));
-        assert_eq!(delivered("u-1", "ada", Some(2)), line("version 2"));
+        let told = |namespace: &str, authority| {
+            let target = Target {
+                address: "127.0.0.1:7233".into(),
+                namespace: namespace.into(),
+            };
+            delivered(&target, "u-1", "ada", authority)
+        };
+        assert_eq!(told("held", None), line(first));
+        assert_eq!(told("held", Some(2)), line("version 2"));
+        assert_ne!(told("left", Some(2)), told("held", Some(2)));
 
         let start = UNIX_EPOCH + Duration::from_secs(1_797_847_200);
         let at = |seconds| start + Duration::from_secs(seconds);
@@ -4312,11 +4365,12 @@ mod tests {
         assert_eq!(judged["answers"][0]["verdict"], "refused", "{judged}");
     }
 
-    /// A call of `transfer` to kai that expects `expect`, with the token `t-1`.
+    /// A call of `transfer` to kai in the namespace `ns` that expects `expect`, with the token `t-1`.
     fn call(expect: u64) -> Call<'static> {
         Call {
             id: "u-1",
             to: "kai",
+            namespace: "ns",
             expect,
             token: "t-1".to_owned(),
         }
@@ -4343,24 +4397,24 @@ mod tests {
                 line: line.to_owned(),
             })
         };
-        let laid = "request u-1: version 2, moving to kai; the record reads moving until the \
-                    install has returned, and then an instruction is laid for kai at \
-                    assignments/kai/u-1.md beside the result";
+        let laid = "request u-1: version 2, moving to kai in the namespace ns; the record reads \
+                    moving until the install has returned, and then an instruction is laid for kai \
+                    at assignments/kai/u-1.md beside the result";
         let own = accepted(2, "kai", "t-1", Some(Stage::Assignment));
         assert_eq!(judge(&call(1), &own, false), line(0, true, laid));
-        let asked = "request u-1: version 2, moving to kai; the record reads moving until the \
-                     install has returned, and kai is asked nothing: the verification that is \
-                     open goes on";
+        let asked = "request u-1: version 2, moving to kai in the namespace ns; the record reads \
+                     moving until the install has returned, and kai is asked nothing: the \
+                     verification that is open goes on";
         let over = accepted(2, "kai", "t-1", Some(Stage::Verification));
         assert_eq!(judge(&call(1), &over, false), line(0, true, asked));
-        let replayed = "request u-1: replayed: version 2 went to kai by an earlier call of this \
-                        transfer, and an instruction was due for kai at assignments/kai/u-1.md \
-                        beside the result once its install returned";
+        let replayed = "request u-1: replayed: version 2 went to kai in the namespace ns by an \
+                        earlier call of this transfer, and an instruction was due for kai at \
+                        assignments/kai/u-1.md beside the result once its install returned";
         let earlier = accepted(2, "kai", "t-0", Some(Stage::Assignment));
         assert_eq!(judge(&call(1), &earlier, false), line(0, true, replayed));
-        let replayed = "request u-1: replayed: version 2 went to kai by an earlier call of this \
-                        transfer, and kai was asked nothing: the verification that was open went \
-                        on";
+        let replayed = "request u-1: replayed: version 2 went to kai in the namespace ns by an \
+                        earlier call of this transfer, and kai was asked nothing: the verification \
+                        that was open went on";
         let earlier = accepted(2, "kai", "t-0", Some(Stage::Verification));
         assert_eq!(judge(&call(1), &earlier, false), line(0, true, replayed));
         for (version, holder) in [(3, "kai"), (2, "bob")] {
@@ -4544,6 +4598,7 @@ mod tests {
             let call = Call {
                 id: "u-1",
                 to,
+                namespace: "ns",
                 expect,
                 token: "t-1".to_owned(),
             };

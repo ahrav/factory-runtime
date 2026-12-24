@@ -232,14 +232,19 @@ impl Case {
     /// Holds that no line that the allocation's commands printed and no other file at the top of
     /// the case's directory, where those commands write, holds the allocation's id, the namespace
     /// or either task queue's name. The lines of the worker and of `request` are left out: each says
-    /// at its start which namespace it serves or waits in.
+    /// at its start which namespace it serves or waits in. So are the taken lines of `answer` and
+    /// `transfer`, on their standard output: each names the namespace that took the call.
     pub(super) fn names_none(&self) {
         let others =
             ["worker", "request"].map(|name| [format!("{name}.log"), format!("{name}.out.log")]);
         for entry in fs::read_dir(self.dir.path()).expect("list the case's directory") {
             let path = entry.expect("an entry").path();
             let name = path.file_name().and_then(|name| name.to_str());
-            if path.is_dir() || others.iter().flatten().any(|other| name == Some(other)) {
+            let taken = name.is_some_and(|name| {
+                (name.starts_with("answer-") || name.starts_with("transfer-"))
+                    && name.ends_with(".out.log")
+            });
+            if path.is_dir() || taken || others.iter().flatten().any(|other| name == Some(other)) {
                 continue;
             }
             let text = fs::read_to_string(&path).expect("read a file of the case");
@@ -712,13 +717,18 @@ async fn a_read_of_the_allocation_leaves_an_earlier_build_s_worker_at_work() {
     worker.wait(soon).await;
 }
 
-/// Fails the run of the worker of `queue` by a query of a workflow that it does not hold, whose first
-/// task, ahead of which the engine asks no run a query, the client completes itself.
-async fn fail_the_run(case: &mut Case, queue: &str) {
+/// Starts on `queue` a workflow that no worker holds, whose first task, ahead of which the engine
+/// asks no run a query, the client completes itself while no worker of `queue` polls, and returns
+/// the query of it, which fails the run of the worker that takes it, each time it is sent; the
+/// task that sends one is returned, and its abort takes back a query that no worker took.
+pub(super) async fn unheld(
+    case: &Case,
+    queue: &str,
+) -> impl Fn() -> tokio::task::JoinHandle<()> + use<> {
     let options = WorkflowStartOptions::new(queue, format!("unheld-{queue}")).build();
     let kind = UntypedWorkflow::new("held-by-no-worker");
     let run = case.client.start_workflow(kind, RawValue::empty(), options);
-    let run = run.await.expect("start the workflow");
+    let run = std::sync::Arc::new(run.await.expect("start the workflow"));
     let mut poll = service::PollWorkflowTaskQueueRequest::default();
     poll.namespace.clone_from(&case.namespace);
     poll.task_queue.get_or_insert_default().name = queue.to_owned();
@@ -729,10 +739,18 @@ async fn fail_the_run(case: &mut Case, queue: &str) {
     done.task_token = task.await.expect("the first task").into_inner().task_token;
     let done = client.respond_workflow_task_completed(tonic::Request::new(done));
     done.await.expect("complete the first task");
+    move || {
+        let (run, query) = (run.clone(), UntypedQuery::new("state"));
+        let options = WorkflowQueryOptions::default();
+        tokio::spawn(async move { drop(run.query(query, RawValue::empty(), options).await) })
+    }
+}
+
+/// Fails the run of the worker of `queue`, started here, by the query of [`unheld`].
+async fn fail_the_run(case: &mut Case, queue: &str) {
+    let read = unheld(case, queue).await;
     case.start_worker();
-    let query = UntypedQuery::new("state");
-    let options = WorkflowQueryOptions::default();
-    tokio::spawn(async move { run.query(query, RawValue::empty(), options).await });
+    read();
 }
 
 /// A failed run of each of the process's two workers. The allocation's is said inside 10 seconds, and
