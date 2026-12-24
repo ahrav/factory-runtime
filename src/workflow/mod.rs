@@ -9,12 +9,16 @@
 //! the task's jobs, in which a task's signals stand ahead of its updates: the server sequences an
 //! update behind the history events of the task that takes it, and a replay rebuilds the updates
 //! from the events behind those. The driver hands the ends of timers and activities to the
-//! record last, starts what the record keeps open and waits for nothing else. Every wait, retry
+//! record last and starts the timers and activities that the record names. It then waits until one
+//! of them ends, a named timer is due, or a message's handler changes what the record
+//! names. Every wait, retry
 //! and timeout of the workflow is Temporal's, and each further attempt of an action on the target
-//! is an entry the record opens: each wait is a timer or an activity that the record names, and
-//! only the methods of [`Activities`] touch files and processes; inside one attempt of an action
+//! is an entry the record opens. Only the methods of [`Activities`] touch files and processes;
+//! inside one attempt of an action
 //! on the target, the activity itself waits a second between two makings of the attempt's files.
-//! A query, `record`, reads the record out whole and changes nothing.
+//! The read-only query `record` returns the whole record up to [`READ_OUT_CAP`]. When the whole
+//! record exceeds the cap, the query omits the oldest list entries and reports each list's omitted
+//! count in `left_out`.
 //!
 //! Both deadlines run from the acceptance that the record keeps: the workflow's start as the
 //! engine recorded it or, for a duty that a resume took up, its first workflow's. So they include
@@ -119,7 +123,9 @@ use temporalio_sdk::{
     WorkflowCancellationToken, WorkflowContext, WorkflowContextView, WorkflowResult,
 };
 
-use crate::update::record::{self, Acted, Event, Laying, Open, Read, Reading, Record, Summary};
+use crate::update::record::{
+    self, encoded, Acted, Event, Laying, Open, Read, Reading, Record, Summary,
+};
 use crate::update::{Fields, FormatError, Request, RequestFile, Stage, Terms};
 use activities::{Act, Assignment, Reply};
 
@@ -152,7 +158,7 @@ pub async fn resume(client: &Client, record: &Record) -> Result<Started, Workflo
 /// returns the resumed workflow's start time once the record shows that install returned, or a
 /// refusal in one line: the target refused the install, or the update refused its start. It
 /// queries the record every `interval` with no bound of its own, and passes over a query with no
-/// answer.
+/// answer and a read-out that leaves entries out, which does not read in.
 pub async fn raised(
     handle: &Started,
     version: u64,
@@ -342,7 +348,7 @@ pub const READ_OUT_CAP: usize = 1024 * 1024;
 /// The read-out `text` as the query's answer, or the query's refusal where `text` as a JSON
 /// string, the answer as it travels, holds more bytes than [`READ_OUT_CAP`].
 pub fn capped(text: String) -> Result<String, String> {
-    let bytes = serde_json::to_string(&text).map_or(usize::MAX, |encoded| encoded.len());
+    let bytes = encoded(&text);
     if bytes > READ_OUT_CAP {
         return Err(format!(
             "the record's encoded answer holds {bytes} bytes, above the cap of {READ_OUT_CAP} bytes"
@@ -574,17 +580,20 @@ impl TargetUpdate {
         }
     }
 
-    /// The record as it stands, read out whole; it reads the record alone and changes nothing.
+    /// The record as it stands, read out whole, or, where the whole passes [`READ_OUT_CAP`],
+    /// with the oldest entries of its lists left out and counted, by
+    /// [`Record::read_out_within`]; it reads the record alone and changes nothing.
     /// Where the workflow's input was refused, it ends with that refusal, and where
-    /// [`capped`] refuses the read-out, with that refusal: the query's failure, not the task's,
-    /// though on an open task its bytes travel in that task's completion, as an answer's do.
+    /// [`capped`] refuses a read-out that keeps no entry, with that refusal: the query's failure,
+    /// not the task's, though on an open task its bytes travel in that task's completion, as an
+    /// answer's do.
     #[query]
     pub fn record(
         &self,
         _ctx: &WorkflowContextView,
     ) -> Result<String, Box<dyn Error + Send + Sync>> {
         match &self.record {
-            Ok(record) => Ok(capped(record.read_out())?),
+            Ok(record) => Ok(capped(record.read_out_within(READ_OUT_CAP))?),
             Err(refused) => Err(refused.clone().into()),
         }
     }

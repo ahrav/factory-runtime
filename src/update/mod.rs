@@ -4,6 +4,8 @@
 //! The directories this module works in are trusted as `docs/TRUST.md` states, and a failure
 //! that needs another party inside them is outside this increment.
 
+#[cfg(test)]
+pub(crate) mod child;
 mod durable;
 mod format;
 pub mod hold;
@@ -27,7 +29,7 @@ pub use instruction::{
 };
 pub use request::{modes, read_text, umask, Request, RequestFile};
 pub(crate) use request::{usable, APPLY, INSTALL, MAX_DEADLINE_SECONDS, VERIFY};
-pub use result::staging_name;
+pub use result::{names_a_file, staging_name};
 pub(crate) use result::{publish_once, replace, standing, sync_directory};
 pub use result::{Effect, Outcome, Stage, UpdateResult, RESULT_BYTES};
 pub(crate) use runner::run_numbered;
