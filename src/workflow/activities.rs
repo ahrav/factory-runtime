@@ -833,7 +833,8 @@ struct Bound<'a> {
 
 /// The run of an action on the target that `run` makes, within `bound`, its attempt's.
 /// Where no command started for a system error that time can cure, on the attempt's directory, its
-/// files or the check of the request's paths between them, or for want of a resource, the run is made again `MAKING_AGAIN` later, while the
+/// files or the check of the request's paths between them, or for want of a resource, the run is
+/// made again `MAKING_AGAIN` later, while the
 /// making behind that one would still stand ahead of the allowance's `until` and the engine holds
 /// the attempt, asked ahead of each further making and behind each sleep, so the last refusal
 /// reaches the engine a second ahead of the allowance's end: no command

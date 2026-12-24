@@ -479,8 +479,8 @@ target once more ahead of each start of the applier or the verifier, behind the 
 attempt's directory, which can turn a link in the target into a way into `runs`: a target refused
 there starts no script and the attempt fails with its directory left empty, and while the target
 still leads there the reply is refused as well, so the update ends with no result. A more distant
-directory named `holds` does not itself cause refusal; if it is a runtime hold tree, a deeper result's
-directory can block another result's hold. Of two requests that pass these
+directory named `holds` does not itself cause refusal; if it is a runtime hold tree, a deeper
+result's directory can block another result's hold. Of two requests that pass these
 looks at one moment the link decides: the other's activities end at once, its update fails, and
 its `request` says that the update ended with no result and who holds the path, read from the
 hold's file where it still stands. Losing a take does not bar a later activity of the same request
