@@ -193,7 +193,9 @@ async fn of_two_requests_answered_ahead_of_the_worker_exactly_one_changes_the_ta
 /// the acceptance. The reply meets the hold as well, so the engine ends the update with no reply,
 /// and `record` writes the record and ends at status 1 (part 6 of the contract). Returns the case
 /// and that record, whose last laying is held to be `to`'s under `version`, `failed` with the hold
-/// and its holder as the reason.
+/// and its holder as the reason. The hold is held to stand behind the update's end as the case
+/// wrote it: rejects a reply that removes, at its end under a hold, a hold that is not its
+/// request's, behind which a third request would find the path free.
 async fn held_out(
     id: &str,
     duty: u64,
@@ -223,6 +225,10 @@ async fn held_out(
         "file": case.path(&format!("assignments/{to}/{id}.md")),
         "at": last["at"], "reason": format!("{}: {reason}", hold.display())});
     assert_eq!(*last, entry);
+    assert_eq!(
+        fs::read_to_string(&hold).expect("read the hold"),
+        "first-holder\n"
+    );
     (case, closed)
 }
 
