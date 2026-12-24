@@ -326,6 +326,10 @@ outside the places leads through them, since such a link is held by where it end
 - An id keeps, for all its rounds, the profile and the server's two variables of its start. `start`
   carries the target as the profile spells it, made absolute, so a later `start` with another
   spelling of the same target is another request and is refused at status 3.
+- Each holder writes in its own place alone, and `places` and each directory above it are writable by
+  the factory alone. The adapter checks no owner and no mode of them or of an answer file, so whoever
+  can write in a place answers as its holder. A delivered copy has the mode 644 whatever the
+  factory's umask, so whoever reaches a place reads the instruction.
 - Each path is given in one spelling. The refusals compare resolved paths as text, so on a directory
   that folds case a work directory or a target inside the places passes them under another spelling.
 
