@@ -199,8 +199,9 @@ fn bounded(path: &Path, bytes: u64) -> Result<io::Take<File>, String> {
 /// Holds the checkpoint at `dir` whole (the parent's D2) and returns the record it holds. In
 /// this order: the manifest reads; `record.json` has the length and the digest the manifest
 /// states and reads in as a record; the paths the record names are the manifest's, each once
-/// and in the record's order, compared as text; and each copy under `files/` has its entry's
-/// length and digest. The refusal is one line that names the first file that fails.
+/// and in the record's order, compared as text; `files`, where it stands, is a directory that is no
+/// link; and each copy under it has its entry's length and digest. The refusal is one line that
+/// names the first file that fails.
 /// Each file it reads is plain, and a length the manifest states is compared ahead of its read.
 pub fn check(dir: &Path) -> Result<Record, String> {
     let manifest_path = dir.join("manifest.json");
@@ -250,8 +251,13 @@ pub fn check(dir: &Path) -> Result<Record, String> {
         };
         return Err(fault(&manifest_path, problem));
     }
+    let copies = dir.join("files");
+    // One that does not stand is refused by its first copy; a set that names no file needs none.
+    if copies.symlink_metadata().is_ok_and(|meta| !meta.is_dir()) {
+        return Err(fault(&copies, "expected a directory that is no link"));
+    }
     for entry in &manifest.files {
-        let copy = dir.join("files").join(&entry.copy);
+        let copy = copies.join(&entry.copy);
         let file = bounded(&copy, entry.bytes)?;
         held(&copy, file, entry.bytes, &entry.sha256)?;
     }

@@ -1272,7 +1272,8 @@ whose installs are spent, where no entry of unknown end owes anything, it names 
 version and the failed installs, and
 what moves the duty on: a transfer to another name, below the count of the duty's moves, or the deadline that moves it with its due
 moment. It refuses a set with a file missing or
-changed with that file named, and a record outside a safe pause with the open item and the way on
+changed with that file named, one whose `files` is a link or no directory,
+and a record outside a safe pause with the open item and the way on
 named, a closing duty, an open duty's action of unknown end that no read behind
 it settled and the wait for a next attempt behind a failed one among them. It
 starts nothing and changes no file. It speaks of the set alone; with `--trees` it also prints one

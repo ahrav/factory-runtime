@@ -46,7 +46,9 @@ already
 character of a path or of a file's text escaped
 (`a_refusal_is_one_line_with_each_control_character_escaped`). Each entry is a plain file: a
 link, a named pipe, a device, a socket or a directory is refused by name ahead of its open
-(`an_entry_that_is_no_plain_file_is_refused_by_name_ahead_of_its_open`), and the length of
+(`an_entry_that_is_no_plain_file_is_refused_by_name_ahead_of_its_open`); a `files` that is a link
+or no directory is refused by name ahead of the first copy
+(`a_set_whose_files_directory_is_a_link_is_refused_with_it_named`); and the length of
 `record.json` and of each copy is compared with the manifest's ahead of its read
 (`a_record_longer_than_the_manifest_states_is_refused_by_its_length_ahead_of_its_read`);
 `manifest.json` states no length of its own and is read whole. The record names each file once

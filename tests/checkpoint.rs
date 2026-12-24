@@ -1459,6 +1459,22 @@ fn an_entry_that_is_no_plain_file_is_refused_by_name_ahead_of_its_open() {
     );
 }
 
+/// Group 2: a set whose `files` is a link to a directory that holds every copy whole, which was
+/// moved out of the set, is refused with `files` named. Rejects a check that holds each copy and
+/// not the directory that holds them, which takes the copies from outside the set.
+#[test]
+fn a_set_whose_files_directory_is_a_link_is_refused_with_it_named() {
+    let outside = TempDir::new();
+    let moved = outside.path().join("moved");
+    refused_at_once(
+        |dir| {
+            fs::rename(dir.join("files"), &moved).expect("move the copies out");
+            std::os::unix::fs::symlink(&moved, dir.join("files")).expect("a link");
+        },
+        "{dir}/files: expected a directory that is no link",
+    );
+}
+
 /// Group 2: a `record.json` longer than the manifest states is refused with both counts ahead of
 /// its read. It is a sparse file of a tebibyte, which a read of it whole would ask memory for:
 /// rejects a check that reads a file whole ahead of comparing its length.
