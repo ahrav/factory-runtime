@@ -205,12 +205,12 @@ async fn updates_lists_what_is_open_and_what_no_worker_has_taken_with_every_work
     }
     drop(requests);
 
-    let mut names = [TASK_QUEUE, "DashboardUpdate", "Activities"]
+    let mut names = [TASK_QUEUE, "TargetUpdate", "Activities"]
         .map(str::to_owned)
         .to_vec();
     let mut accepted = BTreeMap::new();
     for id in of(&open) {
-        let handle = case.client.get_workflow_handle::<DashboardUpdate>(&id);
+        let handle = case.client.get_workflow_handle::<TargetUpdate>(&id);
         let told = handle.describe(WorkflowDescribeOptions::default()).await;
         let told = told.expect("describe the update");
         accepted.insert(id, json!(rfc3339(told.start_time().expect("a start"))));
