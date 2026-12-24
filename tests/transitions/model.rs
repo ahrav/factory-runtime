@@ -11,6 +11,11 @@
 //! its task. It counts the four states and the five kinds of step, and [`Model::counted`] fails
 //! by name where a count is 0.
 //!
+//! The model holds a duty that a request started. A duty that a resume took up from a record is
+//! outside it: its statements are not written for the resume's own version, for a cancel request in
+//! the task that returns the install a resume took, or for an end with no result while the resume
+//! is not admitted.
+//!
 //! A read settles an action of open or unknown end where it stands behind it and found the
 //! change present, or, for an application, found it absent behind a returned install of a later
 //! version (the contract's outcome: "Once the target holds that version, a former holder's
