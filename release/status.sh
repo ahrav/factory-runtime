@@ -134,30 +134,35 @@ committed() { # <what is dated> <the commit, as git's arguments>...
 landing() { committed "the landing of $1" --first-parent "$view" -- ":/$1"; }
 # Reads into `text` a file that stands at the view, and ends above 0 where none does. Git stores a
 # link's target as a blob, so only the entry's mode shows a regular file. A listing that fails is none
-# that lacks the entry: the check ends there, as at an instant. It ends as well at a file above the
-# bound, ahead of the read, and at one whose bytes do not hash to the id that the tree names, which
-# git gives with no word of it. The text that the check parses is itself what it hashes, with the last
-# lines' ends that a substitution drops. A file with a NUL byte ends the check as well: a shell drops
-# the byte, and a line can then open a block that the file does not open. A shell that keeps it could
-# hand it to an awk that ends a line there, so each byte is looked at beside the count of them.
+# that lacks the entry: the check ends there, as at an instant. The object is looked at and read by
+# the entry's id. The check ends ahead of the read where it is no blob, since git would follow a tag
+# to another object, and where it is above the bound; and behind it where the bytes do not hash to
+# the id, which git gives with no word of it. The text that the check parses is itself what it hashes,
+# with the last lines' ends that a substitution drops. A file with a NUL byte ends the check as well:
+# a shell drops the byte, and a line can then open a block that the file does not open. A shell that
+# keeps it could hand it to an awk that ends a line there, so each byte is looked at beside the count
+# of them.
 read_file() { # <path>
     text=''
     entry=$(git ls-tree --full-tree "$view" -- "$1" 2>/dev/null) ||
         why "the history that this clone holds does not read, and does not list $1"
     case $entry in 100*) ;; *) return 1 ;; esac
-    size=$(git cat-file -s "$view:$1" 2>/dev/null) || return 1
+    entry=${entry%%"$TAB"*}
+    id=${entry##* }
+    other="this clone's store gives other bytes for $1 than the tree names"
+    size=$(printf '%s\n' "$id" |
+        git cat-file --batch-check='%(objecttype) %(objectsize)' 2>/dev/null)
+    case $size in 'blob '*) size=${size#* } ;; '' | *' missing') return 1 ;; *) why "$other" ;; esac
     [ "$size" -le $BOUND ] ||
         why "$1 is of $size bytes, and the check reads a file of at most $BOUND"
     # A shell may say on the standard error that it dropped a byte. The dot keeps the last lines' ends.
-    { text=$(git cat-file blob "$view:$1" && echo .); } 2>/dev/null || return 1
+    { text=$(git cat-file blob "$id" && echo .); } 2>/dev/null || return 1
     text=${text%.}
     if [ ${#text} -ne "$size" ] ||
         case $text in *[!"$LOWEST"-"$HIGHEST"]*) ;; *) false ;; esac; then
         why "$1 holds a NUL byte, and the check reads text"
     fi
-    entry=${entry%%"$TAB"*}
-    [ "$(printf '%s' "$text" | git hash-object --stdin)" = "${entry##* }" ] ||
-        why "this clone's store gives other bytes for $1 than the tree names"
+    [ "$(printf '%s' "$text" | git hash-object --stdin)" = "$id" ] || why "$other"
     text=$(printf '%s' "$text")
 }
 # Prints the one row of the table on the input whose cells <a> and <b> are <the two cells>, a tab

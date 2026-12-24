@@ -932,12 +932,14 @@ fn a_read_that_fails_does_not_read_current() {
         "status.sh: git does not say whether this clone is shallow, and git from 2.15 on \
                    does\n";
     let missing = "result: missing. It grants no use.";
+    let records = format!("{view}:release/evidence/v0.1.0/records.tsv");
+    let read = format!("blob {}", world.git(ANYONE, &["rev-parse", &records]));
     for (program, asked, answer, status, last, errors) in [
         ("awk", "## Commands", "exit 2", 1, Some(missing), ""),
         // The whole table of records is printed ahead of the failure.
         (
             "git",
-            ":release/evidence/v0.1.0/records.tsv",
+            read.as_str(),
             "git \"$@\"; exit 1",
             1,
             Some(missing),
@@ -1130,21 +1132,25 @@ const OPENED: [&str; 3] = [
 
 /// Where the clone's store gives other bytes under an object's id than the ones that hash to it,
 /// git prints them at status 0. By hand: each case puts the bytes of another blob under the id of
-/// one of the three files, in the object's own file or in a pack, and the check ends at status 2
+/// one of the three files, in the object's own file or in a pack, or there a tag of that blob, which
+/// git follows to the same bytes by a size that is the tag's, and the check ends at status 2
 /// with one line that names the file ("The status" of `docs/RELEASING.md`). The other bytes are the
 /// file's own with one line's end more, by which each file reads as before: no fault of theirs ends
 /// the check, and one that hashes what a shell's variable kept of them sees no change.
 #[test]
 fn an_object_of_other_bytes_than_its_id_names_ends_at_status_2() {
-    for (file, packed) in OPENED.iter().flat_map(|file| [(file, false), (file, true)]) {
+    let ways = ["file", "pack", "tag"];
+    for (file, way) in OPENED.iter().flat_map(|file| ways.map(|way| (file, way))) {
         let world = World::new();
         let sound = fs::read_to_string(world.dir.path().join(file)).expect("the file reads");
         world.write("other", &format!("{sound}\n"));
         world.land(ANYONE);
         world.holds(file, &[], &["local checks"], 0, &world.current());
         let id = |name: &str| world.git(ANYONE, &["rev-parse", name]);
-        let (named, other) = (id(&format!("HEAD:{file}")), id("HEAD:other"));
-        world.plant(&named, &other, packed);
+        world.git(ANYONE, &["tag", "-a", "other", "-m", "A", "HEAD:other"]);
+        let other = id(if way == "tag" { "other" } else { "HEAD:other" });
+        let named = id(&format!("HEAD:{file}"));
+        world.plant(&named, &other, way == "pack");
         let given = command("git", world.dir.path())
             .args(["cat-file", "blob", &named])
             .output()
@@ -1156,8 +1162,8 @@ fn an_object_of_other_bytes_than_its_id_names_ends_at_status_2() {
             "status.sh: this clone's store gives other bytes for {file} than the tree names\n"
         );
         for (output, errors) in world.runs("", &["0.1.0", &world.pin, "local checks"], 2) {
-            assert!(!output.contains("result:"), "{file}, {packed}: {output}");
-            assert_eq!(errors, due, "{file}, {packed}: {output}");
+            assert!(!output.contains("result:"), "{file}, {way}: {output}");
+            assert_eq!(errors, due, "{file}, {way}: {output}");
         }
     }
 }
