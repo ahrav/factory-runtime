@@ -3,10 +3,14 @@
 #
 #   tests/replay_walk/two_builds.sh <earlier commit> <later commit>
 #
+# Each tree is played by its own walk, since the model of the driver stands in the walk's file and
+# a change of the driver's step brings it along: one walk for both would read no build's driver.
+# Where the earlier commit holds no walk, the later one's plays both, and a line says so.
+# WALK_SOURCE, where it is given, names the caller's one walk for both trees.
+#
 # It lays each commit's tree by `git archive` in a directory of this run's own, which it makes
 # under TMPDIR and removes, or under the directory that WALK_SCRATCH names and leaves there with
-# its path printed; copies the walk's file, the one that WALK_SOURCE
-# names or this tree's tests/replay_walk.rs, read once, into
+# its path printed; copies the tree's walk, read once, into
 # each as the program src/bin/replay_walk.rs, which builds with the package's own dependencies
 # and none of its tests'; builds that program and keeps a copy of it; has each write its
 # trace; and replays each trace under the other build, held to the count and the digest that its
@@ -20,9 +24,9 @@
 #
 # With WALK_HOLD at `default`, or at `hand` for an earlier commit named by hand, it holds the
 # kinds found to the two trees' kept lines, tests/replay_walk/kept, by the later program's mode
-# `hold`, whose status takes the place of the replays'. It then plays the earlier tree with that
-# tree's own walk where this one does not compile against it, and says so; where that tree holds
-# none it ends at 3, with its cause on the last line as well.
+# `hold`, whose status takes the place of the replays'. Where the earlier tree holds no walk and
+# the later one's does not compile against it, it then ends at 3, with its cause on the last line
+# as well.
 #
 # Both builds share one target directory, WALK_TARGET or one in the scratch directory, so the
 # second builds the package alone. Each tree is laid with the time of its laying, since cargo
@@ -49,8 +53,8 @@ export GIT_NO_REPLACE_OBJECTS=1 GIT_ATTR_NOSYSTEM=1
     { echo "WALK_HOLD is neither default nor hand: $WALK_HOLD" >&2; exit 2; }
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 git=$(git -C "$repo" rev-parse --absolute-git-dir)
-walk=${WALK_SOURCE:-$repo/tests/replay_walk.rs}
-[ -f "$walk" ] || { echo "no file of the walk: $walk" >&2; exit 2; }
+[ -z "${WALK_SOURCE:-}" ] || [ -f "$WALK_SOURCE" ] ||
+    { echo "no file of the walk: $WALK_SOURCE" >&2; exit 2; }
 under=${WALK_SCRATCH:-${TMPDIR:-/tmp}}
 mkdir -p -- "$under"
 # The builds run in the repository's directory, for its cargo settings and its toolchain and none
@@ -64,12 +68,11 @@ fi
 target=${WALK_TARGET:-$scratch/target}
 mkdir -p -- "$target"
 target=$(cd -- "$target" && pwd)
-cp -- "$walk" "$scratch/replay_walk.rs"
 exec {lock}>>"$target/replay-walk.lock"
 flock "$lock"
 
 names=(earlier later)
-commits=()
+commits=() lent=
 for at in 0 1; do
     build=${names[$at]}
     commit=$(git -C "$repo" rev-parse --verify -q "${@:$((at + 1)):1}^{commit}") ||
@@ -81,16 +84,20 @@ for at in 0 1; do
         { echo "the $build commit $commit tracks the symbolic link $link" >&2; exit 2; }
     commits+=("$commit")
 done
-# Builds the program of the tree $build from the walk's file $1, and leaves its path in program.
-builds() {
-    cp -- "$1" "$scratch/$build/src/bin/replay_walk.rs"
-    program=$(cd "$repo" && CARGO_TARGET_DIR="$target" CARGO_BUILD_BUILD_DIR="$target" \
-        CARGO_TERM_COLOR=never cargo build --locked --manifest-path "$scratch/$build/Cargo.toml" \
-        --bin replay_walk --message-format=json-render-diagnostics \
-        2>"$scratch/$build.build.log" {lock}>&- |
-        jq -r 'select(.reason == "compiler-artifact" and .target.name == "replay_walk")
-            | .executable // empty' | tail -n 1) && [ -n "$program" ]
-}
+# The two walks, each read once: the caller's one, else each commit's own.
+if [ -n "${WALK_SOURCE:-}" ]; then
+    cp -- "$WALK_SOURCE" "$scratch/later.rs"
+    cp -- "$scratch/later.rs" "$scratch/earlier.rs"
+else
+    git -C "$repo" cat-file blob "${commits[1]}:tests/replay_walk.rs" >"$scratch/later.rs" 2>/dev/null ||
+        { echo "the later commit ${commits[1]} holds no walk; WALK_SOURCE can name one" >&2; exit 2; }
+    git -C "$repo" cat-file blob "${commits[0]}:tests/replay_walk.rs" >"$scratch/earlier.rs" \
+        2>/dev/null || {
+        echo "== the earlier commit ${commits[0]} holds no walk: the later commit's plays both"
+        cp -- "$scratch/later.rs" "$scratch/earlier.rs"
+        lent=1
+    }
+fi
 for at in 0 1; do
     build=${names[$at]} commit=${commits[$at]}
     echo "== the $build build: $commit"
@@ -109,19 +116,24 @@ for at in 0 1; do
         [ "$laid" = "$(git -C "$repo" ls-tree -r "$commit" | awk '{ print $3 }')" ] ||
         { echo "the $build tree holds other bytes than the commit's" >&2; exit 2; }
     mkdir -p -- "$scratch/$build/src/bin"
-    own=$scratch/$build/tests/replay_walk.rs log=$scratch/$build.build.log built=0
-    builds "$scratch/replay_walk.rs" || built=2
-    # Cargo's words for a program whose own code the compiler refuses.
-    if [ $built -ne 0 ] && [ "$build ${WALK_HOLD:+held}" = "earlier held" ] &&
-        grep -q '(bin "replay_walk") due to' "$log"; then
-        says="this tree's walk does not compile against the earlier commit $commit"
-        [ -f "$own" ] || { echo "$says, which holds none: $(grep -m 1 '^error' "$log")" >&2; exit 3; }
-        echo "== $says: that commit's own walk plays it"
-        built=0
-        builds "$own" || built=2
-    fi
-    [ $built -eq 0 ] ||
-        { tail -n 20 "$log" >&2; echo "the $build build failed" >&2; exit 2; }
+    log=$scratch/$build.build.log
+    cp -- "$scratch/$build.rs" "$scratch/$build/src/bin/replay_walk.rs"
+    program=$(cd "$repo" && CARGO_TARGET_DIR="$target" CARGO_BUILD_BUILD_DIR="$target" \
+        CARGO_TERM_COLOR=never cargo build --locked --manifest-path "$scratch/$build/Cargo.toml" \
+        --bin replay_walk --message-format=json-render-diagnostics 2>"$log" {lock}>&- |
+        jq -r 'select(.reason == "compiler-artifact" and .target.name == "replay_walk")
+            | .executable // empty' | tail -n 1) && [ -n "$program" ] || {
+        # Cargo's words for a program whose own code the compiler refuses.
+        if [ "$build" = earlier ] && [ -n "$lent" ] && [ -n "${WALK_HOLD:-}" ] &&
+            grep -q '(bin "replay_walk") due to' "$log"; then
+            echo "the later commit's walk does not compile against the earlier commit $commit," \
+                "which holds none: $(grep -m 1 '^error' "$log")" >&2
+            exit 3
+        fi
+        tail -n 20 "$log" >&2
+        echo "the $build build failed" >&2
+        exit 2
+    }
     cp -- "$program" "$scratch/$build.walk"
     "$scratch/$build.walk" write "$scratch/$build.trace" >"$scratch/$build.stated" ||
         { echo "the $build build wrote no trace" >&2; exit 2; }

@@ -342,13 +342,17 @@ The replay walk (`tests/replay_walk.rs`) gives, with no stack, every course of o
 inside the bounds that its head comment states: for each task the inputs, the commands and a digest
 of the record's read-out. Plain `cargo test` holds the head's walk to the digest in
 `tests/replay_walk/kept`, one line, which also names the kinds of difference from the build just
-ahead that the change declares: `command`, `timer`, `handler`, `record`, `end`, or `none`.
+ahead that the change declares: `command`, `timer`, `handler`, `record`, `end`, each at most once and
+in that order, or `none`; behind them stands `walk`, where lines of a walk were not compared.
 
 Behind the earlier build and under its lock, the stage calls
 `tests/replay_walk/two_builds.sh <earlier commit> HEAD`. The script lays both commits in the
-command's scratch directory, builds the walk for each in the earlier build's own target directory,
+command's scratch directory, builds each one's own walk in the earlier build's own target directory,
 and replays each build's trace under the other: the earlier one's under the head is the upgrade,
-and the head's under the earlier build the rollback, on every course inside the bounds. It prints
+and the head's under the earlier build the rollback, on every course inside the bounds. Each tree is
+played by its own walk since the walk's file holds the model of the driver, and a change of the
+driver's step changes the model in the same commit: one walk for both would read no build's driver.
+It prints
 for each replay the count of each kind of difference, the shortest course to the first of each and,
 ahead of the compare, the counts of the lines that it does not compare. Then it holds the kept lines
 of the two commits to the kinds that both replays together found:
@@ -364,19 +368,24 @@ of the two commits to the kinds that both replays together found:
   that no line ahead of it reaches, are refused under any base. A line behind a difference of
   commands is neither: its kind of difference is what the rule holds.
 - A line whose inputs the replaying walk does not take, one whose end the replaying build does not
-  know, and the lines behind either are counted and pass.
+  know, and the lines behind either are counted ahead of the compare. Where either replay leaves
+  such lines, the kind found is `walk`, which the head's line declares like any other; so `none`
+  says that every line was compared. A declared `walk` is refused where every line was.
+- A kind counts whichever gives it, a build's step or the form of its walk: a walk that writes a
+  command in other words is found as `command`. The pull request's body says which kinds are the
+  walk's own, and behind `walk` what its walk does not take or does not know of the other's trace.
 
 A refusal ends the command above 0, and so does a failure of the script, with its cause on the
-command's last line. Where the head's walk does not compile against the earlier commit, that
-commit's own walk plays it, and a line says so; where that commit holds none, the line reads
+command's last line. Where the earlier commit holds no walk, the head's plays both, and a line says
+so; where the head's then does not compile against that commit, the line reads
 `the walk of two builds did not run: <the reason>` and the command goes on. A command given to
 `./check.sh` runs that command, with the earlier build where the base's rule builds one, and the
 walks of the two builds belong to the whole check, with no argument.
 
 What a contributor keeps: a change of a command, of a timer's length or of a text that the record
 keeps writes the new digest into `tests/replay_walk/kept` in the same commit and declares there the
-kinds that the two builds differ by; a change of the walk alone writes the digest and declares
-`none`. The file is never merged by hand: the later of two changes takes the digest from its own run
+kinds that the two builds differ by; a change of the walk alone writes the digest and declares the
+kinds that the script finds, `none` where it finds none. The file is never merged by hand: the later of two changes takes the digest from its own run
 on the merged tree and keeps its own kinds. The declaration names a break and permits none. Neither
 it nor the walks' report excuses a refusal by the stack's two cases above, and whether a declared
 break is acceptable stays with the reviewer and the pull request's body.
@@ -388,8 +397,11 @@ What the walks do not establish:
   declares a break of replay" list both.
 - An unmeant change of a kind that the line declares already: it passes with the meant one.
 - A course behind a line that is not compared. Where the two commits' walks take other inputs, most
-  lines can stand behind such a one, so a report is read with these counts.
-- A pair whose earlier commit holds no walk that compiles, or whose base was named by hand.
+  lines can stand behind such a one, so a report under `walk` is read with these counts.
+- A pair whose earlier commit holds no walk where the head's does not compile, or whose base was
+  named by hand.
+- The driver's step itself: each walk's model of it is held to one recorded course, so a change of
+  the step that leaves the model as it is passes.
 - The bytes of a kept earlier program. A clone's own `info/attributes` can leave a path out of a
   laid tree or rewrite a file in it. The script ends the command on either, ahead of every test, but
   for a program that an earlier run built under such a file, since removed, and kept.

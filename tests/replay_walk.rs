@@ -37,8 +37,8 @@
 //!   just ahead that the change declares, or the word `none`. A change of a command, of a
 //!   timer's length or of a text that the record keeps changes the digest, so such a change
 //!   changes that file in the same commit.
-//! - Built as a program, which `tests/replay_walk/two_builds.sh` does for two commits from a
-//!   copy of this file under `src/bin`, `write <path>` writes the trace: the corpus of every
+//! - Built as a program, which `tests/replay_walk/two_builds.sh` does for two commits from each
+//!   one's own copy of this file under `src/bin`, `write <path>` writes the trace: the corpus of every
 //!   history this build writes inside the bounds, with equal beginnings written once. With a
 //!   line's number behind the path it also writes the read-out behind that line's task.
 //! - `replay <path>` replays the trace of another build under this build, each task from the
@@ -816,8 +816,10 @@ fn walk(show: Option<usize>) -> Walked {
 /// The kinds of difference between a trace and this build's replay of it: another command; a
 /// timer of the same deadline for another time, every other command equal; another outcome of
 /// a transfer's handler behind equal commands; another read-out of the record behind equal
-/// commands; an end of something this build does not wait on.
-const KINDS: [&str; 5] = ["command", "timer", "handler", "record", "end"];
+/// commands; an end of something this build does not wait on. The last, `walk`, is no difference:
+/// two replays give it where either leaves lines not compared, so that a kept line of `none` says
+/// that every line was compared.
+const KINDS: [&str; 6] = ["command", "timer", "handler", "record", "end", "walk"];
 
 /// Why a line of a trace is not compared, as the words under which a replay writes the counts:
 /// the line states inputs that this walk does not take; it ends an item that this build waits on
@@ -1024,26 +1026,26 @@ fn short(stated: &str, trace: &str) -> Option<usize> {
 /// equal kept lines with a difference are refused under any base, and so is a stray line or a trace
 /// that is short; two that differ are refused unless the kinds found are exactly those that the
 /// later line declares, but under a base named by hand, and where the earlier tree holds no kept
-/// line, the declaration is not held. An error tells of a replay that states no such count.
-fn hold(
-    base: &str,
-    kept: [Option<&str>; 2],
-    replays: [&str; 2],
-) -> Result<(Vec<String>, String), String> {
+/// line, the declaration is not held. A kind counts whether a build's step or the form of its walk
+/// gives it, and lines that were not compared are the kind `walk`. A replay that states no count of
+/// them, as the walk ahead of these counts writes none, is named, and `walk` is then not refused.
+fn hold(base: &str, kept: [Option<&str>; 2], replays: [&str; 2]) -> (Vec<String>, String) {
     let mut refused = Vec::new();
-    let mut found: [Option<(usize, String)>; 5] = Default::default();
+    let mut found: [Option<(usize, String)>; 6] = Default::default();
+    let (mut passed, mut uncounted) = (0, String::new());
     for (replay, [wrote, played]) in
         (replays.iter()).zip([["earlier", "later"], ["later", "earlier"]])
     {
         let rows = replay
             .lines()
             .map(|line| line.split('\t').collect::<Vec<_>>());
-        for row in rows.clone().filter(|row| row.len() > 2) {
+        for row in rows.clone().filter(|row| row.len() > 1) {
             let Some(kind) = KINDS.iter().position(|kind| *kind == row[0]) else {
                 continue;
             };
+            // A line with no course, as the walk ahead of the counts writes it, is the longest.
             let tasks = row[2..].iter().filter(|line| line.starts_with("task "));
-            let tasks = tasks.count();
+            let tasks = tasks.count().wrapping_sub(1);
             if found[kind].as_ref().is_none_or(|(least, _)| tasks < *least) {
                 let course = row[2..].join("\n    ");
                 let at = format!("line {} of the {wrote} build's trace", row[1]);
@@ -1051,23 +1053,32 @@ fn hold(
                 found[kind] = Some((tasks, course));
             }
         }
-        for (word, what) in [
-            (
-                UNCOMPARED[3],
-                "from a state that no line ahead of it reaches",
-            ),
-            (UNCOMPARED[4], "missing of the count that its writer states"),
-        ] {
-            let count = rows.clone().find(|row| row[0] == word && row.len() == 2);
-            let count = count.and_then(|row| row[1].parse::<usize>().ok());
-            let count = count.ok_or(format!(
-                "the {played} build's replay states no count `{word}`"
-            ))?;
-            if count > 0 {
+        let count = |word: &str| -> Option<usize> {
+            let row = rows.clone().find(|row| row[0] == word)?;
+            row.get(1)?.parse().ok()
+        };
+        let counts: Option<Vec<usize>> = UNCOMPARED.iter().map(|word| count(word)).collect();
+        let Some(counts) = counts else {
+            let line = "build's replay states no count of lines not compared";
+            let _ = write!(uncounted, "; the {played} {line}");
+            continue;
+        };
+        passed += counts[..3].iter().sum::<usize>();
+        for (count, what) in counts[3..].iter().zip([
+            "from a state that no line ahead of it reaches",
+            "missing of the count that its writer states",
+        ]) {
+            if *count > 0 {
                 refused.push(format!("the {wrote} build's trace: {count} lines {what}"));
             }
         }
     }
+    let count = format!("{passed} lines were not compared");
+    let compared = match passed {
+        0 => String::new(),
+        _ => format!("; {count}"),
+    };
+    found[5] = (passed > 0).then(|| (0, format!(": {count}")));
     let kinds: Vec<&str> = (KINDS.iter().zip(&found))
         .filter_map(|(kind, found)| found.is_some().then_some(*kind))
         .collect();
@@ -1075,6 +1086,7 @@ fn hold(
         true => "none".to_owned(),
         false => kinds.join(" "),
     };
+    let stands = format!("the kinds found: {kinds}{compared}{uncounted}");
     let declares = match kept {
         [Some(earlier), Some(later)] if earlier == later => {
             Some(("the two kept lines are equal", Vec::new()))
@@ -1086,23 +1098,24 @@ fn hold(
         [Some(_), None] if base == "default" => None,
         _ => {
             let line = "the declaration was not held against this base";
-            return Ok((refused, format!("the kinds found: {kinds}; {line}")));
+            return (refused, format!("{stands}; {line}"));
         }
     };
     let Some((undeclared, declares)) = declares else {
         refused.push("the later tree holds no kept line of the one form".to_owned());
-        return Ok((refused, format!("the kinds found: {kinds}")));
+        return (refused, stands);
     };
     for (at, (kind, found)) in KINDS.iter().zip(&found).enumerate() {
         match (found, declares.contains(&at)) {
             (Some((_, course)), false) => {
                 refused.push(format!("`{kind}` was found and {undeclared}{course}"));
             }
+            (None, true) if at == 5 && !uncounted.is_empty() => {}
             (None, true) => refused.push(format!("`{kind}` is declared and was not found")),
             _ => {}
         }
     }
-    Ok((refused, format!("the kinds found: {kinds}")))
+    (refused, stands)
 }
 
 impl Replayed {
@@ -1234,15 +1247,11 @@ fn main() {
             });
             let replays = [first, second]
                 .map(|path| std::fs::read_to_string(path).expect("read the differences"));
-            let held = hold(
+            let (refused, stands) = hold(
                 base,
                 kept.each_ref().map(Option::as_deref),
                 replays.each_ref().map(String::as_str),
             );
-            let (refused, stands) = held.unwrap_or_else(|cause| {
-                eprintln!("{cause}");
-                std::process::exit(2);
-            });
             println!("{stands}");
             for refusal in &refused {
                 println!("refused: {refusal}");
@@ -1310,9 +1319,10 @@ fn a_kept_line_has_one_form() {
     let read = |words: &str| declared(&format!("00c50101caf3847e {words}")).map(|(_, k)| k);
     assert_eq!(read("none"), Some(vec![]));
     assert_eq!(read("record"), Some(vec![3]));
-    let all = "command timer handler record end";
-    assert_eq!(read(all), Some(vec![0, 1, 2, 3, 4]));
-    let refused = "|none |none record|record none|record command|record record|text|none\n";
+    let all = "command timer handler record end walk";
+    assert_eq!(read(all), Some(vec![0, 1, 2, 3, 4, 5]));
+    let refused =
+        "|none |none record|record none|record command|walk end|record record|text|none\n";
     for words in refused.split('|') {
         assert_eq!(read(words), None, "{words:?}");
     }
@@ -1320,6 +1330,74 @@ fn a_kept_line_has_one_form() {
         assert_eq!(declared(&format!("{digest} none")), None, "{digest}");
     }
     assert_eq!(declared("00c50101caf3847e"), None);
+}
+
+/// A scratch repository that holds the script of two builds, for the cases that run it.
+#[cfg(test)]
+struct Repository(common::TempDir);
+#[cfg(test)]
+const SCRIPT: &str = "tests/replay_walk/two_builds.sh";
+
+#[cfg(test)]
+impl Repository {
+    fn new() -> Repository {
+        let made = Repository(common::TempDir::new());
+        for directory in ["src", "tests/replay_walk"] {
+            std::fs::create_dir_all(made.path().join(directory)).expect("make a directory");
+        }
+        let script = common::tree().join(SCRIPT);
+        std::fs::copy(script, made.path().join(SCRIPT)).expect("copy the script");
+        made.git("init --quiet");
+        made
+    }
+
+    fn path(&self) -> PathBuf {
+        self.0.path().join("repository")
+    }
+
+    /// Runs `program` in the repository with no variable of the caller's but those by which a
+    /// program and cargo's toolchain are found, and `vars`.
+    fn run(
+        &self,
+        program: &str,
+        arguments: &[&str],
+        vars: &[(&str, &str)],
+    ) -> std::process::Output {
+        let kept = [
+            "PATH",
+            "HOME",
+            "CARGO_HOME",
+            "RUSTUP_HOME",
+            "RUSTUP_TOOLCHAIN",
+        ];
+        let kept = kept.map(|name| (name, std::env::var_os(name)));
+        std::process::Command::new(program)
+            .args(arguments)
+            .current_dir(self.path())
+            .env_clear()
+            .envs(
+                kept.iter()
+                    .filter_map(|(name, value)| Some((name, value.as_ref()?))),
+            )
+            .env("TMPDIR", self.0.path())
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .envs(vars.iter().copied())
+            .output()
+            .expect("the program starts")
+    }
+
+    fn git(&self, arguments: &str) -> String {
+        let output = self.run("git", &arguments.split(' ').collect::<Vec<_>>(), &[]);
+        assert!(output.status.success(), "git {arguments}: {output:?}");
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    }
+
+    fn commit(&self) -> String {
+        self.git("add --all");
+        self.git("-c user.name=t -c user.email=t commit --quiet -m.");
+        self.git("rev-parse HEAD")
+    }
 }
 
 /// The script of two builds, run in a scratch repository on a commit that tracks `src/bin` as a
@@ -1332,48 +1410,17 @@ fn a_kept_line_has_one_form() {
 /// paths alone or nothing of it.
 #[test]
 fn a_commit_that_the_script_cannot_lay_as_it_stands_is_refused_ahead_of_its_build() {
-    let dir = common::TempDir::new();
-    let repository = dir.path().join("repository");
-    let outside = dir.path().join("outside");
-    for made in [
-        &outside,
-        &repository.join("src"),
-        &repository.join("tests/replay_walk"),
-    ] {
-        std::fs::create_dir_all(made).expect("make a directory");
-    }
-    let script = "tests/replay_walk/two_builds.sh";
-    std::fs::copy(common::tree().join(script), repository.join(script)).expect("copy the script");
-    dir.write("repository/tests/replay_walk.rs", "fn main() {}\n");
-    dir.write("repository/noted", "$Format:%H$\n");
-    let run = |program: &str, arguments: &[&str]| {
-        std::process::Command::new(program)
-            .args(arguments)
-            .current_dir(&repository)
-            .env_clear()
-            .env("PATH", std::env::var_os("PATH").expect("a PATH stands"))
-            .env("TMPDIR", dir.path())
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_SYSTEM", "/dev/null")
-            .output()
-            .expect("the program starts")
-    };
-    let git = |arguments: &str| {
-        let output = run("git", &arguments.split(' ').collect::<Vec<_>>());
-        assert!(output.status.success(), "git {arguments}: {output:?}");
-        String::from_utf8_lossy(&output.stdout).trim().to_owned()
-    };
-    let commit = || {
-        git("add --all");
-        git("-c user.name=t -c user.email=t commit --quiet -m.");
-        git("rev-parse HEAD")
-    };
-    git("init --quiet");
-    let plain = commit();
+    let made = Repository::new();
+    let (repository, outside) = (made.path(), made.0.path().join("outside"));
+    std::fs::create_dir(&outside).expect("make a directory");
+    made.0
+        .write("repository/tests/replay_walk.rs", "fn main() {}\n");
+    made.0.write("repository/noted", "$Format:%H$\n");
+    let plain = made.commit();
     std::os::unix::fs::symlink(&outside, repository.join("src/bin")).expect("lay the link");
-    let linked = commit();
+    let linked = made.commit();
     for (build, earlier, later) in [("earlier", &linked, &plain), ("later", &plain, &linked)] {
-        let output = run("bash", &[script, earlier, later]);
+        let output = made.run("bash", &[SCRIPT, earlier, later], &[]);
         let printed = String::from_utf8_lossy(&output.stderr).into_owned();
         let entries = std::fs::read_dir(&outside).expect("read the link's target");
         let landed: Vec<_> = entries
@@ -1392,11 +1439,89 @@ fn a_commit_that_the_script_cannot_lay_as_it_stands_is_refused_ahead_of_its_buil
     ] {
         let attributes = format!("noted {attribute}\n");
         std::fs::write(repository.join(".git/info/attributes"), attributes).expect("the file");
-        let output = run("bash", &[script, &plain, &plain]);
+        let output = made.run("bash", &[SCRIPT, &plain, &plain], &[]);
         let printed = String::from_utf8_lossy(&output.stderr).into_owned();
         let refusal = format!("the earlier tree {refusal}\n");
         assert_eq!((output.status.code(), printed), (Some(2), refusal));
     }
+}
+
+/// The script plays each commit by the walk that the commit holds. The repository is a package
+/// whose walk is a stand-in: its model of the driver's step is one word, which it writes as its
+/// trace, and its replay finds the kind `command` where a trace holds another. The later commit
+/// changes the step and brings the model along, and the package's own code is one in both. Found
+/// both ways; equal where the caller's one walk plays both, or where the earlier commit holds no
+/// walk and the later one's plays it, which a line says. Rejects a script that builds both trees
+/// from one file of the walk, which finds no kind for such a change, and one that takes the walk
+/// of the work tree, which holds a third model.
+#[test]
+fn each_commit_is_played_by_its_own_walk() {
+    let made = Repository::new();
+    let walk = |step: &str| {
+        let stand_in = r#"const STEP: &str = "<step>";
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args[1] == "write" {
+        std::fs::write(&args[2], STEP).unwrap();
+        return println!("the walk");
+    }
+    let read = std::fs::read_to_string(&args[2]).unwrap();
+    let kind = if read == STEP { "none" } else { "command" };
+    println!("{read} under {STEP}: {kind}");
+    std::fs::write(format!("{}.differences", args[2]), "").unwrap();
+    std::process::exit(i32::from(read != STEP));
+}
+"#;
+        made.0.write(
+            "repository/tests/replay_walk.rs",
+            &stand_in.replace("<step>", step),
+        )
+    };
+    let package = "[package]\nname = \"p\"\nversion = \"0.0.0\"\nedition = \"2021\"\n";
+    made.0.write("repository/Cargo.toml", package);
+    let lock = "version = 4\n\n[[package]]\nname = \"p\"\nversion = \"0.0.0\"\n";
+    made.0.write("repository/Cargo.lock", lock);
+    made.0.write("repository/src/lib.rs", "");
+    let bare = made.commit();
+    walk("first");
+    let earlier = made.commit();
+    walk("second");
+    let later = made.commit();
+    let third = walk("third");
+    let third = third.to_str().expect("a path in UTF-8");
+    let holds_none =
+        format!("== the earlier commit {bare} holds no walk: the later commit's plays both");
+    for (from, source, status, found) in [
+        (
+            &earlier,
+            "",
+            1,
+            vec!["first under second: command", "second under first: command"],
+        ),
+        (&earlier, third, 0, vec!["third under third: none"; 2]),
+        (
+            &bare,
+            "",
+            0,
+            vec![
+                holds_none.as_str(),
+                "second under second: none",
+                "second under second: none",
+            ],
+        ),
+    ] {
+        let output = made.run("bash", &[SCRIPT, from, &later], &[("WALK_SOURCE", source)]);
+        let printed = String::from_utf8_lossy(&output.stdout).into_owned();
+        let lines = printed.lines().filter(|l| {
+            l.contains(" under ") && !l.starts_with("==") || l.contains("holds no walk")
+        });
+        let gave = (output.status.code(), lines.collect::<Vec<_>>());
+        assert_eq!(gave, (Some(status), found), "{output:?}");
+    }
+    let output = made.run("bash", &[SCRIPT, &later, &bare], &[]);
+    let printed = String::from_utf8_lossy(&output.stderr).into_owned();
+    let refusal = format!("the later commit {bare} holds no walk; WALK_SOURCE can name one\n");
+    assert_eq!((output.status.code(), printed), (Some(2), refusal));
 }
 
 /// A command as a history's events name it: a timer by its deadline, an activity by its name,
@@ -1588,7 +1713,7 @@ fn a_replay_names_each_planted_difference_by_its_kind() {
         // The holding reads the kind and its course from what the replay writes.
         let written = [replayed.differences(), equal.differences()];
         let same = [Some("0"); 2];
-        let (refused, _) = hold("hand", same, written.each_ref().map(String::as_str)).unwrap();
+        let (refused, _) = hold("hand", same, written.each_ref().map(String::as_str));
         let lines = replayed.lines_to(first).join("\n    ");
         let named = refused[0].starts_with(&format!("`{}` was found", KINDS[kind]));
         let whole = refused.len() == 1 && named && refused[0].ends_with(&lines);
@@ -1663,8 +1788,9 @@ fn a_trace_is_held_to_the_count_and_the_digest_that_its_writer_states() {
 /// equal lines over a difference, also under a base named by hand; one that takes a declared
 /// kind as leave for others or passes one declared and not found; one that reads one replay of the
 /// two; one that names a longer course; one that refuses under a base named by hand or an earlier
-/// tree with no line, or is silent there; and one that passes a stray line, a short trace or a
-/// replay that states no such count.
+/// tree with no line, or is silent there; one that passes a stray line or a short trace; one that
+/// passes lines not compared under `none`, or `walk` where every line was compared; and one that
+/// asks `walk` of a replay which states no such count, or is silent on it.
 #[test]
 fn the_declared_kinds_are_held_to_what_two_replays_found() {
     let kept = |digest: &str, kinds: &str| Some(format!("{digest} {kinds}\n"));
@@ -1682,6 +1808,8 @@ fn the_declared_kinds_are_held_to_what_two_replays_found() {
     let stray = "the earlier build's trace: 2 lines from a state ";
     let short = "the later build's trace: 3 lines missing ";
     let unfound = "`record` is declared and was not found";
+    let uncompared = "`walk` was found and the later kept line does not declare it: 14 lines were \
+        not compared";
     let not_held = "; the declaration was not held against this base";
     type Row<'a> = (
         &'a str,
@@ -1691,7 +1819,7 @@ fn the_declared_kinds_are_held_to_what_two_replays_found() {
         &'a str,
     );
     #[rustfmt::skip]
-    let rows: [Row; 16] = [
+    let rows: [Row; 18] = [
         ("default", [old(), old()], ["", ""], &[], "none"),
         ("default", [old(), old()], ["", record], &[equal], "record"),
         ("hand", [old(), old()], [record, ""], &[equal], "record"),
@@ -1702,27 +1830,51 @@ fn the_declared_kinds_are_held_to_what_two_replays_found() {
         ("default", [old(), new("record command")], [both, ""], &[no_line], "command record"),
         ("default", [old(), None], ["", ""], &[no_line], "none"),
         ("default", [old(), old()], ["stray\t2\n", ""], &[stray], "none"),
-        ("default", [old(), old()], ["untaken\t4\n", "unknown\t1\nbehind\t9\n"], &[], "none"),
+        ("default", [old(), new("none")], ["untaken\t4\n", "unknown\t1\nbehind\t9\n"], &[uncompared], "walk, 14 lines were not compared"),
+        ("default", [old(), new("walk")], ["untaken\t4\n", "unknown\t1\nbehind\t9\n"], &[], "walk, 14 lines were not compared"),
+        ("default", [old(), new("walk")], ["", ""], &["`walk` is declared and was not found"], "none"),
         ("default", [None, new("none")], [both, ""], &[], "command record;"),
         ("hand", [old(), new("none")], [both, ""], &[], "command record;"),
         ("hand", [None, None], ["", record], &[], "record;"),
         ("hand", [None, None], ["", "short\t3\n"], &[short], "none;"),
         ("hand", [old(), new("none")], ["stray\t2\n", ""], &[stray], "none;"),
     ];
+    let counts = "untaken\t0\nunknown\t0\nbehind\t0\nstray\t0\nshort\t0\n";
     for (number, (base, kept, replays, refusals, kinds)) in rows.iter().enumerate() {
         // The counts that a row leaves out are 0.
-        let replays = replays.map(|found| format!("{found}stray\t0\nshort\t0\n"));
+        let replays = replays.map(|found| format!("{found}{counts}"));
         let kept = kept.each_ref().map(Option::as_deref);
-        let (refused, stands) = hold(base, kept, replays.each_ref().map(String::as_str)).unwrap();
+        let (refused, stands) = hold(base, kept, replays.each_ref().map(String::as_str));
         let named = refused.len() == refusals.len()
             && (refused.iter().zip(*refusals)).all(|(gave, start)| gave.starts_with(start));
         assert!(named, "row {number}: {refused:?}");
-        let kinds = kinds.replace(';', not_held);
+        let kinds = kinds.replace(';', not_held).replace(',', ";");
         assert_eq!(stands, format!("the kinds found: {kinds}"), "row {number}");
     }
-    let silent = hold("hand", [None, None], ["stray\t0\nshort\t0\n", "stray\t0\n"]);
-    let cause = "the earlier build's replay states no count `short`";
-    assert_eq!(silent.unwrap_err(), cause);
+    // The walk ahead of these counts writes a kind with its line alone, and no count, so its replay
+    // neither asks for `walk` nor refuses it.
+    let replays = [&[far, counts].concat(), "command\t1\nrecord\t5\n"];
+    let (refused, stands) = hold(
+        "default",
+        [old(), new("walk")].each_ref().map(Option::as_deref),
+        replays,
+    );
+    let [command, record] = &refused[..] else {
+        panic!("{refused:?}")
+    };
+    assert!(
+        command.ends_with("    task 1: a\n    task 2: b"),
+        "{command}"
+    );
+    assert!(
+        record.contains("at line 5 of the later build's trace"),
+        "{record}"
+    );
+    let uncounted = "; the earlier build's replay states no count of lines not compared";
+    assert_eq!(
+        stands,
+        format!("the kinds found: command record{uncounted}")
+    );
 }
 
 /// A difference of one kind of text hides none of the other on its course, whichever stands
