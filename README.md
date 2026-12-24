@@ -235,8 +235,11 @@ where its `request` ends ahead of the reply, and its result
 stands at the request's `result` path once a worker has replied, save where the reply's own
 writing meets an end that no further try changes, as another request's result at that path: a
 `request` that waited ends then at status 3, no outcome of this run, with a line that says what
-stands there, how the engine ended the update and by what cause, that a result need not stand at
-that path, and that `record` shows what the update did to the target, which can hold the change.
+stands there. Where another request has that path, the line says that this update wrote nothing
+there and to read by `record` what it did to the target, ahead of a request under a new `id` with
+another `result` where the target lacks the change; else it says how the engine ended the update
+and by what cause, that a result need not stand at that path, and that `record` shows what the
+update did. The target can hold the change behind each.
 The owner `ada` finds an
 instruction in `assignments/ada/dashboard-update-1.md` and answers with the third command once it
 stands. By hand, the owner answers inside the request's `duty_deadline_seconds`, 20 in the
@@ -1360,7 +1363,9 @@ moment, 1 or 2 seconds behind that failure. It takes the record by the query tha
 uses, twice, so an export needs a running worker of the namespace, also for a closed update. Where
 no worker answers either read within its call timeout of 15 seconds, it ends at status 3 with
 `record`'s line, which says that a running worker returns the record, and leaves nothing new at
-`--to`.
+`--to`. Where a worker does not serve the update's history, as one of another build, it ends as
+`record` does there as well, at status 1 or at status 3, with a line that gives the way back
+([docs/UPGRADING.md](docs/UPGRADING.md), "Two builds serve one queue").
 It writes `record.json`, a copy of each instruction and evidence file the record
 names and the manifest in a new directory beside `--to`, which one rename puts in place. It
 ends at status 0 with one line that names `--to`. Outside a safe pause,

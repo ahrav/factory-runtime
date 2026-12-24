@@ -78,10 +78,12 @@ stays open with no result, also past its request's deadline. The signs: `answer`
 status 3 and says that the update is open and, by a build behind issue 188's change, that its
 pending task was tried before and the way back below, by one ahead of it that its result will
 stand, and v0.1.0's ends at
-status 1 and says neither; `record` gives no record: at status 1 with the engine's line on a
-history that does not replay, or, once a task of the update has failed on that worker, with the
-engine's line or the line that no worker gave the record in 15 seconds, at status 3 by a build
-behind pull request 167 and at status 1 by one ahead of it, v0.1.0 among them;
+status 1 and says neither; `record` gives no record: at status 1 with a line that holds the
+engine's words on a history that does not replay, or, once a task of the update has failed on that
+worker, with a line that holds the engine's words or the line that no worker gave the record in 15
+seconds, at status 3 by a build
+behind pull request 167 and at status 1 by one ahead of it, v0.1.0 among them; a build behind
+issue 188's change adds the way back below to each line that holds the engine's words;
 `transfer` ends at status 3 with no outcome. The
 way back: stop each worker of the build that cannot replay the update, and start a worker of the
 build that moved it, which is the one that started it unless it had crossed before. That worker
@@ -254,7 +256,8 @@ application or verification; one whose address v0.1.0 resolved from a holders fi
 over 200 bytes; one whose application an earlier build started on an answer that gives its name or
 its version twice; and one whose request the later build's reader refuses, as it
 refuses a result's path of more than one line. For these `record` and `export` end
-at status 1 with the engine's line on a history that does not replay. A worker of v0.1.0 reads
+at status 1 with a line that holds the engine's words on a history that does not replay. A worker
+of v0.1.0 reads
 those out, so the factory takes its read-outs under the build that ran the duties, ahead of the
 move.
 

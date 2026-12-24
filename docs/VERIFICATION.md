@@ -267,8 +267,9 @@ holds it still there for a stop.
 A further case of the file compares no lists:
 `replay::an_update_that_the_head_cannot_replay_is_told_with_the_way_back` holds what the head's
 commands say where its worker meets an update that it cannot replay, and that a worker of the
-earlier build then carries it to its end. Its break is the one that an answer which repeats its name
-makes between a build ahead of pull request 223 and one behind it, so an update crosses where
+earlier build then carries it to its end. Its break is the row "182 | a, a repeated field" of
+[REPLAY-BREAKS.md](REPLAY-BREAKS.md): the change of pull request 214, which reached `main` with the
+merge of pull request 223. So an update crosses where
 `FACTORY_RUNTIME_REPLAY_BASE` names a commit of `main` from `316708fb` up to `8cc6fef1`. For any
 other earlier build, v0.1.0 among them, and for none it says in one line that nothing crosses.
 
