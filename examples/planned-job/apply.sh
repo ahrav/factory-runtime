@@ -7,9 +7,9 @@
 #
 # The job's directory holds two programs of the factory. `driver` runs the plan to its end: it
 # holds the file descriptor 9 open until it ends and hands it to no process of its own. `state`
-# prints the plan's next step as one JSON object whose field `action` is one word: `done` where the
-# plan is closed, `stopped`, `stuck` or `wait` where no work is left that an agent can do, and any
-# other word where work is left.
+# prints the plan's next step as one JSON object on one line. Its first field, `action`, is one
+# word: `done` where the plan is closed, `stopped`, `stuck` or `wait` where no work is left that an
+# agent can do, and any other word where work is left.
 #
 # Beside them the applier keeps, for each request id, the highest version it admitted, in the file
 # <id>.authority (none reads as 0), and takes an exclusive flock of job.lock for its whole run.
@@ -122,7 +122,7 @@ ended() {
         echo "apply.sh: $target/state failed" >&2
         exit 1
     }
-    action=$(printf '%s\n' "$text" | sed -n 's/.*"action": *"\([a-z-]*\)".*/\1/p' | head -n 1)
+    action=$(printf '%s\n' "$text" | sed -n '1s/^[[:space:]]*{[[:space:]]*"action"[[:space:]]*:[[:space:]]*"\([a-z-]*\)".*/\1/p')
     case $action in
     '')
         echo "apply.sh: $target/state names no action: $text" >&2

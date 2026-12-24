@@ -46,7 +46,7 @@ case $held in
 *) fail "the lock at \`$target/driver.lock\` could not be read." ;;
 esac
 text=$(cd "$target" && ./state </dev/null) || fail "\`$target/state\` ended above status 0."
-action=$(printf '%s\n' "$text" | sed -n 's/.*"action": *"\([a-z-]*\)".*/\1/p' | head -n 1)
+action=$(printf '%s\n' "$text" | sed -n '1s/^[[:space:]]*{[[:space:]]*"action"[[:space:]]*:[[:space:]]*"\([a-z-]*\)".*/\1/p')
 [ -n "$action" ] || fail "\`$target/state\` names no action."
 revision=$(printf '%s\n' "$text" | sha256sum)
 revision=${revision%% *}

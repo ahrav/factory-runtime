@@ -66,11 +66,15 @@ impl Drop for TempDir {
     }
 }
 
-/// When the process `pid` started, which a later process of its number does not share.
+/// When the process `pid` started, which a later process of its number does not share. A process that
+/// ended and that its parent has not reaped has none.
 pub fn start_of(pid: Pid) -> Option<String> {
     let stat = fs::read_to_string(format!("/proc/{}/stat", pid.as_raw_nonzero())).ok()?;
-    let fields = stat.rsplit_once(')')?.1;
-    fields.split_whitespace().nth(19).map(str::to_owned)
+    let mut fields = stat.rsplit_once(')')?.1.split_whitespace();
+    if fields.next()? == "Z" {
+        return None;
+    }
+    fields.nth(18).map(str::to_owned)
 }
 
 /// Kills the process `pid` that started at `start`, or says that its number names it no longer.

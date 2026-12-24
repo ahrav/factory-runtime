@@ -141,6 +141,22 @@ fn an_application_under_an_older_version_is_refused_and_starts_nothing() {
     assert_eq!(job.starts(), 0);
 }
 
+/// The action is the first field of what the state prints, whatever a later field holds. Rejects a
+/// reader that takes the word of another field, by which a plan with work left reads as ended.
+#[test]
+fn the_action_is_read_from_the_first_field_alone() {
+    let job = Job::new();
+    job.program(
+        "state",
+        "#!/bin/sh\necho '{ \"action\" : \"build\", \"details\": {\"action\": \"done\"}}'\n",
+    );
+    let (status, evidence) = failed(job.verify());
+    assert_eq!(status, Some(1));
+    assert!(evidence.contains("- plan: build\n"), "{evidence}");
+    job.apply(1).expect("the applier passes");
+    job.wait("no driver started", || job.starts() == 1);
+}
+
 /// A state that fails or names no action leaves the verifier with no finding, and the applier
 /// starts nothing on it. Rejects a verifier that reads a plan it could not read as ended or as
 /// absent.
@@ -149,6 +165,7 @@ fn a_state_that_cannot_be_read_gives_no_finding_and_no_driver() {
     for state in [
         "#!/bin/sh\nexit 1\n",
         "#!/bin/sh\necho '{\"node\": \"parser\"}'\n",
+        "#!/bin/sh\necho '{\"why\": \"made\", \"action\": \"done\"}'\n",
     ] {
         let job = Job::new();
         job.program("state", state);

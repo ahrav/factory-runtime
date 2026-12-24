@@ -21,7 +21,7 @@ The factory lays the directory `job` with two programs of its own:
   `planning`, with the words `--agent`, `--as` and `--worker` that name the factory's agents. The
   driver holds the file descriptor 9 open until it ends and hands it to no process of its own;
   `drive.py` keeps that rule. A program that hands it on can read as running behind its end.
-- `state` prints the plan's next step as one JSON object. For `incremental-planning` it runs
+- `state` prints the plan's next step as one JSON object on one line, with `action` as its first field. For `incremental-planning` it runs
   `plan.py next planning` there.
 
 The first start of a plan needs its request and its `authority.json`, by which a panel of agents
