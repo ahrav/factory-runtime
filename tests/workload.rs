@@ -99,11 +99,15 @@ fn times(update: &Update, queue_ms: u64, latency_ms: u64) -> Times {
     }
 }
 
+/// The digest that a made line states of its run's example.
+const EXAMPLE: &str = "0a7dbf31909fefb3b3ebab4216fa8c318ed020fdc4d17d7c7fa8a03ea28415db";
+
 /// A load run whose driver read 300 ms of the worker's CPU time.
 fn load_run(updates: Vec<Update>, start: SystemTime, end: SystemTime) -> Run {
     let mut figures = Map::new();
     figures.insert("worker_cpu_ms".into(), json!(300.0));
     Run {
+        example: EXAMPLE.into(),
         parameters: json!({"rate": 1.0}),
         kind: Kind::Load(Window { start, end }),
         updates,
@@ -139,6 +143,7 @@ fn a_correct_run_makes_its_line_with_the_figures_worked_by_hand() {
     let line: Value = serde_json::from_str(&line).expect("the line is JSON");
     assert_eq!(line["workload"], rules::WORKLOAD);
     assert_eq!(line["scenario"], "load");
+    assert_eq!(line["example"], EXAMPLE);
     assert_eq!(
         line["counts"],
         json!({"started": 4, "completed": 3, "failed": 0, "timed_out": 1})
@@ -157,6 +162,47 @@ fn a_correct_run_makes_its_line_with_the_figures_worked_by_hand() {
             assert!(table.contains(name), "{name} is not in the table");
         }
     }
+}
+
+/// The line tells the worker's own CPU time from its commands' for each completed update: 3,000 ms
+/// of the worker's group, 600 of them the worker process's own, over 60 completed give 50, 10 and
+/// 40 ms, and no time of the worker's own over the arrivals, which the report has no row for. A run
+/// with none completed has the three names with no value. Rejects a part over the updates started,
+/// here 61, and commands' time that holds the worker's own.
+#[test]
+fn a_load_line_tells_the_workers_own_cpu_time_from_its_commands() {
+    let dir = TempDir::new();
+    let line = |completed: usize| {
+        let mut updates: Vec<Update> = (0..completed)
+            .map(|n| update(&dir, &format!("u-{n}"), Some(Outcome::Completed), 1))
+            .collect();
+        updates.push(update(
+            &dir,
+            "f",
+            Some(Outcome::Failed(Stage::Assignment)),
+            0,
+        ));
+        for update in &mut updates {
+            update.times = Some(times(update, 10, 100));
+        }
+        let start = written(&updates[0]);
+        let mut run = load_run(updates, start, start + Duration::from_secs(60));
+        run.figures.insert("worker_cpu_ms".into(), json!(3_000.0));
+        run.figures.insert("worker_own_cpu_ms".into(), json!(600.0));
+        let line = line(&run).expect("a correct run has a line");
+        serde_json::from_str::<Value>(&line).expect("the line is JSON")["figures"].take()
+    };
+    let parts = ["worker", "worker_own", "worker_commands"];
+    let each = parts.map(|part| format!("{part}_cpu_per_completion_ms"));
+    let figures = line(60);
+    let read = each.clone().map(|name| figures[name].as_f64());
+    assert_eq!(read, [Some(50.0), Some(10.0), Some(40.0)]);
+    assert_eq!(figures.get("worker_own_cpu_ms"), None);
+    let none = line(0);
+    assert_eq!(
+        each.map(|name| none.get(name).cloned()),
+        [const { Some(Value::Null) }; 3]
+    );
 }
 
 /// The line's p95 over twenty updates is the nineteenth smallest value and its median the
@@ -420,6 +466,7 @@ fn a_recovery_reads_its_times_from_the_kill_and_needs_its_open_updates_completed
         end: kill,
     };
     let run = |updates: Vec<Update>, open: Vec<usize>| Run {
+        example: EXAMPLE.into(),
         parameters: json!({}),
         kind: Kind::Recovery { window, kill, open },
         updates,
@@ -485,6 +532,7 @@ fn a_recovery_with_an_open_result_ahead_of_its_kill_is_a_fault_and_no_figure() {
         };
         let open = (0..updates.len()).collect();
         let line = line(&Run {
+            example: EXAMPLE.into(),
             parameters: json!({}),
             kind: Kind::Recovery { window, kill, open },
             updates,
@@ -1194,6 +1242,97 @@ fn a_relative_link_that_leaves_the_example_names_the_same_place_from_the_copy() 
     }
 }
 
+/// The digest of an example's directory is the SHA-256 of its entries' records: a file `a` of the
+/// text `x`, a link `b` to it, a directory `d` with the empty file `c`, and a file `e` of the text
+/// `y` with an execute bit give the value that `sha256sum` gives of the five records as `printf`
+/// writes them, in which `d.e`, added to them, stands ahead of `d/c`; and a file whose name holds a
+/// blank and a line's end gives its one record's. The directory laid again, with other times, other
+/// read and write bits and the group's execute bit alone, gives the same value. Each change of a
+/// row gives a digest that no other row gives: a byte, a name, a link's target, an execute bit, an
+/// added file, and the bytes that two files hold cut into one. Rejects a digest that takes a mode
+/// whole or a time in, one that follows a link or leaves out a name, one that sorts a directory's
+/// names by themselves, and records with no lengths, under which the last two rows read as one.
+#[test]
+fn an_examples_digest_is_the_one_of_its_entries_records() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let mode = |path: &Path, bits: u32| {
+        fs::set_permissions(path, fs::Permissions::from_mode(bits)).expect("its mode");
+    };
+    let laid = |plain: u32, runs: u32| {
+        let dir = TempDir::new();
+        fs::create_dir(dir.path().join("d")).expect("a directory");
+        mode(&dir.write("e", "y\n"), runs);
+        mode(&dir.write("d/c", ""), plain);
+        symlink("a", dir.path().join("b")).expect("a link");
+        mode(&dir.write("a", "x\n"), plain);
+        dir
+    };
+    let digest = |dir: &TempDir| drive::example_digest(dir.path()).expect("a digest");
+    let hand = "0a7dbf31909fefb3b3ebab4216fa8c318ed020fdc4d17d7c7fa8a03ea28415db";
+    assert_eq!(digest(&laid(0o644, 0o755)), hand);
+    let again = laid(0o600, 0o610);
+    let file = fs::File::open(again.path().join("a")).expect("a file");
+    let past = SystemTime::UNIX_EPOCH + Duration::from_secs(1);
+    file.set_modified(past).expect("its time");
+    assert_eq!(digest(&again), hand);
+    let spaced = TempDir::new();
+    spaced.write("a b\nc", "x\n");
+    let one = "bb771b15a3ae044ec7b904da0d1428be30606f92421039b24263bd3747af7059";
+    assert_eq!(digest(&spaced), one);
+    let ordered = laid(0o644, 0o755);
+    ordered.write("d.e", "");
+    let six = "afe2e0f5a9d091e94ba40695aec6acb6d4db363f9a4d44225003666f2759923a";
+    assert_eq!(digest(&ordered), six);
+    type Change = fn(&Path) -> std::io::Result<()>;
+    let rows: [(&str, Change); 8] = [
+        ("nothing", |_| Ok(())),
+        ("a byte", |dir| fs::write(dir.join("a"), "z\n")),
+        ("a name", |dir| fs::rename(dir.join("d/c"), dir.join("d/g"))),
+        ("a link", |dir| {
+            fs::remove_file(dir.join("b"))?;
+            symlink("e", dir.join("b"))
+        }),
+        ("an execute bit", |dir| {
+            fs::set_permissions(dir.join("e"), fs::Permissions::from_mode(0o644))
+        }),
+        ("an added file", |dir| fs::write(dir.join("d/f"), "")),
+        ("two files", |dir| {
+            fs::write(dir.join("a"), "x")?;
+            fs::write(dir.join("aa"), "y")
+        }),
+        ("the two in one", |dir| {
+            fs::write(dir.join("a"), "x\nf aa y")
+        }),
+    ];
+    let mut read: Vec<(String, &str)> = Vec::new();
+    for (row, change) in rows {
+        let dir = laid(0o644, 0o755);
+        change(dir.path()).expect(row);
+        let digest = digest(&dir);
+        let same = read.iter().find(|(other, _)| *other == digest);
+        assert_eq!(same, None, "{row} gives the digest of another row");
+        read.push((digest, row));
+    }
+}
+
+/// The worker starts without the library path that cargo hands the harness: under this program's
+/// own `LD_LIBRARY_PATH`, the command as the harness builds it starts a stand-in that writes the
+/// environment it sees into the run's directory, which holds the run's namespace and no
+/// `LD_LIBRARY_PATH`. Rejects a command that hands its caller's environment on whole.
+#[test]
+fn the_worker_starts_with_no_library_path() {
+    let given = std::env::var_os("LD_LIBRARY_PATH");
+    assert!(given.is_some(), "run by cargo test, which sets the path");
+    let dir = TempDir::new();
+    let worker = stand_in(dir.path(), "worker", "#!/bin/sh\nexec env >seen\n");
+    let ran = drive::worker_command(&worker, dir.path(), "the-run").status();
+    assert!(ran.expect("the stand-in starts").success());
+    let seen = fs::read_to_string(dir.path().join("seen")).expect("what it saw");
+    let names = |name: &str| seen.lines().filter(|line| line.starts_with(name)).count();
+    assert_eq!(names("TEMPORAL_NAMESPACE=the-run"), 1, "{seen}");
+    assert_eq!(names("LD_LIBRARY_PATH="), 0, "{seen}");
+}
+
 /// A `failed` result written at or behind its request's deadline is `timed out`, one written
 /// ahead of it `failed`, and a `completed` one is `completed` whenever it was written.
 #[test]
@@ -1727,7 +1866,7 @@ fn a_reading_of_the_cpu_time_is_the_first_census_of_the_first_pair_that_agrees()
             Ok(HashMap::from([(1, stat)]))
         };
         let read = meter::held_cpu_ms(census, [1; 3]);
-        (read, taken)
+        (read.map(|cpu| cpu.groups), taken)
     };
     let first = read(|n| if n < 2 { 1 } else { 6 });
     assert_eq!(first, (Ok([110.0; 3]), 2));
@@ -1736,6 +1875,37 @@ fn a_reading_of_the_cpu_time_is_the_first_census_of_the_first_pair_that_agrees()
     let (none, taken) = read(|n| n);
     let fault = "the groups' CPU time did not read whole: no census of 100 held still";
     assert_eq!((none, taken), (Err(Fault(fault.into())), 100));
+}
+
+/// A reading of the CPU time tells the worker process's own time from its commands': of a root with 3
+/// ticks of its own and a child with 5, the worker's group reads 80 ms and the worker's own time 30
+/// in both of two censuses, one in which the child runs and one in which the root has reaped it, so
+/// the commands' time, the rest, is 50 in both. Rejects a split that counts the root's reaped
+/// children as its own, which reads 80 in the second, and a group that leaves the running child
+/// out, which reads 30 in the first.
+#[test]
+fn a_reading_of_the_cpu_time_tells_the_workers_own_from_its_commands() {
+    use std::collections::HashMap;
+    let stat = |parent, ticks, children_ticks| meter::Stat {
+        parent,
+        ticks,
+        children_ticks,
+        started: 1,
+        flags: 0,
+        ended: false,
+    };
+    let others = [(20, stat(1, 7, 0)), (30, stat(1, 9, 0))];
+    let runs = [(10, stat(1, 3, 0)), (11, stat(10, 5, 0))];
+    let reaped = [(10, stat(1, 3, 5))];
+    for worker in [&runs[..], &reaped[..]] {
+        let census: HashMap<_, _> = others.iter().chain(worker).copied().collect();
+        let read = meter::held_cpu_ms(|| Ok(census.clone()), [10, 20, 30]);
+        let cpu = meter::Cpu {
+            groups: [80.0, 70.0, 90.0],
+            worker_own: 30.0,
+        };
+        assert_eq!(read, Ok(cpu));
+    }
 }
 
 /// A group whose root has ended gives no CPU time, also while the root stands unreaped: over two
@@ -2190,12 +2360,14 @@ fn a_processs_record_is_read_whatever_bytes_its_name_holds() {
 }
 
 /// A group's CPU time over a window holds that of its ended children and of the descendants of
-/// its children, and none from ahead of the window. A shell starts a child that takes 100 ms of
-/// CPU time by its own reading of `/proc` and ends, then a child whose own child takes 100 ms
-/// and stays, so the group took 200 ms or more over a window around both, and next to none over
-/// a window behind them. Rejects a reading that leaves out a process's ended children or a
-/// child's descendants, which reads near 100 ms, and one that reads the time since the
-/// processes started, which reads 200 ms over the second window.
+/// its children, and none from ahead of the window. A shell takes 100 ms of CPU time by its own
+/// reading of `/proc`, starts a child that takes as much and ends, then a child whose own child
+/// takes 100 ms and stays, so the group took some 300 ms over a window around the three, the
+/// shell's own time some 100 of them, and next to none, the shell itself included, over a window
+/// behind them. A tick of the shell's start can stand ahead of the first window. Rejects a reading that leaves out a process's ended children or a child's
+/// descendants, which reads near 200 ms, one that reads the time since the processes started, which
+/// reads 300 ms over the second window, or 100 of the shell's own, and one that counts the time of
+/// the ended child as the shell's.
 #[test]
 fn a_groups_cpu_time_holds_its_ended_children_and_its_descendants_over_its_window() {
     use std::io::{BufRead, BufReader, Write};
@@ -2205,7 +2377,7 @@ fn a_groups_cpu_time_holds_its_ended_children_and_its_descendants_over_its_windo
     // twelfth and the thirteenth field behind the name in its own stat.
     let burn = "while :; do read -r s </proc/self/stat; set -- ${s##*) }; \
                 [ $((${12} + ${13})) -lt 10 ] || break; done";
-    let script = r#"read -r go; sh -c "$BURN"
+    let script = r#"read -r go; eval "$BURN"; sh -c "$BURN"
         sh -c 'sh -c "$BURN; echo burned; exec sleep 30" & wait' & wait"#;
     let mut group = Command::new("sh");
     let group = group
@@ -2234,31 +2406,31 @@ fn a_groups_cpu_time_holds_its_ended_children_and_its_descendants_over_its_windo
     let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
     let _ = shell.wait();
     assert_eq!(burned, "burned\n");
-    assert!(cpu[0] >= 200.0, "the group took {} ms", cpu[0]);
-    assert!(
-        idle[0] < 100.0,
-        "behind the work the group took {} ms",
-        idle[0]
-    );
+    assert!(cpu.groups[0] >= 280.0, "the group took {cpu:?}");
+    let own = cpu.worker_own;
+    assert!((80.0..180.0).contains(&own), "the shell took {own} ms");
+    assert!(idle.groups[0] < 100.0, "behind the work: {idle:?}");
+    assert!(idle.worker_own < 100.0, "behind the work: {idle:?}");
 }
 
 /// A meter's window ends at its end, and not where the meter is finished: a shell that takes
 /// 100 ms of CPU time behind the end, a file laid or a moment passed, and ahead of the finish
-/// took next to none over the window. Rejects a meter that reads the groups at its finish, as
-/// one finished behind the replies of every start in `load`, which reads 100 ms or more.
+/// took next to none over the window. The meter's reader returns within 2 seconds of the end, a
+/// working value: of the file's laying, which the meter's own bound does not see, since that counts
+/// from the reader's sight of the file, or of the moment itself. Rejects a meter that reads the
+/// groups at its finish, as one finished behind the replies of every start in `load`, which reads
+/// 100 ms or more, and one whose reader comes to the end late.
 #[test]
 fn a_meters_window_ends_at_its_end_and_not_at_its_finish() {
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
+    use std::time::Instant;
+    const RETURN: Duration = Duration::from_secs(2);
     let burn = "while :; do read -r s </proc/self/stat; set -- ${s##*) }; \
                 [ $((${12} + ${13})) -lt 10 ] || break; done";
     let dir = TempDir::new();
-    let ends = [
-        meter::End::Files(vec![dir.path().join("end")]),
-        meter::End::At(SystemTime::now()),
-    ];
-    for end in ends {
+    for by_file in [true, false] {
         let script = "read -r go; sh -c \"$BURN\"; echo burned; exec sleep 30";
         let mut group = Command::new("sh");
         let group = group.args(["-c", script]).env("BURN", burn);
@@ -2267,19 +2439,30 @@ fn a_meters_window_ends_at_its_end_and_not_at_its_finish() {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped());
         let mut shell = piped.spawn().expect("a group");
-        // The second end stands the first turn's time ahead of its window's last reading.
+        // A bound that no reading of this test's comes near.
         let (roots, bound) = ([shell.id(); 3], Duration::from_secs(60));
+        let mut ended = Instant::now();
+        let end = match by_file {
+            true => meter::End::Files(vec![dir.path().join("end")]),
+            false => meter::End::At(SystemTime::now()),
+        };
         let meter = meter::Meter::start(roots, end.clone(), bound).expect("a meter");
-        dir.write("end", "");
+        if by_file {
+            ended = Instant::now();
+            dir.write("end", "");
+        }
         // Start the extra work only after the meter has taken its last reading.
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while !meter.reader_finished() {
-            if std::time::Instant::now() >= deadline {
-                let _ = shell.kill();
-                let _ = shell.wait();
-                panic!("the meter did not finish reading {end:?}");
+        let returned = loop {
+            let since = ended.elapsed();
+            if meter.reader_finished() || since >= RETURN {
+                break since;
             }
             std::thread::sleep(Duration::from_millis(10));
+        };
+        if returned >= RETURN {
+            let _ = shell.kill();
+            let _ = shell.wait();
+            panic!("{end:?}: the reader had not returned {returned:?} behind the window's end");
         }
         let mut go = shell.stdin.take().expect("the shell's input");
         go.write_all(b"go\n").expect("start the work");
@@ -2291,8 +2474,8 @@ fn a_meters_window_ends_at_its_end_and_not_at_its_finish() {
         let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
         let _ = shell.wait();
         assert_eq!(burned, "burned\n");
-        assert!(cpu[0] < 100.0, "{end:?}: the window took {} ms", cpu[0]);
-        let _ = fs::remove_file(dir.path().join("end"));
+        let took = cpu.groups[0];
+        assert!(took < 100.0, "{end:?}: the window took {took} ms");
     }
 }
 
@@ -2759,6 +2942,7 @@ fn a_recoverys_first_task_is_the_first_behind_the_kill_that_a_worker_completed()
             end: kill,
         };
         line(&Run {
+            example: EXAMPLE.into(),
             parameters: json!({}),
             kind: Kind::Recovery {
                 window,
@@ -2951,6 +3135,8 @@ fn a_comparison_judges_the_figures_of_its_definition() {
         "recovery_first_task_s",
         "recovery_last_result_s",
         "worker_cpu_per_completion_ms",
+        "worker_own_cpu_per_completion_ms",
+        "worker_commands_cpu_per_completion_ms",
         "server_idle_cpu_s",
         "database_peak_mib",
     ];
@@ -3069,15 +3255,18 @@ fn arm(dir: &TempDir, name: &str, lines: &[Option<Value>]) -> std::path::PathBuf
 fn run_line(rate: f64, figures: Value) -> Option<Value> {
     Some(json!({
         "workload": rules::WORKLOAD, "scenario": "load", "parameters": {"rate": rate},
+        "example": EXAMPLE,
         "counts": {"started": 5, "completed": 5, "failed": 0, "timed_out": 0},
         "figures": figures,
     }))
 }
 
-/// The report of the program `head` under the options `args`, or why there is none.
+/// The report of the program `head` under the options `args`, or why there is none, as cargo names
+/// no tree and no worker's program to it.
 fn reported(head: &Path, args: &[&str]) -> Result<String, String> {
     let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
-    program::reported(head, &program::parse(&args).expect("options"))
+    let options = program::parse(&args).expect("options");
+    program::reported(head, &[None, None], &options)
 }
 
 /// The words of the report's row of the figure `name`.
@@ -3087,8 +3276,8 @@ fn row<'a>(report: &'a str, name: &str) -> Vec<&'a str> {
 }
 
 /// A report gives each count and figure with its least, median and greatest over its runs, of
-/// 30, 10 and 20 ms the row `10 / 20 / 30`, and hands each run its scenario and the caller's
-/// values. Of the tree it names a commit and of the host its architecture, cores and memory:
+/// 30, 10 and 20 ms the row `10 / 20 / 30`, states its runs' digest of the example, and hands each
+/// run its scenario and the caller's values. Of the tree it names a commit and of the host its architecture, cores and memory:
 /// rejects a report that holds a path, as the tree's or a program's, or a host's name.
 #[test]
 fn a_report_gives_each_figure_over_its_runs_and_of_the_host_its_shape_alone() {
@@ -3112,6 +3301,8 @@ fn a_report_gives_each_figure_over_its_runs_and_of_the_host_its_shape_alone() {
     );
     let p95 = ["latency_p95_ms", "10", "/", "20", "/", "30"];
     assert_eq!(row(&report, "latency_p95_ms"), p95);
+    let stated = format!("The example's digest is {EXAMPLE}.");
+    assert_eq!(report.lines().nth(2), Some(stated.as_str()));
     let calls = fs::read_to_string(dir.path().join("calls")).expect("the calls");
     let call = "head run --scenario load --rate 2 --seconds 7 --example copy\n";
     assert_eq!(calls, call.repeat(3));
@@ -3163,9 +3354,10 @@ fn a_run_with_no_line_leaves_no_report_and_starts_no_later_run() {
 /// whole one, and the whole line in its place gives a report over both, as does one whose figure
 /// is 0, with the row `0 / 0 / 10`. Rejects a reader that takes any JSON value as a line, which
 /// reports a row over the runs that hold its name; of the first eight, that reader refuses the
-/// array and the line with no workload in other words, as arms whose workloads differ. The eight
+/// array and the line with no workload in other words, as arms whose workloads differ. The eleven
 /// behind them hold each further clause of the form: rejects a check that takes a scenario of any
-/// kind, parameters that are a list or absent, a count that is empty or below 0, a figure that is
+/// kind, parameters that are a list or absent, an example with no digest, one in upper case or one
+/// a digit short, a count that is empty or below 0, a figure that is
 /// a list, a count that the first line lacks, or a line whose one figure has another name than
 /// the first line's. A line that lacks any one of the four counts is refused where no other line
 /// stands beside it, as is one whose further count is text or whose figure that no comparison
@@ -3233,6 +3425,15 @@ fn a_line_that_is_no_line_of_a_run_leaves_no_report() {
             "its parameters are no object",
         ),
         (without("", "parameters"), "its parameters are no object"),
+        (without("", "example"), "it states no digest of its example"),
+        (
+            top("example", json!(EXAMPLE.to_uppercase())),
+            "it states no digest of its example",
+        ),
+        (
+            top("example", json!(EXAMPLE[1..])),
+            "it states no digest of its example",
+        ),
         (
             set("counts", "failed", json!(-1)),
             "its count failed is -1, no whole number of 0 or more",
@@ -3372,7 +3573,7 @@ fn a_cell_wider_than_its_column_stands_apart_from_the_one_ahead_of_it() {
     let args = ["--runs", "11", "--base", "0abc", "--base-run", base];
     let report = reported(&head, &args).expect("a comparison");
     let row = report.lines().find(|line| line.starts_with("queue_delay"));
-    let due = "queue_delay_median_ms                        4.893 / 4.958 / 5.007  \
+    let due = "queue_delay_median_ms                           4.893 / 4.958 / 5.007  \
                4.934 / 4.962 / 5.020 (10 of 11)  inconclusive, a run holds no value";
     assert_eq!(row, Some(due));
 }
@@ -3461,6 +3662,158 @@ fn a_figure_that_the_table_of_names_does_not_hold_reads_so() {
     assert_eq!(reading("started"), "not judged");
 }
 
+/// The starts that the stand-in arms in `dir` recorded, each with its words.
+fn starts(dir: &TempDir) -> Vec<String> {
+    let calls = fs::read_to_string(dir.path().join("calls")).unwrap_or_default();
+    calls.lines().map(String::from).collect()
+}
+
+/// A comparison of 5 runs an arm holds its arms to one example. Where the base arm's digest is
+/// another than the head's it is refused at the first line that shows it, with both digests and no
+/// run behind it, also where that line's figure is out of its form; with `--examples-differ` it
+/// judges the arms, its head says that they ran two examples with both digests, and no arm is
+/// handed the word. Over one digest its head states that digest, and the word changes nothing. One
+/// arm whose runs state two digests ends the command at the second, with the word as without it, in
+/// a comparison as in a report of one arm. Rejects a comparison that drops the digests, one that
+/// reads the figures first, one that starts every run ahead of the look, a word that is handed to
+/// an arm's `run`, and a word that waives an arm's own two digests.
+#[test]
+fn a_comparison_holds_its_arms_to_one_example_unless_told_that_they_differ() {
+    const OTHER: &str = "bb771b15a3ae044ec7b904da0d1428be30606f92421039b24263bd3747af7059";
+    // The report over a head and a base whose runs state the digests `head` and `base`, the base's
+    // latencies at `latency`, with the words `more`, and the arms' starts.
+    let compared = |head: [&str; 5], base: [&str; 5], latency: i32, more: &[&str]| {
+        let dir = TempDir::new();
+        let lines = |examples: [&str; 5], latency: i32| {
+            examples.map(|example| {
+                let mut line = run_line(1.0, json!({"latency_p95_ms": latency}))?;
+                line["example"] = json!(example);
+                Some(line)
+            })
+        };
+        let head = arm(&dir, "head", &lines(head, 200));
+        let base = arm(&dir, "base", &lines(base, latency));
+        let base = base.to_str().expect("a path");
+        let args = [&["--base", "0abc", "--base-run", base], more].concat();
+        (reported(&head, &args), starts(&dir))
+    };
+    let word = &["--examples-differ"][..];
+    let start = |arm: &str| format!("{arm} run --scenario load");
+    let turns = ["head", "base", "base", "head"].map(start);
+    for latency in [100, -100] {
+        let refused = compared([EXAMPLE; 5], [OTHER; 5], latency, &[]);
+        let why = format!(
+            "the arms ran two examples (head: {EXAMPLE}, base: {OTHER}); no figure is compared; \
+             --examples-differ compares them"
+        );
+        assert_eq!(refused, (Err(why), turns[..2].to_vec()));
+    }
+    let (told, ran) = compared([EXAMPLE; 5], [OTHER; 5], 100, word);
+    let told = told.expect("a comparison of two examples");
+    let stated =
+        format!("the arms ran two examples: the head's digest is {EXAMPLE}, the base's {OTHER}.");
+    assert!(told.contains(&stated), "{told}");
+    assert_eq!(row(&told, "latency_p95_ms").last(), Some(&"slower"));
+    assert_eq!(ran.len(), 10);
+    for ran in ran {
+        assert!(turns.contains(&ran), "an arm was started by {ran}");
+    }
+    let (one, _) = compared([EXAMPLE; 5], [EXAMPLE; 5], 100, &[]);
+    let (with, _) = compared([EXAMPLE; 5], [EXAMPLE; 5], 100, word);
+    assert_eq!(with, one, "the word over one digest");
+    let stated = format!("\nThe example's digest is {EXAMPLE} in both arms.\n");
+    let one = one.expect("a comparison of one example");
+    assert!(one.contains(&stated), "{one}");
+    let two = |arm: &str| {
+        format!(
+            "the runs of one arm ran on two examples ({arm}: {EXAMPLE}, then {OTHER}); no figure is \
+             printed"
+        )
+    };
+    let turned = [EXAMPLE, OTHER, OTHER, OTHER, OTHER];
+    for more in [&[], word] {
+        let refused = compared([EXAMPLE; 5], turned, 100, more);
+        assert_eq!(refused, (Err(two("base")), turns[..3].to_vec()));
+        let refused = compared(turned, [EXAMPLE; 5], 100, more);
+        assert_eq!(refused, (Err(two("head")), turns.to_vec()));
+    }
+    let dir = TempDir::new();
+    let mut other = run_line(1.0, json!({})).expect("a line");
+    other["example"] = json!(OTHER);
+    let head = arm(&dir, "head", &[run_line(1.0, json!({})), Some(other)]);
+    assert_eq!(reported(&head, &[]), Err(two("head")));
+    assert_eq!(starts(&dir), [start("head"), start("head")]);
+}
+
+/// A base arm's line under an earlier identifier, which has neither the example's digest nor the
+/// names that came behind it, is refused as another workload with both identifiers, with
+/// `--examples-differ` as without it, and no run starts behind it. Rejects a comparison that holds
+/// the line to this identifier's form ahead of its identifier, which calls it no line of a run, and
+/// a word that waives the identifiers.
+#[test]
+fn a_line_of_an_earlier_identifier_is_refused_by_the_identifiers() {
+    for more in [&[][..], &["--examples-differ"]] {
+        let dir = TempDir::new();
+        let new =
+            json!({"worker_cpu_per_completion_ms": 50, "worker_own_cpu_per_completion_ms": 10});
+        let head = arm(&dir, "head", &[run_line(1.0, new)]);
+        let mut line = run_line(1.0, json!({"worker_cpu_per_completion_ms": 50})).expect("a line");
+        line["workload"] = json!("dashboard-update-2");
+        line.as_object_mut().expect("a line").remove("example");
+        let base = arm(&dir, "base", &[Some(line)]);
+        let base = base.to_str().expect("a path");
+        let args = [&["--base", "0abc", "--base-run", base], more].concat();
+        let why = "the arms' workloads differ (base runs \"dashboard-update-2\" \"load\" with \
+                   {\"rate\":1.0} and starts 5 updates, against \"dashboard-update-3\" \"load\" with \
+                   {\"rate\":1.0} and 5); no figure is compared";
+        assert_eq!(reported(&head, &args), Err(why.into()));
+        assert_eq!(starts(&dir).len(), 2);
+    }
+}
+
+/// A harness that runs in another tree than its build's, or with another worker's program, starts
+/// no run and names the two places: the pair that cargo names at the run differs from the build's
+/// in the tree, and in the program alone. A pair that names the build's own tree by a link to it,
+/// and one of the build's own two paths, give the report. Rejects a harness that reports the tree
+/// it was built in as the one it runs in, and one that compares the paths' text, which refuses a
+/// tree built in place under a second name.
+#[test]
+fn a_harness_of_another_trees_build_starts_no_run() {
+    let built = [
+        env!("CARGO_MANIFEST_DIR"),
+        env!("CARGO_BIN_EXE_factory-runtime"),
+    ];
+    let names = ["CARGO_MANIFEST_DIR", "CARGO_BIN_EXE_factory-runtime"];
+    let dir = TempDir::new();
+    let head = arm(&dir, "head", &[run_line(1.0, json!({}))]);
+    let options = program::parse(&["--runs", "1"].map(String::from)).expect("options");
+    let run = |tree: &Path, worker: &Path| {
+        let run = [tree, worker].map(|path| Some(path.as_os_str().to_owned()));
+        program::reported(&head, &run, &options)
+    };
+    let (tree, worker) = (Path::new(built[0]), Path::new(built[1]));
+    let program = dir.write("factory-runtime", "");
+    for (at, refused) in [run(dir.path(), worker), run(tree, &program)]
+        .iter()
+        .enumerate()
+    {
+        let ran = [dir.path(), &program][at];
+        let why = refused.as_ref().expect_err("another tree's build");
+        let places = format!(
+            "the harness was built with {} at {} and runs with it at {}; build it anew",
+            names[at],
+            built[at],
+            ran.display()
+        );
+        assert!(why.starts_with(&places), "{why}");
+        assert_eq!(starts(&dir), [""; 0], "{why}");
+    }
+    let named = dir.path().join("named");
+    std::os::unix::fs::symlink(tree, &named).expect("a link to the tree");
+    assert!(run(&named, worker).is_ok(), "the tree by a second name");
+    assert_eq!(starts(&dir).len(), 1);
+}
+
 /// A comparison reads the two recovery times `inconclusive`, with the cause, where the arms'
 /// medians of the updates open at the kill differ, and judges them as any figure where they are
 /// equal. Against a base of 8 open in each run and last results of 0.188 to 0.192 s, a head of
@@ -3474,6 +3827,7 @@ fn a_comparison_holds_the_recovery_times_to_the_count_open_at_kill() {
         let line = |(n, open): (u32, u32)| {
             Some(json!({
                 "workload": rules::WORKLOAD, "scenario": "recovery", "parameters": {"rate": 8.0},
+                "example": EXAMPLE,
                 "counts": {"started": 80, "completed": 80, "failed": 0, "timed_out": 0,
                     "open_at_kill": open},
                 "figures": {"recovery_first_task_s": 0.006,
@@ -4993,13 +5347,17 @@ async fn a_recovery_whose_killed_worker_left_a_command_has_no_line() {
 /// activity ahead of it left a child of the run's process: on the stack, each applier leaves a
 /// `sleep 33` in its own group, which the worker's runner kills at the applier's end, so the warm
 /// update's stands ended and not reaped at the kill. Rejects a recovery that takes every child of
-/// the run for what its killed worker left, which refuses each run of such an example.
+/// the run for what its killed worker left, which refuses each run of such an example. Each applier
+/// also lays a file in the run's copy of the example, and the line states the digest of the copy as
+/// laid, with no such file: rejects a digest read again for the second worker, or at the line.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_recovery_whose_completed_activity_left_an_ended_child_has_its_line() {
     let _one_at_a_time = ON_THE_STACK.lock().await;
     let dir = TempDir::new();
-    let example = &example_whose_applier_runs(&dir, LEAVES);
+    let lines = format!(": >example/ran\n{LEAVES}");
+    let example = &example_whose_applier_runs(&dir, &lines);
+    let laid = drive::example_digest(example).expect("the digest of the example");
     let run = |namespace: String| async move {
         drive::recovery(&namespace, example, &TWO_OPEN, json!({})).await
     };
@@ -5008,6 +5366,7 @@ async fn a_recovery_whose_completed_activity_left_an_ended_child_has_its_line() 
     let line: Value = serde_json::from_str(&line).expect("the line is JSON");
     assert_eq!(line["counts"]["completed"], 2, "{line}");
     assert_eq!(line["counts"]["open_at_kill"], 2, "{line}");
+    assert_eq!(line["example"], laid.as_str(), "{line}");
 }
 
 /// A run of `load` or of `idle` whose readings end over a process that a script left has no line,

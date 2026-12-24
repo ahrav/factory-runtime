@@ -215,23 +215,36 @@ pub fn group_ticks(table: &HashMap<u32, Stat>, roots: [u32; 3]) -> Result<[u64; 
     Ok(ticks)
 }
 
-/// The CPU time of each group, in milliseconds, by [`held_cpu_ms`] over the host's processes.
-fn cpu_ms(roots: [u32; 3]) -> Result<[f64; 3], Fault> {
+/// The CPU time of the groups in milliseconds, at a census or over a window: each group's, in the
+/// order of [`GROUPS`], and of the worker's group the worker process's own user and system time,
+/// which holds nothing of its children. What is left of the worker's group is its commands' time:
+/// that of the children it reaped and of every descendant that still runs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cpu {
+    pub groups: [f64; 3],
+    pub worker_own: f64,
+}
+
+/// The CPU time of the groups, by [`held_cpu_ms`] over the host's processes.
+fn cpu_ms(roots: [u32; 3]) -> Result<Cpu, Fault> {
     held_cpu_ms(processes, roots)
 }
 
-/// The CPU time of each group, in milliseconds, from the first of the censuses that `census` takes
-/// that held still up to the one behind it; a fault where none did within [`CENSUSES`], or a
-/// group's root is gone.
+/// The CPU time of the groups from the first of the censuses that `census` takes that held still
+/// up to the one behind it; a fault where none did within [`CENSUSES`], or a group's root is gone.
 pub fn held_cpu_ms(
     mut census: impl FnMut() -> Result<HashMap<u32, Stat>, Fault>,
     roots: [u32; 3],
-) -> Result<[f64; 3], Fault> {
+) -> Result<Cpu, Fault> {
     let mut first = census()?;
     for _ in 1..CENSUSES {
         let second = census()?;
         if held_still(&first, &second, roots) {
-            return Ok(group_ticks(&first, roots)?.map(|ticks| ticks as f64 * TICK_MS));
+            let ms = |ticks: u64| ticks as f64 * TICK_MS;
+            return Ok(Cpu {
+                groups: group_ticks(&first, roots)?.map(ms),
+                worker_own: ms(first[&roots[0]].ticks),
+            });
         }
         first = second;
     }
@@ -313,9 +326,9 @@ impl End {
     }
 }
 
-/// A window's last readings: each group's CPU time at its end in milliseconds, and the peak of
-/// its memory over it in KiB.
-type Last = Result<([f64; 3], [u64; 3]), Fault>;
+/// A window's last readings: the groups' CPU time at its end, and the peak of each group's memory
+/// over it in KiB.
+type Last = Result<(Cpu, [u64; 3]), Fault>;
 
 /// The readings of a window, from the meter's start to its [`End`]: each group's CPU time, and
 /// the peak of its memory, sampled each second. A thread of its own looks for the end each
@@ -324,7 +337,7 @@ type Last = Result<([f64; 3], [u64; 3]), Fault>;
 /// end had not come at the finish, or whose first reading of the CPU time took longer than the
 /// meter's bound, or whose last returned further behind its end than that.
 pub struct Meter {
-    before: [f64; 3],
+    before: Cpu,
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<Last>>,
 }
@@ -388,14 +401,18 @@ impl Meter {
             .is_some_and(std::thread::JoinHandle::is_finished)
     }
 
-    /// Each group's CPU time over the window in milliseconds, and its peak memory in MiB.
-    pub fn finish(mut self) -> Result<([f64; 3], [f64; 3]), Fault> {
+    /// The groups' CPU time over the window, and each group's peak memory in MiB.
+    pub fn finish(mut self) -> Result<(Cpu, [f64; 3]), Fault> {
         self.stop.store(true, Ordering::SeqCst);
         let thread = self.thread.take().map(std::thread::JoinHandle::join);
         let ended = || Fault("the meter's readings ended".into());
         let (after, peak) = thread.ok_or_else(ended)?.map_err(|_| ended())??;
         let mib = peak.map(|kib| kib as f64 / 1024.0);
-        let cpu = std::array::from_fn(|at| after[at] - self.before[at]);
+        let before = self.before;
+        let cpu = Cpu {
+            groups: std::array::from_fn(|at| after.groups[at] - before.groups[at]),
+            worker_own: after.worker_own - before.worker_own,
+        };
         Ok((cpu, mib))
     }
 }
