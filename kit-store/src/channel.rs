@@ -6,7 +6,7 @@
 use crate::files::{self, At, Res};
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair, UnparsedPublicKey, ED25519};
 use factory_runtime::checkpoint::sha256;
-use factory_runtime::deployment::bundle;
+use factory_runtime::deployment::{self, bundle};
 use factory_runtime::update::{check_id, rfc3339};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -327,12 +327,6 @@ impl Channel {
                 ));
             }
         }
-        let archive = scratch.join(format!("{kit}.archive"));
-        pack(tree, &archive)?;
-        let (_, sum) = sha256(File::open(&archive).at("archive")?).at("archive")?;
-        let bytes = archive.metadata().at("archive")?.len();
-        self.put(&archive, &format!("{kit}/archives/{sum}.tar.zst"), false)?;
-        fs::remove_file(&archive).at("archive")?;
         let mut release = Release {
             kit: kit.to_owned(),
             contract: contract.to_owned(),
@@ -341,6 +335,19 @@ impl Channel {
             ready_at: rfc3339(SystemTime::now()),
             checks,
         };
+        // Every host would refuse what its store does not take, and a later release keeps these checks. A host
+        // counts in larger numbers than the channel.
+        let mut widest = release.clone();
+        widest.generation = u64::MAX;
+        deployment::admits(&serde_json::to_vec(&widest).at(kit)?).map_err(|_| {
+            format!("{kit}: no store takes this description; name fewer or shorter checks")
+        })?;
+        let archive = scratch.join(format!("{kit}.archive"));
+        pack(tree, &archive)?;
+        let (_, sum) = sha256(File::open(&archive).at("archive")?).at("archive")?;
+        let bytes = archive.metadata().at("archive")?.len();
+        self.put(&archive, &format!("{kit}/archives/{sum}.tar.zst"), false)?;
+        fs::remove_file(&archive).at("archive")?;
         let file = scratch.join(format!("{kit}.latest"));
         loop {
             let parcel = Parcel {

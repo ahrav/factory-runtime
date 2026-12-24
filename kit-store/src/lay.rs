@@ -7,7 +7,7 @@ use crate::files::{self, At, Res};
 use crate::host::{Join, Top};
 use crate::pass::{named, STEP};
 use factory_runtime::checkpoint::sha256;
-use factory_runtime::update::rfc3339;
+use factory_runtime::update::{parse_rfc3339, rfc3339};
 use rustix::process::{kill_process_group, waitid, Pid, Signal, WaitId, WaitIdOptions};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -65,6 +65,9 @@ pub struct Record {
     /// Each file of the release that reads otherwise now. None: the file is gone or closed.
     #[serde(default)]
     pub changed: BTreeMap<String, Option<Entry>>,
+    /// The time at which `changed` last became what it is.
+    #[serde(default)]
+    changed_at: String,
     #[serde(default)]
     pub refusal: Option<Refusal>,
     /// Where this is the campaign's own revision: each file that it changed in the release, as the
@@ -374,6 +377,7 @@ pub fn look(top: &Top, join: &Join) -> Res<bool> {
         return Ok(false);
     }
     held.changed = changed;
+    held.changed_at = rfc3339(SystemTime::now());
     files::save(&places.record, &held)?;
     Ok(true)
 }
@@ -386,6 +390,12 @@ fn changes(dir: &Path, files: &BTreeMap<String, Entry>) -> BTreeMap<String, Opti
             (now.as_ref() != Some(entry)).then(|| (path.clone(), now))
         })
         .collect()
+}
+
+// Whether TO is the file as it was BEFORE the campaign's change that NOW holds.
+fn back(before: Option<&Entry>, to: Option<&Entry>, now: Option<&Entry>) -> bool {
+    let text = |entry: Option<&Entry>| entry.map(|e| e.0.clone());
+    before == to || (text(before) == text(to) && text(before) != text(now))
 }
 
 /// Brings the campaign's directory to the release in TREE. It lays every file of the release or
@@ -432,7 +442,7 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
             if held
                 .own
                 .get(path)
-                .is_some_and(|before| before.as_ref() == to)
+                .is_some_and(|before| back(before.as_ref(), to, now.as_ref()))
             {
                 dropped.push(path.clone());
             }
@@ -558,6 +568,7 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
         digest: digest.to_owned(),
         files: new,
         changed: kept,
+        changed_at: rfc3339(SystemTime::now()),
         refusal: None,
         own,
     };
@@ -605,18 +616,12 @@ pub fn changed(top: &Top, join: &Join, to: &Path) -> Res<Vec<String>> {
     Ok(held.changed.into_keys().collect())
 }
 
-/// Whether the campaign has changed a file and none of the changed ones for AGE. A removed file has
-/// no time of its own and counts as at rest.
+/// Whether the campaign has changed a file, and each changed one has read the same for AGE. A job that
+/// writes the same bytes anew changes nothing.
 pub fn rested(top: &Top, join: &Join, age: Duration) -> Res<bool> {
-    let Some(dir) = &join.tree else {
-        return Ok(false);
-    };
     let held = record(top, join)?.unwrap_or_default();
-    let young = |path: &String| {
-        let changed = dir.join(path).metadata().and_then(|m| m.modified());
-        changed.is_ok_and(|at| at.elapsed().unwrap_or_default() < age)
-    };
-    Ok(!held.changed.is_empty() && !held.changed.keys().any(young))
+    let since = parse_rfc3339(&held.changed_at).and_then(|at| at.elapsed().ok());
+    Ok(!held.changed.is_empty() && since.is_none_or(|since| since >= age))
 }
 
 /// The files of the release that the campaign has removed.

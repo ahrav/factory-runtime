@@ -13,12 +13,15 @@ publisher's signature, since every host can write to the channel. The cleanup re
 release only where every record reads and no record, job or process needs it.
 
 A kit whose programs find their campaign by the place they stand in is laid as
-files in that directory. A lay ends with all of a release or none; a job that
-starts between two of its renames can read files of both, so a campaign can name
-the moment. A campaign's own change stays, and a release that changes the same
+files in that directory. A lay ends with all of a release or none. A job can read
+files of both between two of its renames, behind a killed lay until the next pass,
+and while the campaign's own test of the lay runs, so a campaign can name the
+moment. A campaign's own change stays, and a release that changes the same
 file waits whole. A campaign can make its changes a revision of its own, and a
 release replaces a revision only where its publisher states that it holds that
-revision. The store refuses a statement that a file of the release disproves.
+revision. For a kit that is laid as files, the store refuses that statement where a
+file of the release is again as it was ahead of the campaign's change. For any other
+kit the statement alone decides.
 
 **Reason:** a campaign's host has no server of Temporal, and an update must
 arrive there while the campaign's own kit is broken. A copy of this code inside

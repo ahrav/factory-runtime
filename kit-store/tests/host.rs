@@ -1063,6 +1063,8 @@ fn a_link_in_the_campaigns_directory_leads_no_file_out_of_it() {
 #[test]
 fn a_lay_killed_at_any_moment_ends_at_one_whole_release() {
     let whole = Whole::new();
+    // A file that a kill cut off in the middle of its bytes would show.
+    let long = |n: u32| format!("{n} ").repeat(20_000);
     let names: Vec<_> = (0..40).map(|n| format!("part/{n}")).collect();
     let ship = |word: &str| {
         let mut files = vec![("LEAD.md", word), ("ops/tick", TICK)];
@@ -1070,11 +1072,11 @@ fn a_lay_killed_at_any_moment_ends_at_one_whole_release() {
         whole.ship(&files);
     };
     // The first release holds what stands.
-    fs::write(whole.at("LEAD.md"), "0").unwrap();
-    ship("0");
+    fs::write(whole.at("LEAD.md"), long(0)).unwrap();
+    ship(&long(0));
     whole.host.pass();
     for n in 1..40u32 {
-        let word = n.to_string();
+        let word = long(n);
         ship(&word);
         let mut pass = whole
             .host
@@ -1087,10 +1089,14 @@ fn a_lay_killed_at_any_moment_ends_at_one_whole_release() {
         let _ = pass.kill();
         pass.wait().unwrap();
         // Right behind the kill each file is whole, of this release or of the one before it.
-        let before = (n - 1).to_string();
+        let before = long(n - 1);
         for name in &names {
             let now = whole.read(name);
-            assert!(now == before || now == word, "kill {n}, {name}: {now}");
+            assert!(
+                now == before || now == word,
+                "kill {n}, {name}: {} bytes",
+                now.len()
+            );
         }
         let said = whole.host.pass();
         let said = said + &whole.host.pass();
@@ -1099,7 +1105,7 @@ fn a_lay_killed_at_any_moment_ends_at_one_whole_release() {
             "kill {n}: {said}"
         );
         for name in &names {
-            assert_eq!(whole.read(name), word, "kill {n}, {name}");
+            assert!(whole.read(name) == word, "kill {n}, {name}");
         }
     }
 }
@@ -1740,12 +1746,13 @@ fn changes_at_rest_become_a_revision_with_no_hand() {
         fs::write(state, value.to_string()).unwrap();
         whole.host.pass()
     };
-    let age = |path: &str| {
-        let status = Command::new("touch")
-            .args(["-d", "1 hour ago"])
-            .arg(whole.at(path))
-            .status();
-        assert!(status.unwrap().success());
+    let age = || {
+        let record = whole.host.dir.join("store/lays/whole.camp.json");
+        let mut held: Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+        held["changed_at"] = "2026-12-01T00:00:00Z".into();
+        fs::write(&record, held.to_string()).unwrap();
+        // A job that writes the same bytes anew.
+        fs::write(whole.at("LEAD.md"), whole.read("LEAD.md")).unwrap();
     };
     let said = read_again();
     assert!(
@@ -1753,7 +1760,9 @@ fn changes_at_rest_become_a_revision_with_no_hand() {
         "{said}"
     );
     fs::write(whole.at("LEAD.md"), "repaired\n").unwrap();
-    age("LEAD.md");
+    let said = read_again();
+    assert!(said.contains("1 changed by the campaign"), "{said}");
+    age();
     read_again();
     let said = whole.host.pass();
     assert!(
@@ -1939,6 +1948,9 @@ fn a_release_that_takes_a_named_revision_back_waits_and_says_which_file() {
         for (path, body) in [("LEAD.md", lead), ("a", a), ("b", "2")] {
             fs::write(tree.join(path), body).unwrap();
         }
+        if whole.host.dir.join("turned").exists() {
+            fs::set_permissions(tree.join("LEAD.md"), Permissions::from_mode(0o755)).unwrap();
+        }
         let tree = tree.to_str().unwrap().to_owned();
         let (channel, key) = (whole.host.path("channel.json"), whole.host.path("key"));
         let mut words = vec![
@@ -1948,7 +1960,9 @@ fn a_release_that_takes_a_named_revision_back_waits_and_says_which_file() {
         whole.host.ok(&words);
         whole.host.pass()
     };
-    // The change of the first revision counts through the second one.
+    // The change of the first revision counts through the second one, and so do its bytes as a program.
+    let turned = whole.host.dir.join("turned");
+    fs::write(&turned, "").unwrap();
     let said = ship("read this\n", "2");
     assert!(
         said.contains("The files of release 2 were not laid")
@@ -1959,10 +1973,13 @@ fn a_release_that_takes_a_named_revision_back_waits_and_says_which_file() {
         (whole.read("LEAD.md"), whole.read("b")),
         ("repaired here\n".into(), "1".into())
     );
+    fs::remove_file(&turned).unwrap();
+    let said = ship("read this\n", "2");
+    assert!(said.contains("change away from LEAD.md."), "{said}");
     // A joined text is the publisher's word.
     let said = ship("read this, repaired\n", "2");
     assert!(
-        said.contains("camp holds release 3") && !said.contains("not laid"),
+        said.contains("camp holds release 4") && !said.contains("not laid"),
         "{said}"
     );
     assert_eq!(whole.read("LEAD.md"), "read this, repaired\n");
@@ -2037,6 +2054,11 @@ fn a_release_whose_program_cannot_start_falls_back_behind_a_closed_standard_erro
     for _ in 0..20 {
         assert_eq!(start(wrapper.to_str().unwrap()), "own x");
     }
+    // The program that starts instead meets a closed pipe as its caller does.
+    let bits = "while read -r name bits; do [ \"$name\" != SigIgn: ] || echo \"$bits\"; done </proc/$$/status";
+    script(&host.dir.join("work/tool.own"), bits);
+    let bits = start(wrapper.to_str().unwrap());
+    assert_eq!(u64::from_str_radix(&bits, 16).unwrap() & 0x1000, 0);
     assert!(store.join("releases").join(digest).exists());
 }
 
@@ -2310,4 +2332,25 @@ fn more_unneeded_releases_than_the_bound_go_ahead_of_their_time_the_oldest_first
     assert!(job.try_wait().unwrap().is_none());
     job.kill().unwrap();
     job.wait().unwrap();
+}
+
+#[test]
+fn a_description_that_no_store_takes_is_refused_ahead_of_its_publication() {
+    let host = Host::new();
+    host.ship("echo release one \"$@\"");
+    let latest = fs::read(host.dir.join("channel/tool/latest.json")).unwrap();
+    let mut checks: Vec<_> = (0..150).map(|n| format!("{n:0>96}")).collect();
+    checks.push("says".into());
+    let out = host.ship_as("echo release two \"$@\"", "v1", &checks.join(","));
+    assert!(!out.status.success(), "{out:?}");
+    assert!(
+        text(&out.stderr).contains("name fewer or shorter checks"),
+        "{out:?}"
+    );
+    assert_eq!(
+        fs::read(host.dir.join("channel/tool/latest.json")).unwrap(),
+        latest
+    );
+    host.ship("echo release two \"$@\"");
+    assert!(host.pass().contains("runs release 2, the newest"));
 }

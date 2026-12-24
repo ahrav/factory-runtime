@@ -402,7 +402,7 @@ fn subscribe(top: &Top, asked: &Asked) -> Res<()> {
     files::write(&checks.join("verify"), verify.as_bytes(), 0o700)?;
     let subscription = top.subscription(&join.campaign, &join.kit);
     files::directory(&subscription)?;
-    files::remove(&top.store(&join.campaign, &join.kit).join(LINKED))?;
+
     files::directory(&top.store(&join.campaign, &join.kit).join("registry"))?;
     let names: BTreeSet<_> = join.checks.keys().collect();
     let policy = serde_json::json!({"contract": join.contract, "checks": names});

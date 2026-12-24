@@ -51,7 +51,7 @@ seven days. End those jobs ahead of `remove`, which keeps nothing.
 | `tree` | A directory that holds the release's files as its own, between the campaign's state. Such a join names no unit, program or link. |
 | `ready` | The campaign's test of whether a lay would cut something in hand. While it fails, the lay waits, and each pass asks again. A wait of more than a day is a fault in `status`. |
 | `after` | The campaign's test behind each lay in `tree`. Its failure takes the lay back. |
-| `revise_after_minutes` | The campaign's changes in `tree` become its own revision once they have rested this long. |
+| `revise_after_minutes` | The campaign's changes in `tree` become its own revision once they have read the same this long. |
 
 A test runs in an empty directory with `TREE`, `CAMPAIGN` and `GENERATION` set, and the kit's checks
 have 45 seconds together. `ready` and `after` run in the campaign's directory with `TREE` and `GENERATION`
@@ -101,7 +101,7 @@ the campaign stays on the last good one where it fails them.
 No release takes a revision away unseen. The store sends each revision to `revisions/` in the channel. The
 publisher joins it into the next release and names its digest behind the words of `ship`. Until a release
 names it, that release waits, and `status` says so. The name is the publisher's word that the release holds
-the change. For a kit that `tree` lays, the store tests the plain error: where a file of the release is as it
+the change. For a kit that `tree` lays, the store tests the plain error alone: where a file of the release is as it
 was ahead of the campaign's change, no file is laid and `status` names it. It cannot judge a joined text. A
 wrong word there costs the campaign that change; the channel keeps the revision. To drop a change on purpose, the
 campaign puts the earlier file back by its own hand.
