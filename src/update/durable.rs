@@ -99,14 +99,18 @@ pub(crate) fn sync_upward(from: &Path) -> Result<Walked, FormatError> {
 /// ids and capabilities for a write and a search there. It can make none where the kernel refuses
 /// that by the directory's permissions (`EACCES`), a read-only file system (`EROFS`) or the
 /// directory's immutable attribute (`EPERM`). Any other error is no answer, and so is an `EPERM`
-/// that meets the bare question whether `dir` stands as well, as a filter of system calls gives it
-/// for a call it does not know: `dir` then counts as one that takes a name, so its sync is made
-/// or fails, and is never passed over.
+/// behind which the bare question whether `dir` stands gets no answer either: a filter of system
+/// calls gives `EPERM` to a call it does not know. `dir` then counts as one that takes a name, so
+/// its sync is made or fails, and is never passed over.
 fn takes_a_name(dir: &Path) -> bool {
-    let asked = |what| accessat(CWD, dir, what, AtFlags::EACCESS);
+    answered_as_taking(|what| accessat(CWD, dir, what, AtFlags::EACCESS))
+}
+
+/// [`takes_a_name`] by the kernel's answers to the questions that `asked` puts to it.
+fn answered_as_taking(asked: impl Fn(Access) -> Result<(), Errno>) -> bool {
     match asked(Access::WRITE_OK | Access::EXEC_OK) {
         Err(Errno::ACCESS | Errno::ROFS) => false,
-        Err(Errno::PERM) => asked(Access::EXISTS) == Err(Errno::PERM),
+        Err(Errno::PERM) => !matches!(asked(Access::EXISTS), Ok(()) | Err(Errno::NOENT)),
         _ => true,
     }
 }
@@ -277,6 +281,39 @@ mod tests {
         let (top, barred) = ("/a/b".into(), Some("/a".into()));
         let barred = Walked { top, barred }.to_string();
         assert_eq!(barred, "/a/b; /a takes no name from the worker");
+    }
+
+    /// The kernel's two answers, the second to whether the directory stands, and what they say, each
+    /// worked by hand from the rule: "no" by `EACCES`, by `EROFS`, and by an `EPERM` behind which
+    /// that second question is answered, by "it stands" or by "it does not". Rejects a walk that
+    /// ends below a directory for which no answer came: one that reads every `EPERM` as "no", and
+    /// one that reads a second question that failed by another error as answered.
+    #[test]
+    fn a_directory_takes_no_name_only_where_the_kernel_answers_so() {
+        let (stands, gone) = (Ok(()), Err(Errno::NOENT));
+        let perm = Err(Errno::PERM);
+        let cases = [
+            (Ok(()), stands, true),
+            (Err(Errno::ACCESS), stands, false),
+            (Err(Errno::ROFS), stands, false),
+            (perm, stands, false),
+            (perm, gone, false),
+            (perm, perm, true),
+            (perm, Err(Errno::IO), true),
+            (perm, Err(Errno::ACCESS), true),
+            (perm, Err(Errno::NOTDIR), true),
+            (Err(Errno::IO), stands, true),
+        ];
+        for (first, second, takes) in cases {
+            let asked = |what| {
+                if what == Access::EXISTS {
+                    second
+                } else {
+                    first
+                }
+            };
+            assert_eq!(answered_as_taking(asked), takes, "{first:?}, {second:?}");
+        }
     }
 
     /// With no recorder on the thread the helper asks the kernel. Linux, the README's platform,

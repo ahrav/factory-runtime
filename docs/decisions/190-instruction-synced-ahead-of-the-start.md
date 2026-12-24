@@ -46,8 +46,12 @@ create would. `EACCES`, `EROFS` and `EPERM` are its "no". Where no answer can
 be had, the directory counts as one that takes a name: it is synced, or its
 failed sync refuses the start, so an unanswered question costs a sync or a start
 and never the guarantee. Any other error is no answer, and so is an `EPERM`
-that meets the bare question whether the directory stands as well, which is how
-a filter of system calls refuses a call it does not know.
+behind which the bare question whether the directory stands gets no answer
+either, by an `EPERM` again, which is how a filter of system calls refuses a
+call it does not know, or by any other error but that the directory does not
+stand. A case holds each pair of answers, handed to the code in the kernel's
+place; a run under a filter that gave a take `EPERM` and then `EIO` at every
+directory synced each of them up to the root.
 
 A directory that takes a name from the worker and cannot be opened for its sync
 refuses the start, as a failed sync does, and so each take and laying below it:
