@@ -166,7 +166,6 @@ mod tests {
     use crate::update::{child, recorder};
     use std::path::PathBuf;
     use std::sync::{Arc, Barrier};
-    use std::time::{Duration, Instant};
 
     /// A new directory of its own under the system's temporary directory.
     fn unit_dir(name: &str) -> PathBuf {
@@ -218,16 +217,7 @@ mod tests {
             let again = take(first).map_err(|e| e.to_string());
             release(second).unwrap();
             let stands = Hold::read(&first.hold());
-            // The turn ends with the last descriptor of its lock, and a child that another test
-            // starts holds a copy of each until it runs its program: a refusal by a held turn
-            // alone is tried again, for about a second, as the worker does.
-            let until = Instant::now() + Duration::from_secs(1);
-            let mut released = release(first);
-            while released.as_ref().is_err_and(turn_is_held) && Instant::now() < until {
-                std::thread::sleep(Duration::from_millis(1));
-                released = release(first);
-            }
-            released.unwrap();
+            release(first).unwrap();
             let freed = Hold::read(&first.hold());
             ends.push((taken, refused, again, stands, freed));
         }
