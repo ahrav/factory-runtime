@@ -429,7 +429,14 @@ fn a_results_evidence_is_a_file_of_its_run_compared_as_it_stands() {
     }
     let own = read("one", "ada", "one.md").expect("a file named by the id reads");
     assert_ne!(read("two", "ada", "two.md").expect("it reads"), own);
-    assert_ne!(read("two", "two", "read.md").expect("it reads"), one);
+    // Each result holds its id, or its run's directory, at a second place as well.
+    let twice = |id: &str| {
+        let names = [id.to_owned(), format!("{at}/runs/{id}/")];
+        names.map(|name| read(id, &name, "read.md").expect("it reads"))
+    };
+    for (one, two) in twice("one").iter().zip(twice("two")) {
+        assert_ne!(*one, two);
+    }
 }
 
 /// The runs of a two-build case, each as its id, the program of its first worker, of `request`
