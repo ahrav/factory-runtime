@@ -267,6 +267,13 @@ impl Told {
         self.push(Type::WorkflowExecutionUpdateCompleted, completed);
     }
 
+    /// The workflow's own command in the task that read the reply's end: the update is complete.
+    fn ends(&mut self) {
+        let completed = Default::default();
+        let completed = Attributes::WorkflowExecutionCompletedEventAttributes(completed);
+        self.push(Type::WorkflowExecutionCompleted, completed);
+    }
+
     /// Replays the history on this build: the replayer's refusal where a task gives another
     /// command than the events behind it hold.
     async fn replayed(&self) -> Result<(), String> {
@@ -425,10 +432,13 @@ async fn an_answer_cancels_the_open_laying_and_not_in_the_task_that_starts_it() 
     told.replays().await;
 }
 
-/// A cancel request of the update over a laying whose attempt is in flight ends the update in the
-/// task that reads it, with no wait for the attempt, as over any other activity (README,
-/// "Operating a worker"). Rejects a laying that tells such a request at its attempt's end alone,
-/// behind which the update would go on to wait for an answer.
+/// A cancel request of the update over the owner's open laying, taken as the request's deadline
+/// (part 6 of the contract): the task that reads it cancels the laying and starts the reply, and
+/// the update completes behind the reply. It is so with the laying's attempt in flight to the end,
+/// and with the laying ended by the engine at once, ahead of the reply's end, a task that commands
+/// nothing. Rejects a reply or an end of the update that waits for the attempt, a driver that
+/// leaves such a laying to its tries, and a request that reaches the laying by its token, which
+/// ends the update as cancelled with no reply.
 #[tokio::test]
 async fn a_cancel_request_ends_the_update_with_no_wait_for_the_layings_attempt() {
     let (mut told, laying) = Told::laying();
@@ -437,10 +447,19 @@ async fn a_cancel_request_ends_the_update_with_no_wait_for_the_layings_attempt()
     told.push(Type::WorkflowExecutionCancelRequested, asked);
     told.task(5);
     told.cancels(laying);
-    let canceled = Default::default();
-    let canceled = Attributes::WorkflowExecutionCanceledEventAttributes(canceled);
-    told.push(Type::WorkflowExecutionCanceled, canceled);
+    let reply = told.schedule("2", Activities::reply);
+    let mut waiting = told.clone();
+    told.completed(reply, &Value::Null);
+    told.task(6);
+    told.ends();
     told.replays().await;
+
+    waiting.canceled(laying);
+    waiting.task(6);
+    waiting.completed(reply, &Value::Null);
+    waiting.task(7);
+    waiting.ends();
+    waiting.replays().await;
 }
 
 /// The next task cancels a laying that the first task left uncancelled also where that task changes

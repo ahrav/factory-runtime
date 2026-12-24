@@ -3559,7 +3559,9 @@ fn a_laying_that_stands_is_listed_behind_the_messages_of_its_task() {
 /// ended: laid by the attempt that was in flight, failed, cancelled ahead of an attempt or ended at
 /// its bound. It is so over each state behind the owner's laying: the duty moving to a third name;
 /// held by that name, whose own laying waits for this end; moved on at the duty's deadline, which
-/// came ahead of this end; with the owner's answer counted; and closed. The deadline's task lists
+/// came ahead of this end; with the owner's answer counted; closed; and closed by a cancel request
+/// over the owner's laying, which its task lists as failed by that request, with the request handed
+/// over again in the task of this end, as the driver hands it. The deadline's task lists
 /// the third name's laying as failed, though no attempt of it began. Rejects a record that lists
 /// such an end, takes it for the present holder's or fails the update by it.
 #[test]
@@ -3605,6 +3607,14 @@ fn the_end_of_a_cancelled_laying_changes_nothing_in_the_record() {
             let behind = record::task(record.clone(), vec![end.clone()], at(seconds));
             assert_eq!(behind, record, "{end:?} at {seconds}");
         }
+    }
+    let asked = record::task(accepted(), vec![Event::Cancelled], at(2));
+    let out = read_out(&asked);
+    let reason = &out["instructions"][0]["reason"];
+    assert_eq!(reason, "a cancel request came ahead of its end");
+    for end in layings(OWNER, 1).into_iter().chain([cancelled]) {
+        let events = vec![Event::Cancelled, end.clone()];
+        assert_eq!(record::task(asked.clone(), events, at(5)), asked, "{end:?}");
     }
 }
 
