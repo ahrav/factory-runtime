@@ -1098,29 +1098,44 @@ fn a_copy_into_the_examples_own_directory_is_refused() {
 /// entry stay as they read. Rejects a copy that lays every link as it reads, from which `sh` finds
 /// no applier, and one that lays every link as a whole path, which leads out of the copy to the
 /// file that the caller can edit.
+/// The target `../demo/real.sh` leaves and re-enters the source tree, so `back.sh` must still
+/// resolve to the source's `real.sh` from the copy.
 #[test]
 fn a_relative_link_that_leaves_the_example_names_the_same_place_from_the_copy() {
     use std::os::unix::fs::symlink;
     let dir = TempDir::new();
-    let (example, copy) = (dir.path().join("example"), dir.path().join("a/run/example"));
-    for made in ["example", "shared", "a/run"] {
+    let (example, copy) = (dir.path().join("demo"), dir.path().join("a/run/example"));
+    for made in ["demo/lib", "shared", "a/run"] {
         fs::create_dir_all(dir.path().join(made)).expect("a directory");
     }
     dir.write("shared/apply.sh", "echo applied\n");
-    dir.write("example/data.txt", "");
-    let links = [("data.txt", "data"), ("absent", "nowhere")];
-    for (leads, name) in [("../shared/apply.sh", "apply.sh"), links[0], links[1]] {
+    dir.write("demo/real.sh", "echo real\n");
+    dir.write("demo/data.txt", "");
+    let leaving = [
+        ("../shared/apply.sh", "apply.sh", "applied\n"),
+        ("../demo/real.sh", "back.sh", "real\n"),
+        ("../../shared/apply.sh", "lib/apply.sh", "applied\n"),
+        ("../shared/later.sh", "later.sh", "later\n"),
+    ];
+    let staying = [
+        ("data.txt", "data"),
+        ("absent", "nowhere"),
+        ("../data.txt", "lib/data"),
+    ];
+    let left = leaving.iter().map(|(leads, name, _)| (*leads, *name));
+    for (leads, name) in left.chain(staying) {
         symlink(leads, example.join(name)).expect("a link of the example");
     }
     drive::copy_example(&example, &copy).expect("the copy");
-    let mut applier = std::process::Command::new("sh");
-    let ran = applier
-        .arg(copy.join("apply.sh"))
-        .output()
-        .expect("sh runs");
-    let said = String::from_utf8_lossy(&ran.stderr);
-    assert_eq!(String::from_utf8_lossy(&ran.stdout), "applied\n", "{said}");
-    for (leads, name) in links {
+    dir.write("shared/later.sh", "echo later\n");
+    for (leads, name, prints) in leaving {
+        let mut script = std::process::Command::new("sh");
+        let ran = script.arg(copy.join(name)).output().expect("sh runs");
+        let said = String::from_utf8_lossy(&ran.stderr);
+        let printed = String::from_utf8_lossy(&ran.stdout);
+        assert_eq!(printed, prints, "{leads}: {said}");
+    }
+    for (leads, name) in staying {
         let read = fs::read_link(copy.join(name)).expect("a link of the copy");
         assert_eq!(read, Path::new(leads));
     }
@@ -2728,14 +2743,22 @@ fn a_runs_requests_are_read_from_its_copy_of_the_example() {
 /// link by the whole path both give the text that the file held at the copy, also once that file has
 /// another. A link to a directory is an error. Rejects a copy that lays the link, under which the
 /// run reads the file as it now stands.
+/// A 196,609-byte request exceeds the 196,608-byte copy limit, so `copy_for_run` rejects it before
+/// creating the run's directory, both as the example's file and as a link's target.
 #[test]
 fn a_runs_copy_holds_the_request_that_a_link_of_the_example_leads_to() {
     use std::os::unix::fs::symlink;
     let dir = TempDir::new();
+    let shipped = fs::read_to_string(common::example("request.json")).expect("read");
+    let request = |change: &str| {
+        let mut request: Value = serde_json::from_str(&shipped).expect("the shipped request");
+        request["change"] = change.into();
+        request.to_string()
+    };
     let beside = dir.write("beside.json", "");
     let links = [Path::new("../beside.json"), beside.as_path()];
     for (n, link) in links.into_iter().enumerate() {
-        fs::write(&beside, "{\"change\": \"at the copy\"}").expect("the request");
+        fs::write(&beside, request("at the copy")).expect("the request");
         let example = dir.path().join(format!("example-{n}"));
         fs::create_dir(&example).expect("the example");
         symlink(link, example.join("request.json")).expect("the request's link");
@@ -2743,18 +2766,33 @@ fn a_runs_copy_holds_the_request_that_a_link_of_the_example_leads_to() {
         fs::create_dir(dir.path().join(format!("run-{n}"))).expect("the run's directory");
         let copy = dir.path().join(format!("run-{n}/example"));
         drive::copy_for_run(&example, &copy).expect("the copy");
-        fs::write(&beside, "{\"change\": \"behind it\"}").expect("another request");
+        fs::write(&beside, request("behind it")).expect("another request");
         let laid = fs::read_to_string(copy.join("request.json")).expect("the run's request");
-        assert_eq!(laid, "{\"change\": \"at the copy\"}", "{link:?}");
+        assert_eq!(laid, request("at the copy"), "{link:?}");
         let other = fs::read_link(copy.join("other")).expect("the other link");
         assert_eq!(other, Path::new("data"));
     }
     let example = dir.path().join("example-2");
     fs::create_dir(&example).expect("the example");
-    symlink(".", example.join("request.json")).expect("a link to a directory");
-    let refused = drive::copy_for_run(&example, &dir.path().join("run-2"));
-    let why = refused.expect_err("no request").to_string();
-    assert_eq!(why, "it is no regular file");
+    let (named, run) = (example.join("request.json"), dir.path().join("run-2"));
+    symlink(".", &named).expect("a link to a directory");
+    let refused = || drive::copy_for_run(&example, &run).expect_err("no request");
+    let why = refused().to_string();
+    assert_eq!(
+        why,
+        "the example's request is refused: it is no regular file"
+    );
+    let long = format!("{shipped}{}", " ".repeat(196_609 - shipped.len()));
+    fs::write(&beside, &long).expect("a long request");
+    fs::remove_file(&named).expect("the link goes");
+    symlink("../beside.json", &named).expect("a link to the long request");
+    let linked = refused().to_string();
+    fs::remove_file(&named).expect("the link goes");
+    fs::write(&named, &long).expect("the long request itself");
+    for why in [linked, refused().to_string()] {
+        assert!(why.contains("196608"), "{why}");
+    }
+    assert!(!run.exists(), "a refused example was copied");
 }
 
 /// The example's request is read as the runtime reads a request: the shipped one gives its text,
@@ -3587,10 +3625,11 @@ fn bench_sh_removes_no_tree_that_a_comparison_beside_it_laid() {
     let mut first = start();
     until("the first is not held", &mut || at.join("held").exists());
     let mut second = start();
-    // The first comparison takes the one lock ahead of its look at the tree.
+    // Optionless calls identify tree setup lock requests.
     until("the second neither waits nor ends", &mut || {
         let locks = fs::read_to_string(at.join("locks")).unwrap_or_default();
-        locks.lines().count() == 2 || second.try_wait().expect("the second").is_some()
+        let setup = locks.lines().filter(|call| !call.contains('-'));
+        setup.count() == 2 || second.try_wait().expect("the second").is_some()
     });
     fs::write(at.join("go"), "").expect("the first goes on");
     let ends = [&mut first, &mut second].map(|bench| bench.wait().expect("its end").code());
@@ -3605,8 +3644,10 @@ fn bench_sh_removes_no_tree_that_a_comparison_beside_it_laid() {
 /// command that `./bench.sh` ends as holds that lock: a stand-in of `check.sh` cannot take it whole.
 /// Rejects a script that prunes a tree under a running comparison, and one that lets its own lock
 /// go ahead of its runs.
+/// A running comparison protects benchmark trees and their builds from cleanup, even when a tree
+/// lacks `.bench-laid`.
 #[test]
-fn bench_sh_prunes_no_tree_while_another_comparison_runs() {
+fn bench_sh_removes_no_tree_while_another_comparison_runs() {
     let bench = Bench::new(ARCHIVING);
     let (at, trees) = (&bench.at, bench.at.join("cache/bench"));
     fs::create_dir(at.join("source")).expect("the commits' tree");
@@ -3630,9 +3671,36 @@ fn bench_sh_prunes_no_tree_while_another_comparison_runs() {
     let said = "bench.sh: the trees were not pruned: another comparison runs\n";
     assert_eq!(against(4), said);
     assert!(tree(1).is_dir(), "a tree went under a running comparison");
+    fs::remove_file(tree(2).join(".bench-laid")).expect("v2's mark");
+    let (status, errors, calls) = bench.run(&["--against", "v2", "--runs", "1"]);
+    let why = format!(
+        "bench.sh: the tree of {} does not stand as its commit holds it, and another comparison \
+         runs\n",
+        "2".repeat(40)
+    );
+    assert_eq!((status, errors), (Some(1), why));
+    assert!(!calls.contains("cargo"), "v2's tree was built: {calls}");
+    assert!(tree(2).join("target/workload").exists(), "v2's build went");
     drop(lock);
     assert_eq!(against(4), "");
     assert!(!tree(1).exists(), "v1's tree stays");
+}
+
+/// The `flock` stand-in requires a readable descriptor for a shared lock. It reads the descriptor's
+/// flags, whose last octal digit is 1 for a file open for writing alone.
+#[test]
+fn bench_sh_takes_its_shared_lock_on_a_file_open_for_reading() {
+    let bench = Bench::new(ARCHIVING);
+    let at = &bench.at;
+    fs::create_dir(at.join("source")).expect("the commit's tree");
+    fs::write(at.join("source/Cargo.toml"), "").expect("a file of the tree");
+    let client = "#!/bin/sh\n[ \"$1\" != -s ] || {\n: >\"$STAND_IN/shared\"\n\
+                  ! grep -q '^flags:.*1$' /proc/self/fdinfo/\"$2\"; } || exit 65\n\
+                  PATH=${PATH#*:} exec flock \"$@\"\n";
+    stand_in(&at.join("bin"), "flock", client);
+    let (status, errors, _) = bench.run(&["--against", "v1", "--runs", "1"]);
+    assert_eq!((status, errors.as_str()), (Some(0), ""));
+    assert!(at.join("shared").exists(), "no shared lock was asked");
 }
 
 /// `./bench.sh --against` lays a tree again where the removal of the one that stood with no mark
@@ -4190,11 +4258,12 @@ fn the_program_runs_the_definitions_values_where_the_caller_gives_none() {
     assert_eq!(plan(&args), given);
 }
 
-/// A plan that the schedule cannot hold is refused ahead of the run, by its rate and its window:
-/// at 1e-20 a second an update starts each 1e20 s, more than a duration holds; at 1e-11 each 1e11
-/// s, 1e20 ns, more than the interval's count of nanoseconds; at 5e9 each 0.2 ns; and at 1e9 over
-/// 5 s the 5,000,000,000 starts are past the schedule's greatest place, 4,294,967,295. At 1e-10 a
-/// second, 1e19 ns apart, and at 1e9 over 4 s, 4,000,000,000 starts, the schedule holds the plan. A
+/// A plan can run only if its interval, start count and window end fit their respective limits.
+/// At 1e-20 updates/s, the interval is 1e20 s, more than a duration holds. At 1e-11 updates/s, the
+/// interval is 1e20 ns, above the 2^53 ns limit. At 5e9 updates/s, the interval is 0.2 ns. At 1e9
+/// updates/s, a 5 s window requires 5,000,000,000 starts, above the limit of 4,294,967,295. At
+/// 1.2e-7 updates/s, the interval is about 8.33e15 ns, below the 2^53 ns limit. At 1e9 updates/s, a
+/// 4 s window requires 4,000,000,000 starts, below the schedule limit. A
 /// window of the most seconds a duration holds ends past the clocks' range, a fault of the
 /// schedule. A report of as many runs as the machine counts starts its runs one by one, and ends
 /// with the second, which gives no line; as many an arm are refused. Rejects a schedule that sends
@@ -4211,6 +4280,13 @@ fn a_plan_that_the_schedule_cannot_hold_is_refused_and_no_run_order_is_laid_whol
     let refused = [
         ("0.00000000000000000001", most.as_str()),
         ("0.00000000001", "1"),
+        // 9.09e15 ns, just above the limit.
+        ("0.00000011", "1"),
+        // At 3/2^26 updates/s, 3 starts are due, 22,369,621,333,333,334 ns apart. The `f64` quotient
+        // is 22,369,621,333,333,332 ns, which places a fourth start inside the window.
+        ("0.00000004470348358154297", "67108864"),
+        // This plan requires 1,844,674,408 updates, and its window ends past the clocks' range.
+        ("0.0000000001", most.as_str()),
         ("5000000000", "1"),
         ("1000000000", "5"),
     ];
@@ -4218,7 +4294,7 @@ fn a_plan_that_the_schedule_cannot_hold_is_refused_and_no_run_order_is_laid_whol
         let why = format!("{rate} a second over {seconds} seconds is no schedule the run can hold");
         assert_eq!(count(rate, seconds), Err(Fault(why)));
     }
-    assert_eq!(count("0.0000000001", "1"), Ok(1));
+    assert_eq!(count("0.00000012", "1"), Ok(1));
     assert_eq!(count("1000000000", "4"), Ok(4_000_000_000));
     let arrivals = drive::Arrivals {
         count: 1,

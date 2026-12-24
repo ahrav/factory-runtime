@@ -8,7 +8,7 @@
 # stands under its commit's name only whole and as its commit holds it: it is laid aside, marked
 # and moved into place, and it goes by a move aside ahead of its removal; one with no mark, or one
 # that differs from its commit, is laid again. One comparison at a time judges, removes and lays
-# the cache's trees, and none is pruned while another comparison runs.
+# the cache's trees, and removes a tree only while it holds the lock $use exclusively.
 set -euo pipefail
 # A caller's options of tar would filter what is laid and what it is compared with alike.
 unset TAR_OPTIONS
@@ -132,13 +132,17 @@ if [ "${1:-}" = --against ]; then
     archive=$(mktemp) partial=
     trap 'rm -rf -- "$archive" ${partial:+"$partial"}' EXIT
     git archive "$commit" >"$archive"
-    # The lock $lay holds from the judging of the trees to their pruning, one comparison at a time;
-    # $use, which a comparison holds shared through its runs, keeps the trees from another's pruning.
+    # Each comparison holds $lay exclusively from the judging of the trees through their pruning, and
+    # a shared lock on $use through its runs. Removing a tree requires an exclusive lock on $use.
+    # Linux's NFSv4 client refuses a shared flock on a file that is open for writing alone.
     mkdir -p -- "$CACHE/bench"
-    exec {lay}>>"$CACHE/bench.lay.lock" {use}>>"$CACHE/bench.use.lock"
+    exec {lay}>>"$CACHE/bench.lay.lock" {use}<>"$CACHE/bench.use.lock"
     flock "$lay" || fail "the lock $CACHE/bench.lay.lock was not taken"
     # A tree that does not stand as its commit holds it goes with its build, and is laid again.
+    # Another comparison's shared lock prevents the removal, because its runs may use $tree.
     if ! as_committed "$commit" "$archive"; then
+        [ ! -e "$tree" ] || flock -n "$use" ||
+            fail "the tree of $commit does not stand as its commit holds it, and another comparison runs"
         remove_tree "$commit" || [ ! -e "$tree" ] ||
             fail "the tree of $commit does not stand as its commit holds it and was not removed"
         partial=$(mktemp -d "$tree.XXXXXX")

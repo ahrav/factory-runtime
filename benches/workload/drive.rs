@@ -9,7 +9,7 @@
 
 use std::fs;
 use std::future::Future;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -916,34 +916,35 @@ pub fn warmed(update: Update) -> Result<(), Fault> {
 const EXAMPLE: &str = "example";
 
 /// Copies the example's directory `from` whole to the new directory `to`: each directory, each
-/// file with its mode, and each symbolic link as the link it is, but for a relative one that leads
-/// out of the example, which is laid as a link to the place it leads to; any other entry is a
-/// fault. A `to` below `from` is refused ahead of the copy, which would meet itself.
+/// file with its mode, and each symbolic link with its target's text. Where [`climbs`] finds a
+/// relative target that leaves the example, the copy prefixes it with the source link's parent
+/// directory, for a dangling link as well. Any other entry is a fault. [`copy_example`] rejects a
+/// `to` below `from` before copying, because the traversal would descend into the destination.
 pub fn copy_example(from: &Path, to: &Path) -> std::io::Result<()> {
     let root = fs::canonicalize(from)?;
     if fs::canonicalize(to.parent().unwrap_or(to))?.starts_with(&root) {
         let what = "the run's directory stands inside the example's";
         return Err(std::io::Error::other(what));
     }
-    copy_entries(from, to, &root)
+    copy_entries(&root, to, 0)
 }
 
-/// The walk of [`copy_example`] over the directory `from` of the example, which resolves to `root`.
-fn copy_entries(from: &Path, to: &Path, root: &Path) -> std::io::Result<()> {
+/// `from` names the resolved source directory; `depth` counts directory levels from the example
+/// root.
+fn copy_entries(from: &Path, to: &Path, depth: usize) -> std::io::Result<()> {
     fs::create_dir(to)?;
     for entry in fs::read_dir(from)? {
         let entry = entry?;
         let (path, into) = (entry.path(), to.join(entry.file_name()));
         let kind = entry.file_type()?;
         if kind.is_dir() {
-            copy_entries(&path, &into, root)?;
+            copy_entries(&path, &into, depth + 1)?;
         } else if kind.is_file() {
             fs::copy(&path, &into)?;
         } else if kind.is_symlink() {
             let mut leads = fs::read_link(&path)?;
-            match fs::canonicalize(&path) {
-                Ok(place) if leads.is_relative() && !place.starts_with(root) => leads = place,
-                _ => {}
+            if climbs(depth, &leads) {
+                leads = from.join(leads);
             }
             std::os::unix::fs::symlink(leads, &into)?;
         } else {
@@ -954,16 +955,28 @@ fn copy_entries(from: &Path, to: &Path, root: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// `climbs` returns true if any prefix of the relative link target `leads` crosses above the
+/// example root. `depth` counts the levels from the example root to the link's parent directory.
+fn climbs(depth: usize, leads: &Path) -> bool {
+    let step = |depth: usize, part| match part {
+        Component::ParentDir => depth.checked_sub(1),
+        Component::Normal(_) => Some(depth + 1),
+        _ => Some(depth),
+    };
+    leads.components().try_fold(depth, step).is_none()
+}
+
 /// Copies the example `from` to the run's new directory `to` by [`copy_example`], its request as a
 /// regular file also where the example holds a link at its name: the link is followed from the
 /// example's own directory, once, so each update of the run is laid from one text.
+/// If [`example_request`] refuses the source request, `copy_for_run` leaves `to` unchanged.
 pub fn copy_for_run(from: &Path, to: &Path) -> std::io::Result<()> {
+    let named = from.join("request.json");
+    let source = fs::canonicalize(&named).unwrap_or(named);
+    let text = example_request(&source).map_err(std::io::Error::other)?;
     copy_example(from, to)?;
     let request = to.join("request.json");
     if fs::symlink_metadata(&request).is_ok_and(|entry| entry.is_symlink()) {
-        let source = fs::canonicalize(from.join("request.json"))?;
-        plain(&source)?;
-        let text = fs::read(&source)?;
         fs::remove_file(&request)?;
         fs::write(&request, text)?;
     }
