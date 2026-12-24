@@ -7,7 +7,8 @@ The worker, the commands and the example's scripts run as one user on one host. 
 directories that a request, a caller or a command names: the request's directory with its target
 and its result, the runtime's three trees beside the result (`assignments`, `runs` and `holds`),
 a checkpoint directory that `next
---from` names, the checkpoint directory that `export --to` names with its parent, where the
+--from` or `resume --from` names, the checkpoint directory that `export --to` names with its
+parent, where the
 export stages the set and renames it into place, the scratch and cache directories of
 `./check.sh`, and a test's temporary directory.
 
