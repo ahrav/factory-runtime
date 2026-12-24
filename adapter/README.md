@@ -47,8 +47,7 @@ one release.
 **A move to another release.** While the profile's `release` differs from the pin, every command but
 `version` ends at status 3: `deliver` and `bring` stop, and no update's deadline does. A factory
 therefore moves its adapter, its profile's `release` and `sha256`, its binary and its worker
-together, with no update open. An entry at `<work>/<id>/run/result.json` is the sign that an update
-has ended. [docs/UPGRADING.md](../docs/UPGRADING.md) states the worker's own rule of a move.
+together, with no update open, by the rule of a move in [docs/UPGRADING.md](../docs/UPGRADING.md).
 
 ## 3. The profile, the table and the holders' file
 
@@ -130,14 +129,15 @@ reaches one of its own files through the places, is refused at status 3. Part 7 
 `start` finds the duty's one line, writes `<work>/<id>/request.json` and runs the runtime's
 `request` on it, which waits for the update's end. A caller that goes on meanwhile starts it in the
 background. `deliver` and `bring` act once and end, and a factory calls them as often as it wants.
-For an update whose result stands both do nothing but print that it has ended, at every call, so a
-round can leave ended updates out.
+An entry at `<work>/<id>/run/result.json` stops both at every call: they print that the update has
+ended and do nothing, so a round can leave that id out. They take any entry there, also a link,
+and read nothing of it: it proves no end of the update, and the factory lays nothing at that name.
 
 | Status | Of | When |
 |---|---|---|
 | 0 | `start` | the update completed |
-| 0 | `deliver` | each instruction that was due was delivered, or none was due, or the update has ended |
-| 0 | `bring` | the server took each answer that was found, or none was found, or the update has ended |
+| 0 | `deliver` | each instruction that was due was delivered, or none was due, or an entry stands at the result's name |
+| 0 | `bring` | the server took each answer that was found, or none was found, or an entry stands at the result's name |
 | 1 | `start` | the runtime's `request` ended above 0: it refused the request or did not start it; the update failed or ended with no result; or the word of the start or of the end was lost while the update runs on |
 | 1 | `bring` | the runtime's `answer` ended above 0, or the bound ended it, TERM at 30 seconds and KILL 5 seconds behind it (`ANSWER_SECONDS` and `KILL_SECONDS` at the script's head) |
 | 2 | all | the words are not those of a command above |
@@ -255,8 +255,8 @@ server takes it at status 0, and it counts for nothing.
 **What the holder does not learn.** Nothing but instructions comes to a place. That an answer was
 passed over, or was taken and counted for nothing, reaches a holder only by a way of the factory's
 own. The adapter removes no file of a place but its own staging name, so a place keeps every
-update's files until the holder or the factory removes them. That is safe once the update's result
-stands, since `deliver` and `bring` then do nothing for its id.
+update's files until the holder or the factory removes them. Once an entry stands at the result's
+name, `deliver` and `bring` do nothing for the id and need none of them.
 
 ## 7. What it trusts and what it never does
 
