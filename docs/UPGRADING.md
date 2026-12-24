@@ -218,6 +218,11 @@ in a name of more than 200 bytes, which an earlier build's read-out gives with i
 version it named, reads out under this build with neither, refused for that length or, where it
 was read behind the duty's close, as the duty is closed. No case runs that across two builds.
 
+`record --out` of this build refuses, at status 1, a name that finds a published result of more
+than one link by a spelling that the directory joins to the result's and lowercasing does not,
+where an earlier build's replaced that result, and `export`, which writes over no entry under
+either build, holds its `--to` to the same comparison; no history changes.
+
 ## What the replay's stage shows for a pair
 
 `./check.sh` builds a second build beside the head and carries updates across the two
