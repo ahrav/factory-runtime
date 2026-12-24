@@ -405,7 +405,9 @@ the form of the reference client's two scripts, `apply.sh` and `verify.sh` of
 `examples/dashboard-update` at the release's tag; the adapter's directory holds neither. That form
 is a directory in which the factory has made `dashboard.md`, into which the applier writes the cell
 under `change`, as it stands, as the line `- <change> (request <id>)`, and where the verifier reads
-it. An update over a target with no `dashboard.md` fails at `application`, or behind a handoff at
+it. The file can be empty at first, or hold text with no NUL byte in which no line ends with the
+`(request <id>)` of an update still to run.
+An update over a target with no `dashboard.md` fails at `application`, or behind a handoff at
 `assignment`, as above.
 
 An applier receives the cell under `change` verbatim, one line, and makes that change once. For each
