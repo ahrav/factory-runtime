@@ -113,14 +113,18 @@ fn item_7() -> (Vec<String>, String) {
 /// no call beside them; and it names, between backquotes, each word that the case sends with a
 /// call or holds of an answer, and says how far above the server's port the engine answers.
 /// Rejects a README whose call, query, parameter, body, status or name is another than the one
-/// that the case runs on the stack, and one that names a call that the case does not make.
+/// that the case runs on the stack, and one that names a call that the case does not make. A call
+/// is each word between backquotes that holds a `/` or `...`, whatever its method and wherever
+/// that stands, but for the three words of the item that hold one and are no call.
 #[test]
 fn item_7_of_the_readme_names_the_calls_and_the_words_that_the_case_runs() {
     let (named, item) = item_7();
+    let no_call = [UNDER, "...", "./check.sh stack"];
     let calls = named
         .iter()
-        .filter(|word| word.starts_with("GET ") || word.starts_with("POST "));
-    let calls: Vec<&str> = calls.map(String::as_str).collect();
+        .map(String::as_str)
+        .filter(|word| (word.contains('/') || word.contains("...")) && !no_call.contains(word));
+    let calls: Vec<&str> = calls.collect();
     let made = [
         DESCRIBE, HISTORY, RUNNING, POLLERS, TERMINATE, CANCEL, REGISTER,
     ];
