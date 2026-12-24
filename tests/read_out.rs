@@ -11,7 +11,8 @@
 //! refusal at the target, spent
 //! installs, two entries of one name, a laying behind the task that stopped naming it, a
 //! resolution that found no holder, a laying that the engine ended at its bound, one that
-//! failed for good and a read open ahead of a laying and an awaited answer. Every
+//! failed for good, a read open ahead of a laying and an awaited answer, and a duty resumed from a
+//! checkpoint, which alone writes the cause `resume`. Every
 //! field name and every fixed word that a read-out holds stands in its list's table, in the
 //! table's order, each open entry holds fields its kind's row names, each held by one entry of
 //! that kind at least, and every field and every
@@ -33,7 +34,10 @@
 //! millisecond back and refuses another form or a date outside the calendar. Rejects wrong
 //! calendar arithmetic either way.
 //!
-//! Group 3, the cap on the query's answer, counted in the bytes of the read-out as it travels.
+//! Group 3, the cap on the query's answer, counted in the bytes of the read-out as it travels, and
+//! the read-out held to it: a record above the cap reads out with the newest entries of its lists
+//! and the count of those left out, against the whole read-out of the same record and lengths
+//! counted by hand.
 //!
 //! Group 4, the sizes: one quote-dense request at the reader's bound on its text, with fixed
 //! paths, names and record state, against ceilings on its carried form and on its read-out at the
@@ -68,6 +72,7 @@ fn accept(text: &str) -> Record {
     let carried = serde_json::json!({ "path": "/updates/request.json", "text": text });
     let file: RequestFile = serde_json::from_value(carried).expect("the carried form decodes");
     Record::accept(Request::parse(file).expect("the request reads"), at(0))
+        .expect("the acceptance reads")
 }
 
 /// `record` behind each event of `course`, each in a task of its own at its moment in
@@ -90,7 +95,7 @@ fn laid(name: &str, version: u64) -> Event {
 /// An answer in `name`, naming `authority` where given.
 fn answer(name: &str, authority: Option<u64>) -> Event {
     Event::Answer {
-        name: Some(name.to_owned()),
+        name: Ok(name.to_owned()),
         authority,
     }
 }
@@ -375,6 +380,16 @@ fn reading() -> Record {
     run(held(), &[(transfer("lin", 1), 3000), (installed, 4000)])
 }
 
+/// The owner's instruction laid at 1 s and the answer awaited, resumed by a workflow that starts at
+/// 19 s and whose first task at 19.5 s raises version 2: its install is open behind the task at the
+/// duty's deadline, 20 s.
+fn resumed() -> Record {
+    let awaited = run(accept(TEXT), &[(laid("ada", 1), 1000)]);
+    let started = awaited.resume(at(19_000)).expect("a safe pause");
+    let first = record::task(started, Vec::new(), at(19_500));
+    run(first, &[(Event::Due(Deadline::Duty), 20_000)])
+}
+
 /// The read-out of `record` as a JSON value.
 fn value(record: &Record) -> Value {
     serde_json::from_str(&record.read_out()).expect("a read-out is JSON")
@@ -421,12 +436,15 @@ fn each_fixture_is_the_read_out_of_its_course_byte_for_byte() {
         );
     }
     // The request a read-out carries reads to the result beside the carried path, with no file
-    // and no working directory read; a read-out that carries no such request is refused.
+    // and no working directory read; a read-out that carries no such request is refused, one with
+    // no `request` by that field's name.
     let closed = closed().read_out();
     let carried = record::request_of(&closed).expect("the read-out carries its request");
     assert_eq!(carried.result().to_str(), Some("/updates/result.json"));
     let other = closed.replace("\\\"version\\\": 0", "\\\"version\\\": 1");
-    assert!(record::request_of("{}").is_err() && record::request_of(&other).is_err());
+    assert!(record::request_of(&other).is_err());
+    let without = record::request_of("{}").unwrap_err().to_string();
+    assert!(without.contains("`request`"), "{without}");
 }
 
 /// Names with backquoted words, as [`part_tables`] reads them: a `Field` or a `Kind` row with
@@ -492,9 +510,10 @@ fn part_tables(number: u8) -> (BTreeMap<String, Table>, Table, Table, Columns) {
 type Columns = BTreeMap<(String, String), (String, String)>;
 
 /// The objects of the read-out `out` by list: the top-level object under the empty name, then
-/// each entry of each list.
+/// the counts of the entries left out, where it holds them, and each entry of each list.
 fn objects(out: &Value) -> Vec<(&'static str, &Value)> {
     let mut objects = vec![("", out)];
+    objects.extend(out.get("left_out").map(|counts| ("left_out", counts)));
     for list in ["versions", "instructions", "answers", "actions", "open"] {
         let entries = out[list].as_array().map(Vec::as_slice).unwrap_or_default();
         objects.extend(entries.iter().map(|entry| (list, entry)));
@@ -692,7 +711,7 @@ fn unlisted(
 }
 
 /// The courses beside the fixtures, each named by what it reaches that the five do not.
-fn courses() -> [(&'static str, Record); 14] {
+fn courses() -> [(&'static str, Record); 15] {
     [
         ("an awaited answer with its laying", accept(TEXT)),
         ("an open reply", replying()),
@@ -711,6 +730,7 @@ fn courses() -> [(&'static str, Record); 14] {
         ),
         ("a read behind an application of unknown end", unreported()),
         ("a read ahead of a laying and an awaited answer", reading()),
+        ("a duty resumed from a checkpoint", resumed()),
     ]
 }
 
@@ -723,6 +743,17 @@ fn each_name_and_word_of_a_read_out_stands_in_its_table() {
         assert!(faults.is_empty(), "{name}: {faults:#?}");
         let faults = misformed(&value(&record), &columns);
         assert!(faults.is_empty(), "{name}: {faults:#?}");
+    }
+    // At cap 0, `left_out` reports each list's full entry count.
+    let whole = answered(&closed().read_out());
+    for cap in [0, whole - 1] {
+        let trimmed = closed().read_out_within(cap);
+        let faults = unlisted(&trimmed, &tables, &kinds, &mut held);
+        assert!(faults.is_empty(), "a cap of {cap}: {faults:#?}");
+        let trimmed: Value = serde_json::from_str(&trimmed).unwrap();
+        assert_eq!(trimmed.get("versions").is_some(), cap > 0, "a cap of {cap}");
+        let faults = misformed(&trimmed, &columns);
+        assert!(faults.is_empty(), "a cap of {cap}: {faults:#?}");
     }
     // Every field and every fixed word of the tables stands in a read-out.
     let mut named = BTreeSet::new();
@@ -750,7 +781,11 @@ fn each_name_and_word_of_a_read_out_stands_in_its_table() {
         unwritten.is_empty(),
         "named and written by no course: {unwritten:#?}"
     );
-    assert_eq!(tables.len(), 6, "a table for the object and for each list");
+    assert_eq!(
+        tables.len(),
+        7,
+        "a table for the object, for the counts left out and for each list"
+    );
     assert!(
         kinds.len() == 8,
         "a row for each kind of open entry: {kinds:?}"
@@ -934,6 +969,25 @@ fn the_courses_hold_the_sentences_of_the_part() {
     );
     assert_eq!(value(&handed_on())["holder"], "lin");
 
+    // A resumed duty keeps the first acceptance, enters one application that ends as it starts, at
+    // its workflow's start, and names the duty's timer behind its due moment while the install
+    // behind the resume is open, with no laying and no answer.
+    let resumed = value(&resumed());
+    assert_eq!(resumed["accepted_at"], "2027-01-01T00:00:00.000Z");
+    assert_eq!(cause(&resumed), "resume");
+    let entered = &resumed["actions"][0];
+    let start = Value::from("2027-01-01T00:00:19.000Z");
+    let moments = (&entered["started_at"], &entered["ended_at"]);
+    assert_eq!(
+        (moments, &entered["outcome"]),
+        ((&start, &start), &"unknown".into())
+    );
+    assert_eq!(
+        (&resumed["state"], open_kinds(&resumed)),
+        (&"moving".into(), vec!["timer", "timer", "install"])
+    );
+    assert_eq!(resumed["open"][1]["due"], "2027-01-01T00:00:20.000Z");
+
     let unreported = value(&unreported());
     let apply = &unreported["actions"][0];
     assert_eq!(
@@ -1070,7 +1124,9 @@ fn a_quote_dense_request_at_the_bound_stays_inside_its_measured_ceilings() {
     let file: RequestFile = serde_json::from_value(carried).expect("the carried form decodes");
     let input = serde_json::to_vec(&file).expect("the carried form encodes");
     let request = Request::parse(file).expect("the reader accepts a text at its bound");
-    let read_out = Record::accept(request, at(0)).read_out();
+    let read_out = Record::accept(request, at(0))
+        .expect("the acceptance reads")
+        .read_out();
     let answer = serde_json::to_vec(&read_out).expect("a string encodes");
     assert_eq!(text.len(), 196_608);
     assert!(
@@ -1155,13 +1211,202 @@ fn a_moment_reads_as_rfc_3339_in_utc_to_the_millisecond() {
     }
 }
 
+/// The cap on a read-out's answer.
+const CAP: usize = 1_048_576;
+
+/// The bytes of the read-out `text` as the query's answer, counted by hand: two quotes around it,
+/// and a quote, a backslash and a line's end as two bytes each.
+fn answered(text: &str) -> usize {
+    2 + text.len() + text.matches(['"', '\\', '\n']).count()
+}
+
+/// The lists that a read-out leaves entries out of, in the table's order.
+const LISTS: [&str; 4] = ["versions", "instructions", "answers", "actions"];
+
+/// Holds the read-out `text` under a cap to the whole read-out of its record: each list equals the
+/// last entries of the whole list, in their order, and its count in `left_out`, none where it is
+/// whole, is the rest; every other member equals the whole's, and `left_out` alone is added.
+/// Returns the counts in the order of [`LISTS`].
+fn holds_the_newest(text: &str, whole: &str) -> [usize; 4] {
+    let [mut read, mut whole]: [Value; 2] =
+        [text, whole].map(|text| serde_json::from_str(text).expect("a read-out is JSON"));
+    let counts = read["left_out"].take();
+    read.as_object_mut().unwrap().remove("left_out");
+    let left = LISTS.map(|list| {
+        let [kept, all] = [&mut read, &mut whole].map(|out| {
+            let list = out.as_object_mut().unwrap().remove(list);
+            list.map_or_else(Vec::new, |list| list.as_array().unwrap().clone())
+        });
+        let left = counts.get(list).map_or(0, |n| n.as_u64().unwrap() as usize);
+        assert_ne!(counts.get(list), Some(&0.into()), "{list}: a count of none");
+        assert_eq!(left + kept.len(), all.len(), "{list}");
+        assert!(kept[..] == all[left..], "{list}: not its newest entries");
+        left
+    });
+    assert_eq!(read, whole, "the members beside the lists");
+    left
+}
+
+/// The small request of [`TEXT`] moved `moves` times between its two names, three tasks a move:
+/// the transfer, the return of its install and the laying of the new holder's instruction.
+fn moved(moves: u64) -> Record {
+    let start = run(accept(TEXT), &[(laid("ada", 1), 1)]);
+    (1..=moves).fold(start, |record, n| {
+        let to = if n % 2 == 1 { "lin" } else { "ada" };
+        let installed = Event::Installed {
+            number: n as usize,
+            ended: Acted::Completed(PathBuf::from(format!(
+                "/updates/runs/form-1/install/attempt-{n}/evidence.md"
+            ))),
+        };
+        let tasks = [transfer(to, n), installed, laid(to, n + 1)];
+        let course: Vec<_> = tasks.into_iter().zip(3 * n..).collect();
+        run(record, &course)
+    })
+}
+
+/// A duty moved 2,000 times, as often as the pinned server takes a transfer of one update, reads
+/// out under the cap: its whole read-out passes the cap, and the one held to it keeps the newest
+/// entries of its lists with their counts. By hand the whole lists hold 2,001 versions and
+/// instructions, the first's and one a move, no answer and 2,000 installs. The read-out leaves
+/// out no more than it must: what it holds stands within 1,024 bytes of the cap, more than the
+/// largest entry and the counts take. Two reads are equal, and the duty at 200 moves reads out
+/// whole. The cap is held to the byte at counts of three digits, which the lists leave out at
+/// the cap, and of four, at half of it: over four steps from each, a cap of the answer's own
+/// bytes gives the same read-out and a cap one byte lower leaves out one entry more. Rejects a
+/// trimming that drops a
+/// newest entry, a count of what was kept, one that
+/// empties a list where room is left, a refusal of such a record (issue 127), and a count's
+/// digits measured short, under which such a read-out can stand above the cap.
+#[test]
+fn a_duty_moved_2000_times_reads_out_with_its_newest_entries_and_the_counts_left_out() {
+    let record = moved(2000);
+    let whole = record.read_out();
+    assert!(answered(&whole) > CAP);
+    let lists: Value = serde_json::from_str(&whole).unwrap();
+    let lengths = LISTS.map(|list| lists[list].as_array().map_or(0, Vec::len));
+    assert_eq!(lengths, [2001, 2001, 0, 2000]);
+    let read = record.read_out_within(CAP);
+    let bytes = answered(&read);
+    assert!(CAP - 1024 < bytes && bytes <= CAP, "{bytes} bytes");
+    assert_eq!(capped(read.clone()).as_ref(), Ok(&read));
+    let left = holds_the_newest(&read, &whole);
+    for (list, (left, whole)) in LISTS.iter().zip(left.into_iter().zip(lengths)) {
+        let both = whole == 0 || 0 < left && left < whole;
+        assert!(both, "{list}: {left} of {whole} left out");
+    }
+    assert_eq!(record.read_out_within(CAP), read);
+    for (cap, least) in [(CAP, 100), (CAP / 2, 1000)] {
+        let mut at = record.read_out_within(cap);
+        let left = holds_the_newest(&at, &whole);
+        let digits = [left[0], left[1], left[3]].map(|count| (least..10 * least).contains(&count));
+        assert_eq!(digits, [true; 3], "{left:?}");
+        let gone = left.iter().sum::<usize>();
+        for further in 1..=4 {
+            let bytes = answered(&at);
+            assert_eq!(record.read_out_within(bytes), at, "{further} further");
+            at = record.read_out_within(bytes - 1);
+            assert!(answered(&at) < bytes, "{further} further");
+            let counts = holds_the_newest(&at, &whole);
+            assert_eq!(counts.iter().sum::<usize>(), gone + further, "{counts:?}");
+        }
+    }
+    let short = moved(200);
+    assert_eq!(short.read_out_within(CAP), short.read_out());
+}
+
+/// The duty moved twice, behind `count` further answers, each refused and in a name of 200 quote
+/// characters. By hand each takes 957 bytes of the query's answer: four for each quote of its
+/// name, and 157 for the rest of its six lines.
+fn crowded(count: usize) -> Record {
+    let refused = (answer(&"\"".repeat(200), None), 60);
+    run(moved(2), &vec![refused; count])
+}
+
+/// The list that makes a read-out long is the one that leaves entries out: behind a duty moved
+/// twice, 1,600 refused answers take 1,531,200 bytes of the query's answer. By hand the read-out
+/// holds 2,800 bytes with no answer, the list's own two lines take 23 and `left_out` with a count
+/// of three digits 47, which leaves 1,045,706 bytes under the cap: 1,092 answers of 957 bytes
+/// stand there, and the 508 oldest are left out; the versions, the instructions and the installs
+/// stay whole. A smaller cap, of the 2,800 bytes and the 45 of `left_out` with a count of one
+/// digit, has no room for one answer beside the other members, so the list keeps none and is left
+/// out. Rejects an equal count taken from each list, and a list that always keeps its newest entry,
+/// for which another list then gives up its own.
+#[test]
+fn answers_that_make_a_read_out_long_leave_out_answers_alone() {
+    let record = crowded(1_600);
+    let read = record.read_out_within(CAP);
+    assert!(answered(&read) <= CAP);
+    assert_eq!(holds_the_newest(&read, &record.read_out()), [0, 0, 508, 0]);
+    let record = crowded(1);
+    let read = record.read_out_within(2_845);
+    assert!(answered(&read) <= 2_845);
+    assert_eq!(holds_the_newest(&read, &record.read_out()), [0, 0, 1, 0]);
+}
+
+/// The cap measures the encoded answer. At `answered(&read)` bytes, `read_out_within` returns
+/// `read` unchanged, and at one byte less it leaves out one more entry, from the whole read-out
+/// down to one that keeps none. [`closed`] holds 6 entries. `moved(12)` holds 38: 13 versions, 13
+/// instructions and 12 installs, so each count passes from 9 to 10. [`resumed`] holds 5: two
+/// versions, one instruction, the application that the resume enters and its install. At a cap of
+/// 100 bytes the request alone exceeds the cap: `read_out_within` leaves out every entry, and the
+/// query refuses the text.
+#[test]
+fn a_read_out_is_whole_up_to_its_cap_and_leaves_entries_out_above_it() {
+    for (record, entries) in [(moved(12), 38), (closed(), 6), (resumed(), 5)] {
+        let whole = record.read_out();
+        let mut read = whole.clone();
+        for left in 0..entries {
+            let bytes = answered(&read);
+            assert_eq!(record.read_out_within(bytes), read, "{left} left out");
+            read = record.read_out_within(bytes - 1);
+            assert!(answered(&read) < bytes, "behind {left} left out");
+            let counts = holds_the_newest(&read, &whole);
+            assert_eq!(counts.iter().sum::<usize>(), left + 1, "{counts:?}");
+        }
+    }
+    let record = closed();
+    let whole = record.read_out();
+    // One version, one instruction, two answers, an application and a read.
+    let least = record.read_out_within(100);
+    assert_eq!(holds_the_newest(&least, &whole), [1, 1, 2, 2]);
+    assert!(answered(&least) > 100);
+}
+
+/// A read-out that leaves entries out is no checkpoint: the read-in refuses it by `left_out`,
+/// ahead of the lists that would not hold together, and says that a checkpoint needs the whole
+/// record, whichever lists left entries out: the versions, the instructions and the installs of
+/// the duty moved 2,000 times, the answers alone behind 1,600 of them, and all four
+/// of a closed duty held to 100 bytes. Rejects a refusal by the first version or an unknown
+/// field, which names no cause, and a read-in that asks `left_out` for one list alone, which
+/// reads a text that left out another's entries on as a checkpoint's.
+#[test]
+fn the_read_in_refuses_a_read_out_that_leaves_entries_out() {
+    let records = [
+        (moved(2000), CAP, [true, true, false, true]),
+        (crowded(1_600), CAP, [false, false, true, false]),
+        (closed(), 100, [true; 4]),
+    ];
+    for (record, cap, lists) in records {
+        let text = record.read_out_within(cap);
+        let left = holds_the_newest(&text, &record.read_out());
+        assert_eq!(left.map(|count| count > 0), lists);
+        let refused = Record::read_in(&text).unwrap_err();
+        assert_eq!(refused.field(), Some("left_out"), "{lists:?}");
+        let said = refused.to_string();
+        assert!(
+            said.contains("a checkpoint needs the whole record"),
+            "{said}"
+        );
+    }
+}
+
 /// Group 3, the answer's cap of 1,048,576 bytes, each size worked by hand: a text travels as a
 /// JSON string, between two quotes, a quote character and an `é` as two bytes each. At the cap
 /// the answer is the text; one byte above, the query's refusal with both figures. Rejects no cap
 /// and a cap on the text's bytes or characters: quotes and `é` hold half the cap of those.
 #[test]
 fn an_answer_at_the_cap_is_given_and_one_encoded_byte_above_it_is_refused() {
-    const CAP: usize = 1_048_576;
     let texts = [
         ("x".repeat(CAP - 2), CAP),
         ("x".repeat(CAP - 1), CAP + 1),

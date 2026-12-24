@@ -32,8 +32,9 @@ const FILES: [&str; 6] = [
     "stack/dynamic.yaml",
 ];
 
-/// The README's count of the command's ports; the frontend's is the second of them.
-const PORTS: u16 = 10;
+/// The README's count of the command's ports: ten of the stack, the frontend's the second of them,
+/// and nine that the tests are handed, which the word `stack` leaves out.
+const PORTS: u16 = 19;
 
 /// A working value: how long a run of the command on the stand-ins may take, where it takes
 /// about a second on a quiet host, and the cases of `QUICK` take about 2 s more of the stop's
@@ -101,6 +102,17 @@ on_the_stack() {
         until grep -q "^an orphan" "$STAND_IN_WORLD/calls"; do sleep 0.05; done
         [ "$STAND_IN_CASE" != orphan-101 ] || exit 101
         sleep 600 & wait
+        ;;
+    logpipe)
+        # A pipe with no writer stands at the server's log behind this command, which fails.
+        rm "$TMPDIR/server.log" && mkfifo "$TMPDIR/server.log"
+        exit 101
+        ;;
+    loglink)
+        # A link to a file with a line of its own stands at the server's log behind this command.
+        rm "$TMPDIR/server.log" && echo "a line behind the link" >"$TMPDIR/server.kept" &&
+            ln -s server.kept "$TMPDIR/server.log"
+        exit 101
         ;;
     server)
         pid=$(cat "$STAND_IN_WORLD/server.pid") && kill "$pid"
@@ -234,6 +246,9 @@ case "$name $*" in
     # a file of its own in its temporary directory.
     echo "handed $FACTORY_RUNTIME_SERVER_PID $FACTORY_RUNTIME_CLUSTER $TMPDIR, where the server" \
         "is $(cat "$STAND_IN_WORLD/server.pid")" >>"$STAND_IN_WORLD/calls"
+    echo "for a server $FACTORY_RUNTIME_SERVER_PROGRAMS $FACTORY_RUNTIME_SERVER_PORTS" \
+        "$STACK_POSTGRES_PORT $STACK_POSTGRES_USER ${#STACK_POSTGRES_PASSWORD}" \
+        >>"$STAND_IN_WORLD/calls"
     : >"$TMPDIR/a-file-of-the-command"
     # In the case mount it leaves a file system mounted below that directory, with a file in it.
     [ "$STAND_IN_CASE" != mount ] ||
@@ -560,11 +575,11 @@ fn ends_within(child: &mut Child, limit: Duration) -> Option<ExitStatus> {
 
 /// A block of ports that are free on the loopback address, below the range that the kernel gives
 /// to outgoing connections, and the listener that holds the block: it listens on the port
-/// behind the block's ten, which the command does not read, so a second process of these tests
+/// behind the block's nineteen, which the command does not read, so a second process of these tests
 /// finds the block held and takes another. Each process starts at a block of its own count.
 fn free_base() -> (u16, TcpListener) {
-    /// The blocks, of ten ports and the holder's each, end under the README's last base.
-    const BLOCKS: u32 = 1000;
+    /// The blocks, of nineteen ports and the holder's each, end under the README's last base.
+    const BLOCKS: u32 = 600;
     static NEXT: AtomicU16 = AtomicU16::new(0);
     loop {
         let next = u32::from(NEXT.fetch_add(1, Ordering::Relaxed));
@@ -1050,8 +1065,8 @@ fn lay(world: &mut World, case: &str) {
             fs::write(&shadow, read).expect("the world's read");
             world.vars.push(("BASH_ENV", shadow.into()));
         }
-        "high-base" => world.base = 32759,
-        "top-base" => world.base = 32758,
+        "high-base" => world.base = 32750,
+        "top-base" => world.base = 32749,
         "fifo" => {
             let versions = world.dir.join("tree/docs/VERSIONS.md");
             fs::remove_file(&versions).expect("the copy of docs/VERSIONS.md");
@@ -1672,7 +1687,7 @@ fn each_failing_step_ends_above_0_with_its_line_last_and_leaves_nothing() {
         ("outage", 101, "the outage's case failed", true, 1),
         ("major", 1, "initdb is of PostgreSQL 18, where the pin is 19", false, 1),
         ("extension", 1, "btree_gin is not installed under SHARE", false, 1),
-        ("port", 1, "the port PORT is taken; name the first of 10 free ports in FACTORY_RUNTIME_PORT_BASE", false, 1),
+        ("port", 1, "the port PORT is taken; name the first of 19 free ports in FACTORY_RUNTIME_PORT_BASE", false, 1),
         ("fetched", 1, "is not at its pinned sha256", false, 0),
         ("archive", 1, "is not at its pinned sha256; it is removed", false, 0),
         ("replay-base", 1, "FACTORY_RUNTIME_REPLAY_BASE is set, and the tree is the top level of no repository", false, 1),
@@ -1873,7 +1888,8 @@ fn ignored(signal: i32) -> bool {
 /// line, one that prints anything else on the standard output, one that runs the checks or the
 /// tests, one that skips the prerequisites or registers no namespace, one that leaves the stack
 /// behind a signal, one that ignores one of the three while it serves, a README whose script names
-/// another server than the line, and a line whose port is not the frontend's at the command's
+/// another server than the line, a run that asks for the nine ports of the tests, the first of
+/// which is held here, and a line whose port is not the frontend's at the command's
 /// default port base.
 #[test]
 fn the_word_stack_serves_the_stack_alone_until_a_signal_and_leaves_nothing() {
@@ -1899,6 +1915,7 @@ fn the_word_stack_serves_the_stack_alone_until_a_signal_and_leaves_nothing() {
             continue;
         }
         let world = world(&format!("stack-{signal}"));
+        let _held = TcpListener::bind(("127.0.0.1", world.base + 10)).expect("a free port");
         // A repository with an earlier commit, which the word builds no program of.
         let commits = format!("HEAD^1 {FIRST_PARENT}\n");
         fs::write(world.dir.join("commits"), commits).expect("the commits");
@@ -1997,7 +2014,7 @@ fn the_word_stack_ends_above_0_where_a_step_fails_and_leaves_nothing() {
 // repair ends, and each repair's cases run in a test of their own, so that one can be run alone.
 
 /// The server keeps each membership port in a column of PostgreSQL's smallint, so without the
-/// limit a base whose tenth port is 32768 would pass on the stand-ins and fail at the server on
+/// limit a base whose last port is 32768 would pass on the stand-ins and fail at the server on
 /// the real stack; the port check refuses it. The base below it, the last of the README's range,
 /// passes the limit and reaches the listeners, where the test holds one of its ports.
 #[test]
@@ -2006,13 +2023,13 @@ fn a_port_base_whose_last_port_is_above_32767_is_refused_at_the_port_check() {
         "high-base",
         &run("high-base", false),
         1,
-        "its 10 ports outside 1024 to 32767, the limit of the server's membership ports: 32759",
+        "its 19 ports outside 1024 to 32767, the limit of the server's membership ports: 32750",
         false,
         1,
     );
     let top = run("top-base", false);
     let line =
-        "the port PORT is taken; name the first of 10 free ports in FACTORY_RUNTIME_PORT_BASE";
+        "the port PORT is taken; name the first of 19 free ports in FACTORY_RUNTIME_PORT_BASE";
     ends_on("top-base", &top, 1, line, false, 1);
 }
 
@@ -2469,19 +2486,67 @@ fn run_given(case: &str) -> Run {
     world.end(command)
 }
 
-/// A first word that starts with `-` is refused as no command's name, behind the stack's
-/// start and ahead of `setsid`, which would take it as an option of its own: the script ends at
-/// status 1 on the refusal and leaves nothing. Rejects a seam that hands `setsid` the word,
-/// whose `--version` ends the script at status 0 with no command run.
+/// A first word that starts with `-`, by one dash or by two, is refused as no command's name,
+/// ahead of every step and of `setsid`, which would take it as an option of its own: the script
+/// ends at status 1 on its one line, which holds none of the caller's words, and starts no program
+/// of its steps. Rejects a seam that hands `setsid` the word, whose `--version` and `-V` end the
+/// script at status 0 with no command run, and one that refuses it behind the checks, the builds
+/// and the stack's start.
 #[test]
 fn a_command_given_whose_first_word_starts_with_a_dash_is_refused() {
-    let world = world("given-option");
-    let command = world.start("pass", false, &["--version"]);
-    let run = world.end(command);
-    assert_eq!(run.status.code(), Some(1), "{}", run.output);
-    let refusal = "check.sh: the command --version starts with -, which no command's name does";
-    assert_eq!(last_line(&run), refusal);
-    left_nothing("an option given", &run, 1);
+    for (name, word) in [("given-option", "--version"), ("given-letter", "-V")] {
+        let world = world(name);
+        let command = world.start("pass", false, &[word]);
+        let run = world.end(command);
+        assert_eq!(run.status.code(), Some(1), "{word}: {}", run.output);
+        let refusal = "check.sh: the command given starts with -, which no command's name does\n";
+        assert_eq!((run.output.as_str(), run.calls.as_str()), (refusal, ""));
+        left_nothing("an option given", &run, 1);
+    }
+}
+
+/// The script names a command given by one label and by none of its words: with
+/// `env TOKEN=s3cret` ahead of the workload's command, no line of the script's holds the value,
+/// where the command passes, where it fails and where the server ends behind it, and each such line
+/// says "the command given". Rejects a label made of the command's first words, which writes the
+/// value into the script's error stream, and so into the log of whoever keeps it.
+#[test]
+fn a_command_given_stands_in_no_line_of_the_scripts_own() {
+    let command = [&["env", "TOKEN=s3cret"], &GIVEN[..]].concat();
+    for (case, line) in [
+        ("pass", "check.sh: passed"),
+        ("test", "check.sh: the command given failed"),
+        (
+            "server",
+            "check.sh: the server ended during the command given",
+        ),
+    ] {
+        let world = world(&format!("given-secret-{case}"));
+        let started = world.start(case, false, &command);
+        let run = world.end(started);
+        assert_eq!(last_line(&run), line, "{case}: {}", run.output);
+        assert!(!run.output.contains("s3cret"), "{case}: {}", run.output);
+        let step = "check.sh: the command given on 127.0.0.1:";
+        assert!(run.output.contains(step), "{case}: {}", run.output);
+    }
+}
+
+/// Behind a command that failed, a server's log that is no regular file is named and not read: the
+/// command lays a pipe with no writer at the log's name, or a link to a file, and fails, and the
+/// script ends at the command's status with its line last, no line of the linked file and nothing
+/// left. Rejects a script that reads whatever stands at the name, which waits on the pipe for
+/// good, its stack with it, and one that follows a link there to a file that is no log of its own.
+#[test]
+fn a_log_that_is_no_regular_file_is_not_read_behind_a_command_that_failed() {
+    for case in ["logpipe", "loglink"] {
+        let run = run_given(case);
+        assert_eq!(run.status.code(), Some(101), "{case}: {}", run.output);
+        let unread = "check.sh: server.log is no regular file; its lines are not printed\n\
+                      check.sh: the command given failed\n";
+        assert!(run.output.ends_with(unread), "{case}: {}", run.output);
+        assert!(!run.output.contains("behind the link"), "{}", run.output);
+        left_nothing(case, &run, 1);
+    }
 }
 
 /// The last line of the script's own in the output of `run`.
@@ -2493,7 +2558,10 @@ fn last_line(run: &Run) -> &str {
 
 /// Given a command, the script runs it on the stack in the place of the ignored tests, with
 /// the address and the namespace they get, the server's process id, the cluster's directory and
-/// the scratch directory as its temporary directory, and its status is the script's. Rejects a
+/// the scratch directory as its temporary directory, and what a case needs for a server of its
+/// own: the directory of the archive's two programs, the first of the nine ports behind the
+/// stack's ten, and the cluster's port, user and password, here by its 48 hex digits' count. Its
+/// status is the script's. Rejects a
 /// seam that runs the ignored tests as well, one that hands the command another process id or
 /// directory, one that leaves the command the caller's temporary directory, where the file
 /// it leaves would stay, and one that builds the earlier commit, which the ignored tests alone
@@ -2526,6 +2594,12 @@ fn a_command_given_runs_on_the_stack_in_the_place_of_the_ignored_tests_and_leave
     let server = handed.last().expect("the server's process id");
     let expected = format!("handed {server} {cluster} {scratch}, where the server is {server}");
     assert_eq!(line("handed "), expected);
+    let own = format!(
+        "for a server {scratch} {} {} check 48",
+        run.base + 10,
+        run.base
+    );
+    assert_eq!(line("for a server "), own);
     left_nothing("a command given", &run, 1);
 }
 
@@ -2567,8 +2641,8 @@ fn behind_a_command_given_the_script_ends_with_the_first_failure_of_command_serv
     // The case, its status and the end of the script's last line.
     #[rustfmt::skip]
     let cases = [
-        ("test", 101, "the command cargo bench failed"),
-        ("server", 1, "the server ended during the command cargo bench"),
+        ("test", 101, "the command given failed"),
+        ("server", 1, "the server ended during the command given"),
         ("teardown", 1, "did not stop; its directory stays"),
     ];
     for (case, status, line) in cases {

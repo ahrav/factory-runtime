@@ -6,6 +6,6 @@
   "conformance_tests": "tests/formats.rs",
   "build": {
     "path": "Cargo.lock",
-    "sha256": "08dcb419a9725dbcff70a1fb27f6563b838a13ef61b7c169242ad48744cc6fd4"
+    "sha256": "400d69562dfc2a219e1c2ce0c14884055364ed7483feebe093682821f5984b35"
   }
 }

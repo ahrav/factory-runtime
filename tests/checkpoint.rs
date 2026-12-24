@@ -89,8 +89,13 @@
 //! `src/checkpoint.rs`, over the recorder. Rejects a set copied across a
 //! transition, a directory filled in place, a manifest written ahead of a copy it names, a copy
 //! cut short under its own digest, and an export that judges the pause by `state` alone.
+//!
+//! Group 5, the resume with no server, in `checkpoint/resume.rs`: the texts that a resume writes,
+//! its results, its refusals by the caller's files, and the two forms of an update's input.
 
 mod common;
+#[path = "checkpoint/resume.rs"]
+mod resume;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -2548,7 +2553,8 @@ fn a_history_inside_the_deadlines_millisecond_reads_back_in() {
     let request = Record::read_in(&awaiting()).expect("the awaited answer reads in");
     let base = moment("2026-01-01T00:00:00.000Z");
     let micros = |n: u64| base + std::time::Duration::from_micros(n);
-    let start = Record::accept(request.request().clone(), micros(500));
+    let start =
+        Record::accept(request.request().clone(), micros(500)).expect("the acceptance reads");
     let installed = |number| Event::Installed {
         number,
         ended: Acted::Completed("/updates/runs/form-1/install/attempt-1/evidence.md".into()),
@@ -3647,9 +3653,10 @@ fn a_checkpoint_whose_instruction_states_no_outcome_is_refused() {
 /// installs under version 3 fail in actions 4, 5 and 6, is named with those alone and with the
 /// request's deadline, 120 s behind the acceptance, since a task at the duty's deadline raises
 /// no version where the successor holds the duty; at that deadline its timer alone leaves the
-/// lines. Rejects an export that refuses such a duty, a `next` that refuses the set or prints
-/// `none`, a line that names another version's installs, and one that names the duty's deadline
-/// wherever its timer stands.
+/// lines. With `--trees` the line of an instruction beside the result that states version 3
+/// stands behind `kai`'s. Rejects an export that refuses such a duty, a `next` that refuses the
+/// set or prints `none`, with `--trees` as without, a line that names another version's installs,
+/// and one that names the duty's deadline wherever its timer stands.
 #[tokio::test]
 async fn a_duty_whose_installs_are_spent_is_exported_and_next_says_what_moves_it_on() {
     let work = TempDir::new();
@@ -3665,6 +3672,17 @@ async fn a_duty_whose_installs_are_spent_is_exported_and_next_says_what_moves_it
         open: timer request 2026-01-01T00:02:00.000Z\n\
         open: timer duty 2026-01-01T00:00:20.000Z\n";
     printed(&next(&set, &at("2026-01-01T00:00:10.000Z")), kai);
+    // Behind those lines, `--trees` names an instruction that states a version above the set's.
+    let lin = "assignments/lin/form-1.md";
+    resume::lay_at(&work, lin, "- authority: 3\n");
+    let above = format!(
+        "{kai}{}/{lin}: it states authority version 3, for the holder lin, above the set's 2; it \
+         was last written at 2026-01-01T00:02:30.000Z, and the set's accepted_at is \
+         2026-01-01T00:00:00.000Z\n",
+        work.path().display()
+    );
+    let trees = ["--at", "2026-01-01T00:00:10.000Z", "--trees"];
+    printed(&next(&set, &trees), &above);
     let to_lin = Event::Transfer {
         to: "lin".to_owned(),
         expect: 2,
@@ -4199,7 +4217,8 @@ fn an_answer_and_its_reset_inside_the_duty_deadlines_millisecond_read_in() {
     let request = Record::read_in(&awaiting()).expect("the awaited answer reads in");
     let base = moment("2026-01-01T00:00:00.000Z");
     let micros = |n: u64| base + std::time::Duration::from_micros(n);
-    let start = Record::accept(request.request().clone(), micros(900));
+    let start =
+        Record::accept(request.request().clone(), micros(900)).expect("the acceptance reads");
     let laid = Event::Laid {
         name: "ada".to_owned(),
         version: 1,
@@ -4372,7 +4391,8 @@ fn a_claimed_handoff_stands_behind_no_transfer_behind_the_duty_deadlines_millise
     let request = Record::read_in(&awaiting()).expect("the awaited answer reads in");
     let base = moment("2026-01-01T00:00:00.000Z");
     let micros = |n: u64| base + std::time::Duration::from_micros(n);
-    let start = Record::accept(request.request().clone(), micros(900));
+    let start =
+        Record::accept(request.request().clone(), micros(900)).expect("the acceptance reads");
     let transfer = |to: &str, expect| Event::Transfer {
         to: to.to_owned(),
         expect,
@@ -4418,7 +4438,7 @@ fn a_duty_of_zero_seconds_holds_no_count_ahead_of_its_handoff() {
     let request = Record::read_in(&awaiting()).expect("the awaited answer reads in");
     let base = moment("2026-01-01T00:00:00.000Z");
     let micros = |n: u64| base + std::time::Duration::from_micros(n);
-    let start = Record::accept(request.request().clone(), base);
+    let start = Record::accept(request.request().clone(), base).expect("the acceptance reads");
     let transfer = |to: &str, expect| Event::Transfer {
         to: to.to_owned(),
         expect,

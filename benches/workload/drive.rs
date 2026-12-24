@@ -9,14 +9,14 @@
 
 use std::fs;
 use std::future::Future;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use factory_runtime::connection::Target;
-use factory_runtime::update::{Outcome, Request};
+use factory_runtime::update::{read_text, Outcome, Request};
 use factory_runtime::workflow::{self, Activities, TargetUpdate};
 use serde_json::{json, Map, Value};
 use temporalio_client::errors::WorkflowInteractionError;
@@ -28,13 +28,15 @@ use temporalio_common::protos::temporal::api::history::v1::HistoryEvent;
 use temporalio_common::ActivityDefinition;
 
 use crate::meter::{children, stat, End, Meter, Stack};
-use crate::record::{accepted_late, line, oracle, Fault, Kind, Run, Times, Update, Window};
+use crate::record::{
+    accepted_late, line, oracle, plain, untimed, Fault, Kind, Run, Times, Update, Window,
+};
 use crate::rules::{
     drift, send_at, CLOCK_MS, GRACE_SECONDS, GROUPS, KILL_MS, LOAD_ANSWER_MS, METER_MS,
 };
 
 /// How often the owner, the waits and the reading of a history look again.
-const POLL: Duration = Duration::from_millis(10);
+pub const POLL: Duration = Duration::from_millis(10);
 
 /// How long a script that outlived its worker has to end behind its kill.
 const STOP: Duration = Duration::from_secs(5);
@@ -47,6 +49,7 @@ pub fn survivor() -> Option<String> {
 }
 
 /// A directory of the run's own, removed with what it holds when dropped, unless a mount is in it.
+/// One that stays, by a mount or by a removal that failed, is a fault of the run.
 pub struct Workdir(pub PathBuf);
 
 impl Workdir {
@@ -63,7 +66,10 @@ impl Workdir {
 impl Drop for Workdir {
     fn drop(&mut self) {
         let why = match mounted(&self.0) {
-            Ok(false) => return drop(fs::remove_dir_all(&self.0)),
+            Ok(false) => match fs::remove_dir_all(&self.0) {
+                Ok(()) => return,
+                Err(e) => format!("its removal failed: {e}"),
+            },
             Ok(true) => "a file system is mounted at it or below it".to_owned(),
             Err(e) => format!("its mounts do not read: {e}"),
         };
@@ -216,6 +222,23 @@ pub fn none_left(ahead: &[(u32, u64)]) -> Result<(), Fault> {
     )))
 }
 
+/// The readings of `meter`'s window, each group's CPU time in milliseconds and its peak memory in
+/// MiB; a fault where a process of [`left_behind`] stands behind the window's end: one that a script
+/// left behind, or one of a command that the worker stopped at its limit, which the listing does not
+/// tell apart. Once its command ends it is no descendant of the worker, so the worker's group leaves
+/// its CPU time and its memory out.
+pub fn read_window(meter: Meter) -> Result<([f64; 3], [f64; 3]), Fault> {
+    let readings = meter.finish()?;
+    let left = came_since(&[], &left_behind()?);
+    if left.is_empty() {
+        return Ok(readings);
+    }
+    Err(Fault(format!(
+        "processes that no worker of the run holds stand at the window's end, left by a script or by \
+         a command stopped at its limit: processes {left:?}"
+    )))
+}
+
 /// Stops each process of the run that outlived its worker: each of [`left_behind`] goes, with the
 /// group it leads, by [`stop`], until none is left; one that does not end by the bound is a fault.
 fn sweep() -> Result<(), String> {
@@ -286,34 +309,42 @@ pub fn comes_due(instruction: &Path, after: Duration) -> Result<Option<SystemTim
     Ok(instructed(instruction)?.map(|at| at + after))
 }
 
+/// Whether every answer of `laid`, by the moments at which each comes due, is due at `now`: one that
+/// comes due at `now` is, and where no instruction is laid nothing is.
+pub fn all_due(laid: &[SystemTime], now: SystemTime) -> bool {
+    !laid.is_empty() && laid.iter().all(|at| now >= *at)
+}
+
 /// When the instruction at the name `path` appeared, by [`appeared`]; none where no entry stands
-/// at the name itself. Any other error is a fault: an instruction that stands and does not read
-/// is owed its answer. The name is read ahead of the time, so an instruction linked between the
-/// two reads is seen at the next look.
+/// at the name itself. Any other error is a fault, an entry that is no regular file among them: an
+/// instruction that stands and does not read is owed its answer.
 pub fn instructed(path: &Path) -> Result<Option<SystemTime>, Fault> {
-    let read = match fs::symlink_metadata(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => Err(e),
-        Ok(_) => appeared(path),
-    };
-    let unread = |e| {
-        Fault(format!(
+    match appeared(path) {
+        Ok(at) => Ok(Some(at)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(Fault(format!(
             "the instruction {} does not read: {e}",
             path.display()
-        ))
-    };
-    read.map(Some).map_err(unread)
+        ))),
+    }
+}
+
+/// Whether a pass of the owner that reads the monotonic clock at `now` sends no answer: where the
+/// owner is held, or where `end`, the arrival window's end that the recovery gave it, has come.
+pub fn holds(held: bool, end: Option<Instant>, now: Instant) -> bool {
+    held || end.is_some_and(|end| now >= end)
 }
 
 /// The scripted owner: it answers in each name `after` behind that name's instruction file's
-/// appearance, its link into place, unless it is held; a held answer goes once the hold ends,
-/// in a look that the hold's end wakes, with no wait for the next look.
+/// appearance, its link into place, unless it is held, by [`holds`]; a held answer goes once the
+/// hold ends, in a look that the hold's end wakes, with no wait for the next look.
 /// An answer that does not go is kept, by [`answer_failed`], as is an instruction that does not
 /// read, and the run that owes it faults; each answer's task is joined ahead of the run's line,
 /// by [`Owner::settled`].
 pub struct Owner {
     dues: Arc<Mutex<Vec<Due>>>,
-    held: Arc<AtomicBool>,
+    /// Whether the owner is held, and the arrival window's end where the recovery gave it.
+    held: Arc<Mutex<(bool, Option<Instant>)>>,
     wake: Arc<tokio::sync::Notify>,
     failed: Arc<Mutex<Option<String>>>,
     answers: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>>,
@@ -364,7 +395,7 @@ impl Owner {
         A: Future<Output = Option<String>> + Send + 'static,
     {
         let dues: Arc<Mutex<Vec<Due>>> = Arc::default();
-        let held: Arc<AtomicBool> = Arc::default();
+        let held: Arc<Mutex<(bool, Option<Instant>)>> = Arc::default();
         let failed: Arc<Mutex<Option<String>>> = Arc::default();
         let answers: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>> = Arc::default();
         let wake: Arc<tokio::sync::Notify> = Arc::default();
@@ -377,13 +408,16 @@ impl Owner {
                     () = tokio::time::sleep(POLL) => {}
                     () = waking.notified() => {}
                 }
-                if holding.load(Ordering::SeqCst) {
-                    continue;
-                }
                 let mut dues = looked.lock().expect("the owner's list");
-                // A hold set while this pass waited for the lock holds this pass as well, so
-                // the recovery's settle reads no answer that goes behind its reading.
-                if holding.load(Ordering::SeqCst) {
+                // Read behind the lock, so a hold that came while this pass waited for it holds
+                // this pass as well, and again ahead of each answer, so a pass that the window's
+                // end falls inside decides on none from it on. The recovery's settle, which reads
+                // behind that end, so reads no answer that is decided on behind its reading.
+                let stopped = || {
+                    let (held, end) = *holding.lock().expect("the owner's hold");
+                    holds(held, end, Instant::now())
+                };
+                if stopped() {
                     continue;
                 }
                 // Read behind the lock, so a hold ended meanwhile sends what the settle read due.
@@ -398,6 +432,9 @@ impl Owner {
                         None
                     });
                     if at.is_some_and(|at| now >= at) {
+                        if stopped() {
+                            break;
+                        }
                         due.answered = true;
                         let answer = send(due.id.clone(), due.name.clone());
                         let failing = failing.clone();
@@ -433,11 +470,17 @@ impl Owner {
         });
     }
 
-    fn hold(&self, on: bool) {
-        self.held.store(on, Ordering::SeqCst);
+    /// Holds the owner's answers from now on, or ends the hold, one from a window's end as well.
+    pub fn hold(&self, on: bool) {
+        *self.held.lock().expect("the owner's hold") = (on, None);
         if !on {
             self.wake.notify_one();
         }
+    }
+
+    /// Holds the owner's answers from the arrival window's end `end` on, and not ahead of it.
+    pub fn hold_from(&self, end: Instant) {
+        *self.held.lock().expect("the owner's hold") = (false, Some(end));
     }
 
     /// Whether an answer to the update `id` was sent, in any name.
@@ -447,14 +490,14 @@ impl Owner {
     }
 
     /// Whether the update `id` is owed an answer whose instruction has appeared, and every such
-    /// answer is due now by the owner's rule, so the owner's first pass behind a hold sends them.
+    /// answer is due now, by [`all_due`], so the owner's first pass behind a hold sends them.
     fn due(&self, id: &str) -> Result<bool, Fault> {
         let now = SystemTime::now();
         let dues = self.dues.lock().expect("the owner's list");
         let owed = dues.iter().filter(|due| due.id == id && !due.answered);
         let laid = owed.filter_map(|due| due.comes_due().transpose());
         let laid = laid.collect::<Result<Vec<SystemTime>, Fault>>()?;
-        Ok(!laid.is_empty() && laid.iter().all(|at| now >= *at))
+        Ok(all_due(&laid, now))
     }
 
     /// When each answer owed to the updates `ids` whose instruction has appeared came due.
@@ -495,7 +538,7 @@ impl Drop for Owner {
 }
 
 /// How often the watch of the clocks reads them.
-const CLOCK_LOOK: Duration = Duration::from_millis(100);
+pub const CLOCK_LOOK: Duration = Duration::from_millis(100);
 
 /// The host's two clocks read as a pair: the wall clock read between two readings of the
 /// monotonic clock no more than a millisecond apart, so the pair stands for one moment.
@@ -587,7 +630,6 @@ pub struct Driver {
     worker: Option<Worker>,
     client: Client,
     namespace: String,
-    example: PathBuf,
     clocks: Option<Clocks>,
     work: Workdir,
 }
@@ -631,11 +673,10 @@ impl Driver {
             client,
             work: Workdir::new(&namespace)?,
             namespace,
-            example,
             clocks: Some(Clocks::watch(clocks)),
         };
         let copy = driver.work.0.join(EXAMPLE);
-        copy_example(&driver.example, &copy)
+        copy_for_run(&example, &copy)
             .map_err(|e| Fault(format!("the example's directory was not copied: {e}")))?;
         driver.start_worker()?;
         Ok(driver)
@@ -672,20 +713,20 @@ impl Driver {
     }
 
     /// Ends the watch of the clocks, kept from the driver's start: a fault where they drifted
-    /// apart over the run.
+    /// apart over the run. Each scenario asks it last ahead of the run's line, so a run that a
+    /// stepped clock also made late names the late start, and one whose times it reversed names the
+    /// clocks' fault, since [`line`] reads the times' order.
     fn clocks_held(&mut self) -> Result<(), Fault> {
         self.clocks.take().map_or(Ok(()), Clocks::check)
     }
 
-    /// Lays the update `id`: a directory of its own with the example's request, with the id and
-    /// with both deadlines `later` seconds behind the example's, and the request's target with
-    /// `dashboard.md`. The owner answers it `after` behind its instruction's appearance. The
-    /// line is the one the example's applier appends, `- <change> (request <id>)`.
+    /// Lays the update `id`: a directory of its own with the request of the run's copy of the
+    /// example, with the id and with both deadlines `later` seconds behind the example's, and the
+    /// request's target with `dashboard.md`. The owner answers it `after` behind its instruction's
+    /// appearance. The line is the one the example's applier appends, `- <change> (request <id>)`.
     fn prepare(&self, id: &str, later: u64, after: Duration) -> Result<Prepared, Fault> {
         let fault = |e: String| Fault(format!("update {id}: {e}"));
-        let text = fs::read_to_string(self.example.join("request.json"))
-            .map_err(|e| fault(format!("the example's request does not read: {e}")))?;
-        let value = laid_request(&text, id, later).map_err(fault)?;
+        let value = copied_request(&self.work.0, id, later).map_err(fault)?;
         let dir = self.work.0.join(id);
         let file = dir.join("request.json");
         fs::create_dir(&dir)
@@ -822,8 +863,8 @@ impl Driver {
     }
 
     /// The update ahead of the arrivals, which warms the run and stands outside its figures: it
-    /// must complete, and its workflow must close, so that no work of it stands in the readings
-    /// that start behind it.
+    /// must complete, its workflow must close, so that no work of it stands in the readings that
+    /// start behind it, and it is held to what every update is held to, by [`warmed`].
     async fn warm(&mut self, after: Duration) -> Result<(), Fault> {
         let warm = self.prepare("warm", 0, after)?;
         self.owe(&warm);
@@ -838,13 +879,17 @@ impl Driver {
             let events = self.history("warm").await;
             let events = events.map_err(|e| Fault(format!("update warm: its history: {e}")))?;
             if closed(&events) {
-                return Ok(());
+                break;
             }
             if Instant::now() >= until {
                 return Err(Fault("update warm: its workflow did not close".into()));
             }
             tokio::time::sleep(POLL).await;
         }
+        let mut updates = [warm.update];
+        self.histories(&mut updates, until).await?;
+        let [update] = updates;
+        warmed(update)
     }
 
     /// The updates `u-1` to `u-<count>`, each answered `after` behind its instruction.
@@ -855,30 +900,105 @@ impl Driver {
     }
 }
 
+/// Holds the warm update, its times and its result's appearance read, to the checks of a run's
+/// line, by [`line`], and drops the line: no figure stands on it.
+pub fn warmed(update: Update) -> Result<(), Fault> {
+    let run = Run {
+        parameters: Value::Null,
+        kind: Kind::Idle,
+        updates: vec![update],
+        figures: Map::new(),
+    };
+    line(&run).map(drop)
+}
+
 /// The name of the copy of the example's directory in the run's directory, which no update's
 /// directory takes.
 const EXAMPLE: &str = "example";
 
 /// Copies the example's directory `from` whole to the new directory `to`: each directory, each
-/// file with its mode, and each symbolic link as the link it is; any other entry is a fault.
+/// file with its mode, and each symbolic link with its target's text. Where [`climbs`] finds a
+/// relative target that leaves the example, the copy prefixes it with the source link's parent
+/// directory, for a dangling link as well. Any other entry is a fault. [`copy_example`] rejects a
+/// `to` below `from` before copying, because the traversal would descend into the destination.
 pub fn copy_example(from: &Path, to: &Path) -> std::io::Result<()> {
+    let root = fs::canonicalize(from)?;
+    if fs::canonicalize(to.parent().unwrap_or(to))?.starts_with(&root) {
+        let what = "the run's directory stands inside the example's";
+        return Err(std::io::Error::other(what));
+    }
+    copy_entries(&root, to, 0)
+}
+
+/// `from` names the resolved source directory; `depth` counts directory levels from the example
+/// root.
+fn copy_entries(from: &Path, to: &Path, depth: usize) -> std::io::Result<()> {
     fs::create_dir(to)?;
     for entry in fs::read_dir(from)? {
         let entry = entry?;
         let (path, into) = (entry.path(), to.join(entry.file_name()));
         let kind = entry.file_type()?;
         if kind.is_dir() {
-            copy_example(&path, &into)?;
+            copy_entries(&path, &into, depth + 1)?;
         } else if kind.is_file() {
             fs::copy(&path, &into)?;
         } else if kind.is_symlink() {
-            std::os::unix::fs::symlink(fs::read_link(&path)?, &into)?;
+            let mut leads = fs::read_link(&path)?;
+            if climbs(depth, &leads) {
+                leads = from.join(leads);
+            }
+            std::os::unix::fs::symlink(leads, &into)?;
         } else {
             let what = format!("{} is no file, directory or link", path.display());
             return Err(std::io::Error::other(what));
         }
     }
     Ok(())
+}
+
+/// `climbs` returns true if any prefix of the relative link target `leads` crosses above the
+/// example root. `depth` counts the levels from the example root to the link's parent directory.
+fn climbs(depth: usize, leads: &Path) -> bool {
+    let step = |depth: usize, part| match part {
+        Component::ParentDir => depth.checked_sub(1),
+        Component::Normal(_) => Some(depth + 1),
+        _ => Some(depth),
+    };
+    leads.components().try_fold(depth, step).is_none()
+}
+
+/// Copies the example `from` to the run's new directory `to` by [`copy_example`], its request as a
+/// regular file also where the example holds a link at its name: the link is followed from the
+/// example's own directory, once, so each update of the run is laid from one text.
+/// If [`example_request`] refuses the source request, `copy_for_run` leaves `to` unchanged.
+pub fn copy_for_run(from: &Path, to: &Path) -> std::io::Result<()> {
+    let named = from.join("request.json");
+    let source = fs::canonicalize(&named).unwrap_or(named);
+    let text = example_request(&source).map_err(std::io::Error::other)?;
+    copy_example(from, to)?;
+    let request = to.join("request.json");
+    if fs::symlink_metadata(&request).is_ok_and(|entry| entry.is_symlink()) {
+        fs::remove_file(&request)?;
+        fs::write(&request, text)?;
+    }
+    Ok(())
+}
+
+/// The request of the update `id`, by [`laid_request`], from the copy of the example in the run's
+/// directory `work`, which an edit of the example the caller named does not reach.
+pub fn copied_request(work: &Path, id: &str, later: u64) -> Result<String, String> {
+    let text = example_request(&work.join(EXAMPLE).join("request.json"))?;
+    laid_request(&text, id, later)
+}
+
+/// The text of the example's request at `path`, which the runtime's reader of a request takes; the
+/// entry at the name is itself a regular file, by [`plain`], as [`copy_for_run`] lays it.
+pub fn example_request(path: &Path) -> Result<String, String> {
+    let refused = |why: String| format!("the example's request is refused: {why}");
+    plain(path).map_err(|e| refused(e.to_string()))?;
+    let read = Request::read(path).and_then(|_| read_text(path));
+    read.map(|(_, text)| text)
+        .map_err(|e| refused(e.to_string()))
 }
 
 /// The request of the update `id` from the example's request text: the id set, both deadlines
@@ -920,22 +1040,45 @@ async fn history(client: &Client, id: &str) -> Result<Vec<HistoryEvent>, String>
 
 /// The moment a file of the runtime appeared at its name: the runtime lays it under another name,
 /// syncs it and links it into place, and the link sets the inode's change time, where the file's
-/// modification time stands at its writing ahead of the sync.
+/// modification time stands at its writing ahead of the sync. The entry at the name is read itself,
+/// by [`plain`], since the runtime links a regular file there and no other entry.
 pub fn appeared(path: &Path) -> std::io::Result<SystemTime> {
     use std::os::unix::fs::MetadataExt;
-    let metadata = fs::metadata(path)?;
+    let metadata = plain(path)?;
     let nanos = u32::try_from(metadata.ctime_nsec()).unwrap_or(0);
     let seconds = u64::try_from(metadata.ctime()).unwrap_or(0);
     Ok(SystemTime::UNIX_EPOCH + Duration::new(seconds, nanos))
 }
 
-/// The run's parameters with the deadlines of its updates' requests, the example's with any
-/// window added, so arms whose deadlines differ compare as differing workloads.
-fn with_deadlines(mut parameters: Value, prepared: &Prepared) -> Value {
-    let request = &prepared.request;
-    parameters["duty_deadline_s"] = request.duty_deadline_seconds().into();
-    parameters["deadline_s"] = request.deadline_seconds().into();
-    parameters
+/// The one pair of deadlines of a run, its duty deadline and its deadline in seconds, from every
+/// update's id and pair in `updates`; a fault that names the first update whose pair is not the
+/// first one's, and where `updates` is empty.
+pub fn one_pair(updates: &[(&str, (u64, u64))]) -> Result<(u64, u64), Fault> {
+    let (_, first) = *(updates.first()).ok_or_else(|| Fault("the run has no update".into()))?;
+    match updates.iter().find(|(_, pair)| *pair != first) {
+        Some((id, (duty, deadline))) => Err(Fault(format!(
+            "update {id}: its deadlines of {duty} and {deadline} s are not the {} and {} s of the \
+             run's first",
+            first.0, first.1
+        ))),
+        None => Ok(first),
+    }
+}
+
+/// The run's parameters with the deadlines of its updates' requests, by [`one_pair`], the
+/// example's with any window added, so arms whose deadlines differ compare as differing workloads.
+fn with_deadlines(mut parameters: Value, prepared: &[Prepared]) -> Result<Value, Fault> {
+    let pair = |p: &Prepared| {
+        let request = &p.request;
+        (request.duty_deadline_seconds(), request.deadline_seconds())
+    };
+    let pairs: Vec<_> = (prepared.iter())
+        .map(|p| (p.update.id.as_str(), pair(p)))
+        .collect();
+    let (duty, deadline) = one_pair(&pairs)?;
+    parameters["duty_deadline_s"] = duty.into();
+    parameters["deadline_s"] = deadline.into();
+    Ok(parameters)
 }
 
 /// The moment of an event, on the server's clock.
@@ -943,8 +1086,9 @@ fn at(event: &HistoryEvent) -> Option<SystemTime> {
     SystemTime::try_from(event.event_time?).ok()
 }
 
-/// The moment the history records the last completion of an activity of the type `activity`.
-fn completed(events: &[HistoryEvent], activity: &str) -> Option<SystemTime> {
+/// The event by which the history records the last completion of an activity of the type
+/// `activity`.
+fn completed<'a>(events: &'a [HistoryEvent], activity: &str) -> Option<&'a HistoryEvent> {
     let scheduled: Vec<i64> = events
         .iter()
         .filter(|event| {
@@ -954,15 +1098,11 @@ fn completed(events: &[HistoryEvent], activity: &str) -> Option<SystemTime> {
         })
         .map(|event| event.event_id)
         .collect();
-    events
-        .iter()
-        .filter(|event| {
-            matches!(&event.attributes,
-                Some(Attributes::ActivityTaskCompletedEventAttributes(done))
-                if scheduled.contains(&done.scheduled_event_id))
-        })
-        .filter_map(at)
-        .next_back()
+    events.iter().rfind(|event| {
+        matches!(&event.attributes,
+            Some(Attributes::ActivityTaskCompletedEventAttributes(done))
+            if scheduled.contains(&done.scheduled_event_id))
+    })
 }
 
 /// Whether the history records its workflow's close.
@@ -981,11 +1121,12 @@ pub fn closed(events: &[HistoryEvent]) -> bool {
 }
 
 /// Whether the history holds no timer that fired and no activity scheduled behind `from` and at
-/// or ahead of `to`: the workflow waited, as it does on an answer, over that time. The owner's
-/// assignment, the history's first scheduling of an assignment, laid the instruction whose
-/// appearance is `from`, so its scheduling is ahead of the window whatever its stamp reads: a
-/// file's change time is the kernel's coarse clock, which can stand up to a tick ahead of the
-/// server's stamp of that scheduling. A history with no assignment scheduled is not quiet.
+/// or ahead of `to`: the workflow waited, as it does on an answer, over that time. One with no time
+/// counts inside it. The owner's assignment, the history's first scheduling of an assignment, laid
+/// the instruction whose appearance is `from`, so its scheduling, where it has a time, is ahead of
+/// the window whatever its stamp reads: a file's change time is the kernel's coarse clock, which can
+/// stand ahead of the server's stamp of that scheduling. A history with no assignment scheduled is
+/// not quiet.
 pub fn quiet(events: &[HistoryEvent], from: SystemTime, to: SystemTime) -> bool {
     let assign = ActivityDefinition::name(&Activities::assign);
     let owners = events.iter().find(|event| {
@@ -998,9 +1139,8 @@ pub fn quiet(events: &[HistoryEvent], from: SystemTime, to: SystemTime) -> bool 
     };
     !events.iter().any(|event| {
         let kind = event.event_type();
-        let inside = at(event).is_some_and(|t| t > from && t <= to);
-        inside
-            && event.event_id != owners.event_id
+        let inside = |t| event.event_id != owners.event_id && t > from && t <= to;
+        at(event).is_none_or(inside)
             && matches!(
                 kind,
                 EventType::TimerFired | EventType::ActivityTaskScheduled
@@ -1023,10 +1163,11 @@ pub fn open_at(events: &[HistoryEvent], when: SystemTime) -> bool {
 /// a started attempt are recorded by its worker's report alone, so they end it. An end with no
 /// start recorded can stand behind an earlier attempt that the server timed out; it ends the
 /// activity, since the runtime retries only a resolution, a laying and a reply, which start no
-/// command, so what that attempt still runs ends with its worker.
+/// command, so what that attempt still runs ends with its worker. A scheduling with no time counts
+/// scheduled by `to`, and an end with no time ends nothing.
 pub fn open_over(events: &[HistoryEvent], from: SystemTime, to: SystemTime) -> bool {
-    let by = |e: &HistoryEvent, when: SystemTime| at(e).is_some_and(|t| t <= when);
-    let ended: Vec<_> = events.iter().filter(|e| by(e, from)).collect();
+    let ended = |e: &&HistoryEvent| at(e).is_some_and(|t| t <= from);
+    let ended: Vec<_> = events.iter().filter(ended).collect();
     let done = |id| {
         ended.iter().any(|e| match &e.attributes {
             Some(Attributes::ActivityTaskCompletedEventAttributes(d)) => d.scheduled_event_id == id,
@@ -1068,21 +1209,29 @@ pub fn open_over(events: &[HistoryEvent], from: SystemTime, to: SystemTime) -> b
         });
         Some(last.zip(timeout).map(|(last, timeout)| last + timeout))
     };
-    events.iter().filter(|e| by(e, to)).any(|e| {
-        let scheduled = e.event_type() == EventType::ActivityTaskScheduled;
+    events.iter().any(|e| {
+        let scheduled =
+            e.event_type() == EventType::ActivityTaskScheduled && at(e).is_none_or(|t| t <= to);
         let may_run = || outlived(e).is_some_and(|until| until.is_none_or(|until| from < until));
         scheduled && (!done(e.event_id) || may_run())
     })
 }
 
-/// Refuses a recovery where the history of any of its updates, `histories` by their ids, shows
+/// Refuses a recovery where the history of any of its updates `ids`, `histories` by their ids, shows
 /// an activity open over the kill, by [`open_over`] between the clocks' readings on either side of
-/// it: `ahead`, at which the worker ran, and the kill's own moment `kill`.
+/// it: `ahead`, at which the worker ran, and the kill's own moment `kill`; and where `histories`
+/// holds none of an update.
 pub fn open_at_kill(
+    ids: &[&str],
     histories: &[(String, Vec<HistoryEvent>)],
     ahead: SystemTime,
     kill: SystemTime,
 ) -> Result<(), Fault> {
+    let read = |id: &str| (histories.iter()).any(|(read, events)| read == id && !events.is_empty());
+    if let Some(id) = ids.iter().find(|id| !read(id)) {
+        let none = format!("update {id}: no history at the audit of the kill");
+        return Err(Fault(none));
+    }
     let mut open = histories.iter();
     match open.find(|(_, events)| open_over(events, ahead, kill)) {
         Some((id, _)) => Err(Fault(format!(
@@ -1125,7 +1274,8 @@ pub fn unsettled(
                 if (replied || waits) && !open_at(events, now) {
                     return None;
                 }
-                "an activity is open, or an answer went or is not due".into()
+                "its instruction is not laid, an activity is open, or an answer went or is not due"
+                    .into()
             }
         };
         Some(format!("update {}: {why}", update.id))
@@ -1151,7 +1301,8 @@ pub fn ended_by_kill(status: ExitStatus) -> bool {
 }
 
 /// An update's times from its history: its acceptance, its workflow tasks, those of them a
-/// worker completed, and its reply.
+/// worker completed, and its reply; none where the acceptance, a workflow task started or the
+/// reply's completion has no time, since the times that are left would stand for others.
 pub fn times(events: &[HistoryEvent]) -> Option<Times> {
     let of = |kind| {
         events
@@ -1166,13 +1317,19 @@ pub fn times(events: &[HistoryEvent]) -> Option<Times> {
         .collect();
     let completed_tasks = of(EventType::WorkflowTaskStarted)
         .filter(|event| done.contains(&event.event_id))
-        .filter_map(at)
-        .collect();
+        .map(at)
+        .collect::<Option<_>>()?;
+    let replied = match completed(events, ActivityDefinition::name(&Activities::reply)) {
+        Some(reply) => Some(at(reply)?),
+        None => None,
+    };
     Some(Times {
         accepted: of(EventType::WorkflowExecutionStarted).find_map(at)?,
-        tasks: of(EventType::WorkflowTaskStarted).filter_map(at).collect(),
+        tasks: of(EventType::WorkflowTaskStarted)
+            .map(at)
+            .collect::<Option<_>>()?,
         completed_tasks,
-        replied: completed(events, ActivityDefinition::name(&Activities::reply)),
+        replied,
     })
 }
 
@@ -1193,21 +1350,27 @@ pub struct Arrivals {
     pub answer: Duration,
 }
 
-/// The lead from the start of the readings to the first send, and the most the readings of the
-/// idle window may start behind its instruction's appearance.
-const LEAD: Duration = Duration::from_millis(50);
+/// The lead from the end of the meter's first reading to the first send, and the most that the
+/// meter's first reading of the idle window may end behind its instruction's appearance.
+pub const LEAD: Duration = Duration::from_millis(50);
 
 /// The bound of a meter's readings at each end of its window.
 const METER: Duration = Duration::from_millis(METER_MS);
 
-/// The schedule's start, `LEAD` from now, and its arrival window on the host's clock.
-fn schedule(arrivals: &Arrivals) -> (Instant, Window) {
-    let (start, at) = (Instant::now() + LEAD, SystemTime::now() + LEAD);
-    let window = Window {
-        start: at,
-        end: at + arrivals.window,
-    };
-    (start, window)
+/// The start of the schedule `arrivals`, `LEAD` from now, its window's end on the same clock, and
+/// its arrival window on the host's wall clock; a fault where the window ends past the range of
+/// either clock.
+pub fn schedule(arrivals: &Arrivals) -> Result<(Instant, Instant, Window), Fault> {
+    let (now, wall) = clocks();
+    let (start, at) = (now + LEAD, wall + LEAD);
+    let ends = start.checked_add(arrivals.window);
+    let (ends, end) = (ends.zip(at.checked_add(arrivals.window))).ok_or_else(|| {
+        let seconds = arrivals.window.as_secs();
+        Fault(format!(
+            "the arrival window of {seconds} seconds ends past the clocks' range"
+        ))
+    })?;
+    Ok((start, ends, Window { start: at, end }))
 }
 
 /// The load scenario: open arrivals, with the groups' CPU time and memory read from the lead
@@ -1223,17 +1386,17 @@ pub async fn load(
     let mut driver = Driver::new(namespace, example).await?;
     driver.warm(arrivals.answer).await?;
     let prepared = driver.prepare_all(arrivals.count, arrivals.answer)?;
-    let parameters = with_deadlines(parameters, &prepared[0]);
+    let parameters = with_deadlines(parameters, &prepared)?;
     let roots = stack.map(|stack| stack.roots(driver.worker_pid()));
     // The readings end where the run sees the last result, whatever the starts' replies do.
     let results = prepared.iter().map(|p| p.update.result.clone()).collect();
     let meter = roots.map(|roots| Meter::start(roots, End::Files(results), METER));
     let meter = meter.transpose()?;
-    let (start, window) = schedule(arrivals);
+    let (start, _, window) = schedule(arrivals)?;
     let until = driver.send(&prepared, arrivals.interval, start).await?;
     let mut updates: Vec<Update> = prepared.into_iter().map(|p| p.update).collect();
     driver.wait(&updates, until).await?;
-    let readings = meter.map(Meter::finish).transpose()?;
+    let readings = meter.map(read_window).transpose()?;
     driver.histories(&mut updates, until).await?;
     accepted_late(&updates, window.start, arrivals.interval)?;
     let mut figures = Map::new();
@@ -1291,7 +1454,7 @@ pub async fn idle(
     let mut driver = Driver::new(namespace, example).await?;
     driver.warm(Duration::from_millis(LOAD_ANSWER_MS)).await?;
     let open = driver.prepare("idle", seconds, Duration::ZERO)?;
-    let parameters = with_deadlines(parameters, &open);
+    let parameters = with_deadlines(parameters, std::slice::from_ref(&open))?;
     driver.owner.hold(true);
     driver.owe(&open);
     start_one(driver.client.clone(), open.request.clone()).await?;
@@ -1320,20 +1483,18 @@ pub async fn idle(
         )));
     }
     tokio::time::sleep(end.duration_since(SystemTime::now()).unwrap_or_default()).await;
-    let (cpu_ms, peak) = meter.finish()?;
+    let (cpu_ms, peak) = read_window(meter)?;
     // Holding the answers holds none of the workflow's timers: a deadline at the window's end or
     // inside it puts its work in the readings, and so does any other timer that fires inside it.
     let events = (driver.history("idle").await)
         .map_err(|e| Fault(format!("update idle: its history: {e}")))?;
-    let accepted = times(&events).map(|times| times.accepted);
-    let accepted =
-        accepted.ok_or_else(|| Fault("update idle: no acceptance in its history".into()))?;
+    let accepted = times(&events).ok_or_else(|| untimed("idle"))?.accepted;
     let duty = Duration::from_secs(open.request.duty_deadline_seconds());
     ahead_of_deadlines(accepted, end, METER, duty, open.update.deadline)?;
     if !quiet(&events, appeared, end) {
         return Err(Fault(
-            "update idle: a timer fired or an activity was scheduled inside the idle window; \
-             the run is invalid"
+            "update idle: a timer fired or an activity was scheduled inside the idle window, or its \
+             history holds no assignment; the run is invalid"
                 .into(),
         ));
     }
@@ -1373,18 +1534,12 @@ pub async fn recovery(
     let mut driver = Driver::new(namespace, example).await?;
     driver.warm(arrivals.answer).await?;
     let prepared = driver.prepare_all(arrivals.count, arrivals.answer)?;
-    let parameters = with_deadlines(parameters, &prepared[0]);
-    let (start, window) = schedule(arrivals);
-    // The hold goes at the window's end, whatever the starts' answers do.
-    let held = driver.owner.held.clone();
-    let end = start + arrivals.window;
-    let hold = tokio::spawn(async move {
-        tokio::time::sleep_until(end.into()).await;
-        held.store(true, Ordering::SeqCst);
-    });
+    let parameters = with_deadlines(parameters, &prepared)?;
+    let (start, end, window) = schedule(arrivals)?;
+    // The owner holds from the window's end on, whatever the starts' answers do.
+    driver.owner.hold_from(end);
     let until = driver.send(&prepared, arrivals.interval, start).await?;
-    hold.await
-        .map_err(|e| Fault(format!("the owner's hold: {e}")))?;
+    tokio::time::sleep_until(end.into()).await;
     // The kill waits for one pass that reads every update settled at its reading.
     loop {
         let mut seen = Vec::new();
@@ -1427,12 +1582,13 @@ pub async fn recovery(
     // update's, with its reply or its result as well, since a reply or a result does not tell
     // that no other activity of it ran at the kill.
     let mut histories = Vec::new();
-    for id in updates.iter().map(|update| &update.id) {
+    let ids: Vec<&str> = updates.iter().map(|update| update.id.as_str()).collect();
+    for id in &ids {
         let events = driver.history(id).await;
         let events = events.map_err(|e| Fault(format!("update {id}: {e}")))?;
-        histories.push((id.clone(), events));
+        histories.push((id.to_string(), events));
     }
-    open_at_kill(&histories, ahead, kill)?;
+    open_at_kill(&ids, &histories, ahead, kill)?;
     let ids: Vec<&String> = open.iter().map(|&at| &updates[at].id).collect();
     due_behind_kill(&driver.owner.came_due(&ids)?, kill)?;
     driver.histories(&mut updates, until).await?;

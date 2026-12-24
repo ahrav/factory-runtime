@@ -1,6 +1,7 @@
 //! The binary `factory-runtime`: the worker, the request, the answer, the transfer and the record
-//! of one update of a target, the writer and the reader of a checkpoint, the change and the
-//! read-out of a namespace's allocation, the read of a namespace's open updates and kit adoption.
+//! of one update of a target, the writer, the reader and the resume of a checkpoint, the change and
+//! the read-out of a namespace's allocation, the read of a namespace's open updates and kit
+//! adoption.
 
 mod kit_commands;
 
@@ -22,14 +23,15 @@ use factory_runtime::connection::Error::Connect;
 use factory_runtime::connection::Target;
 use factory_runtime::lines;
 use factory_runtime::update::hold::Hold;
+use factory_runtime::update::record::overlong;
 use factory_runtime::update::{
     check_id, modes, parse_rfc3339, read_text, rfc3339, Effect, FormatError, Holders, Outcome,
-    Request, RequestFile, Stage, UpdateResult, MOMENT_FORM, RESULT_BYTES,
+    Request, Stage, UpdateResult, MOMENT_FORM, RESULT_BYTES,
 };
 use factory_runtime::update::{shown, umask};
 use factory_runtime::workflow::{
-    self, Activities, Allocation, Change, TargetUpdate, Transfer, Transferred, ACTIVITY_TIMEOUT,
-    ALLOCATION_QUEUE, HEARTBEAT_INTERVAL, TASK_QUEUE,
+    self, Activities, Allocation, Change, Input, TargetUpdate, Transfer, Transferred,
+    ACTIVITY_TIMEOUT, ALLOCATION_QUEUE, HEARTBEAT_INTERVAL, TASK_QUEUE,
 };
 use futures::{stream, FutureExt, Stream, StreamExt, TryFutureExt, TryStreamExt};
 use temporalio_client::errors::{
@@ -49,6 +51,7 @@ use temporalio_common::protos::temporal::api::enums::v1::{
     PendingActivityState, PendingWorkflowTaskState, TaskQueueType,
 };
 use temporalio_common::protos::temporal::api::history::v1::history_event::Attributes;
+use temporalio_common::protos::temporal::api::history::v1::HistoryEvent;
 use temporalio_common::protos::temporal::api::taskqueue::v1::TaskQueue;
 use temporalio_common::protos::temporal::api::workflowservice::v1::{
     DescribeNamespaceRequest, DescribeTaskQueueRequest, DescribeTaskQueueResponse,
@@ -57,6 +60,7 @@ use temporalio_common::protos::temporal::api::workflowservice::v1::{
     ListWorkflowExecutionsResponse,
 };
 use temporalio_common::worker::WorkerDeploymentOptions;
+use temporalio_common::ActivityDefinition;
 use temporalio_common::WorkflowDefinition;
 use temporalio_sdk::error::WorkerRunError;
 use temporalio_sdk::runtime::worker_tuner::{FixedSizeSlotSupplier, TunerHolder};
@@ -68,17 +72,20 @@ use tokio::signal::unix::{signal, Signal, SignalKind};
 /// behind further reads of another update; the case of `tests/stack/read_under_way.rs` with more
 /// reads than rooms counts on more reads than this.
 const ROOMS: usize = 4;
-/// How many activities the worker runs at once, split among its rooms, 25 each: the number of the
-/// SDK's default, set here. The workflow starts no local activity and the worker serves no Nexus
-/// task; their slots take the same share.
+/// How many activities the worker runs at once, all on the one worker of the SDK that takes them
+/// beside the rooms, which take none: the number of the SDK's default, set here.
 const ACTIVITY_SLOTS: usize = 100;
-const _: () = assert!(ROOMS > 0 && ACTIVITY_SLOTS.is_multiple_of(ROOMS));
+const _: () = assert!(ROOMS > 0);
 /// A working value: how long `record` and `export` wait for a worker to answer each query.
 const RECORD_TIMEOUT: Duration = Duration::from_secs(15);
 /// A working value: how long `transfer` waits for its outcome. A workflow task that a killed
 /// worker had started waits out its timeout before another worker takes it; a worker of this
 /// build keeps no run between tasks, so no task waits on a sticky queue of its own.
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(15);
+/// Working values: how long `resume` waits, from its start's call on, for the install of the
+/// version it raises, and how long between two queries of the record.
+const RESUME_TIMEOUT: Duration = Duration::from_secs(15);
+const RESUME_INTERVAL: Duration = Duration::from_millis(100);
 
 /// A working value: how long `allocate` waits in all for its change's end, and `allocation` for a
 /// worker's read-out.
@@ -116,7 +123,8 @@ const USAGE: &str = "usage:
   factory-runtime transfer --request <id> --to <name> --expect <n>
   factory-runtime record --request <id> --out <file>
   factory-runtime export --request <id> --to <dir>
-  factory-runtime next --from <dir> [--at <time>]
+  factory-runtime next --from <dir> [--at <time>] [--trees]
+  factory-runtime resume --from <dir>
   factory-runtime allocate --file <f> --expect <n>
   factory-runtime allocation --out <file>
   factory-runtime updates [--prefix <text>]
@@ -154,27 +162,40 @@ umask its thread reports, fails the operation ahead of the entry.
 request: waits for the update's end up to the request's deadline and 12 seconds more and prints
 its outcome with the result's path: it ends at 0 where the result reads completed, at 1 where it
 reads failed, and at 3, no outcome of this run, where it started nothing, its start got no
-answer, its end was not seen inside its wait or the server gave no word of it to the wait, or
-the update ended with no result of its own; the update goes on behind it. A later request of the
+answer, its end was not seen inside its wait or the server gave no word of it to the wait, save
+beside its own result once the engine holds its reply as completed, or the update ended with no
+result of its own or with no reply; the update goes on behind it. A later request of the
 same file starts nothing and says how the update stands. A request on a result's path that
 another update holds, or under a hold that an ended update left, starts nothing and names the
 holder or the hold's file to remove, and one whose id's instruction stands beside the result
 starts nothing. Beside the result, the files of a failed application or verification stand
 under runs/<id>/, and any instruction that a failed assignment laid under assignments/.
 answer: prints that the server took the answer; the result's answered_by names whose answer
-counted.
+counted last.
 transfer: ends at 0 where the record took the next version and its holder, at 1 where the
 update or the server refused it or no open update of the id stands, and at 3 where no outcome
 came in 15 seconds, which the same command again returns.
 record: writes the update's record as a worker returns it, to standard output where --out is -,
 and waits up to 15 seconds for one and then up to 15 for the engine's word of the update; it
-ends at 1 where the engine ended the update with no reply, and at 3 where no record or no such
-word came.
+ends at 1 where the engine ended the update with no reply, and at 3 where no connection, no
+answer for the namespace, no record or no such word came.
 export: writes the checkpoint directory --to names, which must not stand, at a safe pause of
 the update, and refuses outside one, as while the update waits for its next run behind one that
 failed.
 next: reads the checkpoint directory --from names with no server and prints the next safe
-action at --at, a time of the form YYYY-MM-DDTHH:MM:SS.mmmZ, the present moment by default.
+action at --at, a time of the form YYYY-MM-DDTHH:MM:SS.mmmZ, the present moment by default. It
+speaks of the set alone; with --trees it adds one line for each instruction under assignments/
+and runs/<id>/ beside the result that states an authority version above the set's.
+resume: starts the duty of the checkpoint directory --from names on a server that knows no
+update of its id, under the next authority version and the original deadlines, and restores no
+file. It ends at 0 once the install of that version returned, also behind the request's
+deadline, or with nothing started where the update is closed; at 1 where it refuses, in this
+order: a set that is not whole, a record outside a safe pause or at the verification, a path of
+the request that its laying would refuse here, a result that stands and that the set lacks, an
+instruction beside the result that states a version above the set's, one line for each, a clock
+behind the record's last moment, an update of the id on the server, a start the update refused,
+an install the target refused, or a record it saw closed with no result; and at 3 with no
+outcome in 15 seconds behind the connection, which record settles.
 allocate: sends the limits' file <f> as a change of the namespace's allocation where it stands at
 version <n>, and ends at 0 where the allocation stands at n+1 with the file's limits, at 3
 where it still stands at n, no connection came or no value came in 15 seconds, and at 1 where
@@ -215,9 +236,14 @@ fn main() -> ExitCode {
             );
             Ok(ExitCode::SUCCESS)
         }
-        ["next", "--from", dir] => next(Path::new(dir), None),
-        ["next", "--from", dir, "--at", at] => next(Path::new(dir), Some(at)),
-        ["next" | "--version", ..] => return refuse_usage(&usage_fault(&args)),
+        ["next", rest @ ..] => match rest {
+            ["--from", dir] => next(Path::new(dir), None, false),
+            ["--from", dir, "--at", at] => next(Path::new(dir), Some(at), false),
+            ["--from", dir, "--trees"] => next(Path::new(dir), None, true),
+            ["--from", dir, "--at", at, "--trees"] => next(Path::new(dir), Some(at), true),
+            _ => return refuse_usage(&usage_fault(&args)),
+        },
+        ["--version", ..] => return refuse_usage(&usage_fault(&args)),
         ["kit", rest @ ..] => kit_commands::run(rest),
         _ => serve(commands(&args)),
     };
@@ -276,6 +302,7 @@ async fn commands(args: &[&str]) -> Result<ExitCode, String> {
         }
         (["record", "--request", id, "--out", out], _) => record(id, Path::new(out)).await,
         (["export", "--request", id, "--to", to], _) => export(id, Path::new(to)).await,
+        (["resume", "--from", dir], _) => resume(Path::new(dir)).await,
         (["allocate", "--file", file, "--expect", _], Some(n)) => {
             allocate(Path::new(file), n).await
         }
@@ -322,13 +349,14 @@ fn usage_fault(args: &[&str]) -> String {
         ["transfer", ..] => "transfer takes --request <id> --to <name> --expect <n>".to_owned(),
         ["record", ..] => "record takes --request <id> --out <file>".to_owned(),
         ["export", ..] => "export takes --request <id> --to <dir>".to_owned(),
-        ["next", ..] => "next takes --from <dir> [--at <time>]".to_owned(),
+        ["next", ..] => "next takes --from <dir> [--at <time>] [--trees]".to_owned(),
+        ["resume", ..] => "resume takes --from <dir>".to_owned(),
         ["allocate", ..] => "allocate takes --file <f> --expect <n>".to_owned(),
         ["allocation", ..] => "allocation takes --out <file>".to_owned(),
         ["updates", ..] => "updates takes [--prefix <text>]".to_owned(),
         [other, ..] => format!(
             "`{}` is none of the commands worker, request, answer, transfer, record, export, \
-             next, allocate, allocation, updates and kit",
+             next, resume, allocate, allocation, updates and kit",
             other.escape_debug()
         ),
     }
@@ -370,7 +398,8 @@ async fn worker_connection() -> Result<(Target, Client, impl Future<Output = ()>
 /// are installed one by one behind the connection, and each signal keeps its inherited disposition
 /// until its own stands. The runner sends SIGKILL to a command's group where the command's limit
 /// ends, and a command whose wait stays open keeps the drain open; an attempt
-/// has its allowance, and the syncs behind a command have no bound of their own. It reads the
+/// has its allowance, and the syncs behind a command, and ahead of an install's or an
+/// application's, have no bound of their own. It reads the
 /// holders file at `holders` once,
 /// ahead of its connection, and ends above status 0 where the file cannot be read by its rules.
 /// It says on its standard error that it serves, ahead of its first poll, with the build it is,
@@ -391,8 +420,9 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
         signal.await;
         // The wait for a running command can last its attempt's limit.
         lines::say(&format!(
-            "the worker stops: it takes no new task and waits for the commands it runs, each of \
-             which it stops at its {} seconds",
+            "the worker stops: it polls for no new task, runs one that a poll standing at the \
+             signal still hands it, and waits for the commands it runs, each of which it stops at \
+             its attempt's limit of {} seconds",
             ACTIVITY_TIMEOUT.as_secs()
         ));
     };
@@ -407,15 +437,16 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
         apply.join(" "),
         verify.join(" ")
     );
-    let share = FixedSizeSlotSupplier::new(ACTIVITY_SLOTS / ROOMS);
+    // The SDK's tuner asks for a supplier of each kind of task: a kind that a worker never takes
+    // gets one slot, which stays free.
+    let one = FixedSizeSlotSupplier::new(1);
     let runtime = Runtime::from_current_tokio(Default::default())
         .map_err(|e| format!("no worker runtime: {e}"))?;
+    // A room takes workflow tasks and no activity, so it polls for none: a room whose run failed
+    // has no open command to wait for and no poll that an attempt can reach.
     let options = WorkerOptions::new(TASK_QUEUE)
         .register_workflow::<TargetUpdate>()
         .map_err(|e| format!("the workflow did not register: {e}"))?
-        .register_activities(Activities::new(apply, verify, holders))
-        // An activity heartbeats each interval, and the worker sends each heartbeat in that time.
-        .max_heartbeat_throttle_interval(HEARTBEAT_INTERVAL)
         // A named build id: without one the SDK checksums the whole executable at each start.
         .deployment_options(WorkerDeploymentOptions::from_build_id(version))
         // No run is kept between tasks (issue #122). A query's pass over a kept run hands the
@@ -427,10 +458,26 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
         // waits in the room for the eviction alone, and the others on the server.
         .tuner(
             TunerHolder::builder()
-                .workflow_task_slot_supplier(FixedSizeSlotSupplier::new(1))
-                .activity_task_slot_supplier(share)
-                .local_activity_task_slot_supplier(share)
-                .nexus_task_slot_supplier(share)
+                .workflow_task_slot_supplier(one)
+                .activity_task_slot_supplier(one)
+                .local_activity_task_slot_supplier(one)
+                .nexus_task_slot_supplier(one)
+                .build(),
+        )
+        .build();
+    // The activities' worker holds no run of a workflow, and takes each attempt by a poll: the
+    // engine hands none to a room with the completion of the task that scheduled it.
+    let activities = WorkerOptions::new(TASK_QUEUE)
+        .register_activities(Activities::new(apply, verify, holders))
+        // An activity heartbeats each interval, and the worker sends each heartbeat in that time.
+        .max_heartbeat_throttle_interval(HEARTBEAT_INTERVAL)
+        .deployment_options(options.deployment_options.clone())
+        .tuner(
+            TunerHolder::builder()
+                .workflow_task_slot_supplier(one)
+                .activity_task_slot_supplier(FixedSizeSlotSupplier::new(ACTIVITY_SLOTS))
+                .local_activity_task_slot_supplier(one)
+                .nexus_task_slot_supplier(one)
                 .build(),
         )
         .build();
@@ -444,13 +491,17 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
         .max_cached_workflows(options.max_cached_workflows)
         .build();
     let mut workers = Vec::new();
-    for room in 0..ROOMS {
-        // The SDK takes one worker of a task queue on a connection.
-        let client = match room {
+    for (n, options) in std::iter::repeat_n(options, ROOMS)
+        .chain([activities])
+        .enumerate()
+    {
+        // The SDK takes one room of a task queue on a connection, and the activities' worker has
+        // one of its own as well.
+        let client = match n {
             0 => client.clone(),
             _ => target.connect().await.map_err(|e| e.to_string())?,
         };
-        let worker = Worker::new(&runtime, client, options.clone());
+        let worker = Worker::new(&runtime, client, options);
         workers.push(worker.map_err(|e| format!("no worker: {e}"))?);
     }
     let allocation = Worker::new(&runtime, client, allocation);
@@ -459,18 +510,21 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
     lines::written(LINE_WAIT);
     let halts: Vec<_> = workers.iter().map(Worker::shutdown_handle).collect();
     let (stop, failed) = (stop.shared(), std::cell::RefCell::new(None));
-    let rooms = futures::future::join_all(workers.into_iter().map(|w| {
+    let served = futures::future::join_all(workers.into_iter().map(|w| {
         let (stop, halts, failed) = (stop.clone(), &halts, &failed);
         async move {
-            // A room that fails stops the others, which wait for their commands as at a signal,
-            // and the worker reports the first room's error once every room has ended.
+            // A failed run of a room returns at once and stops the other rooms and the activities'
+            // worker, which waits for its commands as at a signal. A failed run of the activities'
+            // worker returns behind its own open commands, which hear no word of the engine
+            // meanwhile, and the rooms serve until then. The process reports the first error once
+            // all of them have ended.
             if let Err(e) = run_to_end(w, stop).await {
                 failed.borrow_mut().get_or_insert(e);
                 halts.iter().for_each(|halt| halt());
             }
         }
     }));
-    let duties = rooms.map(|_| failed.take().map_or(Ok(()), Err));
+    let duties = served.map(|_| failed.take().map_or(Ok(()), Err));
     let end = allocation.shutdown_handle();
     let ran = both(duties, run_to_end(allocation, stop), end).await;
     Ok(worker_exit(ran))
@@ -671,10 +725,13 @@ async fn request(file: &Path) -> Result<ExitCode, String> {
     );
     let end = handle.get_result(WorkflowGetResultOptions::default());
     let end = tokio::time::timeout_at(limit, end).await.ok();
-    report(&request, end.map(|end| end.map(|_| ())), wait)
+    let history = handle.fetch_history(Default::default());
+    let replied = replied(REPLY_MARGIN, history.into_events());
+    report(&request, end.map(|end| end.map(|_| ())), wait, replied).await
 }
 
-/// A working value: how long `request` waits for the update's end behind the request's deadline.
+/// A working value: how long `request` waits for the update's end behind the request's deadline,
+/// and at the most for its one read of the update's history behind that wait.
 const REPLY_MARGIN: Duration = Duration::from_secs(12);
 
 /// RPC codes outside `refused` leave the start outcome unknown: a transport or server fault can
@@ -715,54 +772,77 @@ const NO_OUTCOME: u8 = 3;
 /// What `request` says of the update of `request` at the end of its wait of `wait`, from what
 /// stands at the result's path and the server's word, with none of the server's words: `end` is
 /// `None` where the wait reached its limit, and an error that is no end of the update is a
-/// failure to observe it. Behind an end, the result of the request's own id gives the line and
-/// the status, 0 where it reads `completed` and 1 where it reads `failed`, behind which it names
-/// on its standard error where the failed stage's files stand; with no such result it says what
-/// stands there as its error, which ends it at `NO_OUTCOME`, and behind an end with no reply how
-/// the update ended, by [`unreplied`]. Where the wait saw no end by its
-/// limit, or the server gave no answer to the wait, it ends at `NO_OUTCOME`, says where the
-/// result stands or will stand, and starts nothing again.
-fn report(
+/// failure to observe it. Behind the update's reply, the result of the request's own id gives the
+/// line and the status, 0 where it reads `completed` and 1 where it reads `failed`, behind which
+/// it names on its standard error where the failed stage's files stand; with no such result it
+/// says what stands there as its error, which ends it at `NO_OUTCOME`. Behind an end with no reply
+/// it takes no result, and says how the update ended, by [`unreplied`]. Where the wait saw no end
+/// by its limit, or the server gave no answer to the wait, a result of the id can be that of
+/// another namespace's update of the same file, so where one stands it asks `replied` once: a
+/// reply completes only where the path holds its own result, which then gives the lines, one more
+/// on the unseen end, and the status. Else it ends at `NO_OUTCOME` and starts nothing again.
+async fn report(
     request: &Request,
     end: Option<Result<(), WorkflowGetResultError>>,
     wait: Duration,
+    replied: impl Future<Output = bool>,
 ) -> Result<ExitCode, String> {
-    let id = request.id();
+    let (id, path, seconds) = (request.id(), request.result().display(), wait.as_secs());
+    let record =
+        format!("`factory-runtime record --request {id} --out <file>` shows how it stands");
+    let standing = standing_of(request);
+    let own = matches!(standing, Standing::Own(_));
+    // An end whose payload cannot be read was seen all the same.
+    use WorkflowGetResultError::{NotFound, Other, Rpc};
+    let unseen = matches!(end, None | Some(Err(NotFound(_) | Rpc(_) | Other(_))));
+    let replied = own && unseen && replied.await;
+    let stands = match own {
+        true => format!(
+            "a result of this id stands at {path}, and no completed reply of this update was read \
+             at the engine, so it is not taken as this run's"
+        ),
+        false => standing.open(request),
+    };
     match end {
-        None => {
-            let seconds = wait.as_secs();
-            let stands = standing_of(request).open(request);
+        None if !replied => {
+            let next = format!("; {record}");
+            let next = if own { next.as_str() } else { "" };
             say(
                 io::stdout(),
                 &format!(
                     "request {id}: started, and it may still be running: its end was not seen \
-                     inside its wait of {seconds} seconds; {stands}"
+                     inside its wait of {seconds} seconds; {stands}{next}"
                 ),
             );
             Ok(ExitCode::from(NO_OUTCOME))
         }
-        Some(Err(e)) if !e.is_workflow_outcome() => {
+        Some(Err(_)) if unseen && !replied => {
             say(
                 io::stdout(),
                 &format!(
                     "request {id}: started, and it may still be running: the wait for its end got \
-                     no word of it from the server; `factory-runtime record --request {id} --out \
-                     <file>` shows how it stands, and {}",
-                    standing_of(request).open(request)
+                     no word of it from the server; {record}, and {stands}"
                 ),
             );
             Ok(ExitCode::from(NO_OUTCOME))
         }
-        Some(ended) => {
-            let standing = standing_of(request);
-            let line = format!("request {id}: {}", standing.ended(request));
+        ended => {
+            let taken = replied || matches!(ended, Some(Ok(())));
+            let line = match own && !taken {
+                true => {
+                    format!("ended, and the result of this id at {path} is not taken as this run's")
+                }
+                false => standing.ended(request),
+            };
+            let line = format!("request {id}: {line}");
             let (code, failed) = match standing {
-                Standing::Own(result) => match result.outcome {
+                Standing::Own(result) if taken => match result.outcome {
                     Outcome::Completed => (ExitCode::SUCCESS, None),
                     Outcome::Failed(stage) => (ExitCode::FAILURE, Some((stage, result.effect))),
                 },
                 _ => {
-                    let unreplied = ended.err().and_then(|end| unreplied(id, &end));
+                    let end = ended.and_then(Result::err);
+                    let unreplied = end.and_then(|end| unreplied(id, &end));
                     return Err(line + &unreplied.unwrap_or_default());
                 }
             };
@@ -773,9 +853,45 @@ fn report(
                     &format!("factory-runtime: {}", reasons(request, stage, effect)),
                 );
             }
+            if replied {
+                let unseen = match ended {
+                    None => {
+                        format!("had not closed the update inside the wait of {seconds} seconds")
+                    }
+                    _ => "gave the wait for the update's end no word of it".to_owned(),
+                };
+                let why = "its reply has completed there, so the status is its result's";
+                let line = format!("request {id}: the engine {unseen}; {why}, and {record}");
+                say(io::stderr(), &format!("factory-runtime: {line}"));
+            }
             Ok(code)
         }
     }
+}
+
+/// Whether the history that `read` gives inside `bound` holds the update's reply as completed. A
+/// read that fails, or gives no word by then, tells of none.
+async fn replied(
+    bound: Duration,
+    read: impl Future<Output = Result<Vec<HistoryEvent>, WorkflowInteractionError>>,
+) -> bool {
+    let read = tokio::time::timeout(bound, read).await;
+    matches!(read, Ok(Ok(events)) if reply_completed(&events))
+}
+
+/// Whether `events`, a history, hold an end as completed whose schedule names the reply's activity.
+fn reply_completed(events: &[HistoryEvent]) -> bool {
+    let reply = ActivityDefinition::name(&Activities::reply);
+    let named = |event: &&HistoryEvent| {
+        matches!(&event.attributes, Some(Attributes::ActivityTaskScheduledEventAttributes(of))
+            if of.activity_type.as_ref().is_some_and(|kind| kind.name == reply))
+    };
+    events.iter().filter(named).any(|scheduled| {
+        events.iter().any(|event| {
+            matches!(&event.attributes, Some(Attributes::ActivityTaskCompletedEventAttributes(of))
+                if of.scheduled_event_id == scheduled.event_id)
+        })
+    })
 }
 
 /// What the line of `request` says behind an update that the engine ended with no reply, by
@@ -788,6 +904,7 @@ fn unreplied(id: &str, end: &WorkflowGetResultError) -> Option<String> {
         WorkflowGetResultError::Terminated { .. } => "terminated".to_owned(),
         WorkflowGetResultError::Cancelled { .. } => "cancelled".to_owned(),
         WorkflowGetResultError::TimedOut => "timed out".to_owned(),
+        WorkflowGetResultError::PayloadConversion(_) => "its details cannot be read".to_owned(),
         WorkflowGetResultError::Failed(failed) => {
             let causes = || std::iter::successors(Some(&**failed), |failure| failure.cause());
             // Only the reply's activity fails an update; one that a reader refuses holds none.
@@ -1112,7 +1229,8 @@ async fn both_by<A, B>(
 }
 
 /// The result's path that the update of `id` named in its own request: the first event of its
-/// history holds the file it was started from. `None` where the server gives no such event.
+/// history holds what it was started from, the request's file or, for a duty that a resume took
+/// up, the record that carries it. `None` where the server gives no such event.
 async fn named(client: &Client, target: &Target, id: &str) -> Option<PathBuf> {
     let asked = GetWorkflowExecutionHistoryRequest {
         namespace: target.namespace.clone(),
@@ -1137,11 +1255,11 @@ async fn named(client: &Client, target: &Target, id: &str) -> Option<PathBuf> {
     }
 }
 
-/// The `result` of the request that `input` holds, the JSON of a start's request file, where the
-/// one reader takes it as a request of `id`: the bytes come from outside the process.
+/// The `result` of the request that `input` holds, the JSON of a start's request file or of a
+/// resume's record, where the start's one reader takes it as a request of `id`: the bytes come
+/// from outside the process.
 fn started_from(input: &[u8], id: &str) -> Option<PathBuf> {
-    let file: RequestFile = serde_json::from_slice(input).ok()?;
-    let request = Request::parse(file).ok()?;
+    let request = Input::request(input)?;
     (request.id() == id).then(|| request.result().to_owned())
 }
 
@@ -1263,10 +1381,16 @@ fn reasons(request: &Request, stage: Stage, effect: Option<Effect>) -> String {
 
 /// Sends one answer in the name `name`, naming the authority version `authority` where given, to
 /// the update of the request `id`. The server's taking it completes nothing: the record judges
-/// it, the result's `answered_by` names whose answer counted, and the line this prints on its
-/// standard output says so.
+/// it, the result's `answered_by` names whose answer counted last but where the update failed at
+/// the assignment,
+/// and the line this prints on its
+/// standard output says so. A name longer than a holder's may be is refused ahead of the
+/// connection, since no duty that this build carries is ever its.
 async fn answer(id: &str, name: &str, authority: Option<u64>) -> Result<ExitCode, String> {
     check_id("id", id).map_err(|e| format!("--request: {e}"))?;
+    if let Some(long) = overlong(name) {
+        return Err(format!("--as: {long}"));
+    }
     let (target, client) = connect().await?;
     workflow::answer(&client, id, name.to_owned(), authority)
         .await
@@ -1285,7 +1409,9 @@ async fn answer(id: &str, name: &str, authority: Option<u64>) -> Result<ExitCode
         &format!(
             "request {id}: the server took the answer of {name}; it counts where {name} is the \
              duty's present holder at {at} and its assignment is open when a worker's task \
-             reads it, and the result's answered_by names whose answer counted"
+             reads it, and then starts an application unless a transfer that the same task reads \
+             behind it takes the duty first; the result's answered_by names whose answer counted \
+             last"
         ),
     );
     Ok(ExitCode::SUCCESS)
@@ -1856,21 +1982,42 @@ fn came(answer: Option<Result<String, WorkflowQueryError>>) -> Result<String, Un
 /// what nothing waits for any longer; and at 3 where the engine gave no word of the update.
 /// Where no record came it writes nothing: at 1 where the update refused the read, as its
 /// reader's refusal of the request's file or its record's answer above the workflow's
-/// `READ_OUT_CAP`, and where the namespace holds no update of the id; and at 3 where no worker
+/// `READ_OUT_CAP`, and where the namespace holds no update of the id; and at 3 where no connection
+/// was made or, but for a not-found, the question for the namespace failed, where no worker
 /// gave it in `RECORD_TIMEOUT`, or the call ended with another error, saying that a running worker
 /// returns the record and whether the engine ended the update. A read-out above the cap that a
 /// worker of an earlier build returned is refused by its size as well. Where the record carries
 /// no request that reads, or `Request::is_result` tells `out` as that request's result, which the
-/// reply lays once, it ends at status 1 ahead of any staging.
+/// reply lays once, it ends at status 1 ahead of any staging, and ahead of any connection where
+/// `out` ends with `/` or `/.` or otherwise names no file.
 /// So it does where `Request::in_trees` places `out` in the runtime's trees, or cannot tell.
 async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
     check_id("id", id).map_err(|e| format!("--request: {e}"))?;
     let name = if out.as_os_str() == "-" {
         None
     } else {
+        let name = out
+            .file_name()
+            .filter(|_| factory_runtime::update::names_a_file(out));
+        name.ok_or_else(|| {
+            format!(
+                "{}: --out names no file, as a path that ends with `/` or `/.` names a directory; no \
+                 record was written; choose a file's path",
+                out.display()
+            )
+        })?;
         Some(out_name(out)?)
     };
-    let (target, client) = connect().await?;
+    let target = Target::from_env().map_err(|e| e.to_string())?;
+    let client = match target.connect().await {
+        Err(e @ Connect(..)) => return Ok(finish((3, Some(e.to_string())))),
+        connected => connected.map_err(|e| e.to_string())?,
+    };
+    let asked = ask_namespace(&target, &client).await;
+    let missing = matches!(&asked, Err(status) if status.code() == Code::NotFound);
+    if let Err(why) = held(&target, asked) {
+        return Ok(finish((if missing { 1 } else { 3 }, Some(why))));
+    }
     let (answer, standing) = in_turn(record_query(&client, id), || {
         ask_standing(&client, id, RECORD_TIMEOUT)
     })
@@ -1890,14 +2037,7 @@ async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
             "on standard output".to_owned()
         }
         Some(name) => {
-            let named = request.is_result(out);
-            if named.map_err(|e| format!("{}: not compared with the result: {e}", out.display()))? {
-                return Err(format!(
-                    "{}: --out names the result of request {id}; no record was written; \
-                     choose a separate output file",
-                    out.display()
-                ));
-            }
+            apart_from_result(&request, id, out)?;
             let inside = request.in_trees(out).map_err(|e| {
                 format!(
                     "{}: not compared with the directories the runtime writes beside the result of \
@@ -1920,6 +2060,21 @@ async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
         }
     };
     Ok(finish(ended_by_engine(id, &place, &standing)))
+}
+
+/// The refusal of `out` as the place of a record of the request `id`, read as `request`, where
+/// `Request::is_result` tells `out` as that request's result, which the reply lays once, or does
+/// not compare the two, as where the directory's folding rule cannot be read.
+fn apart_from_result(request: &Request, id: &str, out: &Path) -> Result<(), String> {
+    let named = request.is_result(out);
+    if named.map_err(|e| format!("{}: not compared with the result: {e}", out.display()))? {
+        return Err(format!(
+            "{}: --out names the result of request {id}; no record was written; \
+             choose a separate output file",
+            out.display()
+        ));
+    }
+    Ok(())
 }
 
 /// Waits for `query` to end and only then asks `standing`, so that the engine's word of the
@@ -2200,6 +2355,60 @@ async fn export(id: &str, to: &Path) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// Resumes the duty of the checkpoint at `dir` (the parent's D7). It refuses by the caller's
+/// files first, by [`checkpoint::resumable`], and starts nothing for a closed update. Ahead of any
+/// connection it holds its own clock to the record's last moment, which leaves the id free; the
+/// workflow holds the engine's start time to the same moment and spends the id where it refuses.
+/// Then it starts the workflow and reads its record until it shows the version that this resume
+/// raised, by its number, installed, or the record closed with no result. It ends at status 0 with
+/// the start time the
+/// engine recorded, at 1 with one line where it refuses, or one for each file that shows the set
+/// to be behind, and at 3 where `RESUME_TIMEOUT` passes
+/// or the start's call fails with no outcome: the update can have started all the same.
+async fn resume(dir: &Path) -> Result<ExitCode, String> {
+    // Each line of a set that is behind stands behind the program's name, as every refusal does.
+    let named = |lines: String| lines.replace('\n', "\nfactory-runtime: ");
+    let record = checkpoint::resumable(dir).map_err(named)?;
+    let (id, version) = (record.request().id(), record.version() + 1);
+    if record.stage().is_none() {
+        let ended = record.ended().unwrap_or_default();
+        let line = format!("request {id}: nothing was started: the update is closed, {ended}");
+        say(io::stdout(), &line);
+        return Ok(ExitCode::SUCCESS);
+    }
+    let clock = |e| {
+        format!(
+            "{}: this host's clock is behind the set: {e}",
+            dir.display()
+        )
+    };
+    record.reached(SystemTime::now()).map_err(clock)?;
+    let (target, client) = connect().await?;
+    let unknown = |why: String| {
+        let line = format!("factory-runtime: request {id}: {why}; record settles it");
+        say(io::stderr(), &format!("{line} once a worker answers"));
+        Ok(ExitCode::from(3))
+    };
+    let settled = async {
+        let handle = workflow::resume(&client, &record).await?;
+        Ok(workflow::raised(&handle, version, RESUME_INTERVAL).await)
+    };
+    match tokio::time::timeout(RESUME_TIMEOUT, settled).await {
+        Ok(Ok(Ok(started_at))) => {
+            let at = rfc3339(started_at);
+            let line = format!("request {id}: resumed at {at}; version {version} is installed");
+            say(io::stdout(), &line);
+            Ok(ExitCode::SUCCESS)
+        }
+        Ok(Ok(Err(refused))) => Err(format!("request {id}: {refused}")),
+        Ok(Err(WorkflowStartError::AlreadyStarted { .. })) => {
+            Err(seen(&client, &target, record.request()).await)
+        }
+        Ok(Err(e)) => unknown(format!("the start has no outcome: {e}")),
+        Err(_) => unknown(format!("no outcome in {RESUME_TIMEOUT:?}")),
+    }
+}
+
 /// Writes `line` and flushes it; where either fails, the error says that the set stands at `to`.
 fn announce(mut out: impl Write, line: &str, to: &Path) -> Result<(), String> {
     let failed = "the set stands whole, and its line could not be written";
@@ -2240,8 +2449,9 @@ const TRIES: usize = 3;
 /// nothing stands there, it is created at the file mode that [`modes`] gives for the request file
 /// and the text that the record `text` names, which is 600 less the umask's bits for a text that
 /// names none, as an allocation's read-out. An entry that is no regular file, such as a
-/// directory or a socket, is refused. No staging name is the final name of `result` in any case; an
-/// empty `result`, as an allocation's, names none and takes no request file from `text`.
+/// directory or a socket, is refused. No staging name is the final name of `result` by
+/// `Request::one_name` under a rule that folds case, and an empty `result`, as an allocation's,
+/// names none and takes no request file from `text`.
 fn replace(out: &Path, name: &OsStr, result: &Path, text: &str) -> Result<(), String> {
     for _ in 0..TRIES {
         if publish(out, name, result, text)? {
@@ -2297,6 +2507,8 @@ fn publish(out: &Path, name: &OsStr, result: &Path, text: &str) -> Result<bool, 
         .expect("some staging name is free")
         .map_err(|(staged, e)| format!("{}: {e}", staged.display()))?;
     #[cfg(test)]
+    tests::staged(out);
+    #[cfg(test)]
     tests::rival(out);
     let renamed = kept.is_some();
     let written = kept
@@ -2326,16 +2538,22 @@ fn publish(out: &Path, name: &OsStr, result: &Path, text: &str) -> Result<bool, 
 }
 
 /// Prints the next safe action of the checkpoint at `dir` at the moment `at`, the present moment
-/// where none is given, read behind the check of the set. It reads the directory alone: it calls
-/// no connection, starts nothing and changes no file.
-fn next(dir: &Path, at: Option<&str>) -> Result<ExitCode, String> {
+/// where none is given, read behind the check of the set, and behind it, where `trees` asks for
+/// them, the lines of [`checkpoint::behind`]. It reads the directory and those trees alone: it
+/// calls no connection, starts nothing and changes no file.
+fn next(dir: &Path, at: Option<&str>, trees: bool) -> Result<ExitCode, String> {
     let parsed = |text: &str| {
         parse_rfc3339(text).ok_or_else(|| {
             format!("--at: expected a time of the form {MOMENT_FORM}, found {text:?}")
         })
     };
     let at = at.map(parsed).transpose()?;
-    let lines = checkpoint::next(dir, at, SystemTime::now)?;
+    let mut lines = checkpoint::next(dir, at, SystemTime::now)?;
+    if trees {
+        for line in checkpoint::behind(&checkpoint::check(dir)?)? {
+            lines.push_str(&(line + "\n"));
+        }
+    }
     let mut out = io::stdout().lock();
     let written = out.write_all(lines.as_bytes()).and_then(|()| out.flush());
     written.map_err(|e| format!("the lines could not be written: {e}"))?;
@@ -2683,9 +2901,15 @@ fn words(flag: &str, command: &str) -> Result<Vec<String>, String> {
 }
 
 #[cfg(test)]
+#[path = "update/child.rs"]
+#[allow(dead_code)] // The library's cases call each of its functions.
+mod child;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use factory_runtime::checkpoint::access;
+    use factory_runtime::update::record::Record;
     use std::cell::Cell;
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -2769,6 +2993,15 @@ mod tests {
         }
     }
 
+    /// [`super::report`] where the engine gives no completed reply.
+    fn report(
+        request: &Request,
+        end: Option<Result<(), WorkflowGetResultError>>,
+        wait: Duration,
+    ) -> Result<ExitCode, String> {
+        futures::executor::block_on(super::report(request, end, wait, async { false }))
+    }
+
     /// A start that the server answered with `ResourceExhausted` says that it answered, in the
     /// words written here by hand, and that an earlier try may have started the update, and ends
     /// `request` at 3. Rejects a line that says no answer came (issue 144, the repair check's row).
@@ -2783,12 +3016,57 @@ mod tests {
         assert_eq!(failed("request", &line), ExitCode::from(3));
     }
 
+    /// The client library's error of a cancelled end, which it alone can make: its own wait for the
+    /// end, over a client whose one call answers with that end as the history's close.
+    fn cancelled() -> WorkflowGetResultError {
+        use temporalio_common::protos::temporal::api::history::v1::History;
+        use temporalio_common::protos::temporal::api::workflowservice::v1::GetWorkflowExecutionHistoryResponse as Page;
+        #[derive(Clone)]
+        struct Closed;
+        impl temporalio_client::NamespacedClient for Closed {
+            fn namespace(&self) -> String {
+                "default".to_owned()
+            }
+            fn identity(&self) -> String {
+                "test".to_owned()
+            }
+        }
+        impl WorkflowService for Closed {
+            fn get_workflow_execution_history(
+                &mut self,
+                _: tonic::Request<GetWorkflowExecutionHistoryRequest>,
+            ) -> futures::future::BoxFuture<'_, Result<tonic::Response<Page>, tonic::Status>>
+            {
+                let end = Attributes::WorkflowExecutionCanceledEventAttributes(Default::default());
+                let close = HistoryEvent {
+                    attributes: Some(end),
+                    ..Default::default()
+                };
+                let events = vec![close];
+                let page = Page {
+                    history: Some(History { events }),
+                    ..Default::default()
+                };
+                async { Ok(tonic::Response::new(page)) }.boxed()
+            }
+        }
+        let update = temporalio_client::WorkflowExecutionInfo::builder();
+        let update = update.namespace("default").workflow_id("update-7").build();
+        let handle = WorkflowHandle::<_, TargetUpdate>::new(Closed, update);
+        let end = handle.get_result(Default::default());
+        futures::executor::block_on(end).expect_err("a cancelled end")
+    }
+
     /// `request` tells an end of the update from a failure to observe it. Behind an end it reads
     /// the result's path: no result there, or another request's result with its id, ends it at 3
-    /// by `failed`, its own result at 0 or 1 by the outcome. Behind a transport error of the wait,
-    /// and at the wait's limit, it ends at 3, the outcome not known, whatever stands at the path.
+    /// by `failed`, its own result behind its reply at 0 or 1 by the outcome, and any result
+    /// behind a failed, a cancelled or a timed-out end at 3, by a line that names that end.
+    /// Behind a transport error of the wait, and at the wait's limit, it
+    /// ends at 3, the outcome not known, but for its own result once the engine gives its reply as
+    /// completed (issue 219), which it asks for beside a result of its id alone.
     /// Rejects a `request` that reads the server's silence as an end with no reply, which an
-    /// outside reader's run showed while the update went on to complete (issue 33's row C31).
+    /// outside reader's run showed while the update went on to complete (issue 33's row C31), one
+    /// that takes another update's result of its id, and a read where no result stands.
     #[test]
     fn request_tells_an_end_of_the_update_from_no_answer_to_its_wait() {
         let dir =
@@ -2817,9 +3095,13 @@ mod tests {
             let reset = tonic::Status::unavailable("the connection was reset");
             Some(Err(WorkflowGetResultError::Rpc(reset)))
         };
+        let asked = |end, replied: Option<bool>| {
+            let replied = async move { replied.expect("the history is not read here") };
+            futures::executor::block_on(super::report(&request, end, wait, replied))
+        };
         let nothing = report(&request, ended(), wait).expect_err("no result");
-        let unobserved = report(&request, silent(), wait);
-        let limit = report(&request, None, wait);
+        let unobserved = asked(silent(), None);
+        let limit = asked(None, None);
         let result = |id: &str, outcome: &str| {
             let failed = match outcome {
                 "failed" => r#", "failed_stage": "assignment""#,
@@ -2834,12 +3116,21 @@ mod tests {
         let other = report(&request, ended(), wait).expect_err("another's result");
         let other_unobserved = report(&request, silent(), wait);
         result("update-7", "completed");
-        let completed = report(&request, Some(Ok(())), wait);
-        // An update whose workflow failed behind a completed result of its own id, as where the
-        // reply ended at once at such a result that stood there, ends at 0 by the result.
-        let failed_workflow = report(&request, ended(), wait);
+        let completed = asked(Some(Ok(())), None);
+        let failed_workflow = asked(ended(), None).expect_err("a failed end");
+        let cancelled = asked(Some(Err(cancelled())), None).expect_err("a cancelled end");
+        let timed_out = Some(Err(WorkflowGetResultError::TimedOut));
+        let timed_out = asked(timed_out, None).expect_err("a timed-out end");
+        // As a termination whose details name a storage that this client does not have.
+        let details = temporalio_common::data_converters::PayloadConversionError::WrongEncoding;
+        let unread = Some(Err(WorkflowGetResultError::PayloadConversion(details)));
+        let unread = asked(unread, None).expect_err("an end with unread details");
+        assert!(unread.contains("not taken as this run's; "), "{unread}");
+        let untaken = [asked(silent(), Some(false)), asked(None, Some(false))];
+        let replied = [asked(silent(), Some(true)), asked(None, Some(true))];
         result("update-7", "failed");
-        let failed = report(&request, ended(), wait);
+        let failed = asked(Some(Ok(())), None);
+        let replied_failed = asked(None, Some(true));
         // `report` classifies `result.json` by its directory entry type even when the symlink
         // points to the request's own completed result.
         result("update-7", "completed");
@@ -2878,6 +3169,17 @@ mod tests {
              result need not stand there, and `factory-runtime record --request update-7 --out \
              <file>` shows what the update did";
         assert!(nothing.ends_with(told), "{nothing}");
+        let ended = format!(
+            "request update-7: ended, and the result of this id at {} is not taken as this run's\
+             {told}",
+            dir.join("result.json").display()
+        );
+        assert_eq!(failed_workflow, ended);
+        for (line, how) in [(cancelled, "cancelled"), (timed_out, "timed out")] {
+            let expected = ended.replace("failed: /r: File name too long", how);
+            assert_eq!(line, expected);
+            assert_eq!(super::failed("request", &line), ExitCode::from(3));
+        }
         assert!(
             other.contains("is the result of request update-8"),
             "{other}"
@@ -2887,19 +3189,63 @@ mod tests {
             limit,
             other_unobserved,
             completed,
-            failed_workflow,
             failed,
+            replied_failed,
         ];
-        let three = ExitCode::from(3);
-        let expected = [
-            three,
-            three,
-            three,
-            ExitCode::SUCCESS,
-            ExitCode::SUCCESS,
-            ExitCode::FAILURE,
-        ];
+        let (zero, one, three) = (ExitCode::SUCCESS, ExitCode::FAILURE, ExitCode::from(3));
+        let expected = [three, three, three, zero, one, one];
         assert_eq!(codes.map(Result::unwrap), expected);
+        assert_eq!(untaken.map(Result::unwrap), [three, three]);
+        assert_eq!(replied.map(Result::unwrap), [zero, zero]);
+    }
+
+    /// The one read of the update's history, over events written by hand: the reply's activity
+    /// counts as completed by its own name, at the schedule that the end names. Behind a history
+    /// whose last completed activity is another, a reply scheduled and not completed, a read that
+    /// fails and one with no word inside its bound, a made 50 milliseconds, it does not count.
+    /// Rejects a reply found by its place in the list, a completed activity of any name, a schedule
+    /// read as an end, and a read that holds `request` past its bound or fails it.
+    #[tokio::test]
+    async fn a_reply_counts_as_completed_by_its_own_end_in_the_history_alone() {
+        use temporalio_common::protos::temporal::api::common::v1::ActivityType;
+        use temporalio_common::protos::temporal::api::history::v1::{
+            ActivityTaskCompletedEventAttributes, ActivityTaskScheduledEventAttributes,
+        };
+        let event = |event_id, attributes| HistoryEvent {
+            event_id,
+            attributes: Some(attributes),
+            ..Default::default()
+        };
+        let scheduled = |id, name: &str| {
+            let of = ActivityTaskScheduledEventAttributes {
+                activity_type: Some(ActivityType { name: name.into() }),
+                ..Default::default()
+            };
+            event(id, Attributes::ActivityTaskScheduledEventAttributes(of))
+        };
+        let completed = |id, scheduled_event_id| {
+            let of = ActivityTaskCompletedEventAttributes {
+                scheduled_event_id,
+                ..Default::default()
+            };
+            event(id, Attributes::ActivityTaskCompletedEventAttributes(of))
+        };
+        let reply = ActivityDefinition::name(&Activities::reply);
+        let verify = ActivityDefinition::name(&Activities::verify);
+        let both = [scheduled(5, verify), scheduled(6, reply)];
+        let read = |end: Option<HistoryEvent>| {
+            let events = both.iter().cloned().chain(end).collect::<Vec<_>>();
+            replied(Duration::from_secs(5), async { Ok(events) })
+        };
+        assert!(read(Some(completed(9, 6))).await);
+        assert!(!read(Some(completed(9, 5))).await, "another's end");
+        assert!(!read(None).await, "a reply that is still tried");
+        let refused = tonic::Status::unavailable("the connection was reset");
+        let fails = async { Err(WorkflowInteractionError::Rpc(refused)) };
+        assert!(!replied(Duration::from_secs(5), fails).await, "no read");
+        let silent = replied(Duration::from_millis(50), std::future::pending());
+        let silent = tokio::time::timeout(Duration::from_secs(5), silent).await;
+        assert_eq!(silent.ok(), Some(false), "no word");
     }
 
     /// Behind an update that ended with no result, `request` names the request whose hold stands
@@ -2952,6 +3298,10 @@ mod tests {
     type Act = fn(&Path);
     thread_local!(static MEETS: Cell<Option<Act>> = const { Cell::new(None) });
     thread_local!(pub(super) static STAGED: Cell<Option<fs::Metadata>> = const { Cell::new(None) });
+    /// A step of a test's own, which takes the output's path.
+    type Step = Box<dyn FnOnce(&Path)>;
+
+    thread_local!(static STEP: Cell<Option<Step>> = const { Cell::new(None) });
 
     /// The usage names the limit of a run that the worker holds it to. Rejects a usage left at
     /// its old figure where the limit changes.
@@ -3711,6 +4061,34 @@ mod tests {
         assert_eq!(timed_out, line("timed out"));
     }
 
+    /// The guard of `record --out` over a request whose result is pending in `/proc`, a
+    /// directory whose file system does not support the call that reads the folding rule: a name
+    /// that differs from the result's by case alone is refused with the line that the two were
+    /// not compared, which names the directory; the result's own name is refused as the result;
+    /// and a name that differs by more than case passes. Each line by hand, up to the system's
+    /// error. Rejects a guard that takes a comparison that failed for another name, behind which
+    /// `record` writes at a name that can be the pending reply's (pull request 86, round C3).
+    #[test]
+    fn the_guard_refuses_a_name_equal_but_for_case_where_the_folding_rule_is_not_read() {
+        let text = r#"{"version": 0, "id": "update-7", "scope": "reports", "responsibility": "board",
+            "target": "board", "change": "Add a row", "duty_deadline_seconds": 5,
+            "deadline_seconds": 30, "result": "factory-runtime-pending.json"}"#;
+        let carried = serde_json::json!({ "path": "/proc/request.json", "text": text });
+        let request = Request::parse(serde_json::from_value(carried).unwrap()).unwrap();
+        let guarded = |out: &str| apart_from_result(&request, "update-7", Path::new(out));
+        let uncompared = guarded("/proc/Factory-Runtime-Pending.json").unwrap_err();
+        let line = "/proc/Factory-Runtime-Pending.json: not compared with the result: whether \
+                    /proc folds case is not told: ";
+        assert!(uncompared.starts_with(line), "{uncompared}");
+        let named = "/proc/factory-runtime-pending.json: --out names the result of request \
+                     update-7; no record was written; choose a separate output file";
+        assert_eq!(
+            guarded("/proc/factory-runtime-pending.json"),
+            Err(named.to_owned())
+        );
+        assert_eq!(guarded("/proc/factory-runtime-other.json"), Ok(()));
+    }
+
     /// The line behind a failed assignment, by hand, for a request that names its pair and for one
     /// that names none. A task that reads the holder's answer and then a transfer leaves that
     /// answer counted with no application started, so the line speaks of the application. Rejects
@@ -3776,7 +4154,10 @@ mod tests {
     /// The input of an update's start, written here by hand as one JSON object of `path` and
     /// `text`, gives the `result` of a request of the id, resolved against the directory of the
     /// file it was started from, and nothing for a request of another id, for bytes that are no
-    /// request file and for none.
+    /// request file and for none. The input of a resumed update's start, the object with the one
+    /// field `record`, gives the `result` of the request that the record carries, by the same
+    /// rule. Rejects a reader that takes a start from a request file alone, which names no path
+    /// for a duty that a resume took up.
     #[test]
     fn the_starts_input_gives_the_result_path_of_a_request_of_the_id() {
         let text = r#"{\"version\": 0, \"id\": \"an-id\", \"scope\": \"reports\", \"responsibility\": \"board\", \"target\": \"board\", \"change\": \"Add a row\", \"owner\": \"ada\", \"successor\": \"lin\", \"duty_deadline_seconds\": 5, \"deadline_seconds\": 30, \"result\": \"out/result.json\"}"#;
@@ -3787,6 +4168,16 @@ mod tests {
         let no_text = br#"{"path": "/first/request.json"}"#;
         assert_eq!(started_from(no_text, "an-id"), None);
         assert_eq!(started_from(b"", "an-id"), None);
+        let request = Request::parse(serde_json::from_str(&input).unwrap()).unwrap();
+        let record = Record::accept(request, UNIX_EPOCH + Duration::from_secs(1))
+            .expect("the acceptance reads")
+            .read_out();
+        let resumed = serde_json::json!({ "record": record }).to_string();
+        let read = |id| started_from(resumed.as_bytes(), id);
+        assert_eq!(read("an-id"), Some(PathBuf::from("/first/out/result.json")));
+        assert_eq!(read("another-id"), None);
+        let no_record = br#"{"record": "{}"}"#;
+        assert_eq!(started_from(no_record, "an-id"), None);
     }
 
     /// Of two questions asked at once, the one with no answer is passed over at the moment
@@ -4385,27 +4776,38 @@ mod tests {
         meeting("group", group, |_| (), 0o600);
     }
 
+    /// Runs the step a test set, once, behind the staging file's creation and ahead of its bits,
+    /// its text and its publication at `out`.
+    pub(super) fn staged(out: &Path) {
+        if let Some(step) = STEP.take() {
+            step(out);
+        }
+    }
+
+    /// Lays another call's record at `out`, at `mode`.
+    fn rival_at(out: &Path, mode: u32) {
+        fs::write(out, "another record\n").unwrap();
+        fs::set_permissions(out, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
     /// Where another call's record comes to stand at `out` between this call's lookup, which saw
     /// none, and its publication, the output keeps that first record's mode and holds this call's
     /// record whole: for a first record of mode 400, owner-only and narrower than any usual umask
     /// gives, and for one of mode 666, wider than any umask but 000 gives; with no such record, the
     /// mode is that of the request file the record names, set to 640 here by hand and holding the
-    /// record's `request.text`, less the umask's bits. Rejects a rename over the record that came
+    /// record's `request.text`, at umask 022 in a child. Rejects a rename over the record that came
     /// to stand, at this call's umask (round 2's panel finding C6), a new file at the umask's mode
     /// or at 600 whatever the request's (issue #83), and a lost link reported as success, which
     /// leaves the rival's record at the output (issue #124, part 4).
     #[test]
     fn replace_keeps_the_mode_of_a_record_that_came_to_stand_after_the_lookup() {
-        let base = std::path::absolute(std::env::temp_dir()).unwrap();
-        let root = base.join(format!("factory-runtime-race-{}", std::process::id()));
+        let name = "replace_keeps_the_mode_of_a_record_that_came_to_stand_after_the_lookup";
+        let Some(root) = child::body(module_path!(), name) else {
+            return;
+        };
         let (dir, request) = (root.join("out"), root.join("request.json"));
-        fs::create_dir(&root)
-            .and_then(|()| fs::create_dir(&dir))
-            .unwrap();
+        fs::create_dir(&dir).unwrap();
         let out = dir.join("record.json");
-        fs::write(&out, "").unwrap();
-        let umask = fs::metadata(&out).unwrap().mode() & 0o7777;
-        fs::remove_file(&out).unwrap();
         let said = "{\"id\": \"update-7\"}\n";
         fs::write(&request, said).unwrap();
         fs::set_permissions(&request, fs::Permissions::from_mode(0o640)).unwrap();
@@ -4414,16 +4816,14 @@ mod tests {
             serde_json::json!({ "request": { "path": request, "text": said } })
         );
         let found = [Some(0o400), Some(0o666), None].map(|mode| {
-            RIVAL.set(mode);
+            STEP.set(mode.map(|mode| Box::new(move |out: &Path| rival_at(out, mode)) as Step));
             replace(&out, OsStr::new("record.json"), Path::new("r"), &text).unwrap();
             let (meta, written) = (fs::metadata(&out).unwrap(), fs::read_to_string(&out));
             let count = fs::read_dir(&dir).unwrap().count();
             fs::remove_file(&out).unwrap();
             (meta.mode() & 0o7777, written.unwrap(), count)
         });
-        fs::remove_dir_all(&root).unwrap();
-        for ((mode, written, count), first) in found.into_iter().zip([0o400, 0o666, umask & 0o640])
-        {
+        for ((mode, written, count), first) in found.into_iter().zip([0o400, 0o666, 0o640]) {
             assert_eq!(mode, first);
             assert_eq!(written, text);
             assert_eq!(count, 1, "no staging file stays");
@@ -4431,28 +4831,35 @@ mod tests {
     }
 
     /// A new record whose text names no request file that an absolute path reaches with the
-    /// record's `request.text` in it is its owner's alone, 600 less the umask's bits, and holds the
-    /// text whole: for a relative path to a file of the working directory, the check's script at
-    /// 755, with its own bytes as the text; a device, `/dev/null`, with an empty text; a directory;
+    /// record's `request.text` in it is its owner's alone, 600 by hand at umask 022 in a child, and
+    /// holds the text whole: for a relative path to a file of the working directory, `script.sh`
+    /// at 755, with its own bytes as the text; a device, `/dev/null`, with an empty text; a
+    /// directory;
     /// a path to nothing; an empty regular file at 644 at an absolute path, with no text; a text
     /// with no path; and one that is no JSON. Rejects a mode taken from the working directory's
-    /// file or from an entry that is no regular file: the script and the directory give an owner's
-    /// execute bit at umask 022 and at 077 (the panel's C5 and C32), `/dev/null` 644 at 022; and a
-    /// missing text taken for an empty file's, 644 at 022 (issue #124, decision 1).
+    /// file or from an entry that is no regular file, 644 for the script (the panel's C5 and C32)
+    /// and for `/dev/null`, and a missing text taken for an empty file's, 644 (issue #124,
+    /// decision 1).
     #[test]
     fn a_new_record_is_its_owners_alone_where_its_text_names_no_request_file() {
-        let base = std::path::absolute(std::env::temp_dir()).unwrap();
-        let dir = base.join(format!("factory-runtime-none-{}", std::process::id()));
+        let name = "a_new_record_is_its_owners_alone_where_its_text_names_no_request_file";
+        let Some(dir) = child::body(module_path!(), name) else {
+            return;
+        };
         let (empty, out) = (dir.join("empty.json"), dir.join("out/record.json"));
-        fs::create_dir(&dir)
-            .and_then(|()| fs::create_dir(dir.join("out")))
+        let script = "#!/bin/sh\n";
+        fs::create_dir(dir.join("out"))
             .and_then(|()| fs::write(&empty, ""))
             .and_then(|()| fs::set_permissions(&empty, fs::Permissions::from_mode(0o644)))
+            .and_then(|()| fs::write(dir.join("script.sh"), script))
+            .and_then(|()| {
+                fs::set_permissions(dir.join("script.sh"), fs::Permissions::from_mode(0o755))
+            })
+            .and_then(|()| std::env::set_current_dir(&dir))
             .unwrap();
-        let script = fs::read_to_string("check.sh").unwrap();
         let empty = empty.to_str().unwrap();
         let named = [
-            ("check.sh", Some(script.as_str())),
+            ("script.sh", Some(script)),
             ("/dev/null", Some("")),
             ("/", Some("")),
             ("/no/such/request.json", Some("")),
@@ -4469,25 +4876,13 @@ mod tests {
             .iter()
             .map(String::as_str)
             .chain(["{}\n", "no JSON\n"]);
-        fs::write(&out, "").unwrap();
-        let umask = fs::metadata(&out).unwrap().mode() & 0o600;
-        let found: Vec<_> = texts
-            .map(|text| {
-                fs::remove_file(&out).unwrap();
-                replace(&out, OsStr::new("record.json"), Path::new("r"), text).unwrap();
-                let written = fs::read_to_string(&out).unwrap();
-                let mode = fs::metadata(&out).unwrap().mode() & 0o7777;
-                (
-                    text,
-                    written,
-                    mode,
-                    fs::read_dir(dir.join("out")).unwrap().count(),
-                )
-            })
-            .collect();
-        fs::remove_dir_all(&dir).unwrap();
-        for (text, written, mode, count) in found {
-            assert_eq!((written.as_str(), mode, count), (text, umask, 1));
+        for text in texts {
+            replace(&out, OsStr::new("record.json"), Path::new("r"), text).unwrap();
+            let written = fs::read_to_string(&out).unwrap();
+            let mode = fs::metadata(&out).unwrap().mode() & 0o7777;
+            let count = fs::read_dir(dir.join("out")).unwrap().count();
+            fs::remove_file(&out).unwrap();
+            assert_eq!((written.as_str(), mode, count), (text, 0o600, 1));
         }
     }
 
@@ -4501,28 +4896,11 @@ mod tests {
     /// alone, which leaves `Request::modes` at 644 and 755. The umask, 022, is set in a child.
     #[test]
     fn a_reused_request_path_lends_its_bits_to_no_older_record_or_entry() {
-        const CHILD: &str = "FACTORY_RUNTIME_REUSED_PATH";
-        let Some(dir) = std::env::var_os(CHILD) else {
-            let base = std::path::absolute(std::env::temp_dir()).unwrap();
-            let dir = base.join(format!("factory-runtime-reused-{}", std::process::id()));
-            fs::create_dir(&dir).unwrap();
-            let name = "tests::a_reused_request_path_lends_its_bits_to_no_older_record_or_entry";
-            let child = std::process::Command::new("sh")
-                .args(["-c", r#"umask 022 && exec "$@""#, "sh"])
-                .arg(std::env::current_exe().unwrap())
-                .args(["--exact", name])
-                .env(CHILD, &dir)
-                .output()
-                .unwrap();
-            fs::remove_dir_all(&dir).unwrap();
-            let printed = String::from_utf8_lossy(&child.stdout);
-            assert!(child.status.success(), "{printed}");
-            assert!(printed.contains("1 passed"), "{printed}");
+        let name = "a_reused_request_path_lends_its_bits_to_no_older_record_or_entry";
+        let Some(dir) = child::body(module_path!(), name) else {
             return;
         };
-        let (dir, mode) = (Path::new(&dir), |path| {
-            fs::metadata(path).unwrap().mode() & 0o7777
-        });
+        let mode = |path| fs::metadata(path).unwrap().mode() & 0o7777;
         let (path, out) = (dir.join("request.json"), dir.join("out/record.json"));
         fs::create_dir(dir.join("out")).unwrap();
         let accepted = r#"{"version": 0, "id": "update-7", "scope": "reports",
@@ -4570,13 +4948,40 @@ mod tests {
         let folded = staged.with_extension("TMP");
         let out = dir.join("record.json");
         for result in [&staged, &staged, &folded, &folded] {
-            WATCHED.set(Some(staged.clone()));
+            let watched = staged.clone();
+            STEP.set(Some(Box::new(move |_| {
+                assert!(!watched.exists(), "{} stands", watched.display());
+            })));
             replace(&out, OsStr::new("record.json"), result, "{}\n").unwrap();
         }
         fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// Files that stand at the first two staging names, the process's own, stay as they were, and
+    /// Where the result's final name is the first staging name in another ASCII letter case, which a
+    /// directory that folds case holds as one entry, no file stands at that staging name while the
+    /// record is linked at `out`, nor while it is renamed over the record that stands. It watches
+    /// the name that `publish` would take, so it holds on a directory that folds no case as well.
+    /// Rejects a staging name told from the result's by its exact bytes (issue #186).
+    #[test]
+    fn replace_stages_no_file_at_the_result_s_name_in_another_letter_case() {
+        let pid = std::process::id();
+        let dir = std::env::temp_dir().join(format!("factory-runtime-skip-case-{pid}"));
+        fs::create_dir(&dir).unwrap();
+        let result = dir.join(format!("RECORD.JSON.{pid}-0.TMP"));
+        let staged = dir.join(format!("record.json.{pid}-0.tmp"));
+        let out = dir.join("record.json");
+        for _ in 0..2 {
+            let watched = staged.clone();
+            STEP.set(Some(Box::new(move |_| {
+                assert!(!watched.exists(), "{} stands", watched.display());
+            })));
+            replace(&out, OsStr::new("record.json"), &result, "{}\n").unwrap();
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Files that stand at the first staging name and beside it, the process's own, stay as they
+    /// were, and
     /// the record replaces the file at `out`. Rejects a staging write that truncates or renames
     /// a file it did not create (panel finding C1).
     #[test]
@@ -4607,22 +5012,63 @@ mod tests {
         assert_eq!(count, 3, "the staging file of this call is gone");
     }
 
-    /// The record that replaces an owner-only file at `out` stays owner-only. Rejects a new file
+    /// The record that replaces an owner-only file at `out` stays owner-only, and so is its staging
+    /// file from its creation on, 600 by hand while it has no other bits yet. Rejects a new file
     /// left at the caller's umask, which no usual umask makes read-only for its owner alone
-    /// (panel finding C3).
+    /// (panel finding C3), and a staging file created at the umask's mode and narrowed behind it
+    /// (issue 65, round 2's C8).
     #[test]
     fn replace_keeps_the_permission_bits_of_the_file_it_replaces() {
-        let dir = std::env::temp_dir().join(format!("factory-runtime-mode-{}", std::process::id()));
+        let name = "replace_keeps_the_permission_bits_of_the_file_it_replaces";
+        let Some(dir) = child::body(module_path!(), name) else {
+            return;
+        };
+        let (out, request) = (dir.join("record.json"), dir.join("request.json"));
+        let said = "{\"id\": \"update-7\"}\n";
+        fs::write(&request, said).unwrap();
+        fs::set_permissions(&request, fs::Permissions::from_mode(0o644)).unwrap();
+        let text = serde_json::json!({ "request": { "path": request, "text": said } }).to_string();
+        fs::write(&out, "an earlier record\n").unwrap();
+        fs::set_permissions(&out, fs::Permissions::from_mode(0o400)).unwrap();
+        let staging = dir.join(format!("record.json.{}-0.tmp", std::process::id()));
+        STEP.set(Some(Box::new(move |_| {
+            let mode = fs::metadata(&staging).unwrap().mode() & 0o7777;
+            assert_eq!(mode, 0o600, "the staging file's mode at its creation");
+        })));
+        replace(&out, OsStr::new("record.json"), Path::new("r"), &text).unwrap();
+        let mode = fs::metadata(&out).unwrap().permissions().mode() & 0o7777;
+        let written = fs::read_to_string(&out).unwrap();
+        assert_eq!(written, text);
+        assert_eq!(mode, 0o400);
+    }
+
+    /// A rename that the file system refuses fails with the output's path, removes this call's
+    /// staging file and leaves the entry that stands: here a directory that takes the place of the
+    /// file at `out` behind the lookup, as no rename puts a file over one. Rejects a failed
+    /// rename reported as success, and one that leaves its staging file (issue 65, round 1's C5
+    /// and round 2's C7).
+    #[test]
+    fn replace_behind_a_refused_rename_leaves_no_staging_file_and_says_so() {
+        let root = std::env::temp_dir();
+        let dir = root.join(format!("factory-runtime-refused-{}", std::process::id()));
         fs::create_dir(&dir).unwrap();
         let out = dir.join("record.json");
         fs::write(&out, "an earlier record\n").unwrap();
-        fs::set_permissions(&out, fs::Permissions::from_mode(0o400)).unwrap();
-        replace(&out, OsStr::new("record.json"), Path::new(""), "{}\n").unwrap();
-        let mode = fs::metadata(&out).unwrap().permissions().mode() & 0o7777;
-        let written = fs::read_to_string(&out).unwrap();
+        STEP.set(Some(Box::new(|out: &Path| {
+            fs::remove_file(out).unwrap();
+            fs::create_dir(out).unwrap();
+            fs::write(out.join("kept"), "").unwrap();
+        })));
+        let refused = replace(&out, OsStr::new("record.json"), Path::new(""), "{}\n");
+        let count = fs::read_dir(&dir).unwrap().count();
+        let kept = out.join("kept").exists();
         fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(written, "{}\n");
-        assert_eq!(mode, 0o400);
+        let refused = refused.unwrap_err();
+        assert!(
+            refused.starts_with(&format!("{}: ", out.display())),
+            "{refused}"
+        );
+        assert_eq!((count, kept), (1, true));
     }
 
     /// A link at `out` to an owner-only record is replaced by a file of its target's bits, and
@@ -4768,7 +5214,11 @@ mod tests {
                 version: 1,
                 ended: Laying::Laid,
             };
-            let record = transition(Record::accept(request, UNIX_EPOCH), &laid, UNIX_EPOCH);
+            let record = transition(
+                Record::accept(request, UNIX_EPOCH).expect("the acceptance reads"),
+                &laid,
+                UNIX_EPOCH,
+            );
             let text = record.read_out();
             let result = record.request().result();
             replace(&out.join("r"), OsStr::new("r"), result, &text).unwrap();
