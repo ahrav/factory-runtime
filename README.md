@@ -1834,6 +1834,13 @@ INT, so such a script stops it with a TERM. The three plain checks run alone wit
     cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
     cargo test --workspace --all-features --locked
 
+Hosted CI runs all of this on each pull request and on each commit of `main`
+(`.github/workflows/checks.yml`). The three checks and `./check.sh cases` are together what
+`./check.sh` runs, and the workflow runs them as separate jobs at the same time. With the one word
+`cases` the command passes over the three plain checks and does the rest. The job `checks` passes only
+where every other job passed. `.github/merge.sh NUMBER` merges a pull request where that job and every
+other check on its exact head are green at that moment, and refuses any other.
+
 Among the plain tests, the walk of the update's two functions holds the model of the two
 transitions at every delivery, with its counts ("The two transitions" in
 [docs/VERIFICATION.md](docs/VERIFICATION.md)).
@@ -2032,8 +2039,8 @@ uses:
   there is no default: the earlier build is made where the variable names its commit, and the
   command gets its program. The word `stack` and `./bench.sh` make none.
 
-The platforms: Linux on arm64 or amd64; no run of the checks stands on amd64, as the notes and
-[docs/VERSIONS.md](docs/VERSIONS.md) have it.
+The platforms: Linux on arm64 or amd64. Hosted CI runs `./check.sh cases` on both and the three plain
+checks on arm64. The release v0.1.0 had no run on amd64, as its notes say.
 
 ## Releases
 
