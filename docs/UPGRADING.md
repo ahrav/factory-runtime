@@ -64,9 +64,11 @@ stands and a duty that moved stay as they are.
 The third break declared for the allocation is the field `ask_seconds` of each limits' entry, in both
 directions. A build with the field refuses a limits' text without it, and an earlier build one with
 it, so neither reads a change that the other took, in a run's history or in a record that a turn
-carried: such a run stands at version 0 with no limits, or its tasks fail. An allocation that a build
-without the field started is deleted ahead of the present build's stop, as above, and the file, with
-the field added, is the first change of the next build.
+carried: such a run stands at version 0 with no limits, or its tasks fail. The way across is the same
+in both directions: the factory stops the sessions that the allocation asked for and each caller of
+`allocate` and `answer --lead` with its retries, and the run is deleted ahead of the build's stop, as
+above. The first change under the other build names an `instructions` directory that holds no lead's
+files, since its leads are numbered from 1 again, with the field added, or taken out on the way back.
 
 A build with no allocation, as v0.1.0, does not know its workflow. Its worker takes no task of an
 allocation on the allocation's own queue. Where the run stands on the updates' queue of the earlier
