@@ -2,6 +2,7 @@
 //! the laying of a lead's instruction.
 
 use std::fs;
+use std::future::Future;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -48,26 +49,15 @@ impl LeadActivities {
 
 #[activities]
 impl LeadActivities {
-    /// Sends the move's transfer and returns its end, taken or refused. A move with no outcome,
-    /// also one whose sends and reads outlast the attempt's time, which are then dropped, reports
-    /// nothing: it waits until the SDK lets the attempt go, some seconds behind the
-    /// engine's end of it at its timeout, so the allocation sends the move again no sooner than
-    /// that timeout.
+    /// Sends the move's transfer and returns what [`reported`] gives for it, where the engine's end
+    /// of the attempt is the cancellation that the SDK hands the activity.
     #[activity]
     pub async fn transfer(
         self: Arc<Self>,
         ctx: ActivityContext,
         change: Move,
     ) -> Result<Ended, ActivityError> {
-        let sent = ::tokio::time::timeout(TRANSFER_TIMEOUT, (self.transfer)(change)).await;
-        match sent.unwrap_or(Ended::Unknown) {
-            Ended::Unknown => {
-                ctx.cancelled().await;
-                let none = ApplicationFailure::new("the move has no outcome");
-                Err(ActivityError::application(none))
-            }
-            ended => Ok(ended),
-        }
+        reported((self.transfer)(change), ctx.cancelled()).await
     }
 
     /// Lays a lead's instruction by [`laid`]. A system error is tried again, and an entry with
@@ -82,6 +72,26 @@ impl LeadActivities {
             ));
             classified(error)
         })
+    }
+}
+
+/// What an attempt reports of the transfer `sent`: its end, taken or refused. A move with no
+/// outcome, also one whose sends and reads outlast the attempt's time, which are then dropped,
+/// reports nothing: it waits for `let_go`, by which the SDK lets the attempt go some seconds behind
+/// the engine's end of it at its timeout, so the allocation sends the move again no sooner than
+/// that timeout.
+async fn reported(
+    sent: impl Future<Output = Ended>,
+    let_go: impl Future<Output = ()>,
+) -> Result<Ended, ActivityError> {
+    let sent = ::tokio::time::timeout(TRANSFER_TIMEOUT, sent).await;
+    match sent.unwrap_or(Ended::Unknown) {
+        Ended::Unknown => {
+            let_go.await;
+            let none = ApplicationFailure::new("the move has no outcome");
+            Err(ActivityError::application(none))
+        }
+        ended => Ok(ended),
     }
 }
 
@@ -121,6 +131,33 @@ fn laid(file: &Path, text: &str) -> Result<(), FormatError> {
 mod tests {
     use super::*;
     use crate::update::recorder;
+    use futures::future::{pending, ready};
+    use futures::FutureExt;
+
+    /// What an attempt reports, by hand from the issue of the moves (#111): a transfer that was
+    /// taken or refused at once; one of unknown end nothing while the engine holds the attempt,
+    /// and a failure once it lets the attempt go. Rejects an attempt that ends with its call where
+    /// that brought no outcome: the record then names the move again at once, and it is sent again
+    /// ahead of its attempt's 15 seconds, as often as its call fails.
+    #[test]
+    fn an_attempt_with_no_outcome_reports_nothing_until_the_engine_ends_it() {
+        let runtime = ::tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("a runtime");
+        let _timers = runtime.enter();
+        for ended in [Ended::Taken, Ended::Refused] {
+            let told = reported(ready(ended), pending()).now_or_never();
+            assert!(matches!(told, Some(Ok(told)) if told == ended), "{ended:?}");
+        }
+        let held = reported(ready(Ended::Unknown), pending()).now_or_never();
+        assert!(
+            held.is_none(),
+            "an attempt of unknown end reported ahead of its end"
+        );
+        let let_go = reported(ready(Ended::Unknown), ready(())).now_or_never();
+        assert!(matches!(let_go, Some(Err(_))), "the attempt did not fail");
+    }
 
     /// The laying makes `instructions`, `leads` and `leads/<k>`, syncs the directory of each name
     /// that it made ahead of the file's name, and lays the text; the same text again counts as
