@@ -47,6 +47,11 @@ const FIRST_PARENT: &str = "1111111111111111111111111111111111111111";
 const OTHER: &str = "2222222222222222222222222222222222222222";
 const NO_WORKER: &str = "0000000000000000000000000000000000000000";
 
+/// The stage's line that names its build, behind `check.sh: `, with `<commit>` in the place of
+/// the commit's id: the line that `docs/RELEASING.md` and `docs/UPGRADING.md` have a reader find
+/// in a run that crossed a pair of releases.
+const STAGE_LINE: &str = "the earlier build of <commit>, beside HEAD";
+
 /// The worlds' copies of check.sh wait this long for a stopped job ahead of its KILL, under the
 /// 30 s of the command itself, so that a `./check.sh` that runs these tests and is interrupted
 /// sees each world's cleanup end ahead of its own KILL.
@@ -1330,10 +1335,13 @@ fn the_outage_stage_runs_its_one_case_behind_the_ignored_tests_on_the_commands_c
 /// The two commands that `docs/RELEASING.md` and `docs/UPGRADING.md` give for a pair of releases,
 /// each a line of its own: the form that issue 262 states, with the base named, and behind it the
 /// case that the design note's D2 names for the kind, the replay's and then the rehearsal's; and
-/// each name is an ignored case of the stack's sources. Rejects a tree whose stack case bears
+/// each name is an ignored case of the stack's sources. Each document also quotes the stage's line
+/// that a run of either command must hold to count for the pair, as the command prints it. Rejects
+/// a tree whose stack case bears
 /// another name than the documents, a command with no `--ignored` or of another test binary, either
 /// of which runs no case and ends at status 0, one that names no base and so runs the head alone,
-/// and a document that gives one case twice.
+/// a document that gives one case twice, and one that quotes another line than the stage's, by
+/// which a reader would count a run that crossed the pair as one that compares nothing.
 #[test]
 fn the_documented_commands_of_a_pair_name_cases_of_the_stack() {
     let form = "FACTORY_RUNTIME_REPLAY_BASE=v<earlier version> ./check.sh cargo test --locked \
@@ -1351,6 +1359,10 @@ fn the_documented_commands_of_a_pair_name_cases_of_the_stack() {
             cases.map(|case| format!("{form} {case}")),
             "{document}"
         );
+        // The quote, whichever of its spaces ends a line of the document.
+        let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let quote = format!("`{STAGE_LINE}`");
+        assert!(words.contains(&quote), "{document}: no {quote}");
     }
     for name in cases {
         let (module, case) = name.split_once("::").expect("a module and its case");
@@ -2702,7 +2714,8 @@ fn a_command_given_runs_on_the_stack_in_the_place_of_the_ignored_tests_and_leave
 /// its repository holds no commit of that name, it refuses the variable, as with no command given.
 /// Rejects a stage that passes over the variable for a command, one that builds `HEAD^1` in its
 /// place, one whose program the command does not get, one that builds for a command in a second
-/// directory of the cache, and one that runs the command with no earlier build where the variable
+/// directory of the cache, one that names its build by another line than the documents quote, and
+/// one that runs the command with no earlier build where the variable
 /// is refused.
 #[test]
 fn a_command_given_gets_the_program_of_the_earlier_commit_that_the_variable_names() {
@@ -2719,6 +2732,10 @@ fn a_command_given_gets_the_program_of_the_earlier_commit_that_the_variable_name
     assert_eq!(run.status.code(), Some(0), "{}", run.output);
     assert_eq!(last_line(&run), "check.sh: passed");
     assert_eq!(recorded, Some(record), "{}", run.output);
+    // The line by which a reader tells that the run crossed the pair.
+    let stage = format!("check.sh: {}", STAGE_LINE.replace("<commit>", OTHER));
+    let crossed = run.output.lines().any(|line| line == stage);
+    assert!(crossed, "no line {stage}: {}", run.output);
     let built = format!("check.sh: the earlier build of {OTHER} took ");
     let named = run.output.lines().any(|line| line.starts_with(&built));
     assert!(named, "{}", run.output);
