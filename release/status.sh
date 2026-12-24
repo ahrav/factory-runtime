@@ -14,7 +14,8 @@
 # `Linux aarch64` or `Linux x86_64`; it is held to the record of each kind asked for. --ref names
 # another ref than refs/remotes/origin/main, in full, or short as the remote-tracking branch of that
 # name alone: origin/topic is refs/remotes/origin/topic.
-# Status 0: current. Status 1: at least one line `fault:`. Status 2: no check ran.
+# Status 0: current. Status 1: at least one line `fault:`. Status 2: no check ran to its end, no line
+# `result:` stands, and one line on the standard error says why.
 set -u
 LC_ALL=C
 export LC_ALL
@@ -55,11 +56,11 @@ case $version in
 esac
 is_id() { case $1 in *[!0-9a-f]*) false ;; *) [ ${#1} -eq 40 ] ;; esac; }
 is_id "$commit" || why "the commit is its full id of 40 lower-case hex digits, and not $commit"
-# Where no ref has a full name, git takes the name for the end of another ref's.
-standing() { git show-ref --verify --quiet "$1" 2>/dev/null; }
+# The id that the ref of this full name holds; by the name git could read a ref that ends in it.
+held() { git show-ref --verify --hash "$1" 2>/dev/null; }
 # By git's rules a tag or a local branch of a short name would stand for the branch as fetched.
 case $ref in refs/*) ;; *) ref=refs/remotes/$ref ;; esac
-standing "$ref" && view=$(git rev-parse --verify --quiet "$ref^{commit}" 2>/dev/null) ||
+looked=$(held "$ref") && view=$(git rev-parse --verify --quiet "$looked^{commit}" 2>/dev/null) ||
     why "no commit stands at $ref in this directory's repository"
 # A shallow clone's history ends at the commits that were fetched, and the commit at its end would
 # read as the landing of each file that an earlier one changed. Git older than 2.15 prints the
@@ -105,24 +106,33 @@ fault() { # <word> <what was read>
     printf '%s\n' "fault: $1: $2"
     case " $faults " in *" $1 "*) ;; *) faults="$faults $1" ;; esac
 }
-# The committer's date, in UTC, and the committer of a commit; and of the landing of a file, the
-# commit on the view's first-parent line that last changed it.
-committed() {
-    TZ=UTC git rev-list -1 --date=format-local:%Y-%m-%dT%H:%M:%SZ --format='%cd by %cn' "$@" \
-        2>/dev/null | sed 1d
+# Reads into `instant` the committer's date, in UTC, and the committer of a commit; and of the
+# landing of a file, the commit on the view's first-parent line that last changed it. The commit
+# stands, and a file that stands at the view has a landing: a read that gives none has failed, as
+# where the clone lacks an object, and the check ends there, which it could not do from inside a
+# substitution. Git reads a commit with no time or no zone at status 0 and gives no date, and for a
+# time past its range the first second of 1970: neither is a date that the history holds.
+committed() { # <what is dated> <the commit, as git's arguments>...
+    dated=$1
+    shift
+    instant=$(TZ=UTC git rev-list -1 --date=format-local:%Y-%m-%dT%H:%M:%SZ \
+        --format='%cd by %cn' "$@" 2>/dev/null) || instant=''
+    instant=${instant#*"$NEWLINE"}
+    case $instant in
+    '' | [!0-9]* | 1970-01-01T00:00:00Z*)
+        why "the history that this clone holds does not read, and does not date $dated"
+        ;;
+    esac
 }
-landing() { committed --first-parent "$view" -- ":/$1"; }
-# Git stores a link's target as a blob, so only the entry's mode shows a regular file.
-is_file() { case $(git ls-tree --full-tree "$view" -- "$1" 2>/dev/null) in 100*) ;; *) false ;; esac; }
-# Whether a record made at <commit> was made at the pin: at the pin itself or, as the cut has the
-# records of a release after v0.1.0, at an ancestor of it whose tree differs from the pin's by
-# files of the release's own records alone.
-at_pin() { # <commit>
-    [ "$1" = "$commit" ] || {
-        git merge-base --is-ancestor "$1" "$commit" 2>/dev/null &&
-            git diff-tree --quiet -r "$1" "$commit" -- ":(top)" \
-                ":(top,exclude)release/evidence/v$version/" 2>/dev/null
-    }
+landing() { committed "the landing of $1" --first-parent "$view" -- ":/$1"; }
+# Reads into `text` a file that stands at the view, and ends above 0 where none does. Git stores a
+# link's target as a blob, so only the entry's mode shows a regular file. A listing that fails is none
+# that lacks the entry: the check ends there, as at an instant.
+read_file() { # <path>
+    text=''
+    entry=$(git ls-tree --full-tree "$view" -- "$1" 2>/dev/null) ||
+        why "the history that this clone holds does not read, and does not list $1"
+    case $entry in 100*) text=$(git cat-file blob "$view:$1" 2>/dev/null) ;; *) false ;; esac
 }
 # Prints the one row of the table on the input whose cells <a> and <b> are <the two cells>, a tab
 # between. It ends at 1 where no row is, at 2 where several are, and at 3 where the row has not
@@ -192,11 +202,13 @@ stated_failures() {
         }'
 }
 
-printf '%s\n' "view: $view, the commit at $ref, committed $(committed "$view")"
+committed "the view, $view" "$view"
+printf '%s\n' "view: $view, the commit at $ref, committed $instant"
 
-# Is this the release I pinned.
-if standing "refs/tags/v$version" &&
-    tagged=$(git rev-parse --verify --quiet "refs/tags/v$version^{tag}^{commit}" 2>/dev/null); then
+# Is this the release I pinned. Where the view is the release's own tag, one look at it serves both.
+tag=refs/tags/v$version
+if { [ "$ref" = "$tag" ] || looked=$(held "$tag"); } &&
+    tagged=$(git rev-parse --verify --quiet "$looked^{tag}^{commit}" 2>/dev/null); then
     if [ "$tagged" = "$commit" ]; then
         echo "release: the tag v$version names the pinned commit $commit"
     else
@@ -230,22 +242,24 @@ $found
 ROW
     [ "$stated_commit" = "$commit" ] ||
         fault mismatched "$STATUS names $stated_commit for $2, and the pin is $commit"
+    landing "$STATUS"
     case $1:$state in
     release:current)
         limits=''
         [ "$issues" = - ] || limits=" its limits stand in $issues;"
-        printf '%s\n' "status: current;$limits the table last changed $(landing "$STATUS")"
+        printf '%s\n' "status: current;$limits the table last changed $instant"
         ;;
-    *) fault withdrawn "$2, by $issues; by the date its commit states, no later than the table's last change, $(landing "$STATUS")" ;;
+    *) fault withdrawn "$2, by $issues; by the date its commit states, no later than the table's last change, $instant" ;;
     esac
 }
-if ! table=$(is_file "$STATUS" && git cat-file blob "$view:$STATUS" 2>/dev/null); then
+if ! read_file "$STATUS"; then
     fault missing "$STATUS does not stand at the view as a file"
-elif [ "${table%%"$NEWLINE"*}" != "$NAMES" ]; then
+    table=''
+elif [ "${text%%"$NEWLINE"*}" != "$NAMES" ]; then
     fault missing "the first line of $STATUS is not its columns' names"
     table=''
 else
-    table=$(printf '%s\n' "$table" | formed) || fault missing "a row of $STATUS breaks the table's form"
+    table=$(printf '%s\n' "$text" | formed) || fault missing "a row of $STATUS breaks the table's form"
     stated release "the release v$version"
 fi
 
@@ -254,7 +268,8 @@ fi
 # which two commits was it run: no earlier than the commit it names and no later than its landing,
 # by the dates that the two commits state.
 file=release/evidence/v$version/records.tsv
-records=$(is_file "$file" && git cat-file blob "$view:$file" 2>/dev/null)
+read_file "$file" || text=''
+records=$text
 case ${records%%"$NEWLINE"*} in "$RECORD_NAMES" | "$RECORD_NAMES$(printf '\r')") ;; *) records='' ;; esac
 [ $# -gt 0 ] || [ -z "$platform" ] ||
     printf '%s\n' "platform: $platform, compared with no record: no kind is asked for"
@@ -275,10 +290,11 @@ ROW
         ;;
     esac
     file=release/evidence/v$version/$file
-    if ! record=$(is_file "$file" && git cat-file blob "$view:$file" 2>/dev/null); then
+    if ! read_file "$file"; then
         fault missing "the record of $kind, $file, does not stand at the view as a file"
         continue
     fi
+    record=$text
     # The cell reaches git as an argument, and one of another form can read there as an option.
     if ! is_id "$made_at"; then
         fault missing "the row of $kind of v$version names $made_at, which is no full commit id"
@@ -289,12 +305,15 @@ ROW
         fault missing "the record of $kind names $made_at, which is no commit of this clone"
         continue
     fi
-    ran=$(committed "$made_at") landed=$(landing "$file")
+    committed "the commit that the record of $kind names, $made_at" "$made_at"
+    ran=$instant
+    landing "$file"
+    landed=$instant
     window="by the dates its commits state, its run is no older than its commit, $ran, and no younger than its landing, $landed"
     ! awk 'BEGIN { exit !(ARGV[1] < ARGV[2]) }' "${landed%% *}" "${ran%% *}" ||
         window="the dates its commits state bound no run: its landing, $landed, is dated ahead of its commit, $ran"
     printf '%s\n' "$kind: $file, on $made_on; $window"
-    at_pin "$made_at" ||
+    [ "$made_at" = "$commit" ] ||
         fault mismatched "the record of $kind was made at $made_at, and the pin is $commit"
     [ -z "$platform" ] || [ "$made_on" = "$platform" ] ||
         fault mismatched "the record of $kind was made on $made_on, and the target is $platform"
