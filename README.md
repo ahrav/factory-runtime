@@ -1810,8 +1810,8 @@ uses:
   that names no commit fails the command.
 
 It and `./bench.sh` read no `CDPATH` and no `TAR_OPTIONS` of the caller's environment, and
-archive a commit by no attributes file of the caller's git configuration or of the system's: each
-works in the tree that holds it, and ends where a laid tree would lack a path of its commit.
+archive a commit by no attributes file of the caller's git configuration or of the system's; each
+ends where a tree that it lays would lack a path of its commit.
 
 The platforms: Linux on arm64 or amd64; no run of the checks stands on amd64, as the notes and
 [docs/VERSIONS.md](docs/VERSIONS.md) have it.
