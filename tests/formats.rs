@@ -2874,6 +2874,26 @@ fn a_holders_file_outside_the_rules_is_refused_by_the_field_name() {
     Holders::read(&dir.write("holders.json", &names)).expect("names of 200 bytes");
 }
 
+/// Group 2: the bound of a holders file, 1,048,576 bytes: an object grown with blank space to the
+/// bound reads, and the same object one byte above it is refused by `text` with the bound, where
+/// its text alone would read. Rejects a file read whole whatever its length.
+#[test]
+fn a_holders_file_at_the_bound_reads_and_one_a_byte_above_it_is_refused() {
+    let dir = TempDir::new();
+    let read = |len: usize| {
+        let text = format!("{HOLDERS}{}", " ".repeat(len - HOLDERS.len()));
+        Holders::parse(text.as_bytes()).expect("the text alone reads");
+        Holders::read(&dir.write("holders.json", &text))
+    };
+    let holders = read(1_048_576).expect("a file at the bound reads");
+    assert!(holders.holding("reports", "weekly-board").is_some());
+    let error = read(1_048_577).expect_err("a file one byte above the bound");
+    assert_eq!(
+        error.to_string(),
+        "field `text`: expected at most 1048576 bytes, found more"
+    );
+}
+
 /// A key of a limits' file with its limits.
 type Keyed = ((&'static str, &'static str), Limit);
 

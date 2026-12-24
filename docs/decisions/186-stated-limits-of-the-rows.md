@@ -13,10 +13,6 @@ Of the commands and the reader:
 - Issue 36 r1 C17: the check of a request's paths resolves each prefix of a
   path that does not stand in turn: of its `target` and of the directory of its
   `result`, which the text's bound of 196,608 bytes alone bounds.
-- Issue 65 r1 C4 and r2 C2, and the check of C1's repair on a longer staging
-  name: the staging name adds the process id, a count and `.tmp` to the output's
-  name, so an `--out` whose name nears the file system's 255 bytes ends
-  `record` at status 1 with that name and nothing written.
 - Issue 65, the inline review's finding 5: `--out /dev/stdout` over an output
   redirected to a regular file names a link, which a caller with the right to
   write in that directory replaces with the record's file, at status 0, while the
@@ -75,7 +71,9 @@ issue closes. The further rows that hold are the tests' strength, style,
 refactors and costs, which bind no later change; pull request 222 names each.
 Five of the limits that the ticket lists for pull request 92 hold no
 longer, since unit (a)'s cases set their umask in a child: round C27, first run
-C7, second run C3 and C8, and the half of C14 on a link.
+C7, second run C3 and C8, and the half of C14 on a link. The limit of issue 65
+r1 C4 and r2 C2, an `--out` whose staging name would pass 255 bytes, holds no
+longer either, since pull request 251 cuts that name.
 
 **What would change it:** a caller whom another of them gives a wrong result, or a
 change of the place that a limit names, which takes the limit with it.
