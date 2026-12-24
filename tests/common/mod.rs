@@ -136,21 +136,27 @@ pub fn example(name: &str) -> PathBuf {
 }
 
 /// Lists of mounts written by hand in the form of the kernel's list of a process's mounts, whose
-/// fifth field is the mount point, with a blank written `\040`, each with the directory below
-/// `base` it is read for and whether it names a mount point there or below. `base` holds no byte
+/// fifth field is the mount point, with a blank written `\040`, each with the directory
+/// it is read for and whether it names a mount point there or below, or `None` where the list
+/// does not read: one with no line, and one whose line is cut ahead of its mount point. The last
+/// is read for the root, with a mount below it and no line of the root. `base` holds no byte
 /// that the list escapes.
 #[allow(dead_code)]
-pub fn mount_lists(base: &str) -> [(String, String, bool); 6] {
+pub fn mount_lists(base: &str) -> [(String, String, Option<bool>); 9] {
     const ROOT_MOUNT: &str = "22 1 259:1 / / rw,relatime shared:1 - ext4 /dev/root rw\n";
     assert!(!base.contains([' ', '\t', '\n', '\\']), "{base}");
-    let at = |point: &str| format!("{ROOT_MOUNT}36 22 0:40 / {base}/{point} rw - tmpfs t rw\n");
+    let below = |point: &str| format!("36 22 0:40 / {base}/{point} rw - tmpfs t rw\n");
+    let at = |point: &str| format!("{ROOT_MOUNT}{}", below(point));
     let dir = format!("{base}/d");
     [
-        (dir.clone(), at("d"), true),
-        (dir.clone(), at("d/m"), true),
-        (dir.clone(), at("dx"), false),
-        (format!("{base}/a b"), at("a\\040b/m"), true),
-        (format!("{base}/replay"), at("replay/target"), true),
-        (dir, ROOT_MOUNT.to_owned(), false),
+        (dir.clone(), at("d"), Some(true)),
+        (dir.clone(), at("d/m"), Some(true)),
+        (dir.clone(), at("dx"), Some(false)),
+        (format!("{base}/a b"), at("a\\040b/m"), Some(true)),
+        (format!("{base}/replay"), at("replay/target"), Some(true)),
+        (dir.clone(), ROOT_MOUNT.to_owned(), Some(false)),
+        (dir.clone(), String::new(), None),
+        (dir, format!("{ROOT_MOUNT}36 22 0:40 /\n"), None),
+        ("/".to_owned(), below("d"), Some(true)),
     ]
 }

@@ -3079,9 +3079,15 @@ fn the_teardown_reads_a_list_of_mounts_as_naming_one_at_the_directory_or_below_i
         shell.status().expect("bash runs").code()
     };
     let lists = common::mount_lists(base.to_str().expect("a path in UTF-8"));
+    // A list clears a directory, at status 0, only where it reads and names no mount there: a
+    // list with no line, one whose line is cut ahead of its mount point, and a mount below the
+    // root in a list with no line of the root give status 1 each. Rejects a reading that takes a
+    // list it could not read as one with no mount, and one that looks below the root for a name
+    // of two slashes.
     for (at, list, named) in &lists {
         fs::create_dir_all(at).expect("the directory");
-        assert_eq!(named_as(at, list), Some(*named as i32), "{at} in\n{list}");
+        let status = (*named != Some(false)) as i32;
+        assert_eq!(named_as(at, list), Some(status), "{at} in\n{list:?}");
     }
     let (at, list) = (format!("/{}", lists[1].0), &lists[1].1);
     assert_eq!(named_as(&at, list), Some(1), "{at} in\n{list}");
@@ -3093,16 +3099,6 @@ fn the_teardown_reads_a_list_of_mounts_as_naming_one_at_the_directory_or_below_i
         fs::create_dir_all(&at).expect("the directory");
         assert_eq!(named_as(&at, list), Some(1), "{at:?} in\n{list}");
     }
-    // A list with no line, and one whose line is cut ahead of its mount point, name no mount and
-    // clear no directory: by hand, status 1 each. Rejects a reading that takes a list it could not
-    // read as one with no mount.
-    for list in ["", "36 22 0:40 /\n"] {
-        assert_eq!(named_as(&lists[0].0, list), Some(1), "{list:?}");
-    }
-    // A mount below the root, in a list with no line of the root: by hand, status 1 for the root.
-    // Rejects a reading that looks below the root for a name of two slashes.
-    let below = lists[0].1.replace(" / / ", " / /x ");
-    assert_eq!(named_as("/", &below), Some(1), "the root in\n{below}");
 }
 
 /// The same function under a locale of UTF-8, which the script hands it from its caller, over a

@@ -4959,12 +4959,15 @@ fn a_work_directory_that_was_not_removed_is_a_fault_of_the_run() {
 
 /// The drop's reading of the list of mounts, over the lists of `common::mount_lists`, which run
 /// on every host. Rejects a reading that takes every list as naming none, one that takes a sibling
-/// whose name starts with the directory's as below it, and one that compares the path unescaped.
+/// whose name starts with the directory's as below it, one that compares the path unescaped, one
+/// that takes a list with no line or with a line cut ahead of its mount point as naming none,
+/// under which the drop removes a directory whose mounts it did not read, and one that looks below
+/// the root for a name of two slashes.
 #[test]
 fn the_drop_reads_a_list_of_mounts_as_naming_one_at_the_directory_or_below_it() {
     for (dir, list, named) in common::mount_lists("/run/work") {
         let read = drive::names_a_mount(Path::new(&dir), &list);
-        assert_eq!(read, named, "{dir} in\n{list}");
+        assert_eq!(read.ok(), named, "{dir} in\n{list:?}");
     }
 }
 
