@@ -4128,15 +4128,15 @@ fn bench_sh_lays_and_builds_a_tree_by_no_option_of_the_callers_environment() {
 /// `benches/workload`, `build.rs` and a file whose name is `build.rs`, a line feed and `build.rs`,
 /// of one line each, and its head holds one path more. The caller's configuration, the file
 /// `.gitconfig` of its home, names an attributes file of the one line `build.rs export-ignore`
-/// and sets `core.autocrlf`, and the caller's `GIT_DIR` names another repository, whose head
-/// holds a workload as well. By hand: the tree under the base's id holds `build.rs` with its line
+/// and sets `core.autocrlf`, and the caller's `GIT_DIR` names another repository of two commits,
+/// each with a workload. By hand: the tree under the base's id holds `build.rs` with its line
 /// feed, and `check.sh` is handed that id. Then, with an empty cache, the clone's own attributes
 /// file leaves the path of two lines out. By hand: the script ends at 1 by that path, its line
 /// feed written `?`, builds nothing, hands nothing on and leaves no tree under the base's id.
 /// Rejects a script whose `git archive` reads the caller's attributes file or converts line ends,
 /// one that reads the revision in the caller's repository or lists another commit's paths, and
-/// one that lays a tree which lacks a path, also where it reads the paths by lines, in which the
-/// path left out equals two others.
+/// one that lays a tree which lacks a path, also where it reads the paths by lines, in which each
+/// line of the path left out is another path's name.
 #[test]
 fn bench_sh_lays_a_tree_by_nothing_of_the_callers_git_configuration() {
     let bench = Bench::new("");
@@ -4165,10 +4165,10 @@ fn bench_sh_lays_a_tree_by_nothing_of_the_callers_git_configuration() {
         git(dir, &["init", "--quiet"]);
         git(dir, &["add", "--all"]);
         git(dir, &["commit", "--quiet", "-m", "a base"]);
+        fs::write(dir.join("later"), "").expect("a path of the head alone");
+        git(dir, &["add", "--all"]);
+        git(dir, &["commit", "--quiet", "-m", "a head"]);
     }
-    fs::write(tree.join("later"), "").expect("a path of the head alone");
-    git(&tree, &["add", "--all"]);
-    git(&tree, &["commit", "--quiet", "-m", "the head"]);
     let text = |name: &str| at.join(name).to_str().expect("a path of text").to_owned();
     let (file, named, xdg) = (text(".gitconfig"), text("attributes"), at.join("xdg"));
     let set_to = |key: &str, value: &str| git(&tree, &["config", "--file", &file, key, value]);
