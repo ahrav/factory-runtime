@@ -213,7 +213,18 @@ version_of() { # <instruction>
     sed -n 's/^- authority: \([1-9][0-9]\{0,17\}\)$/\1/p' "$1"
 }
 
-# The answer line that ends an instruction.
+# The authority version that a notice says the duty moved to.
+moved_to() { # <notice>
+    sed -n 's/^- moved to version: \([1-9][0-9]\{0,17\}\)$/\1/p' "$1"
+}
+
+# Whether a file at a former holder's name is the notice that the runtime leaves there, by the first
+# line that part 4 of the contract gives it.
+is_notice() { # <file>
+    [ -n "$(sed -n '1s/^# Assignment moved on$/&/p' "$1")" ]
+}
+
+# The answer line of an instruction.
 answer_line() { # <id> <holder> <n>
     printf 'factory-runtime answer --request %s --as %s --authority %s\n' "$1" "$2" "$3"
 }
@@ -286,8 +297,14 @@ lay() { # <instruction> <file>
 
 deliver() { # <profile> <id>
     open_request "$1" "$2"
-    pair=$(jq -r '@sh "owner=\(.owner) successor=\(.successor)"' "$home/request.json") ||
-        refuse "$home/request.json cannot be read"
+    # jq quotes a text for the shell as one word and a list as one word each member, so the two
+    # are held to names, as `start` writes them, ahead of the eval and of every path they are a
+    # part of, and no word of a request's file runs.
+    pair=$(jq -rs 'def name: type == "string" and (length | . > 0 and . < 201) and explode
+            - ("-0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz" | explode) == [];
+        select(length == 1) | .[0] | objects | select([.owner, .successor] | all(name))
+        | @sh "owner=\(.owner) successor=\(.successor)"' "$home/request.json") && [ -n "$pair" ] ||
+        refuse "$home/request.json cannot be read, or holds no one JSON object whose owner and successor are names of 1 to 200 ASCII letters, digits, - and _"
     eval "$pair"
     # The copies come ahead of the listing, so a copy that a later version overtook is not carried.
     for holder in "$owner" "$successor"; do
@@ -296,9 +313,13 @@ deliver() { # <profile> <id>
             refuse "the instruction of $holder cannot be copied"
     done
     highest=0
+    # A notice, whose form part 4 of the contract states, counts by the version it names: a copy of
+    # a former holder's instruction taken a moment ahead of the notice that replaces it is below
+    # that version and is not carried, also while the next holder's instruction is not laid yet.
     for instruction in "$home/run/assignments/"*"/$id.md"; do
         [ -f "$instruction" ] || continue
         n=$(version_of "$instruction") || n=''
+        [ -n "$n" ] || ! is_notice "$instruction" || n=$(moved_to "$instruction") || n=''
         case $n in '' | *[!0-9]*) refuse "$instruction states no one authority; nothing of $id is delivered" ;; esac
         [ "$n" -le $highest ] || highest=$n
     done
