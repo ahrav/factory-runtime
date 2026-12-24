@@ -38,8 +38,10 @@ linked it into place (the file's change time), in the owner's name and, behind a
 the successor's. The notice that the runtime puts in the place of a former holder's instruction
 (part 4 of [the contract's document](contract/v0.md)) is no instruction's appearance and is owed no
 answer. An answer that does not go is a fault of the run, whatever became of its
-update, unless the server refused it because the update's workflow had closed ahead of it; the
-run joins every answer it sent ahead of its line. Requests and answers go by the library calls
+update, unless the server refused it as sent to no open workflow and the update's history, read
+behind the refusal, records its workflow's close; an instruction that stands at its name and does
+not read is a fault as well. The run joins every answer that the owner has decided on ahead of
+its line. Requests and answers go by the library calls
 behind `request` and `answer` on one client. No agent and no model is called. A run works in a
 directory of its own under the scratch directory of `./check.sh`, which the teardown removes.
 Behind each worker's end the teardown stops every process of the run that outlived it, with the
@@ -71,6 +73,10 @@ or sets another.
   acceptance.
 - The files' tick: 10 ms, the most a file's change time stands ahead of the wall clock at the
   change, on a kernel of 100 ticks a second, the slowest that Linux offers on arm64 and amd64.
+- The kill's bound: 1 ms, on the monotonic clock, between the readings of the clocks on either
+  side of the recovery's kill.
+- The meter's bound: 50 ms, the most that the first reading of a window's CPU time takes, and the
+  most that the last returns behind the window's end.
 - The idle window, `--seconds` of `idle`: 60 seconds from the instruction's appearance.
 - The recovery's rate, `--rate` of `recovery`: 8 updates a second.
 - The recovery's window, `--seconds` of `recovery`: 10 seconds.
@@ -84,15 +90,24 @@ or sets another.
 - **`idle`**, the cost of one campaign at rest: the stack and one worker with one update open
   and unanswered, its deadlines the window behind the example's, read over the window from its
   instruction's appearance. The owner is held over the window; at its end the owner answers,
-  and the run ends as any run does.
+  and the run ends as any run does. The window's end, with the meter's bound behind it, must
+  stand ahead of each of the request's two deadlines counted from its acceptance, else the run
+  is invalid.
 - **`recovery`**: the arrivals at the recovery's rate over its window. At the window's end the
-  owner holds its answers until the history of every update records its reply's completion, or
-  its instruction's with no answer sent and that answer due by the owner's rule, its
-  instruction standing the owner's delay behind its appearance, so every update open at the kill
-  is open in its assignment, no activity is open on the worker, and the owner answers every one
-  of them in its first pass behind the kill, which so falls up to the owner's delay behind the
-  window's end; then the worker is killed by its process id, the next one starts at once, and
-  the owner answers again. The run reads the times from
+  owner holds its answers until one pass over every update's history finds no activity open in
+  it, and its reply's completion, or its instruction's with no answer sent and that answer due by
+  the owner's rule, its instruction standing the owner's delay behind its appearance, so every
+  update open at the kill is open in its assignment, no activity is open on the worker, and the
+  owner answers every one of them in its first pass behind the kill; then the worker is killed
+  by its process id, the next one starts at once, and the owner answers again.
+  So the kill falls no earlier than the owner's delay behind the appearance of the instruction of
+  each update open at it, and stands behind each start's reply and behind the settle's own
+  passes. These definitions state no bound from the window's end to the kill; a settle
+  that has not passed by the grace's end leaves the run with no line. The clocks are read on
+  either side of the kill, with the worker read running between the two; the kill's moment is
+  the later reading of the wall clock, and a run whose signal does not go, or whose two readings
+  stand further apart on the monotonic clock than the kill's bound, is invalid. The run reads the
+  times from
   the kill to the first workflow task started behind it that a worker completed, as the
   update's history names it by its start, and to the last result of the updates open at the
   kill, each of which must end `completed` with its line once. A task the server handed to the
@@ -113,11 +128,17 @@ or sets another.
   kill by more than the files' tick, since that update had ended by then; one ahead by no more
   reads as at the kill, which is read on the clock itself where a file's change time is read on
   the kernel's coarse one. So is a run whose worker had ended
-  ahead of its kill, or ended by another cause than the kill, and one in which the history of
-  any update, one with its reply or its result as well, shows an activity open at the kill: a
-  retried activity counts open until the start-to-close timeout behind its last attempt's
-  start, since the history records no earlier attempt and the worker stops each at that
-  timeout. So is a run in which an answer owed to an update open at the kill came due behind
+  ahead of its kill, or ended by anything but the signal KILL, or left behind its end a command
+  that ran under it at the kill, where a process that an ended command had left to the run by then
+  does not count, and one in which the history of any update, one with its reply or its
+  result as well, shows an activity open at the kill: scheduled by the later of the kill's two
+  readings and not ended by the earlier. An activity with a started attempt that was retried, or
+  that the server timed out, counts open until the start-to-close timeout behind its last
+  attempt's start, since the history records no earlier attempt, and the server's timeout does
+  not tell that the attempt's command ended; an attempt that the worker reported failed or
+  cancelled has ended, and an activity that ends with no attempt's start recorded ends by that
+  event, since the runtime retries only a resolution, a laying and a reply, which start no
+  command, so what an earlier attempt still runs ends with its worker. So is a run in which an answer owed to an update open at the kill came due behind
   the kill by the owner's rule, as an instruction a handoff lays behind the settle's reading
   does. So the two times hold no wait for an activity that the killed worker had in its hands: an
   open laying, reply, install, application or read ends at its heartbeat timeout behind the kill,
@@ -170,11 +191,17 @@ that fires or an activity scheduled inside the idle window, as a duty deadline s
 instruction's latency gives, makes the run invalid; the owner's assignment, which laid the
 instruction, is ahead of the window whatever its stamp reads, since a file's change time is the
 kernel's coarse clock and can stand up to a tick ahead of the server's stamp of it.
+The meter's bound holds the time of the readings at both ends of a window: the first takes no
+longer, and the lead of `load` to its first arrival follows it; the last returns no further
+behind the window's end, in `load` the meter's own sight of the last result; else the run is
+invalid.
 Each reading of it comes from a census of `/proc` that the census behind it agrees with, each
-member standing in both with the same time of its reaped children, so a process reaped while
-the census reads is counted once; where no pair agrees within 100 censuses the run has no
-figure. Memory is the peak of the group's summed proportional set size, sampled each second,
-every member's read: a member whose record does not read leaves the run with no figure. A child
+group of the same members in both, each member under the same parent with the same time of its
+reaped children, so a process reaped while the census reads is counted once; where no pair
+agrees within 100 censuses the run has no figure. Memory is the peak of the group's summed
+proportional set size, sampled each second, every member's read: a member whose record does not
+read, or is not there while the process stands, leaves the run with no figure, and one that has
+ended counts none. A child
 of the worker that has not yet executed its program, which shares the worker's address space
 until then, is not counted in a memory sample. One stack
 serves every run of a command, so a report states the order of its runs.

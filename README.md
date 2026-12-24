@@ -1,7 +1,7 @@
 # factory-runtime
 
 factory-runtime is a portable runtime for a software factory. Its aim is the orchestration,
-scaling and durability that the factory's work runs on; the tree holds today one dashboard update
+scaling and durability that the factory's work runs on; the tree holds today one update of a target
 on a local stack and no scaling, and "What stands today" names what the tree holds.
 The project is under construction: its crate holds
 the parts of the runtime built so far, and each release is cut as
@@ -9,7 +9,7 @@ the parts of the runtime built so far, and each release is cut as
 
 ## What stands today
 
-The tree holds these parts of the runtime: the seven commands of one dashboard update with its
+The tree holds these parts of the runtime: the seven commands of one update of a target with its
 record, its transfer, and its checkpoint's export and reader, the two commands of a namespace's
 allocation, the read of a namespace's open updates, the request, result, record, holders and
 limits' files, the checkpoint's layout, the
@@ -20,7 +20,7 @@ checkpoint yet. The sections
 
 ## First outcome
 
-The runtime delivers one dashboard update from request through assignment, application, independent
+The runtime delivers one update of a target from request through assignment, application, independent
 verification and a reply to the requester. The update ends with a result also where the duty's
 owner, the lead of this update, loses context or stops responding: the duty's deadline hands the
 duty to the successor, and the request's deadline fails the update, each in a task of a running
@@ -325,7 +325,8 @@ start its command behind the allowance or an update's end. Ended at once, with t
 name too long for
 the file system, a link where the runtime expects its directory, and a program that does not
 stand or may not be run, with its reason in the attempt's `output.log`. An attempt that ends with
-no report of its run, past its bound, stopped at its script's limit (below), lost by the runner
+no report of its run, past its bound, stopped at its script's limit or at its output's bound
+(both below), lost by the runner
 behind its start, behind a missed heartbeat, never started, or left open at a transfer or the
 update's end, or with a report that the workflow cannot read, ends
 `unknown`, and its later report counts for
@@ -338,6 +339,11 @@ of the runner's. Where a
 command does not end at status 0 or writes no evidence, its stage's failure in the engine's history
 and the worker's line on its standard error hold the command's end and that file's path, and no
 line of the output ("Operating a worker").
+The log has a bound: while a script runs, the worker reads the log's length every 100
+milliseconds, and above 16,777,216 bytes, both working values, it sends SIGKILL to the script's
+group as at its limit. A script can write past the bound until the next look. The look asks the
+host for the log's length with no sync of the file's attributes, and where the host does not answer
+the look, the SIGKILL at the script's limit waits behind it as well.
 When a script has run to its limit, the worker sends SIGKILL to the process group of the applier or
 the verifier. The limit is what is left of the attempt's 60 seconds when the making that starts the
 script begins, the time that earlier makings of the same attempt rode out and that an
@@ -640,12 +646,14 @@ behind the syncs of what it asserts, ahead of the activity's return: a stage's e
 directory from its attempt's up to the result's; each directory from `assignments` up to the
 result's, then the laid instruction and its directory; the result and its directory. A stage whose
 command leaves its evidence as a symbolic link fails its attempt ahead of every sync, since the
-walk reaches the link's name alone. The example's verifier syncs the dashboard's content ahead of
-its one read of it. So where every directory on the result's path stood, durable, ahead of the
-update, each file an end names is reachable behind a loss of power under the model. The update's
-own state, who holds the duty and what is open, is the engine's history, whose durability is the
-Temporal server's and its database's and no promise of the runtime; the stack that `./check.sh`
-starts is removed when the command ends.
+walk reaches the link's name alone. The example's verifier syncs the dashboard's content, and the
+target directory, which holds its name, ahead of its one read of it, so a change that it reports
+is reachable under the model also where the applier was cut between its rename and its own sync.
+So where every directory on the result's path stood, durable, ahead of the update, each file an
+end names is reachable behind a loss of power under the model. The update's own state, who holds
+the duty and what is open, is the engine's history, whose durability is the Temporal server's and
+its database's and no promise of the runtime; the stack that `./check.sh` starts is removed when
+the command ends.
 
 What is not held: no test cuts power, so the tests show the order of the calls, and the model is
 taken on trust for the host's file system and disk. A write that a loss of power cuts inside one
@@ -657,7 +665,8 @@ unconfirmed, and a later sync of the same file or directory that returns 0, by a
 stage's next attempt or, for a directory, a further try of that take, is taken as kept by the
 model, though Linux does not promise it; that further try relies on it for no line of its own. A
 further attempt comes by the rules above: a stage's is a new entry of the record in a new
-attempt's directory, and an instruction's or the result's is the equal retry. A reply is tried
+attempt's directory, and an instruction's or the result's is a further try of the same write,
+the equal retry where the file stands and a fresh one where it does not. A reply is tried
 again while a sync of its result fails, so a result that stands with its sync unconfirmed leaves
 the update open until a try settles it; a reply that ends at once, at an entry other than its
 own equal result at the path, ends the update with no result of its own, and `request` says what
@@ -916,10 +925,15 @@ reading a record changes nothing in the record and grants no use of the runtime.
 file beside `--out`. Where no file stands at `--out` it links the new file there, and looks up
 again where an entry came to stand there meanwhile, 3 lookups at most. Where a file stands there
 it renames the new file over it and keeps that file's access bits and, where the caller may give
-it, its group; a group it cannot give has no more access than others, as has its group where that
-file carries an extended ACL, whose mask its group bits are; neither set-ID bits, nor the sticky
+it, its group; a group it cannot give has no more access than others; where that file carries an
+extended ACL, the new file has its owner's bits alone, so a file of mode 644 comes back 600, and no
+one the ACL denied reads it as one of the others; neither set-ID bits, nor the sticky
 bit, nor an ACL are carried, and where the directory holds a default ACL, the new file holds none
-of its entries. It ends at status 0
+of its entries. The command sees an ACL only where the file system shows it as the attribute
+`system.posix_acl_access`: on a mount whose server keeps a list of another kind, name an output path
+that no such list guards. Where no `/proc` is mounted it cannot ask for one, and every replaced file
+comes back with its owner's bits alone, 600 for 644, with an ACL or none: set the group's or others'
+bits on the file behind the command where they are wanted, or mount `/proc`. It ends at status 0
 once the file stands. A link at `--out` to a file is replaced by a file with its target's bits; a
 link that points to nothing is not replaced, since the writer's link meets its name on each of
 three tries, and `record` ends at status 1 with nothing written; an entry
@@ -983,6 +997,9 @@ An `--out` whose final name begins with `.result-staging-`, in any ASCII case an
 directory, is a name the runtime reserves for its staging files: `record` ends at status 1 ahead
 of any staging with `<out>: a name the runtime reserves for its staging files; no record was
 written; choose a separate output file` and creates nothing.
+Ahead of any connection `record` and `allocation` refuse with that line an `--out` whose final
+name ends in `.<digits>-<digits>.tmp`, in any ASCII case, the form under which either stages its
+file beside `--out`; one that a command that died left there is the operator's to remove.
 Where `--out` ends in the result's name, or in one equal
 to it without regard to case, and it cannot compare the two, as where a parent of either path is
 no directory or its lookup fails, it ends at status 1 with `<out>: not compared with the result:
@@ -1204,12 +1221,48 @@ what a checkpoint carries, each line, and what a safe pause is.
    request's deadline, since no action runs behind that request. Neither
    stops a script that runs, so the target can still change behind it, and `request` ends at
    status 3 unless a result of its own id stands at its path.
-7. **The engine's own view.** An update is the workflow of type `DashboardUpdate` whose id is the
-   request's, on the task queue `factory-runtime-dashboard-update`; a worker's identity there is
+7. **The engine's own view.** An update is the workflow of type `TargetUpdate` whose id is the
+   request's, on the task queue `factory-runtime-target-update`; a worker's identity there is
    `<process id>@<host name>`, and its build id is the one above. The engine ends an update with
    no reply in four ways: terminated, cancelled, timed out, and failed, where its reply's attempts
    failed or the workflow refused the request's file. These names stand outside the contract (its
    part 7).
+8. **An update that stopped.** An update that began under a build ahead of the change of issue 236,
+   v0.1.0 among them, can stop for good: each later workflow task of it fails, and the engine tries
+   it again without end. An update that began under this build does not stop so under its workers
+   ([docs/UPGRADING.md](docs/UPGRADING.md)). It stays running past both of its deadlines.
+   - **How it shows.** `updates` lists it with a `task` whose `taken` is true and whose `at` moves on
+     at each of the engine's tries, so it reads as a task in a worker's hands. `request` ends at
+     status 3, and a `transfer` may have ended at status 0 with its line that the duty moves.
+     `record` ends at status 3 with the engine's words `Workflow Task in failed state`, or at some
+     tries with the line that no worker gave the record in 15 seconds; the end of either line, which
+     names a running worker, does not help here, since a worker runs. The worker's log can hold lines
+     of the update's last commands; it holds no line of the stop.
+   - **Where to read it.** The update's history at the engine holds the failed workflow tasks, each
+     with `[TMPRL1100] Nondeterminism error`. The engine's own command-line tool reads it, which the
+     local stack does not bring, and so does the engine's HTTP interface, which that stack serves two
+     ports above the server's: `GET /api/v1/namespaces/<namespace>/workflows/<id>/history`, a long one
+     in pages. The first completed workflow task there says which rule the update keeps: its
+     `sdkMetadata.coreUsedFlags` holds 5 where each task is replayed at its own time, and an update
+     whose list lacks 5 can stop.
+   - **What to do.** First rule out an update that a worker of another build took: its tasks fail
+     alike, and it has a way back, a worker of the build that started or moved it
+     ([docs/UPGRADING.md](docs/UPGRADING.md), "Two builds serve one queue"). One that still fails
+     under that build has stopped: **terminate it** (item 6), which ends it with no result; `record`
+     gives no record of it behind that either. Then read the target, where what its commands did
+     stands, and have the caller send the change anew under a new `id`. The ended update still holds
+     its result's path, so the new request names another `result`, or waits for the removal that
+     `request`'s line names.
+   - **The engine's own reset** has no command in the runtime, and the project promises no outcome of
+     one. Its point would be the completion of the workflow task that stands right ahead of the
+     transfer's own task; a reset to the transfer's own task stops again. What it gives depends on
+     the hour. Ahead of both deadlines the new run took the transfer again and went on. Past the
+     request's deadline the new run reads that deadline first and ends the update `failed`: an answer
+     that had counted reads `refused` in the new record; a command that was open at that point runs
+     again at the target, where the example's stored version refuses it; and a transfer that is
+     applied again is left with no outcome, so the same `transfer` again ends at status 3. At either
+     hour a `request` that still waits ends at status 3, and an action behind that point stays done
+     at the target, while the new run's record does not hold it.
 
 ## The allocation
 
@@ -1224,11 +1277,10 @@ build that holds no allocation, as the release v0.1.0's, takes no task of it and
 on, so with such workers alone `allocate` ends at 3 and `allocation` at 1. Where a worker's part
 for the allocation alone fails, the worker says so on its standard error and serves its duties on.
 Where its part for the duties fails, it stops the other and ends at status 1 with one line.
-An allocation that an unreleased build started on the duties' queue is served there by a worker of
-this build, and a read of it that reaches a worker of a build that holds none stops that worker for
-good. It moves to its own queue once each caller of an earlier build's `allocate` has stopped, with
-its retries, the run is then deleted, which loses its record, and the next first change of this build
-or a later one follows; an earlier build's starts it on the duties' queue, also behind a rollback.
+An allocation that an unreleased build started on the duties' queue of the earlier name is served by
+no worker of this build. It moves to its own queue once each caller of an earlier build's `allocate`
+has stopped, with its retries, the run is then deleted, which loses its record, and the next first
+change of this build or a later one follows.
 The limits' file is the one part 10 of [docs/contract/v0.md](docs/contract/v0.md) states.
 
 `allocate` reads the file by the limits' reader ahead of any call, as a request is read, and a
@@ -1351,7 +1403,8 @@ states no value.
   `deadline_seconds`.
 - The bytes of a verifier's item `- revision: ` or `- found: `: part 4, the verifier's
   instruction.
-- A command's seconds, its heartbeat, the attempts of an install, an application and a read and
+- A command's seconds, the bytes of its output, its heartbeat, the attempts of an install, an
+  application and a read and
   the time between two of one kind, and the seconds and the spacing of the tries of a laying, a
   reply and a resolution, which have no count: part 5, "The time and the attempts".
 - The bound of the close's install and read: part 5, "The close".
@@ -1507,7 +1560,7 @@ with the change once. It shows one outage of the database at one moment, on one 
 server and the worker alive, and no other outage.
 
 One stack case checks what a loss of power leaves of an update: it records the file system calls
-of one dashboard update under `strace`, builds the states that the least `fsync(2)` promises
+of one update under `strace`, builds the states that the least `fsync(2)` promises
 allow behind each op on the update's directory, and judges each by the runtime's own readers.
 [docs/VERIFICATION.md](docs/VERIFICATION.md) states its model, its rules, its bounds and what it
 does not establish.
@@ -1527,7 +1580,7 @@ The prerequisites of `./check.sh`:
   for `git` once more ahead of the build, a second guard behind the prerequisites.
 - The PostgreSQL server programs `initdb`, `pg_ctl` and `postgres` of the pinned major on the
   `PATH`, with the contributed module `btree_gin` (on Amazon Linux 2023, the packages
-  `postgresql17-server` and `postgresql17-contrib`).
+  `postgresql19-server` and `postgresql19-contrib`).
 - `git`, for the test that the tree holds no Python, the test of a release's status, the test of
   the commit hook and the
   two-build runs.

@@ -1,4 +1,4 @@
-//! The request file: one dashboard update, as the requester wrote it.
+//! The request file: one update of a target, as the requester wrote it.
 
 use super::format::{check_id, holds_string, refuse, Fields, FormatError};
 use super::holders::Holding;
@@ -222,10 +222,10 @@ impl Request {
         Ok(())
     }
 
-    /// `ASSIGNMENTS`, `RUNS` and `HOLDS` are reserved names in `result`'s directory: `result` must
-    /// have a distinct name within its resolved parent directory. The resolved `target` must lie
-    /// outside the three trees formed by joining that parent with each reserved name. These rules
-    /// resolve the paths in the file system, so they stand outside the reader, behind it.
+    /// Holds the request's paths to the three directories that the runtime makes beside the result,
+    /// `assignments`, `runs` and `holds`: `result` takes none of the three names and lies in no
+    /// directory named `holds`, and `target` lies in none of the three. Both are compared as they
+    /// resolve in the file system, so these rules stand outside the reader, behind it.
     /// They tell each name in any ASCII letter case, since a directory can fold its spellings.
     ///
     /// Where `result` holds a `..`, its path up to and including the last `..` must be a
@@ -307,12 +307,12 @@ impl Request {
         &self.id
     }
 
-    /// The directory of the dashboard target.
+    /// The path of the target.
     pub fn target(&self) -> &Path {
         &self.target
     }
 
-    /// The change to the dashboard, one line of text.
+    /// The change to the target, one line of text.
     pub fn change(&self) -> &str {
         &self.change
     }

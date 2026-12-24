@@ -1,4 +1,4 @@
-//! The activities of the dashboard update: each touches files or runs a process, outside the
+//! The activities of the update: each touches files or runs a process, outside the
 //! replayed workflow code. An install, an application and a read heartbeat while their process
 //! runs, make their attempt's files again where a refusal that time can cure met them ahead of
 //! the start, and sync the data of the evidence file they name ahead of their end. A laying and a
@@ -643,7 +643,7 @@ fn sync_evidence(evidence: &Path, stood: &Path) -> Result<(), FormatError> {
 /// to the result's directory, and on up to the deepest directory that stood when the call began:
 /// a stage's end that names evidence stands behind those syncs. A sync that fails ends the call
 /// with a retryable failure whose message names the path and that carries no evidence. A run
-/// that wrote no evidence, ran to its limit or failed to run syncs nothing. The command runs in
+/// that wrote no evidence, was stopped or failed to run syncs nothing. The command runs in
 /// the worker's working directory, and the stage's directory holds the attempt's files. The
 /// limit `limit`, which the activities give as `ACTIVITY_TIMEOUT`, less the time that [`ridden`]
 /// rode out ahead of the start, holds for the command alone: the runner counts it from behind the
@@ -707,19 +707,23 @@ fn stage_end<T: Serialize + Send + Sync + 'static>(
                     .build(),
             ))
         }
-        Err(ended @ (RunError::Stopped { .. } | RunError::Lost(_))) => Err(of_unknown_end(ended)),
+        Err(ended @ (RunError::Stopped { .. } | RunError::Overran { .. } | RunError::Lost(_))) => {
+            Err(of_unknown_end(ended))
+        }
         Err(error) => Err(error.into()),
     }
 }
 
 /// The failure of a run of unknown end: its details are [`Acted::Unknown`], with the reason, so an
 /// install, an application and a read that ended so end `unknown`. The runner stopped it at its
-/// limit, or lost it, where its look at the command's end failed, the limit's timer did not start,
-/// its signal at the limit was refused and the command then ended, or its final wait for the
-/// process failed: what the command's group did and can still do to the target is not known.
+/// limit or at its output's bound, or lost it, where its look at the command's end failed, the
+/// limit's timer did not start, its signal at that stop was refused and the command then ended, or
+/// its final wait for the process failed: what the command's group did and can still do to the
+/// target is not known.
 fn of_unknown_end(ended: RunError) -> ActivityError {
     let reason = match ended {
         RunError::Lost(_) => "the runner lost its command behind the start",
+        RunError::Overran { .. } => "it was stopped at its output's bound",
         _ => "it was stopped at its bound",
     };
     let failure =
@@ -730,9 +734,9 @@ fn of_unknown_end(ended: RunError) -> ActivityError {
 /// `run_applier` runs the applier's `command` for the stage as [`run_stage`] does, with the same
 /// syncs of its evidence, and returns its evidence where it passed. A failure's details are the
 /// run's [`Acted`]: a refusal at the target, status 3 with evidence, another failure with the
-/// evidence it wrote, or a run of unknown end: one the runner stopped at its limit or lost behind
-/// its start, or, but for that refusal, an application whose signal at its command's end was
-/// refused. A failed attempt's line is written as there.
+/// evidence it wrote, or a run of unknown end: one the runner stopped at its limit or at its
+/// output's bound or lost behind its start, or, but for that refusal, an application whose signal
+/// at its command's end was refused. A failed attempt's line is written as there.
 fn run_applier(
     command: &[String],
     request: &Request,
@@ -773,7 +777,7 @@ fn applier_end(stage: &str, staged: Result<PathBuf, RunError>) -> Result<PathBuf
             let message = format!("{failure}; its output stands in {}", failure.log.display());
             (message, ended)
         }
-        Err(ended @ (RunError::Stopped { .. } | RunError::Lost(_))) => {
+        Err(ended @ (RunError::Stopped { .. } | RunError::Overran { .. } | RunError::Lost(_))) => {
             return Err(of_unknown_end(ended))
         }
         Err(error) => return Err(error.into()),
@@ -801,8 +805,8 @@ fn deadline(ctx: &ActivityContext) -> Option<Instant> {
 
 /// Runs `command` for the stage and syncs the evidence it wrote, as [`run_stage`] states: the
 /// evidence of a run that passed, or the failed run, whose evidence, where it wrote some, synced,
-/// or the run the runner stopped at its limit, `limit`, or lost; its run comes by [`ridden`] within
-/// `bound`.
+/// or the run the runner stopped at its limit, `limit`, or at its output's bound, or lost; its run
+/// comes by [`ridden`] within `bound`.
 /// A refusal of the applier whose syncs fail stays a refusal, not run again, with no evidence.
 /// It leaves in `stands` the number of the attempt's directory, as [`run_numbered`] does over the
 /// makings.
@@ -852,7 +856,9 @@ fn staged(
             }
             Ok(Err(RunError::Failed(failure)))
         }
-        Err(ended @ (RunError::Stopped { .. } | RunError::Lost(_))) => Ok(Err(ended)),
+        Err(ended @ (RunError::Stopped { .. } | RunError::Overran { .. } | RunError::Lost(_))) => {
+            Ok(Err(ended))
+        }
         Err(error) => Err(error.into()),
     }
 }
@@ -1164,8 +1170,13 @@ mod tests {
         let instruction = dir.join("assignments").join("ada").join("update-7.md");
         holder_directory(&instruction).unwrap();
         std::os::unix::fs::symlink(dir.join("elsewhere"), dir.join("assignments")).unwrap();
-        let refused = holder_directory(&instruction).expect_err("a link at assignments");
-        assert!(format!("{refused:?}").contains("is a link"), "{refused:?}");
+        for link in ["a link", "a dangling link"] {
+            let refused = holder_directory(&instruction).expect_err(link);
+            assert!(format!("{refused:?}").contains("is a link"), "{refused:?}");
+            // The second pass finds the link with nothing behind it, which `exists` and
+            // `is_dir` read as no entry.
+            let _ = fs::remove_dir(dir.join("elsewhere"));
+        }
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1608,8 +1619,12 @@ mod tests {
             dir.join("runs").join("update-7").join(APPLY)
         );
         std::os::unix::fs::symlink(dir.join("elsewhere"), dir.join("runs")).unwrap();
-        let refused = stage_directory(&request, APPLY).expect_err("a link at runs");
-        assert!(format!("{refused:?}").contains("is a link"), "{refused:?}");
+        for link in ["a link", "a dangling link"] {
+            let refused = stage_directory(&request, APPLY).expect_err(link);
+            assert!(format!("{refused:?}").contains("is a link"), "{refused:?}");
+            // As for the instructions' directory, the second pass finds nothing behind the link.
+            let _ = fs::remove_dir(dir.join("elsewhere"));
+        }
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -2106,8 +2121,11 @@ mod tests {
             "the instruction was laid through the link: {laid:?}"
         );
         assert!(!made, "a directory sub was made");
-        let refused = laid.expect_err("a result through sub/..");
-        assert!(format!("{refused:?}").contains("result"), "{refused:?}");
+        let ActivityError::Application(refused) = laid.expect_err("a result through sub/..") else {
+            panic!("the laying ended with no application failure")
+        };
+        let refused = refused.source_error().to_string();
+        assert!(refused.starts_with("field `result`: "), "{refused}");
     }
 
     /// The reply makes the result's directory as the path is spelled: through `sub/..` that makes

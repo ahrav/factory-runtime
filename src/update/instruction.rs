@@ -1,7 +1,11 @@
 //! The texts that the runtime writes for a request: the applier's and the verifier's instructions,
 //! rendered from the request alone; the holder's assignment and the former holder's notice, rendered
 //! from the request and the record's [`Terms`]; and [`own_file`], which tells a file that the
-//! runtime laid for a holder from every other.
+//! runtime laid for a holder from every other. Each text is Markdown with one list, whose first item
+//! gives the request: an applier's gives the target, the change where it is asked for and the
+//! authority version as well; a verifier's the target and the change; an assignment's those with
+//! the authority version, the result and the moments that bind; and a notice's the version that the
+//! duty moved to, the result and the moment the update ends.
 
 use std::time::{Duration, SystemTime};
 
@@ -149,9 +153,10 @@ pub fn assignment_instruction(
 /// `- change: <change>`, `- authority: <n>`, in that order, each value written verbatim from the
 /// request. A command reads each value as the text after its prefix.
 pub fn applier_instruction(request: &Request, version: u64) -> String {
-    let opening = "# Apply the change\n\nApply the change to the target once. Your own look for \
-         the change's line, where you make one, is a look at the side of the target you write to. \
-         Write as evidence what you changed, or that the target held the change already.";
+    let opening = "# Apply the change\n\nApply the change to the target once. Your own \
+         look for the change's line, where you make one, is a look at the side of the target you \
+         write to. Write as evidence what you changed, or that the target held the change \
+         already.";
     format!("{}- authority: {version}\n", render(request, opening))
 }
 
