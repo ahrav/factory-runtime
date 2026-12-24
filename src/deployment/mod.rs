@@ -1041,7 +1041,10 @@ pub fn reconcile(root: &Path, verify: &Path, key: &Subscription) -> io::Result<O
     // next pass retries it first if policy still permits it. The record counts the attempt ahead
     // of it, so an exercise that ends its own caller is no free retry.
     let before = local.failure.clone();
-    local.fail(release.generation, "its exercise began and did not end");
+    local.fail(
+        release.generation,
+        "its exercise has begun and has not ended",
+    );
     if let Some(failure) = &mut local.failure {
         failure.interrupted = true;
     }

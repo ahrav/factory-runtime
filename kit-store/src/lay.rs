@@ -20,8 +20,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 /// What the release brings for the store itself. It is not laid.
 const META: &str = ".kit/";
-/// A release with this file is the campaign's own directory as the publisher read it. What differs at
-/// its first lay is the campaign's later change.
+/// A release whose file of this name holds a campaign's name is that campaign's own directory as the
+/// publisher read it. What differs there at its first lay is the campaign's later change.
 const AS_STANDS: &str = ".kit/as-stands";
 /// The words a status gives of a list of files.
 const NAMED: usize = 5;
@@ -285,14 +285,15 @@ fn list(paths: &[String]) -> String {
     }
 }
 
-/// Runs a test of the campaign in its directory. The error is how it ended, with its last words.
+/// Runs a test of the campaign in its directory. The return is how a failed one ended, with its last
+/// words. A test that does not start is an error.
 fn ask(
     script: &Path,
     dir: &Path,
     (tree, generation): (&Path, u64),
     scratch: &Path,
     limit: Duration,
-) -> Res<()> {
+) -> Res<Option<String>> {
     let log = scratch.join("asked.log");
     let out = File::create(&log).at(log.display())?;
     let mut child = Command::new(script)
@@ -321,12 +322,12 @@ fn ask(
         std::thread::sleep(Duration::from_millis(20));
     };
     if status == "exit status: 0" {
-        return Ok(());
+        return Ok(None);
     }
     let said = String::from_utf8_lossy(&fs::read(&log).unwrap_or_default()).into_owned();
     let last: Vec<_> = said.lines().collect();
     let last = last[last.len().saturating_sub(10)..].join("\n");
-    Err(format!("{status}: {last}"))
+    Ok(Some(format!("{status}: {last}")))
 }
 
 /// Reads the laid files again and notes what the campaign has changed. The answer says whether
@@ -386,7 +387,8 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
     let mut steps = Vec::new();
     let mut kept = BTreeMap::new();
     let (mut both, mut dropped) = (Vec::new(), Vec::new());
-    let as_stands = held.digest.is_empty() && tree.join(AS_STANDS).is_file();
+    let as_stands = held.digest.is_empty()
+        && fs::read_to_string(tree.join(AS_STANDS)).is_ok_and(|name| name.trim() == join.campaign);
     let paths: BTreeSet<_> = held.files.keys().chain(new.keys()).collect();
     for path in paths {
         let (old, to) = (held.files.get(path), new.get(path));
@@ -450,7 +452,7 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
     let checks = top.checks(&join.campaign, &join.kit);
     if join.ready.is_some() && !steps.is_empty() {
         let ready = checks.join("ready");
-        if let Err(why) = ask(&ready, dir, (tree, generation), &top.scratch(), READY) {
+        if let Some(why) = ask(&ready, dir, (tree, generation), &top.scratch(), READY)? {
             return Ok(Lay::Waits(why));
         }
     }
@@ -498,17 +500,15 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
         }
         // The record may say that the release stands only once its names are on disk.
         settle(dir, &steps)?;
-        match &join.after {
-            Some(_) => ask(
-                &checks.join("after"),
-                dir,
-                (tree, generation),
-                &top.scratch(),
-                AFTER,
-            )
-            .map_err(|why| format!("the campaign's test behind the lay ended with {why}")),
-            None => Ok(()),
+        if join.after.is_some() && !steps.is_empty() {
+            let after = checks.join("after");
+            if let Some(why) = ask(&after, dir, (tree, generation), &top.scratch(), AFTER)? {
+                return Err(format!(
+                    "the campaign's test behind the lay ended with {why}"
+                ));
+            }
         }
+        Ok(())
     })();
     if let Err(why) = laid {
         undo(dir, &places)?;
@@ -605,6 +605,18 @@ pub fn forget(top: &Top, join: &Join) -> Res<()> {
         undo(dir, &places)?;
     }
     files::remove(&places.record)
+}
+
+/// What the directory holds, as data. `refusal` with `waits` true is a lay that waits for its moment.
+pub fn row(top: &Top, join: &Join) -> Option<serde_json::Value> {
+    join.tree.as_ref()?;
+    let held = record(top, join).ok()?.unwrap_or_default();
+    let changed: Vec<_> = held.changed.keys().collect();
+    Some(
+        serde_json::json!({"campaign": join.campaign, "kit": join.kit,
+        "generation": held.generation, "digest": held.digest, "changed": changed,
+        "refusal": held.refusal}),
+    )
 }
 
 /// One sentence on what the directory holds, or nothing where the kit lays no files.

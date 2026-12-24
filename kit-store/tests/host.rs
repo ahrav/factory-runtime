@@ -942,9 +942,6 @@ fn a_whole_campaign_takes_each_release_and_its_state_stays() {
         0o755
     );
     assert!(!whole.at(".kit").exists());
-    // A private file that becomes a program stays private.
-    fs::set_permissions(whole.at("LEAD.md"), Permissions::from_mode(0o600)).unwrap();
-    whole.host.pass();
     // A file that a later release leaves out goes, and no staged copy stays.
     whole.ship(&[("LEAD.md", "read that\n"), ("ops/tick", "echo tick two")]);
     whole.host.pass();
@@ -1783,7 +1780,7 @@ fn a_first_release_as_it_stands_takes_later_edits_as_the_campaigns_own() {
     let before = whole.tree();
     let said = whole.host.pass();
     assert!(said.contains("both changed LEAD.md"), "{said}");
-    let marked = [&files[..], &[(".kit/as-stands", "")]].concat();
+    let marked = [&files[..], &[(".kit/as-stands", "whole\n")]].concat();
     whole.ship(&marked);
     let said = whole.host.pass();
     assert!(
@@ -1832,6 +1829,15 @@ fn a_lay_waits_for_a_moment_that_cuts_nothing_and_then_goes_by_itself() {
         assert!(said.contains("a gate run is at work"), "{said}");
         assert_eq!(whole.read("LEAD.md"), "read this\n");
     }
+    let data = whole
+        .host
+        .ok(&["status", "--json", &whole.host.path("store")]);
+    let data: Value = serde_json::from_str(&data).unwrap();
+    let refusal = &data["directories"][0]["refusal"];
+    assert_eq!(
+        (&refusal["generation"], &refusal["waits"]),
+        (&json!(2000), &json!(true))
+    );
     fs::remove_file(whole.at("ops/state/gate")).unwrap();
     let said = whole.host.pass();
     assert!(
@@ -2114,4 +2120,62 @@ fn a_store_build_that_starts_no_job_is_refused_by_the_program_in_use() {
     assert!(said.contains("self-test: "), "{said}");
     assert_eq!(program(&host), first);
     assert_eq!(host.start(), "release one x");
+}
+
+#[test]
+fn a_test_that_cannot_start_refuses_a_lay_and_a_long_wait_is_a_fault() {
+    let whole = Whole::new();
+    let tick = ("ops/tick", TICK);
+    let file = whole.host.dir.join("whole.json");
+    let mut join: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    join["ready"] = "ready".into();
+    fs::write(&file, join.to_string()).unwrap();
+    fs::write(whole.host.dir.join("ready"), "#!/absent/sh\n").unwrap();
+    whole.host.top(&["join", &whole.host.path("whole.json")], 0);
+    whole.ship(&[("LEAD.md", "read this\n"), tick]);
+    whole.host.pass();
+    whole.ship(&[("LEAD.md", "read two\n"), tick]);
+    let said = whole.host.pass();
+    assert!(
+        said.contains("were not laid") && said.contains("No such file"),
+        "{said}"
+    );
+    script(&whole.host.dir.join("ready"), "echo busy; exit 1");
+    whole.host.top(&["join", &whole.host.path("whole.json")], 0);
+    whole.ship(&[("LEAD.md", "read three\n"), tick]);
+    let said = whole.host.pass();
+    assert!(
+        said.contains("wait for a moment") && !said.contains("fault"),
+        "{said}"
+    );
+    let record = whole.host.dir.join("store/lays/whole.camp.json");
+    let mut held: Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+    held["refusal"]["since"] = "2026-12-01T00:00:00Z".into();
+    fs::write(&record, held.to_string()).unwrap();
+    let said = whole.host.pass();
+    assert!(
+        said.contains("in whole/camp: release 3 has waited"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_copy_of_one_campaign_is_an_ordinary_release_for_another() {
+    let whole = Whole::new();
+    let files = [
+        ("LEAD.md", "of another\n"),
+        ("ops/tick", TICK),
+        (".kit/as-stands", "another"),
+    ];
+    whole.ship(&files);
+    let said = whole.host.pass();
+    assert!(said.contains("both changed LEAD.md"), "{said}");
+    // A join that lays files starts no program of the release as well.
+    let mut join: Value =
+        serde_json::from_slice(&fs::read(whole.host.dir.join("whole.json")).unwrap()).unwrap();
+    join["kit"] = "both".into();
+    join["programs"] = json!({whole.host.path("work/tool"): "ops/tick"});
+    fs::write(whole.host.dir.join("both.json"), join.to_string()).unwrap();
+    let said = whole.host.top(&["join", &whole.host.path("both.json")], 1);
+    assert!(said.contains("name two kits"), "{said}");
 }

@@ -148,9 +148,9 @@ worker was lost. `failure` also holds the first and the last time, the count of 
 check. `misfit` says what an incompatible release lacks. Both fields are absent where there is nothing to
 say. `previous` is the release that passed before the present one, and a failed attempt does not change it.
 
-A build ahead of these two fields refuses an observation that holds one. So one build serves a task queue at
-a time: stop the earlier workers ahead of the first later one, and let no subscription stand failed or
-incompatible across a return to the earlier build.
+A host can move to this build at any time. A build from before `failure` refuses a selection that holds one.
+Ahead of a return to such a build, let each subscription pass, which clears the field. Where one cannot pass,
+remove the key `failure` from its `selection.json` while no worker runs.
 
 `kit status ROOT` prints one such line for each subscription of the store. It
 reads the records alone, so it works with no server and no worker. It ends above

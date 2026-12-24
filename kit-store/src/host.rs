@@ -128,6 +128,15 @@ impl Asked {
             }
         }
         if let Some(dir) = &join.tree {
+            // The files of a release can wait where its programs do not, and a job would then start a new
+            // program between old files.
+            if !(join.units.is_empty() && join.programs.is_empty() && join.links.is_empty()) {
+                return Err(format!(
+                    "{}: a join lays files in `tree`, or it starts programs of the release; name two kits \
+                     for both",
+                    file.display()
+                ));
+            }
             let real = fs::canonicalize(dir).at(dir.display())?;
             if real != *dir || !dir.is_dir() {
                 return Err(format!(

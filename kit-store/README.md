@@ -47,8 +47,8 @@ seven days. End those jobs ahead of `remove`, which keeps nothing.
 | `units` | A unit starts the named program of the release in place of its own. Its other words stay. |
 | `programs` | A launcher takes the program's place, and the campaign's own program moves to `PATH.own`. |
 | `links` | A link that leads to the whole tree in use. It moves in one step. |
-| `tree` | A directory that holds the release's files as its own, between the campaign's state. |
-| `ready` | The campaign's test of whether a lay would cut something in hand. While it fails, the lay waits, and each pass asks again. |
+| `tree` | A directory that holds the release's files as its own, between the campaign's state. Such a join names no unit, program or link. |
+| `ready` | The campaign's test of whether a lay would cut something in hand. While it fails, the lay waits, and each pass asks again. A wait of more than a day is a fault in `status`. |
 | `after` | The campaign's test behind each lay in `tree`. Its failure takes the lay back. |
 | `revise_after_minutes` | The campaign's changes in `tree` become its own revision once they have rested this long. |
 
@@ -79,7 +79,7 @@ the release does not hold.
 **A lay takes a moment, and the campaign's jobs go on through it.** It renames one finished copy behind the
 other, the programs last. A job that starts between two renames can read files of both releases. Where a
 pass is killed there, the next pass takes the lay back, a minute later or behind the host's next start.
-While `after` runs, jobs start on the new files, and its failure takes them back. A campaign that cannot
+While `after` runs, jobs start on the new files, and its failure takes them back. No way back asks `ready`. A campaign that cannot
 bear this names its safe moment in `ready`. A program that starts through `units` or `programs` always
 comes from one sealed release.
 
@@ -87,7 +87,7 @@ A file that the campaign has changed stays as it is, and `status` names it. Wher
 same file, no file of that release is laid. `kit-store changed` copies such files out for the publisher.
 
 The first release of such a kit holds the campaign's files as they stand, so that nothing moves and the
-store knows from what each later change starts. The publisher puts an empty file `.kit/as-stands` in it.
+store knows from what each later change starts. The publisher puts a file `.kit/as-stands` with the campaign's name in it.
 A file that the campaign has changed since that copy then stays and counts as its own change.
 
 ## A campaign's own changes
@@ -108,7 +108,8 @@ campaign puts the earlier file back by its own hand.
 ## See what runs, and why
 
 `kit-store status` prints one sentence for each campaign, and `kit-store fleet CHANNEL.json` prints
-the last report of every host.
+the last report of every host. `status --json` gives the same as data; there a generation is 1,000 times the
+release, plus the number of the campaign's own revision.
 
 ```text
 sample editor: runs release N. release N+1 failed 3 times since TIME: ... no such table

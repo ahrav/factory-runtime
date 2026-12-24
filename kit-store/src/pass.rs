@@ -20,6 +20,8 @@ const LAST_RETRY: Duration = Duration::from_secs(3600);
 const REPORT_EVERY: Duration = Duration::from_secs(600);
 /// How often a pass reads the whole tree of each release in use. A start that fell back asks at once.
 const READ_EVERY: Duration = Duration::from_secs(600);
+/// A lay that has waited this long for the campaign's moment is a fault for a person to see.
+const PATIENCE: Duration = Duration::from_secs(24 * 3600);
 /// How long two passes may lie apart before the status calls the store silent.
 const SILENT: Duration = Duration::from_secs(600);
 
@@ -126,7 +128,18 @@ fn furnish(top: &Top, join: &Join, seen: &Observation, tree: &Path, read: bool) 
     }
     match lay::lay(top, join, tree, generation, digest) {
         Ok(Lay::Done) => Ok(()),
-        Ok(Lay::Waits(why)) => lay::refuse(top, join, generation, &why, true),
+        Ok(Lay::Waits(why)) => {
+            lay::refuse(top, join, generation, &why, true)?;
+            let waiting = lay::record(top, join)?.and_then(|held| held.refusal);
+            match waiting.filter(|refusal| older(&refusal.since, PATIENCE)) {
+                Some(refusal) => Err(format!(
+                    "{} has waited for the campaign's moment since {}: {why}",
+                    named(generation),
+                    refusal.since
+                )),
+                None => Ok(()),
+            }
+        }
         Err(why) => lay::refuse(top, join, generation, &why, false),
     }
 }
@@ -664,15 +677,13 @@ fn times(attempts: u32) -> String {
 pub fn report(top: &Top, state: &State) -> Res<serde_json::Value> {
     let config = top.config()?;
     let mut lines = Vec::new();
-    let mut rows = Vec::new();
+    let (mut rows, mut directories) = (Vec::new(), Vec::new());
     let program = digest_of(&top.program());
     let (joins, _) = top.joins()?;
     let files_alone = |key: &Subscription| {
         let mut joins = joins.iter().flat_map(|laid| &laid.join);
         let join = joins.find(|j| j.campaign == key.campaign && j.kit == key.kit);
-        join.is_some_and(|j| {
-            j.tree.is_some() && j.units.is_empty() && j.programs.is_empty() && j.links.is_empty()
-        })
+        join.is_some_and(|j| j.tree.is_some())
     };
     let mut all = Vec::new();
     for join in joins.iter().flat_map(|laid| &laid.join) {
@@ -705,6 +716,7 @@ pub fn report(top: &Top, state: &State) -> Res<serde_json::Value> {
         }
     }
     for laid in &joins {
+        directories.extend(laid.join.as_ref().and_then(|j| lay::row(top, j)));
         if let Some(said) = laid.join.as_ref().and_then(|j| lay::sentence(top, j)) {
             let campaign = laid.join.as_ref().map_or("", |j| &j.campaign);
             lines.push(format!("{campaign}: {said}"));
@@ -726,6 +738,7 @@ pub fn report(top: &Top, state: &State) -> Res<serde_json::Value> {
         "version": env!("CARGO_PKG_VERSION"),
         "lines": lines,
         "campaigns": rows,
+        "directories": directories,
         "faults": state.faults,
         "removed": state.removed,
         "kept": state.kept,

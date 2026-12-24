@@ -109,7 +109,8 @@ from the channel. A second `setup` replaces it with the key of the file that its
 
 - **The holder of the key runs code as the login of each host.** That covers a release's checks and
   programs and the store's own next program. They run with `HOME` and in no sandbox, so they reach what
-  the login reaches, the channel's credentials among it.
+  the login reaches, the channel's credentials among it. The mark of a first release (`.kit/as-stands`)
+  comes from the same hand.
 - **A writer of the channel** can hold every host on its present release, by removing or
   damaging the newest description. He can put an older signed description in its place. A host that
   holds a newer release refuses it and says so. A new host, or a join behind a leave, has nothing to compare
@@ -120,5 +121,7 @@ from the channel. A second `setup` replaces it with the key of the file that its
   host. A publisher reads a revision as a proposal from an unknown hand.
 - **A campaign's revision runs on its own host ahead of its use.** Its checks start files that an agent of
   the campaign has changed, as the login and outside that agent's sandbox.
+- **The files that a join names** are its caller's: each check of the campaign, `ready` and `after` run as the
+  login. The store keeps a copy from the time of the join.
 - **The store's directory, the campaign's programs that a join names, the directory that `tree` names and the login's unit
   files** are writable by the login alone. `tar`, `zstd` and `aws` run as the login.

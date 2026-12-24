@@ -105,7 +105,7 @@ was=$(own)
 if [ $# -lt 3 ]; then
     ship_self one; for _ in $(seq 100); do [ "$(own)" = "$was" ] || break; sleep 1; done; [ "$(own)" != "$was" ]
     now=$(own); say "the store runs its own new program"
-    ship_self lame; until_status "the first release starts" 200; [ "$(own)" = "$now" ]; until_log "release 4 a b" 5; say "a program of the store that starts no job is refused ahead of its use"
+    ship_self lame; until_status "self-test: an empty store starts" 200; [ "$(own)" = "$now" ]; until_log "release 4 a b" 5; say "a program of the store that starts no job is refused ahead of its use"
     ship_self bad; until_status "failed its first pass" 200; [ "$(own)" = "$now" ]; say "a bad program of the store is taken back by its unit"
 fi
 # A pass that is killed hard, and the timer goes on.
