@@ -268,10 +268,11 @@ successor that `start` wrote into the request and no other, so an instruction th
 for a third holder is not delivered.
 Once a higher number stands, an answer to a lower one for the same id counts no more.
 
-**The answer** is a file `<id>.<n>.answer` beside it. It holds the command that ends the
-instruction, with no blank ahead of it, one line feed behind it and nothing else; the instruction
-shows that command behind four blanks. The holder writes the file whole under another name, readable
-by the adapter's user, and
+**The answer** is a file `<id>.<n>.answer` beside it. It holds, as text, the line that ends the
+instruction, the one under `The answer:`, with no blank ahead of it, one line feed behind it and
+nothing else; the instruction shows that line behind four blanks. The holder does not run that line
+as a command, since `bring` runs the runtime's `answer` for a file that holds it. The holder writes
+the file whole under another name, readable by the adapter's user, and
 renames it, since a file read half is passed over. For the id `week-7` and the holder `ada`, in her
 place:
 
