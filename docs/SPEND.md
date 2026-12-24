@@ -62,6 +62,13 @@ resolves it, and the run reads its reserved balance and the postings of its
 commitments from one state of the record. That
 count keeps one run from using the same balance twice. It is no reservation:
 it holds nothing against another run and does not replace the step above.
+Ahead of each purchase from a reserved balance the run claims the purchase's
+whole cost against what remains of that balance by its count, in one step
+that checks the remainder and takes the cost from it and that cannot succeed
+twice against one remainder: two purchases sent together take two claims, one
+behind the other, and no count is read once for both. Where a claim fails,
+the run sends nothing of that purchase. A claim stays charged until the
+record shows the purchase's posting or its release.
 The count fails closed: a run that cannot establish every commitment against
 its reservation incurs no cost from it. A run that restarted, that lost its
 context or that shares the balance with a helper is such a run.
