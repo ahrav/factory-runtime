@@ -119,7 +119,7 @@ async fn run(id: &str, first: &Path, second: &Path) {
     // 1. The first build's worker, on the case's applier, and its `request`.
     let mut worker = start(first, "worker-1", &WORKER);
     let first_id = worker.child.id().to_string();
-    case.dir.write("worker.pid", &first_id);
+    case.dir.write("worker.pid", &worker.recorded());
     let started = Instant::now();
     let mut request = start(first, "request", &["request", file]);
     let until = started + deadline;
