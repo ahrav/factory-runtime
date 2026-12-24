@@ -270,7 +270,10 @@ fn serve(
     let line = |why: &str| shown(&format!("the command's runtime did not start: {why}"));
     // The builder panics on a count of worker threads that it refuses, and where the host refuses
     // it a thread. Behind a thread that did start that panic's unwind waits for the thread's end,
-    // which never comes, so the hook ends the command ahead of the unwind.
+    // which never comes, so a hook that stands for this call alone ends the process ahead of the
+    // unwind, by the panic's message, the one source of the cause. The hook is the process's, and
+    // the one other thread it can meet is a worker of this runtime with no task yet. The exit runs
+    // no destructor and joins none of them, and no command holds a lock, a child or a file here.
     let standing = panic::take_hook();
     panic::set_hook(Box::new(move |panic| {
         let why = panic.payload_as_str().unwrap_or("its start panicked");
@@ -2968,6 +2971,32 @@ mod tests {
         assert_eq!(version(None), package);
         assert_eq!(version(Some("")), package);
         assert_eq!(version(Some("0a1b2c")), format!("{package}+0a1b2c"));
+    }
+
+    /// Tells this test binary, run again as a child, to panic behind its runtime's start.
+    const PANICS: &str = "FACTORY_RUNTIME_TEST_PANICS_BEHIND_THE_START";
+
+    /// A panic of a command's own work, behind a runtime that did start, keeps its text and ends
+    /// the process at 101, a panic's status by the language and none of the contract's: a child
+    /// runs `serve` for `request` over work that panics. Rejects a hook of the runtime's start that
+    /// stands behind that start, by which such a panic reads as a runtime that did not start and
+    /// ends the command at 3.
+    #[test]
+    fn a_panic_behind_the_runtimes_start_keeps_its_text_and_its_status() {
+        if std::env::var_os(PANICS).is_some() {
+            let ran = serve("request", async { panic!("behind the start") });
+            unreachable!("the work did not panic: {ran:?}");
+        }
+        let name = "tests::a_panic_behind_the_runtimes_start_keeps_its_text_and_its_status";
+        let child = std::process::Command::new(std::env::current_exe().expect("this program"))
+            .args(["--exact", name, "--nocapture"])
+            .env(PANICS, "1")
+            .output()
+            .expect("run this test again as a child");
+        let stderr = String::from_utf8_lossy(&child.stderr);
+        assert_eq!(child.status.code(), Some(101), "{stderr}");
+        assert!(stderr.contains("panicked at src/main.rs"), "{stderr}");
+        assert!(stderr.contains("\nbehind the start\n"), "{stderr}");
     }
 
     /// Which update is open, by the status a client reads: one that runs or is paused is open,
