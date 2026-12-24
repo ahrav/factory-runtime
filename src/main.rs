@@ -419,7 +419,8 @@ fn polls_at_a_stop(ends_polls: bool) -> &'static str {
 /// holders file at `holders` once,
 /// ahead of its connection, and ends above status 0 where the file cannot be read by its rules.
 /// It says on its standard error that it serves, ahead of its first poll, with the build it is,
-/// its working directory and its two commands, and that it stops, at the signal; its activities
+/// its working directory and its two commands, and whether the server ends its polls at a stop, and
+/// that it stops, at the signal; its activities
 /// say there why an attempt failed.
 /// The duties' worker holds one registration of the allocation's workflow as well, for a run that an
 /// earlier build of `main` left there. A failed run of the duties' ends the command above status 0,
@@ -832,7 +833,8 @@ const NO_OUTCOME: u8 = 3;
 /// line and the status, 0 where it reads `completed` and 1 where it reads `failed`, behind which
 /// it names on its standard error where the failed stage's files stand; with no such result it
 /// says what stands there as its error, which ends it at `NO_OUTCOME`. Behind an end with no reply
-/// it takes no result, and says how the update ended, by [`unreplied`]. Where the wait saw no end
+/// it takes no result, and says how the update ended, by [`unreplied`], or, where another request
+/// has the path of a reply that failed, by [`Standing::unwritten`]. Where the wait saw no end
 /// by its limit, or the server gave no answer to the wait, a result of the id can be that of
 /// another namespace's update of the same file, so where one stands it asks `replied` once: a
 /// reply completes only where the path holds its own result, which then gives the lines, one more
@@ -2517,7 +2519,8 @@ fn ended_by_engine(id: &str, place: &str, standing: &UpdateStanding) -> (u8, Opt
 }
 
 /// The status of `record` where no record came, and its line: 1 where the update refused the
-/// read or the namespace holds no update of the id, and 3 where no record came otherwise, with
+/// read or the namespace holds no update of the id, [`unreplayed`]'s where a worker does not serve
+/// the update's history, and 3 where no record came otherwise, with
 /// the engine's end where it ended the update.
 fn no_record(
     id: &str,
