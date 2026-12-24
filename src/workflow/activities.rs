@@ -1041,7 +1041,7 @@ fn lay(
     mode: &dyn Fn() -> u32,
 ) -> Result<(), FormatError> {
     let parent = path.parent().unwrap_or(Path::new("/"));
-    let turn = fs::File::open(parent).and_then(|dir| dir.lock().map(|()| dir));
+    let turn = fs::File::open(parent).and_then(|dir| dir.lock().map(|()| hold::Turn(dir)));
     let _turn = turn.map_err(|e| FormatError::io(parent, e))?;
     let mode = mode();
     let text = own(version);
@@ -2796,6 +2796,41 @@ mod tests {
         assert!(!early, "the laying did not wait for its turn");
         laid.unwrap();
         assert_eq!(stands.unwrap(), "# Assignment\n");
+    }
+
+    /// A laying ends its turn while a second handle of the turn's open file lives, as a child
+    /// that another thread starts holds one until it runs its own program: behind a laying that
+    /// links, one that replaces a lower version and one that is refused, the next taker's lock
+    /// succeeds at once. Rejects a turn that ends by its descriptor's close alone, whose lock
+    /// stands for as long as the second handle lives.
+    #[test]
+    fn a_laying_ends_its_turn_where_a_second_handle_of_it_lives() {
+        use std::os::fd::BorrowedFd;
+        let fixture = order::Fixture::new("second-handle");
+        let dir = &fixture.0;
+        let path = dir.join("update-7.md");
+        let own = |n| format!("# Assignment\n\n- authority: {n}\n");
+        let ends = [1, 2, 1].map(|version| {
+            let second = std::cell::OnceCell::new();
+            // The mode is asked for under the turn, so the laying's own handle is open here.
+            let mode = || {
+                let handles = fs::read_dir("/proc/self/fd").unwrap().flatten();
+                let turn = handles
+                    .filter(|fd| fs::read_link(fd.path()).is_ok_and(|to| to == *dir))
+                    .map(|fd| fd.file_name().to_str().unwrap().parse().unwrap())
+                    .next()
+                    .expect("the turn's handle");
+                // SAFETY: the laying that called this holds the descriptor open until it returns.
+                let turn = unsafe { BorrowedFd::borrow_raw(turn) };
+                second.set(turn.try_clone_to_owned().unwrap()).unwrap();
+                0o600
+            };
+            let laid = super::lay(&path, &own, version, &mode).is_ok();
+            let next = fs::File::open(dir).unwrap().try_lock();
+            assert!(second.get().is_some(), "no second handle was made");
+            (laid, next.map_err(|e| e.to_string()))
+        });
+        assert_eq!(ends, [(true, Ok(())), (true, Ok(())), (false, Ok(()))]);
     }
 
     /// A regular file standing at the name that cannot be read is reported by the read's error,
