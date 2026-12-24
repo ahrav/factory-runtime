@@ -2499,14 +2499,15 @@ fn each_fixture_of_the_contract_reads_as_its_place_says() {
         );
     }
 
-    // (the id's bytes, the duty's deadline, the request's deadline, the owner of its pair) of
-    // each accepted request; each names the address of scope `dashboards` and responsibility
-    // `build-report`, and a pair's successor is `lin`.
+    // (the id's bytes, the duty's deadline, the request's deadline, the owner of its pair,
+    // whether it tells the allocation) of each accepted request; each names the address of scope
+    // `dashboards` and responsibility `build-report`, and a pair's successor is `lin`.
     let requests = [
-        ("absolute-paths", 18, 20, 120, Some("ada")),
-        ("at-the-bounds", 200, 0, 3_153_600_000, Some("ada")),
-        ("fields-in-another-order", 18, 20, 120, Some("ada")),
-        ("no-pair", 18, 20, 120, None),
+        ("absolute-paths", 18, 20, 120, Some("ada"), false),
+        ("at-the-bounds", 200, 0, 3_153_600_000, Some("ada"), false),
+        ("fields-in-another-order", 18, 20, 120, Some("ada"), false),
+        ("no-pair", 18, 20, 120, None, false),
+        ("tells-the-allocation", 18, 20, 120, Some("ada"), true),
     ];
     let accepted = fixtures("request", "accepted");
     assert_eq!(
@@ -2514,8 +2515,9 @@ fn each_fixture_of_the_contract_reads_as_its_place_says() {
         requests.len(),
         "each accepted request has its values here"
     );
-    for (case, id_bytes, duty, deadline, owner) in requests {
+    for (case, id_bytes, duty, deadline, owner, tells) in requests {
         let read = Request::read(&accepted.join(format!("{case}.json"))).expect(case);
+        assert_eq!(read.tells(), tells, "{case}");
         let values = (
             read.id().len(),
             read.duty_deadline_seconds(),
