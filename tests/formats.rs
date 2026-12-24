@@ -1013,6 +1013,26 @@ fn the_runtimes_directories_are_compared_as_the_paths_resolve() {
         folded.check_paths().is_ok(),
         "out/runs/../board names out/board"
     );
+    // `again` names `out`; behind a `..` through a name that does not stand it stays as written, so
+    // the paths differ and the directory's identity alone tells the two as one.
+    std::os::unix::fs::symlink("out", dir.path().join("again")).expect("link out");
+    let again = |to: &str| {
+        read(&edited(
+            REQUEST,
+            r#""board""#,
+            &format!("\"gone/../again/{to}\""),
+        ))
+    };
+    let inside = again("runs/x")
+        .check_paths()
+        .expect_err("runs through again");
+    assert_refused(inside, "target", "again/runs");
+    assert!(
+        again("board").check_paths().is_ok(),
+        "out/board through again"
+    );
+    let out = dir.path().join("gone/../again/runs/record.json");
+    assert!(again("board").in_trees(&out).expect("told"), "an output");
     fs::remove_dir_all(dir.path().join("out/runs")).expect("remove the runs tree");
     fs::create_dir(dir.path().join("elsewhere")).expect("lay another directory");
     std::os::unix::fs::symlink(dir.path().join("elsewhere"), dir.path().join("out/runs"))
