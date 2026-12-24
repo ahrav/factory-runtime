@@ -198,7 +198,8 @@ case "$name $*" in
         mv "$STAND_IN_WORLD/pid" "$STAND_IN_WORLD/cargo.pid"; exec sleep 600; }
     # The earlier build, as cargo keeps it: the package's artifact holds the names of the files of
     # the tree it was built from, and is built anew where it is missing or a file of the tree is
-    # newer than it; clean removes it, and the program is a copy of it. A commit of zeros has no
+    # newer than it; clean removes it, and the program is a copy of it. A commit of zeros, and a
+    # tree whose file commit holds a carriage return, as converted line ends leave one, has no
     # worker's program.
     # Cargo lays its output in debug/ of the target directory, and under the triple's directory
     # there where a build target is named: --target stands ahead of CARGO_BUILD_TARGET, and that
@@ -215,7 +216,7 @@ case "$name $*" in
     done
     target=$target${triple:+/$triple}/debug
     [ "$command" = build ] || { rm -f "$target/deps/factory-runtime"; exit; }
-    case $(cat "$tree/commit") in 0000*) exit 101 ;; esac
+    case $(cat "$tree/commit") in 0000* | *$'\r'*) exit 101 ;; esac
     [ -e "$target/deps/factory-runtime" ] &&
         [ -z "$(find "$tree" -type f -newer "$target/deps/factory-runtime" | head -n 1)" ] ||
         { mkdir -p "$target/deps" && ls "$tree" >"$target/deps/factory-runtime"; }
@@ -2162,19 +2163,21 @@ fn the_earlier_tree_is_laid_by_no_option_of_tar_in_the_callers_environment() {
 }
 
 /// The earlier build is of its commit's whole tree, whatever attributes file the caller's git
-/// configuration names. The world's tree is a repository of the host's git, in the stand-in's
-/// place, whose first commit holds the files `commit` and `kept`; the caller's configuration
-/// names a file of the one line `kept export-ignore`. By hand: the laid tree holds `kept`, so
-/// the program that the tests get, which holds the names of its tree's files, holds
-/// `commit kept`. Rejects a command whose `git archive` reads the caller's attributes file: the
-/// archive lacks `kept`, and the earlier build is of another tree than its commit's.
+/// configuration names and whatever line ends it asks for. The world's tree is a repository of
+/// the host's git, in the stand-in's place, whose first commit holds the files `commit` and
+/// `kept`; the caller's configuration names a file of the one line `kept export-ignore` and
+/// sets `core.autocrlf`. By hand: the laid tree holds `kept` and each file's one line feed, so
+/// the build stands, and the program that the tests get, which holds the names of its tree's
+/// files, holds `commit kept`. Rejects a command whose `git archive` reads the caller's
+/// attributes file, under which the archive lacks `kept`, and one whose archive converts the
+/// line ends, which the stand-in of cargo fails as it fails a commit with no worker's program.
 #[test]
-fn the_earlier_tree_is_laid_by_no_attributes_file_of_the_callers_configuration() {
-    let mut world = world("attributes");
+fn the_earlier_tree_is_laid_by_nothing_of_the_callers_git_configuration() {
+    let mut world = world("configuration");
     let (tree, config) = (world.dir.join("tree"), world.dir.join("gitconfig"));
     fs::remove_file(world.dir.join("bin/git")).expect("the stand-in of git goes");
     for name in ["commit", "kept"] {
-        fs::write(tree.join(name), "").expect("a file of the commit");
+        fs::write(tree.join(name), "a line\n").expect("a file of the commit");
     }
     let attributes = world.dir.join("attributes");
     fs::write(&attributes, "kept export-ignore\n").expect("the attributes file");
@@ -2194,8 +2197,9 @@ fn the_earlier_tree_is_laid_by_no_attributes_file_of_the_callers_configuration()
     git(&["commit", "--quiet", "--allow-empty", "-m", "the head"]);
     let named = attributes.to_str().expect("a path of text");
     git(&["config", "--global", "core.attributesFile", named]);
+    git(&["config", "--global", "core.autocrlf", "true"]);
     world.vars.push(("GIT_CONFIG_GLOBAL", config.into()));
-    let command = world.start("attributes", false, &[]);
+    let command = world.start("configuration", false, &[]);
     let run = world.end(command);
     assert_eq!(run.status.code(), Some(0), "{}", run.output);
     let handed = run.calls.lines().find(|line| line.starts_with("earlier "));

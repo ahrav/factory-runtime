@@ -3557,19 +3557,20 @@ fn bench_sh_lays_and_builds_a_tree_by_no_option_of_the_callers_environment() {
 }
 
 /// `./bench.sh --against` lays its commit's whole tree, whatever attributes file the caller's git
-/// configuration names. The script's directory is a repository of the host's git, in the
-/// stand-in's place, whose commit holds `benches/workload` and `build.rs`; the caller's
-/// configuration names a file of the one line `build.rs export-ignore`. By hand: the laid tree
-/// holds `build.rs`. Rejects a script whose `git archive` reads the caller's attributes file: the
-/// tree and the archive it is compared with lack the file alike.
+/// configuration names and whatever line ends it asks for. The script's directory is a
+/// repository of the host's git, in the stand-in's place, whose commit holds `benches/workload`
+/// and `build.rs`, of one line each; the caller's configuration names a file of the one line
+/// `build.rs export-ignore` and sets `core.autocrlf`. By hand: the laid tree holds `build.rs`
+/// with its line feed. Rejects a script whose `git archive` reads the caller's attributes file
+/// or converts line ends: the tree and the archive it is compared with are filtered alike.
 #[test]
-fn bench_sh_lays_a_tree_by_no_attributes_file_of_the_callers_configuration() {
+fn bench_sh_lays_a_tree_by_nothing_of_the_callers_git_configuration() {
     let bench = Bench::new("");
     let (at, tree, config) = (&bench.at, bench.at.join("tree"), bench.at.join("gitconfig"));
     fs::remove_file(at.join("bin/git")).expect("the stand-in of git goes");
     fs::create_dir(tree.join("benches")).expect("a directory of the commit");
     for name in ["benches/workload", "build.rs"] {
-        fs::write(tree.join(name), "").expect("a file of the commit");
+        fs::write(tree.join(name), "a line\n").expect("a file of the commit");
     }
     let attributes = at.join("attributes");
     fs::write(&attributes, "build.rs export-ignore\n").expect("the attributes file");
@@ -3590,11 +3591,13 @@ fn bench_sh_lays_a_tree_by_no_attributes_file_of_the_callers_configuration() {
     git(&["commit", "--quiet", "-m", "the commit"]);
     let named = attributes.to_str().expect("a path of text");
     git(&["config", "--global", "core.attributesFile", named]);
+    git(&["config", "--global", "core.autocrlf", "true"]);
     let set = [("GIT_CONFIG_GLOBAL", config.as_path())];
     let (status, errors, _) = bench.run_with(&["--against", "HEAD", "--runs", "1"], &set);
     assert_eq!((status, errors.as_str()), (Some(0), ""));
     let laid = at.join("cache/bench").join(git(&["rev-parse", "HEAD"]));
-    assert!(laid.join("build.rs").exists(), "the tree lacks a file");
+    let held = fs::read_to_string(laid.join("build.rs")).ok();
+    assert_eq!(held.as_deref(), Some("a line\n"), "the tree's file");
 }
 
 /// `./bench.sh --against` asks what stands at the commit's name behind the laying its mark and its
