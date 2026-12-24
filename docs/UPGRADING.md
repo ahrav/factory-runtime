@@ -205,8 +205,10 @@ stage below shows none of this, since no laying is open at its crossing; the row
 
 A resume does not carry such a laying across: it stands at no safe pause, so `export` and `resume`
 refuse its duty with the laying named, or with `left_out` named where the read-out left entries out
-under its cap, and every laying of a resumed duty takes its input from the
-build that resumed it. A resumed duty whose own laying is open at the crossing is as any other here.
+under its cap, or, where one of the two builds has the counts of refused answers and the other has
+not, with `answers` or `refused` named, as the row of issue 233 there states, and every laying of a
+resumed duty takes its input from the build that resumed it. A resumed duty whose own laying is open
+at the crossing is as any other here.
 
 v0.1.0 holds a request's paths to `assignments` and `runs` alone, and a later build to `holds` as
 well: where an update that v0.1.0 took has `holds` as its result's name or its result's

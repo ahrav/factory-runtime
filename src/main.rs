@@ -1383,10 +1383,10 @@ fn reasons(request: &Request, stage: Stage, effect: Option<Effect>) -> String {
 
 /// Sends one answer in the name `name`, naming the authority version `authority` where given, to
 /// the update of the request `id`. The server's taking it completes nothing: the record judges
-/// it and keeps it with its verdict, the result's `answered_by` names whose answer counted last but
-/// where the update failed at the assignment, and the line this prints on its standard output says
-/// so, with the command that shows the verdict. A name longer than a holder's may be is refused
-/// ahead of the
+/// it and keeps it with its verdict, a refused one while it is among the last 3 of its group, the
+/// result's `answered_by` names whose answer counted last but where the update failed at the
+/// assignment, and the line this prints on its standard output says so, with the command that shows
+/// the verdict. A name longer than a holder's may be is refused ahead of the
 /// connection, since no duty that this build carries is ever its.
 async fn answer(id: &str, name: &str, authority: Option<u64>) -> Result<ExitCode, String> {
     check_id("id", id).map_err(|e| format!("--request: {e}"))?;

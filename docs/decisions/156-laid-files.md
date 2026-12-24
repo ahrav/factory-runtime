@@ -6,8 +6,8 @@ kind. Its list gains the target, `- answer by: <moment>, behind which the duty g
 record counts them. `answer by` stands only where the duty's deadline binds the holder, so a version
 has two forms, and a laying takes either for its own. Its words say that the answer takes the duty
 and that the application and the verification follow it, send a holder who comes late to the record
-ahead of the answer's command, and say where each verdict stands and what takes the file's place.
-The applier's text says "the target" as the verifier's does. The line of `answer` and its usage say
+ahead of the answer's command, and say which verdicts the record lists and what takes the file's
+place. The applier's text says "the target" as the verifier's does. The line of `answer` and its usage say
 that status 0 is the server's taking and not the record's counting, and name the command that shows
 the verdict; the status stays.
 

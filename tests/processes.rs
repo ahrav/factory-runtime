@@ -387,10 +387,11 @@ fn the_verifiers_instruction_fits_a_target_that_marks_no_line_and_the_other_thre
              The answer:\n\n    \
              factory-runtime answer --request board-7 --as ada --authority 1\n\n\
              Both commands need `TEMPORAL_ADDRESS` and `TEMPORAL_NAMESPACE` of the installation \
-             whose worker laid this file. The record's `answers` hold each answer with its verdict, \
-             `counted` or `refused`, and the reason of a refusal; only a counted answer starts \
-             the application. Where no answer counts by the moment the update ends, the update \
-             fails, at `assignment` where no application started.\n\n\
+             whose worker laid this file. The record's `answers` hold each answer that counted and, \
+             of those refused in your name since the duty first went to you, the last few, each \
+             with its verdict, `counted` or `refused`, and the reason of a refusal; only a counted \
+             answer starts the application. Where no answer counts by the moment the update ends, \
+             the update fails, at `assignment` where no application started.\n\n\
              This file is the runtime's: leave its bytes as laid and keep notes elsewhere. An \
              instruction of this request under a higher version, here or at another holder's \
              path, takes this one's place. Where the duty comes back to you with an answer due, \

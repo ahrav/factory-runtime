@@ -159,9 +159,10 @@ pub fn assignment_instruction(
          Where it names another holder, nothing is asked of you.\n\nThe answer:\n\n    \
          factory-runtime answer --request {id} --as {name} --authority {version}\n\nBoth \
          commands need `TEMPORAL_ADDRESS` and `TEMPORAL_NAMESPACE` of the installation whose \
-         worker laid this file. The record's `answers` hold each answer with its verdict, \
-         `counted` or \
-         `refused`, and the reason of a refusal; only a counted answer starts the application. \
+         worker laid this file. The record's `answers` hold each answer that counted and, of \
+         those refused in your name since the duty first went to you, the last few, each with its \
+         verdict, `counted` or `refused`, and the reason of a refusal; only a counted answer \
+         starts the application. \
          Where no answer counts by the moment the update ends, the update fails, at \
          `assignment` where no application started.\n\nThis file is the runtime's: leave its \
          bytes as laid and keep notes \

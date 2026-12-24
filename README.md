@@ -913,9 +913,9 @@ among it ("The record"); the
 one input that still fails a workflow task is a payload the SDK takes as a reference to
 external storage, which it refuses ahead of every handler. A
 delivered answer or transfer, or a laid instruction, completes nothing by itself: `answer` at
-status 0 says that the server took the answer, and `record` shows under `answers` whether it
-counted or why it was refused, unless the read-out left that entry out under its cap. `answer`
-refuses
+status 0 says that the server took the answer, and `record` shows under `answers` that it
+counted, or why it was refused while that entry is among the last 3 refused of its group
+("The record"), unless the read-out left the entry out under its cap. `answer` refuses
 a name of more than 200 bytes, the bound of a holder's name, ahead of its connection. It judges
 neither the name against the duty's holder nor the version, which the record does, and it holds no
 credential of a holder: whoever reaches the namespace
