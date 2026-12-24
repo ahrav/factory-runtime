@@ -7,7 +7,7 @@ use crate::files::{self, At, Res};
 use crate::host::{Join, Top};
 use crate::pass::{named, STEP};
 use factory_runtime::checkpoint::sha256;
-use factory_runtime::update::rfc3339;
+use factory_runtime::update::{parse_rfc3339, rfc3339};
 use rustix::process::{kill_process_group, waitid, Pid, Signal, WaitId, WaitIdOptions};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -65,6 +65,9 @@ pub struct Record {
     /// Each file of the release that reads otherwise now. None: the file is gone or closed.
     #[serde(default)]
     pub changed: BTreeMap<String, Option<Entry>>,
+    /// The time at which `changed` last became what it is.
+    #[serde(default)]
+    changed_at: String,
     #[serde(default)]
     pub refusal: Option<Refusal>,
     /// Where this is the campaign's own revision: each file that it changed in the release, as the
@@ -88,6 +91,10 @@ struct Step {
     /// The permissions of `from`.
     #[serde(default)]
     mode: Option<u32>,
+    /// The vacant directories that give way to the file, each ahead of what is in it, with their
+    /// permissions.
+    #[serde(default)]
+    cleared: Vec<(String, u32)>,
 }
 
 struct Places {
@@ -253,6 +260,9 @@ fn undo(dir: &Path, places: &Places) -> Res<()> {
         let _ = fs::remove_file(stage_of(dir, &step.path, &journal.digest));
         let now = seen(dir, &step.path);
         if now == step.from {
+            if now.is_none() {
+                refill(dir, &step.cleared)?;
+            }
             continue;
         }
         let full = dir.join(&step.path);
@@ -261,7 +271,10 @@ fn undo(dir: &Path, places: &Places) -> Res<()> {
             continue;
         }
         match &step.from {
-            None => files::remove(&full)?,
+            None => {
+                files::remove(&full)?;
+                refill(dir, &step.cleared)?;
+            }
             Some(Entry(_, program)) => {
                 let kept = places.back.join(&step.path);
                 if !kept.is_file() {
@@ -370,10 +383,13 @@ pub fn look(top: &Top, join: &Join) -> Res<bool> {
         return Ok(false);
     };
     let changed = changes(dir, &held.files);
-    if changed == held.changed {
+    // A record of an earlier build can hold a change and no time. Its rest begins now.
+    let timed = changed.is_empty() || parse_rfc3339(&held.changed_at).is_some();
+    if changed == held.changed && timed {
         return Ok(false);
     }
     held.changed = changed;
+    held.changed_at = rfc3339(SystemTime::now());
     files::save(&places.record, &held)?;
     Ok(true)
 }
@@ -386,6 +402,52 @@ fn changes(dir: &Path, files: &BTreeMap<String, Entry>) -> BTreeMap<String, Opti
             (now.as_ref() != Some(entry)).then(|| (path.clone(), now))
         })
         .collect()
+}
+
+/// Whether PATH is a directory that holds no file at any depth.
+fn vacant(path: &Path) -> bool {
+    path.symlink_metadata().is_ok_and(|kind| kind.is_dir())
+        && fs::read_dir(path).is_ok_and(|mut all| all.all(|e| e.is_ok_and(|e| vacant(&e.path()))))
+}
+
+/// The vacant directory PATH below DIR and each one in it, with their permissions.
+fn emptied(dir: &Path, path: &str, found: &mut Vec<(String, u32)>) -> Res<()> {
+    let full = dir.join(path);
+    let mode = full.symlink_metadata().at(path)?.permissions().mode() & 0o7777;
+    found.push((path.to_owned(), mode));
+    for entry in fs::read_dir(&full).at(path)? {
+        let name = entry.at(path)?.file_name();
+        let name = name
+            .to_str()
+            .ok_or_else(|| format!("{path}: a name in it is no text"))?;
+        emptied(dir, &format!("{path}/{name}"), found)?;
+    }
+    Ok(())
+}
+
+/// Makes the directories again that gave way. One that stands stays as it is.
+fn refill(dir: &Path, cleared: &[(String, u32)]) -> Res<()> {
+    let mut made = Vec::new();
+    for (path, mode) in cleared {
+        let full = dir.join(path);
+        if full.symlink_metadata().is_err() {
+            fs::create_dir(&full).at(path)?;
+            made.push((full, *mode));
+        }
+    }
+    // The inner ones first, so that no permission of an outer one is in the way.
+    for (full, mode) in made.iter().rev() {
+        fs::set_permissions(full, Permissions::from_mode(*mode)).at(full.display())?;
+    }
+    Ok(())
+}
+
+/// Removes a vacant directory. A file that has arrived in it since stays, and is the error.
+fn clear(path: &Path) -> Res<()> {
+    for entry in fs::read_dir(path).at(path.display())? {
+        clear(&entry.at(path.display())?.path())?;
+    }
+    fs::remove_dir(path).at(path.display())
 }
 
 // Whether TO is the file as it was BEFORE the campaign's change that NOW holds.
@@ -429,6 +491,8 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
         real_parent(dir, path, false)?;
         let now = seen(dir, path);
         let stands = dir.join(path).symlink_metadata().is_ok();
+        // A directory without a file is what an earlier release left, and a file can take its place.
+        let stands = stands && !(to.is_some() && vacant(&dir.join(path)));
         if now.as_ref() == to && (to.is_some() || !stands) {
             continue;
         }
@@ -443,7 +507,12 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
                 dropped.push(path.clone());
             }
             let mode = dir.join(path).symlink_metadata();
+            let mut cleared = Vec::new();
+            if to.is_some() && vacant(&dir.join(path)) {
+                emptied(dir, path, &mut cleared)?;
+            }
             steps.push(Step {
+                cleared,
                 path: path.clone(),
                 mode: now
                     .as_ref()
@@ -527,6 +596,9 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
             }
             match step.to {
                 Some(_) => {
+                    if !step.cleared.is_empty() {
+                        clear(&full)?;
+                    }
                     fs::rename(stage_of(dir, &step.path, digest), &full).at(full.display())?
                 }
                 None => files::remove(&full)?,
@@ -548,6 +620,12 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
         undo(dir, &places)?;
         return Err(why);
     }
+    // A change that this release leaves as it was goes on resting.
+    let changed_at = if kept == held.changed {
+        held.changed_at
+    } else {
+        rfc3339(SystemTime::now())
+    };
     let mut own = BTreeMap::new();
     if !generation.is_multiple_of(STEP) {
         own = held.own;
@@ -564,6 +642,7 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
         digest: digest.to_owned(),
         files: new,
         changed: kept,
+        changed_at,
         refusal: None,
         own,
     };
@@ -611,18 +690,12 @@ pub fn changed(top: &Top, join: &Join, to: &Path) -> Res<Vec<String>> {
     Ok(held.changed.into_keys().collect())
 }
 
-/// Whether the campaign has changed a file and none of the changed ones for AGE. A removed file has
-/// no time of its own and counts as at rest.
+/// Whether the campaign has changed a file, and each changed one has read the same for AGE. A job that
+/// writes the same bytes anew changes nothing.
 pub fn rested(top: &Top, join: &Join, age: Duration) -> Res<bool> {
-    let Some(dir) = &join.tree else {
-        return Ok(false);
-    };
     let held = record(top, join)?.unwrap_or_default();
-    let young = |path: &String| {
-        let changed = dir.join(path).metadata().and_then(|m| m.modified());
-        changed.is_ok_and(|at| at.elapsed().unwrap_or_default() < age)
-    };
-    Ok(!held.changed.is_empty() && !held.changed.keys().any(young))
+    let since = parse_rfc3339(&held.changed_at).and_then(|at| at.elapsed().ok());
+    Ok(!held.changed.is_empty() && since.is_some_and(|since| since >= age))
 }
 
 /// The files of the release that the campaign has removed.
