@@ -1931,7 +1931,7 @@ fn a_place_that_a_move_frees_takes_no_duty_until_the_move_settles() {
 /// Group 4, point 8: a lead asked for one key answers under a name on no lead; then a duty of
 /// another key names that name as its holder. Behind its own key's last duty the lead leaves but
 /// does not retire while the other key's duty names it, nor while an unsettled move of the other
-/// key alone names it; and an answer under a name that a lead of
+/// key alone names it, as its target or as its source; and an answer under a name that a lead of
 /// the other key stands under counts for nothing. Rejects the other keys' names, their duties'
 /// or their moves', left out of the gate, a key left unruled where another key lets its lead's name
 /// go, and an answer's name judged against its own key alone.
@@ -1981,14 +1981,14 @@ fn a_lead_retires_by_the_names_of_every_key() {
     let mut events = vec![change(&two, 1), tell(&x), tell(&other)];
     events.extend(["n-1", "n-2"].map(|n| tell(&ledger(told(n, 1, 1, Some("noor"), active)))));
     events.push(tell(&ledger(free("n-3", 1, 1, "noor"))));
-    let moving = record::task(served, events, at(3));
+    let toward_lin = record::task(served.clone(), events, at(3));
     let toward = move_of("n-3", "noor", "lin", 1);
-    assert_eq!(record::open(&moving), [closing(), toward.clone()]);
+    assert_eq!(record::open(&toward_lin), [closing(), toward.clone()]);
     let closes = vec![
         tell(&closed),
         tell(&ledger(told("g-1", 1, 2, Some("lin"), None))),
     ];
-    let left = record::task(moving, closes, at(4));
+    let left = record::task(toward_lin, closes, at(4));
     let held = [
         ("ada", "serving"),
         ("1", "leaving"),
@@ -2003,6 +2003,22 @@ fn a_lead_retires_by_the_names_of_every_key() {
     let retired = record::task(rested, vec![settles], at(6));
     let held = [("ada", "serving"), ("1", "retired"), ("noor", "serving")];
     assert_eq!(leads(&retired), states(&held));
+
+    // The other way round: `g-3` moves off `lin` to `noor`. When `x-1`, `g-1` and `g-2` close and
+    // `g-3` reads moving under `noor`, that move's source alone names `lin`.
+    let mut events = vec![change(&two, 1), tell(&x)];
+    events.extend(["g-1", "g-2"].map(|g| tell(&ledger(told(g, 1, 1, Some("lin"), active)))));
+    events.push(tell(&ledger(free("g-3", 1, 1, "lin"))));
+    events.push(tell(&ledger(told("n-1", 1, 1, Some("noor"), active))));
+    let moved = record::task(served, events, at(3));
+    let off = move_of("g-3", "lin", "noor", 1);
+    assert_eq!(record::open(&moved), [closing(), off.clone()]);
+    let mut closes = vec![tell(&closed), tell(&ledger(moving("g-3", 2, 2, "noor")))];
+    closes.extend(["g-1", "g-2"].map(|g| tell(&ledger(told(g, 1, 2, Some("lin"), None)))));
+    let left = record::task(moved, closes, at(4));
+    let held = [("ada", "serving"), ("1", "leaving"), ("noor", "serving")];
+    assert_eq!(leads(&left), states(&held));
+    assert_eq!(record::open(&left), [closing(), off]);
 
     let asked = two_asked();
     let noor = Summary {

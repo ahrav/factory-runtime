@@ -1481,11 +1481,14 @@ one at its next task that brings a change or a tell, under the same id and with 
 and a read-out behind the turn equals the one ahead of it. The worker keeps no run between tasks, so
 each task and each read replays the run's whole history. What an earlier task costs there is what
 its events reached: the keys that they touched, and every key where it took a change of the limits.
-Where a replay still passes the engine's 10 seconds, its task completes late, at a later attempt,
-and so does the turn that it brings; meanwhile `allocate` ends at 3 and `allocation` at 1. The
-engine's own setting of the suggestion for a namespace, `limit.historyCount.suggestContinueAsNew`,
-gives a shorter run: it counts a history's events and not its tasks, and it trades shorter replays
-for more turns, each of which carries the whole record, with no promised time of an answer. The
+An allocation of long names meets the read-out's cap, below, while its replays end in time. A task
+whose replay passes the engine's 10 seconds completes late, at a later attempt; until then
+`allocate` ends at 3 and `allocation` at 1. That attempt reads the signals that wait by then, and it
+turns the history where the engine suggests a new one at that attempt and the record, as the signals
+leave it, fits the bound below; no turn is owed from an earlier attempt. The engine's own setting of
+the suggestion for a namespace, `limit.historyCount.suggestContinueAsNew`, gives a shorter run: it
+counts a history's events and not its tasks, and it trades shorter replays for more turns, each of
+which carries the whole record, with no promised time of an answer. The
 server's limit of 10,000 signals of one history is met where that many arrive and the history does
 not turn: with no task of the allocation completed between them, where the next completed task
 reads every signal that waits and turns; with a record too large to turn, where no task makes
@@ -1510,8 +1513,8 @@ that `allocate` takes, between the 7,848th, where the file holds as many keys as
 10,034th, where it holds one.
 
 Two limits stand here. Both commands read the whole read-out, so one above that cap stops both,
-whatever brought it there, and the same command again settles nothing until duties have closed and
-the read-out is under the cap again. And a duty's `scope` and `responsibility` have no bound of
+whatever brought it there, and no retry reads the allocation while the read-out stands above the
+cap. And a duty's `scope` and `responsibility` have no bound of
 their own, only the 196,608 bytes of a request's file. A duty that names a holder, alone in its
 key, puts both into the read-out twice, in `actual` and in `leads`, and into the form that a turn
 carries twice, in its summary and in its lead. So three such duties of three keys, each with
