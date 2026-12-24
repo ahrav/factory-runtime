@@ -124,9 +124,12 @@ impl Case {
     fn laid(&self) -> Vec<String> {
         let top = self.path("for-leads");
         let list = |dir: &Path| -> Vec<PathBuf> {
-            let entries = fs::read_dir(dir).into_iter().flatten();
+            let entries = match fs::read_dir(dir) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+                entries => entries.map_err(|e| (dir, e)).expect("a listing"),
+            };
             entries
-                .map(|entry| entry.expect("an entry").path())
+                .map(|entry| entry.map_err(|e| (dir, e)).expect("an entry").path())
                 .collect()
         };
         let files = list(&top.join("leads"))
