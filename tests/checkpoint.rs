@@ -3590,16 +3590,20 @@ fn a_checkpoint_whose_instruction_states_no_outcome_is_refused() {
     refused(&next(dir.path(), &[]), &line);
 }
 
-/// Group 1, the counts of refused answers (issue 233): the records of five courses read in as they
+/// Group 1, the counts of refused answers (issue 233): the records of six courses read in as they
 /// were: each reads out as its text, and what a further task reads falls into the same groups. The
 /// owner's one refused answer
 /// under a stranger's five; a former holder's five on both sides of a move; a stranger's five ahead
 /// of its move, the last in the transfer's own task, and four behind it; the successor's three
-/// ahead of the handoff and one in the handoff's task, which are the others'; and, for an address
+/// ahead of the handoff and one in the handoff's task, which are the others'; for an address
 /// that resolves behind the duty's deadline, one of the owner's and one of the successor's in the
-/// resolution's task, which are the others', and three of each behind it. Rejects a read-in that
-/// loses a count, and one that tells the group of an answer of a version's own task otherwise than
-/// the step.
+/// resolution's task, which are the others', and three of each behind it; and a former holder's
+/// four in the millisecond of the transfer that gives it the duty again, which are its own, by the
+/// version that named it before. Each course's counts are written here by hand from the rule.
+/// Rejects a read-in that
+/// loses a count, one that tells the group of an answer of a version's own task otherwise than
+/// the step, a group of its own for a successor that held nothing yet, and a group told by the
+/// latest version that names the name alone.
 #[test]
 fn counts_of_refused_answers_read_in_as_the_record_kept_them() {
     let answers = |name: &str, authority, count| -> Vec<Event> {
@@ -3635,12 +3639,46 @@ fn counts_of_refused_answers_read_in_as_the_record_kept_them() {
         ("20", answers("lin", None, 1)),
     ];
     let addressed = [("20", [both(1), vec![resolved]].concat()), ("21", both(3))];
+    let to = |name: &str, expect| Event::Transfer {
+        to: name.to_owned(),
+        expect,
+    };
+    let returned = [
+        ("05", vec![to_noor()]),
+        ("06", vec![to("lin", 2)]),
+        ("07", vec![to("noor", 3)]),
+        ("07", answers("noor", None, 4)),
+    ];
+    let held = |name: &str, count: u64| serde_json::json!({ "name": name, "count": count });
+    // The resolution's task hands the duty on at its deadline, so three of each name behind it are
+    // that name's own, and no group passes three.
     let courses = [
-        (awaiting(), Vec::from(owners)),
-        (awaiting(), Vec::from(formers)),
-        (awaiting(), Vec::from(strangers)),
-        (awaiting(), Vec::from(successors)),
-        (unresolved, Vec::from(addressed)),
+        (
+            awaiting(),
+            Vec::from(owners),
+            serde_json::json!({ "others": 5 }),
+        ),
+        (
+            awaiting(),
+            Vec::from(formers),
+            serde_json::json!({ "held": [held("ada", 5)] }),
+        ),
+        (
+            awaiting(),
+            Vec::from(strangers),
+            serde_json::json!({ "held": [held("noor", 4)], "others": 5 }),
+        ),
+        (
+            awaiting(),
+            Vec::from(successors),
+            serde_json::json!({ "others": 4 }),
+        ),
+        (unresolved, Vec::from(addressed), serde_json::Value::Null),
+        (
+            awaiting(),
+            Vec::from(returned),
+            serde_json::json!({ "held": [held("noor", 4)] }),
+        ),
     ];
     // What a further task reads falls into the same groups behind the read-in as ahead of it.
     let further = |record: Record| {
@@ -3648,13 +3686,15 @@ fn counts_of_refused_answers_read_in_as_the_record_kept_them() {
         let events = names.map(|name| answers(name, None, 3)).concat();
         record::task(record, events, moment("2026-01-01T00:00:22.000Z")).read_out()
     };
-    for (start, tasks) in courses {
+    for (start, tasks, counts) in courses {
         let start = Record::read_in(&start).expect("the start reads in");
         let record = tasks.into_iter().fold(start, |record, (second, events)| {
             let at = moment(&format!("2026-01-01T00:00:{second}.000Z"));
             record::task(record, events, at)
         });
         let text = record.read_out();
+        let stated: serde_json::Value = serde_json::from_str(&text).expect("a read-out is JSON");
+        assert_eq!(stated["refused"], counts, "{text}");
         let read = Record::read_in(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
         assert_eq!(read.read_out(), text);
         assert_eq!(further(read), further(record), "behind {text}");
@@ -3664,10 +3704,13 @@ fn counts_of_refused_answers_read_in_as_the_record_kept_them() {
 /// Group 1, the break that the counts of refused answers make in the read-in (issue 233): the
 /// awaited answer's record with four refused answers of one stranger listed, as a build ahead of
 /// the counts wrote it, is refused in one line that names the export under this build, by `next`
-/// and by an export of such a read-out, which leaves nothing beside its directory. The last three
+/// and by an export of such a read-out, which leaves nothing beside its directory; four listed in
+/// the owner's name, a group of its own, are refused in the same words. The last three
 /// beside a count of 4 read in, and each count that no record states is refused: one beside two
-/// entries, one of a name with no entry of its own, one given twice, and one of 3.
-/// Rejects a read-in that takes a full list, and one that takes a count on trust.
+/// entries, one of a name with no entry of its own and one given twice, each in the words of the
+/// counts' rule, and one of 3, the others' and a name's.
+/// Rejects a read-in that takes a full list, of the others or of a name, and one that takes a
+/// count on trust.
 #[tokio::test]
 async fn a_fourth_listed_refused_answer_of_a_group_is_refused() {
     let entry = |name: &str, second: &str| {
@@ -3701,6 +3744,9 @@ async fn a_fourth_listed_refused_answer_of_a_group_is_refused() {
     let line = format!("the record as read does not read in: {problem}");
     assert_eq!(exported, Err(line));
     assert_eq!(contents(work.path()), stood);
+    let own = behind("ada", &["05", "06", "07", "08"], "");
+    let refusal = Record::read_in(&own).expect_err(&own);
+    assert_eq!(refusal.to_string(), problem, "{own}");
 
     let last = ["06", "07", "08"];
     let others = ",\n  \"refused\": {\n    \"others\": 4\n  }";
@@ -3724,10 +3770,16 @@ async fn a_fourth_listed_refused_answer_of_a_group_is_refused() {
         ("refused", behind("ada", &last, &twice)),
         // The record read in states no count of 3, so the texts part at the comma ahead of it.
         ("answers", behind("noor", &last, &edited(others, "4", "3"))),
+        ("answers", behind("ada", &last, &edited(adas, "4", "3"))),
     ];
+    let rule =
+        "field `refused`: expected each count once and beside the last 3 refused answers of \
+        its group";
     for (field, text) in unwritten {
         let refusal = Record::read_in(&text).expect_err(&text);
         assert_eq!(refusal.field(), Some(field), "{refusal}\n{text}");
+        let by_rule = refusal.to_string() == rule;
+        assert_eq!(by_rule, field == "refused", "{refusal}\n{text}");
     }
 }
 
