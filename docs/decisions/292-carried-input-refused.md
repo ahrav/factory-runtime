@@ -36,9 +36,12 @@ case at 3, and this adds one more.
 construction, and ends the worker, with the service of every other update there,
 at a later task of a workflow run whose construction failed. So one `record` of a
 workflow run that a later build carried on would end each worker of this build
-that it reached. The line comes from the first event since no other path gives it
-to the command: the engine hands a query to a worker only behind a completed
-workflow task, and refuses it behind two failed tries. Status 3 is `record`'s
+that it reached. The line comes from the first event, since the engine gives the
+command no other word of the input where it refuses the query or no worker takes
+it: it hands a query to a worker only behind a completed workflow task, and
+refuses it behind two failed tries. A worker that takes the query refuses it in
+the line's own words, which `record` takes with no further question. Status 3 is
+`record`'s
 word that the same command can bring the record later, which it does once a
 worker of the later build serves the namespace; `export` has no such status.
 A release that knows the mark ahead of the first cut lets a rollback over the cut

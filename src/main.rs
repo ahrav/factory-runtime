@@ -1962,7 +1962,8 @@ enum Unread {
 
 /// What the query's `answer` brought, `None` where none came in `RECORD_TIMEOUT`. A failed query
 /// reaches the client as an invalid argument with the handler's message, which the server's own
-/// refusal of a query's arguments shares; either is the update's refusal, escaped.
+/// refusal of a query's arguments shares; either is the update's refusal, escaped, but for the
+/// words of [`CARRIED`], which say what the update's workflow run started from.
 fn came(answer: Option<Result<String, WorkflowQueryError>>) -> Result<String, Unread> {
     match answer {
         None => Err(Unread::Nothing(format!(
@@ -1971,7 +1972,10 @@ fn came(answer: Option<Result<String, WorkflowQueryError>>) -> Result<String, Un
         Some(Ok(text)) => Ok(text),
         Some(Err(WorkflowQueryError::NotFound(_))) => Err(Unread::Absent),
         Some(Err(WorkflowQueryError::Rpc(failed))) if failed.code() == Code::InvalidArgument => {
-            Err(Unread::Refused(told(&failed)))
+            Err(match failed.message() {
+                CARRIED => Unread::Carried,
+                _ => Unread::Refused(told(&failed)),
+            })
         }
         Some(Err(e)) => Err(Unread::Nothing(format!(
             "no record came: {}",
@@ -1991,9 +1995,9 @@ fn came(answer: Option<Result<String, WorkflowQueryError>>) -> Result<String, Un
 /// by [`ended_by_engine`], where the engine ended it with no reply, since the record names as open
 /// what nothing waits for any longer; and at 3 where the engine gave no word of the update.
 /// Where no record came it writes nothing: at 3, with the line of [`CARRIED`], where the update's
-/// workflow run started from a carried record, which it asks the engine for inside what the two
-/// calls left of their bounds; at 1 where the update refused the read, as its reader's refusal of
-/// the request's file or its record's answer above the workflow's
+/// workflow run started from a carried record, by the refusal's words or else by the engine's word
+/// inside what the two calls left of their bounds; at 1 where the update refused the read, as its
+/// reader's refusal of the request's file or its record's answer above the workflow's
 /// `READ_OUT_CAP`, and where the namespace holds no update of the id; and at 3 where no connection
 /// was made or, but for a not-found, the question for the namespace failed, where no worker
 /// gave it in `RECORD_TIMEOUT`, or the call ended with another error, saying that a running worker
@@ -2027,7 +2031,8 @@ async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
     let text = match came(answer) {
         Ok(text) => text,
         Err(unread) => {
-            let carried = carried(&client, &target, id, by).await;
+            let known = matches!(unread, Unread::Carried);
+            let carried = known || carried(&client, &target, id, by).await;
             let unread = if carried { Unread::Carried } else { unread };
             return Ok(finish(no_record(id, &target.namespace, unread, &standing)));
         }
@@ -3559,7 +3564,10 @@ mod tests {
         );
         let line = "request u-1: a later build started this update's run from a carried record, \
                     which this build does not read; a worker of that build carries it on";
-        let told = no_record("u-1", "ns", Unread::Carried, &UpdateStanding::Open);
+        let words = line.strip_prefix("request u-1: ").expect("the refusal");
+        let failed = tonic::Status::new(Code::InvalidArgument, words);
+        let refused = came(Some(Err(WorkflowQueryError::Rpc(failed)))).unwrap_err();
+        let told = no_record("u-1", "ns", refused, &UpdateStanding::Open);
         assert_eq!(told, (3, Some(line.to_owned())));
         let line = format!(
             "{line}; the engine ended this update with no reply (timed out at \
