@@ -222,10 +222,10 @@ impl Request {
         Ok(())
     }
 
-    /// `ASSIGNMENTS`, `RUNS` and `HOLDS` are reserved names in `result`'s directory: `result` must
-    /// have a distinct name within its resolved parent directory. The resolved `target` must lie
-    /// outside the three trees formed by joining that parent with each reserved name. These rules
-    /// resolve the paths in the file system, so they stand outside the reader, behind it.
+    /// Holds the request's paths to the three directories that the runtime makes beside the result,
+    /// `assignments`, `runs` and `holds`: `result` takes none of the three names and lies in no
+    /// directory named `holds`, and `target` lies in none of the three. Both are compared as they
+    /// resolve in the file system, so these rules stand outside the reader, behind it.
     /// They tell each name in any ASCII letter case, since a directory can fold its spellings.
     ///
     /// Where `result` holds a `..`, its path up to and including the last `..` must be a
