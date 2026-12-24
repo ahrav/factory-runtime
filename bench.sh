@@ -115,6 +115,14 @@ odd_paths() {
         LC_ALL=C sort -z | LC_ALL=C uniq -z -u | tr '\n\0' '?\n'
 }
 
+# no_odd_paths ends the command where odd_paths of the commit $1 and the tree $2 fails, or prints
+# a path: at the first it prints.
+no_odd_paths() {
+    local differs
+    differs=$(odd_paths "$1" "$2") || fail "the paths of $1 and of its tree were not compared"
+    [ -z "$differs" ] || fail "the tree of $1 is not the commit's at the path ${differs%%$'\n'*}"
+}
+
 # The caller's relative paths are read against the caller's directory, before the cd, and
 # ./check.sh gets them absolute.
 CACHE=${FACTORY_RUNTIME_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/factory-runtime}
@@ -191,17 +199,16 @@ if [ "${1:-}" = --against ]; then
         [ ! -e "$partial/$MARK" ] && [ ! -L "$partial/$MARK" ] ||
             fail "the revision $revision ($commit) holds the path $MARK"
         # No tree comes to stand under its commit's name that lacks a path of the commit.
-        differs=$(odd_paths "$commit" "$partial") ||
-            fail "the paths of $commit and of its tree were not compared"
-        [ -z "$differs" ] ||
-            fail "the tree of $commit is not the commit's at the path ${differs%%$'\n'*}"
+        no_odd_paths "$commit" "$partial"
         printf '%s\n' "$commit" >"$partial/$MARK"
         # An earlier revision's run, which takes no lock, may have laid the tree first; its tree
-        # stands, where it is one.
+        # stands, where it is one: as the archive holds it and, since an archive can lack a path of
+        # its commit and the look above read the part alone, with the commit's paths.
         mv -T -- "$partial" "$tree" 2>/dev/null || [ -d "$tree" ] ||
             fail "the tree of $commit was not laid"
         as_committed "$commit" "$archive" ||
             fail "the tree of $commit does not stand as its commit holds it"
+        no_odd_paths "$commit" "$tree"
     fi
     rm -rf -- "$archive" ${partial:+"$partial"}
     trap - EXIT HUP TERM

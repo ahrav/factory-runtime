@@ -4440,6 +4440,31 @@ fn bench_sh_refuses_an_unmarked_directory_that_a_failed_move_leaves_at_the_name(
     assert!(names("scratch").is_empty(), "the comparison left a file");
 }
 
+/// `./bench.sh --against` holds what stands at the commit's name behind a failed move to the
+/// commit's paths, as it holds its own part ahead of the move: a stand-in of `mv` leaves there the
+/// marked tree less its `build.rs`, takes that path out of the archive, as a commit's own
+/// attributes leave one out of an archive, and fails. By hand: the command ends at 1 on the line
+/// of that path and builds nothing. Rejects a script that takes the tree of another run by its
+/// comparison with the archive alone, which lacks the path as the tree does.
+#[test]
+fn bench_sh_takes_no_tree_at_the_name_that_lacks_a_path_of_its_commit() {
+    let bench = Bench::new(ARCHIVING);
+    let (at, commit) = (&bench.at, "1".repeat(40));
+    fs::create_dir(at.join("source")).expect("the commit's tree");
+    for file in ["Cargo.toml", "build.rs"] {
+        fs::write(at.join("source").join(file), "").expect("a file of the tree");
+    }
+    let beside = "#!/bin/sh\nPATH=${PATH#*:}\ncase $4 in */.gone.*) exec mv \"$@\" ;; esac\n\
+                  cp -a -- \"$3\" \"$4\" && rm -- \"$4/build.rs\" &&\n\
+                  tar --delete -f \"$TMPDIR\"/tmp.* ./build.rs\nexit 1\n";
+    stand_in(&at.join("bin"), "mv", beside);
+    let (status, errors, calls) = bench.run(&["--against", "v1", "--runs", "1"]);
+    let path = "is not the commit's at the path build.rs";
+    let refusal = format!("bench.sh: the tree of {commit} {path}\n");
+    assert_eq!((status, errors), (Some(1), refusal));
+    assert!(!calls.contains("cargo"), "the tree was built: {calls}");
+}
+
 /// `./bench.sh --against` refuses a revision whose tree holds the path of the mark, as a file
 /// or as a link: the mark would overwrite a file of the tree, which then differs from its
 /// commit, or write through a link outside the tree. Each refusal names the revision and the

@@ -263,7 +263,8 @@ that a variable of the caller's names to git; a clone's own attributes file (`in
 that holds a byte or is no plain file ends the command ahead of the archive, and a tree whose
 paths are not its commit's, as
 where a commit's own `.gitattributes` leaves one out, is refused by the first that differs, ahead
-of its move into place. The trees of 3 commits stay, a working value:
+of its move into place, or in its place where another run laid it there meanwhile.
+The trees of 3 commits stay, a working value:
 the one compared against and the 2 compared against last before it; an older one goes with its
 build once no other comparison runs, and a later comparison against it lays and builds it again.
 The path of the cache directory holds no quote, no backslash and no control character, or the
