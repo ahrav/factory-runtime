@@ -5,7 +5,8 @@ use super::format::{check_id, refuse, Fields, FormatError};
 use super::request::MAX_NAME_BYTES;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::fs;
+use std::fs::File;
+use std::io::Read;
 use std::path::Path;
 
 /// The holder of a duty and its successor: a request's pair, or an entry of the holders file.
@@ -38,16 +39,29 @@ impl Holding {
     }
 }
 
+/// The most bytes of a holders file: 1 MiB, a working value, which holds over a thousand entries
+/// of the longest owner and successor. A file named by mistake ends the worker's start, and not
+/// its memory.
+const HOLDERS_BYTES: usize = 1024 * 1024;
+
 /// A holders file that the reader accepted: each address, a scope and a responsibility, with
 /// its holding. A worker given no file holds the default, which names no address.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Holders(BTreeMap<(String, String), Holding>);
 
 impl Holders {
-    /// Reads the file at `path` whole by [`Holders::parse`]. A failed read is refused with
-    /// [`FormatError::Io`], which names the path.
+    /// Reads the file at `path` whole by [`Holders::parse`], and no further than one byte above
+    /// 1,048,576 bytes: a longer file is refused by `text`, with that bound. A failed read is
+    /// refused with [`FormatError::Io`], which names the path.
     pub fn read(path: &Path) -> Result<Self, FormatError> {
-        let bytes = fs::read(path).map_err(|source| FormatError::io(path, source))?;
+        let fail = |source| FormatError::io(path, source);
+        let (mut bytes, limit) = (Vec::new(), HOLDERS_BYTES as u64 + 1);
+        let file = File::open(path).map_err(fail)?;
+        file.take(limit).read_to_end(&mut bytes).map_err(fail)?;
+        if bytes.len() > HOLDERS_BYTES {
+            let problem = format!("expected at most {HOLDERS_BYTES} bytes, found more");
+            return Err(refuse("text", problem));
+        }
         Holders::parse(&bytes)
     }
 

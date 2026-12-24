@@ -29,9 +29,9 @@ of its own, and a look that the system refuses is ridden out as a refused
 making is. The mask is the creating thread's own umask, read in one place,
 which the refusal of a mode short of an owner bit names as well, and 077
 where the thread's status states none. `record --out` syncs nothing, and it
-passes over a staging name that equals the result's without regard to ASCII
-letter case, so a directory that folds other letters can still join the two
-where they differ in such a letter.
+passes over a staging name that is the result's under a rule that folds
+case, the same bytes or the same name lowercased, so a directory whose
+folding joins two names that lowercasing does not can still join the two.
 
 **Reason:** issue 186, unit (a). The kernel has file systems that fold case
 and do not support the call that reads the attribute, and there the read-out

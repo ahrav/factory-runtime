@@ -3,6 +3,7 @@
 use super::format::{check_id, excerpt, holds_string, refuse, Fields, FormatError};
 use super::holders::Holding;
 use super::result::{holds_result, names_a_file, STAGING};
+use crate::checkpoint::lent;
 use rustix::fs::{FsWord, PROC_SUPER_MAGIC};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
@@ -479,17 +480,28 @@ impl Request {
     }
 
     /// The modes of a new file and of a new directory of this request: [`modes`] of its file and
-    /// its text.
+    /// its text in the result's directory.
     pub fn modes(&self) -> (u32, u32) {
-        modes(Path::new(&self.file.path), Some(&self.file.text))
+        self.modes_in(self.beside())
+    }
+
+    /// [`Request::modes`] of an entry made in `dir`, or where that does not stand in the deepest
+    /// directory above it, whose default ACL each one made below it takes. The walk up ends at a
+    /// look that fails for another reason than absence, so that [`modes`] asks that directory.
+    pub(crate) fn modes_in(&self, dir: &Path) -> (u32, u32) {
+        let none = |e: io::Error| e.kind() == io::ErrorKind::NotFound;
+        let mut up = dir.ancestors();
+        let dir = up.find(|at| !fs::metadata(at).is_err_and(none));
+        let dir = dir.unwrap_or(Path::new("/"));
+        modes(Path::new(&self.file.path), Some(&self.file.text), dir)
     }
 
     /// Makes `dir` and each directory missing above it at this request's directory mode, as one
-    /// lookup by [`Request::modes`] ahead of the create call gives it. Where `dir` does not
+    /// lookup by [`Request::modes_in`] ahead of the create call gives it. Where `dir` does not
     /// stand, [`usable`] refuses a mode short of owner `rwx` ahead of the first directory, so a
     /// refused making leaves none; where it stands, no mode is judged.
     pub(crate) fn make(&self, dir: &Path) -> Result<(), FormatError> {
-        let (_, dirs) = self.modes();
+        let (_, dirs) = self.modes_in(dir);
         fs::metadata(dir).map_or_else(|_| usable(dir, dirs, 0o700), |_| Ok(()))?;
         let made = fs::DirBuilder::new().mode(dirs).recursive(true).create(dir);
         made.map_err(|e| FormatError::io(dir, e))
@@ -501,7 +513,9 @@ impl Request {
 /// Only an absolute path that resolves to a regular file, opened with no wait on a writer, whose
 /// handle is a regular file and gives the text's bytes and then its end, lends its bits: a file
 /// takes its read and write bits and owner read, and no execute bit; a directory takes owner `rwx`
-/// and its group and other bits, with search where read stands. Any other path, file or text, a
+/// and its group and other bits, with search where read stands. A file with an extended ACL, or
+/// whose ACL cannot be asked for through that handle, lends its owner's bits alone, unless `dir`,
+/// the directory in which the entry is made, holds a default ACL. Any other path, file or text, a
 /// missing text and a failed open or read among them, gives 600 and 700. A link is followed, as
 /// the reader follows it, but for one of a process's own, by [`of_a_process`]: the file it names
 /// here can be another than the submitter's, and wider, so such a path gives 600 and 700 as well.
@@ -509,14 +523,14 @@ impl Request {
 /// a bit that the calling thread's umask masks, as `/proc/thread-self/status` gives it (no group
 /// or other bit where that gives none): under a parent's default ACL the kernel applies no umask
 /// to a create call's mode.
-pub fn modes(request: &Path, text: Option<&str>) -> (u32, u32) {
+pub fn modes(request: &Path, text: Option<&str>, dir: &Path) -> (u32, u32) {
     use rustix::fs::{Mode, OFlags};
     let eligible = request.is_absolute()
         && fs::metadata(request).is_ok_and(|f| f.is_file())
         && !of_a_process(request);
     let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC;
     let file = eligible.then(|| rustix::fs::open(request, flags, Mode::empty()).ok());
-    handed(file.flatten().map(fs::File::from), text, umask())
+    handed(file.flatten().map(fs::File::from), text, dir, umask())
 }
 
 /// Whether `path`, an absolute path that resolves, passes a link that a proc file system holds,
@@ -544,18 +558,25 @@ fn passes_proc(path: &Path, type_of: &dyn Fn(&Path) -> io::Result<FsWord>) -> bo
     })
 }
 
-/// The modes that [`modes`] gives for `file`, opened at a request's path, and the request's `text`
-/// under `umask`, that of the calling thread, or `None` where its status states none.
-fn handed(file: Option<fs::File>, text: Option<&str>, umask: Option<u32>) -> (u32, u32) {
+/// The modes that [`modes`] gives for `file`, opened at a request's path, and the request's `text`,
+/// of an entry made in `dir`, under `umask`, that of the calling thread, or `None` where its status
+/// states none.
+fn handed(
+    file: Option<fs::File>,
+    text: Option<&str>,
+    dir: &Path,
+    umask: Option<u32>,
+) -> (u32, u32) {
     let lent = file.zip(text).and_then(|(file, text)| {
-        let entry = file.metadata().ok().filter(fs::Metadata::is_file)?;
+        file.metadata().ok().filter(fs::Metadata::is_file)?;
+        let bits = lent(&file, dir).ok()?;
         let mut bytes = Vec::new();
         file.take(text.len() as u64 + 1)
             .read_to_end(&mut bytes)
             .ok()?;
-        (bytes == text.as_bytes()).then_some(entry.mode())
+        (bytes == text.as_bytes()).then_some(bits)
     });
-    let bits = lent.map_or(0o600, |mode| mode & 0o777 | 0o400);
+    let bits = lent.map_or(0o600, |bits| bits | 0o400);
     let kept = !umask.unwrap_or(0o077);
     let dirs = 0o700 | bits & 0o077 | (bits & 0o044) >> 2;
     (bits & 0o666 & kept, dirs & kept)
@@ -834,7 +855,7 @@ mod tests {
             (&chain, (0o644, 0o755)),
         ] {
             assert_eq!(fs::read_to_string(path).unwrap(), "{}\n", "{path:?}");
-            assert_eq!(modes(path, Some("{}\n")), given, "{path:?}");
+            assert_eq!(modes(path, Some("{}\n"), &dir), given, "{path:?}");
         }
         // On a host that refuses `statfs`, `passes_proc` returns `true` through the plain link and
         // `false` for the direct path to `stdin`.
@@ -871,7 +892,7 @@ mod tests {
             return;
         };
         let request = at_644(&dir);
-        assert_eq!(modes(&request, Some("{}\n")), (0o644, 0o755));
+        assert_eq!(modes(&request, Some("{}\n"), &dir), (0o644, 0o755));
         let own = std::thread::scope(|scope| {
             let own = scope.spawn(|| {
                 use rustix::thread::{unshare_unsafe, UnshareFlags};
@@ -881,7 +902,7 @@ mod tests {
                 unsafe { unshare_unsafe(UnshareFlags::FS) }.unwrap();
                 rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o077));
                 let refused = usable(&dir, 0o500, 0o700).unwrap_err();
-                (modes(&request, Some("{}\n")), refused.to_string())
+                (modes(&request, Some("{}\n"), &dir), refused.to_string())
             });
             own.join().unwrap()
         });
@@ -891,7 +912,7 @@ mod tests {
         assert!(own.1.ends_with(named), "{}", own.1);
         let file = fs::File::open(&request).unwrap();
         let none = umask_in(b"Name:\tworker\nState:\tR (running)\n");
-        let given = handed(Some(file), Some("{}\n"), none);
+        let given = handed(Some(file), Some("{}\n"), &dir, none);
         assert_eq!(given, (0o600, 0o700));
     }
 
@@ -910,8 +931,58 @@ mod tests {
         let request = at_644(&dir);
         let file = fs::File::open(&request).unwrap();
         fs::set_permissions(&request, fs::Permissions::from_mode(0o266)).unwrap();
-        let given = handed(Some(file), Some("{}\n"), umask());
+        let given = handed(Some(file), Some("{}\n"), &dir, umask());
         assert_eq!(given, (0o644, 0o755));
+    }
+
+    /// A request file at 600 on which an access list names one user, `user::rw-, user:<the
+    /// caller>:r--, group::---, mask::r--, other::---`, reads 640: its group bits are the list's
+    /// mask and not its group's own entry. By hand that entry is `---`, so the file lends 600 and
+    /// 700, at umask 022 in a child. Rejects a lending of the mask as the group's bits, 640 and
+    /// 750, under which each entry the runtime creates for the request is open to the group that
+    /// the request's own list denied. Skipped where the file system keeps no access list.
+    #[test]
+    fn a_request_file_with_an_access_list_lends_its_group_no_bit_that_the_list_denied_it() {
+        const CHILD: &str = "FACTORY_RUNTIME_LISTED_REQUEST";
+        if let Some(dir) = std::env::var_os(CHILD) {
+            let (dir, request) = (Path::new(&dir), Path::new(&dir).join("request.json"));
+            let read = fs::metadata(&request).unwrap().permissions().mode() & 0o7777;
+            let (files, dirs) = modes(&request, Some("{}\n"), dir);
+            fs::write(
+                dir.join("found"),
+                format!("{read:o} lends {files:o} {dirs:o}"),
+            )
+            .unwrap();
+            return;
+        }
+        let base = std::path::absolute(std::env::temp_dir()).unwrap();
+        let dir = base.join(format!("factory-runtime-listed-{}", std::process::id()));
+        let request = dir.join("request.json");
+        fs::create_dir(&dir)
+            .and_then(|()| fs::write(&request, "{}\n"))
+            .and_then(|()| fs::set_permissions(&request, fs::Permissions::from_mode(0o600)))
+            .unwrap();
+        // The attribute of the list above: its version, then each entry's tag and bits with the
+        // id it names.
+        let (user, r) = (rustix::process::getuid().as_raw(), 0x4_0000);
+        let words = [2, 0x6_0001, !0, r | 2, user, 4, !0, r | 16, !0, 32, !0];
+        let acl: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let none = rustix::fs::XattrFlags::empty();
+        if let Err(e) = rustix::fs::setxattr(&request, "system.posix_acl_access", &acl, none) {
+            fs::remove_dir_all(&dir).unwrap();
+            return eprintln!("acl: skipped: no ACL here: {e}");
+        }
+        let child = std::process::Command::new("sh")
+            .args(["-c", r#"umask 022 && exec "$@""#, "sh"])
+            .arg(std::env::current_exe().unwrap())
+            .args(["--exact", "update::request::tests::a_request_file_with_an_access_list_lends_its_group_no_bit_that_the_list_denied_it"])
+            .env(CHILD, &dir)
+            .output()
+            .unwrap();
+        let found = fs::read_to_string(dir.join("found"));
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(child.status.success(), "{child:?}");
+        assert_eq!(found.unwrap(), "640 lends 600 700");
     }
 
     /// By hand: a status whose task name is no UTF-8 gives the umask its own line states, 022,
