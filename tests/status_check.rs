@@ -623,6 +623,24 @@ fn a_side_that_is_no_commit_is_compared_with_none() {
     }
 }
 
+/// Git opens the clone's grafts file at its first read of a commit, and at a FIFO it waits. By hand:
+/// with one there the check prints the row that the head drops, as it does without it, where one that
+/// leaves the grafts to git is ended at the case's bound, at 124.
+#[test]
+fn a_fifo_at_the_grafts_path_holds_no_comparison_back() {
+    let world = World::new();
+    let row = |state| format!("{NAMES}\n{}\n", world.release(state, "issue 7"));
+    world.sides(&row("withdrawn"), &row("current"));
+    let grafts = world.dir.path().join(".git/info/grafts");
+    fs::create_dir_all(grafts.parent().expect("it has a directory")).expect("it is made");
+    let made = command("mkfifo", world.dir.path()).arg(&grafts).status();
+    assert!(made.expect("the program runs").success());
+    let due = format!("{}\n", world.release("withdrawn", "issue 7"));
+    for printed in world.script("release/withdrawals.sh", "release", &[], 1) {
+        assert_eq!(printed, (due.clone(), String::new()));
+    }
+}
+
 /// The reader's check is one file that needs no other, so the maintainers' check holds a copy of its
 /// `read_file`. The two are one text, with the three values that they rest on, each set once: a
 /// repair of one alone fails here.
