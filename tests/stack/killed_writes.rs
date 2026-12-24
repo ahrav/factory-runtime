@@ -34,7 +34,7 @@ impl Case {
 
     /// Starts the worker under `strace`, which holds back for `delay` the first call of `calls` on
     /// `path` that each of its threads makes.
-    fn start_held(&mut self, calls: &str, path: &Path, delay: &str) {
+    pub(super) fn start_held(&mut self, calls: &str, path: &Path, delay: &str) {
         let trace = format!("trace={calls}");
         let inject = format!("inject={calls}:delay_enter={delay}:when=1");
         let mut args = vec!["-f", "-qq", "--kill-on-exit", "--seccomp-bpf"];
