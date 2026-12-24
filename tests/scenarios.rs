@@ -186,6 +186,8 @@ struct Walk {
     left: BTreeSet<String>,
     /// For each key, whether an ask and a retirement stand since its last outside event.
     stretch: BTreeMap<String, (bool, bool)>,
+    /// The asked leads that wait, by number, each with the task at which the walk first saw it.
+    asks: BTreeMap<u64, u64>,
     counts: Counts,
 }
 
@@ -269,6 +271,7 @@ impl Walk {
             retired: BTreeSet::new(),
             left: BTreeSet::new(),
             stretch: BTreeMap::new(),
+            asks: BTreeMap::new(),
             counts: Counts::default(),
         }
     }
@@ -680,10 +683,21 @@ impl Walk {
         }
 
         // Every timer is due behind the task and no later than the first lapse of an ask that waits,
-        // and none for a span behind an ask.
-        let lapses = (list(&after, "leads").filter(|l| l["state"] == "asked"))
-            .map(|l| parse_rfc3339(&text(&l["since"])).expect("a moment"));
-        let lapse = lapses.map(|since| since + Duration::from_secs(ASK)).min();
+        // and none for a span behind an ask. An ask's time counts from the task that first showed it.
+        let waits = list(&after, "leads").filter(|l| l["state"] == "asked");
+        let since = |l: &Value| parse_rfc3339(&text(&l["since"])).map(seconds);
+        let waits: BTreeMap<u64, Option<u64>> = waits
+            .filter_map(|l| Some((l["number"].as_u64()?, since(l))))
+            .collect();
+        self.asks.extend(asked.iter().map(|&number| (number, t)));
+        self.asks.retain(|number, _| waits.contains_key(number));
+        let own: BTreeMap<u64, Option<u64>> = self
+            .asks
+            .iter()
+            .map(|(&n, &asked)| (n, Some(asked)))
+            .collect();
+        assert_eq!(waits, own, "{}: the asks' moments at {t}", self.script.name);
+        let lapse = self.asks.values().min().map(|asked| at(asked + ASK));
         let due = allocation::open(&self.alloc)
             .into_iter()
             .find_map(|item| match item {
