@@ -1051,6 +1051,17 @@ fn the_runtimes_directories_are_compared_as_the_paths_resolve() {
         .check_paths()
         .expect_err("runs behind the middle one");
     assert_refused(among, "target", "again/self/runs/back");
+    // With a name behind the part that stands, as in `out/new`, `again` is still told by its
+    // identity and `new` by its bytes. Rejects an identity that is asked only where the whole of
+    // the result's directory stands.
+    let pending = edited(REQUEST, r#""out/result.json""#, r#""out/new/result.json""#);
+    let behind = read(&edited(
+        &pending,
+        r#""board""#,
+        r#""gone/../again/new/runs/x""#,
+    ));
+    let behind = behind.check_paths().expect_err("runs behind a name");
+    assert_refused(behind, "target", "again/new/runs");
     fs::remove_dir_all(dir.path().join("out/runs")).expect("remove the runs tree");
     fs::create_dir(dir.path().join("elsewhere")).expect("lay another directory");
     std::os::unix::fs::symlink(dir.path().join("elsewhere"), dir.path().join("out/runs"))
