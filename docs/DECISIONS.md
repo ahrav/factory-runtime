@@ -12,7 +12,9 @@ nothing else appends the entry here, byte for byte behind one empty line, in
 the order of landing, and removes the file. On `main`, each file under
 `docs/decisions/` is a landed pull request's entry awaiting its append; a
 reader reads them behind the last entry here in the order their pull requests
-entered `main`. On a pull request's branch, the file it adds is the entry it
+entered `main`. A reader finds them by the history of `docs/decisions/` on
+`main`, which also shows a file that stands there no longer and was never
+appended here. On a pull request's branch, the file it adds is the entry it
 proposes and binds nothing until it lands. An entry of a file is bound
 by everything that binds an entry here.
 
