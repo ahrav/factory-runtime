@@ -1479,8 +1479,11 @@ The allocation never ends by itself. Where its history reaches 4,096 events or 4
 server's figures for the suggestion of a new history, the turn of the allocation's history starts
 one at its next task that brings a change or a tell, under the same id and with the record whole,
 and a read-out behind the turn equals the one ahead of it. The worker keeps no run between tasks, so
-each task and each read replays the run's whole history. What an earlier task costs there is what
-its events reached: the keys that they touched, and every key where it took a change of the limits.
+each task and each read replays the run's whole history. The rule's evaluation there costs, for most
+tasks, the few keys that the task reached: by an event, by a duty's `closes_by` or a span's end that
+fell due, or by what the last evaluation changed. It costs every key with a duty or a lead at the
+first task of a run that a turn carried, at a taken change of the limits and at a task earlier than
+the last one; and a turn writes the whole record.
 An allocation of long names meets the read-out's cap, below, while its replays end in time. A task
 whose replay passes the engine's 10 seconds completes late, at a later attempt; until then
 `allocate` ends at 3 and `allocation` at 1. That attempt reads the signals that wait by then, and it
