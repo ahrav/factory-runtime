@@ -263,6 +263,16 @@ instead.
 the target, the work directory does not lie inside the target, and no link of the factory's own
 outside the places leads through them, since such a link is held by where it ends alone.
 
+- One directory of places serves one factory. A place's files are named by id and version alone, so
+  of two factories that share it and use one id, one can take the other's equal copy as delivered,
+  and one answer file is sent to the updates of both.
+- One work directory serves one namespace at one server. The request and its receipts are kept by id
+  alone, and the caller's environment names the server and the namespace at each call. A `bring`
+  under another namespace can answer an open update of the same id there and record the answer as
+  brought, so the right update never gets it.
+- Each path is given in one spelling. The refusals compare resolved paths as text, so on a directory
+  that folds case a work directory or a target inside the places passes them under another spelling.
+
 **What the adapter never does.** It writes no answer file. It reads no receipt, result or
 instruction as an answer. It starts an update from a duty's line alone. It calls neither the
 runtime's `transfer` nor its `record`. It changes no file under `run/` and writes nothing in a
