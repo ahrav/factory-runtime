@@ -12,6 +12,10 @@ Specs and implementation tickets use the backend configured in
 Read `docs/agents/work-record.md` before you write a ticket, start a change,
 verify a change, or write a pull request's body.
 
+### Code review
+
+Read `REVIEW.md` before you review a change.
+
 ### Decisions
 
 Read `docs/DECISIONS.md` before you merge, deploy, change the tracker, or
