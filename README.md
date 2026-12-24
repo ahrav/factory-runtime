@@ -355,7 +355,9 @@ behind a termination or where its result was moved away, and then the engine's w
 about a second behind the end, and later where that answer is late or, as "The worker and its stop"
 has it, where the worker of the activities has failed; where the update closed (below), the close's
 install, where it returned, has the target refuse such a command, as an applier refuses a lower
-version, and where it did not return the result reads `unread`. The last of
+version, and where it did not return, a result that states the target reads `unread`, a failure at
+`assignment` states nothing of the target, and a duty that `resume` took up ends with no result
+where no install of its version returned ("The resume of a checkpoint"). The last of
 these checks stands ahead of the making of the attempt's files, so a making that takes long can
 start its command behind the allowance or an update's end. Ended at once, with the runner's report: a
 name too long for

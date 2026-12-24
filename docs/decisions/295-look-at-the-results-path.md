@@ -42,9 +42,11 @@ passed the look when the result was linked, the syncs and the writes of that
 making among the time, or where no entry stands at the path, as behind a
 termination or where the result was moved away. There the engine's word alone
 stops it. Where the update closed, the version that the close installed has
-the target refuse it, and where that install did not return the result reads
-`unread`. The README's "Attempts, the close and a rerun" and part 5 of the
-contract say it, and other texts refer there.
+the target refuse it, and where that install did not return, a result that
+states the target reads `unread`, a failure at `assignment` states nothing of
+it, and a resumed duty with no install returned ends with no result. The
+README's "Attempts, the close and a rerun" and part 5 of the contract say it,
+and other texts refer there.
 
 This changes no landed entry. "An update rides out refused writes"
 (`71-refused-writes.md`) has a making ask the allowance and the engine; the
