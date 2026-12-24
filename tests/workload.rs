@@ -3170,11 +3170,22 @@ printf '{"reason":"compiler-artifact","target":{"kind":["bench"]},"executable":"
 
     /// [`Bench::run`] where the caller's environment holds the variables `set` as well.
     fn run_with(&self, args: &[&str], set: &[(&str, &Path)]) -> (Option<i32>, String, String) {
+        self.run_at(&self.at.join("tree/bench.sh"), args, set)
+    }
+
+    /// [`Bench::run_with`] of the script called by the path `script`, which is read against the
+    /// directory's top where it is relative.
+    fn run_at(
+        &self,
+        script: &Path,
+        args: &[&str],
+        set: &[(&str, &Path)],
+    ) -> (Option<i32>, String, String) {
         let at = &self.at;
         let path = std::env::var("PATH").expect("a PATH");
         let mut bench = std::process::Command::new("timeout");
         let bench = bench.args(["30", "bash"]);
-        let bench = bench.arg(at.join("tree/bench.sh")).args(args);
+        let bench = bench.arg(script).args(args);
         let bench = bench.env("TMPDIR", at.join("scratch"));
         let bench = bench.envs(set.iter().copied());
         let bench = bench.current_dir(at).env("STAND_IN", at);
@@ -3216,6 +3227,29 @@ fn bench_sh_hands_the_workload_to_check_sh_and_refuses_a_revision_with_no_worklo
         "the stack was started: {calls}"
     );
     assert!(!at.join("cache/bench").exists(), "a tree was laid");
+}
+
+/// `./bench.sh` works in the directory that holds it, whatever CDPATH the caller's environment
+/// holds: called as `tree/bench.sh` with a CDPATH that names a directory in which another `tree`
+/// stands, it hands the workload to the `check.sh` beside itself. By hand: that stand-in writes
+/// its own name ahead of its words, and the other tree's writes `another directory's check.sh`.
+/// Rejects a script whose cd into its directory reads the caller's CDPATH: it enters the other
+/// tree and starts the `check.sh` that stands there.
+#[test]
+fn bench_sh_works_in_the_directory_that_holds_it_whatever_cdpath_the_caller_holds() {
+    let bench = Bench::new("");
+    let at = &bench.at;
+    fs::create_dir_all(at.join("elsewhere/tree")).expect("another directory named tree");
+    let other = "#!/bin/sh\necho \"another directory's check.sh $*\" >>\"$STAND_IN/calls\"\n";
+    stand_in(&at.join("elsewhere/tree"), "check.sh", other);
+    let elsewhere = at.join("elsewhere");
+    let set = [("CDPATH", elsewhere.as_path())];
+    let handed = "check.sh cargo bench --locked --bench workload -- --runs 1\n";
+    let (status, errors, calls) = bench.run_at(Path::new("tree/bench.sh"), &["--runs", "1"], &set);
+    assert_eq!(
+        (status, errors.as_str(), calls.as_str()),
+        (Some(0), "", handed)
+    );
 }
 
 /// `./bench.sh --against` keeps under `bench/` of the cache directory the trees of 3 base arms,

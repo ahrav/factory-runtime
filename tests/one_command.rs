@@ -515,6 +515,8 @@ struct World {
     from: Option<PathBuf>,
     /// The case's own entries under `tmp`, which the scan for the command's entries reads past.
     kept: Vec<PathBuf>,
+    /// The path the command is called by: `check.sh` of the world's tree, or the case's own.
+    script: PathBuf,
 }
 
 /// What a run of the command gave and what it left.
@@ -693,6 +695,7 @@ fn world(case: &str) -> World {
     });
     let (base, block) = free_base();
     World {
+        script: dir.join("tree/check.sh"),
         dir,
         tmp,
         archive,
@@ -798,7 +801,7 @@ impl World {
             command.arg("-x");
         }
         command
-            .arg(self.dir.join("tree/check.sh"))
+            .arg(&self.script)
             .args(given)
             .env_remove("RUSTC")
             .env("PATH", format!("{}:{path}", self.dir.join("bin").display()))
@@ -2098,6 +2101,35 @@ fn a_tmpdir_that_names_no_directory_is_refused_by_the_caller_s_words() {
     let run = world.end(command);
     let line = format!("TMPDIR names no directory: {}", absent.display());
     ends_on("tmpdir-absent", &run, 1, &line, false, 1);
+}
+
+/// The command works in the tree that holds it, whatever CDPATH the caller's environment holds.
+/// It is called as `tree/check.sh` from a directory that holds a copy of the world's tree whose
+/// toolchain file names the channel 9.9.9, with a CDPATH that names the world's directory, where
+/// the world's tree stands under the same name with its pins whole. By hand: the called tree's
+/// `docs/VERSIONS.md` holds no pin of that channel, so the first step ends the command. Rejects
+/// a command whose cd into its tree reads the caller's CDPATH: it enters the world's tree, holds
+/// its pins and runs its checks and its stack there.
+#[test]
+fn the_command_reads_the_tree_that_holds_it_whatever_cdpath_the_caller_holds() {
+    let mut world = world("cdpath");
+    let from = world.dir.join("called");
+    fs::create_dir(&from).expect("the directory the command is called from");
+    let mut copy = Command::new("cp");
+    output(
+        copy.arg("-R")
+            .arg(world.dir.join("tree"))
+            .arg(from.join("tree")),
+    );
+    let toolchain = "[toolchain]\nchannel = \"9.9.9\"\n";
+    fs::write(from.join("tree/rust-toolchain.toml"), toolchain).expect("the called tree's file");
+    world.vars.push(("CDPATH", world.dir.clone().into()));
+    world.from = Some(from);
+    world.script = "tree/check.sh".into();
+    let command = world.start("cdpath", false, &[]);
+    let run = world.end(command);
+    let line = "the pin `rust 9.9.9` is not in docs/VERSIONS.md";
+    ends_on("cdpath", &run, 1, line, false, 1);
 }
 
 /// A relative TMPDIR is the caller's: it resolves against the directory the command starts in,
