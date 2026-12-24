@@ -28,6 +28,9 @@
 //! refusal at the target of an install and of an application, each as its history writes it.
 //! Issue 154's entries, a failed laying's and a resolution's, read in as a history writes them,
 //! and each other form of them is refused.
+//! Issue 233's counts of refused answers read in as the record kept them, and a list that holds a
+//! fourth refused answer of one group is refused; a duty resumed from such a record goes on from
+//! its counts.
 //! Four known kinds of text that no history writes are
 //! read in today, and the case lists them. The walk of
 //! `tests/transitions.rs` holds the round trip at every record it reaches.
@@ -89,8 +92,13 @@
 //! `src/checkpoint.rs`, over the recorder. Rejects a set copied across a
 //! transition, a directory filled in place, a manifest written ahead of a copy it names, a copy
 //! cut short under its own digest, and an export that judges the pause by `state` alone.
+//!
+//! Group 5, the resume with no server, in `checkpoint/resume.rs`: the texts that a resume writes,
+//! its results, its refusals by the caller's files, and the two forms of an update's input.
 
 mod common;
+#[path = "checkpoint/resume.rs"]
+mod resume;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -101,7 +109,7 @@ use factory_runtime::checkpoint;
 use factory_runtime::update::record::{
     self, Acted, Event, Laying, Open, Read, Reading, Record, Stated,
 };
-use factory_runtime::update::{parse_rfc3339, Stage};
+use factory_runtime::update::{parse_rfc3339, Holding, Stage};
 
 const REQUEST: &str = r#"  "request": {
     "path": "/updates/request.json",
@@ -1996,7 +2004,7 @@ async fn an_export_across_a_change_outside_a_safe_pause_or_of_a_missing_file_lea
     // and does not read.
     for (directory, problem) in [
         (false, "No such file or directory (os error 2)"),
-        (true, "Is a directory (os error 21)"),
+        (true, "expected a plain file"),
     ] {
         let work = TempDir::new();
         let unlaid = lay(&work, &awaiting(), &[]);
@@ -2348,6 +2356,44 @@ async fn a_copy_under_a_default_acl_holds_no_entry_of_it() {
     assert_eq!(copy.permissions().mode() & 0o777, 0o640);
 }
 
+/// A named pipe with no writer at an evidence path, and a link there to a plain file, each end the
+/// export inside 10 seconds with one line, no set at the destination and no staging directory left.
+/// Rejects an open that waits for a writer, a copy of what is no plain file, and a followed link.
+#[test]
+fn an_export_refuses_an_evidence_path_that_holds_no_plain_file_at_once() {
+    for (link, problem) in [
+        (false, "expected a plain file"),
+        (true, "Too many levels of symbolic links (os error 40)"),
+    ] {
+        let work = TempDir::new();
+        let text = lay(&work, &verified(), &[ADA_MD, APPLIED_MD, VERIFIED_MD]);
+        let file = work.path().join("runs/form-1/verify/attempt-1/evidence.md");
+        fs::rename(&file, work.path().join("kept.md")).expect("move the evidence");
+        if link {
+            std::os::unix::fs::symlink(work.path().join("kept.md"), &file).expect("a link");
+        } else {
+            let made = Command::new("mkfifo").arg(&file).status();
+            assert!(made.expect("run mkfifo").success(), "a named pipe");
+        }
+        let to = work.path().join("checkpoint");
+        let (ended, end) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let staging = checkpoint::staging(&to).expect("a name");
+            let export =
+                checkpoint::export(&to, &staging, scripted(vec![text.clone(), text]), |_| false);
+            ended.send(futures::executor::block_on(export))
+        });
+        let end = end.recv_timeout(std::time::Duration::from_secs(10));
+        let line = format!(
+            "{}: the record names it, and it does not read: {problem}",
+            file.display()
+        );
+        assert_eq!(end, Ok(Err(line)));
+        let left = fs::read_dir(work.path()).expect("list the work").count();
+        assert_eq!(left, 3, "the two trees and the kept file");
+    }
+}
+
 /// Group 4: the refusal outside a safe pause is one line where the result's directory, and so the
 /// open item's path, holds an escape and a vertical tab, as JSON writes them in the record: each
 /// shows escaped, as `next` shows it. The input held a line feed where the vertical tab stands
@@ -2510,7 +2556,8 @@ fn a_history_inside_the_deadlines_millisecond_reads_back_in() {
     let request = Record::read_in(&awaiting()).expect("the awaited answer reads in");
     let base = moment("2026-01-01T00:00:00.000Z");
     let micros = |n: u64| base + std::time::Duration::from_micros(n);
-    let start = Record::accept(request.request().clone(), micros(500));
+    let start =
+        Record::accept(request.request().clone(), micros(500)).expect("the acceptance reads");
     let installed = |number| Event::Installed {
         number,
         ended: Acted::Completed("/updates/runs/form-1/install/attempt-1/evidence.md".into()),
@@ -3602,6 +3649,418 @@ fn a_checkpoint_whose_instruction_states_no_outcome_is_refused() {
     refused(&next(dir.path(), &[]), &line);
 }
 
+/// Group 1, the counts of refused answers (issue 233): the records of six courses read in as they
+/// were: each reads out as its text, and what a further task reads falls into the same groups. The
+/// owner's one refused answer
+/// under a stranger's five; a former holder's five on both sides of a move; a stranger's five ahead
+/// of its move, the last in the transfer's own task, and four behind it; the successor's three
+/// ahead of the handoff and one in the handoff's task, which are the others'; for an address
+/// that resolves behind the duty's deadline, one of the owner's and one of the successor's in the
+/// resolution's task, which are the others', and three of each behind it; and a former holder's
+/// four in the millisecond of the transfer that gives it the duty again, which are its own, by the
+/// version that named it before. Each course's counts are written here by hand from the rule.
+/// Rejects a read-in that
+/// loses a count, one that tells the group of an answer of a version's own task otherwise than
+/// the step, a group of its own for a successor that held nothing yet, and a group told by the
+/// latest version that names the name alone.
+#[test]
+fn counts_of_refused_answers_read_in_as_the_record_kept_them() {
+    let answers = |name: &str, authority, count| -> Vec<Event> {
+        let name = Ok(name.to_owned());
+        vec![Event::Answer { name, authority }; count]
+    };
+    let to_noor = || Event::Transfer {
+        to: "noor".to_owned(),
+        expect: 1,
+    };
+    let resolved = Event::Resolved(Ok(Holding {
+        owner: "noor".to_owned(),
+        successor: "sol".to_owned(),
+    }));
+    let unresolved = unassigned("unassigned", &[list("open", &[REQUEST_TIMER, RESOLVE])]);
+    let both = |count| [answers("noor", None, count), answers("sol", None, count)].concat();
+    let owners = [
+        ("05", answers("ada", Some(2), 1)),
+        ("06", answers("noor", None, 5)),
+    ];
+    let formers = [
+        ("05", answers("ada", None, 4)),
+        ("06", vec![to_noor()]),
+        ("07", answers("ada", None, 2)),
+    ];
+    let strangers = [
+        ("05", answers("noor", None, 4)),
+        ("06", [answers("noor", None, 1), vec![to_noor()]].concat()),
+        ("07", answers("noor", None, 4)),
+    ];
+    let successors = [
+        ("05", answers("lin", None, 3)),
+        ("20", answers("lin", None, 1)),
+    ];
+    let addressed = [("20", [both(1), vec![resolved]].concat()), ("21", both(3))];
+    let to = |name: &str, expect| Event::Transfer {
+        to: name.to_owned(),
+        expect,
+    };
+    let returned = [
+        ("05", vec![to_noor()]),
+        ("06", vec![to("lin", 2)]),
+        ("07", vec![to("noor", 3)]),
+        ("07", answers("noor", None, 4)),
+    ];
+    let held = |name: &str, count: u64| serde_json::json!({ "name": name, "count": count });
+    // The resolution's task hands the duty on at its deadline, so three of each name behind it are
+    // that name's own, and no group passes three.
+    let courses = [
+        (
+            awaiting(),
+            Vec::from(owners),
+            serde_json::json!({ "others": 5 }),
+        ),
+        (
+            awaiting(),
+            Vec::from(formers),
+            serde_json::json!({ "held": [held("ada", 5)] }),
+        ),
+        (
+            awaiting(),
+            Vec::from(strangers),
+            serde_json::json!({ "held": [held("noor", 4)], "others": 5 }),
+        ),
+        (
+            awaiting(),
+            Vec::from(successors),
+            serde_json::json!({ "others": 4 }),
+        ),
+        (unresolved, Vec::from(addressed), serde_json::Value::Null),
+        (
+            awaiting(),
+            Vec::from(returned),
+            serde_json::json!({ "held": [held("noor", 4)] }),
+        ),
+    ];
+    // What a further task reads falls into the same groups behind the read-in as ahead of it.
+    let further = |record: Record| {
+        let names = ["ada", "noor", "lin", "sol"];
+        let events = names.map(|name| answers(name, None, 3)).concat();
+        record::task(record, events, moment("2026-01-01T00:00:22.000Z")).read_out()
+    };
+    for (start, tasks, counts) in courses {
+        let start = Record::read_in(&start).expect("the start reads in");
+        let record = tasks.into_iter().fold(start, |record, (second, events)| {
+            let at = moment(&format!("2026-01-01T00:00:{second}.000Z"));
+            record::task(record, events, at)
+        });
+        let text = record.read_out();
+        let stated: serde_json::Value = serde_json::from_str(&text).expect("a read-out is JSON");
+        assert_eq!(stated["refused"], counts, "{text}");
+        let read = Record::read_in(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+        assert_eq!(read.read_out(), text);
+        assert_eq!(further(read), further(record), "behind {text}");
+    }
+}
+
+/// Group 1, the break that the counts of refused answers make in the read-in (issue 233): the
+/// awaited answer's record with four refused answers of one stranger listed, as a build ahead of
+/// the counts wrote it, is refused in one line that names the export under this build, by `next`
+/// and by an export of such a read-out, which leaves nothing beside its directory; four listed in
+/// the owner's name, a group of its own, are refused in the same words. The last three
+/// beside a count of 4 read in, and each count that no record states is refused: one beside two
+/// entries, one of a name with no entry of its own and one given twice, each in the words of the
+/// counts' rule, and one of 3, the others' and a name's.
+/// Rejects a read-in that takes a full list, of the others or of a name, and one that takes a
+/// count on trust.
+#[tokio::test]
+async fn a_fourth_listed_refused_answer_of_a_group_is_refused() {
+    let entry = |name: &str, second: &str| {
+        let entry = r#"    {
+      "name": "noor",
+      "at": "2026-01-01T00:00:05.000Z",
+      "verdict": "refused",
+      "reason": "the duty is ada's"
+    }"#;
+        let entry = entry.replace("noor", name);
+        entry.replace(":05.000Z", &format!(":{second}.000Z"))
+    };
+    let behind = |name: &str, seconds: &[&str], counts: &str| {
+        let laid = list("instructions", &[ADA_LAID]);
+        let entries: Vec<String> = seconds.iter().map(|second| entry(name, second)).collect();
+        let entries: Vec<&str> = entries.iter().map(String::as_str).collect();
+        let answers = list("answers", &entries);
+        edited(&awaiting(), &laid, &format!("{laid},\n{answers}{counts}"))
+    };
+    let problem = "field `answers`: more than the last 3 refused answers of one group, as a build \
+        ahead of their counts lists them: export the update again under this build";
+    let earlier = behind("noor", &["05", "06", "07", "08"], "");
+    let dir = checkpoint(&earlier, &[ADA_MD]);
+    let line = format!("{}/record.json: {problem}", dir.path().display());
+    refused(&next(dir.path(), &[]), &line);
+    let work = TempDir::new();
+    let text = lay(&work, &earlier, &[ADA_MD]);
+    let staging = checkpoint::staging(&work.path().join("checkpoint")).expect("a name");
+    let stood = contents(work.path());
+    let exported = run_export(&work, &staging, vec![text.clone(), text], None).await;
+    let line = format!("the record as read does not read in: {problem}");
+    assert_eq!(exported, Err(line));
+    assert_eq!(contents(work.path()), stood);
+    let own = behind("ada", &["05", "06", "07", "08"], "");
+    let refusal = Record::read_in(&own).expect_err(&own);
+    assert_eq!(refusal.to_string(), problem, "{own}");
+
+    let last = ["06", "07", "08"];
+    let others = ",\n  \"refused\": {\n    \"others\": 4\n  }";
+    let adas = r#",
+  "refused": {
+    "held": [
+      {
+        "name": "ada",
+        "count": 4
+      }
+    ]
+  }"#;
+    let row = "      {\n        \"name\": \"ada\",\n        \"count\": 4\n      }";
+    for text in [behind("noor", &last, others), behind("ada", &last, adas)] {
+        Record::read_in(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+    }
+    let twice = edited(adas, row, &format!("{row},\n{row}"));
+    let unwritten = [
+        ("refused", behind("noor", &last[1..], others)),
+        ("refused", behind("noor", &last, adas)),
+        ("refused", behind("ada", &last, &twice)),
+        // The record read in states no count of 3, so the texts part at the comma ahead of it.
+        ("answers", behind("noor", &last, &edited(others, "4", "3"))),
+        ("answers", behind("ada", &last, &edited(adas, "4", "3"))),
+    ];
+    let rule =
+        "field `refused`: expected each count once and beside the last 3 refused answers of \
+        its group";
+    for (field, text) in unwritten {
+        let refusal = Record::read_in(&text).expect_err(&text);
+        assert_eq!(refusal.field(), Some(field), "{refusal}\n{text}");
+        let by_rule = refusal.to_string() == rule;
+        assert_eq!(by_rule, field == "refused", "{refusal}\n{text}");
+    }
+}
+
+/// Group 1, an answer in the printed millisecond of the version that gives its name the duty (the
+/// panel's C1 on issue 233), by two roads. A stranger answers three times; a transfer's task gives
+/// it the duty 100 microseconds into a millisecond, and a later task reads its fourth answer 600
+/// microseconds further on. An address resolves to its owner, and what a read's own pass hands the
+/// workflow at that task's time is the end of the owner's laying and four of its answers. Each
+/// record reads in and reads out as its text, and the second, at a safe pause, exports a set that
+/// reads in, twice with the same text. Rejects a group told by the order in which the step
+/// took the version and the answer, which the text does not state: the read-in then finds a fourth
+/// entry of a group, or a count beside none, and refuses a set that this build wrote.
+#[tokio::test]
+async fn an_answer_in_the_millisecond_of_its_names_version_reads_in() {
+    let answers = |name: &str, authority, count| -> Vec<Event> {
+        let name = Ok(name.to_owned());
+        vec![Event::Answer { name, authority }; count]
+    };
+    let to_noor = Event::Transfer {
+        to: "noor".to_owned(),
+        expect: 1,
+    };
+    let resolved = Event::Resolved(Ok(Holding {
+        owner: "noor".to_owned(),
+        successor: "sol".to_owned(),
+    }));
+    let laid = Event::Laid {
+        name: "noor".to_owned(),
+        version: 1,
+        ended: Laying::Laid,
+    };
+    let unresolved = unassigned("unassigned", &[list("open", &[REQUEST_TIMER, RESOLVE])]);
+    let at = moment("2026-01-01T00:00:06.000Z");
+    let micros = |count| at + std::time::Duration::from_micros(count);
+    let tasks = [
+        (
+            micros(0) - std::time::Duration::from_secs(1),
+            answers("noor", None, 3),
+        ),
+        (micros(100), vec![to_noor]),
+        (micros(700), answers("noor", None, 1)),
+    ];
+    let pass = [vec![laid], answers("noor", Some(2), 4)].concat();
+    let courses = [
+        (awaiting(), Vec::from(tasks)),
+        (unresolved, vec![(at, vec![resolved]), (at, pass)]),
+    ];
+    let mut last = String::new();
+    for (start, tasks) in courses {
+        let start = Record::read_in(&start).expect("the start reads in");
+        let record = (tasks.into_iter()).fold(start, |record, (at, events)| {
+            record::task(record, events, at)
+        });
+        let text = record.read_out();
+        let read = Record::read_in(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+        assert_eq!(read.read_out(), text);
+        assert!(text.contains("\"others\": 4"), "{text}");
+        last = text;
+    }
+    let instruction = ("/updates/assignments/noor/form-1.md", "noor.md", "noor's\n");
+    let work = TempDir::new();
+    let text = lay(&work, &last, &[instruction]);
+    let set = work.path().join("checkpoint");
+    let staging = checkpoint::staging(&set).expect("a name");
+    for export in ["the first export", "the second export"] {
+        let exported = run_export(&work, &staging, vec![text.clone(); 2], None).await;
+        assert_eq!(exported, Ok(()), "{export}");
+        let read = checkpoint::check(&set).expect(export);
+        assert_eq!(read.read_out(), text, "{export}");
+        fs::remove_dir_all(&set).expect("remove the set");
+    }
+}
+
+/// Group 1, a count at the largest value that it holds (issue 233): a set states one of the
+/// owner's refused answers and one of all others', and the record read in reads one more of each at
+/// 6 s. The counts stay, and each group's last three move on, so its newest entry is that of 6 s.
+/// Rejects a count that passes its largest value, which ends the task or starts again at 0, and a
+/// count that stops the group's entries with itself.
+#[test]
+fn a_count_at_its_largest_value_stays_there() {
+    let answers = |count| {
+        let answer = |name: &str, authority| {
+            let name = Ok(name.to_owned());
+            vec![Event::Answer { name, authority }; count]
+        };
+        [answer("ada", Some(2)), answer("noor", None)].concat()
+    };
+    let at = |second: &str| moment(&format!("2026-01-01T00:00:{second}.000Z"));
+    let start = Record::read_in(&awaiting()).expect("the awaited answer reads in");
+    let counted = record::task(start, answers(4), at("05")).read_out();
+    let most = |text: &str, count: &str| {
+        edited(
+            text,
+            &format!("{count}: 4"),
+            &format!("{count}: {}", u64::MAX),
+        )
+    };
+    let text = most(&most(&counted, "\"count\""), "\"others\"");
+    let read = Record::read_in(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+    let read_out = |text: &str| serde_json::from_str::<serde_json::Value>(text).expect("JSON");
+    let (before, after) = (
+        read_out(&text),
+        read_out(&record::task(read, answers(1), at("06")).read_out()),
+    );
+    assert_eq!(after["refused"], before["refused"]);
+    let entry = |answer: &serde_json::Value| (answer["name"].clone(), answer["at"].clone());
+    let listed = after["answers"].as_array().expect("the answers").iter();
+    let expected = [
+        ("ada", "05"),
+        ("ada", "05"),
+        ("noor", "05"),
+        ("noor", "05"),
+        ("ada", "06"),
+        ("noor", "06"),
+    ];
+    let expected = expected.map(|(name, second)| {
+        let at = format!("2026-01-01T00:00:{second}.000Z");
+        (name.into(), at.into())
+    });
+    assert_eq!(listed.map(entry).collect::<Vec<_>>(), expected);
+}
+
+/// Group 1, the counts of refused answers across a resume (issue 233 with issue 52). The owner's
+/// answers under a version that never stood are refused at 2 to 5 s and a stranger's at 6 to 10 s,
+/// so the set, taken at a safe pause, states 4 of the owner's and 5 of all others' and lists each
+/// group's last three. A resume at 12 s keeps the owner's duty under version 2, and one at 25 s,
+/// behind the duty's deadline, hands it to `lin`. Behind each resume's first task the record reads
+/// out the counts and the entries that the set states. Then the owner, the stranger and `lin` each
+/// answer once over the open install: the owner's count goes on to 5; the stranger's joins the
+/// others; `lin`'s joins them too, for 7, where it holds nothing, and is its own behind the
+/// handoff, which leaves the others at 6 and `lin` with one entry and no count. Each count and
+/// each list stands here by hand, and each record reads in as itself. Rejects a resume that drops
+/// the counts, one that counts again from the listed entries, and one that files an answer by the
+/// versions of the set alone.
+#[test]
+fn a_resumed_duty_goes_on_from_the_counts_of_refused_answers_that_its_set_states() {
+    let at = |second: &str| moment(&format!("2026-01-01T00:00:{second}.000Z"));
+    let answer = |name: &str, authority| {
+        let name = Ok(name.to_owned());
+        Event::Answer { name, authority }
+    };
+    let sent = [
+        ("ada", "02"),
+        ("ada", "03"),
+        ("ada", "04"),
+        ("ada", "05"),
+        ("noor", "06"),
+        ("noor", "07"),
+        ("noor", "08"),
+        ("noor", "09"),
+        ("noor", "10"),
+    ];
+    let start = Record::read_in(&awaiting()).expect("the awaited answer reads in");
+    let paused = sent.iter().fold(start, |record, (name, second)| {
+        record::task(record, vec![answer(name, Some(7))], at(second))
+    });
+    assert_eq!(record::safe_pause(&paused), Ok(()));
+    let set = paused.read_out();
+
+    #[track_caller]
+    fn holds(record: &Record, owners: u64, others: u64, listed: &[(&str, &str)]) {
+        let text = record.read_out();
+        let out: serde_json::Value = serde_json::from_str(&text).expect("a read-out is JSON");
+        let counts = serde_json::json!({
+            "held": [{ "name": "ada", "count": owners }],
+            "others": others,
+        });
+        assert_eq!(out["refused"], counts, "{text}");
+        let entry = |(name, second): &(&str, &str)| {
+            let at = format!("2026-01-01T00:00:{second}.000Z");
+            serde_json::json!([name, at, "refused"])
+        };
+        let answers = out["answers"].as_array().expect("the answers").iter();
+        let answers = answers.map(|a| serde_json::json!([a["name"], a["at"], a["verdict"]]));
+        let expected: Vec<serde_json::Value> = listed.iter().map(entry).collect();
+        assert_eq!(answers.collect::<Vec<_>>(), expected, "{text}");
+        let read = Record::read_in(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+        assert_eq!(read.read_out(), text);
+    }
+    let stated = [
+        ("ada", "03"),
+        ("ada", "04"),
+        ("ada", "05"),
+        ("noor", "08"),
+        ("noor", "09"),
+        ("noor", "10"),
+    ];
+    holds(&paused, 4, 5, &stated);
+
+    let kept = [
+        ("ada", "04"),
+        ("ada", "05"),
+        ("noor", "10"),
+        ("ada", "14"),
+        ("noor", "14"),
+        ("lin", "14"),
+    ];
+    let handed = [
+        ("ada", "04"),
+        ("ada", "05"),
+        ("noor", "09"),
+        ("noor", "10"),
+        ("ada", "27"),
+        ("noor", "27"),
+        ("lin", "27"),
+    ];
+    let resumes = [
+        (["12", "13", "14"], "ada", 7, &kept[..]),
+        (["25", "26", "27"], "lin", 6, &handed[..]),
+    ];
+    for ([start, first, next], holder, others, listed) in resumes {
+        let read = Record::read_in(&set).expect("the set reads in");
+        let started = read.resume(at(start)).expect("the set resumes");
+        let raised = record::task(started, Vec::new(), at(first));
+        assert_eq!((raised.holder(), raised.version()), (Some(holder), 2));
+        holds(&raised, 4, 5, &stated);
+        let further = ["ada", "noor", "lin"].map(|name| answer(name, None));
+        let answered = record::task(raised, Vec::from(further), at(next));
+        holds(&answered, 5, others, listed);
+    }
+}
+
 /// Group 3, a duty whose installs are spent, by the export's function and the built binary. The
 /// export over the record passes, and `next` over the set it wrote prints the duty as moving to
 /// `kai` under version 2, the failed installs 1, 2 and 3, and the duty's deadline, 20 s behind
@@ -3609,9 +4068,10 @@ fn a_checkpoint_whose_instruction_states_no_outcome_is_refused() {
 /// installs under version 3 fail in actions 4, 5 and 6, is named with those alone and with the
 /// request's deadline, 120 s behind the acceptance, since a task at the duty's deadline raises
 /// no version where the successor holds the duty; at that deadline its timer alone leaves the
-/// lines. Rejects an export that refuses such a duty, a `next` that refuses the set or prints
-/// `none`, a line that names another version's installs, and one that names the duty's deadline
-/// wherever its timer stands.
+/// lines. With `--trees` the line of an instruction beside the result that states version 3
+/// stands behind `kai`'s. Rejects an export that refuses such a duty, a `next` that refuses the
+/// set or prints `none`, with `--trees` as without, a line that names another version's installs,
+/// and one that names the duty's deadline wherever its timer stands.
 #[tokio::test]
 async fn a_duty_whose_installs_are_spent_is_exported_and_next_says_what_moves_it_on() {
     let work = TempDir::new();
@@ -3627,6 +4087,17 @@ async fn a_duty_whose_installs_are_spent_is_exported_and_next_says_what_moves_it
         open: timer request 2026-01-01T00:02:00.000Z\n\
         open: timer duty 2026-01-01T00:00:20.000Z\n";
     printed(&next(&set, &at("2026-01-01T00:00:10.000Z")), kai);
+    // Behind those lines, `--trees` names an instruction that states a version above the set's.
+    let lin = "assignments/lin/form-1.md";
+    resume::lay_at(&work, lin, "- authority: 3\n");
+    let above = format!(
+        "{kai}{}/{lin}: it states authority version 3, for the holder lin, above the set's 2; it \
+         was last written at 2026-01-01T00:02:30.000Z, and the set's accepted_at is \
+         2026-01-01T00:00:00.000Z\n",
+        work.path().display()
+    );
+    let trees = ["--at", "2026-01-01T00:00:10.000Z", "--trees"];
+    printed(&next(&set, &trees), &above);
     let to_lin = Event::Transfer {
         to: "lin".to_owned(),
         expect: 2,
@@ -4161,7 +4632,8 @@ fn an_answer_and_its_reset_inside_the_duty_deadlines_millisecond_read_in() {
     let request = Record::read_in(&awaiting()).expect("the awaited answer reads in");
     let base = moment("2026-01-01T00:00:00.000Z");
     let micros = |n: u64| base + std::time::Duration::from_micros(n);
-    let start = Record::accept(request.request().clone(), micros(900));
+    let start =
+        Record::accept(request.request().clone(), micros(900)).expect("the acceptance reads");
     let laid = Event::Laid {
         name: "ada".to_owned(),
         version: 1,
@@ -4334,7 +4806,8 @@ fn a_claimed_handoff_stands_behind_no_transfer_behind_the_duty_deadlines_millise
     let request = Record::read_in(&awaiting()).expect("the awaited answer reads in");
     let base = moment("2026-01-01T00:00:00.000Z");
     let micros = |n: u64| base + std::time::Duration::from_micros(n);
-    let start = Record::accept(request.request().clone(), micros(900));
+    let start =
+        Record::accept(request.request().clone(), micros(900)).expect("the acceptance reads");
     let transfer = |to: &str, expect| Event::Transfer {
         to: to.to_owned(),
         expect,
@@ -4380,7 +4853,7 @@ fn a_duty_of_zero_seconds_holds_no_count_ahead_of_its_handoff() {
     let request = Record::read_in(&awaiting()).expect("the awaited answer reads in");
     let base = moment("2026-01-01T00:00:00.000Z");
     let micros = |n: u64| base + std::time::Duration::from_micros(n);
-    let start = Record::accept(request.request().clone(), base);
+    let start = Record::accept(request.request().clone(), base).expect("the acceptance reads");
     let transfer = |to: &str, expect| Event::Transfer {
         to: to.to_owned(),
         expect,
@@ -4925,6 +5398,8 @@ async fn an_export_to_a_path_the_duty_needs_is_refused_ahead_of_any_staging() {
         // A tree's own name, which does not stand yet: the set would become the tree.
         ("runs", tree),
         ("holds", tree),
+        // A tree's name in another letter case, whose directory does not stand yet.
+        ("RUNS/set", tree),
     ] {
         let work = TempDir::new();
         let text = lay(&work, &awaiting(), &[ADA_MD]);
@@ -5171,4 +5646,43 @@ async fn an_export_keeps_to_the_directory_a_link_gave_at_its_entry() {
     assert_eq!(ended, Ok(()));
     assert_eq!(contents(&other), before);
     checkpoint::check(&here.join("set")).expect("the set stands in the directory of the entry");
+}
+
+/// Group 4, in a process of its own at umask 022: the first read points the link above both paths
+/// below a directory that cannot be searched, and the set takes the bits that a request file of 640
+/// lends in the directory bound at the entry. By hand: 750 for each directory, 640 for each file.
+/// Rejects modes asked through the destination as given, whose failed look lends the owner's bits
+/// alone, `700 700 600 600`; as root that look does not fail, and the case tells nothing.
+#[tokio::test]
+async fn an_export_asks_its_entry_s_directory_for_the_modes() {
+    use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
+    let Some((work, text)) = child_of("an_export_asks_its_entry_s_directory_for_the_modes") else {
+        return;
+    };
+    rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o022));
+    let record: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let request = work.join("request.json");
+    fs::write(&request, record["request"]["text"].as_str().unwrap()).unwrap();
+    fs::set_permissions(&request, fs::Permissions::from_mode(0o640)).unwrap();
+    let [here, shut, link] = ["here", "shut", "current"].map(|name| work.join(name));
+    fs::create_dir(&here).unwrap();
+    fs::create_dir_all(shut.join("in")).unwrap();
+    fs::set_permissions(&shut, fs::Permissions::from_mode(0o000)).unwrap();
+    symlink(&here, &link).unwrap();
+    let mut first = true;
+    let reads = async || {
+        if std::mem::replace(&mut first, false) {
+            fs::remove_file(&link).unwrap();
+            symlink(shut.join("in"), &link).unwrap();
+        }
+        Ok::<_, String>(text.clone())
+    };
+    let (to, staging) = (link.join("set"), link.join(".set.export"));
+    let ended = checkpoint::export(&to, &staging, reads, |_| false).await;
+    fs::set_permissions(&shut, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(ended, Ok(()));
+    let bits = ["", "files", "record.json", "manifest.json"]
+        .map(|name| fs::metadata(here.join("set").join(name)).unwrap().mode() & 0o777)
+        .map(|bits| format!("{bits:o}"));
+    assert_eq!(bits, ["750", "750", "640", "640"]);
 }

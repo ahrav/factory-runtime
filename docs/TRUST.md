@@ -7,9 +7,11 @@ The worker, the commands and the example's scripts run as one user on one host. 
 directories that a request, a caller or a command names: the request's directory with its target
 and its result, the runtime's three trees beside the result (`assignments`, `runs` and `holds`),
 a checkpoint directory that `next
---from` names, the checkpoint directory that `export --to` names with its parent, where the
+--from` or `resume --from` names, the checkpoint directory that `export --to` names with its
+parent, where the
 export stages the set and renames it into place, the scratch and cache directories of
-`./check.sh`, and a test's temporary directory.
+`./check.sh`, a test's temporary directory, and the worker's temporary directory, in which the
+example's verifier keeps its copy of the dashboard while it runs.
 
 Those directories, and every directory through which their paths resolve, are trusted. They are
 writable by that user and by parties it trusts with its own rights, and by nobody else. The caller
@@ -27,6 +29,23 @@ in, or of owner read for a file it reads back, is refused ahead of that entry. A
 ACL, under which the kernel applies no umask, can narrow an entry further. Equal bits do not copy
 the request file's group, its access lists or the rights to traverse its path, and a shared `runs`
 or `assignments` directory that was created narrower can still restrict a later request.
+A request file that carries an access list, or whose list cannot be asked for, lends its owner's
+bits alone, so a reader whom the owner named by a list on the request file does not read what the
+runtime creates, and on a host where the list cannot be asked for every entry of a request is its
+owner's alone; an instruction laid in the place of one whose list stands or cannot be asked for
+takes only the bits that its mode as a new file and that one's owner bits both hold. Where the
+directory in which the entry is made, or the deepest above it that stands, holds a default list, the
+file's mode is lent as it reads, and that list names who else reads the entry: so a request file
+whose own list denies its group, inside a directory whose default list admits that group, lends its
+mask; and a `runs`, `assignments` or `holds` that stood ahead of the result directory's default list
+did not take it; where such a directory holds no default list of its own, a request file that carries
+a list, or whose list cannot be asked for, lends its owner's bits alone there. Where the directory
+that is asked cannot be looked at, the owner's bits alone are lent. To share the
+entries, the owner gives the request file the mode bits to lend, with no list on it or with a
+default list on the directory in which they are made, or sets the entries' modes afterwards.
+The lists meant are the POSIX access lists that the file system shows as the attributes
+`system.posix_acl_access` and `system.posix_acl_default`. A list of another kind, as a server of
+another protocol keeps it, is not seen, and the README's part "The record" says what an operator does.
 
 A command that the worker starts, an applier or a verifier, runs as the worker's user with the
 worker's environment but for the two connection settings, `TEMPORAL_ADDRESS` and
@@ -59,3 +78,57 @@ party that swaps a name in `holds` (issue #77).
 The first change that lets a request reach a worker from a party other than the worker's user
 owns the file operations that hold against such a party: opens relative to a held directory, with
 no link followed, for every path that party names.
+
+The workshop adapter, `adapter/workshop.sh`, is that change: a holder's place lies outside the
+trusted directories, and there the adapter acts from the place as its working directory, opens
+nothing through a link, replaces nothing that stands and takes a plain file's bytes alone, where it
+reads the kind by a test of the name ahead of the open, so that an entry swapped behind the test is
+read as bytes, through no link, while the runtime's own file operations stay as this file states
+them. Its tests of a name's kind and its change into a place look up what a link names and read no
+byte through it, so a link to a file system that does not answer holds that run.
+
+Kit adoption (`docs/KIT-ADOPTION.md`) adds one store to that boundary. The store's root, the
+verifier, the reader, and the publisher's tree and file during a delivery are the service account's
+own. They and every directory through which their paths resolve are writable by that account and by
+parties it trusts with its own rights, and by nobody else. The runtime
+refuses a root, a subscription's directory, a verifier or a reader of another owner, reached
+through a link, or writable by its group or by others. It checks the store's `registry/` and
+`releases/` for links alone, and neither their owner nor their mode. A job that pins runs as the
+service account, so each campaign's job can read the whole store, the policies and the selections of
+other campaigns among it. Its digest covers each entry's name, kind
+and bytes, and shows that a tree changed; it says nothing of who built the tree or whether it is
+fit to run. A verifier and a reader run as that account and are believed: what they report of the
+loaded release is their word. The order of a store's writers rests on file locks, so every process
+on one store runs on hosts whose file system honors them, one host in the tree's own cases. A
+release's `ready_at` is read against the host's clock once, where its description enters the store,
+and one ahead of the clock is refused there; the stored record is held to its form alone, so a clock
+set back later stops no job. A verifier or a reader that lies inside the store is refused, since the
+store's own trees are what they judge.
+
+The kit store (`kit-store/README.md`) adds a channel that lies outside the host. Each host of a fleet
+can write to it, so nothing in it is trusted for its place. A host takes a release only where the
+description verifies with the key in the store's own `config.json` and names this channel and this
+kit, and where the archive has the length and the digest that the description signs. The key is never read
+from the channel. A second `setup` replaces it with the key of the file that its caller gives.
+
+- **The holder of the key runs code as the login of each host.** That covers a release's checks and
+  programs and the store's own next program. They run with `HOME` and in no sandbox, so they reach what
+  the login reaches, the channel's credentials among it. The mark of a first release (`.kit/as-stands`)
+  comes from the same hand: at its first lay a host writes nothing and takes the campaign's files
+  as they stand.
+- **A writer of the channel** can hold every host on its present release, by removing or
+  damaging the newest description. He can put an older signed description in its place. A host that
+  holds a newer release refuses it and says so. A new host, or a join behind a leave, has nothing to compare
+  it with and takes it. A signed description has no end of validity.
+- **`hosts/` and `revisions/` in the channel are unsigned.** The first is what each host reports, with the last
+  words of a failed check. The second is each revision that a campaign made, whole, whether a hand or
+  `revise_after_minutes` made it. Every reader of the channel reads both, so a campaign that revises lets its
+  kit's files leave the host. A publisher reads a revision as a proposal from an unknown hand.
+- **A campaign's revision runs on its own host ahead of its use.** Its checks start files that an agent of
+  the campaign has changed, as the login and outside that agent's sandbox.
+- **The files that a join names** are its caller's: each check of the campaign runs as the login in an empty
+  directory, and `ready` and `after` run as the login in the campaign's directory. The store keeps a copy
+  from the time of the join.
+- **The operator keeps four places writable by the login alone:** the store's directory, the campaign's programs
+  that a join names, the directory that `tree` names, and the login's unit files. The store sets the mode of
+  its own directory and checks none of the others. `tar`, `zstd` and `aws` run as the login.

@@ -5,9 +5,9 @@
 # PostgreSQL cluster of its own as processes of the caller, runs every test marked #[ignore] on
 # them and then, alone, the case that stops and starts the
 # cluster, and stops and removes what it started, also behind a failed step or an interrupt. Given
-# arguments whose first word is not `stack`, it builds no earlier commit and runs them as one
-# command on the stack in place of
-# those tests and that case. Its status is that of its first failed step.
+# arguments whose first word is not `stack`, it runs them as one command on the stack in place of
+# those tests and that case, and builds an earlier commit for it only where
+# FACTORY_RUNTIME_REPLAY_BASE names one. Its status is that of its first failed step.
 #
 # With the first word `stack` it runs none of the three checks, no earlier build and no test: it
 # holds the pins, checks the prerequisites and the ports, starts the same stack, registers the
@@ -512,6 +512,9 @@ strace -f -qq --kill-on-exit --seccomp-bpf -y -xx -o /dev/null true >/dev/null 2
 ports=(STACK_POSTGRES_PORT STACK_FRONTEND_PORT STACK_FRONTEND_MEMBERSHIP_PORT STACK_FRONTEND_HTTP_PORT
     STACK_HISTORY_PORT STACK_HISTORY_MEMBERSHIP_PORT STACK_MATCHING_PORT STACK_MATCHING_MEMBERSHIP_PORT
     STACK_WORKER_PORT STACK_WORKER_MEMBERSHIP_PORT)
+# Behind them stand nine for the tests: the listeners of the one server that a stack case starts
+# and stops itself, on two databases of its own. The word `stack` runs no test and takes none.
+[ -n "$serve" ] || ports+=(TESTS_PORT_{1..9})
 step "the ports from $PORT_BASE"
 case $PORT_BASE in
 *[!0-9]* | ??????*) fail "FACTORY_RUNTIME_PORT_BASE is not a port number: $PORT_BASE" ;;
@@ -608,15 +611,15 @@ rm -f -- "$copy"
 # builds"): the commit that FACTORY_RUNTIME_REPLAY_BASE names, else the merge base of HEAD and
 # refs/remotes/origin/main where it is another commit than HEAD, else the first parent of HEAD,
 # built by the pinned toolchain for the compiler's host in one directory of the cache, with a copy
-# of its program in the scratch directory for the ignored tests. Where the variable is unset and
-# no such commit stands
+# of its program in the scratch directory for the ignored tests or the command given. Where the
+# variable is unset and no such commit stands
 # in a repository whose top level is the tree, one line says that the two-build runs did not run.
-# The word `stack` and a command given run no ignored test, so with an argument the command
-# passes over the stage and says nothing of it.
+# For a command given the stage builds the commit that the variable names and no other: with none
+# named, and with the word `stack`, it is passed over with nothing said.
 # Replacement refs are off, so that each git call reads the commit the stage names.
 export GIT_NO_REPLACE_OBJECTS=1
 earlier=
-if [ $# -gt 0 ]; then
+if [ -n "$serve" ] || { [ $# -gt 0 ] && [ -z "${FACTORY_RUNTIME_REPLAY_BASE:-}" ]; }; then
     :
 elif [ -n "${FACTORY_RUNTIME_REPLAY_BASE:-}" ]; then
     command -v git >/dev/null || fail "FACTORY_RUNTIME_REPLAY_BASE is set, and git is not on the PATH"
@@ -767,8 +770,8 @@ cluster=$(cd "$scratch/cluster" && pwd -P)
 run pg_ctl -D "$cluster" -l "$scratch/cluster.log" -w -t 60 start >/dev/null ||
     fail_log $? "$scratch/cluster.log" "the cluster did not start"
 
-# 8. The schema of each store, by the archive's own tool. The databases' names are those that
-# stack/temporal.yaml names.
+# 8. The schema of each store, by the archive's own tool, under the names that
+# stack/temporal.yaml reads from the environment.
 step "the schema"
 schema() {
     local database=$1 name=$2 command
@@ -780,8 +783,10 @@ schema() {
             fail_log $? "$scratch/schema.log" "the schema tool failed: $command on $database"
     done
 }
-schema temporal postgresql/v12/temporal
-schema temporal_visibility postgresql/v12/visibility
+STACK_DATABASE=temporal
+STACK_VISIBILITY_DATABASE=temporal_visibility
+schema "$STACK_DATABASE" postgresql/v12/temporal
+schema "$STACK_VISIBILITY_DATABASE" postgresql/v12/visibility
 
 # 9. The server, on stack/temporal.yaml, which takes every port, the user and the password from
 # the environment, so the password stands in no file. LOCALHOST_IP holds the listeners that
@@ -854,24 +859,31 @@ if [ -n "$serve" ]; then
 fi
 
 # 11. Every test marked #[ignore], on the stack, with the earlier build's program where one was
-# built. Given arguments, the script runs them as one
-# command in their place, with the server's process id and the cluster's directory, and with the
+# built. --no-fail-fast, an option of cargo's own, has it run each test binary behind one that
+# failed, and end above 0 all the same. Given arguments, the script runs them as one
+# command in their place, with that program, the server's process id and the cluster's
+# directory, and with the
 # scratch directory as the command's TMPDIR, so the teardown removes its files also behind an
 # interrupt. Step 12 reads the count of arguments given, which the set below changes.
 given=$#
 if [ $# -eq 0 ]; then
-    set -- cargo test --workspace --all-features --locked -- --ignored --show-output
+    set -- cargo test --workspace --all-features --locked --no-fail-fast -- --ignored --show-output
     what="the ignored tests" during="the tests"
     export TMPDIR=$tests
-    [ -z "$earlier" ] || export FACTORY_RUNTIME_REPLAY_PROGRAM=$scratch/earlier-factory-runtime
 else
     # The command's own words stand in no line of the script's.
     what="the command given" during=$what
     export TMPDIR=$scratch
 fi
+[ -z "$earlier" ] || export FACTORY_RUNTIME_REPLAY_PROGRAM=$scratch/earlier-factory-runtime
+# With them stands what a case needs for a server of its own: the directory of the archive's two
+# programs, the first of its nine ports, and the cluster's port, user and password.
 step "$what on 127.0.0.1:$STACK_FRONTEND_PORT, namespace $NAMESPACE"
 TEMPORAL_ADDRESS=127.0.0.1:$STACK_FRONTEND_PORT TEMPORAL_NAMESPACE=$NAMESPACE \
     FACTORY_RUNTIME_SERVER_PID=$server_pid FACTORY_RUNTIME_CLUSTER=$cluster \
+    FACTORY_RUNTIME_SERVER_PROGRAMS=$scratch FACTORY_RUNTIME_SERVER_PORTS=$TESTS_PORT_1 \
+    STACK_POSTGRES_PORT=$STACK_POSTGRES_PORT STACK_POSTGRES_USER=$STACK_POSTGRES_USER \
+    STACK_POSTGRES_PASSWORD=$STACK_POSTGRES_PASSWORD \
     run "$@" || fail_log $? "$scratch/server.log" "$what failed"
 running "$server_pid" "$server_pid_start" ||
     fail_log 1 "$scratch/server.log" "the server ended during $during"

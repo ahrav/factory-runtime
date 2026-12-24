@@ -4,10 +4,11 @@ use super::durable::{sync, Durable};
 use super::format::{check_id, excerpt, refuse, Fields, FormatError, VERSION};
 use super::record::Ended;
 use super::request::{usable, MAX_TEXT_BYTES};
+use crate::checkpoint::lent;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -74,8 +75,7 @@ pub struct UpdateResult {
     /// The request's id.
     pub id: String,
     pub outcome: Outcome,
-    /// The name whose answer counted last; `None` where none counted, which is where the
-    /// assignment failed.
+    /// The name whose answer counted last. It is `None` where the update failed at the assignment.
     pub answered_by: Option<String>,
     /// What a result that failed at the application or the verification states of the target;
     /// `None` for a completed result and a failed assignment.
@@ -123,9 +123,10 @@ pub const RESULT_BYTES: usize = 64 * 1024;
 const STANDING_BYTES: usize = 256 * 1024;
 
 /// The room above the request's text bound that the longest instruction may take, beside the
-/// request's text: 4,096 bytes, the system's bound on a path, for the directory that makes the
-/// path in its item `- result: ` absolute, and 1,024 for the instruction's own lines.
-const INSTRUCTION_ROOM: usize = 4096 + 1024;
+/// request's text: 4,096 bytes twice, the system's bound on a path, for the directories that make
+/// the paths in its items `- target: ` and `- result: ` absolute, and 4,096 for the instruction's
+/// own lines, with the names and the ids they repeat.
+const INSTRUCTION_ROOM: usize = 2 * 4096 + 4096;
 
 const _: () = assert!(STANDING_BYTES >= MAX_TEXT_BYTES + INSTRUCTION_ROOM);
 const _: () = assert!(STANDING_BYTES >= RESULT_BYTES);
@@ -146,7 +147,7 @@ pub(crate) fn holds_result(path: &Path) -> bool {
 
 /// Whether `path`, as spelled, ends with a file name: not with `/` or `/.`, which name a
 /// directory.
-pub(crate) fn names_a_file(path: &Path) -> bool {
+pub fn names_a_file(path: &Path) -> bool {
     path.file_name().is_some_and(|name| {
         let name = name.as_encoded_bytes();
         path.as_os_str().as_encoded_bytes().ends_with(name)
@@ -485,8 +486,9 @@ pub(crate) fn publish_once(
 
 /// Puts `text` at `path` in the place of the entry that stands there: staged and synced beside
 /// `path`, renamed into place, and the directory synced before `Ok`. The staging file's create
-/// call takes the bits both `mode` and a regular file there hold, `mode` where none stands, and
-/// the rename keeps them; another entry, or a lookup that fails, fails ahead of staging. The
+/// call takes the bits both `mode` and a regular file there hold, that file's as [`lent`] gives them in
+/// their directory, `mode` where none stands, and the
+/// rename keeps them; another entry, or a lookup that fails, fails ahead of staging. The
 /// lookup and the rename are two steps on the path, and an entry that came between is replaced.
 pub(crate) fn replace(path: &Path, text: &str, mode: u32) -> Result<(), FormatError> {
     replace_in(path, text, mode, || Ok(()))
@@ -500,8 +502,13 @@ pub(crate) fn replace_in<T>(
     mode: u32,
     turn: impl FnOnce() -> Result<T, FormatError>,
 ) -> Result<(), FormatError> {
-    let mode = match fs::symlink_metadata(path) {
-        Ok(standing) if standing.is_file() => standing.mode() & mode,
+    use rustix::fs::{Mode, OFlags};
+    let look = OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let held = rustix::fs::open(path, look, Mode::empty()).map(File::from);
+    let dir = path.parent().unwrap_or(Path::new("/"));
+    let asked = |file: File| Ok((file.metadata()?.is_file(), lent(&file, dir)?));
+    let mode = match held.map_err(io::Error::from).and_then(asked) {
+        Ok((true, bits)) => bits & mode,
         Ok(_) => return Err(FormatError::stands(path)),
         Err(error) if error.kind() == ErrorKind::NotFound => mode,
         Err(error) => return Err(FormatError::io(path, error)),

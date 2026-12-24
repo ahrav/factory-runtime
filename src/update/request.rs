@@ -3,6 +3,8 @@
 use super::format::{check_id, excerpt, holds_string, refuse, Fields, FormatError};
 use super::holders::Holding;
 use super::result::{holds_result, names_a_file, STAGING};
+use crate::checkpoint::lent;
+use rustix::fs::{FsWord, PROC_SUPER_MAGIC};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
@@ -62,6 +64,12 @@ pub struct RequestFile {
     text: String,
 }
 
+impl RequestFile {
+    pub(crate) fn new(path: String, text: String) -> Self {
+        RequestFile { path, text }
+    }
+}
+
 /// A request that the reader accepted. Every field holds a value inside the format's rules, and
 /// a relative path is resolved against the directory that holds the request file. It has no
 /// serde form: between the runtime's processes it travels as its [`RequestFile`].
@@ -99,8 +107,8 @@ impl Request {
     /// NUL, as a value of `path`; a text that is not one JSON object, as such, with no field
     /// named; and, each by the field's name, another version, a repeated field, a missing field,
     /// a value of another type, an empty string, a string with a NUL in it and an unknown field.
-    /// Ahead of the text's reading it refuses a text of more than 196,608 bytes, by `text`, and a
-    /// path of more than 4,096 bytes, by `path`.
+    /// Ahead of the text's reading it refuses a path of more than 4,096 bytes, by `path`, and then
+    /// a text of more than 196,608 bytes, by `text`.
     ///
     /// The text's relative paths are read against the directory of the file's path and come out
     /// absolute. `owner` and `successor` are a pair that the request may leave out whole: one
@@ -239,13 +247,20 @@ impl Request {
     /// `assignments`, `runs` and `holds`: `result` takes none of the three names and lies in no
     /// directory named `holds`, and `target` lies in none of the three. Both are compared as they
     /// resolve in the file system, so these rules stand outside the reader, behind it.
-    /// They tell each name in any ASCII letter case, since a directory can fold its spellings.
+    /// They tell each name in any ASCII letter case, since a directory can fold its spellings, and
+    /// the `target`'s place in the three by `Request::tree_of`, which tells the result's
+    /// directory under another spelling as well.
     ///
     /// Where `result` holds a `..`, its path up to and including the last `..` must be a
     /// directory that stands: the file system reads `sub/..` as nothing while `sub` does not
     /// stand, and the runtime's later writes make `sub`, so the checks and the writes of one
     /// request would read different files.
     pub fn check_paths(&self) -> Result<(), FormatError> {
+        self.check_paths_by(folds)
+    }
+
+    /// [`Request::check_paths`], with a directory's rule read by `folds`.
+    fn check_paths_by(&self, folds: impl Fn(&Path) -> io::Result<bool>) -> Result<(), FormatError> {
         let parts: Vec<Component> = self.result.components().collect();
         if let Some(last) = parts.iter().rposition(|part| *part == Component::ParentDir) {
             let through: PathBuf = parts[..=last].iter().collect();
@@ -288,21 +303,20 @@ impl Request {
             ));
         }
         let result = beside.join(self.result.file_name().unwrap_or_default());
-        let target = resolved(&self.target);
+        let held = Self::tree_of(&resolved(&self.target), &beside, folds);
         for name in [ASSIGNMENTS, RUNS, HOLDS] {
-            let tree = beside.join(name);
             if named(&result, &beside, name) {
                 return Err(refuse(
                     "result",
                     format!("expected a name other than the runtime's {name} in any letter case"),
                 ));
             }
-            if named(&target, &beside, name) {
+            if held == Some(name) {
                 return Err(refuse(
                     "target",
                     format!(
                         "expected a path outside {} in any letter case",
-                        tree.display()
+                        beside.join(name).display()
                     ),
                 ));
             }
@@ -371,18 +385,26 @@ impl Request {
     /// Whether `path` names the result's entry: its parent directory, as a writer of `path`
     /// reaches it, is the result's by device and inode, and its final name is the result's by
     /// `Request::one_name` under the directory's rule, or finds, no link followed, the standing
-    /// result of one link. Where the names are one without regard to case a failed lookup, or a
-    /// parent that is no directory, is the error, but for a result's directory plainly absent.
+    /// result of one link. Where the names are one without regard to case a failed lookup, a
+    /// parent that is no directory, or a directory whose rule cannot be read is the error, but for
+    /// a result's directory plainly absent.
     pub fn is_result(&self, path: &Path) -> io::Result<bool> {
-        // The trailing separator that `join("")` adds asks the kernel for a directory.
-        let id = |dir: &Path| fs::metadata(dir.join("")).map(|dir| (dir.dev(), dir.ino()));
+        self.is_result_by(path, folds)
+    }
+
+    /// [`Request::is_result`], with each directory's rule read by `folds`.
+    fn is_result_by(
+        &self,
+        path: &Path,
+        folds: impl Fn(&Path) -> io::Result<bool>,
+    ) -> io::Result<bool> {
         let at = |path: &Path| fs::symlink_metadata(path).map(|f| (f.dev(), f.ino(), f.nlink()));
         let parent = path.parent().filter(|dir| !dir.as_os_str().is_empty());
         let dir = parent.unwrap_or(Path::new("."));
         let same = path.file_name() == self.result.file_name();
         let near = Self::one_name(path, &self.result, true);
         let alone = matches!((at(path), at(&self.result)), (Ok(a), Ok(b)) if a == b && a.2 == 1);
-        let shared = id(dir).and_then(|out| match id(self.beside()) {
+        let shared = identity(dir).and_then(|out| match identity(self.beside()) {
             Err(e) if e.kind() == io::ErrorKind::NotFound && absent(self.beside()) => Ok(false),
             at => Ok(at? == out),
         });
@@ -404,20 +426,43 @@ impl Request {
         self.result.parent().unwrap_or(Path::new("/"))
     }
 
-    /// The tree, `ASSIGNMENTS`, `RUNS` or `HOLDS`, holding the resolved `at` beside the resolved
-    /// `beside`.
-    fn tree_of(at: &Path, beside: &Path) -> Option<&'static str> {
-        let tree = |name: &&str| at.starts_with(beside.join(name));
-        [ASSIGNMENTS, RUNS, HOLDS].into_iter().find(tree)
+    /// The tree, `ASSIGNMENTS`, `RUNS` or `HOLDS`, that holds the resolved `at` beside the resolved
+    /// `beside`, however `at` spells that directory. The part of `beside` that stands is told by its
+    /// identity in each directory above `at`; the names behind it, which do not stand yet, by
+    /// [`Request::one_name`] under that part's rule, folded where `folds` cannot tell the rule; and
+    /// the tree's own name in any ASCII letter case.
+    fn tree_of(
+        at: &Path,
+        beside: &Path,
+        folds: impl Fn(&Path) -> io::Result<bool>,
+    ) -> Option<&'static str> {
+        let mut above = beside.ancestors();
+        let (stands, place) = above.find_map(|dir| Some((dir, identity(dir).ok()?)))?;
+        let behind = beside.strip_prefix(stands).ok()?;
+        let folded = stands != beside && folds(stands).unwrap_or(true);
+        // `stands` under its own spelling needs no second look, whose failure would take the path.
+        let same = |dir: &&Path| *dir == stands || identity(dir).is_ok_and(|found| found == place);
+        at.ancestors().skip(1).filter(same).find_map(|dir| {
+            let mut rest = at.strip_prefix(dir).ok()?.iter().map(Path::new);
+            let mut names = behind.iter().map(Path::new);
+            let begins = names.all(|name| {
+                rest.next()
+                    .is_some_and(|at| Self::one_name(at, name, folded))
+            });
+            let next = rest.next().filter(|_| begins)?.as_os_str();
+            let mut trees = [ASSIGNMENTS, RUNS, HOLDS].into_iter();
+            trees.find(|tree| next.eq_ignore_ascii_case(tree))
+        })
     }
 
-    /// Whether `out`, its directory made absolute and resolved, its name as given, is in a tree;
-    /// an error where its directory has no absolute path, or, outside the trees, does not resolve.
+    /// Whether `out`, its directory made absolute and resolved, its name as given, is in a tree by
+    /// `Request::tree_of`; an error where its directory has no absolute path, or, outside the
+    /// trees, does not resolve.
     pub fn in_trees(&self, out: &Path) -> io::Result<bool> {
         let dir = out.parent().filter(|dir| !dir.as_os_str().is_empty());
         let dir = std::path::absolute(dir.unwrap_or(Path::new(".")))?;
         let at = resolved(&dir).join(out.file_name().unwrap_or_default());
-        Self::tree_of(&at, &resolved(self.beside()))
+        Self::tree_of(&at, &resolved(self.beside()), folds)
             .map_or_else(|| dir.canonicalize().map(|_| false), |_| Ok(true))
     }
 
@@ -468,17 +513,28 @@ impl Request {
     }
 
     /// The modes of a new file and of a new directory of this request: [`modes`] of its file and
-    /// its text.
+    /// its text in the result's directory.
     pub fn modes(&self) -> (u32, u32) {
-        modes(Path::new(&self.file.path), Some(&self.file.text))
+        self.modes_in(self.beside())
+    }
+
+    /// [`Request::modes`] of an entry made in `dir`, or where that does not stand in the deepest
+    /// directory above it, whose default ACL each one made below it takes. The walk up ends at a
+    /// look that fails for another reason than absence, so that [`modes`] asks that directory.
+    pub(crate) fn modes_in(&self, dir: &Path) -> (u32, u32) {
+        let none = |e: io::Error| e.kind() == io::ErrorKind::NotFound;
+        let mut up = dir.ancestors();
+        let dir = up.find(|at| !fs::metadata(at).is_err_and(none));
+        let dir = dir.unwrap_or(Path::new("/"));
+        modes(Path::new(&self.file.path), Some(&self.file.text), dir)
     }
 
     /// Makes `dir` and each directory missing above it at this request's directory mode, as one
-    /// lookup by [`Request::modes`] ahead of the create call gives it. Where `dir` does not
+    /// lookup by [`Request::modes_in`] ahead of the create call gives it. Where `dir` does not
     /// stand, [`usable`] refuses a mode short of owner `rwx` ahead of the first directory, so a
     /// refused making leaves none; where it stands, no mode is judged.
     pub(crate) fn make(&self, dir: &Path) -> Result<(), FormatError> {
-        let (_, dirs) = self.modes();
+        let (_, dirs) = self.modes_in(dir);
         fs::metadata(dir).map_or_else(|_| usable(dir, dirs, 0o700), |_| Ok(()))?;
         let made = fs::DirBuilder::new().mode(dirs).recursive(true).create(dir);
         made.map_err(|e| FormatError::io(dir, e))
@@ -490,34 +546,71 @@ impl Request {
 /// Only an absolute path that resolves to a regular file, opened with no wait on a writer, whose
 /// handle is a regular file and gives the text's bytes and then its end, lends its bits: a file
 /// takes its read and write bits and owner read, and no execute bit; a directory takes owner `rwx`
-/// and its group and other bits, with search where read stands. Any other path, file or text, a
+/// and its group and other bits, with search where read stands. A file with an extended ACL, or
+/// whose ACL cannot be asked for through that handle, lends its owner's bits alone, unless `dir`,
+/// the directory in which the entry is made, holds a default ACL. Any other path, file or text, a
 /// missing text and a failed open or read among them, gives 600 and 700. A link is followed, as
-/// the reader follows it; one of a process's own, such as `/dev/stdin`, resolves in the calling
-/// process. Neither mode holds
+/// the reader follows it, but for one of a process's own, by [`of_a_process`]: the file it names
+/// here can be another than the submitter's, and wider, so such a path gives 600 and 700 as well.
+/// Neither mode holds
 /// a bit that the calling thread's umask masks, as `/proc/thread-self/status` gives it (no group
 /// or other bit where that gives none): under a parent's default ACL the kernel applies no umask
 /// to a create call's mode.
-pub fn modes(request: &Path, text: Option<&str>) -> (u32, u32) {
+pub fn modes(request: &Path, text: Option<&str>, dir: &Path) -> (u32, u32) {
     use rustix::fs::{Mode, OFlags};
-    let eligible = request.is_absolute() && fs::metadata(request).is_ok_and(|f| f.is_file());
+    let eligible = request.is_absolute()
+        && fs::metadata(request).is_ok_and(|f| f.is_file())
+        && !of_a_process(request);
     let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC;
     let file = eligible.then(|| rustix::fs::open(request, flags, Mode::empty()).ok());
-    handed(file.flatten().map(fs::File::from), text)
+    handed(file.flatten().map(fs::File::from), text, dir, umask())
 }
 
-/// The modes that [`modes`] gives for `file`, opened at a request's path, and the request's `text`.
-pub(crate) fn handed(file: Option<fs::File>, text: Option<&str>) -> (u32, u32) {
+/// Whether `path`, an absolute path that resolves, passes a link that a proc file system holds,
+/// itself or through another link's target: `/proc/self`, `/proc/thread-self` and each link below
+/// a process's directory there, and so `/dev/fd`, `/dev/stdin`, `/dev/stdout` and `/dev/stderr`.
+/// A procfs link can resolve to a different file in each process.
+fn of_a_process(path: &Path) -> bool {
+    passes_proc(path, &|dir| Ok(rustix::fs::statfs(dir)?.f_type))
+}
+
+/// `passes_proc` also returns `true` if `read_link` fails with an error other than `EINVAL`, or if
+/// `type_of` or `canonicalize` fails on a link's parent. The walk resolves a relative target
+/// against the link's canonical parent.
+fn passes_proc(path: &Path, type_of: &dyn Fn(&Path) -> io::Result<FsWord>) -> bool {
+    // `components` drops a trailing separator, behind which the kernel would follow the last link.
+    path.components().as_path().ancestors().any(|link| {
+        let dir = link.parent().unwrap_or(link);
+        let to = match fs::read_link(link) {
+            Err(e) => return e.kind() != io::ErrorKind::InvalidInput,
+            Ok(to) => to,
+        };
+        let plain = type_of(dir).is_ok_and(|held_by| held_by != PROC_SUPER_MAGIC);
+        let through = |dir: PathBuf| passes_proc(&dir.join(to), type_of);
+        !plain || dir.canonicalize().map_or(true, through)
+    })
+}
+
+/// The modes that [`modes`] gives for `file`, opened at a request's path, and the request's `text`,
+/// of an entry made in `dir`, under `umask`, that of the calling thread, or `None` where its status
+/// states none.
+fn handed(
+    file: Option<fs::File>,
+    text: Option<&str>,
+    dir: &Path,
+    umask: Option<u32>,
+) -> (u32, u32) {
     let lent = file.zip(text).and_then(|(file, text)| {
-        let entry = file.metadata().ok().filter(fs::Metadata::is_file)?;
+        file.metadata().ok().filter(fs::Metadata::is_file)?;
+        let bits = lent(&file, dir).ok()?;
         let mut bytes = Vec::new();
         file.take(text.len() as u64 + 1)
             .read_to_end(&mut bytes)
             .ok()?;
-        (bytes == text.as_bytes()).then_some(entry.mode())
+        (bytes == text.as_bytes()).then_some(bits)
     });
-    let bits = lent.map_or(0o600, |mode| mode & 0o777 | 0o400);
-    let status = fs::read("/proc/thread-self/status").unwrap_or_default();
-    let kept = !umask_in(&status).unwrap_or(0o077);
+    let bits = lent.map_or(0o600, |bits| bits | 0o400);
+    let kept = !umask.unwrap_or(0o077);
     let dirs = 0o700 | bits & 0o077 | (bits & 0o044) >> 2;
     (bits & 0o666 & kept, dirs & kept)
 }
@@ -529,8 +622,7 @@ pub(crate) fn usable(path: &Path, mode: u32, owner: u32) -> Result<(), FormatErr
     if mode & owner == owner {
         return Ok(());
     }
-    let status = fs::read("/proc/thread-self/status").unwrap_or_default();
-    let mask = umask_in(&status).map_or("the fallback mask 0077".into(), |umask| {
+    let mask = umask().map_or("the fallback mask 0077".into(), |umask| {
         format!("the creating thread's umask {umask:04o}")
     });
     let problem = format!(
@@ -541,7 +633,9 @@ pub(crate) fn usable(path: &Path, mode: u32, owner: u32) -> Result<(), FormatErr
     Err(FormatError::io(path, denied))
 }
 
-/// The calling thread's umask, read and not set; `None` where its `/proc` status gives none.
+/// The calling thread's umask, read and not set, as `/proc/thread-self/status` states it at this
+/// call: a thread can hold a file-system context, and so a umask, of its own. `None` where that
+/// status gives none.
 pub fn umask() -> Option<u32> {
     umask_in(&fs::read("/proc/thread-self/status").unwrap_or_default())
 }
@@ -552,6 +646,15 @@ fn umask_in(status: &[u8]) -> Option<u32> {
     let mut lines = status.split(|byte| *byte == b'\n');
     let mask = lines.find_map(|line| line.strip_prefix(b"Umask:"))?;
     u32::from_str_radix(std::str::from_utf8(mask).ok()?.trim(), 8).ok()
+}
+
+/// `identity` follows symbolic links and returns the device and the inode of the directory `dir`,
+/// or `ENOTDIR` if the resolved entry is not a directory.
+fn identity(dir: &Path) -> io::Result<(u64, u64)> {
+    // A trailing separator would push a 4,095-byte `dir` past the kernel's pathname limit.
+    let entry = fs::metadata(dir)?;
+    let place = entry.is_dir().then(|| (entry.dev(), entry.ino()));
+    place.ok_or(rustix::io::Errno::NOTDIR.into())
 }
 
 /// Whether `dir`, which a lookup did not find, does not stand yet: its first component that does
@@ -570,14 +673,28 @@ fn absent(dir: &Path) -> bool {
     false
 }
 
-/// Whether directory `dir` folds case: its attribute `FS_CASEFOLD_FL` (`0x4000_0000` in the
-/// kernel's `linux/fs.h`, unnamed in `rustix`) by `FS_IOC_GETFLAGS`; where unsupported, no.
+/// `folds` returns `Err` if opening `dir`, `FS_IOC_GETFLAGS`, or `fstatfs` fails, or if
+/// [`folding`] returns `None`.
 fn folds(dir: &Path) -> io::Result<bool> {
-    match rustix::fs::ioctl_getflags(fs::File::open(dir)?) {
-        Ok(flags) => Ok(flags.bits() & 0x4000_0000 != 0),
-        Err(e) if e == rustix::io::Errno::NOTTY || e == rustix::io::Errno::OPNOTSUPP => Ok(false),
-        Err(e) => Err(e.into()),
-    }
+    let open = fs::File::open(dir)?;
+    let told = rustix::fs::ioctl_getflags(&open).and_then(|flags| {
+        let told = folding(flags.bits(), rustix::fs::fstatfs(&open)?.f_type);
+        told.ok_or(rustix::io::Errno::OPNOTSUPP)
+    });
+    told.map_err(|e| {
+        let e = io::Error::from(e);
+        let problem = format!("whether {} folds case is not told: {e}", dir.display());
+        io::Error::new(e.kind(), problem)
+    })
+}
+
+/// The kernel's `linux/fs.h` defines the directory case-folding flag `FS_CASEFOLD_FL` as
+/// `0x4000_0000`. `folding` treats a clear flag as conclusive on ext4, F2FS, tmpfs and Btrfs, by
+/// their type numbers in `linux/magic.h`. `None` signals that the directory's rule is unknown.
+fn folding(flags: u32, held_by: FsWord) -> Option<bool> {
+    let folds = flags & 0x4000_0000 != 0;
+    let told = folds || matches!(held_by, 0xef53 | 0xf2f5_2010 | 0x0102_1994 | 0x9123_683e);
+    told.then_some(folds)
 }
 
 /// The refusal of a text above [`MAX_TEXT_BYTES`], by the field `text`, with the size `found`.
@@ -587,13 +704,14 @@ fn too_long(found: impl std::fmt::Display) -> FormatError {
 }
 
 /// The file at `path` as a reader of the runtime takes it: its path made absolute against the
-/// working directory, and its text, read whole as UTF-8 text and no further than one byte above
-/// the text's bound of 196,608 bytes. A longer file is refused by `text`, with its whole size
-/// where a regular file states one; a path that, made absolute, is not UTF-8 text, a failed read
+/// working directory, and its text. The file's bytes are read no further than one byte above the
+/// text's bound of 196,608 bytes, judged by their count, and decoded as UTF-8 text only then. A
+/// longer file is refused by `text`, with its whole size where a regular file states one above the
+/// bound, and else with `more`; a path that, made absolute, is not UTF-8 text, a failed read
 /// and bytes that are not UTF-8 text are refused with [`FormatError::Io`], which names the path.
-/// It opens `path` as the caller names it, with no check of its type: a FIFO there blocks the read
-/// until a writer opens it, and a symbolic link is followed; the file is the caller's to name. The
-/// request's and the limits' files are read by it.
+/// The reader opens the path returned by [`std::path::absolute`] regardless of file type.
+/// A blocking read-only open on a FIFO waits for a writer.
+/// The reader follows symbolic links.
 pub fn read_text(path: &Path) -> Result<(String, String), FormatError> {
     let path = std::path::absolute(path).map_err(|source| FormatError::io(path, source))?;
     let Some(name) = path.to_str() else {
@@ -641,10 +759,307 @@ fn resolved(path: &Path) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::{handed, umask_in};
+    use super::{
+        folding, folds, handed, modes, of_a_process, passes_proc, umask, umask_in, usable, Request,
+        RequestFile,
+    };
+    use crate::update::child;
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
-    use std::path::Path;
+    use std::io::{Error, ErrorKind};
+    use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
+    use std::path::{Path, PathBuf};
+
+    /// The request `stdin` in a child's directory `dir`, its standard input too, at mode 644 with
+    /// the text `{}\n`.
+    fn at_644(dir: &Path) -> PathBuf {
+        let request = dir.join("stdin");
+        fs::write(&request, "{}\n").unwrap();
+        fs::set_permissions(&request, fs::Permissions::from_mode(0o644)).unwrap();
+        request
+    }
+
+    /// The names of a result's directory that does not stand yet are told by the rule of the deepest
+    /// directory above it that stands, handed here as a value, by hand from the ticket's words: a
+    /// spelling of `out`, or of the two names of `a/b`, in other letter case is the result's
+    /// directory where that rule folds and where it is an error, and another where it does not; a
+    /// name that differs by more than case is another, and the same bytes are the same, under each.
+    /// A name whose letter lies outside ASCII, `CAFÉ` for `café`, is told as `str::to_lowercase`
+    /// joins the two, and a tree's name behind another name beside the result, `out/notes/runs`,
+    /// is no tree.
+    /// Once `out` and `OUT` stand as two directories no rule is read, and the identity tells them
+    /// apart; that part is passed over where the file system keeps one entry for both. With `out`
+    /// standing, `gone`, which does not stand, has no identity and is no match, and `/sys`, which
+    /// shares its inode number with `/proc` on another device, is not `/proc`; that part is passed
+    /// over where the two do not read so. Rejects an
+    /// error read as a rule that does not fold, a rule that is not read, the first name alone
+    /// compared, directories that stand compared by a rule, names folded in ASCII alone, every
+    /// later name held to the trees, a directory that cannot be looked at read as the result's, and
+    /// an identity without its device (issue #271).
+    ///
+    /// At the kernel's 4,095-byte pathname limit, `check_paths` identifies the result's directory by
+    /// device and inode.
+    ///
+    /// The handed rule of the last row moves the directory `up`, which stands, away: each look at it
+    /// behind the first fails, and `up/out/runs/x` stays refused beside `up/out/result.json`. Rejects
+    /// a second look at the same path that decides, under which a path is taken that a comparison of
+    /// the spellings refuses.
+    #[test]
+    fn a_results_directory_is_told_by_its_folded_names_until_it_stands() {
+        let base = std::path::absolute(std::env::temp_dir()).unwrap();
+        let dir = base.join(format!("factory-runtime-folded-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let refused = |result: &str, target: &str, rule: &dyn Fn(&Path) -> Result<bool, Error>| {
+            let text = format!(
+                r#"{{"version": 0, "id": "update-7", "scope": "reports",
+                "responsibility": "board", "target": "{target}", "change": "Add a row",
+                "duty_deadline_seconds": 5, "deadline_seconds": 30, "result": "{result}"}}"#
+            );
+            let path = dir.join("request.json").to_str().unwrap().into();
+            let request = Request::parse(RequestFile { path, text }).unwrap();
+            let checked = request.check_paths_by(rule);
+            checked.is_err_and(|e| e.field() == Some("target") || panic!("{target}: {e}"))
+        };
+        // Each row says whether the target is refused under a rule that folds, one that does not,
+        // and an error.
+        let cases = [
+            ("out/result.json", "OUT/runs/x", [true, false, true]),
+            ("out/result.json", "OUTER/runs/x", [false; 3]),
+            ("out/result.json", "out/runs/x", [true; 3]),
+            ("out/result.json", "out/notes/runs/x", [false; 3]),
+            ("café/result.json", "CAFÉ/runs/x", [true, false, true]),
+            ("a/b/result.json", "A/B/holds/y", [true, false, true]),
+            ("a/b/result.json", "A/c/holds/y", [false; 3]),
+        ];
+        let found = cases.map(|(result, target, _)| {
+            let under = [Some(true), Some(false), None].map(|rule| {
+                let told = move |_: &Path| rule.ok_or(Error::from(ErrorKind::Unsupported));
+                refused(result, target, &told)
+            });
+            (result, target, under)
+        });
+        fs::create_dir(dir.join("out")).unwrap();
+        let kept = fs::create_dir(dir.join("OUT"));
+        let unread = |at: &Path| panic!("the rule of {} is read", at.display());
+        let stand = ["out/runs/x", "gone/runs/x", "OUT/runs/x"]
+            .map(|at| refused("out/result.json", at, &unread));
+        let name = "d".repeat(200);
+        symlink(&name, dir.join("link")).unwrap();
+        let first = dir.canonicalize().unwrap().join(&name);
+        let mut deep = first.clone();
+        while deep.as_os_str().len() < 3839 {
+            deep.push(&name);
+        }
+        deep.push("d".repeat(4094 - deep.as_os_str().len()));
+        fs::create_dir_all(&deep).unwrap();
+        let deepest = deep.strip_prefix(&first).unwrap().to_str().unwrap();
+        let long = ["runs/x", "board"].map(|at| {
+            let beside = |name: &str| format!("link/{deepest}/{name}");
+            refused(&beside("result.json"), &beside(at), &unread)
+        });
+        fs::create_dir(dir.join("up")).unwrap();
+        let moves = |up: &Path| fs::rename(up, dir.join("moved")).map(|()| false);
+        let unseen = refused("up/out/result.json", "up/out/runs/x", &moves);
+        let moved = dir.join("moved").is_dir();
+        // The roots of two file systems, one inode number on two devices as this case reads them.
+        let id = |dir: &str| fs::metadata(dir).map(|at| (at.dev(), at.ino()));
+        let twins = matches!((id("/proc"), id("/sys")), (Ok(a), Ok(b)) if a.0 != b.0 && a.1 == b.1);
+        let apart = !refused("/proc/result.json", "/sys/runs/x", &unread);
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!((moved, unseen), (true, true));
+        assert_eq!((deep.as_os_str().len(), long), (4095, [true, false]));
+        assert_eq!(found, cases);
+        assert_eq!(stand[..2], [true, false]);
+        if twins {
+            assert!(apart, "/sys/runs/x beside /proc/result.json");
+        } else {
+            eprintln!("/proc and /sys share no inode number here, that part passed over");
+        }
+        if let Err(e) = kept {
+            return eprintln!("one entry for out and OUT here, that part passed over: {e}");
+        }
+        assert!(!stand[2], "OUT/runs/x beside out and OUT");
+    }
+
+    /// Where the folding rule of the result's directory cannot be read, a name that differs from a
+    /// pending result's by case alone is not told apart from it: `Request::is_result` ends with
+    /// the rule's error, by which `record --out` writes nothing. The rule is handed as the error
+    /// here; the result's own name is told with no rule read, and a name that differs by more
+    /// than case is another. A directory of `/proc`, whose file system does not support the
+    /// attribute's call, gives such an error, which names it. A directory whose attribute's call
+    /// answers on one of the four file systems that the attribute settles, as tmpfs at `/dev/shm`
+    /// on a kernel that answers it there, tells its rule, by this case's own reading of that
+    /// directory. Rejects an
+    /// unsupported call read as
+    /// a directory that does not fold case, as on `main` at 51ea7db, under which the read-out can
+    /// take the pending reply's place (pull request 86, round C3), a rule read for every name,
+    /// and a rule told for no directory, which refuses a name on ext4 that `main` writes.
+    #[test]
+    fn a_name_equal_but_for_case_is_not_told_where_the_folding_rule_is_not_read() {
+        let base = std::path::absolute(std::env::temp_dir()).unwrap();
+        let request = Request::parse(RequestFile {
+            path: base.join("request.json").to_str().unwrap().into(),
+            text: r#"{"version": 0, "id": "update-7", "scope": "reports",
+                "responsibility": "board", "target": "board", "change": "Add a row",
+                "duty_deadline_seconds": 5, "deadline_seconds": 30,
+                "result": "factory-runtime-pending.json"}"#
+                .into(),
+        })
+        .unwrap();
+        let told = |name: &str| {
+            let unread = |_: &Path| Err(Error::from(ErrorKind::Unsupported));
+            let told = request.is_result_by(&base.join(name), unread);
+            told.map_err(|e| e.kind())
+        };
+        let case = told("Factory-Runtime-Pending.json");
+        assert_eq!(case, Err(ErrorKind::Unsupported));
+        assert_eq!(told("factory-runtime-pending.json"), Ok(true));
+        assert_eq!(told("factory-runtime-other.json"), Ok(false));
+        let unsupported = folds(Path::new("/proc")).unwrap_err().to_string();
+        let named = "whether /proc folds case is not told: ";
+        assert!(unsupported.starts_with(named), "{unsupported}");
+        // A clear case-folding bit means case folding is off for ext4, F2FS, tmpfs, and Btrfs; it
+        // leaves the status unknown for XFS and NTFS3.
+        for (held_by, clear) in [
+            (0xef53, Some(false)),
+            (0xf2f5_2010, Some(false)),
+            (0x0102_1994, Some(false)),
+            (0x9123_683e, Some(false)),
+            (0x5846_5342, None),
+            (0x7366_746e, None),
+        ] {
+            let told = [0, 0x4000_0000].map(|flags| folding(flags, held_by));
+            assert_eq!(told, [clear, Some(true)], "{held_by:#x}");
+        }
+        // What the kernel answers for each of these directories, read here: the attribute where
+        // its call answers and it is set or the file system is one of the four, else no rule.
+        let mut told = 0;
+        for dir in ["/dev/shm", "/run", "/tmp", "/"].map(Path::new) {
+            let Ok(open) = fs::File::open(dir) else {
+                continue;
+            };
+            let held_by = rustix::fs::fstatfs(&open).unwrap().f_type;
+            let four = [0xef53, 0xf2f5_2010, 0x0102_1994, 0x9123_683e].contains(&held_by);
+            let set =
+                rustix::fs::ioctl_getflags(&open).map(|flags| flags.bits() & 0x4000_0000 != 0);
+            let rule = set.ok().filter(|set| *set || four);
+            assert_eq!(folds(dir).ok(), rule, "{dir:?}");
+            told += usize::from(rule.is_some());
+        }
+        if told == 0 {
+            eprintln!("no directory here tells its folding rule: that half passed over");
+        }
+    }
+
+    /// A request at 644 that is reached through a link of a process's own gives 600 and 700, by
+    /// hand, though the file it names in this process, the test's own, holds the request's text
+    /// at 644: its standard input as `/dev/stdin`, a descriptor below `/dev/fd`, `/proc/self` and
+    /// `/proc/thread-self`, the working directory below `/proc/self`, the root below another
+    /// process's directory, its parent's, and a link in the request's directory to such a
+    /// descriptor. By its own path, and through a plain link to
+    /// it, the file gives 644 and 755 at umask 022. Rejects the bits of the file that such a link
+    /// names in the process that asks, 644 and 755 in each row, which can be wider than the
+    /// submitter's (pull request 92, round C4), a look at the path's own text, which passes the
+    /// link in the directory, and a refusal of every link. A request read at `/dev/stdin` gives
+    /// its makers 600 and 700 by `Request::modes`, and 644 and 755 read at the file's own path,
+    /// which rejects modes that a request takes with no look for such a link.
+    #[test]
+    fn a_request_path_through_a_link_of_a_processs_own_lends_no_bits() {
+        let name = "a_request_path_through_a_link_of_a_processs_own_lends_no_bits";
+        let Some(dir) = child::body(module_path!(), name) else {
+            return;
+        };
+        let request = at_644(&dir);
+        std::env::set_current_dir(&dir).unwrap();
+        let [own, plain] = ["own", "plain"].map(|link| dir.join(link));
+        symlink("/proc/self/fd/0", &own).unwrap();
+        symlink("stdin", &plain).unwrap();
+        symlink("/proc/self/cwd", dir.join("cwd")).unwrap();
+        symlink("cwd/", dir.join("slashed")).unwrap();
+        symlink("cwd/.", dir.join("dotted")).unwrap();
+        let numbered = format!("/proc/{}/cwd/", std::process::id());
+        symlink(numbered, dir.join("numbered")).unwrap();
+        let parent = std::os::unix::process::parent_id();
+        let of_the_parent = format!("/proc/{parent}/root{}", request.display());
+        fs::create_dir(dir.join("sub")).unwrap();
+        symlink("sub/../", dir.join("back")).unwrap();
+        // The kernel follows at most 40 links in one path.
+        let chain = dir.join("back/".repeat(30)).join("stdin");
+        for (path, given) in [
+            (Path::new("/dev/stdin"), (0o600, 0o700)),
+            (Path::new("/dev/fd/0"), (0o600, 0o700)),
+            (Path::new("/proc/self/fd/0"), (0o600, 0o700)),
+            (Path::new("/proc/thread-self/fd/0"), (0o600, 0o700)),
+            (Path::new("/proc/self/cwd/stdin"), (0o600, 0o700)),
+            (&own, (0o600, 0o700)),
+            (&dir.join("slashed/stdin"), (0o600, 0o700)),
+            (&dir.join("dotted/stdin"), (0o600, 0o700)),
+            (&dir.join("numbered/stdin"), (0o600, 0o700)),
+            (Path::new(&of_the_parent), (0o600, 0o700)),
+            (&request, (0o644, 0o755)),
+            (&plain, (0o644, 0o755)),
+            (&chain, (0o644, 0o755)),
+        ] {
+            assert_eq!(fs::read_to_string(path).unwrap(), "{}\n", "{path:?}");
+            assert_eq!(modes(path, Some("{}\n"), &dir), given, "{path:?}");
+        }
+        // On a host that refuses `statfs`, `passes_proc` returns `true` through the plain link and
+        // `false` for the direct path to `stdin`.
+        let refused = |_: &Path| Err(Error::from(ErrorKind::PermissionDenied));
+        let dir = dir.canonicalize().unwrap();
+        assert!(passes_proc(&dir.join("plain"), &refused));
+        assert!(!passes_proc(&dir.join("stdin"), &refused));
+        assert!(of_a_process(&dir.join("gone")), "a failed `read_link`");
+        // The file holds a request's text from here on, as each maker of its entries asks.
+        let text = r#"{"version": 0, "id": "update-7", "scope": "reports",
+            "responsibility": "board", "target": "board", "change": "Add a row",
+            "duty_deadline_seconds": 5, "deadline_seconds": 30, "result": "result.json"}"#;
+        fs::write(&request, text).unwrap();
+        let read = |path: &Path| {
+            let (path, text) = (path.to_str().unwrap().into(), text.into());
+            Request::parse(RequestFile { path, text }).unwrap().modes()
+        };
+        assert_eq!(read(Path::new("/dev/stdin")), (0o600, 0o700));
+        assert_eq!(read(&request), (0o644, 0o755));
+    }
+
+    /// The mask is the calling thread's own: in a process at umask 022 a request at 644 gives 644
+    /// and 755, and 600 and 700 on a thread with a file-system context of its own at umask 077,
+    /// whose refusal of a directory mode short of the owner's write names 0077. A status with no
+    /// `Umask:` line gives 600 and 700 too. Each by hand. Rejects the umask of the process's
+    /// first thread, read from `/proc/self/status`, 644 and 755 on that thread (pull request 92,
+    /// round C3), a parser of the status that `modes` does not call (its later runs' C15 and C4),
+    /// a refusal that names another mask than the modes took, and a missing umask read as 000,
+    /// 644 and 755 (round C2, second run C5).
+    #[test]
+    fn a_thread_with_a_umask_of_its_own_masks_by_it_and_a_status_with_none_by_077() {
+        let name = "a_thread_with_a_umask_of_its_own_masks_by_it_and_a_status_with_none_by_077";
+        let Some(dir) = child::body(module_path!(), name) else {
+            return;
+        };
+        let request = at_644(&dir);
+        assert_eq!(modes(&request, Some("{}\n"), &dir), (0o644, 0o755));
+        let own = std::thread::scope(|scope| {
+            let own = scope.spawn(|| {
+                use rustix::thread::{unshare_unsafe, UnshareFlags};
+                // SAFETY: `CLONE_FS` alone gives this thread a copy of its own of the working
+                // directory, the root and the umask; it closes no descriptor and shares no memory
+                // anew.
+                unsafe { unshare_unsafe(UnshareFlags::FS) }.unwrap();
+                rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o077));
+                let refused = usable(&dir, 0o500, 0o700).unwrap_err();
+                (modes(&request, Some("{}\n"), &dir), refused.to_string())
+            });
+            own.join().unwrap()
+        });
+        assert_eq!(own.0, (0o600, 0o700));
+        let named =
+            "the mode 0500 lacks the owner bits 0200 under the creating thread's umask 0077";
+        assert!(own.1.ends_with(named), "{}", own.1);
+        let file = fs::File::open(&request).unwrap();
+        let none = umask_in(b"Name:\tworker\nState:\tR (running)\n");
+        let given = handed(Some(file), Some("{}\n"), &dir, none);
+        assert_eq!(given, (0o600, 0o700));
+    }
 
     /// The calculation of the modes on a handle that reads the request's bytes: a file opened
     /// while its owner reads it and then set to 266 still lends its bits, as a read that succeeds
@@ -654,31 +1069,65 @@ mod tests {
     /// kernel's masking, 666 and 777 (issue #124, decision 2). The umask is set in a child.
     #[test]
     fn a_readable_handle_at_266_that_gives_the_requests_bytes_lends_its_bits() {
-        const CHILD: &str = "FACTORY_RUNTIME_HANDLE_AT_266";
+        let name = "a_readable_handle_at_266_that_gives_the_requests_bytes_lends_its_bits";
+        let Some(dir) = child::body(module_path!(), name) else {
+            return;
+        };
+        let request = at_644(&dir);
+        let file = fs::File::open(&request).unwrap();
+        fs::set_permissions(&request, fs::Permissions::from_mode(0o266)).unwrap();
+        let given = handed(Some(file), Some("{}\n"), &dir, umask());
+        assert_eq!(given, (0o644, 0o755));
+    }
+
+    /// A request file at 600 on which an access list names one user, `user::rw-, user:<the
+    /// caller>:r--, group::---, mask::r--, other::---`, reads 640: its group bits are the list's
+    /// mask and not its group's own entry. By hand that entry is `---`, so the file lends 600 and
+    /// 700, at umask 022 in a child. Rejects a lending of the mask as the group's bits, 640 and
+    /// 750, under which each entry the runtime creates for the request is open to the group that
+    /// the request's own list denied. Skipped where the file system keeps no access list.
+    #[test]
+    fn a_request_file_with_an_access_list_lends_its_group_no_bit_that_the_list_denied_it() {
+        const CHILD: &str = "FACTORY_RUNTIME_LISTED_REQUEST";
         if let Some(dir) = std::env::var_os(CHILD) {
             let (dir, request) = (Path::new(&dir), Path::new(&dir).join("request.json"));
-            let file = fs::File::open(&request).unwrap();
-            fs::set_permissions(&request, fs::Permissions::from_mode(0o266)).unwrap();
-            let (files, dirs) = handed(Some(file), Some("{}\n"));
-            fs::write(dir.join("found"), format!("{files:o} {dirs:o}")).unwrap();
+            let read = fs::metadata(&request).unwrap().permissions().mode() & 0o7777;
+            let (files, dirs) = modes(&request, Some("{}\n"), dir);
+            fs::write(
+                dir.join("found"),
+                format!("{read:o} lends {files:o} {dirs:o}"),
+            )
+            .unwrap();
             return;
         }
         let base = std::path::absolute(std::env::temp_dir()).unwrap();
-        let dir = base.join(format!("factory-runtime-handle-{}", std::process::id()));
+        let dir = base.join(format!("factory-runtime-listed-{}", std::process::id()));
+        let request = dir.join("request.json");
         fs::create_dir(&dir)
-            .and_then(|()| fs::write(dir.join("request.json"), "{}\n"))
+            .and_then(|()| fs::write(&request, "{}\n"))
+            .and_then(|()| fs::set_permissions(&request, fs::Permissions::from_mode(0o600)))
             .unwrap();
+        // The attribute of the list above: its version, then each entry's tag and bits with the
+        // id it names.
+        let (user, r) = (rustix::process::getuid().as_raw(), 0x4_0000);
+        let words = [2, 0x6_0001, !0, r | 2, user, 4, !0, r | 16, !0, 32, !0];
+        let acl: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let none = rustix::fs::XattrFlags::empty();
+        if let Err(e) = rustix::fs::setxattr(&request, "system.posix_acl_access", &acl, none) {
+            fs::remove_dir_all(&dir).unwrap();
+            return eprintln!("acl: skipped: no ACL here: {e}");
+        }
         let child = std::process::Command::new("sh")
             .args(["-c", r#"umask 022 && exec "$@""#, "sh"])
             .arg(std::env::current_exe().unwrap())
-            .args(["--exact", "update::request::tests::a_readable_handle_at_266_that_gives_the_requests_bytes_lends_its_bits"])
+            .args(["--exact", "update::request::tests::a_request_file_with_an_access_list_lends_its_group_no_bit_that_the_list_denied_it"])
             .env(CHILD, &dir)
             .output()
             .unwrap();
         let found = fs::read_to_string(dir.join("found"));
         fs::remove_dir_all(&dir).unwrap();
         assert!(child.status.success(), "{child:?}");
-        assert_eq!(found.unwrap(), "644 755");
+        assert_eq!(found.unwrap(), "640 lends 600 700");
     }
 
     /// By hand: a status whose task name is no UTF-8 gives the umask its own line states, 022,

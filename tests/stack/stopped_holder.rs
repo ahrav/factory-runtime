@@ -73,11 +73,11 @@ pub(super) fn counted(read_out: &str) -> Counts {
         let holder = held["holder"].as_str().expect("a holder").to_owned();
         for word in ["active", "queued", "idle", "blocked"] {
             let count = held[word].as_u64().expect("a count");
-            if count > 0 {
-                counts.insert((holder.clone(), word), count);
-            }
+            let twice = counts.insert((holder.clone(), word), count);
+            assert_eq!(twice, None, "{holder} stands twice: {out}");
         }
     }
+    counts.retain(|_, count| *count > 0);
     counts
 }
 
@@ -149,7 +149,7 @@ pub(super) fn rests(events: &[HistoryEvent]) -> bool {
 impl Case {
     /// Starts `request` of the duty `id`, owned by `owner` with the successor `lin`, whose request
     /// says that it tells the allocation where `tells`, from a file of its own.
-    fn duty(&self, id: &str, owner: &str, tells: bool) -> Process {
+    pub(super) fn duty(&self, id: &str, owner: &str, tells: bool) -> Process {
         let mut text: Value = serde_json::from_str(&request(id, 60, 120)).expect("a request");
         text["owner"] = owner.into();
         text["result"] = format!("{id}-result.json").into();
@@ -192,10 +192,11 @@ impl Case {
 
     /// Waits until the last tell of the duty `id` is one of which `done` holds and the engine has
     /// delivered each of its tells: a read-out waits for no tell on its way.
-    async fn told(&self, id: &str, until: Instant, done: impl Fn(&Summary) -> bool) {
+    pub(super) async fn told(&self, id: &str, until: Instant, done: impl Fn(&Summary) -> bool) {
         loop {
             let events = within(until, self.history(id)).await;
             let sent = tells(&events);
+            assert!(sent.iter().all(|told| told.request == id), "{id}: {sent:?}");
             let delivered = count(&events, EventType::ExternalWorkflowExecutionSignaled);
             if delivered == sent.len() && sent.last().is_some_and(&done) {
                 return;
@@ -283,9 +284,10 @@ fn course(own: &Value) -> Value {
 /// `transfer` by hand over the open application hands that duty to `ada`, and the read-out counts
 /// it there, as the tally does. Further transfers, each told, to `kai` and back pass the engine's
 /// suggestion, and once the first run has ended continued as new, a read-out of the next run
-/// equals the one ahead of the turn, with the three duties open. A duty of `ada` that a cancel
-/// request reached is then handed to `kai`: its tell reaches the next run, and the counts of the
-/// holders follow.
+/// equals the one ahead of the turn, with the three duties open. A duty of `ada` is then handed to
+/// `kai`: its tell reaches the next run, and the counts of the holders follow. A cancel request,
+/// which is taken as the request's deadline, then ends that duty, and its last tell, sent in the
+/// task that took the request, reaches the run as well.
 ///
 /// Rejects a duty that waits on its tell, which starts the application and the reply a task
 /// behind the tell, or fails by it, a closed summary told behind the reply, in the task that
@@ -417,21 +419,26 @@ async fn the_counts_are_read_out_while_a_holder_is_stopped() {
     let turns = runs.len() - 1;
     println!("turns: {turns}; the events of the runs behind them: {events:?}");
 
+    case.hand(ids[1], "kai", 1, until).await;
+    let holders = async || {
+        let read = case.read_out("allocation", until).await;
+        let mut holders: BTreeMap<String, u64> = BTreeMap::new();
+        for ((holder, _), count) in counted(&read) {
+            *holders.entry(holder).or_default() += count;
+        }
+        holders
+    };
+    assert_eq!(
+        holders().await,
+        [("ada".to_owned(), 2), ("kai".to_owned(), 1)].into()
+    );
     let duty = case.client.get_workflow_handle::<TargetUpdate>(ids[1]);
     let cancel = duty.cancel(WorkflowCancelOptions::builder().build());
     within(until, cancel)
         .await
         .expect("send the cancel request");
-    case.hand(ids[1], "kai", 1, until).await;
-    let last = case.read_out("allocation", until).await;
-    let mut holders: BTreeMap<String, u64> = BTreeMap::new();
-    for ((holder, _), count) in counted(&last) {
-        *holders.entry(holder).or_default() += count;
-    }
-    assert_eq!(
-        holders,
-        [("ada".to_owned(), 2), ("kai".to_owned(), 1)].into()
-    );
+    case.told(ids[1], until, |s| s.work_state.is_none()).await;
+    assert_eq!(holders().await, [("ada".to_owned(), 2)].into());
     case.dir.write("go", "");
     case.names_none();
 }

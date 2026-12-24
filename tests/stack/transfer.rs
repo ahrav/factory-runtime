@@ -130,7 +130,7 @@ pub(super) fn at_rest(out: &Value) -> bool {
 
 /// The made delay of group 2, and of a laying's end in one task with a transfer: the transfers
 /// reach the server this long ahead of the worker.
-const AHEAD: Duration = Duration::from_secs(2);
+pub(super) const AHEAD: Duration = Duration::from_secs(2);
 
 /// Group 2, competing owners: two `transfer` commands that expect version 1, to two names,
 /// stand ahead of the worker's first start. One ends at 0 and the other at 1 with the standing
@@ -255,7 +255,9 @@ fn kept(earlier: &Value, later: &Value) {
 /// version 1 is sent meanwhile, and a worker starts behind the duty's deadline. Every entry that
 /// stood ahead of the kill stands unchanged behind the restart; the record holds version 2
 /// with the successor and the owner's answer `refused`; two read-outs equal byte for byte
-/// across a further restart with no event between them; the successor's answer completes the
+/// across a further restart with no event between them, the second a quarter of the duty's
+/// deadline behind the kill, so that the server drops the killed worker's polls ahead of it
+/// (issue #252); the successor's answer completes the
 /// update inside the request's deadline counted from the acceptance. Rejects state held in the
 /// worker, an answer taken ahead of a due handoff, and a host clock in the record.
 #[tokio::test]
@@ -294,6 +296,7 @@ async fn a_restart_behind_the_duty_deadline_keeps_the_record_and_hands_the_duty_
     let (_, bytes) = case.record(id, "record.json", until).await;
     case.kill_worker();
     case.start_worker();
+    tokio::time::sleep(duty / 4).await;
     let (status, again) = case.record(id, "again.json", until).await;
     assert!(
         status.success(),
@@ -319,6 +322,56 @@ async fn a_restart_behind_the_duty_deadline_keeps_the_record_and_hands_the_duty_
     );
     let closed = read_out(&case, id, |out| out["state"] == "closed", until).await;
     kept(&behind, &closed);
+}
+
+/// Group 4, one judgment of one answer: the successor's answer that names no version is refused
+/// as the owner's duty while the owner holds it. The worker is stopped, a transfer to the
+/// successor is sent with no worker, and a new worker, whose first task rebuilds the record from
+/// the history, takes it. Under version 2, the first that the successor holds, the same answer
+/// would count. The read-out behind the transfer holds the entry whole as the read-out ahead of
+/// the stop did, its `at` equal, with no second one; the successor's further answer completes
+/// the update with the change once, and the entry still stands so behind the result. Rejects a
+/// restart that judges a stored answer again, at the later task's time or by the later holder.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn an_answer_judged_ahead_of_a_stop_keeps_its_moment_behind_a_new_workers_transfer() {
+    let id = "answer-across-stop";
+    let mut case = Case::new(Some(&request(id, 20, 40)), None).await;
+    let (_, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+    let until = started + deadline;
+
+    case.instruction(id, "ada", until).await;
+    assert!(case.answer(id, "lin", until).await.success());
+    let judged = |out: &Value| answers(out).len() == 1 && at_rest(out);
+    let ahead = read_out(&case, id, judged, until).await;
+    assert_eq!(answers(&ahead), [("lin".to_owned(), "refused".to_owned())]);
+    assert_eq!(ahead["answers"][0]["reason"], "the duty is ada's");
+
+    let mut worker = case.worker.take().expect("the case's worker");
+    worker.terminate();
+    assert!(
+        worker.wait(until).await.success(),
+        "the worker did not stop"
+    );
+    let mut transfer = case.transfer(id, "lin", 1);
+    tokio::time::sleep(AHEAD).await;
+    case.start_worker();
+    let status = transfer.wait(until).await;
+    assert!(status.success(), "{status}: {}", case.said("lin"));
+    let moved = |out: &Value| out["authority_version"] == 2 && at_rest(out);
+    let behind = read_out(&case, id, moved, until).await;
+    assert_eq!(behind["answers"], ahead["answers"], "{behind}");
+    assert_eq!(behind["holder"], "lin");
+
+    case.answer_as(id, "lin", 2, until).await;
+    let status = request.wait(until).await;
+    assert!(status.success(), "request ended with {status}");
+    assert_eq!(case.dashboard(), format!("{DASHBOARD}{}\n", line(id)));
+    let closed = read_out(&case, id, |out| out["state"] == "closed", until).await;
+    assert_eq!(closed["answers"][0], ahead["answers"][0], "{closed}");
+    let verdicts = ["refused", "counted"].map(|v| ("lin".to_owned(), v.to_owned()));
+    assert_eq!(answers(&closed), verdicts);
 }
 
 /// The four ways of group 5's one task.
@@ -632,14 +685,14 @@ async fn a_transfer_behind_the_handoff_keeps_the_requests_deadline() {
 
     assert!(!status.success(), "request ended with {status}");
     assert_eq!(case.result(id).outcome, Outcome::Failed(Stage::Assignment));
-    let written = case.written();
+    let replied = case.replied(id).await;
     assert!(
-        written >= accepted + deadline,
-        "written ahead of the deadline"
+        replied >= accepted + deadline,
+        "replied ahead of the deadline"
     );
     assert!(
-        written < accepted + deadline + duty,
-        "written as late as a deadline armed again"
+        replied < accepted + deadline + duty,
+        "replied as late as a deadline armed again"
     );
     let out = read_out(
         &case,
@@ -739,13 +792,15 @@ impl Case {
 }
 
 /// A message of the earlier form, an answer that is a name alone, a payload that is no JSON,
-/// an object of the present form in a payload of another encoding, and two such objects in one
-/// input reach the update from a client other than the `answer` command. None is an answer of
-/// the present form: the record keeps an entry in nobody's name for each, `refused` with its
-/// reason, and no workflow task fails; as nobody answers again, the update fails at its
-/// assignment at the request's deadline. Rejects an answer's input that fails to decode, which
-/// fails the task that takes it and every task behind it, so the update writes no result, and an
-/// answer read from a payload of any encoding or from the first of several, which counts in the
+/// an object of the present form in a payload of another encoding, two such objects in one
+/// input, and an object that repeats its name, the owner's last, reach the update from a client
+/// other than the `answer` command. None is an answer of the present form: the record counts
+/// each among the refused answers of nobody's name, with its reason where it lists it, and no
+/// workflow task fails; as
+/// nobody answers again, the update fails at its assignment at the request's deadline. Rejects
+/// an answer's input that fails to decode, which fails the task that takes it and every task
+/// behind it, so the update writes no result, and an answer read from a payload of any encoding,
+/// from the first of several, or by the last value of a repeated name, which counts in the
 /// owner's name.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
@@ -758,23 +813,35 @@ async fn a_message_of_the_earlier_form_is_refused_and_fails_no_task() {
 
     case.instruction(id, "ada", until).await;
     let object = r#"{"name": "ada"}"#;
-    let inputs: [&[(&str, &str)]; 4] = [
+    let twice = r#"{"name": "noor", "name": "ada"}"#;
+    let inputs: [&[(&str, &str)]; 5] = [
         &[("json/plain", "\"ada\"")],
         &[("binary/plain", "ada")],
         &[("binary/plain", object)],
         &[("json/plain", object), ("json/plain", object)],
+        &[("json/plain", twice)],
     ];
-    for payloads in inputs {
-        case.signal_answer_with(id, payloads).await;
-    }
-    let read = |out: &Value| answers(out).len() == inputs.len() && at_rest(out);
-    let out = read_out(&case, id, read, until).await;
-    let nobody = ("-".to_owned(), "refused".to_owned());
-    assert_eq!(answers(&out), vec![nobody; inputs.len()]);
     let reason =
         "the answer is no object with a string name and an optional whole-number authority";
-    for answer in 0..inputs.len() {
-        assert_eq!(out["answers"][answer]["reason"], reason);
+    let twice_named = "the answer repeats its name";
+    // The record lists the last three of these, so the first three are read ahead of the others.
+    let rounds = [
+        (&inputs[..3], Value::Null, [reason; 3]),
+        (&inputs[3..], Value::from(5), [reason, reason, twice_named]),
+    ];
+    for (sent, count, listed) in rounds {
+        for payloads in sent {
+            case.signal_answer_with(id, payloads).await;
+        }
+        let read = |out: &Value| {
+            answers(out).len() == 3 && out["refused"]["others"] == count && at_rest(out)
+        };
+        let out = read_out(&case, id, read, until).await;
+        let nobody = ("-".to_owned(), "refused".to_owned());
+        assert_eq!(answers(&out), vec![nobody; 3]);
+        for (answer, reason) in listed.into_iter().enumerate() {
+            assert_eq!(out["answers"][answer]["reason"], reason);
+        }
     }
     let status = request.wait(until + duty).await;
 
@@ -874,6 +941,19 @@ impl Drop for Part {
 }
 
 impl Case {
+    /// The moment at which the workflow of `id` asked for its one reply, the activity that writes
+    /// the result, by the clock of the server, which counts the deadlines. The result file's own
+    /// time is no measure of a deadline: the kernel stamps a file from a clock that it moves on
+    /// at its ticks, so a file written behind a moment can carry a time ahead of it (issue #252).
+    pub(super) async fn replied(&self, id: &str) -> SystemTime {
+        let reply = ActivityDefinition::name(&Activities::reply);
+        let events = self.history(id).await;
+        let asked = events.iter().filter(|event| schedules(event, reply));
+        let asked: Vec<SystemTime> = asked.map(time_of).collect();
+        assert_eq!(asked.len(), 1, "the replies that the workflow asked for");
+        asked[0]
+    }
+
     /// Waits until the history of `id` holds `count` events of the kind `kind`.
     pub(super) async fn reached(&self, id: &str, kind: EventType, count: usize, until: Instant) {
         loop {
@@ -967,7 +1047,30 @@ exec sh \"$(dirname \"$0\")/apply.sh\" \"$@\"
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_transfer_in_one_task_with_the_applications_end_applies_once() {
-    let id = "transfer-over-application";
+    beside_the_applications_end("transfer-over-application", First::Transfer).await;
+}
+
+/// The same with the end first: the history holds the application's passed end when the transfer
+/// is sent, and one task takes the two. A task reads its transfers ahead of its ends, so the
+/// application still ends `unknown`, and the read behind the install finds the change: one
+/// effective change and one result. Rejects a task that takes the two in the order of the
+/// history, under which the application reads `completed`, its verification is left open and the
+/// transfer asks nothing of `kai`.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn an_applications_end_ahead_of_a_transfer_of_its_task_ends_unknown() {
+    beside_the_applications_end("end-ahead-of-transfer", First::End).await;
+}
+
+/// Which of the two reaches the server first: the transfer, or the application's end.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum First {
+    Transfer,
+    End,
+}
+
+/// The case of a transfer in one task with the application's end, whichever came `first`.
+async fn beside_the_applications_end(id: &str, first: First) {
     let case = Case::without_worker(Some(&request(id, 20, 40)), Some(SLOW_APPLIER)).await;
     let (_, deadline) = case.deadlines();
     let script = |name: &str| format!("sh {}", case.path(name).display());
@@ -982,9 +1085,17 @@ async fn a_transfer_in_one_task_with_the_applications_end_applies_once() {
     case.reached(id, EventType::ActivityTaskScheduled, 2, until)
         .await;
     drop(workflows);
-    let mut transfer = case.transfer(id, "kai", 1);
+    let sent = (first == First::Transfer).then(|| case.transfer(id, "kai", 1));
     case.reached(id, EventType::ActivityTaskCompleted, 2, until)
         .await;
+    let mut transfer = match sent {
+        Some(transfer) => transfer,
+        None => {
+            let transfer = case.transfer(id, "kai", 1);
+            tokio::time::sleep(AHEAD).await;
+            transfer
+        }
+    };
     let _workflows = Part::start(&case.namespace, None);
     let status = transfer.wait(until).await;
     assert!(
@@ -1030,6 +1141,7 @@ async fn a_transfer_in_one_task_with_the_applications_end_applies_once() {
     };
     assert_eq!(field("kind"), ["apply", "install", "verify"], "{out}");
     assert_eq!(field("outcome"), ["unknown", "completed", "completed"]);
+    assert_eq!(field("reason")[0], "the duty moved while it was open");
     assert_eq!(field("found")[2], "present", "{out}");
 }
 

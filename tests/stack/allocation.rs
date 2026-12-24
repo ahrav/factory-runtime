@@ -155,6 +155,7 @@ impl Case {
             namespace,
             client,
             applier: "true",
+            server: None,
         }
     }
 
@@ -487,6 +488,45 @@ async fn a_repeat_and_a_refused_change_add_no_signal_to_the_history() {
     assert_eq!(found, by_hand);
 }
 
+/// `record` where the server took the connection and answered the question for the namespace by
+/// another status than a not-found ends at 3 with the line of that answer; in that namespace,
+/// which the server does not hold, it ends at 1 with the line that says so. Neither prints a
+/// record or writes an entry at or beside `--out`. Rejects a failed question reported at 1, which
+/// a script reads as the engine's end of the update or as no update of the id, and a namespace
+/// that the server does not hold read at 3, which the same command again never settles.
+#[test]
+#[ignore = "needs the stack that ./check.sh starts"]
+fn a_record_with_no_answer_for_its_namespace_ends_at_3_and_writes_nothing() {
+    let dir = TempDir::new();
+    let namespace = support::namespace("unconfirmed-record");
+    let (relay, server) = (first_answer_alone(true).to_string(), address());
+    let failed = format!(
+        "factory-runtime: the server at {relay} did not confirm the namespace {namespace}: The \
+         operation was cancelled\n"
+    );
+    let missing = format!(
+        "factory-runtime: the server at {server} holds no namespace {namespace}, and the runtime \
+         creates none: register the namespace on the server, or name one it holds in \
+         TEMPORAL_NAMESPACE\n"
+    );
+    for (at, status, line) in [(relay, 3, failed), (server, 1, missing)] {
+        let ended = Command::new(env!("CARGO_BIN_EXE_factory-runtime"))
+            .args(["record", "--request", "an-id", "--out", "record.json"])
+            .current_dir(dir.path())
+            .env("TEMPORAL_ADDRESS", at)
+            .env("TEMPORAL_NAMESPACE", &namespace)
+            .output()
+            .expect("run the binary");
+        let printed = [ended.stdout, ended.stderr].map(|text| String::from_utf8(text).unwrap());
+        assert_eq!(
+            (ended.status.code(), printed),
+            (Some(status), ["".into(), line])
+        );
+    }
+    let left = fs::read_dir(dir.path()).expect("read the directory");
+    assert_eq!(left.count(), 0, "an entry stands beside --out");
+}
+
 /// An allocation that ended. With the worker at work on a duty that `request` started, and no
 /// change sent, `allocation` ends at 1 with no allocation standing; the first change starts the
 /// allocation, whose history opens with that change's signal on a queue other than the duties'.
@@ -672,13 +712,18 @@ async fn a_read_of_the_allocation_leaves_an_earlier_build_s_worker_at_work() {
     worker.wait(soon).await;
 }
 
-/// Fails the run of the worker of `queue` by a query of a workflow that it does not hold, whose first
-/// task, ahead of which the engine asks no run a query, the client completes itself.
-async fn fail_the_run(case: &mut Case, queue: &str) {
+/// Starts on `queue` a workflow that no worker holds, whose first task, ahead of which the engine
+/// asks no run a query, the client completes itself while no worker of `queue` polls, and returns
+/// the query of it, which fails the run of the worker that takes it, each time it is sent; the
+/// task that sends one is returned, and its abort takes back a query that no worker took.
+pub(super) async fn unheld(
+    case: &Case,
+    queue: &str,
+) -> impl Fn() -> tokio::task::JoinHandle<()> + use<> {
     let options = WorkflowStartOptions::new(queue, format!("unheld-{queue}")).build();
     let kind = UntypedWorkflow::new("held-by-no-worker");
     let run = case.client.start_workflow(kind, RawValue::empty(), options);
-    let run = run.await.expect("start the workflow");
+    let run = std::sync::Arc::new(run.await.expect("start the workflow"));
     let mut poll = service::PollWorkflowTaskQueueRequest::default();
     poll.namespace.clone_from(&case.namespace);
     poll.task_queue.get_or_insert_default().name = queue.to_owned();
@@ -689,10 +734,18 @@ async fn fail_the_run(case: &mut Case, queue: &str) {
     done.task_token = task.await.expect("the first task").into_inner().task_token;
     let done = client.respond_workflow_task_completed(tonic::Request::new(done));
     done.await.expect("complete the first task");
+    move || {
+        let (run, query) = (run.clone(), UntypedQuery::new("state"));
+        let options = WorkflowQueryOptions::default();
+        tokio::spawn(async move { drop(run.query(query, RawValue::empty(), options).await) })
+    }
+}
+
+/// Fails the run of the worker of `queue`, started here, by the query of [`unheld`].
+async fn fail_the_run(case: &mut Case, queue: &str) {
+    let read = unheld(case, queue).await;
     case.start_worker();
-    let query = UntypedQuery::new("state");
-    let options = WorkflowQueryOptions::default();
-    tokio::spawn(async move { run.query(query, RawValue::empty(), options).await });
+    read();
 }
 
 /// A failed run of each of the process's two workers. The allocation's is said inside 10 seconds, and

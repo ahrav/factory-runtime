@@ -5,7 +5,7 @@
 //! hold removes it with [`release`]. The workflow's state stays the engine's: `request` reads the
 //! hold and asks the engine whether the update that the hold names is open.
 
-use super::durable::{deepest_standing, sync, Durable};
+use super::durable::sync_upward;
 use super::format::{check_id, FormatError};
 use super::request::{Request, MAX_NAME_BYTES};
 use super::result::{publish_once, replace_in, sync_directory};
@@ -58,43 +58,29 @@ impl Hold {
     }
 }
 
-/// Takes the hold of `request`'s result path for its id. Where the request's own line does not
-/// stand there yet, it makes `holds` beside the result where it is missing and syncs each
-/// directory from the result's up to the deepest that stood at the start, whether or not this
-/// call made `holds`, so that behind every link of a hold the name `holds` is durable; it then
+/// Takes the hold of `request`'s result path for its id. It makes `holds` beside the result where
+/// it is missing and syncs the result's directory and each above it for as long as the worker can
+/// make a name there, by [`sync_upward`], whatever stood ahead of the call and also where the
+/// request's own line stands, so that behind every link of a hold the name `holds` is durable,
+/// and with it each directory on the way that an earlier call or attempt made; it then
 /// publishes the line by the writer's once-only publication: of two takers one links, and the
 /// other reads what stands. `Ok(true)` where this call's link made the hold, and `Ok(false)`
 /// where the hold already held a line equal to the request's line;
 /// [`FormatError::Stands`] where another entry stands there, which stays.
 /// The directories it makes take the request's directory mode, by [`Request::make`], which
 /// refuses a mode short of owner `rwx` ahead of the first of them, and the hold its file mode, as
-/// [`Request::modes`] gives them at each call.
+/// [`Request::modes_in`] gives them at each call.
 /// Another request's id read there is that refusal ahead of every directory's making and sync.
 pub(crate) fn take(request: &Request) -> Result<bool, FormatError> {
-    take_again(request, None)
-}
-
-/// [`take`] behind a try of the same attempt that failed, where `owed` is the deepest directory
-/// that stood ahead of that attempt's first try: it syncs each directory up to that one ahead of
-/// the publication, also where the request's own line stands.
-pub(crate) fn take_again(request: &Request, owed: Option<&Path>) -> Result<bool, FormatError> {
     let path = request.hold();
     let line = format!("{}\n", request.id());
-    let read = Hold::read(&path);
-    if matches!(&read, Hold::Of(id) if id != request.id()) {
+    let holds = path.parent().unwrap_or(Path::new("/"));
+    if matches!(Hold::read(&path), Hold::Of(id) if id != request.id()) {
         return Err(FormatError::stands(&path));
     }
-    if owed.is_some() || read != Hold::Of(request.id().to_owned()) {
-        let holds = path.parent().unwrap_or(Path::new("/"));
-        let beside = request.beside();
-        let stood = owed.map_or_else(|| deepest_standing(beside), Path::to_path_buf);
-        request.make(holds)?;
-        sync(Durable::Directories {
-            from: beside,
-            upto: &stood,
-        })?;
-    }
-    let (file, _) = request.modes();
+    request.make(holds)?;
+    sync_upward(request.beside())?;
+    let (file, _) = request.modes_in(holds);
     publish_once(&path, &line, file, &|bytes| bytes == line.as_bytes())
 }
 
@@ -136,7 +122,8 @@ pub(crate) fn renew(request: &Request) -> Result<(), FormatError> {
         return Ok(());
     }
     let line = format!("{}\n", request.id());
-    replace_in(&path, &line, request.modes().0, || {
+    let holds = path.parent().unwrap_or(Path::new("/"));
+    replace_in(&path, &line, request.modes_in(holds).0, || {
         let went = || fail(std::io::Error::new(ErrorKind::NotFound, "the hold went"));
         own_turn(request, &path)?.ok_or_else(went)
     })
@@ -162,7 +149,7 @@ pub(crate) fn release(request: &Request) -> Result<(), FormatError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::update::recorder;
+    use crate::update::{child, recorder};
     use std::path::PathBuf;
     use std::sync::{Arc, Barrier};
 
@@ -279,7 +266,7 @@ mod tests {
     fn a_take_syncs_the_results_directory_ahead_of_its_link_and_a_release_behind_its_removal() {
         let dir = unit_dir("syncs");
         let request = request(&dir, "update-7");
-        let (hold, beside) = (request.hold(), request.beside());
+        let (hold, beside) = (request.hold(), dir.canonicalize().unwrap());
         recorder::start(None, Some(&hold));
         let taken = take(&request).map_err(|e| e.to_string());
         let calls = recorder::take();
@@ -310,7 +297,7 @@ mod tests {
             "no sync of holds behind the hold's removal"
         );
         assert!(
-            matches!(&failed, Err(FormatError::Io { path, .. }) if path == beside),
+            matches!(&failed, Err(FormatError::Io { path, .. }) if *path == beside),
             "a take where holds stands passed the sync of the result's directory over: {failed:?}"
         );
         assert_eq!(
@@ -516,7 +503,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let sides = ["missing", "standing", "held"];
         let owners = || fs::Permissions::from_mode(0o600);
-        if let Some(root) = std::env::var_os("FACTORY_RUNTIME_CHILD") {
+        if let Some(root) = child::root() {
             let root = Path::new(&root);
             let found = sides.map(|side| {
                 let request = Request::read(&root.join(side).join("request.json")).unwrap();
@@ -548,17 +535,10 @@ mod tests {
             }
             fs::create_dir_all(root.join("standing/x/y")).unwrap();
             fs::create_dir_all(root.join("held/x/y/holds")).unwrap();
-            let child = std::process::Command::new("sh")
-                .args(["-c", &format!(r#"umask {umask} && exec "$@""#), "sh"])
-                .arg(std::env::current_exe().unwrap())
-                .args(["--exact", &format!("update::hold::tests::{name}")])
-                .env("FACTORY_RUNTIME_CHILD", &root)
-                .output()
-                .unwrap();
+            let child = child::run(module_path!(), name, umask, &root);
             let found = fs::read_to_string(root.join("found"));
             fs::remove_dir_all(&root).unwrap();
-            let report = String::from_utf8_lossy(&child.stdout);
-            assert!(report.contains("ok. 1 passed"), "{umask}: {child:?}");
+            assert!(child::ran_once(&child), "{umask}: {child:?}");
             let refused = |place: &str, mode: &str, lacks: &str| {
                 format!(
                     "{}: refused ahead of its creation: the mode {mode} lacks the owner bits \

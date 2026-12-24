@@ -3,12 +3,12 @@
 
 mod common;
 
-use common::{example, kill_started, TempDir};
+use common::{example, recorded, signal_started, stat_of, TempDir};
 use factory_runtime::update::{
     self, applier_instruction, assignment_instruction, install_instruction, verifier_instruction,
-    Failure, Request, RunError, UpdateResult,
+    Failure, Request, RunError, Terms, UpdateResult,
 };
-use rustix::process::{kill_process, Pid, Signal};
+use rustix::process::{Pid, Signal};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -35,10 +35,7 @@ fn run<S: AsRef<OsStr>>(command: &[S], instruction: &str, dir: &Path) -> Result<
 /// Whether the process `pid` runs. One that has ended and waits for its parent to read its
 /// status does not.
 fn runs(pid: &str) -> bool {
-    fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
-        stat.rsplit_once(") ")
-            .is_some_and(|(_, state)| !state.starts_with('Z'))
-    })
+    stat_of(pid).is_some_and(|state| !state.starts_with('Z'))
 }
 
 /// Waits 2 seconds at most for the process `pid`, the case's `name`, to end behind a stopped run.
@@ -104,10 +101,30 @@ fn words(script: &str) -> Vec<OsString> {
     vec!["sh".into(), "-c".into(), script.into()]
 }
 
+/// Writes the stand-in `path` through a child, so this program never holds it open for writing: a
+/// process that another case starts at that moment would inherit the descriptor, and Linux runs no
+/// file that a process holds open for writing (`ETXTBSY`).
+fn write_through_a_child(path: &Path, text: &str) {
+    let mut child = std::process::Command::new("sh")
+        .args(["-c", "cat >\"$1\"", "sh"])
+        .arg(path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap_or_else(|error| panic!("start the child that writes {path:?}: {error}"));
+    let input = child.stdin.as_mut().expect("the child's standard input");
+    let handed = std::io::Write::write_all(input, text.as_bytes());
+    // The wait closes the child's standard input first, so `cat` ends.
+    let ended = child.wait();
+    assert!(
+        handed.is_ok() && ended.as_ref().is_ok_and(|status| status.success()),
+        "the child did not write {path:?}: {handed:?}, {ended:?}"
+    );
+}
+
 fn stub(dir: &TempDir, name: &str, text: &str) -> PathBuf {
     let bin = dir.programs("bin");
     let path = bin.join(name);
-    fs::write(&path, text).expect("write the stub");
+    write_through_a_child(&path, text);
     fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("make the stub run");
     bin
 }
@@ -306,12 +323,28 @@ fn the_instructions_give_the_request_the_target_and_the_change() {
     }
 }
 
+/// The terms of a made duty accepted at 2026-12-31T23:59:45.007Z and 900 microseconds, whose
+/// successor is `lin`.
+fn terms(answer_by: bool) -> Terms {
+    Terms {
+        accepted_at: std::time::UNIX_EPOCH + Duration::new(1_798_761_585, 7_900_000),
+        successor: "lin".into(),
+        answer_by,
+        former: None,
+    }
+}
+
 /// The verifier's instruction asks for no kind of target and no mark that every target leaves
-/// (issue 133): it holds the two ruled sentences whole and ends with its list, and it says
-/// "dashboard" nowhere. The other three instructions are held byte for byte, each with the word
-/// "target" for a target of every kind. Rejects a verifier's text under which
+/// (issue 133): it holds the two ruled sentences whole and ends with its list. No instruction
+/// says "dashboard", and the other three are, byte for byte, as written here by hand (issue 156).
+/// The assignment's two moments are worked by hand from the acceptance above: 5 seconds behind it
+/// is 23:59:50.007 of that day, and 30 seconds behind it 00:00:15.007 of the next year's first.
+/// Rejects the text at `c50101ca`, under which
 /// a complete read of a target that marks no line states the change absent, an item added to the
-/// verifier's list, and an instruction that names one kind of target.
+/// verifier's list, one deadline's seconds in the other's item, a moment rounded up, one counted
+/// from another moment than the acceptance, an `answer by` in the form that has none, and an
+/// assignment that names no target, leaves out what an answer is, or puts its command ahead of
+/// the record's, and an instruction that names one kind of target.
 #[test]
 fn the_verifiers_instruction_fits_a_target_that_marks_no_line_and_the_other_three_stand() {
     let dir = TempDir::new();
@@ -339,12 +372,41 @@ fn the_verifiers_instruction_fits_a_target_that_marks_no_line_and_the_other_thre
     let list = "no later line takes its place.\n\n- request: board-7\n- target: /srv/board\n\
                 - change: Show the count of builds\n";
     assert!(verify.ends_with(list), "{verify}");
+    let assignment = |answer_by: &str| {
+        format!(
+            "# Assignment\n\nYou own the update of request board-7. With your answer you take the \
+             duty; the application of the change and its verification follow your answer.\n\n\
+             - request: board-7\n- target: /srv/board\n- change: Show the count of builds\n\
+             - authority: 1\n- result: /srv/out/result.json\n{answer_by}\
+             - the update ends: 2027-01-01T00:00:15.007Z\n\n\
+             Where you come to this file late, read the update's record first, ahead of the \
+             answer:\n\n    factory-runtime record --request board-7 --out -\n\n\
+             It says who holds the duty (`holder`), under which version (`authority_version`), \
+             and what the update waits for (`open`). Where it names another holder, nothing is \
+             asked of you.\n\n\
+             The answer:\n\n    \
+             factory-runtime answer --request board-7 --as ada --authority 1\n\n\
+             Both commands need `TEMPORAL_ADDRESS` and `TEMPORAL_NAMESPACE` of the installation \
+             whose worker laid this file. The record's `answers` hold each answer that counted and, \
+             of those refused in your name since the duty first went to you, the last few, each \
+             with its verdict, `counted` or `refused`, and the reason of a refusal; only a counted \
+             answer starts the application. Where no answer counts by the moment the update ends, \
+             the update fails, at `assignment` where no application started.\n\n\
+             This file is the runtime's: leave its bytes as laid and keep notes elsewhere. An \
+             instruction of this request under a higher version, here or at another holder's \
+             path, takes this one's place. Where the duty comes back to you with an answer due, \
+             its instruction \
+             stands at this path under another `- authority: `; answer with the command of the \
+             file as it then stands.\n"
+        )
+    };
     assert_eq!(
-        assignment_instruction(&request, "ada", 1),
-        "# Assignment\n\nYou own the update of request board-7. Answer once you take \
-         the duty; the update goes on behind your answer.\n\n- request: board-7\n- change: Show \
-         the count of builds\n- authority: 1\n- result: /srv/out/result.json\n\nThe answer:\n\n    \
-         factory-runtime answer --request board-7 --as ada --authority 1\n"
+        assignment_instruction(&request, "ada", 1, &terms(true)),
+        assignment("- answer by: 2026-12-31T23:59:50.007Z, behind which the duty goes to lin\n")
+    );
+    assert_eq!(
+        assignment_instruction(&request, "ada", 1, &terms(false)),
+        assignment("")
     );
     assert_eq!(
         applier_instruction(&request, 1),
@@ -366,20 +428,24 @@ fn the_verifiers_instruction_fits_a_target_that_marks_no_line_and_the_other_thre
 fn the_assignment_gives_the_request_the_change_the_version_and_the_answer_in_its_own_name() {
     let request = Request::read(&example("request.json")).expect("the shipped request reads");
     for (name, version) in [("ada", 1), ("lin", 2), ("kai", 3)] {
-        let instruction = assignment_instruction(&request, name, version);
+        let instruction = assignment_instruction(&request, name, version, &terms(true));
         let items: Vec<&str> = instruction
             .lines()
             .filter(|line| line.starts_with("- "))
             .collect();
         let authority = format!("- authority: {version}");
         let result = format!("- result: {}", request.result().display());
+        let target = format!("- target: {}", request.target().display());
         assert_eq!(
             items,
             [
                 "- request: dashboard-update-1",
+                &target,
                 "- change: Show the count of builds that passed this week",
                 &authority,
                 &result,
+                "- answer by: 2027-01-01T00:00:05.007Z, behind which the duty goes to lin",
+                "- the update ends: 2027-01-01T00:01:45.007Z",
             ]
         );
         let answer = format!(
@@ -1089,6 +1155,28 @@ fn a_failed_look_at_the_stored_version_fails_with_nothing_written() {
     assert_eq!(stored(&dir, request.id()).as_deref(), Some("2\n"));
 }
 
+/// A verifier that cannot make its copy of the dashboard whole judges nothing: over a dashboard
+/// that holds the request's line, with a `cat` that writes none of it and fails, as over a full
+/// file system, it ends at that status with no evidence and leaves no copy. Rejects a verifier
+/// that goes on with a short copy, which states the change absent over a target that holds it
+/// (pull request 35, round 1 C51).
+#[test]
+fn a_copy_that_cannot_be_made_whole_fails_the_verifier_with_no_evidence() {
+    let (dir, request) = shipped_request();
+    apply(&dir, &request, "apply").expect("the applier passes");
+    let bin = stub(&dir, "cat", "#!/bin/sh\nexit 1\n");
+    let copies = dir.path().join("copies");
+    fs::create_dir(&copies).expect("create the copies' directory");
+    let failed = failure(run(
+        &script_with(&bin, &[("TMPDIR", &copies)], &example("verify.sh")),
+        &verifier_instruction(&request),
+        &dir.path().join("verify"),
+    ));
+    assert_eq!(failed.status.code(), Some(1));
+    assert!(!failed.evidence.exists());
+    assert_eq!(fs::read_dir(&copies).expect("list the copies").count(), 0);
+}
+
 /// A version that is no whole number admits nothing, as the applier's header states: an
 /// instruction whose version holds a letter, a sign or 19 digits ends at status 2 with no
 /// evidence, and over a stored version that is no whole number, as no run of the applier leaves
@@ -1552,6 +1640,7 @@ fn a_relative_directory_gives_absolute_paths() {
     );
     let failure = failure(run(&words("exit 1"), "# Fail\n", &relative));
     assert!(failure.evidence.is_absolute());
+    assert!(failure.log.is_absolute(), "{}", failure.log.display());
     assert_eq!(
         fs::canonicalize(failure.evidence.parent().unwrap()).unwrap(),
         fs::canonicalize(dir.path().join("attempt-2")).unwrap()
@@ -1848,23 +1937,49 @@ fn a_late_process_of_an_earlier_run_cannot_supply_this_runs_evidence() {
     assert_eq!(failure.evidence, stage.join("attempt-2/evidence.md"));
 }
 
+/// The run returns at its command's end while a process that the command left holds its output:
+/// one of its group, and one that left the group by `setsid`, which the runner's signal does not
+/// reach. The second runs on behind the run's return and writes to the attempt's log there. Rejects
+/// a runner that waits for the end of the command's output.
 #[test]
 fn the_run_returns_when_the_command_ends_while_a_descendant_holds_its_output() {
-    let dir = TempDir::new();
-    let gate = dir.path().join("gate");
-    let script = format!(
-        "(i=0; while [ ! -e '{gate}' ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i + 1)); done) & \
-         printf 'Done.\\n' >\"$1\"",
-        gate = gate.display(),
-    );
-    let (sender, receiver) = mpsc::channel();
-    let path = dir.path().to_path_buf();
-    std::thread::spawn(move || sender.send(run(&words(&script), "# Leave\n", &path)));
-    let returned = receiver.recv_timeout(Duration::from_secs(5));
-    fs::write(&gate, "").expect("release the descendant");
-    returned
-        .expect("the run returns while the descendant runs")
-        .expect("the run passes");
+    for leaves in ["", "setsid"] {
+        let dir = TempDir::new();
+        let gate = dir.path().join("gate");
+        // The descendant's words: it says that it stands, waits for its gate and writes. The
+        // leader waits until it stands, so one that leaves has left ahead of the leader's end.
+        let waits = ": >\"$0.stands\"; i=0; \
+                     while [ ! -e \"$0\" ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i + 1)); done; \
+                     echo behind";
+        let script = format!(
+            "{leaves} sh -c '{waits}' \"$0\" & \
+             i=0; until [ -e \"$0.stands\" ]; do [ $i -lt 300 ] || exit 1; sleep 0.01; i=$((i + 1)); done; \
+             printf 'Done.\\n' >\"$2\""
+        );
+        let command: [OsString; 4] = ["sh".into(), "-c".into(), script.into(), gate.clone().into()];
+        let (sender, receiver) = mpsc::channel();
+        let path = dir.path().to_path_buf();
+        std::thread::spawn(move || sender.send(run(&command, "# Leave\n", &path)));
+        let returned = receiver.recv_timeout(Duration::from_secs(5));
+        fs::write(&gate, "").expect("release the descendant");
+        let evidence = returned
+            .expect("the run returns while the descendant runs")
+            .expect("the run passes");
+        if !leaves.is_empty() {
+            let log = evidence.with_file_name("output.log");
+            let began = Instant::now();
+            while !fs::read_to_string(&log)
+                .expect("read the log")
+                .ends_with("\nbehind\n")
+            {
+                assert!(
+                    began.elapsed() < Duration::from_secs(5),
+                    "it did not run on"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
 }
 
 #[test]
@@ -2394,7 +2509,7 @@ fn standing_in(
     let bin = dir.programs(bin);
     for (name, text) in stand_ins {
         let path = bin.join(name);
-        fs::write(&path, text).expect("write a stand-in");
+        write_through_a_child(&path, text);
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("make it run");
     }
     script_with(&bin, vars, &example("apply.sh"))
@@ -2513,7 +2628,7 @@ fn an_applier_behind_the_kill_of_the_locks_holder_makes_its_change() {
     // signal; the holder's own end below says that it was killed.
     for [pid, start] in ids.as_chunks().0 {
         let pid = pid.parse().ok().and_then(Pid::from_raw);
-        let _ = kill_started(pid.expect("a process id"), start);
+        let _ = signal_started(pid.expect("a process id"), start, Signal::KILL);
     }
     let killed = failure(held.join().expect("the killed run returns"));
     assert_eq!(killed.status.code(), None, "the holder ended by its signal");
@@ -2915,6 +3030,21 @@ fn a_stopped_run_names_its_limit() {
     );
 }
 
+/// The words of a member of a command's group in the cases of the leader's end, with the case's
+/// directory as `$0`: it ignores the seven signals named, as which a stop could be sent, records its number and its start, waits for the case's gate, ten seconds at most,
+/// and takes its next step. So none of the seven ends it inside the case.
+const MEMBER: &str = "trap \"\" HUP INT QUIT USR1 USR2 ALRM TERM; \
+    echo \"$$ $(cut -d\" \" -f22 /proc/$$/stat)\" >\"$0/member\"; i=0; \
+    while [ ! -e \"$0/gate\" ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i + 1)); done; \
+    : >\"$0/late\"";
+
+/// The words that run `script` by `sh` with the directory `dir` as its `$0`, whatever bytes it
+/// holds, ahead of the runner's two words.
+fn words_in(script: String, dir: &TempDir) -> [OsString; 4] {
+    let dir = dir.path().into();
+    ["sh".into(), "-c".into(), script.into(), dir]
+}
+
 /// A command that prints without end is stopped with its group once its output log passes
 /// 16,777,216 bytes, the bound that the contract's part 5 states, well ahead of its limit of 5
 /// seconds; the log stays as it was written, past the bound by what the command printed until the
@@ -2981,17 +3111,13 @@ fn a_command_whose_log_holds_the_bound_and_no_more_runs_on() {
 #[test]
 fn a_command_ended_by_a_signal_takes_the_rest_of_its_group_with_it() {
     let dir = TempDir::new();
-    // The member waits for the gate, ten seconds at most, and then takes its step.
-    let member = "echo $$ >\"$0/member\"; i=0; \
-                  while [ ! -e \"$0/gate\" ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i + 1)); done; \
-                  : >\"$0/late\"";
     let script = format!(
-        "echo $$ >'{marks}/command'; sh -c '{member}' '{marks}'; : >'{marks}/behind'",
-        marks = dir.path().display(),
+        "echo \"$$ $(cut -d' ' -f22 /proc/$$/stat)\" >\"$0/command\"; \
+         sh -c '{MEMBER}' \"$0\"; : >\"$0/behind\""
     );
-    let stage = dir.path().join("stage");
-    let run = std::thread::spawn(move || run(&words(&script), "# Work\n", &stage));
-    let pid_of = |name: &str| {
+    let (command, stage) = (words_in(script, &dir), dir.path().join("stage"));
+    let run = std::thread::spawn(move || run(&command, "# Work\n", &stage));
+    let named = |name: &str| {
         let began = Instant::now();
         loop {
             let read = fs::read_to_string(dir.path().join(name)).unwrap_or_default();
@@ -3002,13 +3128,14 @@ fn a_command_ended_by_a_signal_takes_the_rest_of_its_group_with_it() {
             std::thread::sleep(Duration::from_millis(10));
         }
     };
-    let (command, member) = (pid_of("command"), pid_of("member"));
+    let (command, member) = (named("command"), named("member"));
+    let ((leader, start), (member, _)) = (recorded(&command), recorded(&member));
+    let [command, member] = [leader, member].map(|pid| pid.as_raw_nonzero().to_string());
     assert!(
         runs(&command) && runs(&member),
         "the command or its member does not run ahead of the signal"
     );
-    let leader = Pid::from_raw(command.parse().expect("an id")).expect("an id above 0");
-    kill_process(leader, Signal::TERM).expect("signal the command's leader");
+    signal_started(leader, start, Signal::TERM).expect("signal the command's leader");
     let failed = failure(run.join().expect("the run returns"));
     let returned = Instant::now();
     while runs(&member) && returned.elapsed() < Duration::from_secs(2) {
@@ -3036,29 +3163,30 @@ fn a_command_ended_by_a_signal_takes_the_rest_of_its_group_with_it() {
 /// A command whose leader exits by itself inside the limit, at status 0 with its evidence and
 /// at status 3, while a process of its group is at work: the run gives the leader's result,
 /// and the rest of the group ends with it, as it does behind a signal and at the limit. The
-/// member ignores SIGTERM and waits for the gate, ten seconds at most, so nothing but a kill
-/// ends it inside the case. Rejects a runner that stops the group only where a signal ended the
+/// member is [`MEMBER`], as in the case of the signal. Rejects a runner that stops the group only
+/// where a signal ended the
 /// leader, one that stops it only behind a failed status, and one that sends the group a signal
-/// that a process can ignore.
+/// that the member ignores.
 #[test]
 fn a_command_that_exits_takes_the_rest_of_its_group_with_it() {
     for code in [0, 3] {
         let dir = TempDir::new();
-        let member = "trap \"\" TERM; echo $$ >\"$0/member\"; i=0; \
-                      while [ ! -e \"$0/gate\" ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i + 1)); done; \
-                      : >\"$0/late\"";
-        // The leader waits for the member's id, ten seconds at most, writes its evidence and
+        // The leader waits for the member's record, ten seconds at most, writes its evidence and
         // exits.
         let script = format!(
-            "sh -c '{member}' '{marks}' & i=0; \
-             while [ ! -s '{marks}/member' ] && [ $i -lt 1000 ]; do sleep 0.01; i=$((i + 1)); done; \
-             printf 'Done.\\n' >\"$1\"; exit {code}",
-            marks = dir.path().display(),
+            "sh -c '{MEMBER}' \"$0\" & i=0; \
+             while [ ! -s \"$0/member\" ] && [ $i -lt 1000 ]; do sleep 0.01; i=$((i + 1)); done; \
+             printf 'Done.\\n' >\"$2\"; exit {code}"
         );
-        let ran = run(&words(&script), "# Work\n", &dir.path().join("stage"));
+        let ran = run(
+            &words_in(script, &dir),
+            "# Work\n",
+            &dir.path().join("stage"),
+        );
         let returned = Instant::now();
         let member = fs::read_to_string(dir.path().join("member")).expect("the member's id");
-        let member = member.trim();
+        let member = recorded(&member).0.as_raw_nonzero().to_string();
+        let member = member.as_str();
         while runs(member) && returned.elapsed() < Duration::from_secs(2) {
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -3077,7 +3205,6 @@ fn a_command_that_exits_takes_the_rest_of_its_group_with_it() {
             assert_eq!(failed.status.code(), Some(code), "{:?}", failed.status);
             assert!(failed.evidence_written);
         }
-        assert!(!member.is_empty(), "the member did not start");
         assert!(
             !ran_on,
             "a process of the group runs 2 seconds behind a command that exited at status {code}"

@@ -156,8 +156,7 @@ impl Fields {
     /// errors take precedence over other repeated fields, so the field rules run only on a file
     /// of this version.
     pub(crate) fn parse(bytes: &[u8]) -> Result<Self, FormatError> {
-        let Distinct { fields, repeated } =
-            serde_json::from_slice(bytes).map_err(FormatError::Json)?;
+        let Distinct { fields, repeated } = Distinct::parse(bytes)?;
         let mut fields = Fields(fields);
         if repeated.iter().any(|name| name == "version") {
             return Err(refuse("version", "repeated"));
@@ -175,6 +174,16 @@ impl Fields {
         match repeated.first() {
             Some(name) => Err(refuse(name, "repeated")),
             None => Ok(fields),
+        }
+    }
+
+    /// The fields of one JSON object that states no version of its own, with a repeated field
+    /// refused by its name.
+    pub(crate) fn unversioned(bytes: &[u8]) -> Result<Self, FormatError> {
+        let Distinct { fields, repeated } = Distinct::parse(bytes)?;
+        match repeated.first() {
+            Some(name) => Err(refuse(name, "repeated")),
+            None => Ok(Fields(fields)),
         }
     }
 
@@ -374,10 +383,16 @@ pub(crate) fn holds_string(text: &str) -> bool {
 }
 
 /// A JSON object's fields with the first value of each name, and each name that repeats, so
-/// that the reader refuses a repeated field by its name.
-struct Distinct {
-    fields: BTreeMap<String, Box<RawValue>>,
-    repeated: Vec<String>,
+/// that a file's reader refuses a repeated field by its name, and an answer's one of its two.
+pub(super) struct Distinct {
+    pub(super) fields: BTreeMap<String, Box<RawValue>>,
+    pub(super) repeated: Vec<String>,
+}
+
+impl Distinct {
+    fn parse(bytes: &[u8]) -> Result<Self, FormatError> {
+        serde_json::from_slice(bytes).map_err(FormatError::Json)
+    }
 }
 
 impl<'de> Deserialize<'de> for Distinct {

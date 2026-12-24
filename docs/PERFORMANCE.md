@@ -35,7 +35,9 @@ whole directory in the run's directory, its scripts by the paths `example/apply.
 example's directory. A scripted owner answers each update by the signal that `answer`
 sends, a stated time behind its instruction file's appearance, read as the moment the runtime
 linked it into place (the file's change time), in the owner's name and, behind a handoff, in
-the successor's. An answer that does not go is a fault of the run, whatever became of its
+the successor's. The notice that the runtime puts in the place of a former holder's instruction
+(part 4 of [the contract's document](contract/v0.md)) is no instruction's appearance and is owed no
+answer. An answer that does not go is a fault of the run, whatever became of its
 update, unless the server refused it as sent to no open workflow and the update's history, read
 behind the refusal, records its workflow's close; an instruction that stands at its name and does
 not read is a fault as well. The run joins every answer that the owner has decided on ahead of

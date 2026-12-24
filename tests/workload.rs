@@ -667,6 +667,36 @@ fn an_instruction_that_is_no_regular_file_is_a_fault() {
     }
 }
 
+/// A former holder's path that holds the notice of this request gives the scripted owner no
+/// appearance of an instruction and no answer due, though the notice's link into place moved the
+/// path's change time; the same path with the holder's instruction gives both, the answer 100 ms
+/// behind the appearance. The two files are the runtime's own texts. Rejects an owner that takes
+/// any file at a holder's path for its instruction, which answers in a former holder's name.
+#[test]
+fn a_former_holders_notice_is_no_instructions_appearance_and_is_owed_no_answer() {
+    use factory_runtime::update::{assignment_instruction, moved_notice, Request, Terms};
+    let request = Request::read(&common::example("request.json")).expect("the example's request");
+    let terms = Terms {
+        accepted_at: SystemTime::UNIX_EPOCH + Duration::from_secs(1_000),
+        successor: "lin".to_owned(),
+        answer_by: true,
+        former: None,
+    };
+    let dir = TempDir::new();
+    let after = Duration::from_millis(100);
+    let read = |text: &str| {
+        let path = dir.write("ada.md", text);
+        let stands = drive::appeared(&path).expect("its change time");
+        let read = (drive::instructed(&path), drive::comes_due(&path, after));
+        (read, stands)
+    };
+    let (noticed, _) = read(&moved_notice(&request, "ada", 2, &terms));
+    assert_eq!(noticed, (Ok(None), Ok(None)), "the notice");
+    let (instructed, at) = read(&assignment_instruction(&request, "ada", 1, &terms));
+    let both = (Ok(Some(at)), Ok(Some(at + after)));
+    assert_eq!(instructed, both, "the instruction");
+}
+
 /// The drift of the wall clock from the monotonic clock between two readings, by values worked
 /// by hand: a wall clock that went 1 s while the monotonic clock went 1 s drifted none, one that
 /// went 1.5 s drifted 0.5 s, one that went 0.5 s drifted 0.5 s, and one that went 0.2 s back
@@ -3597,7 +3627,8 @@ fn a_comparison_holds_the_recovery_times_to_the_count_open_at_kill() {
 }
 
 /// A copy of `bench.sh` in a directory of its own, beside a stand-in of `check.sh` that records
-/// its words in the file `calls`, with stand-ins on the `PATH` of `git`, which answers by the
+/// its words in the file `calls`, and the commit of an earlier build where one reaches it, with
+/// stand-ins on the `PATH` of `git`, which answers by the
 /// arms `git` of a shell's `case` on its first two words, and of `cargo`, which records the
 /// directory it builds in, leaves a build in its target directory with its units in its build
 /// directory and names the workload's program there. The cache is the directory `cache` beside
@@ -3624,7 +3655,10 @@ impl Bench {
         let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("bench.sh");
         fs::copy(script, at.join("tree/bench.sh")).expect("copy bench.sh");
         let record = "#!/bin/sh\necho \"$(basename \"$0\") $*\" >>\"$STAND_IN/calls\"\n";
-        stand_in(&at.join("tree"), "check.sh", record);
+        let base = r#"[ -z "${FACTORY_RUNTIME_REPLAY_BASE+set}" ] ||
+    echo "an earlier build of $FACTORY_RUNTIME_REPLAY_BASE" >>"$STAND_IN/calls"
+"#;
+        stand_in(&at.join("tree"), "check.sh", &format!("{record}{base}"));
         let git = format!("{record}case \"$1 $2\" in\n{git}\n*) exit 2 ;;\nesac\n");
         stand_in(&at.join("bin"), "git", &git);
         let built = r#"echo "built in $PWD" >>"$STAND_IN/calls"
@@ -3674,7 +3708,8 @@ printf '{"reason":"compiler-artifact","target":{"kind":["bench"]},"executable":"
 /// commit holds no workload by its name, ahead of any tree laid and any stack started. The
 /// script runs in a copy of its own beside a stand-in of `check.sh`, with a stand-in of `git`
 /// that resolves the revision and finds no workload in its commit. Rejects a command that goes
-/// on to lay and build such a revision.
+/// on to lay and build such a revision, and one that leaves `./check.sh` a caller's
+/// `FACTORY_RUNTIME_REPLAY_BASE`, by which each run of the workload would build that commit.
 #[test]
 fn bench_sh_hands_the_workload_to_check_sh_and_refuses_a_revision_with_no_workload() {
     let commit = "0123456789abcdef0123456789abcdef01234567";
@@ -3685,7 +3720,8 @@ fn bench_sh_hands_the_workload_to_check_sh_and_refuses_a_revision_with_no_worklo
         "check.sh cargo bench --locked --bench workload -- --runs 1 --example {}/copy\n",
         at.display()
     );
-    let passed = bench.run(&["--runs", "1", "--example", "copy"]);
+    let words = ["--runs", "1", "--example", "copy"];
+    let passed = bench.run_with(&words, &[("FACTORY_RUNTIME_REPLAY_BASE", Path::new("v0"))]);
     assert_eq!(passed, (Some(0), String::new(), handed));
     let (status, errors, calls) = bench.run(&["--against", "v0"]);
     let refusal = format!("bench.sh: the revision v0 ({commit}) holds no workload\n");
@@ -3703,10 +3739,12 @@ fn bench_sh_hands_the_workload_to_check_sh_and_refuses_a_revision_with_no_worklo
 /// then v2 is compared against once more, with no tree laid again, and at v5 the tree that goes
 /// is v3's, the one used longest ago, where v2's was laid first. Each comparison asks `git` for
 /// the archive of its commit, builds in that commit's tree and hands `check.sh` its commit and
-/// the program built there. A directory under `bench/` that is no commit's stays. Rejects a
+/// the program built there, and no commit that its caller names for an earlier build. A directory
+/// under `bench/` that is no commit's stays. Rejects a
 /// command that keeps every tree, one that removes by the order of laying, one that lays a tree
-/// from another commit's archive than the one it names, and one that builds the head's own
-/// directory for the base arm.
+/// from another commit's archive than the one it names, one that builds the head's own
+/// directory for the base arm, and one that clears the caller's `FACTORY_RUNTIME_REPLAY_BASE` on a
+/// plain run alone.
 #[test]
 fn bench_sh_keeps_the_trees_of_the_three_base_arms_used_last() {
     let bench = Bench::new(ARCHIVING);
@@ -3731,7 +3769,9 @@ fn bench_sh_keeps_the_trees_of_the_three_base_arms_used_last() {
     // Compares against the digit's revision, and gives the calls of the stand-ins.
     let against = |digit: u32| {
         let revision = format!("v{digit}");
-        let (status, errors, calls) = bench.run(&["--against", &revision, "--runs", "1"]);
+        let words = ["--against", &revision, "--runs", "1"];
+        let caller = [("FACTORY_RUNTIME_REPLAY_BASE", Path::new("v0"))];
+        let (status, errors, calls) = bench.run_with(&words, &caller);
         assert_eq!((status, errors.as_str()), (Some(0), ""), "against v{digit}");
         let tree = trees.join(commit(digit));
         let handed = format!(
