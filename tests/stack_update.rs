@@ -1,4 +1,4 @@
-//! Each dashboard update test runs the built binary's subcommands as child processes on the
+//! Each update test runs the built binary's subcommands as child processes on the
 //! stack that `./check.sh` starts, on its own copy of the
 //! shipped example in a temporary directory and with its own request id. Every expectation comes
 //! from the dashboard target, the result file, the instruction files, the workflow's state as
@@ -107,7 +107,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use common::{example, kill_started, start_of, tree, TempDir};
 use factory_runtime::update::{Effect, Outcome, Request, RequestFile, Stage, UpdateResult};
-use factory_runtime::workflow::{Activities, DashboardUpdate, TASK_QUEUE};
+use factory_runtime::workflow::{Activities, TargetUpdate, TASK_QUEUE};
 use rustix::process::{
     kill_process, kill_process_group, waitid, Pid, Signal, WaitId, WaitIdOptions,
 };
@@ -339,7 +339,7 @@ impl Case {
         .expect("the carried form decodes");
         let options = WorkflowStartOptions::new(TASK_QUEUE, id).build();
         self.client
-            .start_workflow(DashboardUpdate::run, file.clone(), options)
+            .start_workflow(TargetUpdate::run, file.clone(), options)
             .await
             .expect("the server takes the update");
         file
@@ -379,7 +379,7 @@ impl Case {
     /// or panics if the wait times out at `until`. The result is `true` if any event in that
     /// history schedules `Activities::apply`.
     async fn applied_by_signal(&self, id: &str, signals: usize, until: Instant) -> bool {
-        let handle = self.client.get_workflow_handle::<DashboardUpdate>(id);
+        let handle = self.client.get_workflow_handle::<TargetUpdate>(id);
         let apply = ActivityDefinition::name(&Activities::apply).to_owned();
         loop {
             let history = handle
@@ -472,7 +472,7 @@ impl Case {
     /// The workflow's status as the client reads it.
     async fn status(&self, id: &str) -> WorkflowExecutionStatus {
         self.client
-            .get_workflow_handle::<DashboardUpdate>(id)
+            .get_workflow_handle::<TargetUpdate>(id)
             .describe(WorkflowDescribeOptions::default())
             .await
             .expect("describe the workflow")
@@ -482,7 +482,7 @@ impl Case {
     /// The workflow's start as the server reports it, once the server has accepted the request;
     /// the case fails where it has not accepted it at `until`.
     async fn accepted(&self, id: &str, until: Instant) -> SystemTime {
-        let handle = self.client.get_workflow_handle::<DashboardUpdate>(id);
+        let handle = self.client.get_workflow_handle::<TargetUpdate>(id);
         loop {
             let described = handle.describe(WorkflowDescribeOptions::default()).await;
             if let Some(start) = described.ok().and_then(|described| described.start_time()) {
@@ -1306,7 +1306,7 @@ async fn a_failed_appliers_output_stands_in_its_log_and_not_in_the_history() {
     }
     let events = case
         .client
-        .get_workflow_handle::<DashboardUpdate>(id)
+        .get_workflow_handle::<TargetUpdate>(id)
         .fetch_history(WorkflowFetchHistoryOptions::default())
         .into_events()
         .await
@@ -1895,7 +1895,7 @@ async fn refused_ahead_of_every_activity(valid: &str, id: &str, text: &str, fiel
     );
     let events = case
         .client
-        .get_workflow_handle::<DashboardUpdate>(id)
+        .get_workflow_handle::<TargetUpdate>(id)
         .fetch_history(WorkflowFetchHistoryOptions::default())
         .into_events()
         .await
@@ -1980,7 +1980,7 @@ async fn a_request_one_byte_above_the_texts_bound_is_refused_ahead_of_any_start(
     assert_eq!(log, refusal);
     let described = case
         .client
-        .get_workflow_handle::<DashboardUpdate>(id)
+        .get_workflow_handle::<TargetUpdate>(id)
         .describe(WorkflowDescribeOptions::default())
         .await;
     let absent = format!("workflow not found for ID: {id}");

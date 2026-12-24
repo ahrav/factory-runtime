@@ -3,7 +3,7 @@
 //! from the contract: a deadline counts from the update's start time, so a start with no time
 //! leaves no time to a deadline.
 
-use factory_runtime::workflow::DashboardUpdate;
+use factory_runtime::workflow::TargetUpdate;
 use serde_json::json;
 use std::time::SystemTime;
 use temporalio_common::protos::temporal::api::common::v1::WorkflowType;
@@ -31,7 +31,7 @@ fn first_task(start: Option<SystemTime>, task: Option<SystemTime>, replied: bool
     };
     let started = WorkflowExecutionStartedEventAttributes {
         workflow_type: Some(WorkflowType {
-            name: "DashboardUpdate".to_owned(),
+            name: "TargetUpdate".to_owned(),
         }),
         workflow_id: "update-7".to_owned(),
         original_execution_run_id: "run".to_owned(),
@@ -111,7 +111,7 @@ fn first_task(start: Option<SystemTime>, task: Option<SystemTime>, replied: bool
 #[tokio::test]
 async fn a_task_or_a_start_with_no_time_grants_no_window() {
     let mut options = WorkflowReplayerOptions::new().build();
-    let registered = options.register_workflow::<DashboardUpdate>();
+    let registered = options.register_workflow::<TargetUpdate>();
     registered.expect("the workflow registers");
     let replayer = WorkflowReplayer::new(options).expect("the replayer starts");
     let replayed = |history: History| replayer.replay_workflow(history.into());

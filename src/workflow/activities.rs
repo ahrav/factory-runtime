@@ -1,4 +1,4 @@
-//! The activities of the dashboard update: each touches files or runs a process, outside the
+//! The activities of the update: each touches files or runs a process, outside the
 //! replayed workflow code. An install, an application and a read heartbeat while their process
 //! runs, make their attempt's files again where a refusal that time can cure met them ahead of
 //! the start, and sync the data of the evidence file they name ahead of their end. A laying and a
