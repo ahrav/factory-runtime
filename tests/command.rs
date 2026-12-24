@@ -1088,8 +1088,9 @@ fn answer_refuses_a_name_longer_than_a_holders_ahead_of_its_connection() {
 /// The worker reads its holders file at its start, ahead of its connection: a file of another
 /// version, one of a byte above the bound, one of a tebibyte with no bytes laid, `/dev/zero`, which
 /// is no regular file, and a file that is not there, each end it at status 1 with the file and the
-/// refusal named, ahead of the missing server variables. Rejects a worker that reads the file at a resolution, or takes no account
-/// of it, and a read of the whole file ahead of the bound, which the tebibyte ends.
+/// refusal named, ahead of the missing server variables. Rejects a worker that reads
+/// the file at a resolution, or takes no account of it, and a read of the whole file ahead of the
+/// bound, which the tebibyte ends.
 #[test]
 fn worker_refuses_a_holders_file_it_cannot_read_at_its_start() {
     let dir = TempDir::new();

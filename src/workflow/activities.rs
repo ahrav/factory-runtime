@@ -342,9 +342,9 @@ fn admitted(
 }
 
 /// The laying's steps for `name` at `version`: a name that no holder has, by [`unnameable`], which
-/// would lead the instruction's path elsewhere, and a link at the instructions' directories each end
-/// it at once; then it takes the hold and looks at the result's path by [`take_path`], and lays the
-/// instruction.
+/// would lead the instruction's path elsewhere, and a link at the instructions' directories each
+/// end it at once; then it takes the hold and looks at the result's path by [`take_path`], and lays
+/// the instruction.
 fn assigned(request: &Request, name: &str, version: u64) -> Result<(), ActivityError> {
     if let Some(refused) = unnameable(name) {
         let refused = format!("the instruction's name: {refused}");

@@ -2894,10 +2894,10 @@ fn a_holders_file_at_the_bound_reads_and_one_a_byte_above_it_is_refused() {
     );
 }
 
-/// A named pipe with no writer at the holders file's path is refused with the path named, inside the
-/// 10 seconds that the case waits, and a link to a holders file reads as the file does. Rejects an
-/// open that waits for a writer, under which the worker never starts, and one that follows no link
-/// (pull request 48, the third round's C59).
+/// A named pipe with no writer at the holders file's path is refused with the path named, inside
+/// the 10 seconds that the case waits, and a link to a holders file reads as the file does. Rejects
+/// an open that waits for a writer, under which the worker never starts, and one that follows no
+/// link (pull request 48, the third round's C59).
 #[test]
 fn a_holders_path_with_a_pipe_is_refused_at_once_and_a_link_to_a_file_reads() {
     let dir = TempDir::new();

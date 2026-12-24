@@ -1299,8 +1299,8 @@ A duty paused in its verification, whose latest `apply` in `record.json` reads `
 the duty is open, is exported and read by `next` and is not resumed: leave it to the installation
 that holds it. For any other, stop every worker of the installation that the duty leaves first, and
 resume one checkpoint once.
-`next` and `resume` refuse a checkpoint whose record names as an action's evidence a path that is not
-absolute.
+`next` and `resume` refuse a checkpoint whose record names as an action's evidence a path that is
+not absolute.
 The resumed update installs its version at the target ahead of anything else, reads the target,
 and goes on as the checkpoint had it. `resume` ends at status 0 once that install returned, also
 behind the request's deadline, or
