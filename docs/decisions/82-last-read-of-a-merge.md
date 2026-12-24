@@ -4,20 +4,20 @@
 the one head it lands". It takes nothing from that entry and only narrows what
 an agent may do under it.
 
-The last read of that entry and the merge are the merger's two consecutive
-operations: behind the read's last call the merger's next act is the merge,
-and a merger that did any other act in between reads every condition again.
-An unchanged commit id shows that no commit was added and nothing more: a
-failure of the README's checks or the hold of a review recorded at that head
-moves no commit id. While `main` carries no protection and the repository no
-ruleset, as on 24 December 2026, the host holds at acceptance the commit id
-that the merge names and no other condition of a merge, so it can accept a
-merge at an unchanged head whatever was recorded there: the last read
-establishes each condition up to the call that read it and no later, which is
-a limit that this entry states. Behind the merge the merger reads every
-condition once more at the commit id the merge named, and reports on the pull
-request what that read shows and the last read did not, a failure, a hold or
-another condition unmet, or that it shows none, or that it was not whole.
+The last read of that entry and the merge are the merger's consecutive
+operations: from the read's first call to the merge the merger does no other
+act, and one that did reads every condition again. An unchanged commit id
+shows that no commit was added and nothing more: a failure of the README's
+checks or the hold of a review recorded at that head moves no commit id.
+While `main` carries no protection and the repository no ruleset, as on 24
+December 2026, the host holds at acceptance the commit id that the merge
+names and no other condition of a merge, so it can accept a merge at an
+unchanged head whatever was recorded there: the last read establishes each
+condition up to the call that read it and no later, which is a limit that
+this entry states. Behind the merge the merger reads every condition once
+more at the commit id the merge named, and reports on the pull request what
+that read shows and the last read did not, a failure, a hold or another
+condition unmet; it says so too where the read shows none or was not whole.
 
 The checks of the entry this one changes on an edited, a hidden and a removed
 report stand as written. The host shows a merger the edit history and the
