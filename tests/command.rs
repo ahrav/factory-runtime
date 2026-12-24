@@ -854,10 +854,7 @@ fn the_options_of_a_command_are_taken_in_either_order() {
 /// type inside another.
 #[test]
 fn no_connection_names_its_cause_and_the_server_the_commands_need() {
-    let address = std::net::TcpListener::bind("127.0.0.1:0")
-        .and_then(|listener| listener.local_addr())
-        .expect("a free port")
-        .to_string();
+    let address = nothing_listens().to_string();
     let output = command(&["answer", "--request", "an-id", "--as", "ada"])
         .env("TEMPORAL_ADDRESS", &address)
         .env("TEMPORAL_NAMESPACE", "default")
@@ -1189,11 +1186,10 @@ fn run_at(address: &str, args: &[&str]) -> Output {
         .expect("run the binary")
 }
 
-/// A local address where nothing listens.
+/// A local address where nothing listens: port 1, below the range from which the system gives a
+/// listener a free port. A port that a case binds and drops can go to another case's listener.
 fn nothing_listens() -> std::net::SocketAddr {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .and_then(|listener| listener.local_addr())
-        .expect("a free port")
+    ([127, 0, 0, 1], 1).into()
 }
 
 /// `transfer` at a local port where nothing listens ends at 3 and says that the transfer has no
@@ -1202,9 +1198,7 @@ fn nothing_listens() -> std::net::SocketAddr {
 /// well, where a print macro that panics there ends it at 101.
 #[test]
 fn a_transfer_with_no_connection_ends_at_3_with_no_outcome() {
-    let address = std::net::TcpListener::bind("127.0.0.1:0")
-        .and_then(|listener| listener.local_addr())
-        .expect("a free port");
+    let address = nothing_listens();
     let mut transfer = Command::new(env!("CARGO_BIN_EXE_factory-runtime"));
     transfer
         .args(["transfer", "--request", "dashboard-update-1", "--to", "kai"])
