@@ -724,6 +724,17 @@ pub(super) async fn unheld(
     let kind = UntypedWorkflow::new("held-by-no-worker");
     let run = case.client.start_workflow(kind, RawValue::empty(), options);
     let run = std::sync::Arc::new(run.await.expect("start the workflow"));
+    complete_first_task(case, queue).await;
+    move || {
+        let (run, query) = (run.clone(), UntypedQuery::new("state"));
+        let options = WorkflowQueryOptions::default();
+        tokio::spawn(async move { drop(run.query(query, RawValue::empty(), options).await) })
+    }
+}
+
+/// Completes the first task that stands on `queue` by a client of the case's own, with no command,
+/// while no worker of `queue` polls.
+pub(super) async fn complete_first_task(case: &Case, queue: &str) {
     let mut poll = service::PollWorkflowTaskQueueRequest::default();
     poll.namespace.clone_from(&case.namespace);
     poll.task_queue.get_or_insert_default().name = queue.to_owned();
@@ -734,11 +745,6 @@ pub(super) async fn unheld(
     done.task_token = task.await.expect("the first task").into_inner().task_token;
     let done = client.respond_workflow_task_completed(tonic::Request::new(done));
     done.await.expect("complete the first task");
-    move || {
-        let (run, query) = (run.clone(), UntypedQuery::new("state"));
-        let options = WorkflowQueryOptions::default();
-        tokio::spawn(async move { drop(run.query(query, RawValue::empty(), options).await) })
-    }
 }
 
 /// Fails the run of the worker of `queue`, started here, by the query of [`unheld`].

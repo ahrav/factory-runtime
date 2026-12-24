@@ -29,6 +29,7 @@
 //! `stack/overlapping_reads.rs` the 5 seconds between its readers' start and the example's are a
 //! made delay.
 //! The cases of `stack/joined_tasks.rs` end each wait 15 seconds behind their request's deadline.
+//! Those of `stack/carried.rs` bound every wait by 90 seconds from their worker's or client's start.
 //! The cases of `stack/killed_writes.rs` hold a write for 4 seconds, and bound the update's end by
 //! 10 or 15 seconds from a worker's kill.
 //! The made delays of `stack/failed_room.rs` are the constants it names, its fourth case's 80
@@ -128,6 +129,9 @@ mod rehearsal;
 #[path = "stack/schedules.rs"]
 mod schedules;
 
+#[path = "stack/carried.rs"]
+mod carried;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -135,7 +139,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use common::{example, kill_started, start_of, tree, TempDir};
 use factory_runtime::update::{Effect, Outcome, Request, RequestFile, Stage, UpdateResult};
-use factory_runtime::workflow::{Activities, Input, TargetUpdate, TASK_QUEUE};
+use factory_runtime::workflow::{request_input, Activities, TargetUpdate, TASK_QUEUE};
 use rustix::process::{
     kill_process, kill_process_group, waitid, Pid, Signal, WaitId, WaitIdOptions,
 };
@@ -386,7 +390,7 @@ impl Case {
         .expect("the carried form decodes");
         let options = WorkflowStartOptions::new(TASK_QUEUE, id).build();
         self.client
-            .start_workflow(TargetUpdate::run, Input::Request(file.clone()), options)
+            .start_workflow(TargetUpdate::run, request_input(&file), options)
             .await
             .expect("the server takes the update");
         file

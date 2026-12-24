@@ -31,7 +31,7 @@ const UNSENT: &str = "factory-runtime: the change has no outcome: the engine gav
                       settles it\n";
 
 /// The text `data` as one JSON payload.
-fn payload(data: String) -> RawValue {
+pub(super) fn payload(data: String) -> RawValue {
     RawValue::new(vec![Payload {
         metadata: [("encoding".to_owned(), b"json/plain".to_vec())].into(),
         data: data.into_bytes(),
@@ -111,12 +111,12 @@ impl Case {
         assert_eq!(sent, Ok(()));
     }
 
-    /// The allocation's open workflow task with its attempt: from the third on the engine refuses
+    /// The open workflow task of the run `id` with its attempt: from the third on the engine refuses
     /// a read at once.
-    async fn pending(&self, until: Instant) -> PendingWorkflowTaskInfo {
-        let handle = self.client.get_workflow_handle::<Allocation>(ALLOCATION_ID);
+    pub(super) async fn pending(&self, id: &str, until: Instant) -> PendingWorkflowTaskInfo {
+        let handle = self.client.get_workflow_handle::<Allocation>(id);
         let described = within(until, handle.describe(WorkflowDescribeOptions::default())).await;
-        let described = described.expect("describe the allocation").raw_description;
+        let described = described.expect("describe the workflow").raw_description;
         described.pending_workflow_task.expect("the run's task")
     }
 
@@ -408,7 +408,7 @@ async fn a_run_carried_back_waits_whole_and_is_served_again() {
     let failed = failed_task(&case.runs(&second, until).await[0]).expect("a failed task");
     let creation = "WORKFLOW_WORKER_UNHANDLED_FAILURE: Failed to create workflow";
     assert!(failed.contains(creation), "{failed}");
-    while case.pending(until).await.attempt < 3 {
+    while case.pending(ALLOCATION_ID, until).await.attempt < 3 {
         tokio::time::sleep(POLL).await;
     }
     let (status, line) = case.allocation("back", until).await;
@@ -488,7 +488,7 @@ async fn a_run_whose_carried_record_does_not_read_stays_open_with_its_input() {
     let mut attempt = 0;
     while attempt < 3 || case.worker.is_some() {
         tokio::time::sleep(POLL).await;
-        let task = case.pending(until).await;
+        let task = case.pending(ALLOCATION_ID, until).await;
         attempt = task.attempt;
         if attempt > 1 && task.started_time.is_some() {
             drop(case.worker.take());

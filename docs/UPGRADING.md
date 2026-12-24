@@ -63,6 +63,18 @@ needs a kill, which loses nothing where it runs no script. While such a worker p
 later build may send both commands where the run stands on its own queue or none stands, and
 neither where it stands on the updates' queue of the earlier name; it sends no request with `tell`.
 
+A later build may cut a long history of an update: the update then goes on in a new workflow run
+under the same id, whose one input is a carried record, a JSON object that holds the member
+`carried`. This build cuts no history and knows that member alone. A rollback over such a cut stalls
+the update: under this build each workflow task of it fails, also past its deadlines, and nothing of
+it is lost, until a worker of the later build serves the namespace again and carries it on.
+Meanwhile `record` ends at status 3 and `export` at status 1, each with the one line that says so
+(part 6 of [the contract's document](contract/v0.md)), `transfer` ends at status 3 with no outcome,
+and none of the three ends a worker of this build. Under a build ahead of this one the first
+`record` or `export` of such an update whose workflow run holds a completed task ends the worker that
+takes it, and with it that worker's service of every other update. The rule above keeps an update
+from crossing so.
+
 An update that v0.1.0 moved by a transfer, at its assignment as over an open application or an
 open verification, and that then crossed against the rule, does not replay on a later build: a
 later build reads the token of the call in a transfer's input, which v0.1.0's `transfer` does not
@@ -374,7 +386,10 @@ The rollback is the same order with the two builds' parts exchanged: no update t
 build started stands open ahead of the earlier build's first poll, and behind it the first
 update that the earlier build carries is read the same way. A worker that was killed, or that
 ended by another cause, leaves its updates open until a worker of the namespace runs: a worker of
-the build that started them starts again and carries them to their end ahead of the move. Each
+the build that started them starts again and carries them to their end ahead of the move. `record`
+and `export` of an update whose workflow run started from an input that this build does not know are
+no such cause: they end no worker of this build, and for a carried record each ends with the line
+that says so ("Two builds serve one queue" above). Each
 script a worker starts is the leader of a process group of its own. A later build's worker kills
 that group at the script's end and at its 60 seconds; v0.1.0's kills it at the 60 seconds alone,
 so a process that a script left behind its end runs on; and behind a killed worker nothing ends a

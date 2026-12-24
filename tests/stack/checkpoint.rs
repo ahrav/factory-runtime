@@ -360,7 +360,7 @@ async fn a_start_ahead_of_the_sets_last_moment_fails_the_update() {
 
     let other = "early-start-under-another-id";
     let options = WorkflowStartOptions::new(TASK_QUEUE, other).build();
-    let input = Input::Record(record.read_out());
+    let input = workflow::record_input(&record.read_out());
     let started = case
         .client
         .start_workflow(TargetUpdate::run, input, options);

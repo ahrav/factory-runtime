@@ -1000,7 +1000,9 @@ line; where no worker answers the query within its call timeout of 15 seconds it
 status 3 behind the engine's question below, and says that a running worker returns the record, of an ended update as well;
 where the update refused its request's file, as an update started under another id than the
 request's does, it ends at status 1 behind that question with the line `no record of request
-<id>: <the refusal>; the same command again is refused alike`; in each case it writes nothing.
+<id>: <the refusal>; the same command again is refused alike`; where a later build started the
+update's workflow run from a carried record, it ends at status 3 with the line that part 6 of
+[docs/contract/v0.md](docs/contract/v0.md) gives; in each case it writes nothing.
 Behind the query, whatever it gave, it asks the engine once, within
 a bound of 15 seconds of its own, how the update stands, so that a word of an open update holds
 for the record that came, and the command waits up to 30 seconds in all: where the engine ended it with no reply, terminated, cancelled, timed out
@@ -1214,7 +1216,11 @@ where `--to` stands or the directory above it does not, where `--to` is the requ
 lies in `assignments`, `runs` or `holds` beside it, told by their resolved paths as for `record`,
 where a file the record names does not
 read, or where the two read-outs differ, with the first place where they do named,
-it ends at status 1 with one line and leaves nothing new at `--to`. It changes nothing in the
+it ends at status 1 with one line and leaves nothing new at `--to`. It ends so as well where a later
+build started the update's workflow run from a carried record, which this build does not read: the
+line is `request <id>: a later build started this update's run from a carried record, which this
+build does not read; a worker of that build carries it on`, with which `record` ends at status 3
+(part 6 of [docs/contract/v0.md](docs/contract/v0.md)). It changes nothing in the
 update and neither waits for a pause nor holds the update at one.
 The set's two directories, its `record.json` and its manifest take the request file's bits, as a
 new read-out does.
@@ -1311,6 +1317,11 @@ the new version fences and what a result says.
    polls. So start no request, wait until the engine shows no open update (item 7), stop every worker
    of the namespace, and then start the other build's. `record` and `export` of an ended update
    replay its history as well: take the ones you need ahead of that stop.
+   `record` and `export` of an update whose workflow run started from an input that this build does
+   not know end no worker: that workflow run waits with its input whole for a worker of the build
+   that started it. For a carried record, from which a later build may start one, each ends with the
+   line that says so, `record` at status 3 and `export` at status 1
+   ([docs/UPGRADING.md](docs/UPGRADING.md), "Two builds serve one queue").
 6. **Ending an update.** An update ends by its reply, and no command withdraws it. A deadline settles
    the result, and the update stays open while its reply cannot be written.
    A termination that a client of the server sends ends it at once with no reply. So does a cancel
@@ -1673,6 +1684,8 @@ needs the programs of the last two of the prerequisites below, `mkfifo` and `set
 - two requests on one path at one moment;
 - holds that an ended update or an unknown id left;
 - a checkpoint exported at each safe pause and refused over the running application;
+- an update's workflow run that a later build started from a carried record, asked for by `record`,
+  `export` and `transfer` beside an update that goes on;
 - fifty open updates and six closed ones read by `updates`, beside the namespace's allocation,
   with a worker and with every worker killed.
 

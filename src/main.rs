@@ -31,7 +31,7 @@ use factory_runtime::update::{
 use factory_runtime::update::{shown, umask};
 use factory_runtime::workflow::{
     self, Activities, Allocation, Change, Input, TargetUpdate, Transfer, Transferred,
-    ACTIVITY_TIMEOUT, ALLOCATION_QUEUE, HEARTBEAT_INTERVAL, TASK_QUEUE,
+    ACTIVITY_TIMEOUT, ALLOCATION_QUEUE, CARRIED, HEARTBEAT_INTERVAL, TASK_QUEUE,
 };
 use futures::{stream, FutureExt, Stream, StreamExt, TryFutureExt, TryStreamExt};
 use temporalio_client::errors::{
@@ -1226,10 +1226,24 @@ async fn both_by<A, B>(
     (first.ok(), second.ok())
 }
 
-/// The result's path that the update of `id` named in its own request: the first event of its
-/// history holds what it was started from, the request's file or, for a duty that a resume took
-/// up, the record that carries it. `None` where the server gives no such event.
+/// The result's path that the update of `id` named in its own request: the input of its workflow
+/// run holds the request's file or, for a duty that a resume took up, the record that carries it.
+/// `None` where the server gives no such input.
 async fn named(client: &Client, target: &Target, id: &str) -> Option<PathBuf> {
+    started_from(&input_of(client, target, id).await?, id)
+}
+
+/// Whether the workflow run of the update of `id` started from a carried record, by the server's
+/// word ahead of `by`; with no word of it, it did not.
+async fn carried(client: &Client, target: &Target, id: &str, by: tokio::time::Instant) -> bool {
+    let input = tokio::time::timeout_at(by, input_of(client, target, id)).await;
+    let input = input.ok().flatten().map(|input| Input::read(&input));
+    matches!(input, Some(Ok(Input::Carried)))
+}
+
+/// The data of what the workflow run of the update of `id` started from, which the first event of
+/// its history holds. `None` where the server gives no such event.
+async fn input_of(client: &Client, target: &Target, id: &str) -> Option<Vec<u8>> {
     let asked = GetWorkflowExecutionHistoryRequest {
         namespace: target.namespace.clone(),
         execution: Some(WorkflowExecution {
@@ -1247,7 +1261,7 @@ async fn named(client: &Client, target: &Target, id: &str) -> Option<PathBuf> {
     let first = answered.into_inner().history?.events.into_iter().next()?;
     match first.attributes? {
         Attributes::WorkflowExecutionStartedEventAttributes(started) => {
-            started_from(&started.input?.payloads.first()?.data, id)
+            Some(started.input?.payloads.into_iter().next()?.data)
         }
         _ => None,
     }
@@ -1935,10 +1949,12 @@ fn engine_ended(how: &str, at: Option<SystemTime>) -> String {
     format!("the engine ended this update with no reply ({how}{at})")
 }
 
-/// Why no record came of `record`'s query: the update refused the read, the namespace holds no
-/// update of the id, or nothing came, with why.
+/// Why no record came of `record`'s query: the update's workflow run started from a carried
+/// record, the update refused the read, the namespace holds no update of the id, or nothing came,
+/// with why.
 #[derive(Debug)]
 enum Unread {
+    Carried,
     Refused(String),
     Absent,
     Nothing(String),
@@ -1974,8 +1990,10 @@ fn came(answer: Option<Result<String, WorkflowQueryError>>) -> Result<String, Un
 /// Behind the written record it ends at 0 where the update is open or ended by its reply; at 1,
 /// by [`ended_by_engine`], where the engine ended it with no reply, since the record names as open
 /// what nothing waits for any longer; and at 3 where the engine gave no word of the update.
-/// Where no record came it writes nothing: at 1 where the update refused the read, as its
-/// reader's refusal of the request's file or its record's answer above the workflow's
+/// Where no record came it writes nothing: at 3, with the line of [`CARRIED`], where the update's
+/// workflow run started from a carried record, which it asks the engine for inside what the two
+/// calls left of their bounds; at 1 where the update refused the read, as its reader's refusal of
+/// the request's file or its record's answer above the workflow's
 /// `READ_OUT_CAP`, and where the namespace holds no update of the id; and at 3 where no connection
 /// was made or, but for a not-found, the question for the namespace failed, where no worker
 /// gave it in `RECORD_TIMEOUT`, or the call ended with another error, saying that a running worker
@@ -2001,13 +2019,18 @@ async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
     if let Err(why) = held(&target, asked) {
         return Ok(finish((if missing { 1 } else { 3 }, Some(why))));
     }
+    let by = tokio::time::Instant::now() + 2 * RECORD_TIMEOUT;
     let (answer, standing) = in_turn(record_query(&client, id), || {
         ask_standing(&client, id, RECORD_TIMEOUT)
     })
     .await;
     let text = match came(answer) {
         Ok(text) => text,
-        Err(unread) => return Ok(finish(no_record(id, &target.namespace, unread, &standing))),
+        Err(unread) => {
+            let carried = carried(&client, &target, id, by).await;
+            let unread = if carried { Unread::Carried } else { unread };
+            return Ok(finish(no_record(id, &target.namespace, unread, &standing)));
+        }
     };
     let (text, request) = checked(id, text)?;
     let place = match name {
@@ -2107,9 +2130,9 @@ fn ended_by_engine(id: &str, place: &str, standing: &UpdateStanding) -> (u8, Opt
     }
 }
 
-/// The status of `record` where no record came, and its line: 1 where the update refused the
-/// read or the namespace holds no update of the id, and 3 where no record came otherwise, with
-/// the engine's end where it ended the update.
+/// The status of `record` where no record came, and its line: 3 for a workflow run from a carried
+/// record, 1 where the update refused the read or the namespace holds no update of the id, and 3
+/// where no record came otherwise; at 3 with the engine's end where it ended the update.
 fn no_record(
     id: &str,
     namespace: &str,
@@ -2123,6 +2146,7 @@ fn no_record(
         _ => String::new(),
     };
     match (unread, standing) {
+        (Unread::Carried, _) => (3, Some(format!("request {id}: {CARRIED}{ended}"))),
         (Unread::Refused(why), _) => {
             let line = format!("no record of request {id}: {why}; {REFUSED_ALIKE}");
             (1, Some(line))
@@ -2294,10 +2318,16 @@ async fn record_query(client: &Client, id: &str) -> Option<Result<String, Workfl
     tokio::time::timeout(RECORD_TIMEOUT, query).await.ok()
 }
 
-/// The record that [`record_query`] brings `export`, or the line of its end where none came.
-async fn record_text(client: &Client, id: &str) -> Result<String, String> {
-    record_query(client, id)
-        .await
+/// The record that [`record_query`] brings `export`, or the line of its end where none came: that
+/// of [`CARRIED`] where the update's workflow run started from a carried record, which it asks the
+/// engine for inside a further `RECORD_TIMEOUT`.
+async fn record_text(client: &Client, target: &Target, id: &str) -> Result<String, String> {
+    let answer = record_query(client, id).await;
+    let by = tokio::time::Instant::now() + RECORD_TIMEOUT;
+    if !matches!(answer, Some(Ok(_))) && carried(client, target, id, by).await {
+        return Err(format!("request {id}: {CARRIED}"));
+    }
+    answer
         .ok_or_else(|| format!("no worker gave the record of request {id} in {RECORD_TIMEOUT:?}"))?
         .map_err(|e| match &e {
             // A failed query reaches the client as an invalid argument with the handler's
@@ -2317,12 +2347,13 @@ async fn record_text(client: &Client, id: &str) -> Result<String, String> {
 async fn export(id: &str, to: &Path) -> Result<ExitCode, String> {
     let resolved = checkpoint::resolved(to)?;
     let staging = checkpoint::staging(&resolved)?;
-    let mut client = None;
+    let mut connection = None;
     let read = async || {
-        if client.is_none() {
-            client = Some(connect().await?.1);
+        if connection.is_none() {
+            connection = Some(connect().await?);
         }
-        record_text(client.as_ref().expect("a connection"), id).await
+        let (target, client) = connection.as_ref().expect("a connection");
+        record_text(client, target, id).await
     };
     checkpoint::export(&resolved, &staging, read, |_| false).await?;
     let line = shown(&format!("request {id}: checkpoint {}", to.display()));
@@ -3507,7 +3538,8 @@ mod tests {
     /// `record`'s ends where no record came: 1 for the update's refusal, escaped, and for an id
     /// the namespace does not hold, by the query's not-found also where the engine gave no word,
     /// and by the engine's where no record came; 3 where none came in the bound, with the
-    /// engine's end where it ended the update. Rejects a read of an update the engine ended with
+    /// engine's end where it ended the update, and so for a workflow run from a carried record, by
+    /// the ticket's line. Rejects a read of an update the engine ended with
     /// no worker told as a settled refusal, a line at status 1 that ends in the engine's words,
     /// and a not-found of the query read as a record that has not come yet.
     #[test]
@@ -3525,6 +3557,16 @@ mod tests {
             no_record("u-1", "ns", none, &ended),
             (3, Some(line.to_owned()))
         );
+        let line = "request u-1: a later build started this update's run from a carried record, \
+                    which this build does not read; a worker of that build carries it on";
+        let told = no_record("u-1", "ns", Unread::Carried, &UpdateStanding::Open);
+        assert_eq!(told, (3, Some(line.to_owned())));
+        let line = format!(
+            "{line}; the engine ended this update with no reply (timed out at \
+             2026-12-21T10:00:00.123Z)"
+        );
+        let told = no_record("u-1", "ns", Unread::Carried, &ended);
+        assert_eq!(told, (3, Some(line)));
         let none = came(None).unwrap_err();
         let line = "request u-1: no worker gave the record in 15s; a running worker of the \
                     namespace ns returns the record, of an ended update as well";
