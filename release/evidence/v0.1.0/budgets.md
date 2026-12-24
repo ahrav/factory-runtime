@@ -70,6 +70,8 @@ A reader compares each status; the counts, of tests and of updates; and, on a ho
 each figure of its own two reports with the budget's lines in `docs/PERFORMANCE.md` at the commit.
 On another shape of host the budget states no value, and the statuses and the counts are what a
 reader compares.
+A run that ends above status 0 is read by the rule for a reader's run under "The records" of
+`docs/RELEASING.md` on `main`.
 
 ## What this record does not show
 
@@ -82,6 +84,10 @@ reader compares.
 - A capacity, or a rate above the reference rate: the runs hold for the reference workload alone.
 - That another run reads each line the same: each command ran once, on one host, Linux on
   aarch64, and a figure near its line can read on either side of it.
+- That a run at the commit passes each plain test. Neither run recorded here failed
+  `a_failure_prints_at_most_16384_bytes_of_a_log_cut_behind_the_mask` of `tests/one_command.rs`,
+  a plain test; the commit can fail it by chance, and a run that fails there runs no stack case.
+  The commit 2b47defa1b55b2f3ef06f92beddd700da262fd24 of `main` repairs it.
 - What a reader cannot run again: the platform of the runs, that their clone was anonymous and
   their own figures rest on this record and on the body it names.
 - A use of the runtime as permitted: an adopting factory's own check decides each use.

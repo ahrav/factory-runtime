@@ -323,7 +323,8 @@ start its command behind the allowance or an update's end. Ended at once, with t
 name too long for
 the file system, a link where the runtime expects its directory, and a program that does not
 stand or may not be run, with its reason in the attempt's `output.log`. An attempt that ends with
-no report of its run, past its bound, stopped at its script's limit (below), lost by the runner
+no report of its run, past its bound, stopped at its script's limit or at its output's bound
+(both below), lost by the runner
 behind its start, behind a missed heartbeat, never started, or left open at a transfer or the
 update's end, or with a report that the workflow cannot read, ends
 `unknown`, and its later report counts for
@@ -336,6 +337,11 @@ of the runner's. Where a
 command does not end at status 0 or writes no evidence, its stage's failure in the engine's history
 and the worker's line on its standard error hold the command's end and that file's path, and no
 line of the output ("Operating a worker").
+The log has a bound: while a script runs, the worker reads the log's length every 100
+milliseconds, and above 16,777,216 bytes, both working values, it sends SIGKILL to the script's
+group as at its limit. A script can write past the bound until the next look. The look asks the
+host for the log's length with no sync of the file's attributes, and where the host does not answer
+the look, the SIGKILL at the script's limit waits behind it as well.
 When a script has run to its limit, the worker sends SIGKILL to the process group of the applier or
 the verifier. The limit is what is left of the attempt's 60 seconds when the making that starts the
 script begins, the time that earlier makings of the same attempt rode out and that an
@@ -636,12 +642,14 @@ behind the syncs of what it asserts, ahead of the activity's return: a stage's e
 directory from its attempt's up to the result's; each directory from `assignments` up to the
 result's, then the laid instruction and its directory; the result and its directory. A stage whose
 command leaves its evidence as a symbolic link fails its attempt ahead of every sync, since the
-walk reaches the link's name alone. The example's verifier syncs the dashboard's content ahead of
-its one read of it. So where every directory on the result's path stood, durable, ahead of the
-update, each file an end names is reachable behind a loss of power under the model. The update's
-own state, who holds the duty and what is open, is the engine's history, whose durability is the
-Temporal server's and its database's and no promise of the runtime; the stack that `./check.sh`
-starts is removed when the command ends.
+walk reaches the link's name alone. The example's verifier syncs the dashboard's content, and the
+target directory, which holds its name, ahead of its one read of it, so a change that it reports
+is reachable under the model also where the applier was cut between its rename and its own sync.
+So where every directory on the result's path stood, durable, ahead of the update, each file an
+end names is reachable behind a loss of power under the model. The update's own state, who holds
+the duty and what is open, is the engine's history, whose durability is the Temporal server's and
+its database's and no promise of the runtime; the stack that `./check.sh` starts is removed when
+the command ends.
 
 What is not held: no test cuts power, so the tests show the order of the calls, and the model is
 taken on trust for the host's file system and disk. A write that a loss of power cuts inside one
@@ -653,7 +661,8 @@ unconfirmed, and a later sync of the same file or directory that returns 0, by a
 stage's next attempt or, for a directory, a further try of that take, is taken as kept by the
 model, though Linux does not promise it; that further try relies on it for no line of its own. A
 further attempt comes by the rules above: a stage's is a new entry of the record in a new
-attempt's directory, and an instruction's or the result's is the equal retry. A reply is tried
+attempt's directory, and an instruction's or the result's is a further try of the same write,
+the equal retry where the file stands and a fresh one where it does not. A reply is tried
 again while a sync of its result fails, so a result that stands with its sync unconfirmed leaves
 the update open until a try settles it; a reply that ends at once, at an entry other than its
 own equal result at the path, ends the update with no result of its own, and `request` says what
@@ -1200,6 +1209,42 @@ what a checkpoint carries, each line, and what a safe pause is.
    a cancel request, timed out, and failed, where its reply's attempts
    failed or the workflow refused the request's file. These names stand outside the contract (its
    part 7).
+8. **An update that stopped.** An update that began under a build ahead of the change of issue 236,
+   v0.1.0 among them, can stop for good: each later workflow task of it fails, and the engine tries
+   it again without end. An update that began under this build does not stop so under its workers
+   ([docs/UPGRADING.md](docs/UPGRADING.md)). It stays running past both of its deadlines.
+   - **How it shows.** `updates` lists it with a `task` whose `taken` is true and whose `at` moves on
+     at each of the engine's tries, so it reads as a task in a worker's hands. `request` ends at
+     status 3, and a `transfer` may have ended at status 0 with its line that the duty moves.
+     `record` ends at status 3 with the engine's words `Workflow Task in failed state`, or at some
+     tries with the line that no worker gave the record in 15 seconds; the end of either line, which
+     names a running worker, does not help here, since a worker runs. The worker's log can hold lines
+     of the update's last commands; it holds no line of the stop.
+   - **Where to read it.** The update's history at the engine holds the failed workflow tasks, each
+     with `[TMPRL1100] Nondeterminism error`. The engine's own command-line tool reads it, which the
+     local stack does not bring, and so does the engine's HTTP interface, which that stack serves two
+     ports above the server's: `GET /api/v1/namespaces/<namespace>/workflows/<id>/history`, a long one
+     in pages. The first completed workflow task there says which rule the update keeps: its
+     `sdkMetadata.coreUsedFlags` holds 5 where each task is replayed at its own time, and an update
+     whose list lacks 5 can stop.
+   - **What to do.** First rule out an update that a worker of another build took: its tasks fail
+     alike, and it has a way back, a worker of the build that started or moved it
+     ([docs/UPGRADING.md](docs/UPGRADING.md), "Two builds serve one queue"). One that still fails
+     under that build has stopped: **terminate it** (item 6), which ends it with no result; `record`
+     gives no record of it behind that either. Then read the target, where what its commands did
+     stands, and have the caller send the change anew under a new `id`. The ended update still holds
+     its result's path, so the new request names another `result`, or waits for the removal that
+     `request`'s line names.
+   - **The engine's own reset** has no command in the runtime, and the project promises no outcome of
+     one. Its point would be the completion of the workflow task that stands right ahead of the
+     transfer's own task; a reset to the transfer's own task stops again. What it gives depends on
+     the hour. Ahead of both deadlines the new run took the transfer again and went on. Past the
+     request's deadline the new run reads that deadline first and ends the update `failed`: an answer
+     that had counted reads `refused` in the new record; a command that was open at that point runs
+     again at the target, where the example's stored version refuses it; and a transfer that is
+     applied again is left with no outcome, so the same `transfer` again ends at status 3. At either
+     hour a `request` that still waits ends at status 3, and an action behind that point stays done
+     at the target, while the new run's record does not hold it.
 
 ## The allocation
 
@@ -1340,7 +1385,8 @@ states no value.
   `deadline_seconds`.
 - The bytes of a verifier's item `- revision: ` or `- found: `: part 4, the verifier's
   instruction.
-- A command's seconds, its heartbeat, the attempts of an install, an application and a read and
+- A command's seconds, the bytes of its output, its heartbeat, the attempts of an install, an
+  application and a read and
   the time between two of one kind, and the seconds and the spacing of the tries of a laying, a
   reply and a resolution, which have no count: part 5, "The time and the attempts".
 - The bound of the close's install and read: part 5, "The close".
