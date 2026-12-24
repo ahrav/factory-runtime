@@ -173,8 +173,8 @@ worker of an earlier build takes no lock of `holds`, so the fence that keeps a l
 later request's hold stands for a directory once every worker that uses it runs this build. An
 instruction that one of the two builds laid is another entry to the other, so a duty moved back to,
 or resumed for, a name that held it under the other build fails at `assignment`, or at `application`
-where one had
-started; and a duty that moves on from a name whose instruction the other build laid leaves that
+where an application had started or, on a duty that a resume took up, an answer had counted; and a
+duty that moves on from a name whose instruction the other build laid leaves that
 file as it is, with its command that answers and no notice, and the record refuses that answer.
 Between a build with a former holder's notice
 (part 4 of [the contract's document](contract/v0.md)) and a build of `main` ahead of it whose
@@ -199,7 +199,8 @@ the earlier build's worker refuses that file and the update fails at its open st
 stage below shows none of this, since no laying is open at its crossing.
 
 A resume does not carry such a laying across: it stands at no safe pause, so `export` and `resume`
-refuse its duty with the laying named, and every laying of a resumed duty takes its input from the
+refuse its duty with the laying named, or with `left_out` named where the read-out left entries out
+under its cap, and every laying of a resumed duty takes its input from the
 build that resumed it. A resumed duty whose own laying is open at the crossing is as any other here.
 
 v0.1.0 holds a request's paths to `assignments` and `runs` alone, and a later build to `holds` as

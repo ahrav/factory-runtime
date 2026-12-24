@@ -619,7 +619,8 @@ so a second request can be admitted beside them. Where an earlier build laid the
 a name, in words that this build does not take for its own (part 4 of the contract), a later
 laying for that name reads it as another entry
 and fails
-the update at `assignment`, or at `application` where one had started, so a holder who returns, or
+the update at `assignment`, or at `application` where an application started ahead of its end or,
+on a duty that a resume took up, an answer had counted, so a holder who returns, or
 whose duty is resumed, behind the change of build ends the update; a laying for a name with no such
 instruction takes
 the hold and goes on. A second request that is admitted beside such an update takes the hold,
@@ -869,7 +870,8 @@ one input that still fails a workflow task is a payload the SDK takes as a refer
 external storage, which it refuses ahead of every handler. A
 delivered answer or transfer, or a laid instruction, completes nothing by itself: `answer` at
 status 0 says that the server took the answer, and `record` shows under `answers` whether it
-counted or why it was refused. `answer` refuses
+counted or why it was refused, unless the read-out left that entry out under its cap. `answer`
+refuses
 a name of more than 200 bytes, the bound of a holder's name, ahead of its connection. It judges
 neither the name against the duty's holder nor the version, which the record does, and it holds no
 credential of a holder: whoever reaches the namespace
@@ -883,7 +885,8 @@ replaces a standing file only where its bytes are exactly this request's own ins
 holder at a lower version, or the notice of one, and is refused by any other, one of a higher
 version among them; one
 that ends for good, as at such a refusal, fails the update at once at `assignment`, or at
-`application` where one had started. Behind the
+`application` where an application started ahead of its end or, on a duty that a resume took up,
+an answer had counted. Behind the
 instruction of a version that a transfer or the handoff took, the laying puts a notice in the place
 of the former holder's own instruction: it names the request and that version, holds no answer
 command and points to the record; any other file there stays as it is. A workflow
