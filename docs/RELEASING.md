@@ -454,11 +454,14 @@ tag and no release.
 ## How a reader checks a release
 
 - The tag `v<version>` names the commit that the clean checkout's record, on the release's issue
-  that the notes name, names, as
-  `git rev-parse --verify 'refs/tags/v<version>^{tag}^{commit}'` prints it;
-  `git rev-parse --verify 'refs/tags/v<version>^{tag}'` prints the id of the annotated tag's own
-  object. Each names the tag by its full ref, so neither reads a branch or another ref of that
-  name, and each fails where no annotated tag of that name stands.
+  that the notes name, names, copied here as `<record>`:
+
+      tag=$(git show-ref --verify --hash refs/tags/v<version>) &&
+          test "$(git rev-parse --verify "$tag^{tag}^{commit}")" = <record> && git checkout --detach <record>
+
+  The first command takes the id of the tag's own object by the exact ref, so no branch and no other
+  ref of that name is read. It fails where no such tag stands, and the `test` where the tag is not
+  annotated or names another commit.
 - The files of "What a release holds" stand at that commit:
 
       ls README.md docs/contract/v0.md docs/RELEASING.md docs/VERSIONS.md check.sh release/contract-release.json LICENSE release/notes/v<version>.md
