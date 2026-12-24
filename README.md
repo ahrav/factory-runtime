@@ -1214,11 +1214,10 @@ build that holds no allocation, as the release v0.1.0's, takes no task of it and
 on, so with such workers alone `allocate` ends at 3 and `allocation` at 1. Where a worker's part
 for the allocation alone fails, the worker says so on its standard error and serves its duties on.
 Where its part for the duties fails, it stops the other and ends at status 1 with one line.
-An allocation that an unreleased build started on the duties' queue is served there by a worker of
-this build, and a read of it that reaches a worker of a build that holds none stops that worker for
-good. It moves to its own queue once each caller of an earlier build's `allocate` has stopped, with
-its retries, the run is then deleted, which loses its record, and the next first change of this build
-or a later one follows; an earlier build's starts it on the duties' queue, also behind a rollback.
+An allocation that an unreleased build started on the duties' queue of the earlier name is served by
+no worker of this build. It moves to its own queue once each caller of an earlier build's `allocate`
+has stopped, with its retries, the run is then deleted, which loses its record, and the next first
+change of this build or a later one follows.
 The limits' file is the one part 10 of [docs/contract/v0.md](docs/contract/v0.md) states.
 
 `allocate` reads the file by the limits' reader ahead of any call, as a request is read, and a

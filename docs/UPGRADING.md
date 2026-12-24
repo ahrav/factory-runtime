@@ -35,6 +35,9 @@ command that reads or changes an update through a worker (`record`, `export`, `t
 answer for an update of the other group, open or closed, and `updates` lists the open updates of
 its own group alone. So across this change the factory takes each read-out that it needs of any
 closed duty, and reads that no update stands open, by the present build ahead of step 3's stop.
+An allocation that an unreleased build of `main` started on the duties' queue is deleted ahead of
+that stop as well, as the README's "The allocation" states, and a first change of the next build
+starts it anew.
 
 An update that v0.1.0 moved by a transfer, at its assignment as over an open application or an
 open verification, and that then crossed against the rule, does not replay on a later build: a

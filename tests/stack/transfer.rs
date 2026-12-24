@@ -804,7 +804,6 @@ impl Part {
     /// takes activity tasks alone and runs the two commands.
     pub(super) fn start(namespace: &str, commands: Option<(&str, &str)>) -> Part {
         use factory_runtime::connection::Target;
-        use factory_runtime::workflow::Allocation;
         use std::sync::atomic::Ordering;
         use temporalio_common::worker::WorkerDeploymentOptions;
         use temporalio_sdk::{Runtime, Worker, WorkerOptions};
@@ -829,8 +828,7 @@ impl Part {
                 let options = match commands {
                     None => options
                         .register_workflow::<TargetUpdate>()
-                        .and_then(|options| options.register_workflow::<Allocation>())
-                        .expect("the workflows register"),
+                        .expect("the workflow registers"),
                     Some((apply, verify)) => options.register_activities(Activities::new(
                         apply,
                         verify,
