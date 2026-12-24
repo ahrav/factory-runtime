@@ -313,12 +313,15 @@ renames it, since a file read half is passed over. One command takes the line fr
 instruction by its words, less the four blanks, so the holder types the names of the files alone.
 For the instruction `week-7.1.md`, in the holder's place:
 
-    sed -n 's/^    \(factory-runtime answer .*\)/\1/p' ./week-7.1.md >./week-7.1.tmp &&
-        [ "$(wc -l <./week-7.1.tmp)" -eq 1 ] && chmod a+r ./week-7.1.tmp &&
-        mv -T ./week-7.1.tmp ./week-7.1.answer || { echo 'no answer file was written' >&2; false; }
+    sed -n 's/^    \(factory-runtime answer .*\)/\1/p' ./week-7.1.md | (IFS= read -r line &&
+        ! IFS= read -r more && [ -z "$more" ] && printf '%s\n' "$line" |
+        dd of=./week-7.1.tmp conv=excl oflag=nofollow status=none && chmod a+r ./week-7.1.tmp &&
+        mv -T ./week-7.1.tmp ./week-7.1.answer) || { echo 'no answer file was written' >&2; false; }
 
-The command writes the answer file only where the instruction gave one such line, and ends above
-status 0 with its line where it gave none or several: an answer that stands is then left as it is.
+The command writes the answer file only where the instruction gave one such line that ends in a
+line feed. Every other output of `sed`, and a scratch name `./week-7.1.tmp` that stands already, a
+link among them, end it above status 0 with its line, behind the line of `dd` (part 5) for the
+scratch name: nothing is opened through that name, and an answer that stands is left as it is.
 It does not tell whether that line is this holder's, which `bring` does. The file is made readable
 to every user, as the instruction is. Each name stands behind `./`, since an id can begin with `-`
 (part 3), and a program takes a name that begins so for an option.

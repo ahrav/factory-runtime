@@ -1196,10 +1196,14 @@ fn documented_command() -> String {
 
 /// The document's command, run in the holder's place, writes from the delivered instruction the
 /// answer file that `bring` takes, readable to every user under a closed umask. From a copy that
-/// gives no answer line, or two, it ends above 0 with a line and leaves the answer that stands as
-/// it is. By hand: the file is the answer line and one line feed. Rejects a command that renames
-/// whatever `sed` printed over a standing answer at status 0, and one whose answer file a closed
-/// umask keeps from the adapter's user.
+/// gives no answer line, or two, or whose last such line ends in no line feed, it ends above 0
+/// with its line and leaves the answer that stands as it is. At a scratch name that stands, a
+/// file, a link to a file and a dangling link, it ends so behind the line of `dd`, and the name
+/// and the bytes it leads to stand as they were. By hand: the file is the answer line and one
+/// line feed. Rejects a command that renames whatever `sed` printed over a standing answer at
+/// status 0, one that counts the line feeds of what `sed` printed, one that writes over a file at
+/// its scratch name or through a link there, and one whose answer file a closed umask keeps from
+/// the adapter's user.
 #[test]
 fn the_documents_command_writes_the_holders_answer_or_leaves_the_one_that_stands() {
     under_each_shell(|shop| {
@@ -1223,12 +1227,38 @@ fn the_documents_command_writes_the_holders_answer_or_leaves_the_one_that_stands
             "{}    factory-runtime answer --as lin\n",
             instruction("ada", 1)
         );
-        for copy in [none, two] {
+        // One answer line whose line feed is cut off, and a second one whose line feed is.
+        let cut = instruction("ada", 1).trim_end().to_owned();
+        let two_cut = two.trim_end().to_owned();
+        for copy in [none, two, cut, two_cut] {
             shop.write("places/ada/report-7.1.md", &copy);
             let failed = run();
             assert!(!failed.status.success(), "{copy}");
             assert_eq!(failed.stderr, b"no answer file was written\n", "{copy}");
             assert_eq!(shop.read(answer), LINE, "{copy}");
+        }
+        // A scratch name that stands, over the instruction as it was delivered.
+        shop.write("places/ada/report-7.1.md", &instruction("ada", 1));
+        let stood = "As it was.\n";
+        shop.write("outside", stood);
+        let scratch = shop.path("places/ada/report-7.1.tmp");
+        for (link, bytes) in [
+            ("", Some(stood)),
+            ("../../outside", Some(stood)),
+            ("../../absent", None),
+        ] {
+            match link {
+                "" => shop.write("places/ada/report-7.1.tmp", stood),
+                target => symlink(target, &scratch).expect("the link is laid"),
+            }
+            let failed = run();
+            assert!(!failed.status.success(), "{link}");
+            let line = b"no answer file was written\n";
+            assert!(failed.stderr.ends_with(line), "{link}: {failed:?}");
+            let read = standing(fs::read_to_string(&scratch));
+            assert_eq!(read.as_deref(), bytes, "{link}");
+            fs::remove_file(&scratch).expect("the scratch name stands");
+            assert_eq!(shop.read(answer), LINE, "{link}");
         }
         assert_eq!(shop.bring().0, 0);
         assert_eq!(shop.calls(), CALL);
