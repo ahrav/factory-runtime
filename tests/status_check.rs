@@ -967,6 +967,40 @@ fn a_history_that_does_not_read_ends_at_status_2() {
     }
 }
 
+/// A commit that states no date: git reads each at status 0, and gives no date for a committer's
+/// line with no time or no zone and the first second of 1970 for a time past its range. By hand: the
+/// view is such a commit over the sound world's tree, and the check ends at status 2 and names it.
+#[test]
+fn a_commit_with_no_date_ends_at_status_2() {
+    let world = World::new();
+    let tree = world.git(ANYONE, &["rev-parse", "HEAD^{tree}"]);
+    let parent = world.git(ANYONE, &["rev-parse", "HEAD"]);
+    for date in ["", " 1700000000", " 99999999999999999999999 +0000"] {
+        let who = "Una Undated <someone@example.invalid>";
+        let text = format!(
+            "tree {tree}\nparent {parent}\nauthor {who} 1700000000 +0000\ncommitter {who}{date}\n\nA\n"
+        );
+        world.write(".git/undated", &text);
+        let write = [
+            "hash-object",
+            "-t",
+            "commit",
+            "-w",
+            "--literally",
+            ".git/undated",
+        ];
+        let view = world.git(ANYONE, &write);
+        world.git(ANYONE, &["update-ref", "refs/remotes/origin/main", &view]);
+        let due = format!(
+            "status.sh: the history that this clone holds does not read, and does not date the \
+             view, {view}\n"
+        );
+        for printed in world.runs("", &["0.1.0", &world.pin], 2) {
+            assert_eq!(printed, (String::new(), due.clone()), "{date:?}");
+        }
+    }
+}
+
 /// In a shallow clone the history ends at the commits that were fetched, and the commit at its end
 /// reads as the one that last changed each file. "The check prints the table's landing, the commit
 /// on `main`'s first-parent line that last changed the table" ("The status" of

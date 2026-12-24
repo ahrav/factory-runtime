@@ -110,14 +110,19 @@ fault() { # <word> <what was read>
 # landing of a file, the commit on the view's first-parent line that last changed it. The commit
 # stands, and a file that stands at the view has a landing: a read that gives none has failed, as
 # where the clone lacks an object, and the check ends there, which it could not do from inside a
-# substitution.
+# substitution. Git reads a commit with no time or no zone at status 0 and gives no date, and for a
+# time past its range the first second of 1970: neither is a date that the history holds.
 committed() { # <what is dated> <the commit, as git's arguments>...
     dated=$1
     shift
     instant=$(TZ=UTC git rev-list -1 --date=format-local:%Y-%m-%dT%H:%M:%SZ \
-        --format='%cd by %cn' "$@" 2>/dev/null) && [ -n "$instant" ] ||
-        why "the history that this clone holds does not read, and does not date $dated"
+        --format='%cd by %cn' "$@" 2>/dev/null) || instant=''
     instant=${instant#*"$NEWLINE"}
+    case $instant in
+    '' | [!0-9]* | 1970-01-01T00:00:00Z*)
+        why "the history that this clone holds does not read, and does not date $dated"
+        ;;
+    esac
 }
 landing() { committed "the landing of $1" --first-parent "$view" -- ":/$1"; }
 # Reads into `text` a file that stands at the view, and ends above 0 where none does. Git stores a
