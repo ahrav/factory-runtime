@@ -832,7 +832,7 @@ One declared break of replay stands with this change, beside the break of the en
 the path and the text, or as an object that holds a field twice, ran under a build that holds the
 change of the names and not yet this one, whose converter took both forms, and fails every task
 under this build, whose reader refuses each
-(`resume::an_update_starts_from_one_of_two_objects_and_nothing_else`, for the refusals). A history
+(`resume::an_update_starts_from_one_of_two_objects_and_nothing_else`, for the refusals). An update
 that a build of the earlier names started reaches no worker of this build.
 
 A record whose answer holds more than 1,048,576 bytes is refused to every reader. Where a
