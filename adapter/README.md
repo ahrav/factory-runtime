@@ -119,6 +119,11 @@ place, a directory of the holder's name and no link, ahead of the first `deliver
 makes one. A factory whose holders keep their files elsewhere carries them on from the place by a
 step of its own.
 
+**What a place needs.** The adapter's user can search it and make, link and remove a name there. The
+holder can write and rename there. The place and the work directory each take hard links. An answer
+file is readable by the adapter's user: one that its holder's closed umask keeps from that user is
+passed over at status 4 at each `bring`, and at its deadline the duty goes on.
+
 **Places and work lie apart.** A profile whose `places` and `work` lie inside one another, or that
 reaches one of its own files through the places, is refused at status 3. Part 7 has the whole rule.
 
@@ -243,12 +248,13 @@ Once a higher number stands, an answer to a lower one for the same id counts no 
 
 **The answer** is a file `<id>.<n>.answer` beside it. It holds the command that ends the
 instruction, with no blank ahead of it, one line feed behind it and nothing else; the instruction
-shows that command behind four blanks. The holder writes the file whole under another name and
+shows that command behind four blanks. The holder writes the file whole under another name, readable
+by the adapter's user, and
 renames it, since a file read half is passed over. For the id `week-7` and the holder `ada`, in her
 place:
 
     printf '%s\n' 'factory-runtime answer --request week-7 --as ada --authority 1' >week-7.1.tmp &&
-        mv week-7.1.tmp week-7.1.answer
+        mv -T week-7.1.tmp week-7.1.answer
 
 The holder makes no change. A brought answer means that the server took it; it takes the duty only
 where the runtime counts it while its holder holds the duty, and the worker's applier makes the
