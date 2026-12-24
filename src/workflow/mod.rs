@@ -460,15 +460,18 @@ impl TargetUpdate {
     /// deadline passed. Where the workflow's input was refused, by the request's reader or the
     /// record's, by the id's check, by the acceptance or by the resume, the workflow fails with
     /// that refusal before any activity starts, marked non-retryable: the refusal is the same at
-    /// every start. Where the input is of no form that this build starts from, this function panics
-    /// with the refusal, which fails the task and leaves the workflow run open with its input
-    /// whole, for a worker whose build reads it.
+    /// every start. Where the input is of no form that this build starts from, this function fails
+    /// its task with the refusal and leaves the workflow run open with its input whole, for a worker
+    /// whose build reads it: the library takes a forced failure ahead of what the function returns.
+    /// It does not panic, since each try would then write a report on the standard error, on the
+    /// thread of every room, which a full pipe there holds.
     #[run]
     pub async fn run(ctx: &mut WorkflowContext<Self>) -> WorkflowResult<()> {
         let ctx = &*ctx;
         if let Some(refused) = ctx.state(|s| s.record.as_ref().err().cloned()) {
             if ctx.state(|s| s.unread) {
-                panic!("{refused}");
+                ctx.force_task_fail(refused);
+                return Ok(());
             }
             return Err(ApplicationFailure::non_retryable(refused).into());
         }

@@ -58,7 +58,9 @@ async fn refuses_the_read(case: &Case, name: &str, id: &str, until: Instant) {
     assert!(case.out(name).is_empty() && !case.path("record.json").exists());
 }
 
-/// Has the case's worker, which still runs, carry the case's own request to its result.
+/// Has the case's worker, which still runs, carry the case's own request to its result, and holds
+/// that it wrote its first line alone: no try of a refused task writes on its standard error, where
+/// a full pipe would hold the thread of every room.
 async fn serves_on(case: &mut Case, id: &str, until: Instant) {
     let (mut request, ..) = case.request();
     case.instruction(id, "ada", until).await;
@@ -69,6 +71,7 @@ async fn serves_on(case: &mut Case, id: &str, until: Instant) {
     let worker = case.worker.as_mut().expect("the worker");
     let ended = worker.child.try_wait().expect("look at the worker");
     assert!(ended.is_none(), "the worker ended: {ended:?}");
+    assert_eq!(case.log("worker"), serves(case));
 }
 
 /// A workflow run with no completed task. Its first task fails with the refusal's words, and behind
@@ -90,7 +93,8 @@ async fn a_run_from_a_carried_record_waits_whole_beside_updates_that_go_on() {
     let input = payload(CARRIED.to_owned());
     start(&case, id, input.clone(), until).await;
     let words = failed(&case, id, &input, until).await;
-    assert!(words.ends_with(REFUSAL), "{words}");
+    let refusal = format!("UNHANDLED_FAILURE: {REFUSAL}");
+    assert!(words.ends_with(&refusal), "{words}");
 
     let no_form = payload(r#"{"path":"/updates/request.json"}"#.to_owned());
     let two = RawValue::new(vec![no_form.payloads[0].clone(); 2]);
@@ -100,7 +104,8 @@ async fn a_run_from_a_carried_record_waits_whole_beside_updates_that_go_on() {
     ] {
         start(&case, id, input.clone(), until).await;
         let words = failed(&case, id, &input, until).await;
-        let refusal = format!("the input of the update's run does not read: {why}");
+        let refusal =
+            format!("UNHANDLED_FAILURE: the input of the update's run does not read: {why}");
         assert!(words.ends_with(&refusal), "{words}");
     }
 
