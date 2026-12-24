@@ -148,7 +148,8 @@ activities. Until then the rooms serve on, and what they schedule waits for anot
 an attempt that a poll out at the failure still takes, which nothing runs (issue 247 tracks the
 repair of that loss, and
 `a_failed_worker_of_the_activities_takes_no_attempt_once_its_polls_are_taken_again` in
-`tests/stack/healed_link.rs` passes only while it stands); and an open action hears no word of the
+`tests/stack/healed_link.rs` passes only while it stands: the case tries up to three times, since a
+race of the SDK's polls decides whether a try loses an attempt); and an open action hears no word of the
 engine, so one that has started no script can start it behind its update's end, inside its own 60
 seconds. A worker that ends by another cause than SIGTERM, SIGINT or SIGHUP starts
 nothing again by itself: until a worker of the namespace runs, the update stays open. A worker

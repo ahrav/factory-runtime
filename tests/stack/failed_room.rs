@@ -408,8 +408,8 @@ pub(super) fn relay() -> (std::net::SocketAddr, impl FnOnce(), impl FnOnce()) {
     (address, cut, heal)
 }
 
-/// Starts the case's worker so that it reaches the server at `address`, a relay's.
-pub(super) fn relayed(case: &Case, address: std::net::SocketAddr) -> Process {
+/// Starts a worker of the case, the process `name`, that reaches the server at `address`, a relay's.
+pub(super) fn relayed(case: &Case, name: &str, address: std::net::SocketAddr) -> Process {
     let serve = [
         &*format!("TEMPORAL_ADDRESS={address}"),
         env!("CARGO_BIN_EXE_factory-runtime"),
@@ -420,7 +420,7 @@ pub(super) fn relayed(case: &Case, address: std::net::SocketAddr) -> Process {
         "sh apply.sh",
     ];
     let dir = case.dir.path();
-    Process::start(Path::new("env"), "worker", dir, &case.namespace, &serve)
+    Process::start(Path::new("env"), name, dir, &case.namespace, &serve)
 }
 
 /// Answers each call of `client`, a connection of HTTP/2, by `:status: 200` and `grpc-status: 7`.
@@ -472,7 +472,7 @@ async fn a_failed_worker_of_the_activities_ends_the_process_behind_its_open_comm
     let case = Case::without_worker(Some(&request(id, 100, 200)), None).await;
     let held = turn(&case, "ada");
     let (address, cut, _) = relay();
-    let worker = relayed(&case, address);
+    let worker = relayed(&case, "worker", address);
     let until = Instant::now() + Duration::from_secs(20);
     hold(&case, &format!("{id}-held"), &["ada"], until).await;
     cut();

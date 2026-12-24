@@ -14,6 +14,9 @@ const ASKED: usize = 4;
 /// the client library, and 2 more.
 const TAKEN_AGAIN: Duration = Duration::from_secs(12);
 
+/// How many times at most the case builds its state in one run.
+const TRIES: usize = 3;
+
 /// A failed worker of the activities takes no attempt that nothing runs, once the server takes its
 /// polls again.
 ///
@@ -22,10 +25,16 @@ const TAKEN_AGAIN: Duration = Duration::from_secs(12);
 /// fails at `application` with the effect `absent` and no applier run. Issue 247 tracks the repair,
 /// which removes the mark, and the case then holds the repaired behavior.
 ///
-/// The worker, which reaches the server by a relay, lays the instructions of 4 updates for `bea`
-/// and holds a laying for `ada` open. That laying's update is ended, so the engine has no further
-/// attempt of it. The relay refuses the activities' connection for 80 seconds, so their worker
-/// fails and the process stays behind its open laying. The 4 updates are answered, their
+/// The loss comes by a race of the client library's poll loop, in most tries and not in all: a poll
+/// takes an application only where one still stands behind the worker's failed run. So the case
+/// builds its state up to [`TRIES`] times, each with updates and workers of its own, and the first
+/// try that shows the loss ends it. Where none does, it says so, prints the log of each try's first
+/// worker and returns, which fails it while the mark stands.
+///
+/// In a try the worker, which reaches the server by a relay, lays the instructions of 4 updates for
+/// `bea` and holds a laying for `ada` open. That laying's update is ended, so the engine has no
+/// further attempt of it. The relay refuses the activities' connection for 80 seconds, so their
+/// worker fails and the process stays behind its open laying. The 4 updates are answered, their
 /// applications wait, and the relay hands the connection on again. 12 seconds on, the held laying
 /// gets its turn, behind which the failed process ends, and a second worker runs each application
 /// that still waits. The fourth case of `failed_room.rs` holds that end; here a process that serves
@@ -41,9 +50,22 @@ const TAKEN_AGAIN: Duration = Duration::from_secs(12);
 async fn a_failed_worker_of_the_activities_takes_no_attempt_once_its_polls_are_taken_again() {
     let id = "healed-link";
     let mut case = Case::without_worker(Some(&request(id, 100, 200)), None).await;
-    let held = turn(&case, "ada");
+    for n in 1..=TRIES {
+        try_for_the_loss(&mut case, &format!("{id}-{n}")).await;
+    }
+    println!(
+        "none of {TRIES} tries lost an application: every update completed, with its applier run"
+    );
+}
+
+/// One try of the case above, whose updates' ids open with `id`. It panics by the case's expected
+/// text where an application was lost, and by another where an update ended in any other way than
+/// completed. Else it prints the first worker's log, `<id>-first.log`, and ends both workers.
+async fn try_for_the_loss(case: &mut Case, id: &str) {
+    let first = format!("{id}-first");
+    let held = turn(case, "ada");
     let (address, cut, heal) = relay();
-    let mut worker = relayed(&case, address);
+    let mut worker = relayed(case, &first, address);
     let until = Instant::now() + Duration::from_secs(40);
     let asked: Vec<String> = (0..ASKED).map(|n| format!("{id}-asked-{n}")).collect();
     for asked in &asked {
@@ -56,7 +78,7 @@ async fn a_failed_worker_of_the_activities_takes_no_attempt_once_its_polls_are_t
         case.wait_for(&format!("assignments/bea/{asked}.md"), until)
             .await;
     }
-    let kept = hold(&case, &format!("{id}-held"), &["ada"], until).await;
+    let kept = hold(case, &format!("{id}-held"), &["ada"], until).await;
     let kept = case.client.get_workflow_handle::<TargetUpdate>(&kept[0]);
     let ended = kept.terminate(WorkflowTerminateOptions::default()).await;
     ended.expect("the server ends the held laying's update");
@@ -68,7 +90,7 @@ async fn a_failed_worker_of_the_activities_takes_no_attempt_once_its_polls_are_t
     for asked in &asked {
         let answered = factory_runtime::workflow::answer(&case.client, asked, "bea".into(), None);
         answered.await.expect("answer in the owner's name");
-        while attempt(&case, asked, apply).await != Some((1, false)) {
+        while attempt(case, asked, apply).await != Some((1, false)) {
             assert!(Instant::now() < until, "no application of {asked} waits");
             tokio::time::sleep(POLL).await;
         }
@@ -78,7 +100,7 @@ async fn a_failed_worker_of_the_activities_takes_no_attempt_once_its_polls_are_t
     let mut taken = Vec::new();
     for asked in &asked {
         let ran = case.path(&format!("runs/{asked}/apply")).is_dir();
-        taken.push(attempt(&case, asked, apply).await == Some((1, true)) && !ran);
+        taken.push(attempt(case, asked, apply).await == Some((1, true)) && !ran);
     }
     let early = worker.child.try_wait().expect("look at the worker");
     assert_eq!(early, None, "the worker ended over its open laying");
@@ -98,7 +120,8 @@ async fn a_failed_worker_of_the_activities_takes_no_attempt_once_its_polls_are_t
     let failed = Outcome::Failed(Stage::Application);
     let lost = (true, failed, Some(Effect::Absent), false);
     let said = "factory-runtime: the worker stopped: activity polling failed\n";
-    let said = case.log("worker").contains(said);
+    let log = case.log(&first);
+    let said = log.contains(said);
     assert!(
         ended
             .iter()
@@ -112,4 +135,6 @@ async fn a_failed_worker_of_the_activities_takes_no_attempt_once_its_polls_are_t
          did not run, and the updates ended as (whether it took the application, outcome, effect, \
          whether an applier ran): {ended:?}"
     );
+    println!("no application was lost in the try {id}, whose first worker said:\n{log}");
+    case.worker = None;
 }
