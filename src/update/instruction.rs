@@ -18,7 +18,7 @@ pub(crate) fn stated_authority(text: &str) -> Option<u64> {
 /// paths render two texts, and the command that answers in that name under that version.
 pub fn assignment_instruction(request: &Request, name: &str, version: u64) -> String {
     format!(
-        "# Assignment\n\nYou own the dashboard update of request {id}. Answer once you take the \
+        "# Assignment\n\nYou own the update of request {id}. Answer once you take the \
          duty; the update goes on behind your answer.\n\n- request: {id}\n- change: {change}\n\
          - authority: {version}\n- result: {result}\n\nThe answer:\n\n    factory-runtime answer \
          --request {id} --as {name} --authority {version}\n",
@@ -33,7 +33,7 @@ pub fn assignment_instruction(request: &Request, name: &str, version: u64) -> St
 /// `- change: <change>`, `- authority: <n>`, in that order, each value written verbatim from the
 /// request. A command reads each value as the text after its prefix.
 pub fn applier_instruction(request: &Request, version: u64) -> String {
-    let opening = "# Apply the change\n\nApply the change to the dashboard target once. Your own \
+    let opening = "# Apply the change\n\nApply the change to the target once. Your own \
          look for the change's line, where you make one, is a look at the side of the target you \
          write to. Write as evidence what you changed, or that the target held the change \
          already.";
