@@ -230,7 +230,10 @@ The worker's CPU time for each verified completion, `worker_cpu_per_completion_m
 that add up to it. `worker_own_cpu_per_completion_ms` is the worker process's own user and system
 time, which a change of the runtime moves; `worker_commands_cpu_per_completion_ms` is the rest of
 its group's, the group's time less the worker's own, which shows a change of the example or of what
-the worker hands its commands.
+the worker hands its commands. A process whose parent ignores the signal of a child's end is reaped
+by the kernel with no wait of the parent, and its time goes into no record: where an applier or a
+verifier of a caller's own starts programs so, the group's time and the commands' part leave out
+those that have ended, and read low. The shipped scripts start none so.
 A process that a script of the run left behind, or one of a command that the worker stopped at its
 limit, is no descendant of the worker once its command has ended, so no group's readings hold it,
 and one that is the run's own child at a window's end makes the run invalid.
