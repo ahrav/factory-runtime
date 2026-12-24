@@ -7,6 +7,7 @@
 //! refused polls for activities shows the refusal past the client library's 60 seconds. The made
 //! delays are that file's [`SERVED_ON`] and [`PAUSED`] and the constants below.
 
+use super::driver::history;
 use super::failed_room::{hold, of, refused, relay, relayed, turn, PAUSED, SERVED_ON};
 use super::record::read_out;
 use super::signals::{attempt, completes_polls};
@@ -43,6 +44,45 @@ async fn serves_and_stops(case: &Case, mut worker: Process, name: &str, healed: 
     assert_eq!(ended.code(), Some(0), "{}", case.log(name));
 }
 
+/// The made applier of the first case: at its start an application, whose instruction states a
+/// change, adds its request's id to `applications.log`, and then applies as the shipped applier
+/// does; an install marks nothing.
+const MARKING_APPLIER: &str = "#!/bin/sh
+if grep -q '^- change: ' \"$1\"; then sed -n 's/^- request: //p' \"$1\" >> applications.log; fi
+exec sh apply.sh \"$@\"
+";
+
+/// What the engine's history of the update `id` holds of its applications: how many it
+/// scheduled, the attempt at which each started, how many completed and how many timed out.
+async fn applications(case: &Case, id: &str) -> (usize, Vec<i32>, usize, usize) {
+    let apply = ActivityDefinition::name(&Activities::apply);
+    let events = history(case, id).await;
+    let scheduled = events.iter().filter(|event| schedules(event, apply));
+    let scheduled: Vec<i64> = scheduled.map(|event| event.event_id).collect();
+    let (mut started, mut completed, mut timed_out) = (Vec::new(), 0, 0);
+    for event in &events {
+        match &event.attributes {
+            Some(Attributes::ActivityTaskStartedEventAttributes(start))
+                if scheduled.contains(&start.scheduled_event_id) =>
+            {
+                started.push(start.attempt);
+            }
+            Some(Attributes::ActivityTaskCompletedEventAttributes(end))
+                if scheduled.contains(&end.scheduled_event_id) =>
+            {
+                completed += 1;
+            }
+            Some(Attributes::ActivityTaskTimedOutEventAttributes(end))
+                if scheduled.contains(&end.scheduled_event_id) =>
+            {
+                timed_out += 1;
+            }
+            _ => {}
+        }
+    }
+    (scheduled.len(), started, completed, timed_out)
+}
+
 /// A worker whose polls for activities the server refused takes no attempt that nothing runs,
 /// once the server takes its polls again: it runs each attempt itself.
 ///
@@ -53,19 +93,24 @@ async fn serves_and_stops(case: &Case, mut worker: Process, name: &str, healed: 
 /// one poll behind them ([`refused`]). The 4 updates are answered:
 /// the rooms take each answer and schedule its application, which waits. The relay hands the
 /// connection on again, and with no second worker each of the 4 updates completes, its applier
-/// run: the worker took each application and ran it. The worker still runs, has said no line of
+/// run: the worker took each application and ran it. No replacement did: the engine's history of
+/// each update holds one application, scheduled once, started at its first attempt and completed,
+/// and none that timed out, and the case's applier marked one start for each id. The worker
+/// still runs, has said no line of
 /// a failed run, and ends at status 0 at a SIGTERM.
 ///
 /// Rejects a worker whose run of the activities fails over the refused polls and keeps a poll
 /// behind that failure, as the build ahead of issue 247's repair did: its process stays behind
 /// the open laying with no code that runs an activity, so no application is run, and one that
 /// its poll takes once the server takes that poll again fails its update at `application` with
-/// the effect `absent` and no applier run.
+/// the effect `absent` and no applier run; and one that loses a waiting application to such a
+/// poll and completes the update by a later attempt or a second application, whose directory
+/// of runs stands as well.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_failed_worker_of_the_activities_takes_no_attempt_once_its_polls_are_taken_again() {
     let id = "healed-link";
-    let case = Case::without_worker(Some(&request(id, 100, 200)), None).await;
+    let case = Case::without_worker(Some(&request(id, 100, 200)), Some(MARKING_APPLIER)).await;
     let held = turn(&case, "ada");
     let (address, cut, heal, polls) = relay();
     let mut worker = relayed(&case, "worker", address);
@@ -130,6 +175,19 @@ async fn a_failed_worker_of_the_activities_takes_no_attempt_once_its_polls_are_t
          where a result stands, whether an applier ran) {ended:?}; the worker said:\n{}",
         case.log("worker")
     );
+    for asked in &asked {
+        let seen = applications(&case, asked).await;
+        let once = (1, vec![1], 1, 0);
+        assert_eq!(
+            seen, once,
+            "{asked}: how many applications the engine scheduled, the attempt at which each \
+             started, how many completed and how many timed out"
+        );
+    }
+    let marks = fs::read_to_string(case.path("applications.log")).unwrap_or_default();
+    let mut marks: Vec<&str> = marks.lines().collect();
+    marks.sort_unstable();
+    assert_eq!(marks, asked, "the ids whose applier marked its start");
     drop(held);
     serves_and_stops(&case, worker, "worker", healed).await;
 }
