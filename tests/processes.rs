@@ -1137,22 +1137,66 @@ fn a_failed_read_of_the_last_byte_leaves_the_dashboard_as_it_was() {
 
 /// A failed look at the stored version fails the applier with nothing written: behind an install
 /// of 2, an application under 1 whose read of the stored file fails ends at status 1, not 3, with
-/// no evidence, and the dashboard and `2` stand (panel round 2, C34). Rejects a failed look read
-/// as version 0, which admits the application, stores 1 and appends its line.
+/// no evidence, and the dashboard and `2` stand (panel round 2, C34); so does an application under
+/// 3 whose look at the stored file's length fails. Rejects a failed look read as version 0, which
+/// admits the application, stores 1 and appends its line, and a length that was not found taken
+/// for one inside the bound, which reads the file, stores 3 and appends its line.
 #[test]
 fn a_failed_look_at_the_stored_version_fails_with_nothing_written() {
-    let (dir, request) = shipped_request();
-    act(&dir, &install_instruction(&request, 2), "install").expect("the install passes");
-    let bin = stub(&dir, "cat", "#!/bin/sh\nexit 1\n");
-    let failed = failure(run(
-        &script_with(&bin, &[], &example("apply.sh")),
-        &applier_instruction(&request, 1),
-        &dir.path().join("apply"),
-    ));
-    assert_eq!(failed.status.code(), Some(1));
-    assert!(!failed.evidence.exists());
-    assert_eq!(dashboard(&dir), DASHBOARD);
-    assert_eq!(stored(&dir, request.id()).as_deref(), Some("2\n"));
+    for (program, version) in [("cat", 1), ("stat", 3)] {
+        let (dir, request) = shipped_request();
+        act(&dir, &install_instruction(&request, 2), "install").expect("the install passes");
+        let bin = stub(&dir, program, "#!/bin/sh\nexit 1\n");
+        let failed = failure(run(
+            &script_with(&bin, &[], &example("apply.sh")),
+            &applier_instruction(&request, version),
+            &dir.path().join("apply"),
+        ));
+        assert_eq!(failed.status.code(), Some(1), "{program}");
+        assert!(!failed.evidence.exists(), "{program}");
+        assert_eq!(dashboard(&dir), DASHBOARD, "{program}");
+        assert_eq!(
+            stored(&dir, request.id()).as_deref(),
+            Some("2\n"),
+            "{program}"
+        );
+    }
+}
+
+/// An entry at the stored version's name that no applier lays, a directory, a named pipe with no
+/// writer, a link to a file that holds `2` and a file of 20 bytes, `2` with 19 line ends, ends an
+/// application under 3 at status 1 inside the 10 seconds that `timeout` gives it, with no evidence
+/// and the target as it was but for the lock. Rejects a read that waits for the pipe's writer, one
+/// through a link and one with no bound (pull request 178, round C43).
+#[test]
+fn a_stored_version_in_no_plain_file_of_its_length_fails_with_nothing_written() {
+    let lays = [
+        "mkdir \"$0\"",
+        "mkfifo \"$0\"",
+        "echo 2 >../kept; ln -s ../kept \"$0\"",
+        "printf '2%019d' 0 | tr 0 '\\n' >\"$0\"",
+    ];
+    for lay in lays {
+        let (dir, request) = shipped_request();
+        let name = format!("{}.authority", request.id());
+        let laid = std::process::Command::new("sh")
+            .args(["-c", lay, &name])
+            .current_dir(dir.path().join("dashboard"))
+            .status();
+        assert!(laid.expect("run sh").success(), "{lay}");
+        let mut command = vec!["timeout".into(), "10".into()];
+        command.extend(script(&example("apply.sh")));
+        let instruction = applier_instruction(&request, 3);
+        let failed = failure(run(&command, &instruction, &dir.path().join("apply")));
+        assert_eq!(failed.status.code(), Some(1), "{lay}");
+        assert!(!failed.evidence.exists(), "{lay}");
+        assert_eq!(dashboard(&dir), DASHBOARD, "{lay}");
+        assert_eq!(
+            target_names(&dir),
+            [name.as_str(), "dashboard.lock", "dashboard.md"],
+            "{lay}"
+        );
+    }
 }
 
 /// A verifier that cannot make its copy of the dashboard whole judges nothing: over a dashboard
@@ -3231,4 +3275,33 @@ fn a_command_that_exits_takes_the_rest_of_its_group_with_it() {
             "a process of the group took its next step behind a command that exited at {code}"
         );
     }
+}
+
+/// A command that starts a process which is to outlive it, in a session of its own by `setsid`,
+/// and waits ahead of its exit for that process's own word that it runs there: the process has
+/// left the command's group by the command's end, the signal to the group passes it by, and it
+/// takes its next step behind the run's return, at a gate that the case opens there and that the
+/// process waits for ten seconds at most. It holds the runner's sentence that a process which must
+/// outlive its command leaves the group, with the wait that makes the sentence true of a script.
+/// Rejects a runner that ends a process outside its command's group.
+#[test]
+fn a_process_that_left_the_group_ahead_of_its_commands_end_runs_on() {
+    let dir = TempDir::new();
+    let script = format!(
+        "setsid sh -c ': >\"$0/left\"; i=0; \
+         while [ ! -e \"$0/gate\" ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i + 1)); done; \
+         [ ! -e \"$0/gate\" ] || : >\"$0/ran\"' '{marks}' >/dev/null 2>&1 </dev/null & \
+         i=0; while [ ! -e '{marks}/left' ] && [ $i -lt 1000 ]; do sleep 0.01; i=$((i + 1)); done; \
+         [ -e '{marks}/left' ] || {{ echo 'no word of a session of its own'; exit 1; }}; \
+         printf 'Done.\\n' >\"$1\"; exit 0",
+        marks = dir.path().display(),
+    );
+    let ran = run(&words(&script), "# Work\n", &dir.path().join("stage"));
+    assert_eq!(
+        ran.expect("the run passes"),
+        dir.path().join("stage/attempt-1/evidence.md")
+    );
+    fs::write(dir.path().join("gate"), "").expect("open the gate");
+    // Where the runner ended the process, this mark does not come to stand.
+    wait_for(&dir.path().join("ran"));
 }

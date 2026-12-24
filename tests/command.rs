@@ -1190,10 +1190,11 @@ fn answer_refuses_a_name_longer_than_a_holders_ahead_of_its_connection() {
 }
 
 /// The worker reads its holders file at its start, ahead of its connection: a file of another
-/// version, one of a byte above the bound, a source with no end, `/dev/zero`, and a file that is
-/// not there, each end it at status 1 with the file and the refusal named, ahead of the missing
-/// server variables. Rejects a worker that reads the file at a resolution, or takes no account
-/// of it, and a read of the whole file ahead of the bound, which does not end.
+/// version, one of a byte above the bound, one of a tebibyte with no bytes laid, `/dev/zero`, which
+/// is no regular file, and a file that is not there, each end it at status 1 with the file and the
+/// refusal named, ahead of the missing server variables. Rejects a worker that reads
+/// the file at a resolution, or takes no account of it, and a read of the whole file ahead of the
+/// bound, which the tebibyte ends.
 #[test]
 fn worker_refuses_a_holders_file_it_cannot_read_at_its_start() {
     let dir = TempDir::new();
@@ -1202,11 +1203,16 @@ fn worker_refuses_a_holders_file_it_cannot_read_at_its_start() {
     let empty = r#"{"version": 0, "holders": []}"#;
     let blank = " ".repeat(1_048_577 - empty.len());
     let long = dir.write("long.json", &format!("{empty}{blank}"));
+    let sparse = dir.write("sparse.json", "");
+    let file = std::fs::File::options().write(true).open(&sparse);
+    let laid = file.and_then(|file| file.set_len(1 << 40));
+    laid.expect("a sparse file");
     let endless = std::path::PathBuf::from("/dev/zero");
     for (file, named) in [
         (&later, "field `version`"),
         (&long, "field `text`: expected at most 1048576 bytes"),
-        (&endless, "field `text`: expected at most 1048576 bytes"),
+        (&sparse, "field `text`: expected at most 1048576 bytes"),
+        (&endless, "expected a regular file, or a link to one"),
         (&missing, "missing.json"),
     ] {
         let file = file.to_str().expect("a UTF-8 path");
