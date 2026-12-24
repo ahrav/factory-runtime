@@ -8,6 +8,7 @@ use crate::host::{Join, Top};
 use crate::pass::{named, STEP};
 use factory_runtime::checkpoint::sha256;
 use factory_runtime::update::rfc3339;
+use rustix::process::{kill_process_group, waitid, Pid, Signal, WaitId, WaitIdOptions};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, Permissions};
@@ -316,25 +317,28 @@ fn ask(
         .spawn()
         .at(script.display())?;
     let until = Instant::now() + limit;
-    let status = loop {
-        if let Some(status) = child.try_wait().at(script.display())? {
-            break status.to_string();
+    let group = Pid::from_child(&child);
+    let look = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+    let stopped = loop {
+        if waitid(WaitId::Pid(group), look)
+            .at(script.display())?
+            .is_some()
+        {
+            break None;
         }
-        let long = log.metadata().is_ok_and(|seen| seen.len() > SAID);
-        if long || Instant::now() > until {
-            // Nothing of the test may go on behind the way back.
-            if let Some(group) = rustix::process::Pid::from_raw(child.id() as i32) {
-                let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
-            }
-            let _ = child.wait();
-            break if long {
-                format!("more than {} MiB of output", SAID / 1024 / 1024)
-            } else {
-                format!("no end within {} s", limit.as_secs())
-            };
+        if log.metadata().is_ok_and(|seen| seen.len() > SAID) {
+            break Some(format!("more than {} MiB of output", SAID / 1024 / 1024));
+        }
+        if Instant::now() > until {
+            break Some(format!("no end within {} s", limit.as_secs()));
         }
         std::thread::sleep(Duration::from_millis(20));
     };
+    // Nothing that the test started may go on behind its end, where it could write over a way back. The
+    // unread end of the test keeps the group's number its own until here.
+    let _ = kill_process_group(group, Signal::KILL);
+    let ended = child.wait().at(script.display())?;
+    let status = stopped.unwrap_or_else(|| ended.to_string());
     if status == "exit status: 0" {
         return Ok(None);
     }

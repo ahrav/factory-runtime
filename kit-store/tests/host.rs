@@ -2256,3 +2256,22 @@ fn a_store_whose_program_is_older_than_its_setup_takes_the_next_build() {
     );
     assert_ne!(program(&host), old);
 }
+
+#[test]
+fn nothing_that_a_campaigns_test_started_writes_over_the_way_back() {
+    let whole = Whole::new();
+    let tick = ("ops/tick", TICK);
+    whole.ship(&[("LEAD.md", "read this\n"), tick]);
+    whole.host.pass();
+    script(
+        &whole.host.dir.join("after"),
+        "(sleep 1; echo late > LEAD.md; echo late > late) &\nexit 3",
+    );
+    whole.host.top(&["join", &whole.host.path("whole.json")], 0);
+    whole.ship(&[("LEAD.md", "read two\n"), tick]);
+    let said = whole.host.pass();
+    assert!(said.contains("were not laid"), "{said}");
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    assert_eq!(whole.read("LEAD.md"), "read this\n");
+    assert_eq!(whole.read("late"), "absent");
+}
