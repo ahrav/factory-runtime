@@ -40,6 +40,12 @@ pub(super) fn payload(data: String) -> RawValue {
     }])
 }
 
+/// A limits' file with no entry, which every build of the allocation reads, and the directory of its
+/// instructions, `leads-<name>`.
+pub(super) fn no_entry(name: &str) -> String {
+    format!("{{\"version\": 0, \"instructions\": \"leads-{name}\", \"limits\": []}}\n")
+}
+
 /// The first tell of a made-up duty of `ada` in `scope`, idle and not to be moved.
 fn tell(request: String, scope: &str) -> RawValue {
     payload(serde_json::to_string(&summary(request, scope, false)).expect("a summary encodes"))
@@ -310,7 +316,8 @@ impl Case {
     }
 }
 
-/// The turn of a run that the earlier build drove past the engine's suggestion. The earlier
+/// The turn of a run that the earlier build drove past the engine's suggestion, under limits with no
+/// entry. The earlier
 /// build's `allocate` starts the allocation, and its worker takes changes that expect another
 /// version, each a signal that changes nothing, until a task of its was handed the suggestion, and
 /// behind it a change that takes version 2; the record is read out and that worker is killed. The
@@ -344,8 +351,7 @@ async fn a_run_past_the_suggestion_turns_at_its_next_task_and_a_refused_turn_los
     let head = Path::new(env!("CARGO_BIN_EXE_factory-runtime"));
     let earlier = std::env::var_os(EARLIER).map(PathBuf::from);
     let first = earlier.as_deref().unwrap_or(head);
-    let limits = limits("first", (2, 4, 60));
-    let (mut worker, own) = case.begun(first, &limits, until).await;
+    let (mut worker, own) = case.begun(first, &no_entry("first"), until).await;
     let none = match own {
         true => "the first worker's build turned its run",
         false => "the earlier build started no allocation that the head reads",
@@ -363,7 +369,9 @@ async fn a_run_past_the_suggestion_turns_at_its_next_task_and_a_refused_turn_los
         println!("{none}: no run stands for the head to take over");
         assert_eq!(case.read_out("allocation", until).await, ahead);
     } else {
-        case.change(1, until).await;
+        case.dir.write("second.json", &no_entry("second"));
+        let taken = case.allocated("second", "second.json", 1, until).await;
+        assert_eq!(taken, (0, "allocation: version 2\n".into()));
         let stood = case.rested(&first, until).await;
         assert_eq!((stood.len(), suggested(&stood[0])), (1, 2));
         let ahead = case.read_out("allocation", until).await;

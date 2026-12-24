@@ -14,7 +14,7 @@ use super::replay::{completed_by, EARLIER};
 use super::signals::attempt;
 use super::stopped_holder::{counted, counts, rests};
 use super::transfer::time_of;
-use super::turn::{payload, summary};
+use super::turn::{no_entry, payload, summary};
 use super::*;
 use factory_runtime::allocation::record::{self, Event, Open, Record};
 use factory_runtime::allocation::Move;
@@ -521,44 +521,75 @@ async fn an_unanswered_ask_is_retired_by_the_timer_and_the_next_lead_takes_its_d
     println!("the unanswered ask's case ended in {:?}", started.elapsed());
 }
 
-/// A run that a build with no driver wrote (`docs/UPGRADING.md`). The earlier build that
-/// `./check.sh` hands starts the allocation, and tells of five made-up duties have its record name
-/// a move, which it does not send and which the duty's next tell settles, and then one ask, whose
-/// laying it leaves open. The head's worker takes the run over and lays nothing until a task
-/// comes; the next one, the tell of a sixth duty, carries the laying out: `ask.md` stands with its
-/// text by hand, by the one activity that the head's tasks scheduled, and no task failed over
-/// those that the earlier build completed. The sixth duty tells no more, and once its request's
-/// deadline has passed the one timer has woken a task, with no signal, that counts it no longer.
+/// A run that a build with no driver wrote (`docs/UPGRADING.md`), under limits with no entry, which
+/// every build of the allocation reads. The earlier build that `./check.sh` hands takes the change
+/// and, in two tasks, two tells of one made-up duty: by the first its request ends 60 seconds on, by
+/// the second an hour on, so the record names one timer and then another. That build starts neither.
+/// The head's worker takes the run over, and its first task, brought by the tell of a second duty
+/// that ends an hour on, starts one timer, longer than 60 seconds, with no failed task. An earlier
+/// build with the driver, or none handed, has started the first, which the case says in one line;
+/// that one stands, and the head starts none beside it.
 ///
-/// The case tells by the history whether the first build left the item open. None does where no
-/// earlier program is handed, where that build started no allocation that the head reads
-/// (`Case::begun`), or reads no tell, as `main` at `2c316bbdd73d1a7ce9db05788886c29b60fdab47`, nor
-/// where it has
-/// the driver: the case says so in one line,
-/// and holds that the head carries out nothing a second time.
+/// No case holds the takeover of a move or a laying left open: a build with no driver reads no
+/// entry with `ask_seconds`, and names neither without one.
 ///
-/// Rejects a driver under no patch, whose replay names the settled move in the earlier build's
-/// own task and sends it, one under a patch of one name, which never drives such a run, a head
-/// that starts again what the engine holds, and an overdue duty counted until the next signal.
+/// Rejects a driver under no patch, whose replay names the first timer in the earlier build's own
+/// task and starts it, one under a patch of one name, which never drives such a run, and one that
+/// starts again the timer that the engine holds.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_run_that_an_earlier_build_wrote_has_its_open_item_carried_out_at_its_next_task() {
-    let case = Case::allocating("item-left-open").await;
+    let case = Case::allocating("timer-left-open").await;
     let until = Instant::now() + BOUND;
     let head = Path::new(env!("CARGO_BIN_EXE_factory-runtime"));
     let earlier = std::env::var_os(EARLIER).map(PathBuf::from);
     let first = earlier.as_deref().unwrap_or(head);
-    let (mut worker, _) = case.begun(first, LIMITS, until).await;
+    let (worker, _) = case.begun(first, &no_entry("first"), until).await;
+    case.tell(1, "ada", 1, 60, until).await;
+    case.quiet(until).await;
+    case.tell(1, "ada", 2, 3600, until).await;
+    let left = count(&case.quiet(until).await, EventType::TimerStarted) == 0;
+    if !left {
+        println!("the first build started the timer: the head finds no item left open");
+    }
+    drop(worker);
+    let _worker = case.serve(head);
+    case.tell(2, "ada", 1, 3600, until).await;
+    let events = case.quiet(until).await;
+    let lasts = events.iter().filter_map(|event| match &event.attributes {
+        Some(Attributes::TimerStartedEventAttributes(timer)) => timer.start_to_fire_timeout,
+        _ => None,
+    });
+    let longer: Vec<bool> = lasts.map(|lasts| lasts.seconds > 60).collect();
+    assert_eq!(longer, [left], "the one timer, and whether it is the later");
+    assert_eq!(count(&events, EventType::WorkflowTaskFailed), 0);
+    let read = case.read_out("allocation", until).await;
+    assert_eq!(counted(&read), counts(&[("ada", "idle", 2)]));
+}
+
+/// A run that the earlier build begins under limits with an entry. Where that build refuses
+/// `ask_seconds`, [`Case::begun`] holds the declared break by the two read-outs, and the head serves
+/// the run on. Tells of five made-up duties have the record name a move, which the duty's next tell
+/// settles, and then one ask, which is laid; a worker of the head then takes the run over. The tell
+/// of a sixth duty brings its next task: `ask.md` stands with its text by hand, no activity is
+/// scheduled behind the takeover and no task failed. The sixth duty tells no more, and once its
+/// request's deadline has passed the one timer has woken a task, with no signal, that counts it no
+/// longer.
+///
+/// Rejects a head that starts again what the engine holds, and an overdue duty counted until the
+/// next signal.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_run_begun_with_an_entry_has_nothing_carried_out_a_second_time() {
+    let case = Case::allocating("item-carried-once").await;
+    let until = Instant::now() + BOUND;
+    let head = Path::new(env!("CARGO_BIN_EXE_factory-runtime"));
+    let earlier = std::env::var_os(EARLIER).map(PathBuf::from);
+    let first = earlier.as_deref().unwrap_or(head);
+    let (worker, _) = case.begun(first, LIMITS, until).await;
 
     for (number, holder) in [(1, "ada"), (2, "ada"), (3, "kai"), (4, "ada")] {
         case.tell(number, holder, 1, 3600, until).await;
-    }
-    case.quiet(until).await;
-    let (_, read) = case.read_until(until, |_| true).await;
-    if read.get("actual").is_none() {
-        println!("the earlier build reads no tell, so it names no item");
-        drop(worker);
-        worker = case.serve(head);
     }
     case.read_until(until, |out| opened(out, "move").len() == 1)
         .await;
@@ -571,11 +602,6 @@ async fn a_run_that_an_earlier_build_wrote_has_its_open_item_carried_out_at_its_
     let driven = count(&ahead, EventType::ActivityTaskScheduled);
     drop(worker);
     let _worker = case.serve(head);
-    if driven == 0 {
-        assert_eq!(case.laid(), [""; 0]);
-    } else {
-        println!("the first build carried its item out: the head finds none left open");
-    }
     case.tell(6, "kai", 1, 6, until).await;
     case.wait_for("for-leads/leads/1/ask.md", until).await;
     let stands = |out: &Value| out["instructions"].is_array();
@@ -590,8 +616,7 @@ async fn a_run_that_an_earlier_build_wrote_has_its_open_item_carried_out_at_its_
     let read = case.read_out("allocation", until).await;
     let by_hand = counts(&[("ada", "idle", 3), ("kai", "idle", 2)]);
     assert_eq!(counted(&read), by_hand);
-    let carried = count(&events, EventType::ActivityTaskScheduled) - driven;
-    assert_eq!(carried, usize::from(driven == 0), "the laying alone, once");
+    assert_eq!(count(&events, EventType::ActivityTaskScheduled), driven);
     assert_eq!(count(&events, EventType::WorkflowTaskFailed), 0);
     let ask = fs::read_to_string(case.path("for-leads/leads/1/ask.md")).expect("read the ask");
     assert_eq!(ask, ASK);

@@ -61,9 +61,11 @@ A build that carries out what the allocation names, its moves, its two instructi
 timer, takes up a run that a build with no such driver wrote at the first task under it that names
 something open, which a change, a tell or an answer brings: from there it starts what the record
 then names, and nothing that an earlier task named and that has settled since. Until such a task
-comes the run waits as the earlier build left it. A stack case of two builds holds that takeover where
-each takes the other's limits, and across the third break below it holds the break
-(`tests/stack/leads.rs`). The second break declared for the allocation is the way back: a build
+comes the run waits as the earlier build left it. A stack case of two builds holds that takeover for
+the timer, under limits with no entry, which both builds take. No case holds it for a move or an
+instruction, since a build with no driver takes no entry with `ask_seconds`; a second case holds the
+third break below (`tests/stack/leads.rs`).
+The second break declared for the allocation is the way back: a build
 ahead of that driver that serves a run in which this build started a move, a laying or the timer
 fails each task of that run, with the same signs and the same cure as above. The way back to such a
 build holds only for an allocation in which the driver has begun nothing. Where it has, `allocation`
