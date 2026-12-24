@@ -2,6 +2,7 @@
 //! the laying of a lead's instruction.
 
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -11,6 +12,7 @@ use temporalio_macros::activities;
 use temporalio_sdk::activities::{ActivityContext, ActivityError};
 use temporalio_sdk::ApplicationFailure;
 
+use super::super::TRANSFER_TIMEOUT;
 use super::{classified, heartbeating, tokio};
 use crate::allocation::record::Ended;
 use crate::allocation::Move;
@@ -46,8 +48,9 @@ impl LeadActivities {
 
 #[activities]
 impl LeadActivities {
-    /// Sends the move's transfer and returns its end, taken or refused. A move with no outcome
-    /// reports nothing: it waits until the SDK lets the attempt go, some seconds behind the
+    /// Sends the move's transfer and returns its end, taken or refused. A move with no outcome,
+    /// also one whose sends and reads outlast the attempt's time, which are then dropped, reports
+    /// nothing: it waits until the SDK lets the attempt go, some seconds behind the
     /// engine's end of it at its timeout, so the allocation sends the move again no sooner than
     /// that timeout.
     #[activity]
@@ -56,7 +59,8 @@ impl LeadActivities {
         ctx: ActivityContext,
         change: Move,
     ) -> Result<Ended, ActivityError> {
-        match (self.transfer)(change).await {
+        let sent = ::tokio::time::timeout(TRANSFER_TIMEOUT, (self.transfer)(change)).await;
+        match sent.unwrap_or(Ended::Unknown) {
             Ended::Unknown => {
                 ctx.cancelled().await;
                 let none = ApplicationFailure::new("the move has no outcome");
@@ -82,18 +86,33 @@ impl LeadActivities {
 }
 
 /// Lays `text` at `file`, `leads/<k>/<name>` under the limits' `instructions`, once: a file that
-/// stands with these bytes counts as laid. It makes the directories that do not stand and, ahead
-/// of the publication, syncs each from `leads` up to `instructions`, and on up to the deepest
-/// that stood. The entries take the modes that the worker's umask leaves.
+/// stands with these bytes counts as laid. It makes each directory that does not stand, from the
+/// top, and syncs the one above it behind each, so a try that ended left at most the name of the
+/// deepest one that stands unsynced; it syncs the directory above that one first. The entries
+/// takes the modes that the worker's umask leaves.
+///
+/// A directory above the deepest one that the worker may not open is one it cannot sync, and is
+/// passed over there, since a factory can lay `instructions` in such a one itself; the name of a
+/// directory that the laying made in it by an earlier try is then not known to be durable.
 fn laid(file: &Path, text: &str) -> Result<(), FormatError> {
-    let above = |levels| file.ancestors().nth(levels).unwrap_or(Path::new("/"));
-    let (own, leads, instructions) = (above(1), above(2), above(3));
-    let stood = deepest_standing(instructions);
-    fs::create_dir_all(own).map_err(|e| FormatError::io(own, e))?;
-    sync(Durable::Directories {
-        from: leads,
-        upto: &stood,
-    })?;
+    let own = file.parent().unwrap_or(Path::new("/"));
+    let stood = deepest_standing(own);
+    let synced = |dir: &Path| {
+        let above = dir.parent().unwrap_or(dir);
+        sync(Durable::Directories {
+            from: above,
+            upto: above,
+        })
+    };
+    match synced(&stood) {
+        Err(FormatError::Io { source, .. }) if source.kind() == ErrorKind::PermissionDenied => {}
+        ended => ended?,
+    }
+    let missing: Vec<&Path> = own.ancestors().take_while(|dir| *dir != stood).collect();
+    for dir in missing.into_iter().rev() {
+        fs::create_dir_all(dir).map_err(|e| FormatError::io(dir, e))?;
+        synced(dir)?;
+    }
     publish_once(file, text, 0o666, &|bytes| bytes == text.as_bytes()).map(drop)
 }
 
@@ -130,6 +149,58 @@ mod tests {
         assert_eq!(stood, "ask\n");
         for made in ["for-leads/leads", "for-leads", ""] {
             assert!(synced.contains(&top.join(made)), "{made}: {synced:?}");
+        }
+    }
+
+    /// An `instructions` that the factory laid in a directory that the worker may enter and not
+    /// list takes the instruction. Rejects a laying that fails at every try since it cannot open
+    /// that directory for a sync, though it made no name in it.
+    #[test]
+    fn an_instruction_is_laid_below_a_directory_that_cannot_be_opened() {
+        use std::os::unix::fs::PermissionsExt;
+        let top =
+            std::env::temp_dir().join(format!("factory-runtime-closed-{}", std::process::id()));
+        fs::create_dir_all(top.join("for-leads")).unwrap();
+        let mode = |mode| fs::set_permissions(&top, fs::Permissions::from_mode(mode)).unwrap();
+        mode(0o311);
+        let first = laid(&top.join("for-leads/leads/1/ask.md"), "ask\n");
+        mode(0o755);
+        fs::remove_dir_all(&top).unwrap();
+        assert!(first.is_ok(), "{first:?}");
+    }
+
+    /// A try whose sync fails, each one in turn, and then a try that passes: each directory that
+    /// holds a name which either try made was synced by one of them. Rejects a second try that
+    /// takes a directory which the first one made and did not sync for one that stood, as one that
+    /// reads the deepest standing directory and syncs up to it does.
+    #[test]
+    fn a_second_try_syncs_the_names_that_a_failed_one_left() {
+        let temp = std::env::temp_dir();
+        for failed in 0.. {
+            let top = temp.join(format!(
+                "factory-runtime-again-{}-{failed}",
+                std::process::id()
+            ));
+            fs::create_dir(&top).unwrap();
+            let file = top.join("for-leads/leads/1/ask.md");
+            recorder::start(Some(failed), None);
+            let first = laid(&file, "ask\n");
+            let mut synced = recorder::take();
+            synced.truncate(failed);
+            recorder::start(None, None);
+            let second = laid(&file, "ask\n");
+            synced.extend(recorder::take());
+            fs::remove_dir_all(&top).unwrap();
+            second.unwrap();
+            for holds in ["", "for-leads", "for-leads/leads", "for-leads/leads/1"] {
+                let holds = top.join(holds);
+                let of = synced.iter().any(|call| call.path == holds);
+                assert!(of, "{} behind a failed sync {failed}", holds.display());
+            }
+            if first.is_ok() {
+                assert!(failed > 3, "{failed} syncs");
+                return;
+            }
         }
     }
 }
