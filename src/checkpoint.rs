@@ -1016,7 +1016,10 @@ mod tests {
             (laid("lin", 2), 21),
         ];
         let step = |record, (event, s): &(Event, u64)| record::transition(record, event, at(*s));
-        let record = course.iter().fold(Record::accept(request, at(0)), step);
+        let record = course.iter().fold(
+            Record::accept(request, at(0)).expect("the acceptance reads"),
+            step,
+        );
         for file in record.files() {
             fs::create_dir_all(file.parent().unwrap()).unwrap();
             fs::write(file, "An instruction.\n").unwrap();

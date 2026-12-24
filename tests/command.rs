@@ -1022,16 +1022,46 @@ fn a_line_that_cannot_be_written_leaves_the_status_as_it_is() {
     assert_eq!(helped.code(), Some(0));
 }
 
+/// `answer` in a name of 201 bytes ends at status 1 with the bound named, ahead of the missing
+/// server variables and so of any connection; in one of 200 bytes it goes on to them, whatever
+/// characters the name holds. Rejects a name that reaches the update, where the record would
+/// refuse it, and a bound counted in characters.
+#[test]
+fn answer_refuses_a_name_longer_than_a_holders_ahead_of_its_connection() {
+    let said = |name: &str| {
+        let output = run(&["answer", "--request", "an-id", "--as", name]);
+        assert_eq!(output.status.code(), Some(1), "{name}");
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    };
+    let refused = "factory-runtime: --as: a name of 201 bytes: expected at most 200\n";
+    assert_eq!(said(&"k".repeat(201)), refused);
+    assert_eq!(said(&format!("{}k", "é".repeat(100))), refused);
+    for name in ["k".repeat(200), "é".repeat(100)] {
+        let told = said(&name);
+        assert!(told.contains("TEMPORAL_ADDRESS"), "{told}");
+    }
+}
+
 /// The worker reads its holders file at its start, ahead of its connection: a file of another
-/// version, and a file that is not there, each end it at status 1 with the refusal named, ahead
-/// of the missing server variables. Rejects a worker that reads the file at a resolution, or
-/// takes no account of it.
+/// version, one of a byte above the bound, a source with no end, `/dev/zero`, and a file that is
+/// not there, each end it at status 1 with the file and the refusal named, ahead of the missing
+/// server variables. Rejects a worker that reads the file at a resolution, or takes no account
+/// of it, and a read of the whole file ahead of the bound, which does not end.
 #[test]
 fn worker_refuses_a_holders_file_it_cannot_read_at_its_start() {
     let dir = TempDir::new();
     let later = dir.write("holders.json", r#"{"version": 1, "holders": []}"#);
     let missing = dir.path().join("missing.json");
-    for (file, named) in [(&later, "field `version`"), (&missing, "missing.json")] {
+    let empty = r#"{"version": 0, "holders": []}"#;
+    let blank = " ".repeat(1_048_577 - empty.len());
+    let long = dir.write("long.json", &format!("{empty}{blank}"));
+    let endless = std::path::PathBuf::from("/dev/zero");
+    for (file, named) in [
+        (&later, "field `version`"),
+        (&long, "field `text`: expected at most 1048576 bytes"),
+        (&endless, "field `text`: expected at most 1048576 bytes"),
+        (&missing, "missing.json"),
+    ] {
         let file = file.to_str().expect("a UTF-8 path");
         let args = [
             "worker",

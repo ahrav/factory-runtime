@@ -23,6 +23,7 @@ use factory_runtime::connection::Error::Connect;
 use factory_runtime::connection::Target;
 use factory_runtime::lines;
 use factory_runtime::update::hold::Hold;
+use factory_runtime::update::record::overlong;
 use factory_runtime::update::{
     check_id, modes, parse_rfc3339, read_text, rfc3339, Effect, FormatError, Holders, Outcome,
     Request, Stage, UpdateResult, MOMENT_FORM, RESULT_BYTES,
@@ -1290,9 +1291,13 @@ fn reasons(request: &Request, stage: Stage, effect: Option<Effect>) -> String {
 /// Sends one answer in the name `name`, naming the authority version `authority` where given, to
 /// the update of the request `id`. The server's taking it completes nothing: the record judges
 /// it, the result's `answered_by` names whose answer counted, and the line this prints on its
-/// standard output says so.
+/// standard output says so. A name longer than a holder's may be is refused ahead of the
+/// connection, since no duty that this build carries is ever its.
 async fn answer(id: &str, name: &str, authority: Option<u64>) -> Result<ExitCode, String> {
     check_id("id", id).map_err(|e| format!("--request: {e}"))?;
+    if let Some(long) = overlong(name) {
+        return Err(format!("--as: {long}"));
+    }
     let (target, client) = connect().await?;
     workflow::answer(&client, id, name.to_owned(), authority)
         .await
@@ -3878,7 +3883,9 @@ mod tests {
         assert_eq!(started_from(no_text, "an-id"), None);
         assert_eq!(started_from(b"", "an-id"), None);
         let request = Request::parse(serde_json::from_str(&input).unwrap()).unwrap();
-        let record = Record::accept(request, UNIX_EPOCH + Duration::from_secs(1)).read_out();
+        let record = Record::accept(request, UNIX_EPOCH + Duration::from_secs(1))
+            .expect("the acceptance reads")
+            .read_out();
         let resumed = serde_json::json!({ "record": record }).to_string();
         let read = |id| started_from(resumed.as_bytes(), id);
         assert_eq!(read("an-id"), Some(PathBuf::from("/first/out/result.json")));
@@ -4866,7 +4873,11 @@ mod tests {
                 version: 1,
                 ended: Laying::Laid,
             };
-            let record = transition(Record::accept(request, UNIX_EPOCH), &laid, UNIX_EPOCH);
+            let record = transition(
+                Record::accept(request, UNIX_EPOCH).expect("the acceptance reads"),
+                &laid,
+                UNIX_EPOCH,
+            );
             let text = record.read_out();
             let result = record.request().result();
             replace(&out.join("r"), OsStr::new("r"), result, &text).unwrap();

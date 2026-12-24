@@ -114,7 +114,7 @@ fn returned(record: Record) -> Record {
 /// `record` behind the counted answer of its holder, with the application it opens.
 fn answered(record: Record) -> Record {
     let answer = Event::Answer {
-        name: record.holder().map(str::to_owned),
+        name: Ok(record.holder().expect("a holder").to_owned()),
         authority: Some(record.version()),
     };
     record::task(record, vec![answer], at(1))
@@ -172,7 +172,7 @@ fn a_duty_that_tells_has_the_moves_that_its_tells_leave() {
         let scope = format!("\"{}\"", "s".repeat(letters));
         let text = text("x").replace("\"reports\"", &scope);
         let request = request(&text.replace(plain, end));
-        let mut record = Record::accept(request, at(0));
+        let mut record = Record::accept(request, at(0)).expect("the acceptance reads");
         for _ in 1..count {
             record = moved(record);
         }
@@ -191,7 +191,7 @@ fn a_duty_that_tells_has_the_moves_that_its_tells_leave() {
 #[test]
 fn the_size_is_the_files_as_it_encodes_to_the_byte() {
     for (encoded, left) in [(10_698, true), (10_699, false)] {
-        let mut record = Record::accept(encoding_to(encoded), at(0));
+        let mut record = Record::accept(encoding_to(encoded), at(0)).expect("the acceptance reads");
         for _ in 0..1_999 {
             record = moved(record);
         }
@@ -212,7 +212,7 @@ fn the_size_is_the_files_as_it_encodes_to_the_byte() {
 /// to the handler a later version than the next.
 #[test]
 fn a_move_is_refused_at_the_count_at_the_door_alone() {
-    let mut record = Record::accept(quote_dense(), at(0));
+    let mut record = Record::accept(quote_dense(), at(0)).expect("the acceptance reads");
     for _ in 0..54 {
         record = moved(record);
     }
@@ -250,7 +250,7 @@ fn a_move_is_refused_at_the_count_at_the_door_alone() {
 /// handler where none can be.
 #[test]
 fn the_refusal_behind_the_handoff_names_no_deadline_that_moves_the_duty() {
-    let mut record = Record::accept(quote_dense(), at(0));
+    let mut record = Record::accept(quote_dense(), at(0)).expect("the acceptance reads");
     for _ in 0..54 {
         record = moved(record);
     }
@@ -274,7 +274,7 @@ fn the_refusal_behind_the_handoff_names_no_deadline_that_moves_the_duty() {
 /// given as reads, and a refusal that names as what remains an answer that has counted.
 #[test]
 fn at_the_count_the_answer_still_counts_and_the_deadline_still_hands_the_duty_on() {
-    let mut record = Record::accept(quote_dense(), at(0));
+    let mut record = Record::accept(quote_dense(), at(0)).expect("the acceptance reads");
     for _ in 0..55 {
         record = moved(record);
     }
@@ -299,7 +299,7 @@ fn at_the_count_the_answer_still_counts_and_the_deadline_still_hands_the_duty_on
 /// an answer the record refuses, or a verification that cannot end.
 #[test]
 fn at_the_count_a_spent_install_leaves_the_deadlines_alone() {
-    let accepted = Record::accept(quote_dense(), at(0));
+    let accepted = Record::accept(quote_dense(), at(0)).expect("the acceptance reads");
     let verifying = returned(answered(accepted.clone()));
     for mut record in [accepted, verifying] {
         for _ in 0..54 {
@@ -321,7 +321,7 @@ fn at_the_count_a_spent_install_leaves_the_deadlines_alone() {
 /// version 55. Rejects a count of the versions.
 #[test]
 fn a_further_try_of_an_install_counts_as_a_move() {
-    let mut record = Record::accept(quote_dense(), at(0));
+    let mut record = Record::accept(quote_dense(), at(0)).expect("the acceptance reads");
     for _ in 0..53 {
         record = moved(record);
     }
@@ -343,7 +343,7 @@ fn a_further_try_of_an_install_counts_as_a_move() {
 /// or read counted as a whole move.
 #[test]
 fn a_holder_that_answers_ahead_of_each_move_spends_the_count_in_half_the_moves() {
-    let mut record = Record::accept(quote_dense(), at(0));
+    let mut record = Record::accept(quote_dense(), at(0)).expect("the acceptance reads");
     for _ in 0..27 {
         record = returned(returned(moved(answered(record))));
     }
@@ -371,7 +371,7 @@ fn a_holder_that_answers_ahead_of_each_move_spends_the_count_in_half_the_moves()
 /// Rejects the reserve of 20, whose count of 55 leads to 141 inputs, above the bound.
 #[test]
 fn the_history_holds_the_reply_behind_the_last_move_on_the_longest_course() {
-    let mut record = Record::accept(dense(196_608), at(0));
+    let mut record = Record::accept(dense(196_608), at(0)).expect("the acceptance reads");
     let file = serde_json::to_string(record.request().file()).expect("two strings encode");
     let course = "mr".repeat(moves(file.len()) - 1) + "!mffrff.ffrffr!fffrfffruffrrf";
     let (mut inputs, mut seconds) = (record::open(&record), 5);
@@ -402,7 +402,8 @@ fn the_history_holds_the_reply_behind_the_last_move_on_the_longest_course() {
 /// that counts what is no update.
 #[test]
 fn the_bound_of_updates_counts_the_installs_alone() {
-    let mut record = answered(Record::accept(request(&text("x")), at(0)));
+    let mut record =
+        answered(Record::accept(request(&text("x")), at(0)).expect("the acceptance reads"));
     record = end(record, Acted::Failed(None));
     for _ in 0..1_999 {
         record = moved(record);
@@ -422,7 +423,7 @@ fn the_bound_of_updates_counts_the_installs_alone() {
 /// counts do not reach, and one that gives the moves of the events where the updates are spent.
 #[test]
 fn the_refusal_names_the_limit_that_refused_it() {
-    let accepted = || Record::accept(request(&text("x")), at(0));
+    let accepted = || Record::accept(request(&text("x")), at(0)).expect("the acceptance reads");
     let mut answering = accepted();
     for _ in 0..1_255 {
         assert_eq!(room(&answering), Ok(()));
@@ -453,7 +454,7 @@ fn the_refusal_names_the_limit_that_refused_it() {
 /// one before and its laid instruction, then read in from its read-out and resumed at one moment,
 /// ahead of the resumed workflow's first task.
 fn resumed_behind(count: usize) -> Record {
-    let mut record = Record::accept(quote_dense(), at(0));
+    let mut record = Record::accept(quote_dense(), at(0)).expect("the acceptance reads");
     for _ in 0..count {
         record = returned(moved(record));
         let laid = Event::Laid {

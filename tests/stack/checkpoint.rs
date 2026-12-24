@@ -340,7 +340,7 @@ async fn a_start_ahead_of_the_sets_last_moment_fails_the_update() {
         version: 1,
         ended: Laying::Laid,
     };
-    let record = Record::accept(case.read_request(), accepted);
+    let record = Record::accept(case.read_request(), accepted).expect("the acceptance reads");
     let record = transition(record, &laid, accepted);
     let handle = workflow::resume(&case.client, &record)
         .await

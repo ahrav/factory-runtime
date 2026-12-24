@@ -107,7 +107,10 @@ holds each entry to the others, and refuses a text by the field where one does n
   open: a resolution's failed entry twice on a closed record, or on a duty still unassigned with
   its resolution open, a failed entry for the laying that `open` names, and one laying's failed
   entry twice each read in, and no history writes them (no case shows these).
-- `answers`: each counted answer is in the name of a version that stood at its moment, behind
+- `answers`: no answer is in a name of more than 200 bytes, which the record keeps with no name
+  (in `tests/transitions.rs`,
+  `an_answer_in_a_longer_name_than_a_holders_is_in_nobodys_name`); each counted answer is in the
+  name of a version that stood at its moment, behind
   the return of that version's install where it is a later one, naming that version or none
   where it is the first its name holds, and none behind the request's deadline; a later counted
   answer stands under a later version than the one before, since only a further version gives
@@ -261,6 +264,14 @@ words a read-out that a worker of that build gives (no case shows the export). T
 export again once the command and the worker run this build, while the installation that holds the
 duty still answers: where it is lost, no build with the `outcome` resumes the duty from that set.
 No released build wrote a checkpoint.
+
+A checkpoint written ahead of the bound of an answer's name (issue 182), whose record holds an
+answer in a name of more than 200 bytes, is not read in by a build with it: `next` refuses the
+record with one line that names `answers`, and `export` refuses so a read-out that a worker of
+that build gives (no case shows either command; the read-in's refusal is shown in
+`tests/transitions.rs`, `an_answer_in_a_longer_name_than_a_holders_is_in_nobodys_name`). The way on
+is to export again once the command and the worker run this build, where the duty's history replays
+on it and the duty stands at a safe pause. No released build wrote a checkpoint.
 
 A checkpoint directory is the one its caller names, trusted as [TRUST.md](TRUST.md) states.
 Its digests catch an accident, and no party that can write the directory; a checkpoint is not
