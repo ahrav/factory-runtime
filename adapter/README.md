@@ -105,7 +105,7 @@ stays (part 4).
 
 **The deadlines.** No deadline is read from the table. The factory states two whole numbers of
 seconds, which count from the moment the server accepts the request. At `duty_deadline_seconds` a
-duty that nobody answered goes to the successor. `deadline_seconds` is above it and ends the update
+duty with no answer that counted goes to the successor. `deadline_seconds` is above it and ends the update
 at the stage then open, the application and the verification among them. An entry of `deadlines`
 gives both numbers. An entry whose name no line of the table holds is held to this form and used for
 no duty, with no line, so behind a misspelled name the profile's own pair stays in force.
@@ -188,7 +188,8 @@ ids of a round from its own record of each `start`, with its status and its line
 
 **The factory's schedule.** An instruction waits for the next `deliver`, and an answer for the next
 `bring`. The runtime judges an answer at the time of the worker's task that reads it, so a holder
-has the duty's deadline less both waits, and a factory sizes its interval against the shortest
+has at most the duty's deadline less both waits and less what the worker takes to lay the
+instruction and to read the answer. A factory sizes its interval against the shortest
 deadline of its duties. While a place does not stand, each `deliver` that has an instruction for it
 ends at status 3, and the update runs on to its deadlines. The result of a duty that nobody answered
 does not say whether an instruction came. No receipt under `delivered/` means that no delivery is on
@@ -240,8 +241,9 @@ place:
     printf '%s\n' 'factory-runtime answer --request week-7 --as ada --authority 1' >week-7.1.tmp &&
         mv week-7.1.tmp week-7.1.answer
 
-The holder makes no change. Its answer takes the duty, and the worker's applier makes the change
-behind it.
+The holder makes no change. A brought answer means that the server took it; it takes the duty only
+where the runtime counts it while its holder holds the duty, and the worker's applier makes the
+change behind an answer that counted.
 
 **What is passed over.** `bring` reads the one name `<id>.<n>.answer`, only for a version whose
 receipt of delivery stands and none of an answer brought. It passes over an entry there, at status 4
@@ -253,8 +255,8 @@ at every call, with a line that names the file and the cause:
 - `does not hold the answer line of the delivered instruction`: another holder's, id's or version's
   line, a part of it, the line with its four blanks or with no line feed, or any other text.
 
-An answer to an instruction that went stale is brought where its instruction was delivered: the
-server takes it at status 0, and it counts for nothing.
+An answer to an instruction that went stale is brought where its instruction was delivered: while
+the update is open the server takes it at status 0, and it counts for nothing.
 
 **What the holder does not learn.** Nothing but instructions comes to a place. That an answer was
 passed over, or was taken and counted for nothing, reaches a holder only by a way of the factory's
