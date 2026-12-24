@@ -55,7 +55,8 @@ it supplies to its own records, target compatibility has no record of this repos
 kind left out of the call is not met by that. For v0.1.0 the check ends at status 1 with
 `mismatched` from observe on: the records of rollback, of budgets and of rollback rehearsal were
 made at later commits of `main`, whose trees are not the release's. By that check v0.1.0 reaches
-no use above the first, and a release cut with its records at its commit can.
+no use above the first, and a release reaches a further one only where each record that it rests on
+was made at the commit that the release's tag names and states no failed command.
 
 ## The kinds of evidence
 
@@ -87,9 +88,12 @@ two words that `uname -s` and `uname -m` print on the run's host, one space betw
 the README, the notes and `docs/VERSIONS.md` name so (`linux_arm64` and `linux_amd64` in the
 server's archives); and `record`, the file's name. It holds no time of a check and
 no pass or fail: a status stands in its record, under `Commands` in the form `docs/RELEASING.md`
-states. A kind has a record only where the version's `records.tsv` holds its row and this
+states. The table above is of the newest release whose records stand. A kind has a record for that
+release only where the version's `records.tsv` holds its row and this
 document's row of that kind names that record's path; where one is missing or the two name
-different paths, a reader takes the kind as having no record.
+different paths, a reader takes the kind as having no record. For an earlier release a kind has a
+record where that release's `records.tsv` on `main` names it, and the reader's check that
+`docs/RELEASING.md` gives under "The status" is the word on it.
 
 A record and its row state a run at a commit, and nothing of a later day. What the project states
 of a release today, `current` or `withdrawn`, stands on `main` in `release/status.tsv`, and is read
