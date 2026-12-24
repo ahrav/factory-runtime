@@ -571,6 +571,14 @@ impl Record {
         }
     }
 
+    /// The moment at which the ask of `lead` lapses, by the limits that stand, where it waits: the
+    /// lead has a number, no counted answer and no retirement, and its ask stands.
+    fn lapse(&self, lead: &Lead) -> Option<SystemTime> {
+        let waits = lead.number.is_some() && lead.name.is_none() && lead.retired_at.is_none();
+        let limit = self.requested()?.limit(&lead.scope, &lead.responsibility)?;
+        limit.lapse(lead.laid_at().filter(|_| waits)?)
+    }
+
     /// Judges the answer of lead `number` in `name` at `at`: it counts where the lead is asked and
     /// not retired, the name passes the rule of a transfer's target and no other lead on record
     /// serves under it; any other answer of a lead on record is kept as its latest refused one,
@@ -1071,11 +1079,7 @@ pub fn open(record: &Record) -> Vec<Open> {
         .map(|m| Open::Move(m.change.clone()));
     let spans = record.keys.values().filter_map(|ruled| ruled.due);
     let closes = record.duties.values().map(|d| d.closes_by);
-    let waits = |l: &&Lead| l.number.is_some() && l.name.is_none() && l.retired_at.is_none();
-    let lapses = (record.leads.values().filter(waits)).filter_map(|l| {
-        let limit = record.requested()?.limit(&l.scope, &l.responsibility)?;
-        limit.lapse(l.laid_at()?)
-    });
+    let lapses = record.leads.values().filter_map(|lead| record.lapse(lead));
     let due = spans.chain(closes).chain(lapses).min();
     let timer = due.map(|due| Open::Timer { due });
     (timer.into_iter().chain(layings).chain(moves)).collect()
@@ -2039,6 +2043,8 @@ mod tests {
     /// to 20 at 24. A record read back from its carried form behind the laying retires it at 14 too,
     /// with a task between the two and with none. A spent laying rules no key, then or later, and
     /// neither does the lapse of a lead that has answered or, behind its retirement, that lead's own.
+    /// A lead with no number whose ask stands, which no run writes and a carried record can hold,
+    /// wakes no key and names no timer.
     /// Rejects a lapse that wakes no key, or one that wakes it a second early; a laying that stands
     /// and marks no key, or a spent one that marks it; a lapse kept by the limits of the laying's
     /// task; and one kept for a lead that does not wait.
@@ -2171,6 +2177,21 @@ mod tests {
             let retired = lead.expect("lead 1 stands").retired_at;
             assert_eq!(retired, retires.map(moment), "{course:?}");
         }
+        let mut record = Record::default();
+        for (seconds, events, _) in start.into_iter().chain([stands]) {
+            record = task(record, events, moment(seconds));
+        }
+        let mut leads = record.leads.values_mut();
+        let lead = leads.find(|l| l.number == Some(1));
+        lead.expect("lead 1 stands").number = None;
+        let text = record.carry().to_string();
+        let mut record = Record::carried(text.as_bytes()).expect("the carried form reads");
+        for seconds in [5, 6, 14] {
+            RULED.take();
+            record = task(record, vec![], moment(seconds));
+        }
+        assert_eq!(RULED.take(), BTreeSet::new());
+        assert_eq!(open(&record), [Open::Timer { due: moment(900) }]);
     }
 
     /// An answer in the task that reaches a duty's `closes_by` is judged behind that deadline. At

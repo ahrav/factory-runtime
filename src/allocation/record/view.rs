@@ -113,14 +113,11 @@ impl View {
         view
     }
 
-    /// The earliest lapse of the asks of `key` that stand with no counted answer, by the limits of
-    /// `record`.
+    /// The earliest lapse of the asks of `key` in `record`, by [`Record::lapse`].
     pub fn lapse(&self, record: &Record, key: &Key) -> Option<SystemTime> {
-        let limit = record.requested()?.limit(&key.0, &key.1)?;
         let leads = self.places.get(key)?.leads.iter();
         let leads = leads.filter_map(|entry| record.leads.get(entry));
-        let waits = leads.filter(|l| l.name.is_none() && l.retired_at.is_none());
-        waits.filter_map(|l| limit.lapse(l.laid_at()?)).min()
+        leads.filter_map(|lead| record.lapse(lead)).min()
     }
 
     /// `lapse` takes the place of the moment that `key` kept in `lapses`, which marks nothing.
