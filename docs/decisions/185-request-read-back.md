@@ -33,6 +33,11 @@ engine. An application enters its stage at its take of the hold, so the check st
 take, and a take that was ridden out past the latest start still starts its command. Behind the
 latest start the attempt fails with nothing made.
 
+An attempt's latest start rests on the engine's task carrying both close timeouts, the one that the
+command left out as well, since the client library gives an attempt a deadline only where both stand;
+`each_kind_of_attempt_is_scheduled_with_both_close_timeouts` (`tests/stack/cancel.rs`) holds that each
+kind's scheduled event, which the task repeats, has both.
+
 This entry also changes "A duty's moves are counted, so that its update keeps room for its reply":
 an input is taken at 2,048 bytes whatever the request, so the request's size no longer weighs. The
 engine's bounds and that entry's reserve stand. The count, worked by hand:

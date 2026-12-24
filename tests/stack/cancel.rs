@@ -67,6 +67,7 @@ impl Case {
 fn named(names: &[&str]) -> Vec<&'static str> {
     (names.iter())
         .map(|name| match *name {
+            "resolve" => ActivityDefinition::name(&Activities::resolve),
             "assign" => ActivityDefinition::name(&Activities::assign),
             "install" => ActivityDefinition::name(&Activities::install),
             "apply" => ActivityDefinition::name(&Activities::apply),
@@ -329,4 +330,86 @@ async fn a_cancel_request_over_a_resumes_open_install_closes_the_duty_at_its_ret
     let tasks = count(EventType::WorkflowTaskCompleted);
     assert!(tasks <= 7, "{tasks} workflow tasks");
     assert_eq!(case.dashboard(), DASHBOARD);
+}
+
+/// A made verifier: its first read says that it runs and waits for the case's word, at most 60
+/// seconds, ahead of the shipped verifier; each later read runs the shipped one at once.
+const HELD_VERIFIER: &str = "#!/bin/sh
+if [ ! -e reading ]; then
+    : >reading
+    n=0
+    while [ ! -e released ] && [ $n -lt 60 ]; do sleep 1; n=$((n + 1)); done
+fi
+exec sh verify.sh \"$@\"
+";
+
+/// The two close timeouts of each kind of attempt as the engine records them, on one update that
+/// has them all: a resolution, the owner's laying, a transfer's install and laying, an application,
+/// a read, and, by a cancel request over that read, the close's install, its read and the reply.
+/// Each scheduled event carries both, also the one that the command left out: a schedule-to-close
+/// timeout as 0, and the start-to-close timeout of a close's attempt as the 5 seconds of the other.
+/// An attempt's latest start rests on that: the engine's task takes both from the event, and the
+/// client library gives an attempt a deadline only where the task carries both. The case reads the
+/// events, and no deadline. Rejects a server that leaves out what the command did, under which such
+/// an attempt has no deadline and so no latest start.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn each_kind_of_attempt_is_scheduled_with_both_close_timeouts() {
+    let id = "both-timeouts";
+    let address_alone = request(id, 90, 120).replace(address::PAIR, "");
+    let mut case = Case::without_worker(Some(&address_alone), None).await;
+    let holding = json!({
+        "scope": "reports", "responsibility": "board", "owner": "ada", "successor": "lin",
+    });
+    let holders = json!({ "version": 0, "holders": [holding] });
+    case.dir.write("holders.json", &holders.to_string());
+    case.dir.write("held-verify.sh", HELD_VERIFIER);
+    let (apply, verify) = ("sh apply.sh", "sh held-verify.sh");
+    let commands = ["worker", "--apply", apply, "--verify", verify];
+    let args = [&commands[..], &["--holders", "holders.json"]].concat();
+    case.worker = Some(case.start("worker", &args));
+    let (_, deadline) = case.deadlines();
+    let (request, started, _) = case.request();
+    let until = started + deadline;
+    case.instruction(id, "ada", until).await;
+    let moved = case.transfer(id, "kai", 1).wait(until).await;
+    assert!(moved.success(), "{}", case.said("kai"));
+    case.instruction(id, "kai", until).await;
+    case.answer_as(id, "kai", 2, until).await;
+    case.wait_for("reading", until).await;
+    case.cancel(id).await;
+
+    // Each attempt's kind, whether its schedule-to-close timeout bounds it, and the seconds of its
+    // start-to-close timeout.
+    let expected = [
+        ("resolve", Some(true), Some(5)),
+        ("assign", Some(true), Some(60)),
+        ("install", Some(false), Some(60)),
+        ("assign", Some(true), Some(60)),
+        ("apply", Some(false), Some(60)),
+        ("verify", Some(false), Some(60)),
+        ("install", Some(true), Some(5)),
+        ("verify", Some(true), Some(5)),
+        ("reply", Some(false), Some(60)),
+    ];
+    let kinds = expected.map(|(kind, _, _)| kind);
+    case.ended_by_cancel(id, request, &named(&kinds), until)
+        .await;
+    let history = case.history(id).await;
+    let scheduled = history.iter().filter_map(|event| match &event.attributes {
+        Some(Attributes::ActivityTaskScheduledEventAttributes(scheduled)) => Some(scheduled),
+        _ => None,
+    });
+    let carried: Vec<_> = (kinds.into_iter().zip(scheduled))
+        .map(|(kind, scheduled)| {
+            let whole = scheduled.schedule_to_close_timeout.as_ref();
+            let attempt = scheduled.start_to_close_timeout.as_ref();
+            let bounds = whole.map(|t| (t.seconds, t.nanos) != (0, 0));
+            (kind, bounds, attempt.map(|t| t.seconds))
+        })
+        .collect();
+    assert_eq!(carried, expected);
+    case.dir.write("released", "");
+    let held = format!("runs/{id}/verify/attempt-1/evidence.md");
+    case.wait_for(&held, until).await;
 }

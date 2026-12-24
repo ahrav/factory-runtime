@@ -1929,7 +1929,9 @@ The cases of a cancel request:
 - ahead of the worker's first task;
 - over the duty's deadline with no worker, with an answer or a transfer behind it;
 - over the request's deadline with no worker and an application open, with an answer behind it;
-- over the open install of a resume, at whose return the duty closes.
+- over the open install of a resume, at whose return the duty closes;
+- over a read, on an update whose history holds each kind of attempt, each scheduled with both of its
+  close timeouts.
 
 The cases of the address:
 

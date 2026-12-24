@@ -15,7 +15,7 @@ use temporalio_common::protos::temporal::api::enums::v1::RetryState;
 
 /// The pair of every request of the cases, as `request` writes it, which a request of its
 /// address alone leaves out.
-const PAIR: &str = "\"owner\": \"ada\", \"successor\": \"lin\", ";
+pub(super) const PAIR: &str = "\"owner\": \"ada\", \"successor\": \"lin\", ";
 
 /// The holders file of groups 3 and 4: the address of the cases' requests and another one.
 const HOLDERS: &str = r#"{
