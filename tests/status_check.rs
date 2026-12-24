@@ -647,7 +647,7 @@ fn a_fifo_at_the_grafts_path_holds_no_comparison_back() {
 }
 
 /// The reader's check is one file that needs no other, so the maintainers' check holds a copy of its
-/// `read_file`. The two are one text, with the three values that they rest on, each set once: a
+/// `read_file`. The two are one text, with the four values that they rest on, each set once: a
 /// repair of one alone fails here.
 #[test]
 fn the_two_scripts_read_a_table_by_one_text() {
@@ -657,7 +657,7 @@ fn the_two_scripts_read_a_table_by_one_text() {
         assert_eq!(from.len(), 2, "{script} has one read_file");
         let (function, _) = from[1].split_once("\n}\n").expect("the function ends");
         let mut held = vec![function.to_owned()];
-        for value in ["BOUND=", "LOWEST=", "TAB="] {
+        for value in ["BOUND=", "LOWEST=", "HIGHEST=", "TAB="] {
             let set: Vec<&str> = text.lines().filter(|line| line.contains(value)).collect();
             assert_eq!(set.len(), 1, "{script} sets {value} once");
             held.push(set[0].to_owned());

@@ -22,7 +22,7 @@ LOWEST=$(printf '\001') HIGHEST=$(printf '\377')
 TAB='	'
 why() { printf 'withdrawals.sh: at %s: %s\n' "$side" "$1" >&2; exit 2; }
 # The twin of read_file in release/status.sh, whose comment says what each line holds: a case of
-# tests/status_check.rs holds the two, and the three values above, to one text.
+# tests/status_check.rs holds the two, and the four values above, to one text.
 read_file() { # <path>
     text=''
     entry=$(git ls-tree --full-tree "$view" -- "$1" 2>/dev/null) ||
