@@ -670,10 +670,10 @@ if [ -n "$earlier" ]; then
     [ -z "$link" ] || fail "the earlier commit $earlier tracks the symbolic link $link"
     ! git diff --quiet "$earlier" HEAD -- src Cargo.toml Cargo.lock ||
         step "the two builds' src, Cargo.toml and Cargo.lock are equal: the case shows the harness alone"
-    # The record of a build: the commit, the machine, the compiler's version line and the words of
-    # a tree whose paths the stage compared, which no record of an earlier stage holds, one line. The
-    # stage reads one byte past it and its line's end, and compares the whole.
-    record="$earlier ${platform##* } $("$RUSTC" --version), its tree's paths compared"
+    # The record of a build: the words of a tree whose paths the stage compared, which no record of
+    # an earlier stage begins with, the commit, the machine and the compiler's version line, one
+    # line. The stage reads one byte past it and its line's end, and compares the whole.
+    record="paths compared: $earlier ${platform##* } $("$RUSTC" --version)"
     # The stage names its build's target to cargo itself, the compiler's host, so cargo lays the
     # program under that triple's directory whatever target the caller's variable or
     # configuration file names. The triple is one word, a directory's name below.

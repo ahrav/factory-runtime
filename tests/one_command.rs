@@ -963,7 +963,7 @@ fn record(world: &World, commit: &str) -> String {
         .nth(1)
         .and_then(|s| s.split('"').next());
     let (channel, arch) = (channel.expect("a channel"), std::env::consts::ARCH);
-    format!("{commit} {arch} rustc {channel} (stand-in), its tree's paths compared\n")
+    format!("paths compared: {commit} {arch} rustc {channel} (stand-in)\n")
 }
 
 /// Takes `port` on the loopback address for a case. Another run of these tests can hold the one
@@ -1478,7 +1478,7 @@ fn the_tests_get_a_copy_of_the_program_built_from_the_named_commit() {
     }
     // A record that the stage wrote ahead of its compare of the tree's paths lacks the words of
     // that compare, so the copy beside it, here of other bytes, is built anew and then kept.
-    let earlier = record(&world, FIRST_PARENT).replace(", its tree's paths compared", "");
+    let earlier = record(&world, FIRST_PARENT).replace("paths compared: ", "");
     fs::write(replay.join("id"), earlier).expect("an earlier stage's record");
     fs::write(replay.join("factory-runtime"), "stale\n").expect("an earlier stage's copy");
     let (_, output, calls) = world.next("built");
