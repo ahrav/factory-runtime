@@ -46,7 +46,13 @@ side=origin/main view=$at
 read_file release/status.tsv || why "release/status.tsv does not read as a file"
 main=$text side=HEAD view=HEAD
 read_file release/status.tsv || why "release/status.tsv does not read as a file"
-printf '%s\n' "$text" "$main" | awk -F '\t' -v n="$(printf '%s\n' "$text" | awk 'END { print NR }')" '
-    NR <= n { held[$0]; next }
-    $4 == "withdrawn" && !($0 in held) { print; lost = 1 }
-    END { exit lost }'
+# A row is printed only where each byte of the two tables, with a line's end behind each, came here.
+side='the comparison'
+printf '%s\n' "$text" "$main" | awk -F '\t' -v head=$((${#text} + 1)) -v both=$((${#text} + ${#main} + 2)) '
+    { came += length($0) + 1 }
+    came <= head { held[$0]; next }
+    $4 == "withdrawn" && !($0 in held) { lost = lost $0 "\n" }
+    END { if (came != both) exit 2; printf "%s", lost; exit lost != "" }'
+ended=$?
+[ $ended -le 1 ] || why "awk did not take the two tables whole"
+exit $ended

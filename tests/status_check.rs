@@ -240,10 +240,21 @@ impl World {
         }
     }
 
-    /// Runs the reader's check of the pin and its local checks at `view` under `sh`, with a program
+    /// [`World::doubled`] of the reader's check of the pin and its local checks at `view`.
+    fn answering(&self, view: &str, double: [&str; 3]) -> (Option<i32>, String, String) {
+        let call = ["--ref", view, "0.1.0", &self.pin, "local checks"];
+        self.doubled("release/status.sh", &call, double)
+    }
+
+    /// Runs `script` of the tree under test with `arguments` under `sh`, with a program
     /// ahead of the host's that runs its answer at each call whose words hold what is asked and is the
     /// host's for each other, where `double` is the three. Returns its status and its two streams.
-    fn answering(&self, view: &str, double: [&str; 3]) -> (Option<i32>, String, String) {
+    fn doubled(
+        &self,
+        script: &str,
+        arguments: &[&str],
+        double: [&str; 3],
+    ) -> (Option<i32>, String, String) {
         use std::os::unix::fs::PermissionsExt;
         let [program, asked, answer] = double;
         let programs = TempDir::new();
@@ -257,8 +268,8 @@ impl World {
         let dirs = std::env::var("PATH").expect("a PATH stands");
         let output = command("sh", self.dir.path())
             .env("PATH", format!("{}:{dirs}", programs.path().display()))
-            .arg(tree().join("release/status.sh"))
-            .args(["--ref", view, "0.1.0", &self.pin, "local checks"])
+            .arg(tree().join(script))
+            .args(arguments)
             .output()
             .expect("the shell runs");
         let text = |bytes| String::from_utf8(bytes).expect("the check prints UTF-8");
@@ -554,6 +565,41 @@ fn a_table_that_holds_a_nul_byte_is_compared_with_none() {
         world.sides(&row(&world, main), &row(&world, head));
         let said = "release/status.tsv holds a NUL byte, and the check reads text";
         world.compares_none(side, said);
+    }
+}
+
+/// By hand: the head drops the withdrawn row that `main` as fetched holds, and what compares the two
+/// tables gets the first three lines of the four alone. The check ends at status 2 with one line and
+/// no row, where one that takes the end of its input for the tables' end reads no dropped row and
+/// ends at 0. Several line ends behind the last row, and a table of no byte at either side, are whole
+/// tables: a count that takes the file's bytes for the text's refuses them.
+#[test]
+fn a_comparison_of_a_part_of_the_tables_states_nothing() {
+    let world = World::new();
+    let row = world.release("withdrawn", "issue 7");
+    let withdrawn = format!("{NAMES}\n{row}\n");
+    let current = format!("{NAMES}\n{}\n", world.release("current", "-"));
+    let script = "release/withdrawals.sh";
+    world.sides(&withdrawn, &current);
+    let cut = ["awk", "withdrawn", "head -n 3 | awk \"$@\"; exit"];
+    let said = "withdrawals.sh: at the comparison: awk did not take the two tables whole\n";
+    let end = (Some(2), String::new(), said.to_owned());
+    assert_eq!(world.doubled(script, &[], cut), end);
+    let ends = format!("{withdrawn}\n\n");
+    let lost = format!("{row}\n");
+    for (main, head, status, due) in [
+        (ends.as_str(), "", 1, lost.as_str()),
+        (withdrawn.as_str(), ends.as_str(), 0, ""),
+        ("", ends.as_str(), 0, ""),
+    ] {
+        world.sides(main, head);
+        for printed in world.script(script, "release", &[], status) {
+            assert_eq!(
+                printed,
+                (due.to_owned(), String::new()),
+                "{main:?}, {head:?}"
+            );
+        }
     }
 }
 
