@@ -2601,7 +2601,9 @@ fn no_record(
 /// of the update `id`, told `by` the engine in its words `why`: 1 where the worker that took the
 /// query does not replay it, and 3 where the server refused the query over the update's failed
 /// task, which a worker that ends the task's failures lifts. `ended` is the engine's end of the
-/// update, where it ended it. Each line ends with the act.
+/// update, where it ended it, which `record` hands in and `export` does not hold. The line at
+/// status 1 ends with the act; the one at status 3 names the act ahead of the README's item on an
+/// update that stopped, with which it ends.
 fn unreplayed(id: &str, by: Unserved, why: &str, ended: &str) -> (u8, String) {
     match by {
         Unserved::Answered => {
@@ -4986,10 +4988,10 @@ mod tests {
     /// The two forms by which the engine tells that a worker does not serve an update's history, by
     /// errors written by hand, give `record` and `export` one line each, by hand: the library's
     /// failure of a replay at 1, its control characters escaped, and the server's refusal over a
-    /// failed task at 3, with the engine's end of the update where it ended it. Another failed
-    /// precondition keeps its line. Rejects a line that names no act, one that ends in the engine's
-    /// words, one that sends its reader to a running worker, and a command that tells one form
-    /// alone.
+    /// failed task at 3, each of `record`'s with the engine's end of the update where it ended it.
+    /// Another failed precondition keeps its line. Rejects a line that names no act, one that ends
+    /// in the engine's words, one that sends its reader to a running worker, a `record` that tells
+    /// the engine's end in one form alone, and a command that tells one form alone.
     #[test]
     fn a_history_that_a_worker_does_not_serve_names_the_request_and_the_act() {
         let rpc = |code, message: &str| {
@@ -5031,6 +5033,11 @@ mod tests {
                          2026-12-21T10:00:00.123Z)";
         let told = no_record("u-1", "ns", refused(), &ended);
         assert_eq!(told, (3, Some(line(by_engine))));
+        let closed = format!(
+            r"request u-1: invalid: no record came: the worker that answered does not replay this update's history ([TMPRL1100] Nondeterminism error: no\n\u{{1b}}[2J){by_engine}; {act}"
+        );
+        let told = no_record("u-1", "ns", answered(), &ended);
+        assert_eq!(told, (1, Some(closed)));
         let other = rpc(
             Code::FailedPrecondition,
             "Workflow task is not scheduled yet.",
