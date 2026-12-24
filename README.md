@@ -1699,7 +1699,8 @@ The cases of the allocation's leads:
   started again while the spare span's timer stands, and a retirement behind its duties' installs;
 - an allocation that an earlier build wrote, whose open ask this build lays at its next task;
 - an ask that the file system refuses, whose lead retires: the retirement stands alone;
-- a carried move whose limits or whose duty the first task behind it ends, which is not sent.
+- a carried move whose limits or whose duty the first task behind it ends, which is not sent;
+- a move whose worker is killed ahead of its end: sent again under its id, and one move of its duty.
 
 The cases of the address:
 

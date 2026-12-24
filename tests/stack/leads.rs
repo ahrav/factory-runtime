@@ -10,6 +10,7 @@ use super::allocation::within;
 use super::driver::count;
 use super::refusal::former_version_is_refused;
 use super::replay::{completed_by, EARLIER};
+use super::signals::attempt;
 use super::stopped_holder::{counted, counts, rests};
 use super::turn::{payload, summary};
 use super::*;
@@ -20,6 +21,7 @@ use factory_runtime::update::record::{Summary, WorkState};
 use factory_runtime::workflow::{Allocation, LeadActivities, ALLOCATION_ID, ALLOCATION_QUEUE};
 use serde_json::Value;
 use temporalio_client::WorkflowSignalOptions;
+use temporalio_common::protos::temporal::api::workflowservice::v1::PollWorkflowTaskQueueRequest;
 
 /// The bound of the case, the stack case's bound of the specification of scaling (R9).
 const BOUND: Duration = Duration::from_secs(30);
@@ -99,10 +101,12 @@ fn sent(events: &[HistoryEvent]) -> Vec<(String, u64, String)> {
     sent
 }
 
-/// A made-up duty's summary, `made-<number>`, held by `holder` under `version`, idle and free to
+/// A made-up duty's summary, `made-<number>`, accepted ahead of every real duty and held by
+/// `holder` under `version`, idle and free to
 /// move, whose request's deadline lies `lasts` seconds ahead.
 fn told(number: u64, holder: &str, version: u64, lasts: u64) -> Summary {
     Summary {
+        accepted_at: SystemTime::UNIX_EPOCH,
         closes_by: SystemTime::now() + Duration::from_secs(lasts),
         number: version,
         holder: Some(holder.to_owned()),
@@ -578,4 +582,58 @@ async fn a_carried_move_is_not_sent_where_its_first_task_ends_its_ground() {
         );
         assert_eq!(sent(&case.quiet(until).await), [], "{name}");
     }
+}
+
+/// A move sent again behind an unknown end, read at the target. The tell of a third duty at `ada`
+/// has the allocation move the real one there, whose workflow task the case holds by a poll that
+/// it never answers: the move's activity runs on with no outcome, and there the worker is killed.
+/// The engine ends that attempt at its 15 seconds, and the next worker sends the move again. Its
+/// duty takes one version by it and the target one change. Rejects a driver that drops a move of
+/// unknown end or reads it as refused, and a second sending that is a second transfer.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_move_of_unknown_end_is_sent_again_and_moves_its_duty_once() {
+    let own = request("move-sent-again", 60, 120);
+    let holding = HOLDING.replace("= 3 ]", "= 2 ]");
+    let mut case = Case::new(Some(&own), Some(&holding)).await;
+    let until = Instant::now() + BOUND;
+    case.dir.write("limits.json", LIMITS);
+    case.allocated("change", "limits.json", 0, until).await;
+    case.tell(1, "ada", 1, 3600, until).await;
+    case.tell(2, "kai", 1, 3600, until).await;
+    let mut request = case.duty(HELD, "ada", true);
+    case.accepted(HELD, until).await;
+    case.idle_at(HELD, "ada", 1, until).await;
+    while !rests(&within(until, case.history(HELD)).await) {}
+    drop(case.worker.take());
+    case.answer_as(HELD, "lin", 1, until).await;
+    let mut poll = PollWorkflowTaskQueueRequest::default();
+    poll.namespace.clone_from(&case.namespace);
+    poll.task_queue.get_or_insert_default().name = TASK_QUEUE.to_owned();
+    let mut client = case.client.clone();
+    let task = client.poll_workflow_task_queue(tonic::Request::new(poll));
+    let task = within(until, task).await.expect("a task").into_inner();
+    assert_eq!(task.workflow_execution.expect("its run").workflow_id, HELD);
+    case.tell(3, "ada", 1, 3600, until).await;
+    case.start_worker();
+    let transfer = ActivityDefinition::name(&LeadActivities::transfer);
+    let sending = || within(until, attempt(&case, ALLOCATION_ID, transfer));
+    while sending().await != Some((1, true)) {}
+    drop(case.worker.take());
+    case.start_worker();
+    let scheduled = EventType::ActivityTaskScheduled;
+    case.reached(ALLOCATION_ID, scheduled, 2, until).await;
+    case.dir.write("go", "");
+    case.idle_at(HELD, "kai", 2, until).await;
+    case.answer_as(HELD, "kai", 2, until).await;
+    assert!(request.wait(until).await.success());
+    let own = case.own(HELD, until).await;
+    let versions = own["versions"].as_array().expect("the versions").iter();
+    assert_eq!(versions.filter(|v| v["cause"] == "transfer").count(), 1);
+    assert_eq!(case.dashboard(), format!("{DASHBOARD}{}\n", line(HELD)));
+    let events = within(until, case.history(ALLOCATION_ID)).await;
+    let taken = (HELD.to_owned(), 2, "kai".to_owned());
+    assert_eq!(sent(&events), [taken.clone(), taken]);
+    assert_eq!(count(&events, EventType::ActivityTaskTimedOut), 1);
+    assert_eq!(count(&events, EventType::ActivityTaskCompleted), 1);
 }
