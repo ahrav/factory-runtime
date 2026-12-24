@@ -25,7 +25,8 @@ and `kit deliver` has returned from its distribution, which let its lock go.
 
 A worker stopped where its host refuses it a thread ends at 0. The library's
 stop asks the runtime's pool for one thread, behind the end of the worker's
-polls and of its activities, and panics where it gets none. The worker catches
+polls and of its activities, and panics where it gets none. That order holds for
+`kit worker` as well, whose one worker of the library runs both. The worker catches
 that panic, told by tokio's own words for it, around each run of a worker
 of the library, says it once and in one line, and leaves its text out. Any
 other panic of a run fails that run, at status 1, with the other runs drained.
@@ -56,9 +57,10 @@ the one panic that the library can only raise behind its drain from every
 other. An ignore of SIGXFSZ is one call as well and passes to each command
 that the worker starts, whose write past its own limit would then fail and
 leave it running; a caught signal goes back to its default at a program's
-start, so the runner sets nothing. The handler is the tree's first `unsafe`
-block outside its tests: no dependency of the tree sets a signal's disposition
-by a safe call ahead of a runtime, and adding one for this call was declined.
+start, so the runner sets nothing. The handler is set in an `unsafe` block, as
+the start of a kit's program sets SIGPIPE: no dependency of the tree sets a
+signal's disposition by a safe call ahead of a runtime, and adding one for this
+call was declined.
 
 **What would change it:** a tokio whose builder returns the refusal of a
 thread as an error, or whose refusal reads in other words, which the case

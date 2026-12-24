@@ -33,17 +33,18 @@ static SAID: OnceLock<SyncSender<Said>> = OnceLock::new();
 pub fn take_file_size_signal() {
     extern "C" fn nothing(_: c_int) {}
     extern "C" {
-        fn signal(signal: c_int, handler: extern "C" fn(c_int)) -> usize;
+        // The declaration of the C library, where an action is an address or one of two numbers.
+        fn signal(number: c_int, action: usize) -> usize;
     }
-    // SAFETY: the declaration is the C library's `signal`, whose handler is a function of one
-    // `int` and whose return, the former disposition, is of a pointer's size. The handler is a
-    // function of the program, so it stands for the process's life, and it reads and writes
-    // nothing, so it is safe at any moment at which a signal can interrupt a thread. The call
-    // changes the disposition of this signal alone and is safe from any thread. It has no error
-    // for a signal that exists and can be caught, and one would leave the default in place. In
+    // SAFETY: the action is the address of a function of one `int`, as the C library calls a
+    // handler, and the return is the former action. The handler is a function of the program, so
+    // it stands for the process's life, and it reads and writes nothing, so it is safe at any
+    // moment at which a signal can interrupt a thread. The call changes the disposition of this
+    // signal alone and is safe from any thread. It has no error for a signal that exists and can
+    // be caught, and one would leave the default in place. In
     // the binary it is the first statement of `main`, so the handler stands ahead of the first
     // thread's start and of the first line, and nothing else there sets this signal's disposition.
-    unsafe { signal(Signal::XFSZ.as_raw(), nothing) };
+    unsafe { signal(Signal::XFSZ.as_raw(), nothing as *const () as usize) };
 }
 
 /// Starts the thread that writes the process's lines on its standard error. The worker calls it

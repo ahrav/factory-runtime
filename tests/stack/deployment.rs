@@ -183,6 +183,40 @@ async fn a_worker_killed_inside_an_exercise_leaves_the_update_to_the_next_one() 
     assert_eq!(store.calls(), ["1", "2", "2"]);
 }
 
+/// A worker stopped over an exercise while its host has no process id left waits for the exercise,
+/// reports its end to the engine and ends at status 0. This worker holds its workflow and its
+/// activity on one worker of the SDK, whose stop asks for the refused thread. The case lowers the
+/// worker's own limit inside the exercise, sends SIGTERM and ends the exercise a second later.
+/// Rejects a stop that takes the refused thread for the end of its drain while an activity still
+/// runs: it ends inside that second, or at 0 with the activity open in the history.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_worker_stopped_over_an_exercise_with_no_process_id_left_reports_its_end() {
+    let store = Store::new("kit-stopped-with-no-thread").await;
+    fs::write(store.hold(1), "").expect("hold the exercise");
+    let mut worker = store.worker("kit-worker");
+    store.deliver(1, seconds(20)).await;
+    let first = |store: &Store| store.calls() == ["1"];
+    store.until("the exercise", seconds(20), first).await;
+    threads::may_start(&worker, Some(1));
+    worker.terminate();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let ended = worker.child.try_wait().expect("look at the worker");
+    let said = || store.case.log("kit-worker");
+    assert_eq!(ended, None, "the worker left its exercise: {}", said());
+    fs::remove_file(store.hold(1)).expect("end the hold");
+    let ended = worker.wait(seconds(20)).await;
+    assert_eq!(ended.code(), Some(0), "{}", said());
+    threads::one_line_of_the_refusal(&said());
+    let events = driver::history(&store.case, "factory-runtime.deployment.sample.editor").await;
+    let count = |kind| driver::count(&events, kind);
+    let (started, completed) = (
+        count(EventType::ActivityTaskStarted),
+        count(EventType::ActivityTaskCompleted),
+    );
+    assert_eq!((started, completed), (1, 1), "the exercise's end is lost");
+}
+
 /// Notices past the bound of one history turn the subscription into a further run under the same
 /// id, and a release delivered behind the turn is taken. Rejects a history that grows with the
 /// subscription's age, and a turn that ends the subscription.

@@ -26,18 +26,38 @@ echo \"$(date +%s.%N) $(sed -n 's/^- authority: //p' \"$1\")\" >>applier.started
 exec sh apply.sh \"$@\"
 ";
 
+/// Sets the soft limit of processes and threads of the user (`RLIMIT_NPROC`) for `process` alone:
+/// `Some(1)` lets it start no thread and no process while the user runs more than one, and `None`
+/// gives back the limit this process holds.
+pub(super) fn may_start(process: &Process, soft: Option<u64>) {
+    let own = getrlimit(Resource::Nproc);
+    let limit = Rlimit {
+        current: soft.or(own.current),
+        maximum: own.maximum,
+    };
+    let process = Pid::from_child(&process.child);
+    prlimit(Some(process), Resource::Nproc, limit).expect("set the process's limit");
+}
+
+/// Holds `said`, the lines of a worker stopped under [`may_start`]'s limit of 1, to one line of
+/// the thread refused and no panic's text. Where that limit binds nothing, as for root, which a
+/// program of its own finds that starts one more, it holds them to neither and says so.
+pub(super) fn one_line_of_the_refusal(said: &str) {
+    let probe = ["--nproc=1", "timeout", "5", "true"];
+    let probed = Command::new("prlimit").args(probe).output();
+    let binds = !probed.expect("run prlimit").status.success();
+    if !binds {
+        eprintln!("the worker's limit bound nothing here: status 0 alone was held");
+    }
+    let refused = said.matches("the host refused the worker a thread").count();
+    let panicked = said.contains("panicked at");
+    assert_eq!((refused, panicked), (binds.into(), false), "{said}");
+}
+
 impl Case {
-    /// Sets the soft limit of processes and threads of the user (`RLIMIT_NPROC`) for the case's
-    /// worker process alone: `Some(1)` lets it start no thread and no process while the user
-    /// runs more than one, and `None` gives back the limit this process holds.
+    /// [`may_start`] for the case's worker.
     fn worker_may_start(&self, soft: Option<u64>) {
-        let own = getrlimit(Resource::Nproc);
-        let worker = Pid::from_child(&self.worker.as_ref().expect("a worker").child);
-        let limit = Rlimit {
-            current: soft.or(own.current),
-            maximum: own.maximum,
-        };
-        prlimit(Some(worker), Resource::Nproc, limit).expect("set the worker's limit");
+        may_start(self.worker.as_ref().expect("a worker"), soft);
     }
 
     /// The made applier's notes, one line a start: the moment and the version.
@@ -289,8 +309,8 @@ async fn an_install_that_no_thread_started_runs_no_applier_behind_its_failure() 
 /// `RLIMIT_NPROC` once the worker has said that it serves, and sends SIGTERM. The expected
 /// status is the contract's. Rejects a worker whose stop needs a new thread and panics where the
 /// host refuses one, which ends at 101 behind its line of the stop, and one that catches the panic
-/// and prints its text or a line for each of its rooms. Where the limit binds
-/// nothing, as for root, the worker ends at 0 and the case shows nothing.
+/// and says nothing, prints its text or prints a line for each of its rooms. Where the limit binds
+/// nothing, as for root, the worker ends at 0 and the case says that it shows nothing.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_worker_stopped_while_its_host_has_no_process_id_left_ends_at_status_0() {
@@ -312,9 +332,5 @@ async fn a_worker_stopped_while_its_host_has_no_process_id_left_ends_at_status_0
         Some(0),
         "the worker ended with {ended}: {said}"
     );
-    let refused = said.matches("the host refused the worker a thread").count();
-    assert!(
-        refused <= 1 && !said.contains("panicked at"),
-        "more than one line of the thread refused: {said}"
-    );
+    one_line_of_the_refusal(&said);
 }
