@@ -1123,9 +1123,10 @@ fn the_worker_runs_on_a_copy_of_the_examples_whole_directory() {
 }
 
 /// A copy of the example into a directory inside it is refused ahead of the copy, also where the
-/// example is named by a link to it, and lays nothing there; one into a directory whose name
-/// starts with the example's goes. Rejects a walk that meets its own copy, which lays it again
-/// below itself until a path is too long, and a comparison of the paths' text.
+/// example is named by a link to it or the run's directory by a link that leads into it, and lays
+/// nothing there; one into a directory whose name starts with the example's goes. Rejects a walk
+/// that meets its own copy, which lays it again below itself until a path is too long, and a
+/// comparison of the paths' text.
 #[test]
 fn a_copy_into_the_examples_own_directory_is_refused() {
     let dir = TempDir::new();
@@ -1135,8 +1136,10 @@ fn a_copy_into_the_examples_own_directory_is_refused() {
         fs::create_dir_all(made).expect("a run's directory");
     }
     std::os::unix::fs::symlink(&example, &named).expect("a link to the example");
-    for from in [&example, &named] {
-        let refused = drive::copy_example(from, &inside.join("example"));
+    let through = dir.path().join("through");
+    std::os::unix::fs::symlink(&inside, &through).expect("a link to the run's directory");
+    for (from, to) in [(&example, &inside), (&named, &inside), (&example, &through)] {
+        let refused = drive::copy_example(from, &to.join("example"));
         let why = refused.expect_err("a copy into the example").to_string();
         assert_eq!(why, "the run's directory stands inside the example's");
         let laid = fs::read_dir(&inside).expect("the run's directory").count();
@@ -1147,10 +1150,11 @@ fn a_copy_into_the_examples_own_directory_is_refused() {
 
 /// A relative link that leads out of the example leads to the same place from the run's copy: an
 /// example whose `apply.sh` is the link `../shared/apply.sh` runs from the copy, which stands at
-/// another depth, and prints "applied"; a relative link to a file of the example and one to no
-/// entry stay as they read. Rejects a copy that lays every link as it reads, from which `sh` finds
-/// no applier, and one that lays every link as a whole path, which leads out of the copy to the
-/// file that the caller can edit.
+/// another depth, and prints "applied"; a relative link to a file of the example, one that steps
+/// down into it and back up, and one to no entry stay as they read. Rejects a copy that lays every
+/// link as it reads, from which `sh` finds no applier, one that lays every link as a whole path,
+/// which leads out of the copy to the file that the caller can edit, and one that counts no step
+/// down, which lays such a path for a link that never leaves.
 /// The target `../demo/real.sh` leaves and re-enters the source tree, so `back.sh` must still
 /// resolve to the source's `real.sh` from the copy.
 #[test]
@@ -1174,6 +1178,7 @@ fn a_relative_link_that_leaves_the_example_names_the_same_place_from_the_copy() 
         ("data.txt", "data"),
         ("absent", "nowhere"),
         ("../data.txt", "lib/data"),
+        ("lib/../data.txt", "roundabout"),
     ];
     let left = leaving.iter().map(|(leads, name, _)| (*leads, *name));
     for (leads, name) in left.chain(staying) {
@@ -2811,8 +2816,10 @@ fn an_updates_request_keeps_its_files_in_its_own_directory() {
 
 /// A run's requests are read from its own copy of the example: with the deadlines 20 and 120 s
 /// copied as a run copies them, 30 and 300 s written into the example that the caller named leave
-/// the request at 20 and 120 s, and written into the run's copy they are the request's. Rejects a
-/// request read from the caller's directory, under which an edit during a run changes its updates.
+/// the request at 20 and 120 s, and written into the run's copy they are the request's; a copy
+/// that repeats `change` is refused by the runtime's reader, as the example's own is. Rejects a
+/// request read from the caller's directory, under which an edit during a run changes its updates,
+/// and a copy read by the harness's rewrite alone, which keeps the last of two values.
 #[test]
 fn a_runs_requests_are_read_from_its_copy_of_the_example() {
     let dir = TempDir::new();
@@ -2840,6 +2847,13 @@ fn a_runs_requests_are_read_from_its_copy_of_the_example() {
     write(&named, 20, 120);
     write(&copy, 30, 300);
     assert_eq!(read(), [Some(30), Some(300)], "the copy edited");
+    let text = fs::read_to_string(copy.join("request.json")).expect("the copy's request");
+    let twice = text.replacen("\"change\":", "\"change\":\"another\",\"change\":", 1);
+    assert_ne!(twice, text, "the request names its change");
+    fs::write(copy.join("request.json"), twice).expect("a request that repeats a field");
+    let why = drive::copied_request(&work, "u-1", 0).expect_err("a request the reader refuses");
+    let refused = why.starts_with("the example's request is refused: ") && why.contains("change");
+    assert!(refused, "{why}");
 }
 
 /// The run's copy of an example holds the request itself where the example holds a link at its
@@ -3441,13 +3455,15 @@ fn a_comparison_runs_its_arms_by_turns_and_reports_no_arms_whose_workloads_diffe
 
 /// A figure that the harness's table of names does not hold reads as no figure of it beside its
 /// spreads, where a count reads as not judged: two arms whose lines hold `latency_p59_ms`, of 120
-/// to 124 ms against 100 to 104, get no judgment of it. Rejects one reading for both, under which
-/// a figure misspelled in the lines passes as one that no comparison judges.
+/// to 124 ms against 100 to 104, and `latency_p95`, a name of the table cut short of its unit, get
+/// no judgment of either. Rejects one reading for both, under which a figure misspelled in the
+/// lines passes as one that no comparison judges, and a name read by its beginning.
 #[test]
 fn a_figure_that_the_table_of_names_does_not_hold_reads_so() {
     let dir = TempDir::new();
     let lines = |least: u32| {
-        let line = |n| run_line(1.0, json!({"latency_p59_ms": least + n}));
+        let figures = |n| json!({"latency_p59_ms": least + n, "latency_p95": least + n});
+        let line = |n| run_line(1.0, figures(n));
         (0..5).map(line).collect::<Vec<Option<Value>>>()
     };
     let (head, base) = (
@@ -3458,6 +3474,7 @@ fn a_figure_that_the_table_of_names_does_not_hold_reads_so() {
     let report = reported(&head, &["--base", "0abc", "--base-run", base]).expect("a report");
     let reading = |name: &str| row(&report, name)[11..].join(" ");
     assert_eq!(reading("latency_p59_ms"), "no figure of this harness");
+    assert_eq!(reading("latency_p95"), "no figure of this harness");
     assert_eq!(reading("started"), "not judged");
 }
 
@@ -3745,9 +3762,11 @@ fn bench_sh_removes_no_tree_that_a_comparison_beside_it_laid() {
 /// `./bench.sh --against` prunes no tree while another comparison runs: a holder of the shared
 /// lock that a comparison keeps through its runs leaves v1's tree standing at the fourth
 /// comparison, which says so and runs; with the lock let go, the next comparison prunes it. The
-/// command that `./bench.sh` ends as holds that lock: a stand-in of `check.sh` cannot take it whole.
-/// Rejects a script that prunes a tree under a running comparison, and one that lets its own lock
-/// go ahead of its runs.
+/// command that `./bench.sh` ends as holds that lock, and no longer the one of the laying: a
+/// stand-in of `check.sh` cannot take the first whole, and takes the second. Rejects a script that
+/// prunes a tree under a running comparison, one that lets its own lock go ahead of its runs, and
+/// one that keeps the laying's lock through them, behind which a comparison beside it waits for
+/// the runs' end.
 /// A running comparison protects benchmark trees and their builds from cleanup, even when a tree
 /// lacks `.bench-laid`.
 #[test]
@@ -3757,7 +3776,8 @@ fn bench_sh_removes_no_tree_while_another_comparison_runs() {
     fs::create_dir(at.join("source")).expect("the commits' tree");
     fs::write(at.join("source/Cargo.toml"), "").expect("a file of the tree");
     let asks =
-        "#!/bin/sh\nflock -n \"$STAND_IN/cache/bench.use.lock\" true || : >\"$STAND_IN/kept\"\n";
+        "#!/bin/sh\nflock -n \"$STAND_IN/cache/bench.use.lock\" true || : >\"$STAND_IN/kept\"\n\
+         flock -n \"$STAND_IN/cache/bench.lay.lock\" true && : >\"$STAND_IN/free\"\n";
     stand_in(&at.join("tree"), "check.sh", asks);
     let tree = |digit: u32| trees.join(digit.to_string().repeat(40));
     let against = |digit: u32| {
@@ -3770,6 +3790,7 @@ fn bench_sh_removes_no_tree_while_another_comparison_runs() {
         assert_eq!(against(digit), "", "against v{digit}");
     }
     assert!(at.join("kept").exists(), "the runs hold no lock");
+    assert!(at.join("free").exists(), "the runs hold the laying's lock");
     let lock = fs::File::open(at.join("cache/bench.use.lock")).expect("the lock");
     lock.lock_shared().expect("another comparison's lock");
     let said = "bench.sh: the trees were not pruned: another comparison runs\n";
@@ -4293,20 +4314,24 @@ fn set_time(dir: &Path, seconds: u64) {
 
 /// Each value that `docs/PERFORMANCE.md` states stands on the line that names it, as the
 /// constant the program takes its default from, behind the colon; and the definitions' sentences
-/// state the shipped request's two deadlines, the lead of `load`'s readings and the most that the
-/// idle window's readings start late. Rejects a constant or a shipped deadline changed alone.
+/// state the shipped request's two deadlines, the lead of `load`'s readings, the most that the
+/// idle window's readings start late and how often the watch reads the clocks and the owner looks.
+/// Rejects a constant or a shipped deadline changed alone.
 #[test]
 fn the_definitions_state_the_programs_defaults() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/PERFORMANCE.md");
     let text = fs::read_to_string(path).expect("read the definitions");
     let shipped = Request::read(&common::example("request.json")).expect("the shipped request");
     let (duty, deadline) = (shipped.duty_deadline_seconds(), shipped.deadline_seconds());
-    let lead = drive::LEAD.as_millis();
+    let (lead, look) = (drive::LEAD.as_millis(), drive::CLOCK_LOOK.as_millis());
+    let poll = drive::POLL.as_millis();
     let words = text.split_whitespace().collect::<Vec<&str>>().join(" ");
     for sentence in [
         format!("(the shipped request's {duty} and {deadline} seconds)"),
         format!("in `load` from {lead} ms ahead of the first arrival"),
         format!("which must end within {lead} ms of the instruction's appearance"),
+        format!("against the monotonic clock every {look} ms"),
+        format!("with no wait for its next look each {poll} ms"),
     ] {
         assert!(words.contains(&sentence), "no sentence states {sentence}");
     }
@@ -4327,7 +4352,10 @@ fn the_definitions_state_the_programs_defaults() {
         ("The bound on a late send", format!("{} ms", rules::LATE_MS)),
         (
             "The bound on the clocks' drift",
-            format!("{} ms", rules::CLOCK_MS),
+            format!(
+                "{} ms between two readings of the watch, {look} ms apart",
+                rules::CLOCK_MS
+            ),
         ),
         ("The grace", format!("{} seconds", rules::GRACE_SECONDS)),
         ("The files' tick", format!("{} ms", rules::TICK_MS)),
@@ -4411,12 +4439,19 @@ fn the_program_runs_the_definitions_values_where_the_caller_gives_none() {
 /// interval is 1e20 ns, above the 2^53 ns limit. At 5e9 updates/s, the interval is 0.2 ns. At 1e9
 /// updates/s, a 5 s window requires 5,000,000,000 starts, above the limit of 4,294,967,295. At
 /// 1.2e-7 updates/s, the interval is about 8.33e15 ns, below the 2^53 ns limit. At 1e9 updates/s, a
-/// 4 s window requires 4,000,000,000 starts, below the schedule limit. A
+/// 4 s window requires 4,000,000,000 starts, below the schedule limit. At 1.5e9 updates/s the
+/// interval is two thirds of a nanosecond, which rounds up to a whole one, a billion a second. At 1
+/// update/s a window of 4,294,967,296 s requires one start more than the limit, and one of
+/// 4,294,967,295 s as many as it. A window of 0 s and a rate of 0 or of no finite number are no
+/// values of their options. A
 /// window of the most seconds a duration holds ends past the clocks' range, a fault of the
-/// schedule. A report of as many runs as the machine counts starts its runs one by one, and ends
+/// schedule; one of 7 s starts the lead of 50 ms from now and ends 7 s behind its start, on the
+/// monotonic clock and on the wall clock. A report of as many runs as the machine counts starts its
+/// runs one by one, and ends
 /// with the second, which gives no line; as many an arm are refused. Rejects a schedule that sends
-/// under a rate its line does not name, one that panics over its window, and a run order laid whole
-/// ahead of the first run.
+/// under a rate its line does not name, one that panics over its window, a bound of the interval or
+/// of the count that stands one off, a window whose end on the wall clock leaves the lead out, and
+/// a run order laid whole ahead of the first run.
 #[test]
 fn a_plan_that_the_schedule_cannot_hold_is_refused_and_no_run_order_is_laid_whole() {
     let most = u64::MAX.to_string();
@@ -4436,7 +4471,9 @@ fn a_plan_that_the_schedule_cannot_hold_is_refused_and_no_run_order_is_laid_whol
         // This plan requires 1,844,674,408 updates, and its window ends past the clocks' range.
         ("0.0000000001", most.as_str()),
         ("5000000000", "1"),
+        ("1500000000", "1"),
         ("1000000000", "5"),
+        ("1", "4294967296"),
     ];
     for (rate, seconds) in refused {
         let why = format!("{rate} a second over {seconds} seconds is no schedule the run can hold");
@@ -4444,6 +4481,14 @@ fn a_plan_that_the_schedule_cannot_hold_is_refused_and_no_run_order_is_laid_whol
     }
     assert_eq!(count("0.00000012", "1"), Ok(1));
     assert_eq!(count("1000000000", "4"), Ok(4_000_000_000));
+    assert_eq!(count("1", "4294967295"), Ok(4_294_967_295));
+    for words in [["--seconds", "0"], ["--rate", "0"], ["--rate", "inf"]] {
+        let refusal = format!("{} takes a value of its form, not {}", words[0], words[1]);
+        assert_eq!(
+            program::parse(&words.map(String::from)).err(),
+            Some(refusal)
+        );
+    }
     let arrivals = drive::Arrivals {
         count: 1,
         interval: Duration::from_secs(1),
@@ -4452,6 +4497,17 @@ fn a_plan_that_the_schedule_cannot_hold_is_refused_and_no_run_order_is_laid_whol
     };
     let past = format!("the arrival window of {most} seconds ends past the clocks' range");
     assert_eq!(drive::schedule(&arrivals).err(), Some(Fault(past)));
+    let (seven, lead) = (Duration::from_secs(7), Duration::from_millis(50));
+    #[rustfmt::skip]
+    let held = drive::Arrivals { window: seven, ..arrivals };
+    let (before, wall_before) = (std::time::Instant::now(), SystemTime::now());
+    let (start, ends, window) = drive::schedule(&held).expect("a window of 7 seconds");
+    let (after, wall_after) = (std::time::Instant::now(), SystemTime::now());
+    assert!(before + lead <= start && start <= after + lead);
+    let led = wall_before + lead <= window.start && window.start <= wall_after + lead;
+    assert!(led, "the window starts at {:?}", window.start);
+    assert_eq!(ends - start, seven);
+    assert_eq!(window.end.duration_since(window.start).ok(), Some(seven));
     let dir = TempDir::new();
     let head = arm(&dir, "head", &[run_line(1.0, json!({}))]);
     let why = reported(&head, &["--runs", &most]).expect_err("a second run with no line");
@@ -4607,25 +4663,35 @@ async fn five_updates_at_once_complete_with_their_lines_once() {
     assert_eq!(drive::survivor(), None);
 }
 
-/// An idle run of 2 seconds on the stack has its line: its one update started and completed, and
-/// the CPU time over the window and the peak memory of each of the three groups, six figures, each
-/// a number and each peak above 0. A run that the host's stall made invalid is no verdict and runs
-/// again, by [`judged`]. Rejects an idle driver that never ends its hold of the owner,
-/// under which the update fails at its deadline, and one that reads its groups to no end.
+/// An idle run of 2 seconds on the stack has its line: its one update started and completed, its
+/// two deadlines the window's 2 s behind the shipped request's 20 and 120 s, and the CPU time over
+/// the window and the peak memory of each of the three groups, six figures, each a number and each
+/// peak above 0. The owner's answer, the first signal of the update's history, goes no earlier than
+/// 1.98 s behind the scheduling of the last activity ahead of it, the assignment that lays the
+/// instruction: the window's 2 s from the instruction's appearance, less the files' tick of 20 ms,
+/// by which a file's change time can stand ahead of the clock. A run that the host's stall made
+/// invalid is no verdict and runs again, by [`judged`]. Rejects an idle driver that never ends its
+/// hold of the owner, under which the update fails at its deadline, one that reads its groups to
+/// no end, one whose window is shorter than its line names, and one that lays its update with the
+/// example's deadlines.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn an_idle_run_reads_its_three_groups_over_its_window() {
+    use temporalio_common::protos::temporal::api::enums::v1::EventType;
     let _one_at_a_time = ON_THE_STACK.lock().await;
     let stack = &meter::Stack::from_env().unwrap_or_else(|fault| panic!("{fault}"));
     let shipped = &common::example("");
     let idle = |namespace: String| async move {
         drive::idle(&namespace, shipped, 2, stack, json!({})).await
     };
-    let (ran, _) = judged("idle", |fault| fault.ends_with("the run is invalid"), idle).await;
+    let (ran, namespace) =
+        judged("idle", |fault| fault.ends_with("the run is invalid"), idle).await;
     let line = ran.unwrap_or_else(|fault| panic!("{fault}"));
     let line: Value = serde_json::from_str(&line).expect("the line is JSON");
     let counts = json!({"started": 1, "completed": 1, "failed": 0, "timed_out": 0});
     assert_eq!(line["counts"], counts);
+    let deadlines = json!({"duty_deadline_s": 22, "deadline_s": 122});
+    assert_eq!(line["parameters"], deadlines);
     let figures = line["figures"].as_object().expect("the figures");
     assert_eq!(figures.len(), 6, "{line}");
     for group in ["worker", "server", "database"] {
@@ -4633,6 +4699,36 @@ async fn an_idle_run_reads_its_three_groups_over_its_window() {
         assert!(figure("idle_cpu_s").is_some(), "{line}");
         assert!(figure("peak_mib").is_some_and(|mib| mib > 0.0), "{line}");
     }
+    let mut target = Target::from_env().unwrap_or_else(|e| panic!("{e}"));
+    target.namespace = namespace;
+    let client = &target.connect().await.expect("a client");
+    let answers = stamps(client, "idle", EventType::WorkflowExecutionSignaled).await;
+    let answer = *answers.first().expect("the owner's answer");
+    let scheduled = stamps(client, "idle", EventType::ActivityTaskScheduled).await;
+    let assignment = scheduled.iter().rfind(|at| **at <= answer);
+    let held = answer.duration_since(*assignment.expect("an activity ahead of the answer"));
+    let held = held.expect("the answer behind it");
+    assert!(
+        held >= Duration::from_millis(1_980),
+        "the answer went {held:?} behind the assignment's scheduling"
+    );
+}
+
+/// The moments, on the server's clock, of the events of the type `kind` in the history of the
+/// update `id`, in the history's order.
+async fn stamps(
+    client: &temporalio_client::Client,
+    id: &str,
+    kind: temporalio_common::protos::temporal::api::enums::v1::EventType,
+) -> Vec<SystemTime> {
+    use factory_runtime::workflow::TargetUpdate;
+    let handle = client.get_workflow_handle::<TargetUpdate>(id);
+    let options = temporalio_client::WorkflowFetchHistoryOptions::default();
+    let events = handle.fetch_history(options).into_events().await;
+    (events.expect("the update's history").iter())
+        .filter(|event| event.event_type() == kind)
+        .filter_map(|event| SystemTime::try_from(event.event_time?).ok())
+        .collect()
 }
 
 /// A request that names no `owner` and `successor` ends the run with the fault that names its
@@ -4789,8 +4885,6 @@ where
 /// line, and the moment of each update's answer on the server's clock, the signal its history
 /// records, in the order of the arrivals.
 async fn recovery_on_the_stack(tag: &str, example: &Path) -> (Value, Vec<SystemTime>) {
-    use factory_runtime::workflow::TargetUpdate;
-    use temporalio_client::WorkflowFetchHistoryOptions;
     use temporalio_common::protos::temporal::api::enums::v1::EventType;
     let mut target = Target::from_env().unwrap_or_else(|e| panic!("{e}"));
     let words = ["--scenario", "recovery"].map(String::from);
@@ -4808,13 +4902,8 @@ async fn recovery_on_the_stack(tag: &str, example: &Path) -> (Value, Vec<SystemT
     let client = target.connect().await.expect("a client");
     let mut answers = Vec::new();
     for k in 1..=arrivals.count {
-        let handle = client.get_workflow_handle::<TargetUpdate>(format!("u-{k}"));
-        let options = WorkflowFetchHistoryOptions::default();
-        let events = handle.fetch_history(options).into_events().await;
-        let signaled = (events.expect("the update's history").iter())
-            .filter(|event| event.event_type() == EventType::WorkflowExecutionSignaled)
-            .filter_map(|event| SystemTime::try_from(event.event_time?).ok())
-            .next_back();
+        let signals = EventType::WorkflowExecutionSignaled;
+        let signaled = stamps(&client, &format!("u-{k}"), signals).await.pop();
         answers.push(signaled.expect("an answer in the update's history"));
     }
     (line, answers)
