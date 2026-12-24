@@ -1251,8 +1251,12 @@ what a checkpoint carries, each line, and what a safe pause is.
    each build that is to run beside another its commit.
    The runtime promises to replay an update's history only on the build that wrote it,
    and the build id keeps no update to one build: the engine hands a task to whichever worker
-   polls. So start no request, wait until `updates` lists none and the engine shows no open update
-   (item 7), stop every worker of the namespace, and then start the other build's. The namespace's
+   polls. So start no request from any client of the namespace, and wait until `updates` lists none
+   and the engine shows no open update (item 7). Both lists trail a start, so an empty one is no
+   proof: look up each id that was sent, also one whose start the server did not confirm, and go on
+   once each has ended. Then stop every worker of the namespace, keep each from being started again,
+   and start the other build's once the process of each has ended (item 2); "The order of a move" in
+   [docs/UPGRADING.md](docs/UPGRADING.md) gives each step. The namespace's
    allocation stays open across the change, and the other build's workers serve it where that build
    holds one ("The allocation"). `record` and `export` of an ended update
    replay its history as well: take the ones you need ahead of that stop.
@@ -1292,7 +1296,8 @@ what a checkpoint carries, each line, and what a safe pause is.
    - its history, in pages: `GET .../workflows/<id>/history`, and where an answer holds a
      `nextPageToken`, the same call with that parameter gives the next page;
    - the workflows that run, the allocation among them: `GET .../workflows` with the `query`
-     `ExecutionStatus="Running"`;
+     `ExecutionStatus="Running"`; this list trails a start, so look up one update by its id, with the
+     first call here;
    - the workers that polled one part of the updates' queue, each with its identity, its last poll and
      its build id: `GET .../task-queues/factory-runtime-target-update`;
    - a termination and a cancel request, which end an update as item 6 has it and each answer `{}`:
