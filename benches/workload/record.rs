@@ -3,7 +3,8 @@
 
 use std::fmt;
 use std::fs;
-use std::path::PathBuf;
+use std::io;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use factory_runtime::update::{Outcome, UpdateResult};
@@ -107,25 +108,46 @@ struct Read<'a> {
     completed_tasks: &'a [SystemTime],
 }
 
-/// How each update ended, by the files: every update started has its one result, naming its
-/// request, and every `completed` one has its line exactly once in its target. A failed or
-/// timed-out update's target is asked nothing.
+/// The metadata of the entry at the name `path` itself, no link followed: an error of another kind
+/// than "not found" where the entry is no regular file, and "not found" only where none stands.
+pub fn plain(path: &Path) -> io::Result<fs::Metadata> {
+    let metadata = fs::symlink_metadata(path)?;
+    match metadata.is_file() {
+        true => Ok(metadata),
+        false => Err(io::Error::other("it is no regular file")),
+    }
+}
+
+/// The fault of an update whose history gives no times, by `drive::times`.
+pub fn untimed(id: &str) -> Fault {
+    Fault(format!(
+        "update {id}: its history gives no times: its acceptance, a workflow task or its reply's \
+         completion has none"
+    ))
+}
+
+/// How each update ended, by the files, each read only where the entry at its name is itself a
+/// regular file: every update started has its one result, naming its request, and every
+/// `completed` one has its line exactly once in its target. A failed or timed-out update's target
+/// is asked nothing.
 pub fn oracle(updates: &[Update]) -> Result<Vec<Outcome>, Fault> {
     updates
         .iter()
         .map(|update| {
             let fault = |what: String| Fault(format!("update {}: {what}", update.id));
             let path = &update.result;
-            let result = match UpdateResult::read(path) {
-                Ok(result) => result,
-                Err(_) if !path.exists() => return Err(fault("no result".into())),
-                Err(e) => return Err(fault(format!("its result does not read: {e}"))),
-            };
+            let unread = |e: String| fault(format!("its result does not read: {e}"));
+            plain(path).map_err(|e| match e.kind() {
+                io::ErrorKind::NotFound => fault("no result".into()),
+                _ => unread(e.to_string()),
+            })?;
+            let result = UpdateResult::read(path).map_err(|e| unread(e.to_string()))?;
             if result.id != update.id {
                 return Err(fault(format!("its result names {}", result.id)));
             }
             if result.outcome == Outcome::Completed {
-                let text = fs::read_to_string(&update.target)
+                let text = plain(&update.target)
+                    .and_then(|_| fs::read_to_string(&update.target))
                     .map_err(|e| fault(format!("its target does not read: {e}")))?;
                 let held = text.lines().filter(|line| *line == update.line).count();
                 if held != 1 {
@@ -160,13 +182,7 @@ pub fn accepted_late(
     let mut accepted = Vec::new();
     for update in updates {
         let times = update.times.as_ref();
-        let unread = || {
-            Fault(format!(
-                "update {}: no acceptance in its history",
-                update.id
-            ))
-        };
-        let at = times.ok_or_else(unread)?.accepted;
+        let at = times.ok_or_else(|| untimed(&update.id))?.accepted;
         accepted.push(at.duration_since(start).unwrap_or_default());
     }
     match first_late(&accepted, interval, bound) {
@@ -182,21 +198,20 @@ pub fn accepted_late(
 }
 
 /// The run's line of JSON, or the fault that leaves it with no figure. Each update's result must
-/// appear at or behind its acceptance and at or ahead of its reply's completion, as one clock
-/// records them; else the times are no update's.
+/// appear at or behind its acceptance and at or ahead of its reply's completion, and its first
+/// workflow task start between the two, as one clock records them; else the times are no update's.
 pub fn line(run: &Run) -> Result<String, Fault> {
     let outcomes = oracle(&run.updates)?;
     let mut read = Vec::new();
     for update in &run.updates {
         let id = &update.id;
-        let found = update.times.as_ref().and_then(|t| {
-            Some(Read {
-                accepted: t.accepted,
-                first_task: t.tasks.first().copied()?,
-                replied: t.replied?,
-                appeared: SystemTime::UNIX_EPOCH,
-                completed_tasks: &t.completed_tasks,
-            })
+        let t = update.times.as_ref().ok_or_else(|| untimed(id))?;
+        let found = t.tasks.first().zip(t.replied).map(|(first, replied)| Read {
+            accepted: t.accepted,
+            first_task: *first,
+            replied,
+            appeared: SystemTime::UNIX_EPOCH,
+            completed_tasks: &t.completed_tasks,
         });
         let no_reply = || Fault(format!("update {id}: no reply in its history"));
         let mut found = found.ok_or_else(no_reply)?;
@@ -207,6 +222,9 @@ pub fn line(run: &Run) -> Result<String, Fault> {
                 "update {id}: its result appeared outside its history, ahead of its acceptance \
                  or behind its reply"
             )));
+        }
+        if found.first_task < found.accepted || found.first_task > found.replied {
+            return Err(Fault(format!("update {id}: its times stand reversed")));
         }
         if !in_grace(found.appeared, found.accepted, update.deadline) {
             return Err(Fault(format!(
@@ -285,7 +303,7 @@ pub fn line(run: &Run) -> Result<String, Fault> {
                 }
                 // A result that appeared ahead of the kill is of no update open at it. The kill is
                 // the later of its two readings of the clock itself, and the result is read on the
-                // files' coarse one, so one of the kill's own moment can stand up to a tick ahead.
+                // files' coarse one, so one of the kill's own moment can stand under two ticks ahead.
                 if read[at].appeared + Duration::from_millis(TICK_MS) < *kill {
                     let fault =
                         format!("update {id}: open at the kill, its result appeared ahead of it");

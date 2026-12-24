@@ -83,6 +83,12 @@ const DRIVER: &str = "allocation-driver";
 /// `limit.numPendingActivities.error`, and would fail it at every try.
 const AT_ONCE: usize = 1_000;
 
+/// A working value: the most bytes of names and paths in the inputs of what one task begins, whose
+/// first item begins whatever its size. The pinned server takes no message above 4 MiB, the default
+/// of its gRPC library, and ends a run whose completion it refuses for its size. The fixed words of
+/// [`AT_ONCE`] items add under 1 MiB, and a read-out that travels beside them 1 MiB more.
+const BYTES_AT_ONCE: usize = 1024 * 1024;
+
 /// A working value: the most bytes of a carried record that a turn hands on. The pinned server
 /// ends a run whose turn carries more than 2 MiB (2,097,152 bytes), so a run whose record is
 /// larger than this goes on in its own history.
@@ -255,8 +261,23 @@ fn start<'a>(
 /// since its wake decides nothing and the task behind it starts the one then named, and a later one
 /// is cancelled for it. The ask of a retired lead that is still tried is cancelled, and the
 /// retirement begins once that ask has ended, so no ask is laid behind a retirement. An activity past
-/// [`AT_ONCE`] waits for an end, whose task names it again.
-fn plan(standing: &[&Open], named: Vec<Open>) -> (Vec<Open>, Vec<Open>) {
+/// [`AT_ONCE`] waits for an end, whose task names it again. So does one past [`BYTES_AT_ONCE`],
+/// which counts what this task begins alone: the next task, by an end of those begun, a signal or
+/// the timer, begins more, also where those are tried again. Moves go ahead of layings, so no laying
+/// holds a move back.
+fn plan(standing: &[&Open], mut named: Vec<Open>) -> (Vec<Open>, Vec<Open>) {
+    named.sort_by_key(|item| matches!(item, Open::Lay { .. }));
+    let size = |item: &Open| match item {
+        Open::Lay {
+            scope,
+            responsibility,
+            file,
+            ..
+        } => scope.len() + responsibility.len() + file.as_os_str().len(),
+        Open::Move(change) => change.request.len() + change.from.len() + change.to.len(),
+        Open::Timer { .. } => 0,
+    };
+    let mut bytes = 0;
     let (mut begins, mut cancels) = (Vec::new(), Vec::new());
     let activity = |item: &&Open| !matches!(item, Open::Timer { .. });
     let running = standing.iter().copied().filter(activity).count();
@@ -274,8 +295,10 @@ fn plan(standing: &[&Open], named: Vec<Open>) -> (Vec<Open>, Vec<Open>) {
             _ => false,
         };
         let ahead = standing.iter().find(yields).map(|s| (*s).clone());
-        let full = running + begins.iter().filter(activity).count() >= AT_ONCE;
+        let full = running + begins.iter().filter(activity).count() >= AT_ONCE
+            || (bytes > 0 && bytes + size(&item) > BYTES_AT_ONCE);
         if matches!(item, Open::Timer { .. }) || (ahead.is_none() && !full) {
+            bytes += size(&item);
             begins.push(item);
         }
         cancels.extend(ahead);
@@ -515,21 +538,24 @@ mod tests {
     /// and a later one gives way to it. A move that runs is not begun again. A retirement waits
     /// while its own lead's ask still runs, which is cancelled, and another lead's ask runs on.
     /// Of 1,500 moves the first 1,000 begin, and with those running and 10 of them ended, 10
-    /// more; the timer begins past the bound. Rejects an ask laid behind its retirement, a second
-    /// timer, an activity started twice, and a task whose activities pass the server's 2,000,
-    /// which fails at every try.
+    /// more; the timer begins past the bound. Of 25 asks of a 180,000-letter scope, some 4.5 MB,
+    /// 5 begin behind the move named after them, and 5 more where those are tried again; an ask
+    /// past the bound of bytes begins alone. Rejects an ask laid behind its retirement, a second timer,
+    /// an activity started twice, and a task whose activities pass the server's 2,000 or its 4 MiB
+    /// a message, which fails at every try or ends the run.
     #[test]
     fn a_task_begins_what_is_named_inside_its_bounds() {
         let timer = |seconds| Open::Timer {
             due: std::time::UNIX_EPOCH + Duration::from_secs(seconds),
         };
-        let lay = |number, retire| Open::Lay {
-            scope: "reports".to_owned(),
+        let ask = |scope: String, number, retire| Open::Lay {
+            scope,
             responsibility: "board".to_owned(),
             number,
             retire,
             file: format!("/leads/{number}/{retire}").into(),
         };
+        let lay = |number, retire| ask("reports".to_owned(), number, retire);
         let moved = |number: usize| {
             Open::Move(crate::allocation::Move {
                 request: format!("d-{number}"),
@@ -572,6 +598,17 @@ mod tests {
         let named = [vec![timer(5)], all[10..].to_vec()].concat();
         let more = [vec![timer(5)], all[1_000..1_010].to_vec()].concat();
         assert_eq!(plan(&runs, named), (more, none()));
+
+        // Held with no print of the two sides, since each ask's scope is 180,000 letters.
+        let asks: Vec<Open> = (1..=25)
+            .map(|n| ask("s".repeat(180_000), n, false))
+            .collect();
+        let named = [&asks[..], &[moved(1)]].concat();
+        assert!(plan(&[], named).0 == [&[moved(1)], &asks[..5]].concat());
+        let refused: Vec<&Open> = asks[..5].iter().collect();
+        assert!(plan(&refused, asks.clone()).0 == asks[5..10]);
+        let wide = [ask("s".repeat(1_200_000), 1, false), lay(2, false)];
+        assert!(plan(&[], wide.to_vec()).0 == wide[..1]);
     }
 
     /// How a run starts, by hand: a first run with no input from the empty record; one that

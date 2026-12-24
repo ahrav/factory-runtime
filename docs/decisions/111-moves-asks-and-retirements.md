@@ -24,10 +24,13 @@ lays the same bytes. A file that stands with those bytes counts as laid, which a
 laying twice relies on; other bytes end it for good. The two files take the modes that the worker's
 umask leaves: the lead's entry keeps no limits' file whose bits it could lend. An ask that is still
 tried as its lead retires is cancelled, and the retirement is laid once the ask has ended, so no
-ask appears behind it.
+ask appears behind it but by a try that outlasts a turn of the history, and a lead's directory that
+holds `retire.md` is a retired lead's, whatever else stands in it or comes to stand in it.
 
 At most 1,000 items run at once, half of the 2,000 pending activities past which the pinned server
-fails a workflow task at every try; the record names the others again at each end. A run's first
+fails a workflow task at every try; the record names the others again at each end. One task begins at
+most 1 MiB of their names and paths, moves ahead of layings, since the server takes no message above
+4 MiB and ends a run whose completion it refuses for its size; the next task begins more. A run's first
 task reads the record at its own time, with its events, ahead of any start, so a carried move whose
 limits or whose duty has gone since the turn is not sent.
 
@@ -58,9 +61,9 @@ unbounded length stands on the record as refused.
 nothing; and a retirement stands behind the install of each duty that a landed move took off the
 lead and that still names the move's target, because the move settles on the summary that reads
 `held`, and never on the transfer's own end. A moved duty that closes, that the record drops, or that
-its own deadline hands to another holder above the move's version holds no retirement (point 13):
-until that handoff's install returns the target still admits the retired lead's version, while its
-name holds none that stands and its answer counts for nothing.
+its own deadline has handed on above the move's version holds no retirement (point 13): until that
+handoff's install returns the target of that duty's update admits the retired lead's version, while
+its name holds none that stands and its answer counts for nothing.
 
 **What would change it:** a caller of the command's match outside the binary, which moves it into
 the library; an adapter that runs as another user than one whom the umask admits; or a time for an

@@ -12,6 +12,7 @@ pub mod meter;
 pub mod record;
 pub mod rules;
 
+use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
@@ -96,8 +97,11 @@ pub fn parse(args: &[String]) -> Result<Options, String> {
             }
             "--runs" => options.runs = value.parse().ok().filter(|r| *r > 0).ok_or_else(bad)?,
             "--example" => options.example = Some(PathBuf::from(value)),
-            "--base" => options.base = Some(value.clone()),
-            "--base-run" => options.base_run = Some(PathBuf::from(value)),
+            "--base" if options.base.is_none() => options.base = Some(value.clone()),
+            "--base-run" if options.base_run.is_none() => {
+                options.base_run = Some(PathBuf::from(value))
+            }
+            "--base" | "--base-run" => return Err(format!("{flag} stands twice")),
             _ => return Err(format!("{flag} is no option")),
         }
     }
@@ -110,14 +114,19 @@ pub fn parse(args: &[String]) -> Result<Options, String> {
     Ok(options)
 }
 
+/// The arguments `args` as text, or the refusal of one that is no UTF-8.
+pub fn words(args: impl Iterator<Item = OsString>) -> Result<Vec<String>, String> {
+    let refused = |_| "an argument is no UTF-8".to_owned();
+    args.map(|arg| arg.into_string().map_err(refused)).collect()
+}
+
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let (child, args) = match args.split_first() {
-        Some((first, rest)) if first == "run" => (true, rest),
-        _ => (false, &args[..]),
-    };
-    let options = match parse(args) {
-        Ok(options) => options,
+    let read = words(std::env::args_os().skip(1)).and_then(|args| match args.split_first() {
+        Some((first, rest)) if first == "run" => Ok((true, parse(rest)?)),
+        _ => Ok((false, parse(&args)?)),
+    });
+    let (child, options) = match read {
+        Ok(read) => read,
         Err(message) => {
             eprintln!("workload: {message}\n{USAGE}");
             return ExitCode::from(2);
@@ -131,12 +140,14 @@ fn main() -> ExitCode {
 }
 
 /// The arrivals of `rate` a second over `seconds`, each answered `answer_ms` behind its
-/// instruction; a window with no arrival is refused.
+/// instruction. The schedule accepts intervals of at least 1 nanosecond and less than 2^53
+/// nanoseconds (about 104 days) and counts up to `u32::MAX`.
 fn arrivals(rate: f64, seconds: u64, answer_ms: u64) -> Result<drive::Arrivals, Fault> {
     let count = rules::arrivals(rate, seconds);
-    if count == 0 {
-        let refused = format!("{rate} a second over {seconds} seconds starts no update");
-        return Err(Fault(refused));
+    if !(1.0..(1_u64 << 53) as f64).contains(&(1e9 / rate)) || count > u64::from(u32::MAX) {
+        return Err(Fault(format!(
+            "{rate} a second over {seconds} seconds is no schedule the run can hold"
+        )));
     }
     Ok(drive::Arrivals {
         count,
@@ -300,38 +311,42 @@ fn report(options: &Options) -> ExitCode {
 /// the report's text, or the comparison's where a base arm is given. A run with no line leaves
 /// no text, and so do two arms whose workloads differ.
 pub fn reported(head: &Path, options: &Options) -> Result<String, String> {
-    // The arm that goes first changes from pair to pair.
-    let order: Vec<(Arm, &Path)> = match &options.base_run {
-        Some(base) => (0..options.runs)
-            .flat_map(|pair| match pair % 2 {
-                0 => [(Arm::Head, head), (Arm::Base, base.as_path())],
-                _ => [(Arm::Base, base.as_path()), (Arm::Head, head)],
-            })
-            .collect(),
-        None => vec![(Arm::Head, head); options.runs],
-    };
+    let arms = 1 + usize::from(options.base_run.is_some());
+    let of = (options.runs.checked_mul(arms))
+        .ok_or_else(|| format!("{} runs an arm are past the command's count", options.runs))?;
     let mut lines: Vec<(Arm, Value)> = Vec::new();
-    for (at, (arm, program)) in order.iter().enumerate() {
-        let (number, of, name) = (at + 1, order.len(), arm.name());
+    for at in 0..of {
+        // The arm that goes first changes from pair to pair.
+        let (arm, program) = match &options.base_run {
+            Some(base) if matches!(at % 4, 1 | 2) => (Arm::Base, base.as_path()),
+            _ => (Arm::Head, head),
+        };
+        let (number, name) = (at + 1, arm.name());
         eprintln!("workload: run {number} of {of}, {name}");
         let first = lines.first().map(|(_, line)| line);
         let line = run_arm(program, options, first).map_err(|why| {
             format!("run {number} of {of} ({name}) gave no line: {why}; no figure is printed")
         })?;
-        lines.push((*arm, line));
+        let differs = first.is_some_and(|first| !comparable(&line, first));
+        lines.push((arm, line));
+        if differs {
+            break;
+        }
     }
     let first = &lines[0].1;
     if let Some((arm, differs)) = lines.iter().find(|(_, line)| !comparable(line, first)) {
         return Err(format!(
-            "the arms' workloads differ ({} runs {} {} with {}, against {} {} with {}); \
-             no figure is compared",
+            "the arms' workloads differ ({} runs {} {} with {} and starts {} updates, against {} {} \
+             with {} and {}); no figure is compared",
             arm.name(),
             differs["workload"],
             differs["scenario"],
             differs["parameters"],
+            differs["counts"]["started"],
             first["workload"],
             first["scenario"],
-            first["parameters"]
+            first["parameters"],
+            first["counts"]["started"]
         ));
     }
     let mut text = format!(
@@ -348,7 +363,8 @@ pub fn reported(head: &Path, options: &Options) -> Result<String, String> {
                 "{} runs an arm by turns on one stack: the head first in the odd pairs, the base \
                  first in the even ones. A judged figure reads slower or faster where each arm \
                  has {} runs or more, the arms' ranges do not overlap and the medians differ by \
-                 more than {} of the base arm's median; else inconclusive.",
+                 more than {} of the base arm's median, a difference within a billionth of the \
+                 greater median standing at it; else inconclusive.",
                 options.runs,
                 rules::RUNS,
                 rules::THRESHOLD
@@ -371,7 +387,7 @@ pub fn reported(head: &Path, options: &Options) -> Result<String, String> {
 
 /// Writes each count and figure of the lines with its least, median and greatest for each arm,
 /// over the arm's runs that hold it and with their count where a run holds none, and, behind two
-/// arms, its reading.
+/// arms, its reading; a name that [`rules::names`] does not hold is no figure of the harness.
 fn table(text: &mut String, arms: &[Arm], lines: &[(Arm, Value)]) {
     let cell = |text: String| format!("  {text:>30}");
     let heads: Vec<String> = arms
@@ -381,7 +397,7 @@ fn table(text: &mut String, arms: &[Arm], lines: &[(Arm, Value)]) {
     let compared = arms.len() > 1;
     let reading = if compared { "  reading" } else { "" };
     let _ = writeln!(text, "{:<34}{}{reading}", "figure", heads.join(""));
-    let first = &lines[0].1;
+    let (first, known) = (&lines[0].1, rules::names());
     for section in ["counts", "figures"] {
         let Some(held) = first[section].as_object() else {
             continue;
@@ -412,7 +428,10 @@ fn table(text: &mut String, arms: &[Arm], lines: &[(Arm, Value)]) {
                 .collect();
             let reading = match (compared, worse(name)) {
                 (false, _) => String::new(),
-                (true, None) => "  not judged".into(),
+                (true, None) if known.iter().any(|(known, _)| known == name) => {
+                    "  not judged".into()
+                }
+                (true, None) => "  no figure of this harness".into(),
                 (true, Some(side)) => {
                     let (head, base) = (values(Arm::Head), values(Arm::Base));
                     let short = head.iter().chain(&base).any(Option::is_none);
@@ -479,7 +498,9 @@ fn commits(options: &Options) -> String {
     };
     let changes = git(&["status", "--porcelain", "--untracked-files=no"]);
     let head = match (git(&["rev-parse", "HEAD"]), changes) {
-        (Some(commit), Some(changes)) if changes.is_empty() => format!("commit {commit}, clean"),
+        (Some(commit), Some(changes)) if changes.is_empty() => {
+            format!("commit {commit}, its tracked files as committed")
+        }
         (Some(commit), Some(_)) => format!("commit {commit} with changes to its tracked files"),
         _ => "an unknown commit".into(),
     };
