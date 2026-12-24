@@ -27,7 +27,7 @@ fn beside(case: &Case, id: &str) -> String {
 /// Whether the case's namespace holds an update of `id`.
 async fn known(case: &Case, id: &str) -> bool {
     case.client
-        .get_workflow_handle::<DashboardUpdate>(id)
+        .get_workflow_handle::<TargetUpdate>(id)
         .describe(WorkflowDescribeOptions::default())
         .await
         .is_ok()
@@ -236,7 +236,7 @@ async fn a_hold_that_an_ended_update_left_is_named_until_it_is_removed() {
         .reason("the case ends the update from outside")
         .build();
     case.client
-        .get_workflow_handle::<DashboardUpdate>(first)
+        .get_workflow_handle::<TargetUpdate>(first)
         .terminate(ended)
         .await
         .expect("end the update from outside");
