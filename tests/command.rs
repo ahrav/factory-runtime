@@ -1187,7 +1187,8 @@ fn run_at(address: &str, args: &[&str]) -> Output {
 }
 
 /// A local address where nothing listens: port 1, below the range from which the system gives a
-/// listener a free port. A port that a case binds and drops can go to another case's listener.
+/// listener a free port, and where the cases take it that no program of the host listens. A port
+/// that a case binds and drops can go to another case's listener.
 fn nothing_listens() -> std::net::SocketAddr {
     ([127, 0, 0, 1], 1).into()
 }
