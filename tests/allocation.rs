@@ -38,6 +38,7 @@
 //!
 //! Group 5, what stands, is the duty's own tests, which this file leaves as they are.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -1666,20 +1667,31 @@ fn the_carried_form_of_version_0_is_the_file_of_the_tree() {
 }
 
 /// Group 4: two records that differ in one member alone are unequal, for each member that the
-/// carried form names: the world of the read-out against the same with that member as the empty
-/// record has it. A member that the form gains later fails the case until the world holds it.
-/// Rejects an equality, written by hand, that leaves a member out.
+/// carried form names: the world of the read-out read back from its form, against the same form
+/// with that member as the empty record has it. The members are those that the form's own reader
+/// lists, so one that the form gains later fails the case until the world holds it. Rejects an
+/// equality, written by hand, that leaves a member out, also where it compares the view.
 #[test]
 fn records_that_differ_in_one_member_are_unequal() {
-    let (world, empty) = (read_world(), Record::default().carry());
-    let form = world.carry();
+    let (form, empty) = (read_world().carry(), Record::default().carry());
+    let read = |form: &serde_json::Value| Record::carried(form.to_string().as_bytes());
+    let world = read(&form).expect("the form reads");
+    let mut more = form.clone();
+    more["record"]["more"] = 1.into();
+    let refusal = read(&more).expect_err("a refusal");
+    let (_, listed) = refusal.split_once("expected one of").expect("the members");
+    let listed: BTreeSet<&str> = listed.split('`').skip(1).step_by(2).collect();
     let members = form["record"].as_object().expect("the members by name");
+    assert_eq!(
+        members.keys().map(String::as_str).collect::<BTreeSet<_>>(),
+        listed
+    );
     for (member, value) in members {
         let other = &empty["record"][member];
         assert_ne!(value, other, "the world holds nothing under {member}");
         let mut changed = form.clone();
         changed["record"][member] = other.clone();
-        let changed = Record::carried(changed.to_string().as_bytes()).expect("the form reads");
+        let changed = read(&changed).expect("the form reads");
         assert_ne!(changed, world, "{member}");
     }
 }
