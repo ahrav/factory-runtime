@@ -1328,9 +1328,10 @@ fn the_worker_starts_with_no_library_path() {
     let ran = drive::worker_command(&worker, dir.path(), "the-run").status();
     assert!(ran.expect("the stand-in starts").success());
     let seen = fs::read_to_string(dir.path().join("seen")).expect("what it saw");
-    let names = |name: &str| seen.lines().filter(|line| line.starts_with(name)).count();
-    assert_eq!(names("TEMPORAL_NAMESPACE=the-run"), 1, "{seen}");
-    assert_eq!(names("LD_LIBRARY_PATH="), 0, "{seen}");
+    // The rest of the environment, which can hold a credential, stands in no message.
+    let of = |name: &str| seen.lines().find_map(|line| line.strip_prefix(name));
+    assert_eq!(of("TEMPORAL_NAMESPACE="), Some("the-run"));
+    assert_eq!(of("LD_LIBRARY_PATH="), None);
 }
 
 /// A `failed` result written at or behind its request's deadline is `timed out`, one written
