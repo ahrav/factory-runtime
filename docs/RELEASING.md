@@ -347,6 +347,7 @@ tag and no release.
        git clone https://github.com/ahrav/factory-runtime <dir> && cd <dir> &&
            git checkout --detach <commit> && export CARGO_TARGET_DIR="$(mktemp -d)" &&
            export FACTORY_RUNTIME_COMMIT="$(git rev-parse --verify HEAD)" &&
+           unset FACTORY_RUNTIME_REPLAY_BASE &&
            export RUSTFLAGS="--remap-path-prefix=$PWD=/factory-runtime --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=$CARGO_TARGET_DIR=/factory-runtime/target" &&
            export CFLAGS="-ffile-prefix-map=$PWD=/factory-runtime -ffile-prefix-map=${CARGO_HOME:-$HOME/.cargo}=/cargo -ffile-prefix-map=$CARGO_TARGET_DIR=/factory-runtime/target" &&
            cargo build --locked && ./check.sh &&
@@ -365,10 +366,12 @@ tag and no release.
    sum. This record and the record of local checks state it.
 
    `./check.sh` runs the manifest's test among its plain tests, so this run is also the check of the
-   manifest ahead of the tag. With no earlier build named it takes the first parent of the landed
-   commit as the earlier build, which is the same source under the number before: its two-build
-   cases show the harness alone here and no move between two releases, and the record of local
-   checks says so.
+   manifest ahead of the tag. With no earlier build named, which the line's `unset`
+   holds, it takes the first parent of the landed commit as the earlier build. At a cut's landing
+   that is the same source under the number before: its two-build cases show the harness alone here
+   and no move between two releases, and the record of local checks says so. Where a repair on `main`
+   is the landed commit, the pair is the repair and its own first parent, and the record names the
+   two and says what differs.
 
    The binary holds the paths of its tree, of the cargo home and of the target directory, and
    `mktemp -d` names the third anew at every run: `RUSTFLAGS` maps the three to fixed names for
