@@ -106,7 +106,7 @@ as_committed() (
 
 # odd_paths prints each path that the commit $1 holds and the tree $2 lacks, or the other way,
 # the mark and the build directory apart, with ? for a line feed in it: a path of both stands
-# twice in the sorted list, by its whole name. The attributes files of the clone and of the
+# twice in the sorted list, by its whole name. The attributes files of the
 # commit, which git still reads, can leave a path out of an archive. What they rewrite in a
 # file is not compared.
 odd_paths() {
@@ -150,11 +150,20 @@ if [ "${1:-}" = --against ]; then
         fail "the revision $revision names no commit"
     git cat-file -e "$commit:benches/workload" 2>/dev/null ||
         fail "the revision $revision ($commit) holds no workload"
+    # git archive obeys the clone's own attributes file, which can leave a path out of the tree
+    # and rewrite a file in it under the commit's id. So a file there that holds a byte, or that
+    # is no plain file, which an open can wait on, ends the command ahead of the archive, as in
+    # ./check.sh. git names the file, a linked work tree's too.
+    attributes=$(git rev-parse --git-path info/attributes) ||
+        fail "git names no attributes file of the clone"
+    [ ! -e "$attributes" ] || { [ -f "$attributes" ] && [ ! -s "$attributes" ]; } ||
+        fail "the clone's attributes file $attributes holds lines that git archive obeys, or is" \
+            "no plain file; no tree is laid under it"
     tree=$CACHE/bench/$commit
     archive=$(mktemp) partial=
     trap 'rm -rf -- "$archive" ${partial:+"$partial"}' EXIT
     # No attributes file of the system's or of the caller's configuration filters the archive,
-    # and no setting of the caller's converts a line's end in it.
+    # the clone's own holds no byte, and no setting of the caller's converts a line's end in it.
     GIT_ATTR_NOSYSTEM=1 git -c core.attributesFile=/dev/null -c core.autocrlf=false \
         -c core.eol=lf archive "$commit" >"$archive"
     # Each comparison holds $lay exclusively from the judging of the trees through their pruning, and

@@ -1947,7 +1947,8 @@ uses:
 It and `./bench.sh` read no `CDPATH`, no `TAR_OPTIONS` and no variable of the caller's
 environment that names a repository to git, as `GIT_DIR`, and archive a commit by no attributes
 file of the caller's git configuration or of the system's and with no line end converted by a
-setting of the caller's; each ends where a tree that it lays would lack a path of its commit.
+setting of the caller's; each ends where a tree that it lays would lack a path of its commit,
+and where the clone's own attributes file holds a byte or is no plain file.
 
 The platforms: Linux on arm64 or amd64; no run of the checks stands on amd64, as the notes and
 [docs/VERSIONS.md](docs/VERSIONS.md) have it.

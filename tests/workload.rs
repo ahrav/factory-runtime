@@ -3556,9 +3556,11 @@ struct Bench {
 
 /// The arms of a stand-in of `git` that resolves the revision `v<digit>` to the commit of 40 times
 /// its digit, finds the workload in it, archives the directory `source` beside the script, lists
-/// its files as the commit's paths, and reads past each setting that the script gives it.
+/// its files as the commit's paths, names a file that does not stand as the clone's attributes
+/// file, and reads past each setting that the script gives it.
 const ARCHIVING: &str = "\"rev-parse --verify\") rev=${4%%^*}; \
     printf '%040d\\n' 0 | tr 0 \"${rev#v}\" ;;\n\
+    \"rev-parse --git-path\") echo \"$STAND_IN/attributes\" ;;\n\
     \"cat-file -e\") exit 0 ;;\n\
     \"-c core.\"*) shift 2; exec \"$0\" \"$@\" ;;\n\
     \"ls-tree -r\") cd \"$STAND_IN/source\" && find . ! -type d -printf '%P\\0' ;;\n\
@@ -4265,9 +4267,13 @@ fn bench_sh_lays_and_builds_a_tree_by_no_option_of_the_callers_environment() {
 /// and sets `core.autocrlf`, and the caller's `GIT_DIR` names another repository of two commits,
 /// each with a workload. By hand: the tree under the base's id holds `build.rs` with its line
 /// feed, and `check.sh` is handed that id. Then, with an empty cache, the clone's own attributes
-/// file leaves the path of two lines out. By hand: the script ends at 1 by that path, its line
-/// feed written `?`, builds nothing, hands nothing on and leaves no tree under the base's id.
+/// file names the path of two lines. By hand: the script ends at 1 on the line that names that
+/// file, ahead of the archive, hands nothing on and lays no tree. Then that file is a commit's
+/// own `.gitattributes`, with a head behind it, and leaves the path out. By hand: the script
+/// ends at 1 by that path, its line
+/// feed written `?`, builds nothing, hands nothing on and leaves no tree under that commit's id.
 /// Rejects a script whose `git archive` reads the caller's attributes file or converts line ends,
+/// one that archives under the clone's own attributes file,
 /// one that reads the revision in the caller's repository or lists another commit's paths, and
 /// one that lays a tree which lacks a path, also where it reads the paths by lines, in which each
 /// line of the path left out is another path's name.
@@ -4328,9 +4334,31 @@ fn bench_sh_lays_a_tree_by_nothing_of_the_callers_git_configuration() {
     let own = "\"build.rs\\nbuild.rs\" export-ignore\n";
     fs::write(tree.join(".git/info/attributes"), own).expect("the clone's attributes file");
     let (status, errors, calls) = against();
+    let named = "bench.sh: the clone's attributes file .git/info/attributes holds lines that git \
+                 archive obeys, or is no plain file; no tree is laid under it\n";
+    assert_eq!(
+        (status, errors.as_str(), calls.as_str()),
+        (Some(1), named, "")
+    );
+    assert!(!laid.exists(), "a tree stands under the commit's name");
+    fs::rename(
+        tree.join(".git/info/attributes"),
+        tree.join(".gitattributes"),
+    )
+    .expect("moved");
+    for message in ["its own attributes", "a head"] {
+        git(&tree, &["add", "--all"]);
+        git(
+            &tree,
+            &["commit", "--quiet", "--allow-empty", "-m", message],
+        );
+    }
+    let commit = git(&tree, &["rev-parse", "HEAD^1"]);
+    let (status, errors, calls) = against();
     let path = "is not the commit's at the path build.rs?build.rs";
     let refusal = format!("bench.sh: the tree of {commit} {path}\n");
     assert_eq!((status, errors, calls.as_str()), (Some(1), refusal, ""));
+    let laid = at.join("cache/bench").join(&commit);
     assert!(!laid.exists(), "a tree stands under the commit's name");
 }
 
