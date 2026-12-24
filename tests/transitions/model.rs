@@ -460,9 +460,10 @@ fn guards(b: &Duty, (event, t): (&Event, SystemTime), a: &Duty) -> Result<(), &'
     let added = a.added(b, "versions");
     for (at, version) in added.iter().enumerate() {
         let to = version["holder"].as_str();
-        if version["version"] != standing + 1 || version["at"] != rfc3339(t) {
+        let rises = |to: &u64| version["version"] == *to && version["at"] == rfc3339(t);
+        let Some(next) = standing.checked_add(1).filter(rises) else {
             return Err("a version does not rise by one, in the step's task");
-        }
+        };
         let before = &now[..was.len() + at];
         let taken = |cause: &str| before.iter().any(|v| v["cause"] == cause);
         let timed = |o: &Value| o["kind"] == "timer" && o["deadline"] == "duty";
@@ -484,7 +485,7 @@ fn guards(b: &Duty, (event, t): (&Event, SystemTime), a: &Duty) -> Result<(), &'
                     _ => false,
                 };
                 let owed = (b.due(t, b.deadlines.1) || ends) && !taken("close");
-                to.is_none() && at + 1 == added.len() && owed && a.unsettled(standing + 1, false)
+                to.is_none() && at + 1 == added.len() && owed && a.unsettled(next, false)
             }
             _ => false,
         };
@@ -493,7 +494,7 @@ fn guards(b: &Duty, (event, t): (&Event, SystemTime), a: &Duty) -> Result<(), &'
                 "a version rises by no transfer of the standing version, due handoff or owed close",
             );
         }
-        (standing, holder) = (standing + 1, to);
+        (standing, holder) = (next, to);
     }
     let returned = ending(event).is_some_and(|(kind, number)| {
         a.action(number).is_some_and(|install| {
@@ -1700,6 +1701,11 @@ mod steps {
         let rises = "a version does not rise by one, in the step's task";
         let marks = "a version is marked by another step than its own install's return";
         let kai = put(returned(), "/actions", json!([]));
+        let last = put(kai.clone(), "/versions/1/version", json!(u64::MAX));
+        let last = put(last, "/authority_version", json!(u64::MAX));
+        let added = json!({ "version": 0, "holder": "kai", "cause": "transfer", "at": when(7) });
+        let past = put(last.clone(), "/versions/2", added);
+        let past = put(past, "/authority_version", json!(0));
         vec![
             refused(
                 "a transfer that marks the version it adds and opens no install",
@@ -1714,6 +1720,13 @@ mod steps {
                 (due(), 5),
                 put(held(), "/versions/0/installed_at", when(5)),
                 (S2, marks),
+            ),
+            refused(
+                "a version behind the last number",
+                last,
+                (transfer(), 7),
+                put(past, "/state", json!("moving")),
+                (S2, rises),
             ),
             changes(
                 "a version's number changed",
