@@ -36,7 +36,8 @@ latest start the attempt fails with nothing made.
 An attempt's latest start rests on the engine's task carrying both close timeouts, the one that the
 command left out as well, since the client library gives an attempt a deadline only where both stand;
 `each_kind_of_attempt_is_scheduled_with_both_close_timeouts` (`tests/stack/cancel.rs`) holds that each
-kind's scheduled event, which the task repeats, has both.
+kind's scheduled event, which the task repeats, has both. The case reads the events and not the
+library's deadline, so a library that asked for more than both timeouts would pass it.
 
 This entry also changes "A duty's moves are counted, so that its update keeps room for its reply":
 an input is taken at 2,048 bytes whatever the request, so the request's size no longer weighs. The
