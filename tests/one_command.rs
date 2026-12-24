@@ -228,7 +228,19 @@ case "$name $*" in
         pg_ctl -D "$STACK_CLUSTER" -l "$STACK_CLUSTER_LOG" -w -t 60 start
     [ "$STAND_IN_CASE" != outage ] || exit 101
     ;;
-"cargo "*--ignored*) on_the_stack ;;
+"cargo "*--ignored*)
+    # In the case binary the first of two test binaries fails. Cargo's rule (cargo-test(1),
+    # --no-fail-fast): it runs every test executable regardless of failure, and without the flag it
+    # ends behind the first that fails; what stands behind -- is the test binaries' own.
+    if [ "$STAND_IN_CASE" = binary ]; then
+        echo "the first test binary failed" >>"$STAND_IN_WORLD/calls"
+        words=$*
+        [[ " ${words%% -- *} " != *" --no-fail-fast "* ]] ||
+            echo "the test binary behind it ran" >>"$STAND_IN_WORLD/calls"
+        exit 101
+    fi
+    on_the_stack
+    ;;
 "cargo bench"*)
     # A command in the place of the ignored tests records what the script handed it, and leaves
     # a file of its own in its temporary directory.
@@ -1220,7 +1232,7 @@ fn a_passing_run_ends_at_0_with_the_ignored_tests_run_and_leaves_nothing() {
     assert_eq!(run.status.code(), Some(0), "{}", run.output);
     assert!(run.output.contains("check.sh: passed"), "{}", run.output);
     let tests = format!(
-        "cargo test --workspace --all-features --locked -- --ignored --show-output\n\
+        "cargo test --workspace --all-features --locked --no-fail-fast -- --ignored --show-output\n\
          on 127.0.0.1:{} factory-runtime-check\n",
         run.base + 1
     );
@@ -1714,6 +1726,23 @@ fn each_failing_step_ends_above_0_with_its_line_last_and_leaves_nothing() {
     }
 }
 
+/// S1 of issue 261. The first of two binaries of ignored tests fails: the one behind it runs all
+/// the same, by cargo's `--no-fail-fast`, and the command ends at cargo's status, 101, on the line of
+/// its failed step, with the outage's step not started and nothing left. Rejects a step that hands
+/// cargo no such flag, and one that hands it to the test binaries, behind `--`.
+#[test]
+fn a_failed_test_binary_hides_no_binary_behind_it_and_fails_its_step() {
+    let run = run("binary", false);
+    ends_on("binary", &run, 101, "the ignored tests failed", true, 1);
+    let ran = [
+        "the first test binary failed",
+        "the test binary behind it ran",
+    ];
+    let ran = ran.map(|mark| run.calls.lines().any(|line| line == mark));
+    assert_eq!(ran, [true; 2], "{}", run.calls);
+    assert!(!run.calls.contains("the outage's"), "{}", run.calls);
+}
+
 /// The programs that the last three of the README's prerequisites name: each word between
 /// backquotes that is made of small letters, digits and `_` alone, less `bash`, the shell that
 /// runs the command, and `btree_gin`, the module.
@@ -1871,7 +1900,8 @@ fn ignored(signal: i32) -> bool {
 /// HUP, an INT or a TERM ends it by the signal with nothing left. The line is the one that the
 /// README shows and that the README's script holds. Rejects a command that ends behind the
 /// line, one that prints anything else on the standard output, one that runs the checks or the
-/// tests, one that skips the prerequisites or registers no namespace, one that leaves the stack
+/// tests, one that builds the earlier commit that the caller's variable names, which the TERM's
+/// world sets, one that skips the prerequisites or registers no namespace, one that leaves the stack
 /// behind a signal, one that ignores one of the three while it serves, a README whose script names
 /// another server than the line, and a line whose port is not the frontend's at the command's
 /// default port base.
@@ -1898,10 +1928,15 @@ fn the_word_stack_serves_the_stack_alone_until_a_signal_and_leaves_nothing() {
             println!("this process ignores {signal}, and so would the command: left out");
             continue;
         }
-        let world = world(&format!("stack-{signal}"));
-        // A repository with an earlier commit, which the word builds no program of.
+        // A repository with an earlier commit, which the word builds no program of, also where the
+        // variable names it, as in the last of the three.
+        let mut world = world(&format!("stack-{signal}"));
         let commits = format!("HEAD^1 {FIRST_PARENT}\n");
         fs::write(world.dir.join("commits"), commits).expect("the commits");
+        if signal == "TERM" {
+            let base = ("FACTORY_RUNTIME_REPLAY_BASE", "HEAD^1".into());
+            world.vars.push(base);
+        }
         // The README's line, at the world's port base for the command's default.
         let port = (world.base + 1).to_string();
         let line = format!(
@@ -2496,11 +2531,10 @@ fn last_line(run: &Run) -> &str {
 /// the scratch directory as its temporary directory, and its status is the script's. Rejects a
 /// seam that runs the ignored tests as well, one that hands the command another process id or
 /// directory, one that leaves the command the caller's temporary directory, where the file
-/// it leaves would stay, and one that builds the earlier commit, which the ignored tests alone
-/// read.
+/// it leaves would stay, and one that builds an earlier commit where the variable names none.
 #[test]
 fn a_command_given_runs_on_the_stack_in_the_place_of_the_ignored_tests_and_leaves_nothing() {
-    // A repository with an earlier commit, of which a command given builds no program.
+    // A repository with an earlier commit, which no variable names.
     let world = world("given-pass");
     let commits = format!("HEAD^1 {FIRST_PARENT}\n");
     fs::write(world.dir.join("commits"), commits).expect("the commits");
@@ -2527,6 +2561,47 @@ fn a_command_given_runs_on_the_stack_in_the_place_of_the_ignored_tests_and_leave
     let expected = format!("handed {server} {cluster} {scratch}, where the server is {server}");
     assert_eq!(line("handed "), expected);
     left_nothing("a command given", &run, 1);
+}
+
+/// S2 of issue 261. Given a command where the variable names an earlier commit, the script builds
+/// that commit and hands the command a copy of its program, in the scratch directory, and runs no
+/// ignored test; where no repository holds a commit of that name it refuses the variable, as with no
+/// command given. Rejects a stage that passes over the variable for a command, one that builds
+/// `HEAD^1` in its place, one whose program the command does not get, and one that runs the command
+/// with no earlier build where the variable is refused.
+#[test]
+fn a_command_given_gets_the_program_of_the_earlier_commit_that_the_variable_names() {
+    let world = world("given-base");
+    let commits = format!("HEAD^1 {FIRST_PARENT}\nother {OTHER}\n");
+    fs::write(world.dir.join("commits"), commits).expect("the commits");
+    let tmp = world.tmp.clone();
+    let command = world.start("base-other", false, &GIVEN);
+    let run = world.end(command);
+    assert_eq!(run.status.code(), Some(0), "{}", run.output);
+    assert_eq!(last_line(&run), "check.sh: passed");
+    let built = format!("check.sh: the earlier build of {OTHER} took ");
+    let named = run.output.lines().any(|line| line.starts_with(&built));
+    assert!(named, "{}", run.output);
+    // The program holds the names of the files of the tree it was built from.
+    let handed = run.calls.lines().find_map(|l| l.strip_prefix("earlier "));
+    let (program, words) = handed.and_then(|l| l.split_once(": ")).expect(&run.calls);
+    assert_eq!(words, format!("commit of-{OTHER}"), "{}", run.calls);
+    assert!(Path::new(program).starts_with(&tmp), "{program}");
+    assert!(!run.calls.contains("not executable"), "{}", run.calls);
+    assert!(
+        !run.calls.contains("--ignored --show-output"),
+        "{}",
+        run.calls
+    );
+    // The archive, the stage's directory and its lock.
+    left_nothing("a command given with the base named", &run, 3);
+
+    let refused = run_given("replay-base");
+    assert_eq!(refused.status.code(), Some(1), "{}", refused.output);
+    let line = "check.sh: FACTORY_RUNTIME_REPLAY_BASE is set, and the tree is the top level of no \
+                repository";
+    assert_eq!(last_line(&refused), line);
+    assert!(!refused.calls.contains("cargo bench"), "{}", refused.calls);
 }
 
 /// Given a command, the script runs it in the place of the outage's case as well: no call of the

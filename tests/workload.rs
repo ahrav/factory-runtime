@@ -2705,7 +2705,8 @@ fn a_comparison_holds_the_recovery_times_to_the_count_open_at_kill() {
 }
 
 /// A copy of `bench.sh` in a directory of its own, beside a stand-in of `check.sh` that records
-/// its words in the file `calls`, with stand-ins on the `PATH` of `git`, which answers by the
+/// its words in the file `calls`, and the commit of an earlier build where one reaches it, with
+/// stand-ins on the `PATH` of `git`, which answers by the
 /// arms `git` of a shell's `case` on its first two words, and of `cargo`, which records the
 /// directory it builds in, leaves a build in its target directory with its units in its build
 /// directory and names the workload's program there. The cache is the directory `cache` beside
@@ -2732,7 +2733,10 @@ impl Bench {
         let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("bench.sh");
         fs::copy(script, at.join("tree/bench.sh")).expect("copy bench.sh");
         let record = "#!/bin/sh\necho \"$(basename \"$0\") $*\" >>\"$STAND_IN/calls\"\n";
-        stand_in(&at.join("tree"), "check.sh", record);
+        let base = r#"[ -z "${FACTORY_RUNTIME_REPLAY_BASE+set}" ] ||
+    echo "an earlier build of $FACTORY_RUNTIME_REPLAY_BASE" >>"$STAND_IN/calls"
+"#;
+        stand_in(&at.join("tree"), "check.sh", &format!("{record}{base}"));
         let git = format!("{record}case \"$1 $2\" in\n{git}\n*) exit 2 ;;\nesac\n");
         stand_in(&at.join("bin"), "git", &git);
         let built = r#"echo "built in $PWD" >>"$STAND_IN/calls"
@@ -2779,7 +2783,8 @@ printf '{"reason":"compiler-artifact","target":{"kind":["bench"]},"executable":"
 /// commit holds no workload by its name, ahead of any tree laid and any stack started. The
 /// script runs in a copy of its own beside a stand-in of `check.sh`, with a stand-in of `git`
 /// that resolves the revision and finds no workload in its commit. Rejects a command that goes
-/// on to lay and build such a revision.
+/// on to lay and build such a revision, and one that leaves `./check.sh` a caller's
+/// `FACTORY_RUNTIME_REPLAY_BASE`, by which each run of the workload would build that commit.
 #[test]
 fn bench_sh_hands_the_workload_to_check_sh_and_refuses_a_revision_with_no_workload() {
     let commit = "0123456789abcdef0123456789abcdef01234567";
@@ -2790,7 +2795,8 @@ fn bench_sh_hands_the_workload_to_check_sh_and_refuses_a_revision_with_no_worklo
         "check.sh cargo bench --locked --bench workload -- --runs 1 --example {}/copy\n",
         at.display()
     );
-    let passed = bench.run(&["--runs", "1", "--example", "copy"]);
+    let words = ["--runs", "1", "--example", "copy"];
+    let passed = bench.run_with(&words, &[("FACTORY_RUNTIME_REPLAY_BASE", Path::new("v0"))]);
     assert_eq!(passed, (Some(0), String::new(), handed));
     let (status, errors, calls) = bench.run(&["--against", "v0"]);
     let refusal = format!("bench.sh: the revision v0 ({commit}) holds no workload\n");

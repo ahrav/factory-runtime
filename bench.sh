@@ -149,4 +149,6 @@ if [ "${1:-}" = --against ]; then
     base=(--base "$commit" --base-run "$program")
 fi
 
+# A run of the workload reads no earlier build, so a commit that the caller names for one is dropped.
+unset FACTORY_RUNTIME_REPLAY_BASE
 exec ./check.sh cargo bench --locked --bench workload -- ${base[@]+"${base[@]}"} "$@"
