@@ -129,6 +129,7 @@ mod rehearsal;
 mod schedules;
 
 use std::fs;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant, SystemTime};
@@ -560,7 +561,8 @@ impl Case {
 }
 
 impl Drop for Case {
-    /// Prints the processes' logs where the case fails, ahead of the worker's end.
+    /// Prints the end of each of the processes' logs where the case fails, ahead of the worker's
+    /// end.
     fn drop(&mut self) {
         if !std::thread::panicking() {
             return;
@@ -568,10 +570,43 @@ impl Drop for Case {
         let entries = fs::read_dir(self.dir.path()).into_iter().flatten();
         let paths = entries.filter_map(|entry| Some(entry.ok()?.path()));
         for path in paths.filter(|path| path.extension() == Some("log".as_ref())) {
-            let log = fs::read_to_string(&path).unwrap_or_default();
-            eprintln!("--- {}\n{log}", path.file_name().unwrap().display());
+            if let Some(log) = log_end(&path) {
+                let log = String::from_utf8_lossy(&log);
+                eprintln!("--- {}\n{log}", path.file_name().unwrap().display());
+            }
         }
     }
+}
+
+/// The last 64 KiB of the log at `path`, or none where no regular file stands there or a read of it
+/// fails.
+fn log_end(path: &Path) -> Option<Vec<u8>> {
+    const END: u64 = 64 * 1024;
+    let log = fs::symlink_metadata(path)
+        .ok()
+        .filter(|log| log.is_file())?;
+    let mut file = fs::File::open(path).ok()?;
+    file.seek(SeekFrom::Start(log.len().saturating_sub(END)))
+        .ok()?;
+    let mut end = Vec::new();
+    file.take(END).read_to_end(&mut end).ok()?;
+    Some(end)
+}
+
+/// Rejects a failed case that reads a log whole, under which a build's own large log exhausts the
+/// memory and hides the failure, and one that follows a link or stops at a directory.
+#[test]
+fn a_failed_case_reads_the_end_of_a_log_that_is_a_file() {
+    let dir = TempDir::new();
+    let end = "b".repeat(65_535) + "c";
+    let long = dir.write("long.log", &format!("a{end}"));
+    let short = dir.write("short.log", "one line\n");
+    assert!(log_end(&long).is_some_and(|read| read == end.as_bytes()));
+    assert_eq!(log_end(&short).as_deref(), Some(&b"one line\n"[..]));
+    let (directory, link) = (dir.path().join("x.log"), dir.path().join("y.log"));
+    fs::create_dir(&directory).expect("create a directory");
+    std::os::unix::fs::symlink(&short, &link).expect("create a link");
+    assert_eq!([directory, link].map(|path| log_end(&path)), [None, None]);
 }
 
 /// The line the change adds to the target for the request `id`.
