@@ -1742,11 +1742,17 @@ mod tests {
     }
 
     /// Which keys each task hands to the rule, by hand. `s/a` and `t/a` have limits; `s/a` asks for
-    /// a lead, which answers as `lin`, the holder of `s/b`'s one duty. That duty's first tell marks
-    /// `s/a`, one under the same holder marks `s/b` alone, and one that names another holder marks
-    /// both. Rejects a name let go and taken again by each tell of its duty, under which one key's
-    /// tells have another key ruled at every task; and marks that stand joined to the keys that a
-    /// change of the limits rules, under which a second change rules each key at rest.
+    /// a lead, which answers as `lin`, the holder of `s/b`'s one duty. The answer's taking starts a
+    /// span, so the task behind it rules `s/a` once more, and behind that one that duty's first tell
+    /// marks `s/a` by `lin`'s name alone; one under the same holder marks `s/b` alone, and one that
+    /// names another holder marks both. A task at the last one's time, a refused answer, the end of
+    /// an ask's laying and the kept end of a move each rule no key; the move is `a-3`'s, which `ada`
+    /// holds above her bound and the rule sends to `lin`. Rejects a name let go and taken again by
+    /// each tell of its duty, under which one key's tells have another key ruled at every task;
+    /// marks that stand joined to the keys that a change of the limits rules, under which a second
+    /// change rules each key at rest; no mark where the first holder of a name comes; every key
+    /// ruled at a task that stands at the last one's time; and a mark by one of the three changes of
+    /// a member that the rule does not read.
     #[test]
     fn a_task_rules_the_keys_that_it_reaches_and_no_other() {
         let told =
@@ -1786,37 +1792,225 @@ mod tests {
             name: "lin".to_owned(),
         };
         let tell = Event::Tell;
+        let refused = Event::Answer {
+            lead: 1,
+            name: "kay".to_owned(),
+        };
+        let stands = Event::Laid {
+            lead: 1,
+            retire: false,
+            ok: true,
+        };
+        let taken = Event::Moved {
+            request: "a-3".to_owned(),
+            expect: 1,
+            ended: Ended::Taken,
+        };
         let twice = task(Record::default(), vec![limits(0)], moment(1));
         RULED.take();
         task(twice, vec![limits(1)], moment(2));
         assert_eq!(RULED.take(), BTreeSet::new());
         let mut record = Record::default();
-        for (seconds, (events, ruled)) in (1..).zip([
-            (vec![limits(0)], vec![a, c]),
+        for (step, (seconds, events, ruled)) in [
+            (1, vec![limits(0)], vec![a, c]),
             (
+                2,
                 vec![
                     tell(told("a-1", 1, a, "ada")),
                     tell(told("a-2", 1, a, "ada")),
                 ],
                 vec![a, c],
             ),
-            (vec![tell(closed), answered], vec![a]),
-            (vec![tell(told("b-1", 1, b, "lin"))], vec![a, b]),
-            (vec![], vec![]),
-            (vec![tell(told("b-1", 2, b, "lin"))], vec![b]),
-            (vec![tell(told("b-1", 3, b, "kay"))], vec![a, b]),
-        ]) {
+            (3, vec![tell(closed), answered], vec![a]),
+            (4, vec![], vec![a]),
+            (5, vec![tell(told("b-1", 1, b, "lin"))], vec![a, b]),
+            (6, vec![], vec![]),
+            (7, vec![tell(told("b-1", 2, b, "lin"))], vec![b]),
+            (8, vec![tell(told("b-1", 3, b, "kay"))], vec![a, b]),
+            (8, vec![], vec![]),
+            (9, vec![refused], vec![]),
+            (10, vec![stands], vec![]),
+            (11, vec![tell(told("a-3", 1, a, "ada"))], vec![a]),
+            (12, vec![], vec![a]),
+            (13, vec![taken], vec![]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
             record = task(record, events, moment(seconds));
             let keys = RULED.take();
             assert_eq!(
                 keys.iter().map(spelled).collect::<Vec<_>>(),
                 ruled,
-                "at {seconds}"
+                "step {step}, at {seconds}"
             );
         }
+        let lead = record.leads().find(|l| l.number == Some(1));
+        let lead = lead.expect("lead 1 stands");
+        let kept = ("kay".to_owned(), "lead 1 serves as lin".to_owned());
+        assert_eq!(lead.refused, Some(kept));
+        assert_eq!(lead.ask, Some(Laying::Stands(moment(10))));
+        let ends: Vec<(&str, Outcome)> = (record.moves())
+            .map(|m| (&*m.change.request, m.outcome))
+            .collect();
+        assert_eq!(ends, [("a-3", Outcome::Accepted)]);
         assert_eq!(
             record.leads().filter_map(|l| l.number).collect::<Vec<_>>(),
             [1]
         );
+    }
+
+    /// A duty's summary by hand: `request` of the key, held by `holder`, queued, free to move, with
+    /// `closes_by` at `closes` seconds.
+    fn open_duty(request: &str, key: (&str, &str), holder: &str, closes: u64) -> Summary {
+        Summary {
+            request: request.to_owned(),
+            number: 1,
+            scope: key.0.to_owned(),
+            responsibility: key.1.to_owned(),
+            accepted_at: moment(0),
+            closes_by: moment(closes),
+            holder: Some(holder.to_owned()),
+            authority_version: 1,
+            cause: None,
+            successor: None,
+            state: "held".to_owned(),
+            work_state: Some(WorkState::Queued),
+            may_move: true,
+        }
+    }
+
+    /// The closing tell of `duty`.
+    fn close_of(duty: &Summary) -> Event {
+        Event::Tell(Summary {
+            number: duty.number + 1,
+            state: "closed".to_owned(),
+            work_state: None,
+            ..duty.clone()
+        })
+    }
+
+    /// The first change of the limits, with the entries `entries`: each a key with its
+    /// `leads_at_most`, `held_at_most` and `spare_seconds`.
+    fn first_limits(entries: &[((&str, &str), u64, u64, u64)]) -> Event {
+        let entry = |&((scope, responsibility), leads, held, spare): &_| {
+            format!(
+                r#"{{"scope": "{scope}", "responsibility": "{responsibility}",
+                "leads_at_most": {leads}, "held_at_most": {held}, "spare_seconds": {spare}}}"#
+            )
+        };
+        let entries: Vec<String> = entries.iter().map(entry).collect();
+        let entries = entries.join(", ");
+        Event::Change {
+            path: "/factory/limits.json".to_owned(),
+            text: format!(r#"{{"version": 0, "instructions": "leads", "limits": [{entries}]}}"#),
+            expect: 0,
+        }
+    }
+
+    /// One task of a scripted history, read both ways: the record behind [`task`], which is the
+    /// whole task's and whose view is one made anew.
+    fn both(record: Record, whole: &mut Record, events: Vec<Event>, seconds: u64) -> Record {
+        let record = task(record, events.clone(), moment(seconds));
+        *whole = std::mem::take(whole).task_whole(events, moment(seconds));
+        assert_eq!(record, *whole, "at {seconds}");
+        assert_eq!(record.view, anew(&record), "at {seconds}");
+        record
+    }
+
+    /// Two keys whose spare spans end at one moment. `s/a` and `t/a` each hold two duties under one
+    /// holder with `held_at_most` 1, so each asks for a lead at 1 second: leads 1 and 2. One duty of
+    /// each closes at 2 seconds, from which spare holds at both keys, and with `spare_seconds` 5
+    /// both spans end at 7. The task at 4 seconds rules both keys once more and changes nothing, so
+    /// no mark stands; the task at 7 seconds, with no event, rules both keys and retires both
+    /// leads. Rejects a task that wakes one key for the span's ends it reaches, under which lead 2
+    /// serves on behind its span.
+    #[test]
+    fn two_spans_that_end_by_one_task_wake_both_keys() {
+        let [a, _, c, _] = KEYS;
+        let duties = [
+            open_duty("a-1", a, "ada", 900),
+            open_duty("a-2", a, "ada", 900),
+            open_duty("c-1", c, "kay", 900),
+            open_duty("c-2", c, "kay", 900),
+        ];
+        let mut events = vec![first_limits(&[(a, 2, 1, 5), (c, 2, 1, 5)])];
+        events.extend(duties.iter().cloned().map(Event::Tell));
+        let mut whole = Record::default();
+        let record = both(Record::default(), &mut whole, events, 1);
+        let asked = |record: &Record| -> Vec<(Key, u64, Option<SystemTime>)> {
+            let asked = record.leads().filter_map(|l| Some((l, l.number?)));
+            asked.map(|(l, n)| (l.key(), n, l.retired_at)).collect()
+        };
+        let owned =
+            |(scope, responsibility): (&str, &str)| (scope.to_owned(), responsibility.to_owned());
+        assert_eq!(asked(&record), [(owned(a), 1, None), (owned(c), 2, None)]);
+        let closes = vec![close_of(&duties[1]), close_of(&duties[3])];
+        let record = both(record, &mut whole, closes, 2);
+        let ends: Vec<(SystemTime, Key)> = record.view.spans.iter().cloned().collect();
+        assert_eq!(ends, [(moment(7), owned(a)), (moment(7), owned(c))]);
+        let record = both(record, &mut whole, vec![], 4);
+        RULED.take();
+        let record = both(record, &mut whole, vec![], 7);
+        let ruled = RULED.take();
+        assert_eq!(ruled.iter().map(spelled).collect::<Vec<_>>(), [a, c]);
+        let retired = Some(moment(7));
+        assert_eq!(
+            asked(&record),
+            [(owned(a), 1, retired), (owned(c), 2, retired)]
+        );
+    }
+
+    /// An answer in the task that reaches a duty's `closes_by` is judged behind that deadline. At
+    /// `s/a`, with `held_at_most` 2, `ada` holds three duties and `lin` one, so `a-3` moves toward
+    /// `lin`; `lin`'s own duty closes at 2 seconds, and `lin` stands by the move alone. At `t/a`
+    /// lead 1 is asked for. The task at 50 seconds, `a-3`'s `closes_by`, brings lead 1's answer as
+    /// `lin`: the record read at that time holds no `a-3`, so its move is settled and `lin`'s lead
+    /// is off the record, and the answer counts. Rejects a reading that takes the changed duties
+    /// ahead of the deadlines, under which the move stands through the answer, which is refused
+    /// for a lead that the record no longer holds behind the task.
+    #[test]
+    fn an_answer_is_judged_behind_the_deadline_that_its_task_reaches() {
+        let [a, _, c, _] = KEYS;
+        let lin = open_duty("l-1", a, "lin", 900);
+        let duties = [
+            open_duty("a-1", a, "ada", 900),
+            open_duty("a-2", a, "ada", 900),
+            open_duty("a-3", a, "ada", 50),
+            lin.clone(),
+            open_duty("c-1", c, "kay", 900),
+            open_duty("c-2", c, "kay", 900),
+        ];
+        let mut events = vec![first_limits(&[(a, 3, 2, 600), (c, 2, 1, 600)])];
+        events.extend(duties.iter().cloned().map(Event::Tell));
+        let mut whole = Record::default();
+        let record = both(Record::default(), &mut whole, events, 1);
+        let moves = |record: &Record| -> Vec<(String, String, String)> {
+            let moves = record.moves().map(|m| m.change.clone());
+            moves.map(|m| (m.request, m.from, m.to)).collect()
+        };
+        let moving = ("a-3".to_owned(), "ada".to_owned(), "lin".to_owned());
+        assert_eq!(moves(&record), std::slice::from_ref(&moving));
+        let record = both(record, &mut whole, vec![close_of(&lin)], 2);
+        assert_eq!(moves(&record), [moving]);
+        let named = |record: &Record| -> Vec<(Key, Option<u64>)> {
+            let lin = |l: &&Lead| l.name.as_deref() == Some("lin");
+            let leads = record.leads().filter(lin);
+            leads.map(|l| (l.key(), l.number)).collect()
+        };
+        let owned =
+            |(scope, responsibility): (&str, &str)| (scope.to_owned(), responsibility.to_owned());
+        assert_eq!(named(&record), [(owned(a), None)]);
+        let answer = Event::Answer {
+            lead: 1,
+            name: "lin".to_owned(),
+        };
+        let record = both(record, &mut whole, vec![answer], 50);
+        assert!(!record.duties.contains_key("a-3"));
+        assert!(moves(&record).iter().all(|(request, ..)| request != "a-3"));
+        assert_eq!(named(&record), [(owned(c), Some(1))]);
+        let lead = record.leads().find(|l| l.number == Some(1));
+        let lead = lead.expect("lead 1 stands");
+        assert_eq!((lead.answered_at, &lead.refused), (Some(moment(50)), &None));
     }
 }
