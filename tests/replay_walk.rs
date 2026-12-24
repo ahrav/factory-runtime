@@ -62,7 +62,7 @@
 //! driver starts nothing and the model writes so: the record names none such in a task of the
 //! walk; an update that `resume` started from a record, since the walk plays two requests from
 //! their acceptance, and with it a timer that was named at its due moment and never started, which
-//! no case holds to stay unfired; two ends
+//! one case holds to stay unfired on a state built by hand; two ends
 //! of activities in one task, two answers in one task, a message that changes nothing beside
 //! another input; a message in the first task; a cancel request of the update; an answer that
 //! names a version that no longer stands, and the reader of an answer's payload, but for its
@@ -1350,8 +1350,11 @@ fn the_walk_gives_the_kept_digest() {
 }
 
 /// The command of a timer, by rows by hand: the duty's, due 2 seconds behind the acceptance, ahead
-/// of that moment, at it and behind it. Rejects a model that starts a timer whose due moment has
-/// come, for which the driver's `begin` starts nothing; no task of the walk names one.
+/// of that moment, at it and behind it; and the next task of a state built by hand, whose driver
+/// named that timer ahead of its moment or at it: the task takes the end of the timer that was
+/// started, which is then started no more, and none of the other. Rejects a model that starts a
+/// timer whose due moment has come, for which the driver's `begin` starts nothing, and one that
+/// writes so and still fires it; no task of the walk names one.
 #[test]
 fn a_timer_whose_due_moment_has_come_starts_nothing() {
     let timer = Open::Timer {
@@ -1364,6 +1367,14 @@ fn a_timer_whose_due_moment_has_come_starts_nothing() {
     for at in [2000, 2001] {
         let nothing = "nothing at its bound for Timer Duty +2000ms".to_owned();
         assert_eq!(given(at), (nothing, false));
+    }
+    for (named_at, fires) in [(1999, true), (2000, false)] {
+        let mut node = Node::accepted(true);
+        node.start(&record, named_at, false, &mut Vec::new());
+        node.now = Some(named_at);
+        let next = node.step(&Input::timers(2001)).child;
+        let fired = !next.started.contains(&timer);
+        assert_eq!(fired, fires, "the timer named at {named_at}ms");
     }
 }
 
