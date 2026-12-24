@@ -177,14 +177,17 @@ then fails, and `start` ends at status 3 with `cannot be carried as UTF-8 text`,
 the shell's. The request as a whole has the runtime's own bound, 196,608 bytes, and is refused above
 it at status 1.
 
-**The streams.** On the standard output the adapter prints the lines of what was done: `delivered
-<path>`, `brought the answer of <holder> to the request <id> under authority <n>`, `the update <id>
-has ended; nothing is left to do`, and the version. Its other lines go to the standard error. The
-runtime's lines stay on the streams the runtime gave them, ahead of the adapter's, so a log that
-keeps one stream loses the other's lines.
+**The streams.** Each line of the adapter's but the usage begins `workshop.sh: `, and this document
+quotes them without that head. On the standard output the adapter prints the lines of what was done:
+`delivered <path>`, with the copy's absolute path, `brought the answer of <holder> to the request
+<id> under authority <n>`, `the update <id> has ended; nothing is left to do`, and the version. Its
+other lines go to the standard error. The runtime's lines stay on the streams the runtime gave them,
+ahead of the adapter's, so a log that keeps one stream loses the other's lines. The line of an
+update's end is the runtime's, on the standard output of `start`, with no such head: `request <id>:
+completed; result <path>` or `request <id>: failed at <stage>; result <path>`.
 
-Each line of the adapter's but the usage begins `workshop.sh: `. These refusals, all on the standard
-error, read behind it; the first three end `start` at status 3, over the table or the holders' file:
+These refusals are all on the standard error; the first three end `start` at status 3, over the
+table or the holders' file:
 
     the table <file> holds <n> lines with <text> under <column>
     the table <file> holds nothing under <column> for <text>
