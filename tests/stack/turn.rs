@@ -1,8 +1,9 @@
 //! The turn of the allocation's history beside the stopped holder's case (issue #106): the head
 //! takes over a run that the earlier build drove past the engine's suggestion, the engine refuses
-//! a turn while a tell waits, and a run whose carried record does not read keeps its input. The
-//! allocation runs on the product's own worker, and its changes and tells come from a client of
-//! the case, by hand. The expectations come from the histories and from what the case sent.
+//! a turn while a tell waits, a run carried back to a build with no turn is served again, and a run
+//! whose carried record does not read keeps its input. The allocation runs on the product's own
+//! worker, and its changes and tells come from a client of the case, by hand. The expectations come
+//! from the histories and from what the case sent.
 
 use super::allocation::{limits, within};
 use super::driver::count;
@@ -16,9 +17,17 @@ use temporalio_client::WorkflowSignalOptions;
 use temporalio_common::data_converters::RawValue;
 use temporalio_common::protos::temporal::api::common::v1::Payload;
 use temporalio_common::protos::temporal::api::enums::v1::WorkflowTaskFailedCause;
+use temporalio_common::protos::temporal::api::workflow::v1::PendingWorkflowTaskInfo;
 
-/// The bound of each case, the stack case's bound of the specification of scaling (R9).
+/// The bound of each case but the one carried back, which takes twice it: the stack case's bound of
+/// the specification of scaling (R9).
 const BOUND: Duration = Duration::from_secs(30);
+
+/// The line of `allocate` where the engine gave no read-out ahead of its change (README, "The
+/// allocation").
+const UNSENT: &str = "factory-runtime: the change has no outcome: the engine gave no read-out \
+                      ahead of it, and it was not sent; the same command again or allocation \
+                      settles it\n";
 
 /// The text `data` as one JSON payload.
 fn payload(data: String) -> RawValue {
@@ -99,6 +108,15 @@ impl Case {
         let change = Change { path, text, expect };
         let sent = within(until, send_change(&self.client, &change)).await;
         assert_eq!(sent, Ok(()));
+    }
+
+    /// The allocation's open workflow task with its attempt: from the third one on the engine refuses
+    /// a read at once.
+    async fn pending(&self, until: Instant) -> PendingWorkflowTaskInfo {
+        let handle = self.client.get_workflow_handle::<Allocation>(ALLOCATION_ID);
+        let described = within(until, handle.describe(WorkflowDescribeOptions::default())).await;
+        let described = described.expect("describe the allocation").raw_description;
+        described.pending_workflow_task.expect("the run's task")
     }
 
     /// The allocation's runs from `first` on, once no workflow task of the last one stands open.
@@ -217,6 +235,102 @@ async fn a_run_past_the_suggestion_turns_at_its_next_task_and_a_refused_turn_los
     drop(worker);
 }
 
+/// An allocation carried back to a build with no turn, and forth again (`docs/UPGRADING.md`, the
+/// declared break). Under the head a first change starts the allocation, and changes that expect
+/// another version, of 1.5 MB each, pass the engine's own suggestion of a new history by its bytes
+/// and turn the run once. Behind the turn a change takes version 2, and a duty of `ada` that tells
+/// stands idle, by hand the one duty of the read-out, which the case keeps. The head's worker
+/// stops, and one of the earlier build serves the namespace: the run's next task, brought by a
+/// change that changes nothing, fails; at its third attempt `allocation` ends at 1 and `allocate` at
+/// 3, each with the line of a read that the engine refused; and behind them that worker lays
+/// the instruction of a second duty inside [`BOUND`]. That worker stops, and the head's serves
+/// again: once the task completes, the read-out is the one kept, byte for byte, so it holds nothing
+/// of the second duty, whose request lacks `tell`, a field that such a build refuses; and a
+/// change that expects version 2 is taken. The case takes twice [`BOUND`]: the engine learns of a
+/// task's first failure alone and waits out the 10 seconds of each further attempt.
+///
+/// It needs an earlier build with the allocation on its own queue and with no turn, as `main` at
+/// `2c316bbdd73d1a7ce9db05788886c29b60fdab47`, which `FACTORY_RUNTIME_REPLAY_BASE` names to
+/// `./check.sh`. The run alone tells: where the earlier build completes the task, it holds the
+/// turn, and the case says so in one line and holds its read-out to the one kept.
+///
+/// Rejects a head that loses a change or a duty's tell taken ahead of the way back, one that
+/// cannot serve a run again behind an earlier build's failed tasks, and a way back on which the
+/// laying of a duty's instruction stops.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_run_carried_back_waits_whole_and_is_served_again() {
+    use EventType::{WorkflowTaskCompleted, WorkflowTaskFailed};
+    let Some(earlier) = std::env::var_os(EARLIER).map(PathBuf::from) else {
+        println!("no earlier build was handed in {EARLIER}: the case holds nothing");
+        return;
+    };
+    let case = Case::allocating("carried-back").await;
+    let until = Instant::now() + 2 * BOUND;
+    let head = Path::new(env!("CARGO_BIN_EXE_factory-runtime"));
+    let mut worker = case.serve(head);
+    case.dir.write("limits.json", &limits("first", (2, 4, 60)));
+    let taken = |version| (0, format!("allocation: version {version}\n"));
+    let started = case.allocated("start", "limits.json", 0, until).await;
+    assert_eq!(started, taken(1));
+    let first = case.current(until).await;
+    let (path, text) = ("/factory/limits.json".to_owned(), "x".repeat(1_500_000));
+    let expect = 9;
+    let large = Change { path, text, expect };
+    let mut runs = 1;
+    while runs == 1 {
+        let sent = within(until, send_change(&case.client, &large)).await;
+        assert_eq!(sent, Ok(()));
+        runs = case.rested(&first, until).await.len();
+    }
+    assert_eq!(runs, 2);
+    let behind = case.allocated("behind", "limits.json", 1, until).await;
+    assert_eq!(behind, taken(2), "the change behind the turn");
+    let _telling = case.duty("telling-duty", "ada", true);
+    case.instruction("telling-duty", "ada", until).await;
+    let idle = |told: &Summary| told.work_state == Some(WorkState::Idle);
+    case.told("telling-duty", until, idle).await;
+    let kept = case.read_out("kept", until).await;
+    assert_eq!(counted(&kept), counts(&[("ada", "idle", 1)]));
+
+    let tasks = async |end| count(&case.runs(&first, until).await[1], end);
+    let stood = tasks(WorkflowTaskCompleted).await;
+    worker.terminate();
+    assert!(worker.wait(until).await.success(), "the head's worker");
+    worker = case.serve(&earlier);
+    case.change(9, until).await;
+    while tasks(WorkflowTaskFailed).await == 0 {
+        if tasks(WorkflowTaskCompleted).await > stood {
+            println!("the earlier build holds the turn and serves the run: nothing stands to show");
+            assert_eq!(case.read_out("served", until).await, kept);
+            return;
+        }
+        tokio::time::sleep(POLL).await;
+    }
+    while case.pending(until).await.attempt < 3 {
+        tokio::time::sleep(POLL).await;
+    }
+    let read = case.allocation("back", until).await;
+    let unread = "factory-runtime: the engine gave no read-out of the allocation\n";
+    assert_eq!(read, (1, unread.into()));
+    let change = case.allocated("back-change", "limits.json", 2, until).await;
+    assert_eq!(change, (3, UNSENT.into()));
+    let _silent = case.duty("silent-duty", "ada", false);
+    let soon = Instant::now() + BOUND;
+    case.instruction("silent-duty", "ada", soon).await;
+
+    worker.terminate();
+    assert!(worker.wait(until).await.success(), "the earlier worker");
+    worker = case.serve(head);
+    while tasks(WorkflowTaskCompleted).await == stood {
+        tokio::time::sleep(POLL).await;
+    }
+    assert_eq!(case.read_out("forth", until).await, kept);
+    let last = case.allocated("last", "limits.json", 2, until).await;
+    assert_eq!(last, taken(3));
+    drop(worker);
+}
+
 /// A run whose carried record does not read. A client starts the allocation with the tree's
 /// carried form under version 1, as a later build's turn would. The head's worker fails the
 /// run's task by a message that names both versions, and the run stays open with its input as it
@@ -262,23 +376,18 @@ async fn a_run_whose_carried_record_does_not_read_stays_open_with_its_input() {
     assert_eq!(input.payloads[0].data, later.into_bytes());
 
     case.dir.write("limits.json", &limits("first", (2, 4, 60)));
-    let handle = case.client.get_workflow_handle::<Allocation>(ALLOCATION_ID);
-    // From the task's third attempt on the engine refuses a read at once; ahead of it one waits.
+    // Ahead of the third attempt, whose number [`Case::pending`] gives, a read waits.
     // With the worker gone in the second, no attempt runs in which the engine would hold a signal
     // back from the history.
     let mut attempt = 0;
     while attempt < 3 {
         tokio::time::sleep(POLL).await;
-        let described = within(until, handle.describe(WorkflowDescribeOptions::default())).await;
-        let described = described.expect("describe the allocation").raw_description;
-        let task = described.pending_workflow_task.expect("the run's task");
+        let task = case.pending(until).await;
         attempt = task.attempt;
         if attempt == 2 && task.started_time.is_some() {
             drop(case.worker.take());
         }
     }
-    let line = "factory-runtime: the change has no outcome: the engine gave no read-out ahead of \
-                it, and it was not sent; the same command again or allocation settles it\n";
     for expect in [0, 1] {
         let log = format!("allocate-{expect}");
         let unread = case.allocated(&log, "limits.json", expect, until).await;
@@ -286,7 +395,7 @@ async fn a_run_whose_carried_record_does_not_read_stays_open_with_its_input() {
         let signals = count(&events, EventType::WorkflowExecutionSignaled);
         assert_eq!(
             (unread, signals),
-            ((3, line.into()), 0),
+            ((3, UNSENT.into()), 0),
             "expecting {expect}"
         );
     }
