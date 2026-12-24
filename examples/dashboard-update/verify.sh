@@ -13,7 +13,9 @@
 # that the bytes and the name that those syncs covered are durable under the model the README
 # states, also where an applier was cut between its rename and its own sync of the name; a write
 # or a rename that lands between a sync and the read is read and not covered. Where either sync
-# fails it ends above status 0 with no evidence. Every evidence
+# fails it ends above status 0 with no evidence. The copy stands
+# in the worker's temporary directory, TMPDIR or else /tmp, readable by the worker's user alone,
+# until the verifier ends; one killed at its limit leaves it there. Every evidence
 # written behind that read ends with the list item "- revision: <SHA-256 of the bytes read>",
 # followed by "- found: present" where it passes and "- found: absent" where no line ends with
 # "(request <id>)"; it states no finding for any other reading.
