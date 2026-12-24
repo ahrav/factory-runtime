@@ -117,8 +117,8 @@ pub fn moved_notice(request: &Request, name: &str, version: u64, terms: &Terms) 
          The record says who holds \
          the duty now, under which version, and what the update waits for:\n\n    \
          factory-runtime record --request {id} --out -\n\nThe command needs `TEMPORAL_ADDRESS` \
-         and `TEMPORAL_NAMESPACE` of the stack that accepted the request. This file is the \
-         runtime's: leave its bytes as laid and keep notes elsewhere. Where an instruction is \
+         and `TEMPORAL_NAMESPACE` of the installation whose worker laid this file. This file is \
+         the runtime's: leave its bytes as laid and keep notes elsewhere. Where an instruction is \
          laid for {name} again, it takes this file's place.\n",
         id = request.id(),
         result = request.result().display(),
@@ -158,9 +158,11 @@ pub fn assignment_instruction(
          under which version (`authority_version`), and what the update waits for (`open`). \
          Where it names another holder, nothing is asked of you.\n\nThe answer:\n\n    \
          factory-runtime answer --request {id} --as {name} --authority {version}\n\nBoth \
-         commands need `TEMPORAL_ADDRESS` and `TEMPORAL_NAMESPACE` of the stack that accepted \
-         the request. The record's `answers` hold each answer with its verdict, `counted` or \
-         `refused`, and the reason of a refusal; only a counted answer starts the application. \
+         commands need `TEMPORAL_ADDRESS` and `TEMPORAL_NAMESPACE` of the installation whose \
+         worker laid this file. The record's `answers` hold each answer that counted and, of \
+         those refused in your name since the duty first went to you, the last few, each with its \
+         verdict, `counted` or `refused`, and the reason of a refusal; only a counted answer \
+         starts the application. \
          Where no answer counts by the moment the update ends, the update fails, at \
          `assignment` where no application started.\n\nThis file is the runtime's: leave its \
          bytes as laid and keep notes \

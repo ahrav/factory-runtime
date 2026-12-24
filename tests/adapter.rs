@@ -261,9 +261,9 @@ const NOTICE: &str = "# Assignment moved on\n\n\
     - the update ends: 2026-12-20T09:16:00.250Z\n\n\
     The record says who holds the duty now, under which version, and what the update waits \
     for:\n\n    factory-runtime record --request report-7 --out -\n\n\
-    The command needs `TEMPORAL_ADDRESS` and `TEMPORAL_NAMESPACE` of the stack that accepted the \
-    request. This file is the runtime's: leave its bytes as laid and keep notes elsewhere. Where \
-    an instruction is laid for ada again, it takes this file's place.\n";
+    The command needs `TEMPORAL_ADDRESS` and `TEMPORAL_NAMESPACE` of the installation whose worker \
+    laid this file. This file is the runtime's: leave its bytes as laid and keep notes elsewhere. \
+    Where an instruction is laid for ada again, it takes this file's place.\n";
 
 /// What a look at a path found, or nothing where nothing stands; another error fails the case.
 fn standing<T>(look: std::io::Result<T>) -> Option<T> {

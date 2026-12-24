@@ -6,8 +6,8 @@ kind. Its list gains the target, `- answer by: <moment>, behind which the duty g
 record counts them. `answer by` stands only where the duty's deadline binds the holder, so a version
 has two forms, and a laying takes either for its own. Its words say that the answer takes the duty
 and that the application and the verification follow it, send a holder who comes late to the record
-ahead of the answer's command, and say where each verdict stands and what takes the file's place.
-The applier's text says "the target" as the verifier's does. The line of `answer` and its usage say
+ahead of the answer's command, and say which verdicts the record lists and what takes the file's
+place. The applier's text says "the target" as the verifier's does. The line of `answer` and its usage say
 that status 0 is the server's taking and not the record's counting, and name the command that shows
 the verdict; the status stays.
 
@@ -16,8 +16,9 @@ in the place of the former holder's file, only where that file is exactly this r
 instruction for that name under a lower version. Any other entry there stays and fails nothing, and
 its holder is left with a file that can still read as an instruction: the record refuses its answer
 with the reason, and the paragraph above the answer's command sends it to the record first. A
-notice that a system error fails is tried again with its laying. A version that a resume took keeps
-its holder, so nobody is former there and no notice is written. One function, `own_file`, tells
+notice that a system error fails is tried again with its laying, while the update is open and to the
+deadline that bounds the laying. A version that a resume took keeps its holder, so nobody is former
+there and no notice is written. One function, `own_file`, tells
 what a standing file is of this request's own, and each writer says for itself what it replaces.
 This changes two earlier entries: of "One update holds a result's path, from its take to its reply"
 the list of the instruction's items, and of "A replaced instruction keeps no wider bits than the one
@@ -28,7 +29,7 @@ deadline binds the holder, and the former holder. It is a declared break: no pat
 form. The change stops no history from replaying, in either direction, since a replay reads no
 activity's input; a laying of an
 earlier build that is open at the crossing fails each attempt on a later build's worker
-(`docs/UPGRADING.md`).
+(`docs/UPGRADING.md`, and the row of issue 156 in `docs/REPLAY-BREAKS.md`).
 
 `own_file` also takes for the name's instruction, by its exact bytes, the two texts that `main` laid
 ahead of this one: that of `2c316bbdd73d1a7ce9db05788886c29b60fdab47`, and that of

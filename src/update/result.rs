@@ -75,8 +75,7 @@ pub struct UpdateResult {
     /// The request's id.
     pub id: String,
     pub outcome: Outcome,
-    /// The name whose answer counted last; `None` where none counted, which is where the
-    /// assignment failed.
+    /// The name whose answer counted last. It is `None` where the update failed at the assignment.
     pub answered_by: Option<String>,
     /// What a result that failed at the application or the verification states of the target;
     /// `None` for a completed result and a failed assignment.
@@ -148,7 +147,7 @@ pub(crate) fn holds_result(path: &Path) -> bool {
 
 /// Whether `path`, as spelled, ends with a file name: not with `/` or `/.`, which name a
 /// directory.
-pub(crate) fn names_a_file(path: &Path) -> bool {
+pub fn names_a_file(path: &Path) -> bool {
     path.file_name().is_some_and(|name| {
         let name = name.as_encoded_bytes();
         path.as_os_str().as_encoded_bytes().ends_with(name)
