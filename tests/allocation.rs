@@ -1686,6 +1686,64 @@ fn a_handoff_ahead_of_the_moves_install_lets_the_leaving_lead_retire() {
     assert_eq!(record::open(&handed), [closing(), lay(1, true)]);
 }
 
+/// Issue #111, a tell whose state and work state disagree, which a duty's workflow of another build
+/// could send: it is passed over. `lin`, leaving, has its last duty taken by a move that landed at
+/// `ada` under version 3, whose install runs, so that move alone holds the lead. A later tell of the
+/// duty in an open state with no work state, the member missing or `null`, or in the state `closed`
+/// with one, leaves the duty's summary, its move and the lead as they stood, and no retirement is
+/// laid. Rejects a tell read as a close by its missing work state alone, which forgets the move and
+/// retires the lead ahead of the install, a check of one of the two members alone, and a check
+/// that passes over a closing duty's own tell.
+#[test]
+fn a_tell_whose_state_and_work_state_disagree_changes_nothing() {
+    let (_, served) = served();
+    let closed = told("a-1", 1, 2, Some("ada"), None);
+    let events = vec![tell(&free("x-1", 2, 2, "lin")), tell(&closed)];
+    let leaving = record::task(served, events, at(3));
+    let install = moving("x-1", 3, 3, "ada");
+    let events = vec![tell(&install), moved("x-1", 2, Ended::Taken)];
+    let landed = record::task(leaving, events, at(4));
+    let active = told("a-2", 1, 1, Some("ada"), Some(WorkState::Active));
+    let stands = |record: &Record, told: &str| {
+        assert_eq!(record::open(record), [closing()], "{told}");
+        let by_hand = [("ada", "serving"), ("1", "leaving")];
+        assert_eq!(leads(record), states(&by_hand), "{told}");
+        let by_hand = [("x-1".to_owned(), "accepted".to_owned())];
+        assert_eq!(moves(record), by_hand, "{told}");
+        let by_hand = [active.clone(), install.clone()];
+        assert_eq!(duties(record), by_hand, "{told}");
+    };
+    stands(&landed, "the move landed");
+
+    let null = serde_json::Value::Null;
+    for (state, work_state) in [
+        ("moving", None),
+        ("moving", Some(null.clone())),
+        ("held", Some(null.clone())),
+        ("unassigned", Some(null.clone())),
+        ("closing", Some(null)),
+        ("closed", Some("active".into())),
+    ] {
+        let told = moving("x-1", 3, 4, "ada");
+        let mut told = serde_json::to_value(told).expect("a summary encodes");
+        let members = told.as_object_mut().expect("an object");
+        members.insert("state".to_owned(), state.into());
+        members.remove("work_state");
+        members.extend(work_state.map(|word| ("work_state".to_owned(), word)));
+        let text = told.to_string();
+        let odd = Event::Tell(serde_json::from_value(told).expect("a summary"));
+        stands(&record::task(landed.clone(), vec![odd], at(5)), &text);
+    }
+    // A close's own tell, whose install is an open action, agrees and is taken.
+    let close = Summary {
+        state: "closing".to_owned(),
+        holder: None,
+        ..moving("x-1", 4, 4, "ada")
+    };
+    let closes = record::task(landed, vec![tell(&close)], at(5));
+    assert_eq!(duties(&closes), [active, close]);
+}
+
 /// Issue #111, the two instructions of a lead against texts written by hand, the files
 /// `tests/allocation/ask.md` and `retire.md` of lead 1 of `reports` and `board`, and the same
 /// texts for lead 12 of another key. The retirement states a fact of the key and names no command.
