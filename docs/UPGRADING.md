@@ -377,6 +377,9 @@ From the present build to the next one:
    empty list of `updates` shows nothing of the database. The stack that `./check.sh stack` serves
    is removed at its stop with
    every history, and the stack of the next build's tree starts with an empty namespace. The
+   allocation goes with the histories, so each caller of `allocate` and `allocation` stops ahead of
+   that stop, as the README's "The allocation" states for a new one, and step 5 sends its first
+   change. The
    namespace's description at the server shows the key as the capability
    `workerPollCompleteOnShutdown`, which the factory reads again behind this step, ahead of the next
    workers' start; a worker says nothing of a server that lacks it.
