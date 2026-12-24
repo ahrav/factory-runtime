@@ -263,15 +263,15 @@ From the present build to the next one:
    would send, and each other client that starts updates on the workflow's queue in the
    namespace holds back its own, until step 5 has passed.
 2. Each open update ends under the present build, by its answers or by its request's deadline.
-   For each request the factory sent, wait for `request` to end with its result, which it reads
-   once the update's workflow has closed. A record whose `state` reads `closed` shows no such
-   end: the state reads so once the result is fixed, while the reply can still stand under
+   For each request the factory sent, wait for `request` to end with its result, which it can
+   take ahead of the workflow's close. A record whose `state` reads `closed` shows no such
+   close: the state reads so once the result is fixed, while the reply can still stand under
    `open`, and the workflow's last task follows the reply. The record shows the update's
    progress, as the README has it:
 
        factory-runtime record --request dashboard-update-1 --out record.json
 
-   Where a `request` ended ahead of its result, the factory reads at its engine, by its own
+   Behind each `request`, with or without its result, the factory reads at its engine, by its own
    means, that the update's workflow has closed. A build later than v0.1.0 tries a reply with no
    count of tries and no deadline, so there an update whose result's path meets a system error
    stays open past its deadline until the error is cured or the update is ended from outside, and
