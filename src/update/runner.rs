@@ -19,10 +19,14 @@ use rustix::fs::{statx, AtFlags, StatxFlags};
 use rustix::io::Errno;
 use rustix::process::{kill_process_group, waitid, Pid, Signal, WaitId, WaitIdOptions};
 
+use super::durable::{sync, sync_upward, Durable, Walked};
 use super::format::shown;
 use super::usable;
-use crate::connection::{ADDRESS_VAR, NAMESPACE_VAR};
 use crate::lines::working_directory;
+
+/// The caller's connection to the engine, which `run` keeps from every command.
+pub(crate) const ADDRESS_VAR: &str = "TEMPORAL_ADDRESS";
+pub(crate) const NAMESPACE_VAR: &str = "TEMPORAL_NAMESPACE";
 
 const ATTEMPT: &str = "attempt-";
 pub(crate) const INSTRUCTION: &str = "instruction.md";
@@ -47,7 +51,8 @@ const EVIDENCE_BYTES: usize = 64 * 1024;
 pub enum RunError {
     /// The runner returns `Io` if `dir` is empty, or any of these steps fails: making `dir`
     /// absolute, creating `dir`, reading it, creating the attempt directory, writing the
-    /// instruction, or creating the output file; and as `PermissionDenied` where a handed mode
+    /// instruction, creating the output file, or a sync that `run_numbered` makes ahead of
+    /// the start; and as `PermissionDenied` where a handed mode
     /// lacks an owner bit the runner needs, behind the check of the command's words and the
     /// making of `dir`'s absolute path, ahead of the first directory, file and process.
     /// Each comes ahead of the start, so no command
@@ -59,11 +64,12 @@ pub enum RunError {
     /// `EMFILE`, `ENFILE`, or `EPERM` from the C library's start of a process at its start). The
     /// runner removed the attempt's output log, its instruction and its directory, so nothing of
     /// the attempt reads as a start, and a run made again leaves no directory for each refusal; a
-    /// log that could not go stays, with one line of the program and the reason behind its first.
+    /// log that could not go stays, with one line of the program and the reason behind the runner's
+    /// own first lines.
     Unavailable(io::Error),
     /// The command cannot start: it holds no word, or its start failed for another reason, as
     /// a program that does not stand or may not be run. Where the attempt's output log stands, it
-    /// holds, behind the runner's first line, one line with the program and the reason.
+    /// holds, behind the runner's own first lines, one line with the program and the reason.
     Unstartable(io::Error),
     /// The command started and the runner lost it: its look at the command's end failed, the
     /// limit's timer did not start, the host refused its signal at the limit or at the output's
@@ -99,11 +105,11 @@ pub struct Failure {
     pub evidence_written: bool,
     /// `output` contains up to the last 20 lines of combined standard output and standard
     /// error in log order, from the last 16 KiB of `output.log` in the attempt's directory, and
-    /// no part of the runner's own first line. The first line can be partial, and the runner
+    /// no part of the runner's own first lines. The first line can be partial, and the runner
     /// replaces invalid UTF-8 sequences with U+FFFD.
     pub output: String,
     /// The absolute path of `output.log` in the attempt's directory, which keeps the whole output
-    /// behind the runner's first line.
+    /// behind the runner's own first lines.
     pub log: PathBuf,
     /// The error of the runner's signal to the group at the process's own end, where the host
     /// refused it: the group can run on, and an exit at 0 then names no evidence.
@@ -186,15 +192,18 @@ impl std::error::Error for RunError {}
 /// want of a resource it removes the log, and where a command of at least one word does not
 /// start for any other cause, it writes there, as it can, one line of the program and the cause,
 /// with no argument, and returns [`RunError::Unstartable`], so a log that stands names an attempt
-/// whose command started or cannot start, or one whose log could not go. The runner
-/// syncs none of the attempt's files or directories; making the evidence durable is the
+/// whose command started or cannot start, one whose log could not go, or one whose worker ended
+/// ahead of the start. The runner
+/// syncs none of the attempt's files or directories for a caller of this function, its
+/// `output.log` never; the crate's activities have an install's and an application's instruction
+/// synced ahead of the start, by `run_numbered`. Making the evidence durable is the
 /// caller's as well, ahead of the return of the activity that reports it. The run
 /// passes where the process ends at status 0 and the evidence file holds text. The runner reads
 /// the evidence file to its end to judge that, 64 KiB at a time, so the file's size bounds
 /// the time of the check and not the runner's memory. On success,
 /// `run` returns the evidence path. `run` resolves a relative `dir` against the working
-/// directory. Both paths appended to `command`, the path `run` returns, and
-/// [`Failure::evidence`] are absolute.
+/// directory. Both paths appended to `command`, the path `run` returns,
+/// [`Failure::evidence`] and [`Failure::log`] are absolute.
 ///
 /// Each directory the runner creates takes the mode `dirs`, and `instruction.md` and
 /// `output.log` the mode `files`, in the create call and as the caller hands them: the kernel
@@ -251,18 +260,29 @@ pub fn run<S: AsRef<OsStr>>(
     limit: Duration,
     modes: (u32, u32),
 ) -> Result<PathBuf, RunError> {
-    run_numbered(command, instruction, dir, limit, modes, &mut None)
+    run_numbered(command, instruction, dir, limit, modes, false, &mut None)
 }
 
 /// [`run`], which leaves in `stands` the number of its attempt where the attempt's directory
 /// stands behind it, and what `stands` held where the run left none: so over the makings of one
 /// caller's attempt it names the last whose directory stands.
+///
+/// Where `synced`, the command starts behind the syncs of its instruction: of `instruction.md`,
+/// through the handle that wrote it, then, by [`sync_upward`], of each directory from the attempt's
+/// up for as long as the worker can make a name there. Behind them the runner writes one line more
+/// of its own into `output.log`, which says where that walk ended. So a loss of power leaves no
+/// effect of the command whose instruction no file states, under the model of `super::durable` and
+/// where the names above the walk's end are durable, which another party made. A sync that fails, a
+/// directory that cannot be opened for its own among them, ends the run
+/// as [`RunError::Io`]: no command started, and the runner removed the attempt's files and its
+/// directory where the system lets it. The syncs count in no limit of the command.
 pub(crate) fn run_numbered<S: AsRef<OsStr>>(
     command: &[S],
     instruction: &str,
     dir: &Path,
     limit: Duration,
     (files, dirs): (u32, u32),
+    synced: bool,
     stands: &mut Option<u64>,
 ) -> Result<PathBuf, RunError> {
     let (program, words) = command.split_first().ok_or_else(|| {
@@ -302,6 +322,13 @@ pub(crate) fn run_numbered<S: AsRef<OsStr>>(
     written
         .write_all(instruction.as_bytes())
         .map_err(|error| refused(&[INSTRUCTION], error))?;
+    if synced {
+        let content = Durable::File {
+            path: &instruction_path,
+            handle: Some(&written),
+        };
+        sync(content).map_err(|error| refused(&[INSTRUCTION], io::Error::other(error)))?;
+    }
     drop(written);
     let mut output = OpenOptions::new()
         .read(true)
@@ -310,10 +337,19 @@ pub(crate) fn run_numbered<S: AsRef<OsStr>>(
         .mode(files)
         .open(&output_path)
         .map_err(|error| refused(&[INSTRUCTION], error))?;
-    let own = own_line();
+    let mut own = own_line();
     output
         .write_all(own.as_bytes())
         .map_err(|error| refused(&[INSTRUCTION, OUTPUT], error))?;
+    if synced {
+        let walked = sync_upward(&attempt)
+            .map_err(|error| refused(&[INSTRUCTION, OUTPUT], io::Error::other(error)))?;
+        let line = walk_line(&walked);
+        output
+            .write_all(line.as_bytes())
+            .map_err(|error| refused(&[INSTRUCTION, OUTPUT], error))?;
+        own += &line;
+    }
     let spawned = output.try_clone().and_then(|stdout| {
         Command::new(program)
             .args(words)
@@ -370,6 +406,13 @@ fn own_line() -> String {
         std::process::id(),
         working_directory()
     );
+    shown(&line) + "\n"
+}
+
+/// The second line of an install's and an application's `output.log`, the runner's own: where the
+/// walk of syncs ahead of the command's start ended.
+fn walk_line(walked: &Walked) -> String {
+    let line = format!("the runner: synced the instruction and each directory up to {walked}");
     shown(&line) + "\n"
 }
 
@@ -467,8 +510,8 @@ fn wait_within(
         let killed = match &exited {
             Err(error) if error.raw_os_error() == Some(Errno::CHILD.raw_os_error()) => Ok(()),
             // A command's work ends with its leader, at any status: what is left of its group
-            // is killed here as at the limit, and where nothing is left the signal reaches no
-            // process.
+            // is killed here as at the limit. The leader, ended and unread, keeps the group's id,
+            // so where nothing else is left the signal reaches that leader alone.
             _ => kill_process_group(group, Signal::KILL),
         };
         let stopped: Result<_, Errno> = timer.join().expect("the timer does not panic");
@@ -627,7 +670,7 @@ fn default_ignorable(c: char) -> bool {
         .any(|&(low, high)| (low..=high).contains(&u32::from(c)))
 }
 
-/// The last lines of the command's output in the log `file`, which `own`, the runner's line,
+/// The last lines of the command's output in the log `file`, which `own`, the runner's own lines,
 /// begins unless the command truncated the log, as a shell's `>/dev/stderr` does.
 fn tail(file: &File, own: &str) -> String {
     let mut bytes = Vec::new();
