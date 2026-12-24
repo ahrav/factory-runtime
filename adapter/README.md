@@ -78,8 +78,10 @@ relative one is read against the profile's directory.
 **One target.** A profile has one target, and `start` starts any line of its table on it. A factory
 with two targets keeps a profile for each, with a table that holds that target's lines alone.
 
-**The table and the holders' file.** Each is tab-separated text under a first line of column names,
-as [duties.tsv](example/duties.tsv) and [holders.tsv](example/holders.tsv) show. A column that the
+**The table and the holders' file.** Each is lines that end in a line feed, tabs between the cells
+and no quoting, under a first line of column names. A carriage return in the cell under `change`
+passes the adapter, and the runtime's reader refuses it at status 1. The made-up factory's stand
+as [duties.tsv](example/duties.tsv) and [holders.tsv](example/holders.tsv). A column that the
 profile names stands there once, and other columns are not read. A cell is compared as text, whole:
 a cell that lists two roles is one role, which finds a holder only where the holders' file gives
 that whole text on one line. Neither file
@@ -170,7 +172,8 @@ seconds and KILL 5 seconds behind it`.
 A `change` is too long where it passes the system's own bound on one argument, on Linux 32 pages of
 memory with the byte that ends it, 131,072 bytes where a page is 4,096. The adapter's call of `jq`
 then fails, and `start` ends at status 3 with `cannot be carried as UTF-8 text`, behind a line of
-the shell's.
+the shell's. The request as a whole has the runtime's own bound, 196,608 bytes, and is refused above
+it at status 1.
 
 **The streams.** On the standard output the adapter prints the lines of what was done: `delivered
 <path>`, `brought the answer of <holder> to the request <id> under authority <n>`, `the update <id>
