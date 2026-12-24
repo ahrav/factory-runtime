@@ -54,12 +54,17 @@ pub struct Join {
     /// The campaign's test behind each lay in `tree`. Where it fails, the lay goes back.
     #[serde(default)]
     pub after: Option<PathBuf>,
+    /// The campaign's test of whether a lay would cut something in hand now. Where it fails, the lay
+    /// waits with the test's words as its reason, and the next pass asks again.
+    #[serde(default)]
+    pub ready: Option<PathBuf>,
     /// The campaign's changes in `tree` become its own revision once they have rested this long.
     #[serde(default)]
     pub revise_after_minutes: Option<u64>,
 }
 
-const FIELDS: [&str; 10] = [
+const FIELDS: [&str; 11] = [
+    "ready",
     "revise_after_minutes",
     "campaign",
     "kit",
@@ -77,6 +82,7 @@ struct Asked {
     join: Join,
     tests: BTreeMap<String, Vec<u8>>,
     after: Option<Vec<u8>>,
+    ready: Option<Vec<u8>>,
 }
 
 impl Asked {
@@ -111,8 +117,11 @@ impl Asked {
                     dir.display()
                 ));
             }
-        } else if join.after.is_some() || join.revise_after_minutes.is_some() {
-            return Err("`after` and `revise_after_minutes` need a `tree`".into());
+        } else if join.after.is_some()
+            || join.ready.is_some()
+            || join.revise_after_minutes.is_some()
+        {
+            return Err("`ready`, `after` and `revise_after_minutes` need a `tree`".into());
         }
         let base = file.parent().unwrap_or(Path::new("."));
         let read = |path: &PathBuf| fs::read(base.join(path)).at(base.join(path).display());
@@ -124,7 +133,13 @@ impl Asked {
             }
         }
         let after = join.after.as_ref().map(read).transpose()?;
-        Ok(Asked { join, tests, after })
+        let ready = join.ready.as_ref().map(read).transpose()?;
+        Ok(Asked {
+            join,
+            tests,
+            after,
+            ready,
+        })
     }
 }
 
@@ -290,8 +305,10 @@ fn subscribe(top: &Top, asked: &Asked) -> Res<()> {
     }
     files::remove(&own)?;
     fs::rename(&new, &own).at(own.display())?;
-    if let Some(text) = &asked.after {
-        files::write(&checks.join("after"), text, 0o700)?;
+    for (name, text) in [("after", &asked.after), ("ready", &asked.ready)] {
+        if let Some(text) = text {
+            files::write(&checks.join(name), text, 0o700)?;
+        }
     }
     let verify = format!(
         "#!/bin/sh\nexec {} check {} \"$@\"\n",

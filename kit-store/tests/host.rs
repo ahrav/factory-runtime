@@ -1794,3 +1794,40 @@ fn a_first_release_as_it_stands_takes_later_edits_as_the_campaigns_own() {
     assert_eq!(whole.read("LEAD.md"), "edited since\n");
     assert_eq!(whole.read("a"), "absent");
 }
+
+#[test]
+fn a_lay_waits_for_a_moment_that_cuts_nothing_and_then_goes_by_itself() {
+    let whole = Whole::new();
+    let file = whole.host.dir.join("whole.json");
+    let mut join: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    join["ready"] = "ready".into();
+    script(
+        &whole.host.dir.join("ready"),
+        "[ ! -e ops/state/gate ] || { echo a gate run is at work; exit 1; }",
+    );
+    fs::write(&file, join.to_string()).unwrap();
+    whole.host.top(&["join", &whole.host.path("whole.json")], 0);
+    fs::write(whole.at("ops/state/gate"), "").unwrap();
+    // A release that moves no file has nothing to wait for.
+    whole.ship(&[("LEAD.md", "read this\n"), ("ops/tick", TICK)]);
+    assert!(whole.host.pass().contains("camp holds release 1"));
+    whole.ship(&[("LEAD.md", "read two\n"), ("ops/tick", TICK)]);
+    for _ in 0..3 {
+        let said = whole.host.pass();
+        assert!(
+            said.contains(
+                "holds release 1. The files of release 2 wait for a moment that cuts nothing"
+            ),
+            "{said}"
+        );
+        assert!(said.contains("a gate run is at work"), "{said}");
+        assert_eq!(whole.read("LEAD.md"), "read this\n");
+    }
+    fs::remove_file(whole.at("ops/state/gate")).unwrap();
+    let said = whole.host.pass();
+    assert!(
+        said.contains("camp holds release 2") && !said.contains("wait"),
+        "{said}"
+    );
+    assert_eq!(whole.read("LEAD.md"), "read two\n");
+}

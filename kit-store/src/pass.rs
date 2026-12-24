@@ -6,7 +6,7 @@ use crate::attach::{obstacles, Laid};
 use crate::channel::{Parcel, Release};
 use crate::files::{self, At, Res};
 use crate::host::{retired, Config, Join, Top, HOST, SELF};
-use crate::lay;
+use crate::lay::{self, Lay};
 use factory_runtime::deployment::{self, bundle, Observation, Subscription};
 use factory_runtime::update::{parse_rfc3339, rfc3339};
 use serde::{Deserialize, Serialize};
@@ -117,13 +117,18 @@ fn furnish(top: &Top, join: &Join, seen: &Observation, tree: &Path, read: bool) 
         lay::look(top, join)?;
     }
     let waits = held.refusal.as_ref().is_some_and(|refusal| {
-        refusal.generation == generation && !older(&refusal.at, retry_after(refusal.attempts))
+        refusal.generation == generation
+            && !refusal.waits
+            && !older(&refusal.at, retry_after(refusal.attempts))
     });
     if waits || (held.generation == generation && held.refusal.is_none()) {
         return Ok(());
     }
-    lay::lay(top, join, tree, generation, digest)
-        .or_else(|why| lay::refuse(top, join, generation, &why))
+    match lay::lay(top, join, tree, generation, digest) {
+        Ok(Lay::Done) => Ok(()),
+        Ok(Lay::Waits(why)) => lay::refuse(top, join, generation, &why, true),
+        Err(why) => lay::refuse(top, join, generation, &why, false),
+    }
 }
 
 /// A release of the channel takes the thousands of a store's generations, and a campaign's own

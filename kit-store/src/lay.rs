@@ -27,6 +27,7 @@ const AS_STANDS: &str = ".kit/as-stands";
 const NAMED: usize = 5;
 /// A campaign's own test behind a lay has this long.
 const AFTER: Duration = Duration::from_secs(120);
+const READY: Duration = Duration::from_secs(30);
 
 /// A file's SHA-256 and whether it is a program.
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
@@ -39,6 +40,16 @@ pub struct Refusal {
     pub at: String,
     pub attempts: u32,
     pub why: String,
+    /// The lay is sound and waits for a moment at which it cuts nothing.
+    #[serde(default)]
+    pub waits: bool,
+}
+
+/// How a lay ended.
+pub enum Lay {
+    Done,
+    /// The campaign has something in hand, in its own words.
+    Waits(String),
 }
 
 /// The release that a directory holds, and what the campaign changed in it.
@@ -267,8 +278,9 @@ fn list(paths: &[String]) -> String {
     }
 }
 
-fn after(script: &Path, dir: &Path, generation: u64, scratch: &Path) -> Res<()> {
-    let log = scratch.join("after.log");
+/// Runs a test of the campaign in its directory. The error is how it ended, with its last words.
+fn ask(script: &Path, dir: &Path, generation: u64, scratch: &Path, limit: Duration) -> Res<()> {
+    let log = scratch.join("asked.log");
     let out = File::create(&log).at(log.display())?;
     let mut child = Command::new(script)
         .current_dir(dir)
@@ -279,7 +291,7 @@ fn after(script: &Path, dir: &Path, generation: u64, scratch: &Path) -> Res<()> 
         .process_group(0)
         .spawn()
         .at(script.display())?;
-    let until = Instant::now() + AFTER;
+    let until = Instant::now() + limit;
     let status = loop {
         if let Some(status) = child.try_wait().at(script.display())? {
             break status.to_string();
@@ -290,7 +302,7 @@ fn after(script: &Path, dir: &Path, generation: u64, scratch: &Path) -> Res<()> 
                 let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
             }
             let _ = child.wait();
-            break format!("no end within {} s", AFTER.as_secs());
+            break format!("no end within {} s", limit.as_secs());
         }
         std::thread::sleep(Duration::from_millis(20));
     };
@@ -300,9 +312,7 @@ fn after(script: &Path, dir: &Path, generation: u64, scratch: &Path) -> Res<()> 
     let said = String::from_utf8_lossy(&fs::read(&log).unwrap_or_default()).into_owned();
     let last: Vec<_> = said.lines().collect();
     let last = last[last.len().saturating_sub(10)..].join("\n");
-    Err(format!(
-        "the campaign's test behind the lay ended with {status}: {last}"
-    ))
+    Err(format!("{status}: {last}"))
 }
 
 /// Reads the laid files again and notes what the campaign has changed. The answer says whether
@@ -338,9 +348,9 @@ fn changes(dir: &Path, files: &BTreeMap<String, Entry>) -> BTreeMap<String, Opti
 /// Brings the campaign's directory to the release in TREE. It lays every file of the release or
 /// none. The campaign's own test, where the join names one, runs behind the lay, and its failure
 /// takes the lay back.
-pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -> Res<()> {
+pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -> Res<Lay> {
     let Some(dir) = &join.tree else {
-        return Ok(());
+        return Ok(Lay::Done);
     };
     let places = places(top, join);
     files::directory(&top.at("lays"))?;
@@ -355,7 +365,7 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
             };
             files::save(&places.record, &held)?;
         }
-        return Ok(());
+        return Ok(Lay::Done);
     }
     let mut new = BTreeMap::new();
     walk(tree, "", &mut new)?;
@@ -397,6 +407,13 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
             "the campaign and this release both changed {}",
             list(&both)
         ));
+    }
+    let checks = top.checks(&join.campaign, &join.kit);
+    if join.ready.is_some() && !steps.is_empty() {
+        let ready = checks.join("ready");
+        if let Err(why) = ask(&ready, dir, generation, &top.scratch(), READY) {
+            return Ok(Lay::Waits(why));
+        }
     }
     files::remove(&places.back)?;
     for step in steps.iter().filter(|s| s.from.is_some()) {
@@ -443,12 +460,14 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
         // The record may say that the release stands only once its names are on disk.
         settle(dir, &steps)?;
         match &join.after {
-            Some(_) => after(
-                &top.checks(&join.campaign, &join.kit).join("after"),
+            Some(_) => ask(
+                &checks.join("after"),
                 dir,
                 generation,
                 &top.scratch(),
-            ),
+                AFTER,
+            )
+            .map_err(|why| format!("the campaign's test behind the lay ended with {why}")),
             None => Ok(()),
         }
     })();
@@ -465,15 +484,19 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
     };
     files::save(&places.record, &record)?;
     files::remove(&places.journal)?;
-    files::remove(&places.back)
+    files::remove(&places.back)?;
+    Ok(Lay::Done)
 }
 
 /// Notes a lay that did not happen, with its first time and its count.
-pub fn refuse(top: &Top, join: &Join, generation: u64, why: &str) -> Res<()> {
+pub fn refuse(top: &Top, join: &Join, generation: u64, why: &str, waits: bool) -> Res<()> {
     let places = places(top, join);
     let mut held: Record = files::optional(&places.record)?.unwrap_or_default();
     let now = rfc3339(SystemTime::now());
-    let earlier = held.refusal.take().filter(|r| r.generation == generation);
+    let earlier = held
+        .refusal
+        .take()
+        .filter(|r| r.generation == generation && r.waits == waits);
     let (since, attempts) = earlier.map_or((now.clone(), 0), |r| (r.since, r.attempts));
     held.refusal = Some(Refusal {
         generation,
@@ -481,6 +504,7 @@ pub fn refuse(top: &Top, join: &Join, generation: u64, why: &str) -> Res<()> {
         at: now,
         attempts: attempts.saturating_add(1),
         why: why.chars().take(2000).collect(),
+        waits,
     });
     files::save(&places.record, &held)
 }
@@ -553,8 +577,13 @@ pub fn sentence(top: &Top, join: &Join) -> Option<String> {
     }
     if let Some(refusal) = held.refusal {
         said += &format!(
-            ". The files of {} were not laid since {}: {}",
+            ". The files of {} {} since {}: {}",
             named(refusal.generation),
+            if refusal.waits {
+                "wait for a moment that cuts nothing,"
+            } else {
+                "were not laid"
+            },
             refusal.since,
             refusal.why.replace('\n', " | ")
         );

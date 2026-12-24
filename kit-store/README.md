@@ -44,6 +44,7 @@ still runs from a release keeps the directory; the same call behind that job's e
 | `programs` | A launcher takes the program's place, and the campaign's own program moves to `PATH.own`. |
 | `links` | A link that leads to the whole tree in use. It moves in one step. |
 | `tree` | A directory that holds the release's files as its own, between the campaign's state. |
+| `ready` | The campaign's test of whether a lay would cut something in hand. While it fails, the lay waits, and each pass asks again. |
 | `after` | The campaign's test behind each lay in `tree`. Its failure takes the lay back. |
 | `revise_after_minutes` | The campaign's changes in `tree` become its own revision once they have rested this long. |
 
