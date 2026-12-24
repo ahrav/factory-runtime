@@ -1378,9 +1378,10 @@ the new version fences and what a result says.
    - **How it shows.** `updates` lists it with a `task` whose `taken` is true and whose `at` moves on
      at each of the engine's tries, so it reads as a task in a worker's hands. `request` ends at
      status 3, and a `transfer` may have ended at status 0 with its line that the duty moves.
-     `record` ends at status 3 with the engine's words `Workflow Task in failed state`, or at some
-     tries with the line that no worker gave the record in 15 seconds; the end of either line, which
-     names a running worker, does not help here, since a worker runs. The worker's log can hold lines
+     `record` ends at status 3 with the engine's words `Workflow Task in failed state` in a line that
+     gives the way back of an update that another build took, or at some tries with the line that no
+     worker gave the record in 15 seconds, whose end, which names a running worker, does not help
+     here, since a worker runs. The worker's log can hold lines
      of the update's last commands; it holds no line of the stop. For an update of the earlier names
      the same signs are read with that build's own commands and at the engine; v0.1.0 has no
      `updates`, its `request` waits with no limit, and its `record` ends at status 1.

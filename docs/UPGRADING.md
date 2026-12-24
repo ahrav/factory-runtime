@@ -74,7 +74,9 @@ ended at the crossing can still cross. Where the update does not replay, each wo
 task of it fails on the worker that took it, which prints nothing of it, and the update
 stays open with no result, also past its request's deadline. The signs: `answer` ends at status
 0, since the server takes the answer; a later build's `request` of the update's file ends at
-status 3 and says that the update is open and that its result will stand, and v0.1.0's ends at
+status 3 and says that the update is open and, by a build behind issue 188's change, that its
+pending task was tried before and the way back below, by one ahead of it that its result will
+stand, and v0.1.0's ends at
 status 1 and says neither; `record` gives no record: at status 1 with the engine's line on a
 history that does not replay, or, once a task of the update has failed on that worker, with the
 engine's line or the line that no worker gave the record in 15 seconds, at status 3 by a build
@@ -328,7 +330,8 @@ From the present build to the next one:
    stands. The stack that `./check.sh stack` serves is removed at its stop with every history, and
    the stack of the next build's tree starts with an empty namespace. The namespace's description
    at the server shows the key as the capability `workerPollCompleteOnShutdown`; a worker says
-   nothing of a server that lacks it.
+   at its start whether the server has it, and a worker of a build ahead of issue 188's change
+   says nothing of a server that lacks it.
 5. The workers of the next build start, as the README starts one:
 
        factory-runtime worker --apply "sh apply.sh" --verify "sh verify.sh"
