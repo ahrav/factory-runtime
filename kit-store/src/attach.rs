@@ -409,6 +409,16 @@ pub fn give_back(top: &Top, config: &Config, laid: &Laid, kept: Option<&Path>) -
     Ok(said)
 }
 
+/// The place of a campaign's program whose other name OWN is gone, since the campaign has left. A
+/// launcher that stands there would only lead back here.
+pub fn given_back(own: &Path) -> Option<PathBuf> {
+    let path = PathBuf::from(own.to_str()?.strip_suffix(".own")?);
+    let launcher = fs::read(&path)
+        .ok()?
+        .starts_with(b"#!/bin/sh\n# Laid by the kit store at ");
+    (!own.exists() && !launcher).then_some(path)
+}
+
 /// What stands in the way of the store's starts now, in sentences for a status.
 pub fn obstacles(laid: &Laid) -> Vec<String> {
     let mut said = Vec::new();

@@ -243,6 +243,11 @@ fn a_failed_release_says_why_and_the_campaign_stays_on_the_last_good_one() {
             .join("bin/tool")
             .exists());
     }
+    let out = host.ship_as("echo release three", "v1", "says,more,");
+    assert!(
+        !out.status.success(),
+        "an empty name of a check never reaches the channel"
+    );
     // A later release may not drop a check, and the publisher learns it ahead of every host.
     let out = host.ship_as("echo release three", "v1", "says");
     assert!(!out.status.success());
@@ -1217,6 +1222,26 @@ fn setups_at_one_moment_keep_the_campaigns_program() {
         host.top(&["remove"], 0);
         assert_eq!(fs::read(host.dir.join("work/tool")).unwrap(), before);
     }
+}
+
+#[test]
+fn a_start_that_was_held_up_past_a_leave_finds_the_program_in_its_place() {
+    let host = Host::new();
+    let run = |own: &str| {
+        let store = host.path("store");
+        let words = [
+            "run", &store, "made", "tool", "--else", own, "bin/tool", "x",
+        ];
+        host.command().args(words).output().unwrap()
+    };
+    let own = host.path("work/tool.own");
+    host.top(&["leave", "made", "tool"], 0);
+    assert_eq!(text(&run(&own).stdout), "own x");
+    // A launcher whose own program is lost leads to no second launcher.
+    host.top(&["join", &host.path("made.json")], 0);
+    fs::rename(&own, host.path("aside")).unwrap();
+    assert_eq!(run(&own).status.code(), Some(127));
+    fs::rename(host.path("aside"), &own).unwrap();
 }
 
 #[test]

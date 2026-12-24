@@ -137,7 +137,13 @@ fn real_parent(dir: &Path, path: &str, create: bool) -> Res<()> {
         at.push(name);
         match at.symlink_metadata() {
             Ok(kind) if kind.is_dir() => {}
-            Ok(_) => return Err(format!("{}: expected a directory", at.display())),
+            Ok(_) => {
+                return Err(format!(
+                    "{}: expected a directory; a release that makes one of a file needs an earlier \
+                     release without that file",
+                    at.display()
+                ))
+            }
             Err(error) if error.kind() == ErrorKind::NotFound => {
                 if create {
                     fs::create_dir(&at).at(at.display())?;

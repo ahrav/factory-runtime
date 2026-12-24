@@ -265,7 +265,11 @@ fn start(words: &[OsString]) -> Res<ExitCode> {
     let store = Path::new(top)
         .join("store")
         .join(format!("{campaign}.{kit}"));
-    let why = deployment::start(&store, &key, own, program, &words[at + 1..], pipe);
+    let args = &words[at + 1..];
+    let mut why = deployment::start(&store, &key, own, program, args, pipe);
+    if let Some(back) = own.and_then(attach::given_back) {
+        why = deployment::start(&store, &key, Some(&back), program, args, pipe);
+    }
     let _ = writeln!(io::stderr(), "{}", shown(&format!("kit-store: {why}")));
     Ok(ExitCode::from(127))
 }

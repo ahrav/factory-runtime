@@ -7,7 +7,7 @@ use crate::files::{self, At, Res};
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair, UnparsedPublicKey, ED25519};
 use factory_runtime::checkpoint::sha256;
 use factory_runtime::deployment::bundle;
-use factory_runtime::update::rfc3339;
+use factory_runtime::update::{check_id, rfc3339};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fs::{self, File};
@@ -285,6 +285,16 @@ impl Channel {
         } = wanted;
         let pair =
             Ed25519KeyPair::from_pkcs8(&fs::read(key).at(key.display())?).at(key.display())?;
+        // What a host would refuse ends here, ahead of the channel.
+        for (value, what) in [(kit, "kit"), (contract, "contract")]
+            .into_iter()
+            .chain(checks.iter().map(|check| (check.as_str(), "check")))
+        {
+            check_id(what, value).at("ship")?;
+            if value.len() > 96 {
+                return Err(format!("ship: the {what} {value} has more than 96 letters"));
+            }
+        }
         if hex(pair.public_key().as_ref()) != self.key {
             return Err(format!(
                 "{}: it is not the key whose public half the channel's file holds",
