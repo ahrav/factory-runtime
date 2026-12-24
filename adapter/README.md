@@ -93,7 +93,9 @@ names a directory. Together they are short enough that the answer line of part 6
 of 18 digits, takes at most 256 bytes. A responsibility and the `scope` are names of the same
 letters; the runtime's reader refuses another form of these two at status 1. A table that states
 what is owed in words therefore gives the profile a column of names beside it, and the words reach
-no request and no instruction.
+no request and no instruction. A holders' file that states its holders in words does the same: the
+name in that column, and not the words, stands in the request, the place, the answer line and the
+result.
 
 **One id, one request.** An `<id>` names one request for every profile that shares `places`, and is
 not used again while a place holds a file of it, since a place's files are named by id and version
@@ -102,7 +104,9 @@ delivered and its standing answer is brought, and other bytes are passed over at
 
 **The two roles.** Every duty has a role and a successor's role, and two holders for them: `start`
 refuses an empty cell under either column, and a role that the holders' file lacks or gives on two
-lines, at status 3. Where both roles have one holder, the runtime's reader refuses the request at
+lines, at status 3. The adapter chooses between no two holders, so a factory whose role has two
+gives its holders' file a column in which each role stands on one line, and names that column as
+`holders.role`. Where both roles have one holder, the runtime's reader refuses the request at
 status 1, since a request names an owner and a successor of two different names, and `request.json`
 stays (part 4).
 
