@@ -440,15 +440,16 @@ fn a_recovery_reads_its_times_from_the_kill_and_needs_its_open_updates_completed
 }
 
 /// A recovery counts no result as one of an update open at the kill that appeared ahead of the
-/// kill by more than the files' tick of 10 ms. Of two updates open at it the later one's result
-/// stands 1.5 s behind; the other's half a second ahead, and 11 ms ahead, is the run's fault,
-/// whichever of the two the run lists first, and at the kill itself, and at the tick ahead, has
-/// its line, with 1.5 s to the last result. A lone open update whose result stands at the tick
+/// kill by more than the files' tick, 20 ms by the kernel's rule: two ticks of 10 ms, since the
+/// coarse clock keeps what is left of a tick. Of two updates open at it the later one's result
+/// stands 1.5 s behind; the other's half a second ahead, and 21 ms ahead, is the run's fault,
+/// whichever of the two the run lists first, and at the kill itself, 19 ms ahead and 20 ms ahead, has
+/// its line, with 1.5 s to the last result. A lone open update whose result stands 20 ms
 /// ahead reads as one at the kill, 0 s. The arrivals ended a second ahead of the kill. Rejects a
 /// line that holds the latest result alone to the kill, which counts the early one as open at the
 /// kill and among the verified completions, one that holds the first open update alone to the
-/// kill, one that holds a result to the arrivals' end, and one that allows no tick, which refuses
-/// a result of the kill's own moment.
+/// kill, one that holds a result to the arrivals' end, and one that allows no tick or one alone,
+/// which refuses a result of the kill's own moment.
 #[test]
 fn a_recovery_with_an_open_result_ahead_of_its_kill_is_a_fault_and_no_figure() {
     let (ms, s) = (Duration::from_millis, Duration::from_secs);
@@ -489,7 +490,7 @@ fn a_recovery_with_an_open_result_ahead_of_its_kill_is_a_fault_and_no_figure() {
     };
     let two = |ahead: Duration| run(vec![at(&early, kill - ahead), at(&late, kill + ms(1_500))]);
     let fault = "update u-1: open at the kill, its result appeared ahead of it";
-    for ahead in [ms(500), ms(11)] {
+    for ahead in [ms(500), ms(21)] {
         assert_eq!(two(ahead), Err(Fault(fault.into())), "{ahead:?} ahead");
     }
     let listed_last = run(vec![
@@ -497,10 +498,10 @@ fn a_recovery_with_an_open_result_ahead_of_its_kill_is_a_fault_and_no_figure() {
         at(&early, kill - ms(500)),
     ]);
     assert_eq!(listed_last, Err(Fault(fault.into())), "listed last");
-    for ahead in [ms(0), ms(10)] {
+    for ahead in [ms(0), ms(19), ms(20)] {
         assert_eq!(two(ahead), Ok((Some(2), Some(1.5))), "{ahead:?} ahead");
     }
-    let alone = run(vec![at(&early, kill - ms(10))]);
+    let alone = run(vec![at(&early, kill - ms(20))]);
     assert_eq!(alone, Ok((Some(1), Some(0.0))));
 }
 
@@ -1611,6 +1612,7 @@ fn a_census_that_a_reap_cuts_across_gives_no_cpu_time() {
         children_ticks,
         started: 1,
         flags: 0,
+        ended: false,
     };
     let table = |stats: &[(u32, meter::Stat)]| stats.iter().copied().collect::<HashMap<_, _>>();
     let roots = [10, 20, 30];
@@ -1683,6 +1685,7 @@ fn a_reading_of_the_cpu_time_is_the_first_census_of_the_first_pair_that_agrees()
                 children_ticks: reaped(taken),
                 started: 5,
                 flags: 0,
+                ended: false,
             };
             taken += 1;
             Ok(HashMap::from([(1, stat)]))
@@ -1697,6 +1700,32 @@ fn a_reading_of_the_cpu_time_is_the_first_census_of_the_first_pair_that_agrees()
     let (none, taken) = read(|n| n);
     let fault = "the groups' CPU time did not read whole: no census of 100 held still";
     assert_eq!((none, taken), (Err(Fault(fault.into())), 100));
+}
+
+/// A group whose root has ended gives no CPU time, also while the root stands unreaped: over two
+/// made records, of a server that sleeps and of a worker in the state `Z` of an ended process, each
+/// with 11 ticks of its own and 15 of its ended children, the worker's group is the fault that says
+/// it is gone, and with that record in the state `S` it reads 26. A member that ended and is not
+/// reaped keeps its time in its group. Rejects a census that takes an ended root for a running
+/// one, whose window ends in readings of a worker that did no work of it.
+#[test]
+fn a_root_that_ended_and_is_not_reaped_gives_its_group_no_cpu_time() {
+    let ticks = |worker: &str, member: &str| {
+        let dir = TempDir::new();
+        for (pid, state, parent) in [(1, "S", 0), (2, worker, 1), (3, member, 1)] {
+            let record =
+                format!("{pid} (p) {state} {parent} 0 0 0 -1 0 0 0 0 0 5 6 7 8 20 0 1 0 9\n");
+            let process = dir.path().join(pid.to_string());
+            fs::create_dir(&process).expect("a process's directory");
+            fs::write(process.join("stat"), record).expect("its record");
+        }
+        let table = meter::processes_at(dir.path()).expect("a table");
+        meter::group_ticks(&table, [2, 1, 1])
+    };
+    assert_eq!(ticks("S", "S"), Ok([26, 78, 78]));
+    assert_eq!(ticks("S", "Z"), Ok([26, 78, 78]));
+    let gone = "the worker process is gone";
+    assert_eq!(ticks("Z", "S"), Err(Fault(gone.into())));
 }
 
 /// A group's memory sums every member's: a member's record of 300 KiB reads 300, one gone reads
@@ -2110,6 +2139,7 @@ fn a_processs_record_is_read_whatever_bytes_its_name_holds() {
         children_ticks: 15,
         started: 999,
         flags: 4194560,
+        ended: false,
     };
     assert_eq!(table.get(&42), Some(&expected));
     assert_eq!(table.len(), 1);
@@ -3944,6 +3974,41 @@ fn bench_sh_takes_no_tree_by_a_comparison_that_did_not_end() {
     assert_eq!(status, Some(1), "{calls}");
     assert!(errors.ends_with(&refusal), "{errors}");
     assert!(!calls.contains("cargo"), "the tree was built: {calls}");
+}
+
+/// `./bench.sh --against` takes no tree as its commit's where the shell cannot hand `tar`'s words on:
+/// the script's own `as_committed`, over a tree with one file edited at its size and 700 files of
+/// another mode, whose lines pass the 64 KiB that a pipe holds, says that the tree differs where the
+/// shell may write no file, as it says where it may. Rejects a filter whose status 1 means that no
+/// line is left, which is the shell's own status where it cannot write the text for it.
+#[test]
+fn bench_sh_takes_no_tree_where_the_comparisons_words_cannot_be_handed_on() {
+    let dir = TempDir::new();
+    let (at, commit) = (dir.path(), "1".repeat(40));
+    let tree = at.join("bench").join(&commit);
+    fs::create_dir_all(&tree).expect("the tree");
+    fs::write(tree.join("Cargo.toml"), "as committed\n").expect("a file");
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("bench.sh");
+    let run = format!(
+        "set -euo pipefail; CACHE=$PWD MARK=.bench-laid; trap '' XFSZ\n\
+         eval \"$(sed -n '/^as_committed() (/,/^)/p' \"$1\")\"\ncd bench/{commit}\n\
+         for n in {{100..799}}; do : >\"a-name-of-ninety-bytes-and-more-{}$n\"; done\n\
+         tar -cf ../../archive .; echo {commit} >.bench-laid\nchmod 600 a-name-*; cd ../..\n\
+         as_committed {commit} \"$PWD/archive\" && echo equal\n\
+         echo 'as an edit !' >bench/{commit}/Cargo.toml\n\
+         as_committed {commit} \"$PWD/archive\" || echo differs\nulimit -f 0\n\
+         as_committed {commit} \"$PWD/archive\" 2>/dev/null || echo differs, no file written\n",
+        "x".repeat(60)
+    );
+    let mut bash = std::process::Command::new("bash");
+    let bash = bash.args(["-c", &run, "bash"]).arg(script).current_dir(at);
+    let ran = bash.output().expect("bash runs");
+    let said = String::from_utf8_lossy(&ran.stdout);
+    let errors = String::from_utf8_lossy(&ran.stderr);
+    assert_eq!(
+        said, "equal\ndiffers\ndiffers, no file written\n",
+        "{errors}"
+    );
 }
 
 /// `./bench.sh --against` lays and builds the base arm by its own options and none of the caller's

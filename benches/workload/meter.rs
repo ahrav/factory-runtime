@@ -64,6 +64,8 @@ pub struct Stat {
     pub started: u64,
     /// The kernel's flags word of the process.
     pub flags: u64,
+    /// Whether the process has ended: it stands until its parent reaps it.
+    pub ended: bool,
 }
 
 /// Reads a `stat` record. The command's name, the second field, stands in parentheses and holds
@@ -84,6 +86,7 @@ pub fn parse_stat(record: &[u8]) -> Option<Stat> {
         children_ticks: number(13)? + number(14)?,
         started: number(19)?,
         flags: number(6)?,
+        ended: matches!(fields[0], "Z" | "X"),
     })
 }
 
@@ -197,12 +200,13 @@ pub fn held_still(
     roots.all(|root| group(first, root) == group(second, root))
 }
 
-/// Each group's CPU time in ticks from the census `table`; a fault where a group's root is gone.
+/// Each group's CPU time in ticks from the census `table`; a fault where a group's root is gone or
+/// has ended, reaped or not.
 pub fn group_ticks(table: &HashMap<u32, Stat>, roots: [u32; 3]) -> Result<[u64; 3], Fault> {
     let mut ticks = [0; 3];
     for (at, root) in roots.into_iter().enumerate() {
         let group = members(table, root);
-        if group.is_empty() {
+        if group.is_empty() || table[&root].ended {
             return Err(Fault(format!("the {} process is gone", GROUPS[at])));
         }
         let of = |pid: &u32| table[pid].ticks + table[pid].children_ticks;

@@ -70,9 +70,10 @@ or sets another.
 - The bound on the clocks' drift: 5 ms between two readings of the watch, 100 ms apart.
 - The grace of the wait for results: 60 seconds behind a request's deadline, counted from its
   acceptance.
-- The files' tick: 10 ms, the most that the result of an update open at the recovery's kill stands
-  ahead of the kill: one tick of a kernel of 100 ticks a second, the slowest that Linux offers on
-  arm64 and amd64.
+- The files' tick: 20 ms, the most that the result of an update open at the recovery's kill may
+  appear ahead of the kill: two ticks of a kernel of 100 ticks a second, the slowest that Linux
+  offers on arm64 and amd64. A file's change time is the kernel's coarse clock, which moves by whole
+  ticks alone and so stands under two ticks ahead of the clock itself.
 - The kill's bound: 1 ms, on the monotonic clock, between the readings of the clocks on either
   side of the recovery's kill.
 - The meter's bound: 50 ms, the most that the first reading of a window's CPU time takes, and the
@@ -213,8 +214,9 @@ reaped children, so a process reaped while the census reads is counted once; whe
 agrees within 100 censuses the run has no figure. Memory is the peak of the group's summed
 proportional set size, sampled each second, every member's read: a member whose record does not
 read, or is not there while the process stands, leaves the run with no figure, and one that has
-ended counts none. A process whose first thread has ended while another runs on reads as ended, so
-the memory of a command of that kind stands in no peak. A child
+ended counts none. An applier or a verifier of a caller's own that runs a program whose first thread
+ends while another works on has that program's memory left out of the sample, since the kernel
+gives such a process no record of it, so the figure reads low. A child
 of the worker that has not yet executed its program, which shares the worker's address space
 until then, is not counted in a memory sample. One stack
 serves every run of a command, so a report states the order of its runs.
@@ -316,10 +318,10 @@ completions a second fall under 0.9 of the rate or the queue delay's p95 passes 
 - `./check.sh` with no argument runs six cases of the workload among the ignored tests and
   prints no report. The short form, 5 updates at once on one worker through the harness's code,
   is read for correctness and for what the run leaves behind, and for no figure. It holds each
-  revision's harness to its own runtime, which a comparison rests on. Beside it a request that names no pair ends its run, `idle` over 2 seconds
-  gives its six figures, and `recovery` runs in three cases: at the definitions' values, on the
-  shipped applier and on one 0.4 s slower, which must move the last result, and twice with two
-  updates open, where a command that the killed worker left refuses the run and an ended child of
+  revision's harness to its own runtime, which a comparison rests on. Beside it a request that
+  names no pair ends its run, `idle` over 2 seconds gives its six figures, and `recovery` runs in
+  three cases: at the definitions' values, on the shipped applier and on one 0.4 s slower, which
+  must move the last result, and twice with two updates open, where a command that the killed worker left refuses the run and an ended child of
   a completed activity does not. All run under the workload's bounds on a late start, on the
   clocks, on the meter's readings, on the kill and on the grace, so a host that stalls past one
   fails its case with the bound named; a recovery that the kill's bound refuses runs again, three

@@ -77,14 +77,14 @@ keep_trees() {
 # build directory apart. A mode, an owner and a time that differ are passed over: git archives
 # modes and an owner of its own. It runs in the C locale, since it reads tar's words. The
 # archive's names drop their leading ./, and its top's own entry goes. A program of it that fails
-# or is ended leaves the tree unproved, which reads as a tree that differs; tar ends at 1 and grep
-# at 1 where all is well.
+# or is ended leaves the tree unproved, which reads as a tree that differs, and so does a text that
+# the shell cannot hand to one, which ends at 1; tar alone ends at 1 where all is well.
 as_committed() (
     export LC_ALL=C
     cd -- "$CACHE/bench/$1" 2>/dev/null && [ -f "$MARK" ] && [ ! -L "$MARK" ] &&
         [ "$(cat -- "$MARK")" = "$1" ] || exit 1
     told=$(tar --compare -f "$2" 2>&1) || [ $? -eq 1 ] || exit 1
-    differs=$(grep -vE ': (Mode|Uid|Gid|Mod time) differs$' <<<"$told") || [ $? -eq 1 ] || exit 1
+    differs=$(sed -E '/: (Mode|Uid|Gid|Mod time) differs$/d' <<<"$told") || exit 1
     [ -z "$differs" ] || exit 1
     due=$(tar --quoting-style=literal -tf "$2" | sed '1{/^\.\/$/d}; s|^\./||; s|/$||' | sort) ||
         exit 1
