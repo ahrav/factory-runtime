@@ -128,7 +128,10 @@ of its failure (part 9).
 `start` makes `work` and what lies under it. The factory makes `places` and in it each holder's
 place, a directory of the holder's name and no link, ahead of the first `deliver`; the adapter never
 makes one. A run enters the places of the owner and the successor that `start` wrote into the
-request and no other. So each holder that a duty of the table can name needs a place, and another
+request and no other. `deliver` enters one only where an instruction is due for its holder, the owner's
+at first and the successor's behind the handoff; `bring` enters one while the receipt of its delivery
+stands and none of an answer brought. So each holder that a duty of the table can name needs a
+place, and another
 line of the holders' file needs none. A factory whose holders keep their files elsewhere carries
 them on from the place by a step of its own.
 
