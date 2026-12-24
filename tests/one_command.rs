@@ -948,8 +948,8 @@ impl World {
     }
 }
 
-/// The record of a build of `commit` in `world`: the commit, the machine, and the version line of
-/// the stand-in compiler, which names the pin's channel.
+/// The record of a build of `commit` in `world`: the commit, the machine, the version line of
+/// the stand-in compiler, which names the pin's channel, and the words of the paths' compare.
 fn record(world: &World, commit: &str) -> String {
     let pin = fs::read_to_string(world.dir.join("tree/rust-toolchain.toml")).expect("the pin");
     let channel = pin
@@ -957,7 +957,7 @@ fn record(world: &World, commit: &str) -> String {
         .nth(1)
         .and_then(|s| s.split('"').next());
     let (channel, arch) = (channel.expect("a channel"), std::env::consts::ARCH);
-    format!("{commit} {arch} rustc {channel} (stand-in)\n")
+    format!("{commit} {arch} rustc {channel} (stand-in), its tree's paths compared\n")
 }
 
 /// Takes `port` on the loopback address for a case. Another run of these tests can hold the one

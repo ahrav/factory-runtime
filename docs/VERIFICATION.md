@@ -154,8 +154,10 @@ builds that commit in one
 directory of its cache, `replay` under `FACTORY_RUNTIME_CACHE`,
 under a lock that covers the lay, the build and the copy. The directory holds a target directory
 that the stage sets itself, the stage's own copy of the program, `factory-runtime`, and `id`, the
-record of the build that ended whole there: one line of the commit's id, the machine (`uname -m`)
-and the compiler's version line. Where the record, read as one line from a plain file and
+record of the build that ended whole there: one line of the commit's id, the machine (`uname -m`),
+the compiler's version line and the words `its tree's paths compared`, which a record written
+ahead of that compare lacks, so that its build is made anew. Where the record, read as one line
+from a plain file and
 compared whole, is not the build's, or the copy is
 missing, the stage removes the record first, then the copy, the worker's program
 and the package's own artifacts; it lays the commit's tree by `git archive` in the command's

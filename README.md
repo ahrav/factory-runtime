@@ -1804,7 +1804,8 @@ uses:
   took 79 seconds with the dependencies on an arm64 host, and more where commits of other
   dependencies were built there. A build behind a changed commit rebuilds the package alone (16
   seconds), and the dependencies where they changed (24 seconds where one dependency's features
-  did); one of the same commit, machine and compiler is kept.
+  did); one of the same commit, machine and compiler is kept, where the stage recorded it behind
+  its compare of the laid tree's paths.
 - `FACTORY_RUNTIME_REPLAY_BASE`: the commit of the earlier build, default HEAD's merge base with
   `refs/remotes/origin/main` where it is not HEAD, else `HEAD^1`; empty reads as unset. A value
   that names no commit fails the command.
