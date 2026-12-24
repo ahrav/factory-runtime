@@ -37,7 +37,7 @@ async fn read(
 async fn terminated(case: &Case, id: &str) -> String {
     let described = case
         .client
-        .get_workflow_handle::<DashboardUpdate>(id)
+        .get_workflow_handle::<TargetUpdate>(id)
         .describe(WorkflowDescribeOptions::default())
         .await
         .expect("describe the update");
@@ -66,7 +66,7 @@ async fn an_update_that_the_engine_ended_reads_out_at_1_with_a_worker_and_at_3_w
     let until = started + deadline;
     case.wait_for(&format!("assignments/ada/{id}.md"), until)
         .await;
-    let handle = case.client.get_workflow_handle::<DashboardUpdate>(id);
+    let handle = case.client.get_workflow_handle::<TargetUpdate>(id);
     handle
         .terminate(WorkflowTerminateOptions::default())
         .await
@@ -145,7 +145,7 @@ async fn an_update_that_the_engine_ends_while_record_waits_reads_out_as_ended_an
     let args = ["record", "--request", id, "--out", "record.json"];
     let mut reader = case.start("record", &args);
     tokio::time::sleep(QUERY_WAIT).await;
-    let handle = case.client.get_workflow_handle::<DashboardUpdate>(id);
+    let handle = case.client.get_workflow_handle::<TargetUpdate>(id);
     handle
         .terminate(WorkflowTerminateOptions::default())
         .await
@@ -484,23 +484,27 @@ async fn a_refusal_ahead_of_its_version_is_sent_again_once_under_its_further_id(
 }
 
 /// The transfer retry must succeed even when the whole record passes the read-out's cap, where
-/// `record` gives it with entries left out.
+/// `record` gives it with entries left out. By hand the text of the request, whose change holds 500
+/// letters, takes 860 bytes of the cap's 1,048,576, and the members beside the answers 1,051 and
+/// twice the length of the case's directory. So 1,093 of the 1,250 answers, at 957 bytes each,
+/// stand beside them for a directory of up to 332 bytes, and the 157 oldest are left out.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_refusal_ahead_of_its_version_is_sent_again_beside_a_record_above_the_cap() {
     let id = "transfer-again-large";
-    let case = Case::new(Some(&request(id, 60, 120)), None).await;
+    let text = request(id, 60, 120).replace(CHANGE, &"x".repeat(500));
+    let case = Case::new(Some(&text), None).await;
     let (duty, deadline) = case.deadlines();
     let (_request, started, _) = case.request();
     let until = started + deadline;
     case.instruction(id, "ada", until).await;
-    super::load::kept_answers(&case, id, 3, 100_000, until).await;
+    super::load::kept_answers(&case, id, 1_250, until).await;
     let args = ["record", "--request", id, "--out", "-"];
     let read = case.start("record", &args).wait(until).await;
     assert_eq!(read.code(), Some(0), "the read-out above the cap");
     let read = fs::read_to_string(case.path("record.out.log")).expect("the read-out");
     let read: serde_json::Value = serde_json::from_str(&read).expect("one JSON object");
-    assert_eq!(read["left_out"], serde_json::json!({ "answers": 1 }));
+    assert_eq!(read["left_out"], serde_json::json!({ "answers": 157 }));
 
     let early = format!(
         "factory-runtime: request {id}: refused at version 1: expected version 2, the duty \

@@ -22,15 +22,15 @@ allocation's read-out keeps its cap and its refusal.
 
 **Reason:** issue 186, unit (b), and issue 127. A small request's duty moved
 2,000 times, as often as the pinned server takes a transfer of one update,
-could no longer be read out, and neither could one with a few answers in long
-names, though the update went on; an operator then lost the one read of who
+could no longer be read out, and neither could one with many thousand
+answers, though the update went on; an operator then lost the one read of who
 holds the duty, under which version, and what is open. The decision recorded
 on issue 127 had each list name its own count and left answers whole; one
 member keeps each list's entries of one form, and answers count since their
-names have no bound. Taking from the longest list leaves the short ones whole:
+number has no bound. Taking from the longest list leaves the short ones whole:
 an equal count from each would empty the versions of a duty whose answers are
-long. A list that always kept its newest entry would let one long answer hold
-the read-out above the cap.
+many. A list that always kept its newest entry could hold the read-out above
+the cap.
 
 **What would change it:** a read-out in parts, a bound on an answer's name
 and count that keeps every record under the cap, or a checkpoint that carries

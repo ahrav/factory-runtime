@@ -2,16 +2,18 @@
 # A reader's check of a pinned release, as docs/RELEASING.md has it under "The status". In a clone
 # of the release's repository it reads the tag and, at `main` as the clone fetched it, the status
 # table, the table of records and the records, and prints what the project states of the release
-# today: current, or one or more of missing, withdrawn and mismatched. It reads no working tree and
-# no clock, changes nothing and grants no use: an adopting factory's own check decides each use.
+# today: current, or one or more of missing, withdrawn, mismatched and failed. It reads no working
+# tree and no clock, changes nothing and grants no use: an adopting factory's own check decides
+# each use.
 #
 #   sh release/status.sh [--ref <ref>] [--platform '<kernel> <arch>'] <version> <commit> [<kind>]...
 #
-# <version> and <commit> are the reader's pin, and each <kind> is a kind of evidence that the
-# reader's use rests on, as docs/ADOPTION.md names it. --platform is the reader's target, byte for
-# byte as `uname -s` and `uname -m` print it, `Linux aarch64` or `Linux x86_64`; it is held to the
-# record of each kind asked for. --ref names another ref than refs/remotes/origin/main, in full, or
-# short as the remote-tracking branch of that name alone: origin/topic is refs/remotes/origin/topic.
+# <version> and <commit> are the reader's pin, and each <kind> is one of the five kinds whose
+# records this repository writes, of those the reader's use rests on, as docs/ADOPTION.md names
+# them. --platform is the reader's target, byte for byte as `uname -s` and `uname -m` print it,
+# `Linux aarch64` or `Linux x86_64`; it is held to the record of each kind asked for. --ref names
+# another ref than refs/remotes/origin/main, in full, or short as the remote-tracking branch of that
+# name alone: origin/topic is refs/remotes/origin/topic.
 # Status 0: current. Status 1: at least one line `fault:`. Status 2: no check ran.
 set -u
 LC_ALL=C
@@ -22,6 +24,12 @@ unset GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PA
 export GIT_NO_REPLACE_OBJECTS=1
 usage() {
     echo "usage: sh release/status.sh [--ref <ref>] [--platform '<kernel> <arch>'] <version> <commit> [<kind>]..." >&2
+    exit 2
+}
+# A word of the call that no check can take is named in one line, also a word of several lines: the
+# usage alone would send a reader back to the same word.
+why() {
+    printf 'status.sh: %s\n' "$1" | awk '{ printf "%s%s", sep, $0; sep = " " } END { print "" }' >&2
     exit 2
 }
 ref=refs/remotes/origin/main platform=''
@@ -40,17 +48,30 @@ done
 [ $# -ge 2 ] || usage
 version=$1 commit=$2
 shift 2
-case $version in '' | *[!0-9.]*) usage ;; esac
+case $version in
+'' | *[!0-9.]*)
+    why "the version is the release's number with no v ahead of it, as 0.1.0, and not $version"
+    ;;
+esac
 is_id() { case $1 in *[!0-9a-f]*) false ;; *) [ ${#1} -eq 40 ] ;; esac; }
-is_id "$commit" || usage
+is_id "$commit" || why "the commit is its full id of 40 lower-case hex digits, and not $commit"
 # Where no ref has a full name, git takes the name for the end of another ref's.
 standing() { git show-ref --verify --quiet "$1" 2>/dev/null; }
 # By git's rules a tag or a local branch of a short name would stand for the branch as fetched.
 case $ref in refs/*) ;; *) ref=refs/remotes/$ref ;; esac
-standing "$ref" && view=$(git rev-parse --verify --quiet "$ref^{commit}" 2>/dev/null) || {
-    printf '%s\n' "status.sh: no commit stands at $ref in this directory's repository" >&2
-    exit 2
-}
+standing "$ref" && view=$(git rev-parse --verify --quiet "$ref^{commit}" 2>/dev/null) ||
+    why "no commit stands at $ref in this directory's repository"
+# A shallow clone's history ends at the commits that were fetched, and the commit at its end would
+# read as the landing of each file that an earlier one changed. Git older than 2.15 prints the
+# question back, which is no word that the clone is full.
+case $(git rev-parse --is-shallow-repository 2>/dev/null || echo failed) in
+false) ;;
+true) why "this clone is shallow, and the check reads a full one: git fetch --unshallow" ;;
+*) why "git does not say whether this clone is shallow, and git from 2.15 on does" ;;
+esac
+# A graft of the clone gives a commit other parents, and a landing would be read along them.
+grafts=$(git rev-parse --git-path info/grafts 2>/dev/null) && [ ! -s "$grafts" ] ||
+    why "$grafts holds a line, and the check reads no grafted history"
 
 STATUS=release/status.tsv
 NAMES='version	commit	subject	state	issues'
@@ -66,6 +87,19 @@ rollback=rollback.md
 budgets=budgets.md
 rollback rehearsal=rehearsal.md
 '
+# A word that is none of these kinds names no record that could stand at the view, and would read
+# as a record that was taken out: the call names it, and no check runs. A word of two lines could
+# meet the end of one kind's line and the start of the next.
+for kind in "$@"; do
+    case $kind in
+    *"$NEWLINE"*) ;;
+    *) case $KINDS in *"$NEWLINE$kind="*) continue ;; esac ;;
+    esac
+    [ "$kind" != 'target compatibility' ] ||
+        kind="$kind, of which this repository writes no record yet"
+    known=$(printf '%s' "$KINDS" | awk -F = 'NF > 1 { printf "%s, ", $1 }')
+    why "the kinds of the check are ${known}and not $kind"
+done
 faults=''
 fault() { # <word> <what was read>
     printf '%s\n' "fault: $1: $2"
@@ -129,6 +163,34 @@ formed() {
             exit bad
         }'
 }
+# What a record on the input states of its own run: a line for each row of the table under its
+# heading `Commands`, as docs/RELEASING.md gives it under "The records", whose status is not 0. A
+# line of a fenced block is no heading, and a row there is a row all the same: a table that is only
+# quoted would otherwise hide a failure. Only a line of the fence's own character, as many or more
+# with nothing behind them, closes the block, as in the test of the records. A table with no column
+# `Status` states nothing here.
+stated_failures() {
+    awk -F '|' '
+        { sub(/\r$/, ""); mark = $0; sub(/^[ \t]+/, "", mark) }
+        match(mark, /^(`+|~+)/) && RLENGTH >= (fence ? fence : 3) {
+            c = substr(mark, 1, 1)
+            rest = substr(mark, RLENGTH + 1)
+            if (!fence && (c == "~" || rest !~ /`/)) { opened = c; fence = RLENGTH }
+            else if (fence && c == opened && rest !~ /[^ \t]/) fence = 0
+        }
+        /^## / && !fence { commands = $0 == "## Commands" }
+        !commands || !/^\|/ { rows = 0; next }
+        {
+            command = $2
+            status = $3
+            gsub(/^[ \t]+|[ \t]+$/, "", command)
+            gsub(/^[ \t]+|[ \t]+$/, "", status)
+            how = status ~ /^[0-9]+$/ ? "at status" : "with a status that is no bare number:"
+            if (++rows == 1) named = status == "Status"
+            else if (named && status !~ /^0+$/ && !(rows == 2 && status ~ /^:?-+:?$/))
+                print command, how, status
+        }'
+}
 
 printf '%s\n' "view: $view, the commit at $ref, committed $(committed "$view")"
 
@@ -188,11 +250,14 @@ else
 fi
 
 # For each kind the reader's use rests on: does its record stand at the view, made at the pinned
-# commit and on the reader's platform, and between which two commits was it run: no earlier than
-# the commit it names and no later than its landing, by the dates that the two commits state.
+# commit and on the reader's platform, does it state each of its commands at status 0, and between
+# which two commits was it run: no earlier than the commit it names and no later than its landing,
+# by the dates that the two commits state.
 file=release/evidence/v$version/records.tsv
 records=$(is_file "$file" && git cat-file blob "$view:$file" 2>/dev/null)
 case ${records%%"$NEWLINE"*} in "$RECORD_NAMES" | "$RECORD_NAMES$(printf '\r')") ;; *) records='' ;; esac
+[ $# -gt 0 ] || [ -z "$platform" ] ||
+    printf '%s\n' "platform: $platform, compared with no record: no kind is asked for"
 for kind in "$@"; do
     [ -z "$table" ] || stated "$kind" "the record of $kind of v$version"
     if ! found=$(printf '%s\n' "$records" | row 1 2 "$kind$TAB$version"); then
@@ -210,10 +275,10 @@ ROW
         ;;
     esac
     file=release/evidence/v$version/$file
-    is_file "$file" || {
+    if ! record=$(is_file "$file" && git cat-file blob "$view:$file" 2>/dev/null); then
         fault missing "the record of $kind, $file, does not stand at the view as a file"
         continue
-    }
+    fi
     # The cell reaches git as an argument, and one of another form can read there as an option.
     if ! is_id "$made_at"; then
         fault missing "the row of $kind of v$version names $made_at, which is no full commit id"
@@ -233,6 +298,13 @@ ROW
         fault mismatched "the record of $kind was made at $made_at, and the pin is $commit"
     [ -z "$platform" ] || [ "$made_on" = "$platform" ] ||
         fault mismatched "the record of $kind was made on $made_on, and the target is $platform"
+    failures=$(printf '%s\n' "$record" | stated_failures) ||
+        fault missing "the record of $kind, $file, does not read to its end"
+    while IFS= read -r stated_failure; do
+        [ -z "$stated_failure" ] || fault failed "the record of $kind states $stated_failure"
+    done <<ROWS
+$failures
+ROWS
 done
 
 if [ -z "$faults" ]; then
