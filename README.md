@@ -357,8 +357,8 @@ the file system, a link where the runtime expects its directory, and a program t
 stand or may not be run, with its reason in the attempt's `output.log`. An attempt that ends with
 no report of its run, past its bound, stopped at its script's limit or at its output's bound
 (both below), lost by the runner
-behind its start, behind a missed heartbeat, never started, ended by the engine otherwise, as at a
-cancel request, left open at a transfer or the update's end, or with a report that the workflow
+behind its start, behind a missed heartbeat, never started, ended by the engine otherwise,
+left open at a transfer or the update's end, or with a report that the workflow
 cannot read, ends
 `unknown`, and its later report counts for
 nothing. A start of an attempt that the host refuses, for want of a thread, is a failed attempt
