@@ -149,7 +149,7 @@ pub(super) fn rests(events: &[HistoryEvent]) -> bool {
 impl Case {
     /// Starts `request` of the duty `id`, owned by `owner` with the successor `lin`, whose request
     /// says that it tells the allocation where `tells`, from a file of its own.
-    fn duty(&self, id: &str, owner: &str, tells: bool) -> Process {
+    pub(super) fn duty(&self, id: &str, owner: &str, tells: bool) -> Process {
         let mut text: Value = serde_json::from_str(&request(id, 60, 120)).expect("a request");
         text["owner"] = owner.into();
         text["result"] = format!("{id}-result.json").into();
@@ -162,14 +162,14 @@ impl Case {
     }
 
     /// The duty's own record, as `record` reads it out.
-    async fn own(&self, id: &str, until: Instant) -> Value {
+    pub(super) async fn own(&self, id: &str, until: Instant) -> Value {
         let (status, bytes) = self.record(id, &format!("{id}-record.json"), until).await;
         assert!(status.success(), "{id}: record ended with {status}");
         serde_json::from_slice(&bytes.expect("the record's file")).expect("one JSON object")
     }
 
     /// The tally of the duties' own records, each open one under its holder and its word.
-    async fn tally(&self, ids: &[&str], until: Instant) -> Counts {
+    pub(super) async fn tally(&self, ids: &[&str], until: Instant) -> Counts {
         let mut counts = Counts::new();
         for id in ids {
             let own = self.own(id, until).await;
@@ -183,7 +183,7 @@ impl Case {
 
     /// Waits until the duty's own record awaits the holder's answer: the instruction's file stands
     /// ahead of the task that reads the end of its laying.
-    async fn idle(&self, id: &str, until: Instant) {
+    pub(super) async fn idle(&self, id: &str, until: Instant) {
         while word(&self.own(id, until).await) != Some("idle") {
             assert!(Instant::now() < until, "{id} is not idle in time");
             tokio::time::sleep(POLL).await;
@@ -192,7 +192,7 @@ impl Case {
 
     /// Waits until the last tell of the duty `id` is one of which `done` holds and the engine has
     /// delivered each of its tells: a read-out waits for no tell on its way.
-    async fn told(&self, id: &str, until: Instant, done: impl Fn(&Summary) -> bool) {
+    pub(super) async fn told(&self, id: &str, until: Instant, done: impl Fn(&Summary) -> bool) {
         loop {
             let events = within(until, self.history(id)).await;
             let sent = tells(&events);

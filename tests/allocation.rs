@@ -41,7 +41,7 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use factory_runtime::allocation::record::{self, Ended, Event, Open, Record};
-use factory_runtime::allocation::{Limit, Move};
+use factory_runtime::allocation::{lead_instruction, Limit, Move};
 use factory_runtime::update::record::{self as duty, Acted, Summary, WorkState};
 use factory_runtime::update::{Request, RequestFile};
 
@@ -1661,6 +1661,25 @@ fn the_carried_form_of_version_0_is_the_file_of_the_tree() {
             refusal.contains("unknown field `more`"),
             "{place}: {refusal}"
         );
+    }
+}
+
+/// Issue #111, the two instructions of a lead against texts written by hand, the files
+/// `tests/allocation/ask.md` and `retire.md` of lead 1 of `reports` and `board`, and the same
+/// texts for lead 12 of another key. The retirement states a fact of the key and names no command.
+/// Rejects an ask whose command names another lead than the ask, and an instruction that leaves
+/// its key out.
+#[test]
+fn the_two_instructions_of_a_lead_state_its_key_and_its_number() {
+    let by_hand = [
+        (include_str!("allocation/ask.md"), false),
+        (include_str!("allocation/retire.md"), true),
+    ];
+    for (text, retire) in by_hand {
+        assert_eq!(lead_instruction("reports", "board", 1, retire), text);
+        let other = text.replace('1', "12").replace("reports", "s-3");
+        let other = other.replace("board", "r-4");
+        assert_eq!(lead_instruction("s-3", "r-4", 12, retire), other);
     }
 }
 

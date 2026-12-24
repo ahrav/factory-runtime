@@ -21,7 +21,7 @@ use temporalio_common::protos::temporal::api::enums::v1::WorkflowTaskFailedCause
 const BOUND: Duration = Duration::from_secs(30);
 
 /// The text `data` as one JSON payload.
-fn payload(data: String) -> RawValue {
+pub(super) fn payload(data: String) -> RawValue {
     RawValue::new(vec![Payload {
         metadata: [("encoding".to_owned(), b"json/plain".to_vec())].into(),
         data: data.into_bytes(),
@@ -31,8 +31,13 @@ fn payload(data: String) -> RawValue {
 
 /// The first tell of a made-up duty of `ada` in `scope`, idle and not to be moved.
 fn tell(request: String, scope: &str) -> RawValue {
+    payload(serde_json::to_string(&summary(request, scope, false)).expect("a summary encodes"))
+}
+
+/// The first summary of a made-up duty of `ada` in `scope`, idle, which moves where `may_move`.
+pub(super) fn summary(request: String, scope: &str, may_move: bool) -> Summary {
     let now = SystemTime::now();
-    let summary = Summary {
+    Summary {
         request,
         number: 1,
         scope: scope.to_owned(),
@@ -45,9 +50,8 @@ fn tell(request: String, scope: &str) -> RawValue {
         successor: Some("lin".to_owned()),
         state: "held".to_owned(),
         work_state: Some(WorkState::Idle),
-        may_move: false,
-    };
-    payload(serde_json::to_string(&summary).expect("a summary encodes"))
+        may_move,
+    }
 }
 
 /// How many completed workflow tasks of `events` the engine handed its suggestion of a new
@@ -87,7 +91,7 @@ fn queue(events: &[HistoryEvent]) -> &str {
 
 impl Case {
     /// Starts the worker of the build `program`, which serves no duty.
-    fn serve(&self, program: &Path) -> Process {
+    pub(super) fn serve(&self, program: &Path) -> Process {
         let args = ["worker", "--apply", "true", "--verify", "true"];
         Process::start(program, "worker", self.dir.path(), &self.namespace, &args)
     }

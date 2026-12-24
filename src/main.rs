@@ -13,23 +13,25 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::pin::pin;
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use factory_runtime::allocation::record::read_back;
-use factory_runtime::allocation::Limits;
+use factory_runtime::allocation::record::{read_back, Ended};
+use factory_runtime::allocation::{Limits, Move};
 use factory_runtime::checkpoint::{self, carry, cut};
 use factory_runtime::connection::Error::Connect;
 use factory_runtime::connection::Target;
 use factory_runtime::lines;
 use factory_runtime::update::hold::Hold;
+use factory_runtime::update::record::unnameable;
 use factory_runtime::update::{
     check_id, modes, parse_rfc3339, read_text, rfc3339, Effect, FormatError, Holders, Outcome,
     Request, RequestFile, Stage, UpdateResult, MOMENT_FORM, RESULT_BYTES,
 };
 use factory_runtime::update::{shown, umask};
 use factory_runtime::workflow::{
-    self, Activities, Allocation, Change, TargetUpdate, Transfer, Transferred, ACTIVITY_TIMEOUT,
-    ALLOCATION_QUEUE, HEARTBEAT_INTERVAL, TASK_QUEUE,
+    self, Activities, Allocation, Change, LeadActivities, TargetUpdate, Transfer, Transferred,
+    ACTIVITY_TIMEOUT, ALLOCATION_QUEUE, HEARTBEAT_INTERVAL, TASK_QUEUE, TRANSFER_TIMEOUT,
 };
 use futures::{stream, FutureExt, Stream, StreamExt, TryFutureExt, TryStreamExt};
 use temporalio_client::errors::{
@@ -75,10 +77,6 @@ const ACTIVITY_SLOTS: usize = 100;
 const _: () = assert!(ROOMS > 0 && ACTIVITY_SLOTS.is_multiple_of(ROOMS));
 /// A working value: how long `record` and `export` wait for a worker to answer each query.
 const RECORD_TIMEOUT: Duration = Duration::from_secs(15);
-/// A working value: how long `transfer` waits for its outcome. A workflow task that a killed
-/// worker had started waits out its timeout before another worker takes it; a worker of this
-/// build keeps no run between tasks, so no task waits on a sticky queue of its own.
-const TRANSFER_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// A working value: how long `allocate` waits in all for its change's end, and `allocation` for a
 /// worker's read-out.
@@ -113,6 +111,7 @@ const USAGE: &str = "usage:
   factory-runtime worker --apply <command> --verify <command> [--holders <file>]
   factory-runtime request <file>
   factory-runtime answer --request <id> --as <name> [--authority <n>]
+  factory-runtime answer --lead <k> --as <name>
   factory-runtime transfer --request <id> --to <name> --expect <n>
   factory-runtime record --request <id> --out <file>
   factory-runtime export --request <id> --to <dir>
@@ -162,7 +161,8 @@ holder or the hold's file to remove, and one whose id's instruction stands besid
 starts nothing. Beside the result, the files of a failed application or verification stand
 under runs/<id>/, and any instruction that a failed assignment laid under assignments/.
 answer: prints that the server took the answer; the result's answered_by names whose answer
-counted.
+counted. With --lead it answers the ask of lead <k> in the name that lead serves under, and
+allocation shows whether that answer counted.
 transfer: ends at 0 where the record took the next version and its holder, at 1 where the
 update or the server refused it or no open update of the id stands, and at 3 where no outcome
 came in 15 seconds, which the same command again returns.
@@ -271,6 +271,13 @@ async fn commands(args: &[&str]) -> Result<ExitCode, String> {
             | ["answer", "--as", name, "--request", id, "--authority", _],
             Some(n),
         ) => answer(id, name, Some(n)).await,
+        (
+            ["answer", "--lead", lead, "--as", name] | ["answer", "--as", name, "--lead", lead],
+            _,
+        ) => match version(lead) {
+            Some(lead) => answer_lead(lead, name).await,
+            None => Ok(refuse_usage(&usage_fault(args))),
+        },
         (["transfer", "--request", id, "--to", name, "--expect", _], Some(n)) => {
             transfer(id, name, n).await
         }
@@ -318,7 +325,9 @@ fn usage_fault(args: &[&str]) -> String {
                            <file>], with each command quoted as one argument"
             .to_owned(),
         ["request", ..] => "request takes one argument, the request file".to_owned(),
-        ["answer", ..] => "answer takes --request <id> --as <name> [--authority <n>]".to_owned(),
+        ["answer", ..] => "answer takes --request <id> --as <name> [--authority <n>], or --lead \
+                           <k> --as <name>"
+            .to_owned(),
         ["transfer", ..] => "transfer takes --request <id> --to <name> --expect <n>".to_owned(),
         ["record", ..] => "record takes --request <id> --out <file>".to_owned(),
         ["export", ..] => "export takes --request <id> --to <dir>".to_owned(),
@@ -362,7 +371,8 @@ async fn worker_connection() -> Result<(Target, Client, impl Future<Output = ()>
     Ok((target, client, stop))
 }
 
-/// Registers the workflow and its activities on the task queue, and the allocation on a queue of
+/// Registers the workflow and its activities on the task queue, and the allocation with its
+/// activities on a queue of
 /// its own, each on a worker of the engine's, and runs both until SIGTERM, SIGINT or
 /// SIGHUP reaches that signal's handler, then polls for no new task, though a standing poll
 /// can hand it one, waits for the activities it runs, reports them, which the engine refuses
@@ -376,8 +386,7 @@ async fn worker_connection() -> Result<(Target, Client, impl Future<Output = ()>
 /// It says on its standard error that it serves, ahead of its first poll, with the build it is,
 /// its working directory and its two commands, and that it stops, at the signal; its activities
 /// say there why an attempt failed.
-/// The duties' worker holds one registration of the allocation's workflow as well, for a run that an
-/// earlier build of `main` left there. A failed run of the duties' ends the command above status 0,
+/// A failed run of the duties' worker ends the command above status 0,
 /// once the allocation's has ended.
 async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<ExitCode, String> {
     let apply = words("--apply", apply)?;
@@ -434,12 +443,32 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
                 .build(),
         )
         .build();
+    // The allocation's moves go over the connection of its worker, all of them.
+    let link = Arc::new((client.clone(), target));
+    let moves = {
+        let link = link.clone();
+        move |change: Move| {
+            let link = link.clone();
+            async move {
+                let call = Call {
+                    id: &change.request,
+                    to: &change.to,
+                    expect: change.expect,
+                    token: token(),
+                };
+                handed(&link.0, &link.1, call, lines::say).await.ended()
+            }
+            .boxed()
+        }
+    };
     // The allocation's worker names the same build and keeps no run between tasks either. It serves
     // one run, with the SDK's own slots: with a room's one slot a change's task would wait on the
     // server behind the run's reads, each of which shows that change at the time of the task before.
     let allocation = WorkerOptions::new(ALLOCATION_QUEUE)
         .register_workflow::<Allocation>()
         .map_err(|e| format!("the allocation did not register: {e}"))?
+        .register_activities(LeadActivities::new(moves))
+        .max_heartbeat_throttle_interval(HEARTBEAT_INTERVAL)
         .deployment_options(options.deployment_options.clone())
         .max_cached_workflows(options.max_cached_workflows)
         .build();
@@ -448,7 +477,7 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
         // The SDK takes one worker of a task queue on a connection.
         let client = match room {
             0 => client.clone(),
-            _ => target.connect().await.map_err(|e| e.to_string())?,
+            _ => link.1.connect().await.map_err(|e| e.to_string())?,
         };
         let worker = Worker::new(&runtime, client, options.clone());
         workers.push(worker.map_err(|e| format!("no worker: {e}"))?);
@@ -1291,6 +1320,44 @@ async fn answer(id: &str, name: &str, authority: Option<u64>) -> Result<ExitCode
     Ok(ExitCode::SUCCESS)
 }
 
+/// Sends the answer of the asked lead `lead` in the name `name` to the namespace's allocation, and
+/// ends at 0 once the engine took it, ahead of the record's judgement. A name that no transfer
+/// takes ends it at 1 ahead of any connection; so do no open allocation, a refused call and no end
+/// of the call in `ALLOCATION_TIMEOUT`. No line names the namespace.
+async fn answer_lead(lead: u64, name: &str) -> Result<ExitCode, String> {
+    check_id("as", name).map_err(|e| format!("--as: {e}"))?;
+    if let Some(refused) = unnameable(name) {
+        return Err(format!("--as: {refused}"));
+    }
+    let target = Target::from_env().map_err(|e| e.to_string())?;
+    let client = target.connect().await.map_err(|e| e.to_string())?;
+    let sent = async {
+        refuse_unheld(&target, &client).await??;
+        match workflow::answer_lead(&client, lead, name.to_owned()).await {
+            Ok(true) => Ok(()),
+            Ok(false) => Err("no open allocation stands".to_owned()),
+            Err(workflow::Unsent::Full) => Err("the allocation takes no further signal".to_owned()),
+            Err(workflow::Unsent::Failed(why)) => Err(why.to_owned()),
+        }
+    };
+    let sent = tokio::time::timeout(ALLOCATION_TIMEOUT, sent).await;
+    let late = |_| {
+        Err(format!(
+            "the server's answer did not come in {ALLOCATION_TIMEOUT:?}"
+        ))
+    };
+    sent.unwrap_or_else(late)
+        .map_err(|why| format!("no answer was delivered for lead {lead}: {why}"))?;
+    say(
+        io::stdout(),
+        &format!(
+            "lead {lead}: the server took the answer of {name}; it counts where lead {lead} is \
+             asked and no other lead serves as {name}, and allocation shows it counted or refused"
+        ),
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
 /// Hands the duty of the request `id` to `to` where it stands at the version `expect`, by one
 /// update whose id is made of the two, so the same command again returns the first outcome. Each
 /// call sends a token of its own in the update's input, and an outcome that carries another
@@ -1335,19 +1402,28 @@ async fn transfer(id: &str, to: &str, expect: u64) -> Result<ExitCode, String> {
         return Ok(tell(Told::unknown(id, why)));
     }
     held(&target, asked)?;
-    let handle = client.get_workflow_handle::<TargetUpdate>(id);
     let call = Call {
         id,
         to,
         expect,
         token: token(),
     };
+    let note = |line: &str| say(io::stderr(), &format!("factory-runtime: {line}"));
+    Ok(tell(handed(&client, &target, call, note).await))
+}
+
+/// The sends and reads of `call` behind its connection, as [`transfer`] states them, and the end
+/// they come to; `note` takes the line of a second send. The allocation's moves are sent and read
+/// here too, so a move ends as the command ends.
+async fn handed(client: &Client, target: &Target, call: Call<'_>, note: fn(&str)) -> Told {
+    let Call { id, to, expect, .. } = call;
+    let handle = client.get_workflow_handle::<TargetUpdate>(id);
     let first = match send(&handle, &call, format!("transfer-{expect}-{to}")).await {
         Ok(outcome) => outcome,
-        Err(unsettled) => return Ok(tell(unsettle(&client, &target, id, unsettled).await)),
+        Err(unsettled) => return unsettle(client, target, id, unsettled).await,
     };
     let (at, marked) = match judge(&call, &first, false) {
-        Judged::Told(line) => return Ok(tell(line)),
+        Judged::Told(line) => return line,
         Judged::Below { judged, marked } => (judged, marked),
     };
     let query = handle.query(TargetUpdate::version, (), WorkflowQueryOptions::default());
@@ -1357,14 +1433,11 @@ async fn transfer(id: &str, to: &str, expect: u64) -> Result<ExitCode, String> {
         .and_then(Result::ok);
     let second = match stands.map(|stands| stands.cmp(&expect)) {
         Some(Ordering::Equal) => {
-            say(
-                io::stderr(),
-                &format!(
-                    "factory-runtime: request {id}: the first refusal of this transfer was judged \
-                     at version {at}, while the version {expect} it expects stands; it is sent \
-                     again, once, under its further id"
-                ),
-            );
+            note(&format!(
+                "request {id}: the first refusal of this transfer was judged at version {at}, \
+                 while the version {expect} it expects stands; it is sent again, once, under its \
+                 further id"
+            ));
             send(&handle, &call, further(expect, to)).await
         }
         // The poll retrieves an existing update's outcome by its `further` id.
@@ -1373,16 +1446,15 @@ async fn transfer(id: &str, to: &str, expect: u64) -> Result<ExitCode, String> {
             let asked = update.get_result(RpcOptions::default());
             match tokio::time::timeout(TRANSFER_TIMEOUT, asked).await {
                 Ok(Ok(outcome)) => Ok(outcome),
-                _ => return Ok(tell(marked)),
+                _ => return marked,
             }
         }
-        _ => return Ok(tell(marked)),
+        _ => return marked,
     };
-    let second = match second {
-        Ok(outcome) => outcome,
-        Err(unsettled) => return Ok(tell(unsettle(&client, &target, id, unsettled).await)),
-    };
-    Ok(tell(settled(&call, &second)))
+    match second {
+        Ok(outcome) => settled(&call, &outcome),
+        Err(unsettled) => unsettle(client, target, id, unsettled).await,
+    }
 }
 
 /// The end of a call by the `outcome` that stands under its further id, which the call sent or
@@ -1428,6 +1500,16 @@ struct Told {
 }
 
 impl Told {
+    /// How the allocation reads a move whose transfer ended so, by the command's status: accepted
+    /// at 0, refused at 1, and else of unknown end, which is sent again.
+    fn ended(&self) -> Ended {
+        match self.status {
+            0 => Ended::Taken,
+            1 => Ended::Refused,
+            _ => Ended::Unknown,
+        }
+    }
+
     /// A line at status 3, where no outcome of the transfer came.
     fn unknown(id: &str, why: String) -> Told {
         let line = format!("request {id}: {why}");
@@ -2960,6 +3042,56 @@ mod tests {
         let secs = ACTIVITY_TIMEOUT.as_secs();
         assert!(USAGE.contains(&format!("each run for up to {secs} seconds")));
         assert!(USAGE.contains(&format!("a run that reaches its {secs} seconds")));
+    }
+
+    /// How a move reads each end of its transfer, by the status at which the command ends, worked by
+    /// hand from the issue of the moves (#111): a taken version and holder of the call's own is
+    /// accepted; a refusal by value, the validator's failed update, refused arguments and the
+    /// engine's refusal at its bound of distinct updates are refused, and sent no more; another
+    /// failed precondition, as of a paused update, a server that does not answer, and an outcome of
+    /// another holder are of unknown end. Rejects a move at the engine's bound that is sent again
+    /// until its duty closes, and a paused update's move given up as refused.
+    #[test]
+    fn a_move_reads_the_end_of_its_transfer_as_the_command_does() {
+        let failed = |e| {
+            let (status, line) = failed_transfer("127.0.0.1:1", e);
+            let out = false;
+            Told { status, out, line }.ended()
+        };
+        let rpc =
+            |code, said: &str| failed(WorkflowUpdateError::Rpc(tonic::Status::new(code, said)));
+        let bound = "The limit on the total number of distinct updates in this workflow has been \
+                     reached (2000).";
+        let update = temporalio_common::protos::temporal::api::failure::v1::Failure::default();
+        assert_eq!(
+            failed(WorkflowUpdateError::Failed(Box::new(update))),
+            Ended::Refused
+        );
+        assert_eq!(rpc(Code::InvalidArgument, "no"), Ended::Refused);
+        assert_eq!(rpc(Code::FailedPrecondition, bound), Ended::Refused);
+        assert_eq!(rpc(Code::FailedPrecondition, "paused"), Ended::Unknown);
+        assert_eq!(rpc(Code::Unavailable, "no server"), Ended::Unknown);
+
+        let token = "this-call".to_owned();
+        let call = Call {
+            id: "d-1",
+            to: "kai",
+            expect: 1,
+            token: token.clone(),
+        };
+        let taken = |holder: &str| Transferred::Accepted {
+            version: 2,
+            holder: holder.to_owned(),
+            token: token.clone(),
+            stage: None,
+        };
+        let refused = Transferred::Refused {
+            reason: "another version stands".to_owned(),
+            token: token.clone(),
+            version: 3,
+        };
+        let ends = [taken("kai"), taken("lin"), refused].map(|o| settled(&call, &o).ended());
+        assert_eq!(ends, [Ended::Taken, Ended::Unknown, Ended::Refused]);
     }
 
     /// A transfer that the update or the server refuses names the reason with its line break and

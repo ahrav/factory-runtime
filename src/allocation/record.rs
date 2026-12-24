@@ -64,7 +64,8 @@ pub enum Event {
 }
 
 /// How a move's transfer ended at its duty: taken, refused, or with no outcome read.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Ended {
     Taken,
     Refused,

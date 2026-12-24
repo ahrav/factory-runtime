@@ -1,26 +1,40 @@
 //! The allocation of one namespace as one Temporal workflow (D2 of the specification of scaling).
 //! Its state is the allocation's record ([`crate::allocation::record`]): the record starts empty,
-//! and each workflow task that brings a change or a duty's tell applies them by `task`, at the
-//! task's time, in the order of the task's signals; nothing else changes the record. It runs on a
+//! and each workflow task applies what it brings, changes, duties' tells, leads' answers and the
+//! ends of what the driver started, by `task`, at the task's time; nothing else changes the
+//! record. It runs on a
 //! task queue of its own, [`ALLOCATION_QUEUE`], which the worker polls beside the duties' queue,
 //! so a worker of a build that holds no allocation takes no task of it; and under one id a
 //! namespace, [`ALLOCATION_ID`]. The first change starts it, sent as a signal with start, and
 //! nothing else does: neither the worker, nor a request, nor a tell starts it.
 //!
-//! A change is a signal and a tell is a signal; the workflow takes no update. A payload of either
+//! A change, a tell and an answer are signals; the workflow takes no update. A payload of one
 //! that does not read changes nothing, so no signal fails a task, but for one that the SDK takes
-//! as a reference to external storage, which fails ahead of the handler. The driver starts no
-//! activity and no timer, whatever the record names open. A query, `allocation`, reads the record
-//! out and changes nothing.
+//! as a reference to external storage, which fails ahead of the handler. A query, `allocation`,
+//! reads the record out and changes nothing.
 //!
-//! The turn of the allocation's history: at a task that brings a change or a tell and at which the
+//! The driver starts what the record names open, each once, and hands each end to the record: a
+//! move and a laying as an activity ([`LeadActivities`]) on the allocation's own queue, and the
+//! one timer, whose wake brings a task with no event. A move of unknown end is named again and so
+//! sent again. A run that a build with no driver wrote replays with none of it, and its first task
+//! under this build that names something open starts it ([`DRIVER`]).
+//!
+//! The turn of the allocation's history: at a task at which the
 //! engine suggests a new history, the run continues as a new one under the same id, whose one
 //! input is the record whole in its carried form ([`Record::carry`]), so the engine's counts of a
 //! run's events and signals start again. The new run stands on [`ALLOCATION_QUEUE`], as each run
 //! that this build serves does. The engine refuses a turn while a signal that the task
-//! did not read waits, and the next task, which reads that signal as well, turns.
+//! did not read waits, and the next task, which reads that signal as well, turns. The new run's
+//! first task starts again what the carried record names open; the closed run's activities end for
+//! nothing, so a move's first outcome is read by its second send and a laid file is found laid.
 
 use std::error::Error;
+use std::future::{poll_fn, Future};
+use std::pin::{pin, Pin};
+use std::task::Poll;
+use std::time::{Duration, SystemTime};
+
+use futures::FutureExt;
 
 use serde::{Deserialize, Serialize};
 use temporalio_client::errors::{WorkflowInteractionError, WorkflowQueryError, WorkflowStartError};
@@ -30,13 +44,20 @@ use temporalio_client::{
     WorkflowQueryOptions, WorkflowSignalOptions, WorkflowStartOptions,
 };
 use temporalio_common::data_converters::RawValue;
+use temporalio_common::RetryPolicy;
 use temporalio_macros::{workflow, workflow_methods};
 use temporalio_sdk::{
-    ContinueAsNewOptions, SyncWorkflowContext, WorkflowContext, WorkflowContextView, WorkflowResult,
+    ActivityCloseTimeouts, ActivityOptions, ContinueAsNewOptions, SyncWorkflowContext,
+    TimerOptions, WorkflowCancellationToken, WorkflowContext, WorkflowContextView, WorkflowResult,
 };
 
-use super::{capped, detached, json, json_data};
-use crate::allocation::record::{task, Event, Record};
+use super::activities::{LeadActivities, LeadInstruction};
+use super::{
+    capped, detached, json, json_data, options, ACTIVITY_TIMEOUT, DOUBLING, HEARTBEAT_TIMEOUT,
+    TRANSFER_TIMEOUT,
+};
+use crate::allocation::lead_instruction;
+use crate::allocation::record::{open, task, Ended, Event, Open, Record};
 
 /// The allocation's id in the engine. A request's id is refused by its `.`, so no update of a
 /// request takes it.
@@ -48,6 +69,12 @@ pub const ALLOCATION_ID: &str = "factory-runtime.allocation";
 /// next task. Under one name for every task such a run would never turn: the library keeps a
 /// patch's first answer, a replayed task's, for the rest of the task in progress.
 const TURN: &str = "allocation-turn";
+
+/// The patch whose marker the driver's first start of a run writes, its name ended by the
+/// history's length at that task, as [`TURN`]'s is and for the same reason: the tasks that a build
+/// with no driver completed answer no on a replay and so command nothing, and the first task
+/// behind them starts what the record names. The answer stands for the rest of the run.
+const DRIVER: &str = "allocation-driver";
 
 /// A working value: the most bytes of a carried record that a turn hands on. The pinned server
 /// ends a run whose turn carries more than 2 MiB (2,097,152 bytes), so a run whose record is
@@ -66,7 +93,7 @@ pub const ALLOCATION_QUEUE: &str = "factory-runtime-allocation";
 pub struct Allocation {
     /// The allocation's record.
     record: Record,
-    /// The changes and tells that the signals of the task in progress brought, in their order.
+    /// What the signals of the task in progress brought, in their order.
     events: Vec<Event>,
 }
 
@@ -80,6 +107,14 @@ pub struct Change {
     pub expect: u64,
 }
 
+/// An asked lead's answer as it travels: the lead's number and the name it serves under.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Answer {
+    lead: u64,
+    name: String,
+}
+
 #[workflow_methods]
 impl Allocation {
     /// Starts from the record that [`begun`] gives for the run's input. Where it gives none, as for
@@ -87,9 +122,9 @@ impl Allocation {
     /// open with its input whole, for a worker whose build reads it; it is read here and in no
     /// `init`, a panic of which the library leaves uncaught, so that it ends the worker.
     ///
-    /// Then applies each task's changes and tells, once its signals are in, by `task` at the task's
-    /// time, and turns the history where the engine suggests it and [`carried`] gives the record.
-    /// The wait takes a token of its own, so a cancel request ends no allocation. A task with no
+    /// Then starts what the record names open, waits for the next task, applies what it brought by
+    /// `task` at the task's time, and turns the history where the engine suggests it and
+    /// [`carried`] gives the record, ahead of any further start. A task with no
     /// time panics, which fails the task and leaves the run open; core stamps each task's time from
     /// its history.
     #[run]
@@ -98,14 +133,23 @@ impl Allocation {
         let begun = begun(&input, ctx.info().continued_from_run_id().is_some());
         let record = begun.unwrap_or_else(|e| panic!("the carried record does not read: {e}"));
         ctx.state_mut(|s| s.record = record);
+        let now = || {
+            ctx.workflow_time()
+                .expect("the engine stamps each task's time")
+        };
+        let (mut started, mut drives) = (Vec::new(), false);
         loop {
-            let changed = |s: &Self| !s.events.is_empty();
-            let _ = ctx.wait_condition_with_options(changed, detached()).await;
-            let at = ctx
-                .workflow_time()
-                .expect("the engine stamps each task's time");
+            let named = ctx.state(|s| open(&s.record));
+            let asked = || ctx.patched(&format!("{DRIVER}-{}", ctx.history_length()));
+            drives = drives || (!named.is_empty() && asked());
+            if drives {
+                start(ctx, &mut started, named, now());
+            }
+            let ends = next_task(ctx, &mut started).await;
+            let at = now();
             ctx.state_mut(|s| {
-                let events = std::mem::take(&mut s.events);
+                let mut events = std::mem::take(&mut s.events);
+                events.extend(ends);
                 s.record = task(std::mem::take(&mut s.record), events, at);
             });
             if !ctx.continue_as_new_suggested() {
@@ -143,6 +187,17 @@ impl Allocation {
         self.events.extend(summary.map(Event::Tell));
     }
 
+    /// Takes an asked lead's answer in any form of payload: one JSON payload of an object with the
+    /// whole number `lead` and the string `name`, and no other field, is an answer, which the task
+    /// hands to the record to judge, and any other input changes nothing.
+    #[signal]
+    pub fn answer(&mut self, _ctx: &mut SyncWorkflowContext<Self>, input: RawValue) {
+        let answer = json_data(&input).and_then(|data| serde_json::from_slice(&data).ok());
+        if let Some(Answer { lead, name }) = answer {
+            self.events.push(Event::Answer { lead, name });
+        }
+    }
+
     /// The record read out; it reads the record alone and changes nothing. Where [`capped`]
     /// refuses the read-out, it ends with that refusal.
     #[query]
@@ -152,6 +207,126 @@ impl Allocation {
     ) -> Result<String, Box<dyn Error + Send + Sync>> {
         Ok(capped(self.record.read_out())?)
     }
+}
+
+/// How the driver reads an end: as the record's event, or none for the timer's.
+type End<'a> = Pin<Box<dyn Future<Output = Option<Event>> + 'a>>;
+
+/// What the driver started for the open item `item`, with the token that cancels it.
+struct Started<'a> {
+    item: Open,
+    token: WorkflowCancellationToken,
+    end: End<'a>,
+}
+
+/// Starts each item of `named` that `started` does not hold, at the task's time `at`. One timer
+/// stands: one that is due no later than the named one goes on, since its wake decides nothing
+/// and the task behind it starts the one then named, and a later one is cancelled. An activity
+/// takes a token that `started` alone holds, so a cancel request ends none.
+fn start<'a>(
+    ctx: &'a WorkflowContext<Allocation>,
+    started: &mut Vec<Started<'a>>,
+    named: Vec<Open>,
+    at: SystemTime,
+) {
+    for item in named {
+        let stands = |s: &Started| match (&s.item, &item) {
+            (Open::Timer { due: stood }, Open::Timer { due }) => stood <= due,
+            (stood, item) => stood == item,
+        };
+        if started.iter().any(stands) {
+            continue;
+        }
+        if matches!(item, Open::Timer { .. }) {
+            let later = started.extract_if(.., |s| matches!(s.item, Open::Timer { .. }));
+            later.for_each(|timer| timer.token.cancel());
+        }
+        let token = WorkflowCancellationToken::new();
+        let end = begin(ctx, &token, item.clone(), at);
+        started.push(Started { item, token, end });
+    }
+}
+
+/// Starts `item` at the task's time `at` under `token`, and returns its end. A move is one engine
+/// attempt of [`TRANSFER_TIMEOUT`], and an end that reports neither taken nor refused is unknown.
+/// A laying is tried with no count of attempts, so one that fails for good is one no try cures.
+fn begin<'a>(
+    ctx: &'a WorkflowContext<Allocation>,
+    token: &WorkflowCancellationToken,
+    item: Open,
+    at: SystemTime,
+) -> End<'a> {
+    match item {
+        Open::Timer { due } => {
+            // The due moment that a turn carried can have passed, and the server takes no timer
+            // of 0.
+            let wait = due.duration_since(at).unwrap_or_default();
+            let timer = TimerOptions::builder(wait.max(Duration::from_millis(1)));
+            let fired = ctx.timer(timer.cancellation_token(token.clone()).build());
+            Box::pin(fired.map(|_| None))
+        }
+        Open::Lay {
+            scope,
+            responsibility,
+            number: lead,
+            retire,
+            file,
+        } => {
+            let text = lead_instruction(&scope, &responsibility, lead, retire);
+            let mut options = options(ACTIVITY_TIMEOUT, DOUBLING, None, at, token);
+            options.heartbeat_timeout = Some(HEARTBEAT_TIMEOUT);
+            let input = LeadInstruction { file, text };
+            let laid = ctx.execute_activity(LeadActivities::lay, input, options);
+            Box::pin(laid.map(move |laid| {
+                let ok = laid.is_ok();
+                Some(Event::Laid { lead, retire, ok })
+            }))
+        }
+        Open::Move(change) => {
+            let (request, expect) = (change.request.clone(), change.expect);
+            let bound = ActivityCloseTimeouts::StartToClose(TRANSFER_TIMEOUT);
+            let options = ActivityOptions::with_close_timeouts(bound)
+                .retry_policy(RetryPolicy::builder().maximum_attempts(1).build())
+                .cancellation_token(token.clone())
+                .build();
+            let sent = ctx.execute_activity(LeadActivities::transfer, change, options);
+            Box::pin(sent.map(move |sent| {
+                let ended = sent.unwrap_or(Ended::Unknown);
+                Some(Event::Moved {
+                    request,
+                    expect,
+                    ended,
+                })
+            }))
+        }
+    }
+}
+
+/// Waits for a task that brings a signal's event or an end of something `started`, and returns
+/// the ends, none for the timer's. The wait takes a token of its own, so a cancel request ends no
+/// allocation.
+async fn next_task(
+    ctx: &WorkflowContext<Allocation>,
+    started: &mut Vec<Started<'_>>,
+) -> Vec<Event> {
+    let signalled = |s: &Allocation| !s.events.is_empty();
+    let mut signalled = pin!(ctx.wait_condition_with_options(signalled, detached()));
+    poll_fn(|cx| {
+        let stood = started.len();
+        let mut ends = Vec::new();
+        started.retain_mut(|s| match s.end.as_mut().poll(cx) {
+            Poll::Ready(end) => {
+                ends.extend(end);
+                false
+            }
+            Poll::Pending => true,
+        });
+        if started.len() == stood && signalled.as_mut().poll(cx).is_pending() {
+            return Poll::Pending;
+        }
+        Poll::Ready(ends)
+    })
+    .await
 }
 
 /// The record that a run starts from: the empty one for a first run, which has no input, and for
@@ -235,6 +410,21 @@ pub async fn send_change(client: &Client, change: &Change) -> Result<(), Unsent>
             Err(WorkflowInteractionError::Rpc(status)) => refused(&status),
             Err(_) => failed,
         }
+    }
+}
+
+/// Sends the answer of the asked lead `lead` in the name `name` to the allocation of the client's
+/// namespace: `true` once the engine took the signal, and `false` where it holds no open
+/// allocation. The record judges the answer at its next task.
+pub async fn answer_lead(client: &Client, lead: u64, name: String) -> Result<bool, Unsent> {
+    let input = json(&serde_json::to_value(Answer { lead, name }).expect("an answer encodes"));
+    let handle = client.get_workflow_handle::<Allocation>(ALLOCATION_ID);
+    let sent = handle.signal(Allocation::answer, input, WorkflowSignalOptions::default());
+    match sent.await {
+        Ok(()) => Ok(true),
+        Err(WorkflowInteractionError::NotFound(_)) => Ok(false),
+        Err(WorkflowInteractionError::Rpc(status)) => refused(&status).map(|()| false),
+        Err(_) => Err(Unsent::Failed(Code::Unknown.description())),
     }
 }
 

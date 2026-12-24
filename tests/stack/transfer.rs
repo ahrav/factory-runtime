@@ -799,9 +799,8 @@ pub(super) struct Part {
 }
 
 impl Part {
-    /// A worker of the namespace that takes workflow tasks alone, those of an allocation on the
-    /// duties' queue among them, or, with `commands`, one that
-    /// takes activity tasks alone and runs the two commands.
+    /// A worker of the namespace that takes the duties' workflow tasks alone, or, with `commands`,
+    /// one that takes activity tasks alone and runs the two commands.
     pub(super) fn start(namespace: &str, commands: Option<(&str, &str)>) -> Part {
         use factory_runtime::connection::Target;
         use std::sync::atomic::Ordering;

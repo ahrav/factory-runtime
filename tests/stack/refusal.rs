@@ -138,25 +138,33 @@ async fn a_former_holders_late_action_is_refused_at_the_target() {
 
 /// Group 5, expired authority, a step of the case of the stopped lead behind the deadline's
 /// handoff, once the successor's instruction stands: the target stores version 2 for the
-/// request `id`, and the shipped applier, run through the process runner under version 1 with no
-/// workflow in the path, ends at status 3 and leaves the dashboard as it was. Rejects a handoff
-/// that installs nothing.
+/// request `id`, and an application under version 1 is refused there. Rejects a handoff that
+/// installs nothing.
 pub(super) fn expired_authority_is_refused(case: &Case, id: &str) {
     assert_eq!(
         case.stored(id).as_deref(),
         Some("2\n"),
         "the handoff installed nothing"
     );
-    let request = Request::read(&case.path("request.json")).expect("the request reads");
+    former_version_is_refused(case, "request.json", 1);
+    assert_eq!(case.dashboard(), DASHBOARD);
+}
+
+/// The shipped applier, run through the process runner on the application of the request file
+/// `file` under the version `former` with no workflow in the path, ends at status 3 and leaves
+/// the dashboard as it was.
+pub(super) fn former_version_is_refused(case: &Case, file: &str, former: u64) {
+    let ahead = case.dashboard();
+    let request = Request::read(&case.path(file)).expect("the request reads");
     let command = [PathBuf::from("sh"), case.path("apply.sh")];
-    let instruction = applier_instruction(&request, 1);
+    let instruction = applier_instruction(&request, former);
     let limit = Duration::from_secs(60);
     let stage = case.path("former-holder");
     match run(&command, &instruction, &stage, limit, request.modes()) {
         Err(RunError::Failed(failure)) => assert_eq!(failure.status.code(), Some(3)),
         other => panic!("the former version's application was not refused: {other:?}"),
     }
-    assert_eq!(case.dashboard(), DASHBOARD);
+    assert_eq!(case.dashboard(), ahead);
 }
 
 /// A refusal under the present version fails its stage at once (the parent's D4): the target

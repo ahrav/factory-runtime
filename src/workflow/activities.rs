@@ -31,6 +31,10 @@ use crate::update::{
 const REFUSED: i32 = 3;
 const UNSTOPPED: &str = "its group can run on behind an error of its run";
 
+mod leads;
+
+pub use leads::{LeadActivities, LeadInstruction};
+
 /// The `#[activities]` macro hands each plain `fn` activity of this file to
 /// `tokio::task::spawn_blocking` by a path that names no crate, which resolves to this module
 /// (issue 130); an `#[activities]` block in another module would need it in scope as well. The

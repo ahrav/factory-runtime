@@ -29,6 +29,7 @@ const USAGE: &str = "usage:
   factory-runtime worker --apply <command> --verify <command> [--holders <file>]
   factory-runtime request <file>
   factory-runtime answer --request <id> --as <name> [--authority <n>]
+  factory-runtime answer --lead <k> --as <name>
   factory-runtime transfer --request <id> --to <name> --expect <n>
   factory-runtime record --request <id> --out <file>
   factory-runtime export --request <id> --to <dir>
@@ -78,7 +79,8 @@ holder or the hold's file to remove, and one whose id's instruction stands besid
 starts nothing. Beside the result, the files of a failed application or verification stand
 under runs/<id>/, and any instruction that a failed assignment laid under assignments/.
 answer: prints that the server took the answer; the result's answered_by names whose answer
-counted.
+counted. With --lead it answers the ask of lead <k> in the name that lead serves under, and
+allocation shows whether that answer counted.
 transfer: ends at 0 where the record took the next version and its holder, at 1 where the
 update or the server refused it or no open update of the id stands, and at 3 where no outcome
 came in 15 seconds, which the same command again returns.
@@ -585,7 +587,8 @@ fn a_misuse_is_named_on_the_last_line_behind_the_usage() {
     let words = |line: &'static str| line.split(' ').map(OsStr::new).collect::<Vec<_>>();
     let worker = "worker takes --apply <command> --verify <command> [--holders <file>], with each \
                   command quoted as one argument";
-    let answer = "answer takes --request <id> --as <name> [--authority <n>]";
+    let answer =
+        "answer takes --request <id> --as <name> [--authority <n>], or --lead <k> --as <name>";
     let unquoted = [
         "worker",
         "--apply",
@@ -596,7 +599,7 @@ fn a_misuse_is_named_on_the_last_line_behind_the_usage() {
         "verify.sh",
     ];
     let updates = "updates takes [--prefix <text>]";
-    let cases: [(Vec<&OsStr>, &str); 20] = [
+    let cases: [(Vec<&OsStr>, &str); 24] = [
         (vec![], "no command was given"),
         (
             vec![OsStr::new("deliver")],
@@ -624,6 +627,10 @@ fn a_misuse_is_named_on_the_last_line_behind_the_usage() {
             "request takes one argument, the request file",
         ),
         (words("answer --request an-id"), answer),
+        (words("answer --lead --as noor"), answer),
+        (words("answer --lead two --as noor"), answer),
+        (words("answer --lead 1"), answer),
+        (words("answer --lead 1 --as"), answer),
         (
             words("answer --request an-id --as ada --authority two"),
             answer,
@@ -774,13 +781,15 @@ fn the_version_is_told_ahead_of_the_runtimes_start() {
 /// than an id's.
 #[test]
 fn the_options_of_a_command_are_taken_in_either_order() {
-    let cases: [&[&str]; 8] = [
+    let cases: [&[&str]; 10] = [
         &["updates"],
         &["updates", "--prefix", "_North-1"],
         &["worker", "--apply", "true", "--verify", "true"],
         &["worker", "--verify", "true", "--apply", "true"],
         &["answer", "--request", "an-id", "--as", "ada"],
         &["answer", "--as", "ada", "--request", "an-id"],
+        &["answer", "--lead", "1", "--as", "noor"],
+        &["answer", "--as", "noor", "--lead", "1"],
         &[
             "answer",
             "--request",
@@ -895,6 +904,7 @@ fn an_unknown_subcommand_prints_the_usage_and_ends_at_status_2() {
         "worker",
         "request",
         "answer",
+        "answer",
         "transfer",
         "record",
         "export",
@@ -915,6 +925,27 @@ fn an_unknown_subcommand_prints_the_usage_and_ends_at_status_2() {
         stderr.contains("\n  factory-runtime export --request <id> --to <dir>\n"),
         "{stderr}"
     );
+}
+
+/// `answer --lead` holds the name to the rule of a transfer's target ahead of any connection, and
+/// names the option: a blank and 201 bytes are refused at status 1 with no server named. Rejects
+/// a name that the record refuses only behind a delivered answer.
+#[test]
+fn an_answer_to_an_ask_in_a_name_that_no_transfer_takes_is_refused_with_no_connection() {
+    let long = "n".repeat(201);
+    let refused = [
+        (
+            "no or",
+            "field `as`: expected ASCII letters, digits, - and _ alone, found \"no or\"",
+        ),
+        (&long, "a name of 201 bytes: expected at most 200"),
+    ];
+    for (name, why) in refused {
+        let output = run(&["answer", "--lead", "1", "--as", name]);
+        assert_eq!(output.status.code(), Some(1), "{name}");
+        let told = format!("factory-runtime: --as: {why}\n");
+        assert_eq!(String::from_utf8_lossy(&output.stderr), told);
+    }
 }
 
 /// An export to a directory that stands ends at status 1 with one line on the error stream, with

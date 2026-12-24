@@ -73,9 +73,9 @@ mod allocation;
 mod deployment;
 mod room;
 
-pub use activities::Activities;
+pub use activities::{Activities, LeadActivities};
 pub use allocation::{
-    read_allocation, send_change, Allocation, Change, Standing, Unsent, ALLOCATION_ID,
+    answer_lead, read_allocation, send_change, Allocation, Change, Standing, Unsent, ALLOCATION_ID,
     ALLOCATION_QUEUE,
 };
 pub use deployment::{notify, DeploymentActivities, ReconcileDeployment, DEPLOYMENT_QUEUE};
@@ -197,6 +197,11 @@ const FIRST_RETRY: Duration = Duration::from_secs(1);
 const RETRY_CAP: Duration = Duration::from_secs(30);
 const DOUBLING: f64 = 2.0;
 const STEADY: f64 = 1.0;
+/// A working value: how long a transfer waits for its outcome, the call of `transfer` and the one
+/// attempt of an allocation's move. A workflow task that a killed worker had started waits out its
+/// timeout before another worker takes it; a worker of this build keeps no run between tasks, so no
+/// task waits on a sticky queue of its own.
+pub const TRANSFER_TIMEOUT: Duration = Duration::from_secs(15);
 /// A working value: how long one attempt of the resolution of an address may run.
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(5);
 

@@ -1,0 +1,426 @@
+//! What the allocation carries out (issue #111, case 1): moves by the duty contract's `transfer`
+//! ahead of an ask, one ask that an adapter answers, a worker killed and started again while the
+//! timer of the spare span stands, and one retirement behind its duties' installs. The duties run
+//! in one namespace on one worker, each from a request file of its own, and the adapter is
+//! scripted: it runs the command that the laid ask states. The expectations come from the
+//! duties' own `record` read-outs, the laid files, the target and the allocation's history, each
+//! worked by hand from the ticket and the parent's rule.
+
+use super::allocation::within;
+use super::driver::count;
+use super::refusal::former_version_is_refused;
+use super::replay::EARLIER;
+use super::stopped_holder::{counted, counts, rests};
+use super::turn::{payload, summary};
+use super::*;
+use factory_runtime::allocation::Move;
+use factory_runtime::update::parse_rfc3339;
+use factory_runtime::update::record::{Summary, WorkState};
+use factory_runtime::workflow::{Allocation, LeadActivities, ALLOCATION_ID};
+use serde_json::Value;
+use temporalio_client::WorkflowSignalOptions;
+
+/// The bound of the case, the stack case's bound of the specification of scaling (R9).
+const BOUND: Duration = Duration::from_secs(30);
+
+/// The bound of each wait behind the killed worker: the timeout of a task or an activity that it
+/// had taken, 10 or 15 seconds.
+const BEHIND_KILL: Duration = Duration::from_secs(15);
+
+/// The duty whose install of version 3, off the leaving lead, the made applier holds open.
+const HELD: &str = "duty-6";
+
+/// A made applier: the install of version 3 of [`HELD`] waits for the file `go`, 20 seconds at
+/// most, and then, as every other instruction at once, runs the shipped applier.
+const HOLDING: &str = "#!/bin/sh
+i=0
+while [ \"$(sed -n 's/^- request: //p' \"$1\")\" = duty-6 ] &&
+    [ \"$(sed -n 's/^- authority: //p' \"$1\")\" = 3 ] && [ ! -e go ] && [ $i -lt 400 ]; do
+    sleep 0.05
+    i=$((i + 1))
+done
+exec sh \"$(dirname \"$0\")/apply.sh\" \"$@\"
+";
+
+/// The limits of the case: at most 3 leads of 2 duties each, and a spare span of 2 seconds.
+const LIMITS: &str = r#"{"version": 0, "instructions": "for-leads", "limits": [
+  {"scope": "reports", "responsibility": "board", "leads_at_most": 3, "held_at_most": 2, "spare_seconds": 2}
+]}
+"#;
+
+/// The ask of lead 1, by hand.
+const ASK: &str = include_str!("../allocation/ask.md");
+
+/// The retirement of lead 1, by hand.
+const RETIRE: &str = include_str!("../allocation/retire.md");
+
+/// The leads of a read-out as `(name, state)`, in its order, a lead with no name by its number.
+fn leads(out: &Value) -> Vec<(String, String)> {
+    let leads = out["leads"].as_array().cloned().unwrap_or_default();
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+    let who = |lead: &Value| match &lead["name"] {
+        Value::Null => lead["number"].to_string(),
+        name => text(name),
+    };
+    leads.iter().map(|l| (who(l), text(&l["state"]))).collect()
+}
+
+fn named(leads: &[(&str, &str)]) -> Vec<(String, String)> {
+    let owned = |&(who, state): &(&str, &str)| (who.to_owned(), state.to_owned());
+    leads.iter().map(owned).collect()
+}
+
+/// The items of a read-out's `open` of the kind `kind`.
+fn opened(out: &Value, kind: &str) -> Vec<Value> {
+    let open = out["open"].as_array().cloned().unwrap_or_default();
+    open.into_iter().filter(|o| o["kind"] == kind).collect()
+}
+
+/// The moves that the history `events` sent, as `(request, version, holder)` of the version that
+/// each is to take, in order.
+fn sent(events: &[HistoryEvent]) -> Vec<(String, u64, String)> {
+    let name = ActivityDefinition::name(&LeadActivities::transfer);
+    let input = |event: &HistoryEvent| match &event.attributes {
+        Some(Attributes::ActivityTaskScheduledEventAttributes(scheduled))
+            if scheduled
+                .activity_type
+                .as_ref()
+                .is_some_and(|t| t.name == name) =>
+        {
+            let payload = &scheduled.input.as_ref().expect("an input").payloads[0];
+            Some(serde_json::from_slice::<Move>(&payload.data).expect("a move"))
+        }
+        _ => None,
+    };
+    let moves = events.iter().filter_map(input);
+    let mut sent: Vec<_> = moves.map(|m| (m.request, m.expect + 1, m.to)).collect();
+    sent.sort();
+    sent
+}
+
+impl Case {
+    /// The files that stand under the limits' `instructions`, as `leads/<k>/<file>`.
+    fn laid(&self) -> Vec<String> {
+        let top = self.path("for-leads");
+        let list = |dir: &Path| -> Vec<PathBuf> {
+            let entries = fs::read_dir(dir).into_iter().flatten();
+            entries
+                .map(|entry| entry.expect("an entry").path())
+                .collect()
+        };
+        let files = list(&top.join("leads"))
+            .iter()
+            .flat_map(|k| list(k))
+            .collect::<Vec<_>>();
+        let below = |file: &PathBuf| {
+            file.strip_prefix(&top)
+                .expect("below")
+                .display()
+                .to_string()
+        };
+        let mut laid: Vec<String> = files.iter().map(below).collect();
+        laid.sort();
+        laid
+    }
+
+    /// The first read-out of which `done` holds; the case fails where none came at `until`.
+    async fn read_until(&self, until: Instant, done: impl Fn(&Value) -> bool) -> (String, Value) {
+        loop {
+            let text = self.read_out("allocation", until).await;
+            let out: Value = serde_json::from_str(&text).expect("one JSON object");
+            if done(&out) {
+                return (text, out);
+            }
+            assert!(Instant::now() < until, "not in time: {text}");
+            tokio::time::sleep(POLL).await;
+        }
+    }
+
+    /// Waits until the duty `id` told that `holder` holds it, idle, under `version`.
+    async fn idle_at(&self, id: &str, holder: &str, version: u64, until: Instant) {
+        let idle = |s: &Summary| {
+            let at = (s.holder.as_deref(), s.authority_version);
+            at == (Some(holder), version) && s.work_state == Some(WorkState::Idle)
+        };
+        self.told(id, until, idle).await;
+    }
+
+    /// Waits until the allocation has settled each of its moves and no workflow task of it stands
+    /// open, holds that its read-out counts each open duty of `ids` once, where the duties' own
+    /// records place it, and returns the read-out.
+    async fn at_rest(&self, ids: &[&str], until: Instant) -> Value {
+        loop {
+            let (text, out) = self
+                .read_until(until, |out| opened(out, "move").is_empty())
+                .await;
+            if rests(&within(until, self.history(ALLOCATION_ID)).await) {
+                assert_eq!(counted(&text), self.tally(ids, until).await, "{text}");
+                return out;
+            }
+        }
+    }
+}
+
+/// Case 1. Two leads that the requests name, `ada` and `kai`, take six duties in the order of the
+/// numbers. With 3 at `ada` and 1 at `kai` the newest of `ada`'s, `duty-4`, moves to `kai`, and
+/// nothing stands under `leads/`. With `duty-5` at `ada` no lead has room, so lead 1 is asked for,
+/// once: `duty-6`, at `kai`, waits for the same lead. The adapter answers as `noor` by the command
+/// that the ask states, and `duty-5` and `duty-6` move to `noor`. `duty-1` and `duty-2` complete
+/// by their holders' answers, so `noor`'s two duties fit the room ahead and the spare span starts;
+/// the worker is killed while the read-out names the span's timer, and one is started. Behind the
+/// span the lead is leaving and its duties move to `ada` and to `kai`, whose install of `duty-6`
+/// the made applier holds: at that read the lead reads `leaving`, its move is unsettled and no
+/// `retire.md` stands. Once that install has returned the instruction is laid and the lead leaves
+/// the record.
+///
+/// Each transfer in the duties' own records is one move that the allocation sent, at the version
+/// its summary named, and the command `transfer` of a move returns that move's outcome. The one
+/// timer that fired is the span's, over the restart, and no workflow task of the allocation
+/// failed. The applier run under version 2 of `duty-6` is refused at the target, and the target
+/// holds the change of each completed duty once.
+///
+/// Rejects an ask while a holder has room, a holder written with no transfer, a move under another
+/// id than the command's or sent twice, a timer lost or started again by a restart, and a
+/// retirement on the transfers' acceptance, ahead of an install.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn duties_move_ahead_of_an_ask_and_a_lead_retires_behind_its_duties_installs() {
+    let started = Instant::now();
+    let until = started + BOUND;
+    let own = request("leads-and-moves", 60, 120);
+    let mut case = Case::new(Some(&own), Some(HOLDING)).await;
+    case.dir.write("limits.json", LIMITS);
+    let changed = case.allocated("change", "limits.json", 0, until).await;
+    assert_eq!(changed, (0, "allocation: version 1\n".into()));
+
+    let ids = ["duty-1", "duty-2", "duty-3", "duty-4", "duty-5", HELD];
+    let owners = ["ada", "kai", "ada", "ada", "ada", "kai"];
+    let mut requests = Vec::new();
+    for (id, owner) in ids.into_iter().zip(owners).take(4) {
+        requests.push(case.duty(id, owner, true));
+        case.accepted(id, until).await;
+        let (holder, version) = if id == "duty-4" {
+            ("kai", 2)
+        } else {
+            (owner, 1)
+        };
+        case.idle_at(id, holder, version, until).await;
+    }
+    let out = case.at_rest(&ids[..4], until).await;
+    assert_eq!(
+        leads(&out),
+        named(&[("ada", "serving"), ("kai", "serving")])
+    );
+    assert_eq!(
+        case.laid(),
+        [""; 0],
+        "an instruction stands beside a lead with room"
+    );
+
+    for (id, owner) in ids.into_iter().zip(owners).skip(4) {
+        requests.push(case.duty(id, owner, true));
+        case.accepted(id, until).await;
+        case.idle_at(id, owner, 1, until).await;
+    }
+    let asked = |out: &Value| out["actual"][0]["waiting"] == 2 && out["instructions"].is_array();
+    let (text, out) = case.read_until(until, asked).await;
+    let three = |state| named(&[("ada", "serving"), ("kai", "serving"), ("1", state)]);
+    assert_eq!(leads(&out), three("asked"));
+    let by_hand = counts(&[("ada", "idle", 3), ("kai", "idle", 3)]);
+    assert_eq!(counted(&text), by_hand);
+    assert_eq!(case.laid(), ["leads/1/ask.md"]);
+    let ask = fs::read_to_string(case.path("for-leads/leads/1/ask.md")).expect("read the ask");
+    assert_eq!(ask, ASK);
+    let command = ask
+        .lines()
+        .find_map(|l| l.strip_prefix("    factory-runtime "));
+    let command = command
+        .expect("the answer's command")
+        .replace("<name>", "noor");
+    let words: Vec<&str> = command.split(' ').collect();
+    let answered = case.start("adapter", &words).wait(until).await;
+    assert!(answered.success(), "the answer ended with {answered}");
+    for id in ["duty-5", HELD] {
+        case.idle_at(id, "noor", 2, until).await;
+    }
+    case.at_rest(&ids, until).await;
+    let again = case.transfer("duty-5", "noor", 1).wait(until).await;
+    assert!(again.success(), "{}", case.said("noor"));
+    assert!(case
+        .said("noor")
+        .contains(": replayed: version 2 went to noor"));
+
+    for (id, owner) in [("duty-1", "ada"), ("duty-2", "kai")] {
+        case.answer_as(id, owner, 1, until).await;
+    }
+    let span = |timer: &Value| {
+        let due = parse_rfc3339(timer["due"].as_str().expect("a moment")).expect("a moment");
+        due < SystemTime::now() + Duration::from_secs(10)
+    };
+    let spare = |out: &Value| opened(out, "timer").iter().any(span);
+    let closed = |out: &Value| counted(&out.to_string()).values().sum::<u64>() == 4;
+    case.read_until(until, |out| closed(out) && spare(out))
+        .await;
+    drop(case.worker.take());
+    let killed = within(until, case.history(ALLOCATION_ID)).await;
+    let fired = |events: &[HistoryEvent]| count(events, EventType::TimerFired);
+    assert_eq!(fired(&killed), 0, "the span ended ahead of the kill");
+    case.start_worker();
+    let behind = Instant::now() + BEHIND_KILL;
+
+    let moving = |s: &Summary| (s.authority_version, s.state.as_str()) == (3, "moving");
+    case.told(HELD, behind, moving).await;
+    case.idle_at("duty-5", "ada", 3, behind).await;
+    let one = |out: &Value| opened(out, "move").len() == 1;
+    let (_, out) = case.read_until(behind, one).await;
+    let three = [("ada", "serving"), ("kai", "serving"), ("noor", "leaving")];
+    assert_eq!(leads(&out), named(&three));
+    assert_eq!(case.laid(), ["leads/1/ask.md"], "laid ahead of an install");
+    case.dir.write("go", "");
+    let (_, out) = case.read_until(behind, |out| leads(out).len() == 2).await;
+    assert_eq!(
+        leads(&out),
+        named(&[("ada", "serving"), ("kai", "serving")])
+    );
+    assert_eq!(case.laid(), ["leads/1/ask.md", "leads/1/retire.md"]);
+    let retire = fs::read_to_string(case.path("for-leads/leads/1/retire.md"));
+    assert_eq!(retire.expect("read the retirement"), RETIRE);
+
+    case.idle_at(HELD, "kai", 3, until).await;
+    former_version_is_refused(&case, &format!("{HELD}.json"), 2);
+    case.answer_as(HELD, "kai", 3, until).await;
+    for id in [0, 1, 5] {
+        let ended = requests[id].wait(until).await;
+        assert!(ended.success(), "request {} ended with {ended}", ids[id]);
+    }
+    let completed = [ids[0], ids[1], HELD].map(|id| case.dashboard().matches(&line(id)).count());
+    assert_eq!(completed, [1, 1, 1]);
+    assert_eq!(
+        case.dashboard().lines().count(),
+        DASHBOARD.lines().count() + 3
+    );
+
+    case.at_rest(&ids, until).await;
+    let events = within(until, case.history(ALLOCATION_ID)).await;
+    let mut taken = Vec::new();
+    for id in ids {
+        for v in case.own(id, until).await["versions"]
+            .as_array()
+            .expect("the versions")
+        {
+            if v["cause"] == "transfer" {
+                let holder = v["holder"].as_str().expect("a holder").to_owned();
+                taken.push((
+                    id.to_owned(),
+                    v["version"].as_u64().expect("a version"),
+                    holder,
+                ));
+            }
+        }
+    }
+    let moves = [
+        ("duty-4", 2, "kai"),
+        ("duty-5", 2, "noor"),
+        ("duty-5", 3, "ada"),
+    ];
+    let moves = moves
+        .into_iter()
+        .chain([(HELD, 2, "noor"), (HELD, 3, "kai")]);
+    let by_hand: Vec<_> = moves
+        .map(|(id, v, to)| (id.to_owned(), v, to.to_owned()))
+        .collect();
+    assert_eq!((&taken, &sent(&events)), (&by_hand, &by_hand));
+    assert_eq!(fired(&events), 1, "the span's timer alone");
+    assert_eq!(count(&events, EventType::WorkflowTaskFailed), 0);
+    case.names_none();
+    println!(
+        "the case ended in {:?}; its events: {}",
+        started.elapsed(),
+        events.len()
+    );
+}
+
+/// A run that a build with no driver wrote (`docs/UPGRADING.md`). The earlier build that
+/// `./check.sh` hands starts the allocation, and three made-up duties at `ada` have its record
+/// name one ask, whose laying it leaves open. The head's worker takes the run over and lays
+/// nothing until a task comes; the next one, a tell read twice, which changes nothing, carries the
+/// laying out: `ask.md` stands with its text by hand, by one activity that a task of the head's
+/// scheduled, and no task failed over the tasks that the earlier build completed.
+///
+/// The case tells by the history whether the first build left the item open. None does where no
+/// earlier program is handed, nor where that build has the driver: the case says so in one line,
+/// and holds that the head lays the instruction no second time.
+///
+/// Rejects a driver under no patch, which commands the laying in a task that the earlier build
+/// completed, so that every task of the run fails, one under a patch of one name, which never
+/// drives such a run, and a head that starts again what the engine holds.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_run_that_an_earlier_build_wrote_has_its_open_item_carried_out_at_its_next_task() {
+    let case = Case::allocating("item-left-open").await;
+    let until = Instant::now() + BOUND;
+    case.dir.write("limits.json", LIMITS);
+    let head = Path::new(env!("CARGO_BIN_EXE_factory-runtime"));
+    let earlier = std::env::var_os(EARLIER).map(PathBuf::from);
+    let first = earlier.as_deref().unwrap_or(head);
+    let worker = case.serve(first);
+    let args = ["allocate", "--file", "limits.json", "--expect", "0"];
+    let mut allocate = Process::start(first, "allocate", case.dir.path(), &case.namespace, &args);
+    assert!(
+        allocate.wait(until).await.success(),
+        "allocate ended above 0"
+    );
+
+    let allocation = case.client.get_workflow_handle::<Allocation>(ALLOCATION_ID);
+    let send = async |number: u64| {
+        let duty = summary(format!("made-{number}"), "reports", true);
+        let tell = payload(serde_json::to_string(&duty).expect("a summary encodes"));
+        let sent = allocation.signal(Allocation::tell, tell, WorkflowSignalOptions::default());
+        within(until, sent).await.expect("send a tell");
+    };
+    for number in 1..=3 {
+        send(number).await;
+    }
+    let asked = |out: &Value| leads(out) == named(&[("ada", "serving"), ("1", "asked")]);
+    case.read_until(until, asked).await;
+    let rested = async || loop {
+        let events = within(until, case.history(ALLOCATION_ID)).await;
+        if rests(&events)
+            && events
+                .last()
+                .is_some_and(|e| e.event_type() == EventType::WorkflowTaskCompleted)
+        {
+            break events;
+        }
+        tokio::time::sleep(POLL).await;
+    };
+    let ahead = rested().await;
+    let driven = count(&ahead, EventType::ActivityTaskScheduled);
+    drop(worker);
+    let _worker = case.serve(head);
+    if driven == 0 {
+        assert_eq!(case.laid(), [""; 0]);
+    } else {
+        println!("the first build carried its item out: the head finds none left open");
+    }
+    send(3).await;
+    case.wait_for("for-leads/leads/1/ask.md", until).await;
+    let stands = |out: &Value| out["instructions"].is_array();
+    case.read_until(until, stands).await;
+    let events = rested().await;
+    let laid = events.iter().filter_map(|event| match &event.attributes {
+        Some(Attributes::ActivityTaskScheduledEventAttributes(scheduled)) => {
+            Some(scheduled.workflow_task_completed_event_id)
+        }
+        _ => None,
+    });
+    let laid: Vec<bool> = laid.map(|task| task > ahead.len() as i64).collect();
+    assert_eq!(
+        laid,
+        [driven == 0],
+        "the laying is not one, by the stated build"
+    );
+    assert_eq!(count(&events, EventType::WorkflowTaskFailed), 0);
+    let ask = fs::read_to_string(case.path("for-leads/leads/1/ask.md")).expect("read the ask");
+    assert_eq!(ask, ASK);
+}

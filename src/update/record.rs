@@ -2257,7 +2257,7 @@ fn differ(out: &str, text: &str) -> FormatError {
 
 /// Why a transfer cannot give the duty to `to`, or none where it can: a name of more than
 /// `MAX_NAME_BYTES` bytes, which becomes a directory of its instruction's path, or no id.
-pub(crate) fn unnameable(to: &str) -> Option<String> {
+pub fn unnameable(to: &str) -> Option<String> {
     if to.len() > MAX_NAME_BYTES {
         let bytes = to.len();
         Some(format!(
