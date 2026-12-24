@@ -1,7 +1,9 @@
 //! Lays a release's files in a campaign's own directory, for a kit whose programs find their
-//! campaign by the place they stand in. The campaign's state lies between those files and is never
-//! touched. A file that the campaign has changed stays as it is; a release that changes the same
-//! file waits, and the campaign keeps every file of the last one.
+//! campaign by the place they stand in. The campaign's files lie between those of the release and
+//! are never touched. A file that the campaign has changed stays as it is; a release that changes the
+//! same file waits, and the campaign keeps every file of the last one. A directory with no file in it,
+//! at a name where a release lays a file, gives way, whoever made it, and comes back where the lay
+//! goes back. A directory that holds a file or a link does not give way, and the release is refused.
 
 use crate::files::{self, At, Res};
 use crate::host::{Join, Top};
