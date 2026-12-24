@@ -386,8 +386,8 @@ fn the_verifiers_instruction_fits_a_target_that_marks_no_line_and_the_other_thre
              asked of you.\n\n\
              The answer:\n\n    \
              factory-runtime answer --request board-7 --as ada --authority 1\n\n\
-             Both commands need `TEMPORAL_ADDRESS` and `TEMPORAL_NAMESPACE` of the stack that \
-             accepted the request. The record's `answers` hold each answer with its verdict, \
+             Both commands need `TEMPORAL_ADDRESS` and `TEMPORAL_NAMESPACE` of the installation \
+             whose worker laid this file. The record's `answers` hold each answer with its verdict, \
              `counted` or `refused`, and the reason of a refusal; only a counted answer starts \
              the application. Where no answer counts by the moment the update ends, the update \
              fails, at `assignment` where no application started.\n\n\

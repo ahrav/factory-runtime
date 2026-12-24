@@ -2592,8 +2592,8 @@ mod tests {
              - the update ends: 2026-12-20T09:16:00.250Z\n\nThe record \
              says who holds the duty now, under which version, and what the update waits for:\n\n    \
              factory-runtime record --request update-7 --out -\n\nThe command needs \
-             `TEMPORAL_ADDRESS` and `TEMPORAL_NAMESPACE` of the stack that accepted the request. \
-             This file is the runtime's: leave its bytes as laid and keep notes elsewhere. Where \
+             `TEMPORAL_ADDRESS` and `TEMPORAL_NAMESPACE` of the installation whose worker laid this \
+             file. This file is the runtime's: leave its bytes as laid and keep notes elsewhere. Where \
              an instruction is laid for ada again, it takes this file's place.\n",
             dir.display()
         );
