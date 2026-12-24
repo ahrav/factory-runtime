@@ -183,7 +183,8 @@ for another commit writes again. The stage prints the commit, a line where the t
 `Cargo.toml` and `Cargo.lock` are equal, and the build's time or that the build is kept.
 Its git calls run with replacement refs off (`GIT_NO_REPLACE_OBJECTS`), so no replacement ref
 lays another tree under the named commit, and its archive reads no attributes file of the
-caller's configuration or of the system's; the clone's own still applies, and a path that it
+caller's configuration or of the system's and converts no line end by a setting of the caller's
+(`core.autocrlf`, `core.eol`); the clone's own attributes file still applies, and a path that it
 leaves out of the laid tree ends the command.
 
 Plain `cargo test` holds the stage on stand-ins of `git` and `cargo`
