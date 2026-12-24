@@ -417,7 +417,7 @@ async fn the_counts_are_read_out_while_a_holder_is_stopped() {
     let turns = runs.len() - 1;
     println!("turns: {turns}; the events of the runs behind them: {events:?}");
 
-    let duty = case.client.get_workflow_handle::<DashboardUpdate>(ids[1]);
+    let duty = case.client.get_workflow_handle::<TargetUpdate>(ids[1]);
     let cancel = duty.cancel(WorkflowCancelOptions::builder().build());
     within(until, cancel)
         .await

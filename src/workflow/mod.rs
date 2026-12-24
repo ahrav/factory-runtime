@@ -467,7 +467,7 @@ fn update(ctx: &WorkflowContext<TargetUpdate>, change: impl FnOnce(Record) -> Re
 /// no allocation, or where the engine refuses the signal, the duty's history holds the failed
 /// signal and the duty goes on as it would. It takes a token of its own, since a cancel request
 /// would else drop every later tell.
-fn tell(ctx: &WorkflowContext<DashboardUpdate>) {
+fn tell(ctx: &WorkflowContext<TargetUpdate>) {
     let next = ctx.state(|s| {
         let record = s.record.as_ref().ok()?;
         let count = s.told.as_ref().map_or(0, |told| told.number);
