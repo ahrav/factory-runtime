@@ -162,7 +162,7 @@ read_file() { # <path>
         case $text in *[!"$LOWEST"-"$HIGHEST"]*) ;; *) false ;; esac; then
         why "$1 holds a NUL byte, and the check reads text"
     fi
-    [ "$(printf '%s' "$text" | git hash-object --stdin)" = "$id" ] || why "$other"
+    [ "$(printf '%s' "$text" | git hash-object --stdin 2>/dev/null)" = "$id" ] || why "$other"
     text=$(printf '%s' "$text")
 }
 # Prints the one row of the table on the input whose cells <a> and <b> are <the two cells>, a tab
