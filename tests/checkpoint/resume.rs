@@ -1608,6 +1608,28 @@ fn placed(place: &TempDir, text: &str, copies: &[(&str, &str, &str)]) -> TempDir
     checkpoint(&moved(text), &copies)
 }
 
+/// A closed set whose application, or whose verification with the result, names a relative path
+/// as its evidence, under a manifest made to match, is refused by `next` and by `resume` at that
+/// action's `evidence`. Rejects a read-in that takes any text for a path, under which `next`
+/// prints `none completed` and `resume` ends at status 0 over a path that each reader's working
+/// directory gives another file (pull request 171, round C46; pull request 178, round C21).
+#[test]
+fn a_set_whose_action_names_a_relative_evidence_path_is_refused_at_that_evidence() {
+    let place = TempDir::new();
+    for (n, named) in [APPLIED_MD, VERIFIED_MD].into_iter().enumerate() {
+        let relative = named.0.trim_start_matches("/updates/");
+        let mut copies = [ADA_MD, APPLIED_MD, VERIFIED_MD];
+        copies[n + 1].0 = relative;
+        let dir = placed(&place, &verified().replace(named.0, relative), &copies);
+        let line = format!(
+            "{}/record.json: field `actions[{n}].evidence`: expected an absolute path",
+            dir.path().display()
+        );
+        refused(&next(dir.path(), &[]), &line);
+        refused(&resume(dir.path()), &line);
+    }
+}
+
 /// The refusals that the caller's own files show, each in the order the usage gives, at status 1
 /// with one line and with no server named, so nothing is started: a set that is not whole, a
 /// record outside a safe pause, by an open application and by a laying whose tries outlasted their
