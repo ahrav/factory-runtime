@@ -74,7 +74,8 @@ mod room;
 
 pub use activities::Activities;
 pub use allocation::{
-    read_allocation, send_change, Allocation, Change, Standing, ALLOCATION_ID, ALLOCATION_QUEUE,
+    read_allocation, send_change, Allocation, Change, Standing, Unsent, ALLOCATION_ID,
+    ALLOCATION_QUEUE,
 };
 pub use room::{door, moves, room};
 
@@ -98,11 +99,11 @@ use temporalio_common::{HasWorkflowDefinition, RetryPolicy};
 use temporalio_macros::{workflow, workflow_methods};
 use temporalio_sdk::{
     ActivityCloseTimeouts, ActivityExecutionError, ActivityOptions, ApplicationFailure, RetryState,
-    SyncWorkflowContext, TimeoutType, TimerOptions, WaitConditionOptions,
+    SignalWorkflowOptions, SyncWorkflowContext, TimeoutType, TimerOptions, WaitConditionOptions,
     WorkflowCancellationToken, WorkflowContext, WorkflowContextView, WorkflowResult,
 };
 
-use crate::update::record::{self, Acted, Event, Laying, Open, Read, Reading, Record};
+use crate::update::record::{self, Acted, Event, Laying, Open, Read, Reading, Record, Summary};
 use crate::update::{Request, RequestFile, Stage};
 use activities::{Act, Assignment, Reply};
 
@@ -229,6 +230,9 @@ pub struct TargetUpdate {
     /// names at that task's time: the actions the acceptance opens start in the first task also
     /// where a message of that task moves the record on.
     accepted: Option<Record>,
+    /// The summary the duty last told the allocation, whose `number` is the count of its tells;
+    /// none ahead of the first.
+    told: Option<Summary>,
 }
 
 /// The input of `transfer`: the name to hand the duty to, the version the caller expects, and
@@ -284,6 +288,7 @@ impl TargetUpdate {
         TargetUpdate {
             accepted: record.as_ref().ok().cloned(),
             record,
+            told: None,
         }
     }
 
@@ -334,6 +339,7 @@ impl TargetUpdate {
             if let Some(error) = unreplied {
                 return Err(error);
             }
+            tell(ctx);
             let Some(named) = start_named(ctx, token, &mut started, &mut waiting, at) else {
                 return Ok(());
             };
@@ -453,6 +459,35 @@ fn update(ctx: &WorkflowContext<TargetUpdate>, change: impl FnOnce(Record) -> Re
     ctx.state_mut(|s| {
         s.record = std::mem::replace(&mut s.record, Err(String::new())).map(change);
     });
+}
+
+/// Tells the allocation of the namespace the duty's summary, where the request says that the duty
+/// tells and the summary is another than the one last told. The run loop calls it once a task,
+/// behind the task's messages and its own step, so one tell holds what a handler changed and what
+/// the step changed. A handler that changes the summary changes what the record names, which
+/// wakes the loop in the same task. The last tell is the closed record's, in the task that fixes
+/// the result: the reply is still open then, and a signal sent in the task that ends the
+/// workflow is lost.
+///
+/// The tell is a signal to the allocation's id with no run id, whose outcome nothing reads: with
+/// no allocation, or where the engine refuses the signal, the duty's history holds the failed
+/// signal and the duty goes on as it would. It takes a token of its own, since a cancel request
+/// would else drop every later tell.
+fn tell(ctx: &WorkflowContext<TargetUpdate>) {
+    let next = ctx.state(|s| {
+        let record = s.record.as_ref().ok()?;
+        let count = s.told.as_ref().map_or(0, |told| told.number);
+        let changed = record.request().tells() && s.told != Some(record.summary(count));
+        changed.then(|| record.summary(count + 1))
+    });
+    let Some(summary) = next else { return };
+    let input = json(&serde_json::to_value(&summary).expect("a summary encodes"));
+    ctx.state_mut(|s| s.told = Some(summary));
+    let options = SignalWorkflowOptions::builder()
+        .cancellation_token(WorkflowCancellationToken::new())
+        .build();
+    let allocation = ctx.external_workflow(ALLOCATION_ID, None);
+    drop(allocation.signal(Allocation::tell, input, options));
 }
 
 /// Starts what the record names and the driver has not started, in the order the record names
