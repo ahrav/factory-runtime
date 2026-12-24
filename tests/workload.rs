@@ -2814,10 +2814,12 @@ fn bench_sh_hands_the_workload_to_check_sh_and_refuses_a_revision_with_no_worklo
 /// then v2 is compared against once more, with no tree laid again, and at v5 the tree that goes
 /// is v3's, the one used longest ago, where v2's was laid first. Each comparison asks `git` for
 /// the archive of its commit, builds in that commit's tree and hands `check.sh` its commit and
-/// the program built there. A directory under `bench/` that is no commit's stays. Rejects a
+/// the program built there, and no commit that its caller names for an earlier build. A directory
+/// under `bench/` that is no commit's stays. Rejects a
 /// command that keeps every tree, one that removes by the order of laying, one that lays a tree
-/// from another commit's archive than the one it names, and one that builds the head's own
-/// directory for the base arm.
+/// from another commit's archive than the one it names, one that builds the head's own
+/// directory for the base arm, and one that clears the caller's `FACTORY_RUNTIME_REPLAY_BASE` on a
+/// plain run alone.
 #[test]
 fn bench_sh_keeps_the_trees_of_the_three_base_arms_used_last() {
     let bench = Bench::new(ARCHIVING);
@@ -2842,7 +2844,9 @@ fn bench_sh_keeps_the_trees_of_the_three_base_arms_used_last() {
     // Compares against the digit's revision, and gives the calls of the stand-ins.
     let against = |digit: u32| {
         let revision = format!("v{digit}");
-        let (status, errors, calls) = bench.run(&["--against", &revision, "--runs", "1"]);
+        let words = ["--against", &revision, "--runs", "1"];
+        let caller = [("FACTORY_RUNTIME_REPLAY_BASE", Path::new("v0"))];
+        let (status, errors, calls) = bench.run_with(&words, &caller);
         assert_eq!((status, errors.as_str()), (Some(0), ""), "against v{digit}");
         let tree = trees.join(commit(digit));
         let handed = format!(
