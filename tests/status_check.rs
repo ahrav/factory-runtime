@@ -123,18 +123,18 @@ impl World {
         self.write("release/evidence/v0.1.0/records.tsv", &text);
     }
 
-    /// Writes the record of a release as step 6 of "The cut" has it: made at the commit that stands,
-    /// and landed by the next one, the cutter's, which the tag and the release's row then name,
-    /// with the file `beside` changed in that one as well where it has a name.
-    fn cut(&mut self, beside: &str) {
-        self.record("local checks", &self.git(ANYONE, &["rev-parse", "HEAD"]));
-        self.write("release/evidence/v0.1.0/checks.md", "The cut's record.\n");
-        if !beside.is_empty() {
-            self.write(beside, "A change.\n");
-        }
-        self.pin = self.land(("Cy Cutter", "2026-12-06T10:00:00Z"));
+    /// Takes HEAD for the pin: the tag and the release's row, which lands, name it.
+    fn release_head(&mut self) {
+        self.pin = self.git(ANYONE, &["rev-parse", "HEAD"]);
         self.git(ANYONE, &["tag", "-f", "-a", "v0.1.0", "-m", "v0.1.0"]);
         self.table(&[self.release("current", "-")], ANYONE);
+    }
+
+    /// Removes the object that `name` names from the repository, which holds each in its own file.
+    fn lose(&self, name: &str) {
+        let id = self.git(ANYONE, &["rev-parse", name]);
+        let object = format!(".git/objects/{}/{}", &id[..2], &id[2..]);
+        fs::remove_file(self.dir.path().join(object)).expect("the object is removed");
     }
 
     /// [`World::script`] of the reader's check.
@@ -271,13 +271,11 @@ fn a_current_release_prints_each_line_whole() {
     }
 }
 
-/// A release cut by step 6 of "The cut", whose row names no issue: the record's run is no older
-/// than the commit below the pin, which its row names, and no younger than the pin, which landed
-/// it. The view is the commit at another ref, and no `main` as fetched stands in the clone.
+/// A release whose row names no issue. The view is the commit at another ref, and no `main` as
+/// fetched stands in the clone.
 #[test]
-fn a_release_cut_with_its_record_prints_each_line_whole() {
-    let mut world = World::new();
-    world.cut("");
+fn a_view_of_another_ref_prints_each_line_whole() {
+    let world = World::new();
     let (view, pin) = (world.git(ANYONE, &["rev-parse", "HEAD"]), &world.pin);
     let (topic, main) = ("refs/remotes/origin/topic", "refs/remotes/origin/main");
     world.git(ANYONE, &["update-ref", topic, &view]);
@@ -287,9 +285,9 @@ fn a_release_cut_with_its_record_prints_each_line_whole() {
          release: the tag v0.1.0 names the pinned commit {pin}\n\
          status: current; the table last changed 2026-12-05T09:00:00Z by Anyone\n\
          local checks: release/evidence/v0.1.0/checks.md, on Linux aarch64; by the dates its \
-         commits state, its run is no older than its commit, 2026-12-05T09:00:00Z by Anyone, \
+         commits state, its run is no older than its commit, 2026-12-02T04:30:05Z by Ada Author, \
          and no younger than its landing, \
-         2026-12-06T10:00:00Z by Cy Cutter\n\
+         2026-12-02T23:15:00Z by Lin Lander\n\
          {}\n",
         world.current()
     );
@@ -445,10 +443,6 @@ fn a_release_with_nothing_against_it_reads_current() {
     world.write("release/evidence/v0.1.0/records.tsv", &records);
     world.land(ANYONE);
     world.holds("records in lines of CR and LF", &[], &kinds, 0, &current);
-    let mut world = World::new();
-    world.cut("");
-    let current = world.current();
-    world.holds("a record made below the pin", &[], &kinds, 0, &current);
     // Each other kind's record is the file that "The records" of docs/RELEASING.md names for it.
     let files = [
         ("recovery", "recovery.md"),
@@ -609,10 +603,7 @@ fn what_does_not_stand_reads_missing() {
             "a record whose text the clone lacks",
             &["local checks"],
             |world| {
-                let blob = "HEAD:release/evidence/v0.1.0/checks.md";
-                let blob = world.git(ANYONE, &["rev-parse", blob]);
-                let object = format!(".git/objects/{}/{}", &blob[..2], &blob[2..]);
-                fs::remove_file(world.dir.path().join(object)).expect("the text is removed");
+                world.lose("HEAD:release/evidence/v0.1.0/checks.md");
             },
         ),
         ("a link in the record's place", &["local checks"], |world| {
@@ -674,21 +665,16 @@ fn what_does_not_stand_reads_missing() {
 #[test]
 fn what_differs_from_the_readers_pin_reads_mismatched() {
     type Plant = fn(&mut World, &str);
-    let cases: [(&str, &[&str], &[&str], Plant); 9] = [
+    let cases: [(&str, &[&str], &[&str], Plant); 8] = [
         (
-            "a record made below a pin that changes another file",
+            "a record made at the commit below the pin, which changes the release's records alone",
             &[],
             &["local checks"],
-            |world, _| world.cut("release/evidence/other.md"),
-        ),
-        (
-            "a record made at no ancestor of the pin",
-            &[],
-            &["local checks"],
-            |world, _| {
-                // The branch's one commit differs from the pin by the release's records alone.
-                world.record("local checks", &world.git(ANYONE, &["rev-parse", "record"]));
+            |world, view| {
+                world.record("local checks", view);
+                world.write("release/evidence/v0.1.0/checks.md", "Another record.\n");
                 world.land(ANYONE);
+                world.release_head();
             },
         ),
         ("another pinned commit", &[], &[], |world, _| {
@@ -767,7 +753,7 @@ fn a_record_that_states_a_failed_command_reads_failed_for_its_kind() {
     let odd = "`./check.sh` with a status that is no bare number:";
     let two =
         format!("{head}\n| `cargo build` | 0 | |\n{failed}\n| `sum`, as the line has it | 127 | |");
-    let cases: [(String, &[&str]); 11] = [
+    let cases: [(String, &[&str]); 12] = [
         (two, &[one, "`sum`, as the line has it at status 127"]),
         (
             format!("{head}\n| `./check.sh` | 0 each | |"),
@@ -801,6 +787,11 @@ fn a_record_that_states_a_failed_command_reads_failed_for_its_kind() {
         (
             format!("{head}\n| `./check.sh` |\t0\t| |\n\nIts subject:\n\n| `other` | 1 | |"),
             &[],
+        ),
+        // Nor does a status 0 there make up for a failure in the table.
+        (
+            format!("{head}\n| `./check.sh` | 101 | |\n\nOver another base:\n\n| `other` | 0 | |"),
+            &["`./check.sh` at status 101"],
         ),
         (
             "| Command | Seconds |\n|---|---|\n| `./check.sh` | 1 |".to_owned(),
@@ -867,6 +858,52 @@ fn a_read_that_fails_does_not_read_current() {
         let (printed, said) = (text(output.stdout), text(output.stderr));
         let found = (output.status.code(), printed.lines().last(), said.as_str());
         assert_eq!(found, (Some(status), last, errors), "{program}: {answer}");
+    }
+}
+
+/// A clone that lacks one object of its history: the check ends at status 2 at the first instant
+/// that it cannot read, with one line that names what the history does not date and no `result:`
+/// ("The status" of `docs/RELEASING.md`). By hand, on a world that reads `current` ahead of the
+/// loss: git reads a commit's instant with its parents, and a landing by the tree of each commit of
+/// the view's first-parent line beside its parent's, down to the commit that changed the file.
+#[test]
+fn a_history_that_does_not_read_ends_at_status_2() {
+    let checks = "the landing of release/evidence/v0.1.0/checks.md";
+    for (lost, undated) in [
+        ("HEAD~1", "the view, <view>"),
+        ("HEAD~1^{tree}", "the landing of release/status.tsv"),
+        ("v0.1.0^{tree}", checks),
+        (
+            "v0.1.0^2",
+            "the commit that the record of local checks names, <pin>",
+        ),
+    ] {
+        let mut world = World::new();
+        if lost == "v0.1.0^2" {
+            world.git(ANYONE, &["checkout", "-q", "-b", "topic"]);
+            world.write("docs/topic.md", "A change.\n");
+            world.land(ANYONE);
+            world.git(ANYONE, &["checkout", "-q", "main"]);
+            let merge = ["merge", "-q", "--no-ff", "-m", "The pin", "topic"];
+            world.git(ANYONE, &merge);
+            world.release_head();
+            world.record("local checks", &world.pin);
+            world.write("release/evidence/v0.1.0/checks.md", "The pin's record.\n");
+            world.land(ANYONE);
+        }
+        world.holds(lost, &[], &["local checks"], 0, &world.current());
+        let view = world.git(ANYONE, &["rev-parse", "HEAD"]);
+        let undated = undated.replace("<view>", &view);
+        let undated = undated.replace("<pin>", &world.pin);
+        let due = format!(
+            "status.sh: the history that this clone holds does not read, and does not date \
+             {undated}\n"
+        );
+        world.lose(lost);
+        for (output, errors) in world.runs("", &["0.1.0", &world.pin, "local checks"], 2) {
+            assert!(!output.contains("result:"), "{lost}: {output}");
+            assert_eq!(errors, due, "{lost}: {output}");
+        }
     }
 }
 
@@ -954,8 +991,8 @@ fn a_word_that_is_no_kind_of_the_records_runs_no_check() {
     }
 }
 
-/// "At status 2 no check ran, and one line on the standard error says why" ("The status" of
-/// `docs/RELEASING.md`). A release is written `v0.1.0` in its tag, its notes and its records'
+/// "At status 2 no check ran to its end, and one line on the standard error says why" ("The status"
+/// of `docs/RELEASING.md`). A release is written `v0.1.0` in its tag, its notes and its records'
 /// directory, and a commit is often written short, by its tag or in upper case: a call that gives
 /// one of these for the pin runs no check, and the line that says why names the form due and what
 /// was given. A line that repeats the call's form names neither.

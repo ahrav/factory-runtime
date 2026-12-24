@@ -14,7 +14,8 @@
 # `Linux aarch64` or `Linux x86_64`; it is held to the record of each kind asked for. --ref names
 # another ref than refs/remotes/origin/main, in full, or short as the remote-tracking branch of that
 # name alone: origin/topic is refs/remotes/origin/topic.
-# Status 0: current. Status 1: at least one line `fault:`. Status 2: no check ran.
+# Status 0: current. Status 1: at least one line `fault:`. Status 2: no check ran to its end, no line
+# `result:` stands, and one line on the standard error says why.
 set -u
 LC_ALL=C
 export LC_ALL
@@ -105,25 +106,22 @@ fault() { # <word> <what was read>
     printf '%s\n' "fault: $1: $2"
     case " $faults " in *" $1 "*) ;; *) faults="$faults $1" ;; esac
 }
-# The committer's date, in UTC, and the committer of a commit; and of the landing of a file, the
-# commit on the view's first-parent line that last changed it.
-committed() {
-    TZ=UTC git rev-list -1 --date=format-local:%Y-%m-%dT%H:%M:%SZ --format='%cd by %cn' "$@" \
-        2>/dev/null | sed 1d
+# Reads into `instant` the committer's date, in UTC, and the committer of a commit; and of the
+# landing of a file, the commit on the view's first-parent line that last changed it. The commit
+# stands, and a file that stands at the view has a landing: a read that gives none has failed, as
+# where the clone lacks an object, and the check ends there, which it could not do from inside a
+# substitution.
+committed() { # <what is dated> <the commit, as git's arguments>...
+    dated=$1
+    shift
+    instant=$(TZ=UTC git rev-list -1 --date=format-local:%Y-%m-%dT%H:%M:%SZ \
+        --format='%cd by %cn' "$@" 2>/dev/null) && [ -n "$instant" ] ||
+        why "the history that this clone holds does not read, and does not date $dated"
+    instant=${instant#*"$NEWLINE"}
 }
-landing() { committed --first-parent "$view" -- ":/$1"; }
+landing() { committed "the landing of $1" --first-parent "$view" -- ":/$1"; }
 # Git stores a link's target as a blob, so only the entry's mode shows a regular file.
 is_file() { case $(git ls-tree --full-tree "$view" -- "$1" 2>/dev/null) in 100*) ;; *) false ;; esac; }
-# Whether a record made at <commit> was made at the pin: at the pin itself or, as the cut has the
-# records of a release after v0.1.0, at an ancestor of it whose tree differs from the pin's by
-# files of the release's own records alone.
-at_pin() { # <commit>
-    [ "$1" = "$commit" ] || {
-        git merge-base --is-ancestor "$1" "$commit" 2>/dev/null &&
-            git diff-tree --quiet -r "$1" "$commit" -- ":(top)" \
-                ":(top,exclude)release/evidence/v$version/" 2>/dev/null
-    }
-}
 # Prints the one row of the table on the input whose cells <a> and <b> are <the two cells>, a tab
 # between. It ends at 1 where no row is, at 2 where several are, and at 3 where the row has not
 # five cells that each hold something, which a read by the shell would shift. A line's end may be
@@ -192,7 +190,8 @@ stated_failures() {
         }'
 }
 
-printf '%s\n' "view: $view, the commit at $ref, committed $(committed "$view")"
+committed "the view, $view" "$view"
+printf '%s\n' "view: $view, the commit at $ref, committed $instant"
 
 # Is this the release I pinned.
 if standing "refs/tags/v$version" &&
@@ -230,13 +229,14 @@ $found
 ROW
     [ "$stated_commit" = "$commit" ] ||
         fault mismatched "$STATUS names $stated_commit for $2, and the pin is $commit"
+    landing "$STATUS"
     case $1:$state in
     release:current)
         limits=''
         [ "$issues" = - ] || limits=" its limits stand in $issues;"
-        printf '%s\n' "status: current;$limits the table last changed $(landing "$STATUS")"
+        printf '%s\n' "status: current;$limits the table last changed $instant"
         ;;
-    *) fault withdrawn "$2, by $issues; by the date its commit states, no later than the table's last change, $(landing "$STATUS")" ;;
+    *) fault withdrawn "$2, by $issues; by the date its commit states, no later than the table's last change, $instant" ;;
     esac
 }
 if ! table=$(is_file "$STATUS" && git cat-file blob "$view:$STATUS" 2>/dev/null); then
@@ -289,12 +289,15 @@ ROW
         fault missing "the record of $kind names $made_at, which is no commit of this clone"
         continue
     fi
-    ran=$(committed "$made_at") landed=$(landing "$file")
+    committed "the commit that the record of $kind names, $made_at" "$made_at"
+    ran=$instant
+    landing "$file"
+    landed=$instant
     window="by the dates its commits state, its run is no older than its commit, $ran, and no younger than its landing, $landed"
     ! awk 'BEGIN { exit !(ARGV[1] < ARGV[2]) }' "${landed%% *}" "${ran%% *}" ||
         window="the dates its commits state bound no run: its landing, $landed, is dated ahead of its commit, $ran"
     printf '%s\n' "$kind: $file, on $made_on; $window"
-    at_pin "$made_at" ||
+    [ "$made_at" = "$commit" ] ||
         fault mismatched "the record of $kind was made at $made_at, and the pin is $commit"
     [ -z "$platform" ] || [ "$made_on" = "$platform" ] ||
         fault mismatched "the record of $kind was made on $made_on, and the target is $platform"
