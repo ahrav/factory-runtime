@@ -223,7 +223,8 @@ async fn a_run_from_a_carried_record_waits_whole_beside_updates_that_go_on() {
 
 /// A workflow run whose first task a worker of the later build has completed, for which the case's
 /// own client stands: from there on the engine hands a query to this build's worker. `record` ends
-/// twice with the refusal's line at 3. The worker
+/// twice with the refusal's line at 3, and `export`, whose question for the first event a relay
+/// leaves with no answer, ends at 1 with that line inside the 15 seconds of its query. The worker
 /// refuses the carried object given as two payloads, whose first task that client completed as
 /// well, as an input that does not read, and `record` and `export` of it each end at 1 with its
 /// words. The carried workflow run stands open, and the worker goes on and carries another update to
@@ -232,8 +233,8 @@ async fn a_run_from_a_carried_record_waits_whole_beside_updates_that_go_on() {
 /// event behind that time and end with the refusal's line, at 3 and at 1, and a `record` of a
 /// workflow run of no form beside them ends at 3 with its line of no worker. Rejects a build whose
 /// construction of the workflow fails, whose worker the first such query ends, a `record` that ends
-/// at 1 as behind each other refusal of the update's, a command that tells a start as a carried
-/// record by its
+/// at 1 as behind each other refusal of the update's, an `export` that asks for the first event
+/// though the worker's refusal names it, a command that tells a start as a carried record by its
 /// first payload's bytes alone, a `record` or an `export` that asks for the first event only behind a
 /// refused query or leaves it nothing of its bound behind a query that took its whole time, and a
 /// command that tells each input it does not read as a carried record.
@@ -254,6 +255,12 @@ async fn a_read_of_a_run_from_a_carried_record_ends_no_worker() {
     for name in ["record-first", "record-second"] {
         refuses_the_read(&case, name, id, record(&case, name, id), until).await;
     }
+    case.server = Some(first_answers_alone(3, false).to_string());
+    let asked = Instant::now();
+    refuses_the_export(&case, id, "checkpoint-held", until).await;
+    let took = asked.elapsed();
+    assert!(took < Duration::from_secs(15), "{took:?}");
+    case.server = None;
     let twice = "carried-twice-read";
     let read = format!(
         "no record of request {twice}: the input of the update\\'s run does not read: it is not one \

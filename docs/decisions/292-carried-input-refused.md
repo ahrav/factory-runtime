@@ -28,7 +28,9 @@ Behind that line `record` says how the engine ended the update, where it did, as
 behind each other line at 3. A start that is not one JSON payload, whatever its
 first payload holds, is told as an input that does not read and never as a
 carried record: the commands ask the worker's own test of a start, by which a
-carried record is one JSON payload. `transfer` keeps its lines and its status 3.
+carried record is one JSON payload. Where the update's refusal of the query says
+that the start is a carried record, `export` takes that word as `record` does and
+asks for no first event. `transfer` keeps its lines and its status 3.
 
 This adds to three landed entries, which stay as written. The entry of the resume
 (`52-resume.md`) names two forms of the input. The entry on the ends of `record`
@@ -45,8 +47,8 @@ that it reached. The line comes from the first event, since the engine gives the
 command no other word of the input where it refuses the query or no worker takes
 it: it hands a query to a worker only behind a completed workflow task, and
 refuses it behind two failed tries. A worker that takes the query refuses it in
-the line's own words, which `record` takes with no further question. Status 3 is
-`record`'s
+the line's own words, which both commands take with no further question. Status
+3 is `record`'s
 word that the same command can bring the record later, which it does once a
 worker of the later build serves the namespace; `export` has no such status.
 A release that knows the mark ahead of the first cut lets a rollback over the cut

@@ -1972,22 +1972,27 @@ enum Unread {
     Nothing(String),
 }
 
+/// Whether the failed query says that the update's workflow run started from a carried record: the
+/// update's refusal of it in the words of [`CARRIED`].
+fn says_carried(failed: &WorkflowQueryError) -> bool {
+    matches!(failed, WorkflowQueryError::Rpc(failed)
+        if failed.code() == Code::InvalidArgument && failed.message() == CARRIED)
+}
+
 /// What the query's `answer` brought, `None` where none came in `RECORD_TIMEOUT`. A failed query
 /// reaches the client as an invalid argument with the handler's message, which the server's own
 /// refusal of a query's arguments shares; either is the update's refusal, escaped, but for the
-/// words of [`CARRIED`], which say what the update's workflow run started from.
+/// one that [`says_carried`] tells.
 fn came(answer: Option<Result<String, WorkflowQueryError>>) -> Result<String, Unread> {
     match answer {
         None => Err(Unread::Nothing(format!(
             "no worker gave the record in {RECORD_TIMEOUT:?}"
         ))),
         Some(Ok(text)) => Ok(text),
+        Some(Err(failed)) if says_carried(&failed) => Err(Unread::Carried),
         Some(Err(WorkflowQueryError::NotFound(_))) => Err(Unread::Absent),
         Some(Err(WorkflowQueryError::Rpc(failed))) if failed.code() == Code::InvalidArgument => {
-            Err(match failed.message() {
-                CARRIED => Unread::Carried,
-                _ => Unread::Refused(told(&failed)),
-            })
+            Err(Unread::Refused(told(&failed)))
         }
         Some(Err(e)) => Err(Unread::Nothing(format!(
             "no record came: {}",
@@ -2355,12 +2360,13 @@ async fn record_query(client: &Client, id: &str) -> Option<Result<String, Workfl
 }
 
 /// The record that [`record_query`] brings `export`, or the line of its end where none came: that
-/// of [`CARRIED`] where the update's workflow run started from a carried record, which it asks the
-/// engine for inside a further `RECORD_TIMEOUT`.
+/// of [`CARRIED`] where the update's workflow run started from a carried record, by the refusal's
+/// words or else by the engine's word inside a further `RECORD_TIMEOUT`.
 async fn record_text(client: &Client, target: &Target, id: &str) -> Result<String, String> {
     let answer = record_query(client, id).await;
     let by = tokio::time::Instant::now() + RECORD_TIMEOUT;
-    if !matches!(answer, Some(Ok(_))) && carried(client, target, id, by).await {
+    let known = matches!(&answer, Some(Err(failed)) if says_carried(failed));
+    if known || !matches!(answer, Some(Ok(_))) && carried(client, target, id, by).await {
         return Err(format!("request {id}: {CARRIED}"));
     }
     answer

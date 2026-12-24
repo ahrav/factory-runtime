@@ -1390,7 +1390,9 @@ it ends at status 1 with one line and leaves nothing new at `--to`. It ends so a
 build started the update's workflow run from a carried record, which this build does not read: the
 line is `request <id>: a later build started this update's run from a carried record, which this
 build does not read; a worker of that build carries it on`, with which `record` ends at status 3
-(part 6 of [docs/contract/v0.md](docs/contract/v0.md)). It changes nothing in the
+(part 6 of [docs/contract/v0.md](docs/contract/v0.md)). Where the update's refusal of the query says
+so itself, `export` asks no further question, and behind each other query that brought no record it
+takes the start from the server, inside 15 seconds more. It changes nothing in the
 update and neither waits for a pause nor holds the update at one.
 The set's two directories, its `record.json` and its manifest take the request file's bits, as a
 new read-out does.
