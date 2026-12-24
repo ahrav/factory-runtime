@@ -31,7 +31,8 @@
 //! `failed` by the runner's report, or `unknown` where no report came, its bound passed, its
 //! heartbeat missed, or the duty moved or ended while it was open, where the workflow cannot read
 //! its report's details, and where its report tells no
-//! end of its command's group: a run stopped at its limit or lost, and an application whose
+//! end of its command's group: a run stopped at its limit or at its output's bound, or lost, and
+//! an application whose
 //! signal to that group was refused at its end, but for one that ended at status 3 with evidence,
 //! which stays `refused`; a later end counts for
 //! nothing. Behind an application that ended `failed` or `unknown`, the next action on the
