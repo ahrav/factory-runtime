@@ -26,7 +26,11 @@ places among the directories of its path as given, made absolute, so that a
 path which passes through the places is refused also where it resolves outside
 them (D11 of issue 234). The cost: a factory that reaches one of its own files
 through a link inside the places is refused at status 3 for every command of
-the adapter and names the file's real path instead. An id with a holder's name
+the adapter and names the file's real path instead. The walk reads each path as
+the profile gives it: a link of the factory's own, outside the places, whose
+text leads through them is held by where it ends alone. What a holder lays
+there then decides whether that profile is refused and which file it names, so
+a factory lays no such link. An id with a holder's name
 whose answer line can pass 256 bytes is refused as well. The
 adapter holds no lock.
 
