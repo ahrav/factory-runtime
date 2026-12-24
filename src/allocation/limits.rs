@@ -4,6 +4,7 @@
 use crate::update::{check_id, holds_string, refuse, Fields, FormatError, MAX_DEADLINE_SECONDS};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 /// The limits of one scope and responsibility, a key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -16,6 +17,16 @@ pub struct Limit {
     /// The span that spare lasts ahead of a retirement, in whole seconds: 0 or more, and at most
     /// 100 years.
     pub spare_seconds: u64,
+    /// How long an asked lead has to answer, in whole seconds: 1 or more, and at most 100 years.
+    pub ask_seconds: u64,
+}
+
+impl Limit {
+    /// The moment at which an ask ruled at `asked` lapses where no answer of it has counted; none
+    /// where it passes what a moment holds, which no task reaches.
+    pub(super) fn lapse(&self, asked: SystemTime) -> Option<SystemTime> {
+        asked.checked_add(Duration::from_secs(self.ask_seconds))
+    }
 }
 
 /// A limits' file that the reader accepted: the directory of the leads' instructions, absolute,
@@ -38,9 +49,10 @@ impl Limits {
     ///
     /// `instructions` is a directory read against the directory of `path`, with its `.` parts
     /// dropped. `limits` lists objects of `scope`, `responsibility`, `leads_at_most`,
-    /// `held_at_most` and `spare_seconds`, all required: the first two are ids by the request's
-    /// rule, the two bounds whole numbers of 1 or more, and `spare_seconds` whole seconds of at
-    /// most 100 years. The field of an entry reads `limits[<n>].<field>`, the first entry's `n`
+    /// `held_at_most`, `spare_seconds` and `ask_seconds`, all required: the first two are ids by
+    /// the request's rule, the two bounds whole numbers of 1 or more, `spare_seconds` whole seconds
+    /// of at most 100 years, and `ask_seconds` the same but 1 or more. The field of an entry reads
+    /// `limits[<n>].<field>`, the first entry's `n`
     /// being 0, an entry that is no object `limits[<n>]`, and a key that stands a second time is
     /// refused by that entry's `responsibility`. An empty list is taken and rules no key.
     ///
@@ -68,15 +80,21 @@ impl Limits {
                     leads_at_most: entry.positive("leads_at_most")?,
                     held_at_most: entry.positive("held_at_most")?,
                     spare_seconds: entry.seconds("spare_seconds")?,
+                    ask_seconds: entry.positive("ask_seconds")?,
                 };
                 entry.finish()?;
                 check_id("scope", &scope)?;
                 check_id("responsibility", &responsibility)?;
-                if limit.spare_seconds > MAX_DEADLINE_SECONDS {
-                    return Err(refuse(
-                        "spare_seconds",
-                        format!("expected at most {MAX_DEADLINE_SECONDS}, 100 years"),
-                    ));
+                for (name, seconds) in [
+                    ("spare_seconds", limit.spare_seconds),
+                    ("ask_seconds", limit.ask_seconds),
+                ] {
+                    if seconds > MAX_DEADLINE_SECONDS {
+                        return Err(refuse(
+                            name,
+                            format!("expected at most {MAX_DEADLINE_SECONDS}, 100 years"),
+                        ));
+                    }
                 }
                 Ok(((scope, responsibility), limit))
             };

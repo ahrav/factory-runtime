@@ -39,7 +39,7 @@ pub(super) fn limits(name: &str, (leads, held, spare): (u64, u64, u64)) -> Strin
     format!(
         "{{\"version\": 0, \"instructions\": \"leads-{name}\", \"limits\": [{{\"scope\": \
          \"reports\", \"responsibility\": \"board\", \"leads_at_most\": {leads}, \
-         \"held_at_most\": {held}, \"spare_seconds\": {spare}}}]}}\n"
+         \"held_at_most\": {held}, \"spare_seconds\": {spare}, \"ask_seconds\": 60}}]}}\n"
     )
 }
 
@@ -76,7 +76,8 @@ fn read_out(
         "responsibility": "board",
         "leads_at_most": {leads},
         "held_at_most": {held},
-        "spare_seconds": {spare}
+        "spare_seconds": {spare},
+        "ask_seconds": 60
       }}
     ]
   }}

@@ -10,13 +10,15 @@
 //! for one move and behind it for the next. A scripted adapter lays each instruction, which stands,
 //! and answers each ask in the name the walk gives the lead. Each request names `ada` as owner and
 //! `bo` as successor, a duty's deadline at 300 seconds and the request's at 900; the limits hold
-//! `held_at_most` 2 and `spare_seconds` 60, and a task of the allocation runs every 15 seconds.
+//! `held_at_most` 2, `spare_seconds` 60 and `ask_seconds` 60, inside which each ask is answered, and
+//! a task of the allocation runs every 15 seconds.
 //!
 //! At every record reached: each duty's own record names one holder, and the read-out's counts
 //! equal a tally of the duties' own records, each duty once under the scope, the holder and the
 //! word of the latest summary its record told that the allocation read; no target holds two
 //! writes of one change; every timer the allocation names is due behind
-//! the task's time, and none for a span behind an ask. The record read back from its carried form
+//! the task's time and no later than the lapse of an ask that waits, and none for a span behind an
+//! ask. The record read back from its carried form
 //! reads out as the one that was never carried, and a task over either, with every later tell and
 //! change, gives one record, so a turn of the allocation's history at any task changes nothing.
 //! A move taken shows in the duty's own
@@ -55,10 +57,11 @@ use factory_runtime::update::record::{self as duty, Acted, Read, Reading, Summar
 use factory_runtime::update::{parse_rfc3339, Request, RequestFile};
 use serde_json::Value;
 
-/// The working values of the ticket: a task every 15 seconds, `spare_seconds` 60, `held_at_most`
-/// 2, a duty's deadline at 300 seconds and a request's at 900.
+/// The working values of the ticket: a task every 15 seconds, `spare_seconds` 60, `ask_seconds` 60,
+/// `held_at_most` 2, a duty's deadline at 300 seconds and a request's at 900.
 const TICK: u64 = 15;
 const SPAN: u64 = 60;
+const ASK: u64 = 60;
 const HELD: u64 = 2;
 const DUTY_DEADLINE: u64 = 300;
 const DEADLINE: u64 = 900;
@@ -210,14 +213,14 @@ fn request(id: &str, scope: &str) -> Request {
 }
 
 /// The limits' file of `scopes` campaigns, each of `board` with `leads_at_most`, and the
-/// ticket's `held_at_most` and `spare_seconds`.
+/// ticket's `held_at_most`, `spare_seconds` and `ask_seconds`.
 fn limits(scopes: usize, leads_at_most: u64) -> String {
     let entries: Vec<String> = (0..scopes)
         .map(|k| {
             let scope = scope(k);
             format!(
                 r#"{{"scope": "{scope}", "responsibility": "board", "leads_at_most": {leads_at_most},
-                "held_at_most": {HELD}, "spare_seconds": {SPAN}}}"#
+                "held_at_most": {HELD}, "spare_seconds": {SPAN}, "ask_seconds": {ASK}}}"#
             )
         })
         .collect();
@@ -676,23 +679,27 @@ impl Walk {
             self.counts.quiet += 1;
         }
 
-        // Every timer is due behind the task, and none for a span behind an ask.
-        for item in allocation::open(&self.alloc) {
-            if let Open::Timer { due } = item {
-                assert!(
-                    due > at(t),
-                    "{}: a timer at {} named at {t}",
-                    self.script.name,
-                    seconds(due)
-                );
-                let closes = self.alloc.duties().map(|d| d.closes_by).min();
-                assert!(
-                    asked.is_empty() || Some(due) == closes,
-                    "{}: a span named behind an ask at {t}",
-                    self.script.name
-                );
-            }
-        }
+        // Every timer is due behind the task and no later than the first lapse of an ask that waits,
+        // and none for a span behind an ask.
+        let lapses = (list(&after, "leads").filter(|l| l["state"] == "asked"))
+            .map(|l| parse_rfc3339(&text(&l["since"])).expect("a moment"));
+        let lapse = lapses.map(|since| since + Duration::from_secs(ASK)).min();
+        let due = allocation::open(&self.alloc)
+            .into_iter()
+            .find_map(|item| match item {
+                Open::Timer { due } => Some(due),
+                _ => None,
+            });
+        let name = self.script.name;
+        assert!(
+            due.is_none_or(|due| due > at(t)) && (lapse.is_none() || due <= lapse && due.is_some()),
+            "{name}: a timer at {due:?} named at {t}, the first lapse at {lapse:?}"
+        );
+        let closes = self.alloc.duties().map(|d| d.closes_by).min();
+        assert!(
+            asked.is_empty() || due == closes.into_iter().chain(lapse).min(),
+            "{name}: a span named behind an ask at {t}"
+        );
         // Each duty's own record names one holder, and the read-out counts each duty once: its
         // counts equal a tally of the duties' own records, each under the scope, the holder and
         // the word of the latest summary its record told that the allocation read.
@@ -724,7 +731,6 @@ impl Walk {
                 ((text(&key["scope"]), holder), counts)
             })
             .collect();
-        let name = self.script.name;
         assert_eq!(counted, tally, "{name}: the read-out's counts at {t}");
 
         let bound = match self.script.lower {
@@ -1206,6 +1212,7 @@ fn the_five_scenarios_end_as_the_ticket_states() {
         ("move over an application", sum(|c| c.over_application)),
         ("move behind a spent handoff", sum(|c| c.behind_handoff)),
     ];
+    eprintln!("the scenarios: {floors:?}");
     for (floor, count) in floors {
         assert!(count > 0, "the walk counts no {floor}");
     }

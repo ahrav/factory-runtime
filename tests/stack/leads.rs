@@ -4,7 +4,8 @@
 //! in one namespace on one worker, each from a request file of its own, and the adapter is
 //! scripted: it runs the command that the laid ask states. The expectations come from the
 //! duties' own `record` read-outs, the laid files, the target and the allocation's history, each
-//! worked by hand from the ticket and the parent's rule.
+//! worked by hand from the ticket and the parent's rule. One more case (issue #143) leaves an ask
+//! unanswered past its `ask_seconds`.
 
 use super::allocation::within;
 use super::driver::count;
@@ -43,9 +44,10 @@ done
 exec sh \"$(dirname \"$0\")/apply.sh\" \"$@\"
 ";
 
-/// The limits of the case: at most 3 leads of 2 duties each, and a spare span of 2 seconds.
+/// The limits of the case: at most 3 leads of 2 duties each, a spare span of 2 seconds, and 60 for
+/// an ask, past the case's bound.
 const LIMITS: &str = r#"{"version": 0, "instructions": "for-leads", "limits": [
-  {"scope": "reports", "responsibility": "board", "leads_at_most": 3, "held_at_most": 2, "spare_seconds": 2}
+  {"scope": "reports", "responsibility": "board", "leads_at_most": 3, "held_at_most": 2, "spare_seconds": 2, "ask_seconds": 60}
 ]}
 "#;
 
@@ -143,6 +145,22 @@ impl Case {
         let allocation = self.client.get_workflow_handle::<Allocation>(ALLOCATION_ID);
         let sent = allocation.signal(Allocation::tell, tell, WorkflowSignalOptions::default());
         within(until, sent).await.expect("send a tell");
+    }
+
+    /// Answers the ask of lead `number` as `name`, once it stands, by the command that it states.
+    async fn adapt(&self, number: u64, name: &str, until: Instant) {
+        let file = format!("for-leads/leads/{number}/ask.md");
+        self.wait_for(&file, until).await;
+        let ask = fs::read_to_string(self.path(&file)).expect("read the ask");
+        let command = ask
+            .lines()
+            .find_map(|l| l.strip_prefix("    factory-runtime "));
+        let command = command
+            .expect("the answer's command")
+            .replace("<name>", name);
+        let words: Vec<&str> = command.split(' ').collect();
+        let answered = self.start("adapter", &words).wait(until).await;
+        assert!(answered.success(), "the answer ended with {answered}");
     }
 
     /// The first read-out of which `done` holds; the case fails where none came at `until`.
@@ -267,15 +285,7 @@ async fn duties_move_ahead_of_an_ask_and_a_lead_retires_behind_its_duties_instal
     assert_eq!(case.laid(), ["leads/1/ask.md"]);
     let ask = fs::read_to_string(case.path("for-leads/leads/1/ask.md")).expect("read the ask");
     assert_eq!(ask, ASK);
-    let command = ask
-        .lines()
-        .find_map(|l| l.strip_prefix("    factory-runtime "));
-    let command = command
-        .expect("the answer's command")
-        .replace("<name>", "noor");
-    let words: Vec<&str> = command.split(' ').collect();
-    let answered = case.start("adapter", &words).wait(until).await;
-    assert!(answered.success(), "the answer ended with {answered}");
+    case.adapt(1, "noor", until).await;
     for id in ["duty-5", HELD] {
         case.idle_at(id, "noor", 2, until).await;
     }
@@ -386,6 +396,110 @@ async fn duties_move_ahead_of_an_ask_and_a_lead_retires_behind_its_duties_instal
         started.elapsed(),
         events.len()
     );
+}
+
+/// The limits of the unanswered ask's case: at most 3 leads of 1 duty each, and 2 seconds each for
+/// the spare span and for an ask, working values.
+const LAPSING: &str = r#"{"version": 0, "instructions": "for-leads", "limits": [
+  {"scope": "reports", "responsibility": "board", "leads_at_most": 3, "held_at_most": 1, "spare_seconds": 2, "ask_seconds": 2}
+]}
+"#;
+
+/// A made applier: the application of `duty-3` waits for the file `go`, 20 seconds at most, and
+/// then, as every other instruction at once, runs the shipped applier.
+const APPLYING: &str = "#!/bin/sh
+i=0
+while grep -q '^- request: duty-3$' \"$1\" && grep -q '^- change: ' \"$1\" &&
+    [ ! -e go ] && [ $i -lt 400 ]; do
+    sleep 0.05
+    i=$((i + 1))
+done
+exec sh \"$(dirname \"$0\")/apply.sh\" \"$@\"
+";
+
+/// The kind of the event that brought the workflow task which scheduled the laying of `file`: the
+/// last one ahead of that task in the history `events`.
+fn brought(events: &[HistoryEvent], file: &str) -> EventType {
+    let lays = |event: &HistoryEvent| match &event.attributes {
+        Some(Attributes::ActivityTaskScheduledEventAttributes(scheduled)) => {
+            let payloads = scheduled.input.iter().flat_map(|input| &input.payloads);
+            let mut texts = payloads.map(|p| String::from_utf8_lossy(&p.data));
+            texts.any(|text| text.contains(file))
+        }
+        _ => false,
+    };
+    let laid = events.iter().position(lays).expect("the laying");
+    let task = |e: &HistoryEvent| e.event_type() == EventType::WorkflowTaskScheduled;
+    let task = events[..laid].iter().rposition(task).expect("its task");
+    events[task - 1].event_type()
+}
+
+/// Issue #143. An ask that no one answers, on the local stack. The one lead that the requests name,
+/// `ada`, takes three duties under a bound of one a lead. `duty-2` waits, lead 1 is asked for, and the
+/// adapter answers as `noor` and takes it. `duty-3` waits, lead 2 is asked for, and nobody answers. By
+/// the timer alone `leads/2/retire.md` is laid 2 seconds behind, and that laying's end brings the ask
+/// of lead 3, which the adapter answers as `pim`; the waiting duty moves to it. `pim` answers `duty-3`,
+/// whose application the made applier holds open, and `duty-2` completes at `noor`: behind the span
+/// `leads/1/retire.md` stands and `leads/3/retire.md` does not, though lead 3 was asked last. Once
+/// `duty-3` completes, that one stands too, and the read-out shows `ada` alone.
+///
+/// Rejects an ask that holds its place for as long as its duty waits, a lapse that no timer brings, a
+/// further ask ahead of the retirement's laying where the bound was full, a number used twice, a lead
+/// that answered retired by its ask's age, and an empty lead kept behind the last asked one.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn an_unanswered_ask_is_retired_by_the_timer_and_the_next_lead_takes_its_duty() {
+    let started = Instant::now();
+    let until = started + BOUND;
+    let own = request("unanswered-ask", 60, 120);
+    let case = Case::new(Some(&own), Some(APPLYING)).await;
+    case.dir.write("limits.json", LAPSING);
+    let changed = case.allocated("change", "limits.json", 0, until).await;
+    assert_eq!(changed, (0, "allocation: version 1\n".into()));
+
+    let _first = case.duty("duty-1", "ada", true);
+    case.accepted("duty-1", until).await;
+    case.idle_at("duty-1", "ada", 1, until).await;
+    let mut second = case.duty("duty-2", "ada", true);
+    case.accepted("duty-2", until).await;
+    case.adapt(1, "noor", until).await;
+    case.idle_at("duty-2", "noor", 2, until).await;
+    let mut third = case.duty("duty-3", "ada", true);
+    case.accepted("duty-3", until).await;
+    case.wait_for("for-leads/leads/2/retire.md", until).await;
+    case.adapt(3, "pim", until).await;
+    case.idle_at("duty-3", "pim", 2, until).await;
+    let four = [
+        "leads/1/ask.md",
+        "leads/2/ask.md",
+        "leads/2/retire.md",
+        "leads/3/ask.md",
+    ];
+    assert_eq!(case.laid(), four);
+
+    case.answer_as("duty-3", "pim", 2, until).await;
+    case.told("duty-3", until, |s| !s.may_move).await;
+    case.answer_as("duty-2", "noor", 2, until).await;
+    case.wait_for("for-leads/leads/1/retire.md", until).await;
+    assert!(second.wait(until).await.success(), "the request of duty-2");
+    let gone = |out: &Value| leads(out) == named(&[("ada", "serving"), ("pim", "serving")]);
+    case.read_until(until, gone).await;
+    assert!(!case.path("for-leads/leads/3/retire.md").exists());
+    case.dir.write("go", "");
+    case.wait_for("for-leads/leads/3/retire.md", until).await;
+    assert!(third.wait(until).await.success(), "the request of duty-3");
+    let alone = |out: &Value| leads(out) == named(&[("ada", "serving")]);
+    case.read_until(until, alone).await;
+
+    let events = within(until, case.history(ALLOCATION_ID)).await;
+    for lead in 1..=3 {
+        let by = brought(&events, &format!("leads/{lead}/retire.md"));
+        assert_eq!(by, EventType::TimerFired, "the retirement of lead {lead}");
+    }
+    let by = brought(&events, "leads/3/ask.md");
+    assert_eq!(by, EventType::ActivityTaskCompleted, "the ask of lead 3");
+    assert_eq!(count(&events, EventType::WorkflowTaskFailed), 0);
+    println!("the unanswered ask's case ended in {:?}", started.elapsed());
 }
 
 /// A run that a build with no driver wrote (`docs/UPGRADING.md`). The earlier build that

@@ -2842,11 +2842,13 @@ fn each_limits_fixture_of_the_contract_reads_as_its_place_says() {
         leads_at_most: 3,
         held_at_most: 2,
         spare_seconds: 600,
+        ask_seconds: 120,
     };
     let audits = Limit {
         leads_at_most: 1,
         held_at_most: 1,
         spare_seconds: 0,
+        ask_seconds: 1,
     };
     let two = [
         (("audits", "build-report"), audits),
@@ -2856,6 +2858,7 @@ fn each_limits_fixture_of_the_contract_reads_as_its_place_says() {
         leads_at_most: 1,
         held_at_most: 1,
         spare_seconds: 3_153_600_000,
+        ask_seconds: 3_153_600_000,
     };
     let values: [(&str, PathBuf, &[Keyed]); 4] = [
         ("an-empty-list", PathBuf::from("/srv/factory/leads"), &[]),

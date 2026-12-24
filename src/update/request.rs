@@ -23,8 +23,8 @@ pub(crate) const APPLY: &str = "apply";
 pub(crate) const VERIFY: &str = "verify";
 /// The name of the installs' directory under `runs/<id>/`, numbered as the application's.
 pub(crate) const INSTALL: &str = "install";
-/// The readers refuse a request's `deadline_seconds` and a limit's `spare_seconds` above 100 years
-/// of 365 days each.
+/// The readers refuse a request's `deadline_seconds` and a limit's `spare_seconds` and
+/// `ask_seconds` above 100 years of 365 days each.
 pub(crate) const MAX_DEADLINE_SECONDS: u64 = 100 * 365 * 24 * 60 * 60;
 pub(crate) const MAX_NAME_BYTES: usize = 200;
 /// The one value of a request's `tell`: the duty tells the allocation of its namespace.

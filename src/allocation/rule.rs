@@ -29,9 +29,13 @@ pub enum Lead {
     /// A lead the factory named: a holder that a duty's summary named, from the moment the record
     /// first read it. It is never retired.
     Named { name: String, since: SystemTime },
-    /// A lead the runtime asked for, by its number, with the name its counted answer gave; none
-    /// while it is asked and has not answered.
-    Asked { number: u64, name: Option<String> },
+    /// A lead the runtime asked for, by its number, with the time of the task that ruled the ask
+    /// and the name its counted answer gave; none while no answer of it has counted.
+    Asked {
+        number: u64,
+        since: SystemTime,
+        name: Option<String>,
+    },
 }
 
 impl Lead {
@@ -126,23 +130,25 @@ pub struct Ruling {
 /// above the bound in joining order, and keeps a mark while its lead stays above the bound; toward
 /// the bound a lead the factory named counts only where it holds an open duty that no unsettled
 /// move takes off it, a move toward it counting nothing, and P6's "above a lowered `leads_at_most`"
-/// is read by this count, while the ask's budget counts every lead of the key. Spare holds where
-/// the key has an asked lead, each lead ahead of the last asked one counts at most
+/// is read by this count, while the ask's budget counts every lead of the key. An asked lead with
+/// no name whose ask stands `ask_seconds` or more behind `at` is leaving too: its ask has lapsed.
+/// Spare holds where the key has an asked lead, each lead ahead of the last asked one counts at most
 /// `held_at_most` duties or counts only work that stays where it stands (held, `may_move` false and
 /// no move), and the last asked lead's duties fit the room of the serving leads ahead, where a lead
 /// the factory named has room only while a duty of the key stays there or a move brings one. Once
 /// it has lasted `spare_seconds` from `kept.spare_since`, or from `at` where none stands, one more
-/// lead is leaving: of the asked leads with no mark, the last asked one that the retirement's gate,
-/// below, lets go on these inputs, and where it lets none go, the last asked lead of all, or no
-/// lead where that one is marked. So duties move for spare only where no lead without a mark can go
-/// at once.
+/// lead is leaving: of the asked leads that no mark and no lapse has leaving, the last asked one
+/// that the retirement's gate, below, lets go on these inputs, and where it lets none go, the last
+/// asked lead of all, or no lead where that one is leaving already. So duties move for spare only
+/// where none of those leads can go at once.
 /// A duty is independent where `may_move` holds and no move of it is unsettled.
 /// Each lead's newest independent duties above `held_at_most`, and every independent duty of a
 /// leaving lead, wait; the key's waiting duties go, oldest `accepted_at` first, then by id, each
 /// to the first serving lead in joining order that is not leaving and has room. The ask is for
 /// the leads the duties that found no target need, less the room of the asked leads that have not
-/// answered and the places that moves free, inside `leads_at_most`. A leaving lead retires where
-/// no open duty and no move of the key names it and `others` holds no name of it.
+/// answered and are not leaving and the places that moves free, inside `leads_at_most`. A leaving
+/// lead retires where no open duty and no move of the key names it and `others` holds no name of
+/// it, so one whose ask has lapsed retires in this ruling, and the budget counts it here still.
 ///
 /// Placement and the fit count room only at valid transfer targets.
 pub fn rule(
@@ -224,7 +230,15 @@ pub fn rule(
         marked.extend(asked.iter().filter(|n| above(n)));
     }
     marked.retain(|n| above(n));
-    let mut leaving = marked.clone();
+    let lapsed = order.iter().filter_map(|l| match l {
+        Lead::Asked {
+            number,
+            since,
+            name: None,
+        } => (limit.lapse(*since).is_some_and(|due| at >= due)).then_some(*number),
+        _ => None,
+    });
+    let mut leaving: BTreeSet<u64> = marked.iter().copied().chain(lapsed).collect();
 
     // D5's spare for the leads `order`, in joining order, with the duties of `sent` counted at
     // their targets.
@@ -260,10 +274,11 @@ pub fn rule(
             since.checked_add(span).is_some_and(|due| at >= due)
         });
     if lasted {
-        let candidate = |n: &&u64| !marked.contains(n);
+        let candidate = |n: &&u64| !leaving.contains(n);
         let mut candidates = asked.iter().rev().filter(candidate);
         let named = candidates.find(|n| free(n));
-        leaving.extend(named.or(asked.last().filter(candidate)));
+        let named = named.or(asked.last().filter(candidate)).copied();
+        leaving.extend(named);
     }
     let is_leaving = |l: &Lead| l.number().is_some_and(|n| leaving.contains(&n));
 

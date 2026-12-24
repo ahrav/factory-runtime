@@ -29,6 +29,11 @@
 //! at a lead of the factory's that only a move toward it names, a move read for that fit whose
 //! duty's summary has passed it, and a place at a lead of the factory's whose last duty is moving
 //! away left out of placement or of the ask's credit.
+//!
+//! The worlds of issue #143 state an ask that no answer meets in `ask_seconds`. They reject a lead
+//! that has answered retired by its ask's age, an ask that lapses a second early or never, a lapsed
+//! lead's room still credited, its place given to an ask of the ruling that retires it, and a
+//! lapsed lead taken for spare's own.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -43,11 +48,13 @@ fn at(seconds: u64) -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(1_800_000_000 + seconds)
 }
 
+/// The limits of a world where no ask lapses: `ask_seconds` is the greatest that a file takes.
 fn limit(leads_at_most: u64, held_at_most: u64, spare_seconds: u64) -> Limit {
     Limit {
         leads_at_most,
         held_at_most,
         spare_seconds,
+        ask_seconds: 3_153_600_000,
     }
 }
 
@@ -92,9 +99,11 @@ fn named(name: &str, since: u64) -> Lead {
     }
 }
 
+/// A lead asked for at 40 seconds, 60 behind a world's present unless the world moves it.
 fn asked(number: u64, name: Option<&str>) -> Lead {
     Lead::Asked {
         number,
+        since: at(40),
         name: name.map(str::to_owned),
     }
 }
@@ -1837,4 +1846,99 @@ fn a_lowering_counts_no_lead_of_the_factory_that_only_a_move_names() {
         ..lowered
     };
     assert_eq!(world.rule(), refused);
+}
+
+/// The limits of issue #143's stated worlds: 2 duties a lead, a span of 60 seconds and 60 for an ask.
+fn sixty(leads_at_most: u64) -> Option<Limit> {
+    let ask_seconds = 60;
+    Some(Limit {
+        ask_seconds,
+        ..limit(leads_at_most, 2, 60)
+    })
+}
+
+#[test]
+fn an_ask_that_no_answer_meets_in_its_time_retires_and_one_more_follows_where_a_place_is_free() {
+    let served = [(1, "nia"), (2, "noor"), (3, "pim")];
+    let mut leads = vec![named("ada", 1)];
+    leads.extend(served.map(|(number, name)| asked(number, Some(name))));
+    leads.push(asked(4, None));
+    let mut duties: Vec<Summary> = (1..=4)
+        .map(|n| duty(&format!("d{n}"), n, "ada", 1))
+        .collect();
+    let two = |(k, name)| [k, k + 4].map(|n| duty(&format!("e{n}"), n, name, 2));
+    duties.extend(served.into_iter().flat_map(two));
+    let mut world = World::new(sixty(5), leads, duties);
+    // ada counts 4 against 2, its d3 and d4 wait, and leads 1 to 3 are full. Lead 4 was asked for 60
+    // seconds back: its two places are credited no more, and it retires. The five leads handed in
+    // fill 5, so nothing is asked for here. Leads 1 to 3, asked at that moment too, have answered.
+    let lapsed = Ruling {
+        transfers: vec![],
+        ask: 0,
+        retirements: vec![4],
+        spare: false,
+        spare_stands: false,
+        leaving: vec![4],
+        waiting: Some(2),
+        bound: Some(5),
+        marked: vec![],
+    };
+    assert_eq!(world.rule(), lapsed);
+    // Under 6 a place is free beside the five, and the two duties ask for one lead in this ruling.
+    (world.limit, world.kept) = (sixty(6), kept(6));
+    let asks = Ruling {
+        ask: 1,
+        bound: Some(6),
+        ..lapsed
+    };
+    assert_eq!(world.rule(), asks);
+    // One second earlier lead 4 is still asked, and its room holds both.
+    world.now = 99;
+    let waits = Ruling {
+        ask: 0,
+        retirements: vec![],
+        leaving: vec![],
+        ..asks
+    };
+    assert_eq!(world.rule(), waits);
+    // An ask whose 60 seconds pass the greatest moment that the clock holds lapses at no task.
+    world.now = i64::MAX.unsigned_abs() - 1_800_000_000;
+    let Lead::Asked { since, .. } = &mut world.leads[4] else {
+        panic!("lead 4 is an asked one");
+    };
+    *since = at(world.now);
+    assert_eq!(world.rule(), waits);
+}
+
+#[test]
+fn a_lead_whose_ask_lapsed_is_no_candidate_of_spare() {
+    let leads = vec![named("ada", 1), asked(1, Some("nia")), asked(2, None)];
+    let mut world = World::new(sixty(3), leads, vec![duty("d1", 1, "ada", 1)]);
+    world.kept.spare_since = Some(at(40));
+    // Spare has lasted 60 seconds, and lead 2 was asked for 60 back. Lead 2 retires by its lapse,
+    // and spare names the last asked of the others that the gate lets go, nia: both go, the last
+    // asked first. ada alone remains, so spare stands for none.
+    let both = Ruling {
+        transfers: vec![],
+        ask: 0,
+        retirements: vec![2, 1],
+        spare: true,
+        spare_stands: false,
+        leaving: vec![1, 2],
+        waiting: Some(0),
+        bound: Some(3),
+        marked: vec![],
+    };
+    assert_eq!(world.rule(), both);
+    // nia holds two duties: the gate lets it not go, and the last asked lead leaves already, so spare
+    // names no lead. Neither duty moves to ada's one place, and lead 2 alone retires. Spare does
+    // not hold for ada and nia, whose two duties do not fit that place.
+    let held = [duty("d2", 2, "nia", 2), duty("d3", 3, "nia", 2)];
+    world.duties.extend(held);
+    let one = Ruling {
+        retirements: vec![2],
+        leaving: vec![2],
+        ..both
+    };
+    assert_eq!(world.rule(), one);
 }

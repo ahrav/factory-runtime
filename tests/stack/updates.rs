@@ -32,7 +32,7 @@ const PREFIXES: [&str; 2] = ["north_", "north-"];
 /// The limits of the namespace's allocation, whose run is open beside the updates and is none.
 const LIMITS: &str = "{\"version\": 0, \"instructions\": \"leads\", \"limits\": [{\"scope\": \
     \"reports\", \"responsibility\": \"board\", \"leads_at_most\": 2, \"held_at_most\": 2, \
-    \"spare_seconds\": 60}]}\n";
+    \"spare_seconds\": 60, \"ask_seconds\": 60}]}\n";
 
 /// The made applier and verifier: the first fails each install of a `spent` update, and each
 /// holds the updates of its own word at the gate, which the end of the case's directory opens.

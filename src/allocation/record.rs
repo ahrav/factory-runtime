@@ -612,6 +612,7 @@ impl Record {
             .map(|l| match l.number {
                 Some(number) => Ranked::Asked {
                     number,
+                    since: l.since,
                     name: l.name.clone(),
                 },
                 None => Ranked::Named {
@@ -816,9 +817,11 @@ pub fn task(record: Record, events: Vec<Event>, at: SystemTime) -> Record {
     record
 }
 
-/// What `record` names for a driver to start, each once: one timer, due at the earlier of the end
-/// of the earliest spare span that is later than the task that kept it and the earliest
-/// `closes_by` of the record's summaries; the laying of each owed ask instruction of a lead that
+/// What `record` names for a driver to start, each once: one timer, due at the earliest of the end
+/// of the earliest spare span that is later than the task that kept it, the earliest `closes_by` of
+/// the record's summaries and the earliest lapse of an ask that waits, which is later than the last
+/// [`task`], since that one retired each lead whose ask had lapsed; the laying of each owed ask
+/// instruction of a lead that
 /// is not retired, and of the retire instruction of each retired lead, under the directory that
 /// stood at its ask, by the lead's number; and each unsettled move whose end is unread or unknown,
 /// of a key the standing limits name.
@@ -844,7 +847,13 @@ pub fn open(record: &Record) -> Vec<Open> {
         .filter(|m| matches!(m.outcome, Outcome::Open | Outcome::Unknown) && limited(m))
         .map(|m| Open::Move(m.change.clone()));
     let spans = record.keys.values().filter_map(|ruled| ruled.due);
-    let due = (spans.chain(record.duties.values().map(|d| d.closes_by))).min();
+    let closes = record.duties.values().map(|d| d.closes_by);
+    let waits = |l: &&Lead| l.number.is_some() && l.name.is_none() && l.retired_at.is_none();
+    let lapses = (record.leads.iter().filter(waits)).filter_map(|l| {
+        let limit = record.requested()?.limit(&l.scope, &l.responsibility)?;
+        limit.lapse(l.since)
+    });
+    let due = spans.chain(closes).chain(lapses).min();
     let timer = due.map(|due| Open::Timer { due });
     (timer.into_iter().chain(layings).chain(moves)).collect()
 }
@@ -929,6 +938,7 @@ impl<'a> Standing<'a> {
                     leads_at_most: limit.leads_at_most,
                     held_at_most: limit.held_at_most,
                     spare_seconds: limit.spare_seconds,
+                    ask_seconds: limit.ask_seconds,
                 })
                 .collect(),
         }
@@ -943,6 +953,7 @@ struct Entry<'a> {
     leads_at_most: u64,
     held_at_most: u64,
     spare_seconds: u64,
+    ask_seconds: u64,
 }
 
 /// A key with an open duty or a lead: its leads by state, each holder's counts, and `waiting`

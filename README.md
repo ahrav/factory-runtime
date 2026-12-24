@@ -1370,7 +1370,8 @@ the millisecond, the time of the task that took it:
 
 - `allocation_version`: the standing version, 0 ahead of the first change.
 - `versions`: each version's number with the moment the allocation took it.
-- `requested`: the standing limits, the resolved `instructions` and each key's entry.
+- `requested`: the standing limits, the resolved `instructions` and each key's entry, `ask_seconds`
+  among its fields.
 - `actual`: for each key, a scope with a responsibility, that has an open duty that told the
   allocation, each holder's open duties counted as `active`, `queued`, `idle` and `blocked`:
   an action on the target is open; the runtime's own step toward the holder is owed; the
@@ -1411,6 +1412,14 @@ one on its way as the entry goes is not recalled.
   retirement's laying has ended, and nowhere behind it. The command ends at 1, with one line, for a
   name that no transfer takes, ahead of any connection, where no open allocation stands and where
   the server did not take the answer.
+
+  An ask waits `ask_seconds` for an answer that counts. At the first task that many seconds behind
+  it, which the one timer brings, a lead with none retires, also where its ask could not be laid; an
+  answer that this task reads still counts. While duties wait a further lead is asked for under the
+  next number: in that task where `leads_at_most` leaves a place beside the retired lead's, and else
+  in the next one, which the end of the retirement's laying brings. So with an adapter that answers
+  no ask each lapse brings the next ask for as long as duties wait, a new number and two files each
+  time, and no bound on repeated lapses stands yet.
 - **A retirement** is the file `leads/<k>/retire.md`, which states that lead k is retired for its
   key and says to stop serving the key as lead k. It is laid once no open duty and no unsettled
   move names the lead: behind the install of each duty that a landed move took off it and that still
@@ -1418,7 +1427,8 @@ one on its way as the entry goes is not recalled.
   hands to a further holder holds no retirement, so in that last course the target still admits the
   retired lead's version until the handoff's install returns, while the lead's name holds no version
   that stands and its answer counts for nothing. The runtime waits on nothing behind the
-  instruction.
+  instruction. Of the asked leads, spare that has lasted retires the last asked one that nothing
+  names, ahead of a lead asked later that a duty or a move still names.
 
 Both files are Markdown, and take the modes that the worker's umask leaves. A file that stands with
 its own text counts as laid. A laying that a system error refuses is tried again, 1 second and then
@@ -1426,7 +1436,8 @@ up to 30 seconds apart, for as long as it is refused, and stands under `open` me
 that is still tried as its lead retires is given up ahead of the retirement. Another
 file at its path, or a name too long for the file system, ends it at once, and the worker says so on
 its standard error: the lead of such an
-ask stays `asked` and counts toward `leads_at_most`, and the lead of such a retirement leaves the
+ask stays `asked` and counts toward `leads_at_most` until its `ask_seconds` have passed, and the
+lead of such a retirement leaves the
 record with no instruction. Both files of a lead stand under the `instructions` of its ask: until
 the lead is gone, a retirement can be laid into a directory that the standing limits no longer
 name, and while one is refused there the lead stays on record as `retired`. Two namespaces name two
@@ -1452,7 +1463,7 @@ holder is stopped and answers nothing, and that holder's duties read `idle` in i
 deadlines hand them on. A read-out shows what the tells that reached the allocation said; it waits
 for none on its way. A summary leaves the record with its duty's last tell, and else at the first
 task at or behind its request's deadline: the allocation's one timer brings that task with no
-signal, as it brings one at the end of a spare span, once a worker polls.
+signal, as it brings one at the end of a spare span and at the lapse of an ask, once a worker polls.
 
 The allocation never ends by itself. Where its history reaches 4,096 events or 4 MiB, the pinned
 server's figures for the suggestion of a new history, the turn of the allocation's history starts
@@ -1481,8 +1492,8 @@ The read-out grows by one entry of `versions` with each accepted change, and one
 and `allocate` at 3. By the read-out's form an entry takes 82 bytes and one for each digit of its
 number behind the first: with the two keys of
 [two-keys.json](docs/contract/v0/limits/accepted/two-keys.json) and no duty the read-out passes
-that cap at the 12,316th accepted change, and with a limits' file of 196,608 bytes, the largest
-that `allocate` takes, between the 7,848th, where the file holds as many keys as fit, and the
+that cap at the 12,315th accepted change, and with a limits' file of 196,608 bytes, the largest
+that `allocate` takes, between the 7,856th, where the file holds as many keys as fit, and the
 10,034th, where it holds one.
 
 A worker of a build that has no turn cannot serve an allocation whose history turned: its tasks
@@ -1570,7 +1581,7 @@ states no value.
   stop" above.
 - The bytes of a result that `request` reads at the result's path: part 6, "`request`".
 - The seconds that `request` waits for its update: part 6, "`request`".
-- A limits' file's `spare_seconds`: part 10.
+- A limits' file's `spare_seconds` and `ask_seconds`: part 10.
 - The events and the signals of the allocation's history, the bytes of its record at a turn and
   of its read-out, the call timeout of its commands, and the seconds of a move's attempt and
   between the tries of a laying: "The allocation" above, which part 7
@@ -1695,6 +1706,8 @@ The cases of the allocation's leads:
 
 - six duties over two named leads: a move, one ask, an adapter's answer, a worker killed and
   started again while the spare span's timer stands, and a retirement behind its duties' installs;
+- an ask that no one answers: the timer retires its lead, the next one takes the waiting duty, and
+  behind the span the empty lead goes ahead of the last asked one;
 - an allocation that an earlier build wrote, whose open ask this build lays at its next task;
 - an ask that the file system refuses, whose lead retires: the retirement stands alone;
 - a carried move whose limits or whose duty the first task behind it ends, which is not sent.

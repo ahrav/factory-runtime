@@ -6,7 +6,8 @@
       "scope": "dashboards",
       "responsibility": "build-report",
       "leads_at_most": 3,
-      "held_at_most": 2
+      "held_at_most": 2,
+      "ask_seconds": 120
     }
   ]
 }

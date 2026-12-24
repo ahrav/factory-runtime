@@ -61,6 +61,13 @@ ahead of that driver that serves a run in which this build started a move, a lay
 fails each task of that run, with the same signs and the same cure as above. An instruction that
 stands and a duty that moved stay as they are.
 
+The third break declared for the allocation is the field `ask_seconds` of each limits' entry, in both
+directions. A build with the field refuses a limits' text without it, and an earlier build one with
+it, so neither reads a change that the other took, in a run's history or in a record that a turn
+carried: such a run stands at version 0 with no limits, or its tasks fail. An allocation that a build
+without the field started is deleted ahead of the present build's stop, as above, and the file, with
+the field added, is the first change of the next build.
+
 A build with no allocation, as v0.1.0, does not know its workflow. Its worker takes no task of an
 allocation on the allocation's own queue. Where the run stands on the updates' queue of the earlier
 name, one read of it that reaches such a worker, by `allocation` or by `allocate`, which reads

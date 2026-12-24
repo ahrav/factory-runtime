@@ -8,7 +8,8 @@
       "leads_at_most": 3,
       "held_at_most": 2,
       "spare_seconds": 600,
-      "note": "nightly"
+      "note": "nightly",
+      "ask_seconds": 120
     }
   ]
 }

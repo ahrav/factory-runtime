@@ -1,6 +1,6 @@
 {"version": 0, "record": {
   "versions": [[1,{"nanos_since_epoch":0,"secs_since_epoch":1798761601}]],
-  "requested": {"path":"/factory/limits.json","text":"{\"version\": 0, \"instructions\": \"leads\", \"limits\": [{\"scope\": \"reports\", \"responsibility\": \"board\",\n                \"leads_at_most\": 3, \"held_at_most\": 1, \"spare_seconds\": 0}]}"},
+  "requested": {"path":"/factory/limits.json","text":"{\"version\": 0, \"instructions\": \"leads\", \"limits\": [{\"scope\": \"reports\", \"responsibility\": \"board\",\n                \"leads_at_most\": 3, \"held_at_most\": 1, \"spare_seconds\": 0, \"ask_seconds\": 3600}]}"},
   "numbered": 2,
   "duties": {
     "a-1": {"accepted_at":{"nanos_since_epoch":0,"secs_since_epoch":1798761600},"authority_version":1,"cause":"accepted","closes_by":{"nanos_since_epoch":0,"secs_since_epoch":1798762200},"holder":"ada","may_move":false,"number":1,"request":"a-1","responsibility":"board","scope":"reports","state":"held","successor":"lin","work_state":"active"},

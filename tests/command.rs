@@ -1199,7 +1199,8 @@ fn a_transfer_with_no_connection_ends_at_3_with_no_outcome() {
 fn allocate_refuses_a_limits_file_by_the_field_name_with_no_connection() {
     let dir = TempDir::new();
     let zero = r#"{"version": 0, "instructions": "leads", "limits": [{"scope": "reports",
-        "responsibility": "board", "leads_at_most": 2, "held_at_most": 0, "spare_seconds": 60}]}"#;
+        "responsibility": "board", "leads_at_most": 2, "held_at_most": 0, "spare_seconds": 60,
+        "ask_seconds": 60}]}"#;
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
     listener
         .set_nonblocking(true)
