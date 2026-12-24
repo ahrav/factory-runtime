@@ -134,12 +134,13 @@ if [ "${1:-}" = --against ]; then
     trap 'rm -rf -- "$archive" ${partial:+"$partial"}' EXIT
     git archive "$commit" >"$archive"
     # The build can read through a link, out of the commit. tar's verbose listing starts a link's
-    # line with an l, and gives its mode, its owner by number, its size, its day and its time ahead of
-    # its path.
-    links=$(LC_ALL=C tar --numeric-owner -tvf "$archive" |
-        sed -nE '/^l/{s/^([^ ]+ +){4}[^ ]+ (\.\/)?//; s/ -> .*//; p}')
-    [ -z "$links" ] ||
-        fail "the revision $revision ($commit) tracks the symbolic link ${links%%$'\n'*}"
+    # line with an l, and sets an arrow and the link's target behind its path, which may hold an
+    # arrow itself; the plain listing holds the same entries in the same order, a path a line.
+    links=$(LC_ALL=C tar -tvf "$archive" | sed -n '/^l/=')
+    [ -z "$links" ] || {
+        link=$(LC_ALL=C tar -tf "$archive" | sed -n "${links%%$'\n'*}{s|^\./||;p}")
+        fail "the revision $revision ($commit) tracks the symbolic link $link"
+    }
     # Each comparison holds $lay exclusively from the judging of the trees through their pruning, and
     # a shared lock on $use through its runs. Removing a tree requires an exclusive lock on $use.
     # Linux's NFSv4 client refuses a shared flock on a file that is open for writing alone.
