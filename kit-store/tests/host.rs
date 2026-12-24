@@ -2643,6 +2643,56 @@ fn a_file_takes_the_place_of_a_directory_that_an_earlier_release_left_empty() {
     assert_eq!(whole.read("config"), "2");
 }
 
+/// A campaign with the vacant `config/deep`, a directory beside it that is none of its own, and a
+/// release that lays a file at `config`. The campaign's test HOOK is the job that works during the lay.
+fn vacated(hook: &str, body: &str) -> (Whole, PathBuf, String) {
+    let whole = Whole::new();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.ship(&[lead, tick, ("config/deep/default", "1")]);
+    whole.host.pass();
+    whole.ship(&[lead, tick]);
+    whole.host.pass();
+    let outside = whole.host.dir.join("outside");
+    fs::create_dir_all(outside.join("inner")).unwrap();
+    let file = whole.host.dir.join("whole.json");
+    let mut join: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    join[hook] = hook.into();
+    fs::write(&file, join.to_string()).unwrap();
+    script(&whole.host.dir.join(hook), body);
+    whole.host.top(&["join", &whole.host.path("whole.json")], 0);
+    whole.ship(&[lead, tick, ("config", "2")]);
+    let said = whole.host.pass();
+    assert!(said.contains("release 3 were not laid"), "{said}");
+    (whole, outside, said)
+}
+
+#[test]
+fn a_link_that_arrives_in_a_vacant_directory_stays_and_leads_no_removal_out_of_it() {
+    let (whole, outside, said) = vacated("ready", "ln -s ../../outside config/away");
+    assert!(outside.join("inner").is_dir(), "{said}");
+    assert!(said.contains("config/away: it arrived"), "{said}");
+    assert!(whole.at("config/away").is_symlink() && whole.at("config/deep").is_dir());
+}
+
+#[test]
+fn a_link_to_the_parent_of_a_vacant_directory_ends_the_lay_at_the_link() {
+    let (whole, _, said) = vacated("ready", "mkdir spool && ln -s .. config/up");
+    // The reason names the link and no path behind it, so the walk went through it at no depth.
+    assert!(said.contains("config/up: it arrived"), "{said}");
+    assert!(whole.at("spool").is_dir() && whole.at("config/deep").is_dir());
+}
+
+#[test]
+fn a_link_in_the_place_of_a_laid_file_keeps_the_way_back_out_of_its_target() {
+    let swap = "rm config && ln -s ../outside config && chmod 711 ../outside; exit 3";
+    let (whole, outside, _) = vacated("after", swap);
+    assert!(whole.at("config").is_symlink());
+    let held: Vec<_> = fs::read_dir(&outside).unwrap().flatten().collect();
+    assert_eq!(held.len(), 1, "{held:?}");
+    let mode = outside.metadata().unwrap().permissions().mode() & 0o7777;
+    assert_eq!(mode, 0o711);
+}
+
 /// A made `aws` over a directory. With MADE_HOLD the write of the newest release waits for the gate.
 const AWS: &str = r#"root=$MADE_S3; if_match=; none=; at=; form=text
 while case $1 in --cli-*) true ;; *) false ;; esac; do shift 2; done

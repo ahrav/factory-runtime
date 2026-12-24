@@ -404,17 +404,37 @@ fn changes(dir: &Path, files: &BTreeMap<String, Entry>) -> BTreeMap<String, Opti
         .collect()
 }
 
-/// Whether PATH is a directory that holds no file at any depth.
+/// Whether PATH is a directory that holds no file at any depth. A link in it counts as a file.
 fn vacant(path: &Path) -> bool {
     path.symlink_metadata().is_ok_and(|kind| kind.is_dir())
         && fs::read_dir(path).is_ok_and(|mut all| all.all(|e| e.is_ok_and(|e| vacant(&e.path()))))
 }
 
-/// The vacant directory PATH below DIR and each one in it, with their permissions.
+/// What stands at PATH below DIR: a directory with none but directories on the way to it (true), a
+/// file or a link there or on the way (false), or nothing.
+fn real(dir: &Path, path: &str) -> Res<Option<bool>> {
+    let mut at = dir.to_owned();
+    for part in Path::new(path).components() {
+        at.push(part);
+        match at.symlink_metadata() {
+            Ok(kind) if kind.is_dir() => {}
+            Ok(_) => return Ok(Some(false)),
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(format!("{}: {error}", at.display())),
+        }
+    }
+    Ok(Some(true))
+}
+
+/// The vacant directory PATH below DIR and each one in it, with their permissions. A file or a link
+/// that has arrived in it since is the error.
 fn emptied(dir: &Path, path: &str, found: &mut Vec<(String, u32)>) -> Res<()> {
     let full = dir.join(path);
-    let mode = full.symlink_metadata().at(path)?.permissions().mode() & 0o7777;
-    found.push((path.to_owned(), mode));
+    let kind = full.symlink_metadata().at(path)?;
+    if !kind.is_dir() {
+        return Err(format!("{path}: it arrived during the lay"));
+    }
+    found.push((path.to_owned(), kind.permissions().mode() & 0o7777));
     for entry in fs::read_dir(&full).at(path)? {
         let name = entry.at(path)?.file_name();
         let name = name
@@ -425,12 +445,13 @@ fn emptied(dir: &Path, path: &str, found: &mut Vec<(String, u32)>) -> Res<()> {
     Ok(())
 }
 
-/// Makes the directories again that gave way. One that stands stays as it is.
+/// Makes the directories again that gave way. One that stands stays as it is. A file or a link in the
+/// place of one has arrived since: it stays, and nothing is made below it.
 fn refill(dir: &Path, cleared: &[(String, u32)]) -> Res<()> {
     let mut made = Vec::new();
     for (path, mode) in cleared {
-        let full = dir.join(path);
-        if full.symlink_metadata().is_err() {
+        if real(dir, path)?.is_none() {
+            let full = dir.join(path);
             fs::create_dir(&full).at(path)?;
             made.push((full, *mode));
         }
@@ -442,8 +463,11 @@ fn refill(dir: &Path, cleared: &[(String, u32)]) -> Res<()> {
     Ok(())
 }
 
-/// Removes a vacant directory. A file that has arrived in it since stays, and is the error.
+/// Removes a vacant directory. A file or a link that has arrived in it since stays, and is the error.
 fn clear(path: &Path) -> Res<()> {
+    if !path.symlink_metadata().at(path.display())?.is_dir() {
+        return Err(format!("{}: it arrived during the lay", path.display()));
+    }
     for entry in fs::read_dir(path).at(path.display())? {
         clear(&entry.at(path.display())?.path())?;
     }
