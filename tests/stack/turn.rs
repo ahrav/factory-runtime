@@ -117,9 +117,11 @@ impl Case {
 /// build's `allocate` starts the allocation, and its worker takes changes that expect another
 /// version, each a signal that changes nothing, until a task of its was handed the suggestion, and
 /// behind it a change that takes version 2; the record is read out and that worker is killed. The
-/// head's worker takes the run over, also one that the earlier build started on the duties' queue:
-/// the next task, brought by one more change that changes nothing, turns it, the next run stands
-/// on the allocation's own queue, and the read-out behind the turn equals the one ahead.
+/// head's worker takes the run over on the allocation's own queue, where the earlier build started
+/// it: the next task, brought by one more change that changes nothing, turns it, the next run stands
+/// on that queue as well, and the read-out behind the turn equals the one ahead. A build that starts
+/// the run on the duties' queue of the earlier name is no earlier build for this case, since no
+/// worker of the head serves such a run.
 ///
 /// The case tells by the run alone whether one stands to take over. None does where the first
 /// build turns by itself, as the head's does where `./check.sh` hands the case no earlier program,
@@ -135,8 +137,8 @@ impl Case {
 ///
 /// Rejects a turn under no patch, whose replay turns at the earlier build's own first task with
 /// a suggestion and loses the version taken behind it, one under a patch of one name, which
-/// never turns such a run, one that leaves the next run on the duties' queue, a turn that drops
-/// the tells it did not read, and one that is not tried again.
+/// never turns such a run, one that puts the next run on another queue than the allocation's own, a
+/// turn that drops the tells it did not read, and one that is not tried again.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_run_past_the_suggestion_turns_at_its_next_task_and_a_refused_turn_loses_no_tell() {

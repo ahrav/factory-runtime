@@ -1,6 +1,6 @@
 //! The allocation's two commands on the stack: two competing changes on a worker started last,
-//! an allocation that no worker answers, one that ended, one that stands on the duties' queue, and
-//! one beside a worker of an earlier build; and a failed run. Each case has a directory and a
+//! an allocation that no worker answers, one that ended, and one beside a worker of an earlier
+//! build; and a failed run. Each case has a directory and a
 //! namespace of its own; the first two are a `Case` with no request, since the allocation needs no
 //! duty and a change moves none, and the others start duties, which start no allocation. Every
 //! expectation comes from the commands' statuses and printed lines, the read-out's file and its

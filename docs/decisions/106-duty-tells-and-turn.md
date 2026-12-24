@@ -56,11 +56,10 @@ The turn stands under a patch whose name ends with the history's length at its t
 no turn may have driven a run past the suggestion; its tasks replay with no marker and so with no
 turn, and the task in progress, which asks a name that no earlier task asked, turns.
 
-The turn names the allocation's own task queue. A run that a build of `main` started on the duties'
-queue, which the duties' worker of this build serves where it stands, so moves to its own queue at
-its next turn, with its record whole, and not at once. The deletion by which the entry on that
-queue has the steward move such a run stands for a move ahead of the turn, and for a run that
-cannot turn.
+The turn names the allocation's own task queue, where each run that this build serves stands, so
+the next run stands there too. A run that an unreleased build started on the duties' queue of the
+earlier name is served by no worker of this build, so it does not turn: it is deleted ahead of the
+move, which loses its record, as `docs/decisions/general-update-name.md` states.
 
 A query refused for a run that continued as new reads as no read-out and not as an ended
 allocation: the server resolves the id to its current run ahead of its look at that run's status,
