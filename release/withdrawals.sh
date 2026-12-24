@@ -40,12 +40,18 @@ read_file() { # <path>
     [ "$(printf '%s' "$text" | git hash-object --stdin 2>/dev/null)" = "$id" ] || why "$other"
     text=$(printf '%s' "$text")
 }
-# Where the ref does not stand, git would take a tag that ends in its full name.
-at=$(git show-ref --verify --hash refs/remotes/origin/main) || exit 2
-side=origin/main view=$at
-read_file release/status.tsv || why "release/status.tsv does not read as a file"
-main=$text side=HEAD view=HEAD
-read_file release/status.tsv || why "release/status.tsv does not read as a file"
+# Reads into `text` the table at the commit that the ref of this full name holds, looked up once.
+# By the name alone git could take another ref that ends in it.
+table() { # <side> <ref>
+    side=$1
+    looked=$(git show-ref --verify --hash "$2" 2>/dev/null) &&
+        view=$(git rev-parse --verify --quiet "$looked^{commit}" 2>/dev/null) ||
+        why "no commit stands at $2 in this directory's repository"
+    read_file release/status.tsv || why "release/status.tsv does not read as a file"
+}
+table origin/main refs/remotes/origin/main
+main=$text
+table HEAD HEAD
 # A row is printed only where each byte of the two tables, with a line's end behind each, came here.
 side='the comparison'
 printf '%s\n' "$text" "$main" | awk -F '\t' -v head=$((${#text} + 1)) -v both=$((${#text} + ${#main} + 2)) '

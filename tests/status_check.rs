@@ -603,6 +603,26 @@ fn a_comparison_of_a_part_of_the_tables_states_nothing() {
     }
 }
 
+/// Each side is a commit. By hand: a ref or a detached `HEAD` that holds the commit's tree, whose
+/// table is the same, ends the check at status 2 with one line of the side, as one that does not
+/// stand does, where one that hands git the name lists that tree and ends at 0.
+#[test]
+fn a_side_that_is_no_commit_is_compared_with_none() {
+    let world = World::new();
+    let tree = world.git(ANYONE, &["rev-parse", "HEAD^{tree}"]);
+    let fetched = "refs/remotes/origin/main";
+    let said = |at| format!("no commit stands at {at} in this directory's repository");
+    world.git(ANYONE, &["update-ref", fetched, &tree]);
+    world.compares_none("origin/main", &said(fetched));
+    world.git(ANYONE, &["update-ref", "-d", fetched]);
+    world.compares_none("origin/main", &said(fetched));
+    world.git(ANYONE, &["update-ref", fetched, "HEAD"]);
+    for head in [tree.as_str(), "ref: refs/heads/none"] {
+        world.write(".git/HEAD", &format!("{head}\n"));
+        world.compares_none("HEAD", &said("HEAD"));
+    }
+}
+
 /// The reader's check is one file that needs no other, so the maintainers' check holds a copy of its
 /// `read_file`. The two are one text, with the three values that they rest on, each set once: a
 /// repair of one alone fails here.
