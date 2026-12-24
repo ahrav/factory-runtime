@@ -910,6 +910,8 @@ fn a_workers_teardown_stops_every_process_of_the_run_that_outlived_it() {
     let worker = "setsid \"$S\" -c '\"$S\" -c \"sleep 31; :\" & exit 0' &\n\
                   setsid \"$S\" -c 'sleep 31; :' &\nexit 0";
     let mut command = Command::new("sh");
+    let cwd = fs::canonicalize(dir.path()).expect("the scripts' directory");
+    command.current_dir(&cwd);
     command.args(["-c", worker]).env("S", &named);
     // The scripts hold no pipe of the test's, so a test that fails ends.
     let null = std::process::Stdio::null;
@@ -943,15 +945,24 @@ fn a_workers_teardown_stops_every_process_of_the_run_that_outlived_it() {
     }
     let script = scripts()[0];
     assert!(String::from_utf8(comm(script)).is_err(), "a name of UTF-8");
+    // Other runs can have the same command line. Only these scripts use this directory.
+    let sleeps = || {
+        fs::read_dir("/proc")
+            .expect("/proc")
+            .flatten()
+            .filter(|entry| {
+                let path = entry.path();
+                fs::read_link(path.join("cwd")).is_ok_and(|dir| dir == cwd)
+                    && fs::read(path.join("cmdline")).is_ok_and(|line| line == b"sleep\x0031\x00")
+            })
+            .count()
+    };
+    while sleeps() != 2 {
+        assert!(std::time::Instant::now() < deadline, "the scripts' sleeps");
+        std::thread::sleep(Duration::from_millis(10));
+    }
     drop(worker);
-    let sleeps = fs::read_dir("/proc")
-        .expect("/proc")
-        .flatten()
-        .filter(|entry| {
-            let cmdline = fs::read(entry.path().join("cmdline")).unwrap_or_default();
-            cmdline == b"sleep\x0031\x00"
-        });
-    assert_eq!(sleeps.count(), 0, "a sleep of the scripts runs on");
+    assert_eq!(sleeps(), 0, "a sleep of the scripts runs on");
     let children = meter::children(std::process::id()).expect("the run's children");
     assert_eq!(children, [], "processes of the run stand");
     assert_eq!(drive::survivor(), None);
