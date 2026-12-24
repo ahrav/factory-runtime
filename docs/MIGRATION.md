@@ -116,7 +116,13 @@ holds each entry to the others, and refuses a text by the field where one does n
   entry twice each read in, and no history writes them (no case shows these).
 - `answers`: no answer is in a name of more than 200 bytes, which the record keeps with no name
   (in `tests/transitions.rs`,
-  `an_answer_in_a_longer_name_than_a_holders_is_in_nobodys_name`); each counted answer is in the
+  `an_answer_in_a_longer_name_than_a_holders_is_in_nobodys_name`); no more than the last 3 refused
+  answers of one group are listed, an entry's group being its name's own where a version that names
+  it stands at an earlier millisecond than the entry, or is the first of the request's pair, and
+  else the one of all others, as the record's own step tells it
+  (`a_fourth_listed_refused_answer_of_a_group_is_refused`,
+  `counts_of_refused_answers_read_in_as_the_record_kept_them`,
+  `an_answer_in_the_millisecond_of_its_names_version_reads_in`); each counted answer is in the
   name of a version that stood at its moment, behind
   the return of that version's install where it is a later one, naming that version or none
   where it is the first its name holds, and none behind the request's deadline; a later counted
@@ -129,6 +135,9 @@ holds each entry to the others, and refuses a text by the field where one does n
   (`a_transferred_duty_reads_in_as_its_history_writes_it_and_each_refusal_holds`,
   `an_install_and_its_return_are_held_to_the_versions_and_to_what_they_admit`,
   `an_answer_and_its_reset_inside_the_duty_deadlines_millisecond_read_in`).
+- `refused`: each count stands once and beside the last 3 refused answers of its group, and a group
+  with no count holds as many as it lists
+  (`a_fourth_listed_refused_answer_of_a_group_is_refused`).
 - `actions`: each entry's `number` is its place, and one entry is open at a time, so each opens
   at or behind the end of the one before (`each_counted_answer_has_an_application_of_its_own`);
   each action stands under a version that stood at its start, in that version's holder's name,
@@ -284,6 +293,19 @@ on it and the duty stands at a safe pause. That needs the installation that wrot
 is lost, no build with the bound resumes the duty from that set. No released build wrote a
 checkpoint.
 
+A checkpoint written ahead of the counts of refused answers (issue 233), whose record lists more
+than 3 refused answers of one group, is not read in by a build with them: `next` and `resume` refuse
+the record at status 1 with one line that names `answers` and says to export the update again under
+this build, and `export` refuses so a read-out that a worker of that build gives, with nothing
+written (`a_fourth_listed_refused_answer_of_a_group_is_refused`, by `next` and by the export; no case
+shows `resume`, which holds a set by the same check). A build ahead of the counts
+refuses a set whose record states one, by the field `refused` that it does not know. The way on is
+to export again under the build that reads the set. A set whose update is gone from the engine, or
+stands at no safe pause again, or whose history does not replay on that build, as one that holds a
+cancel request can ([REPLAY-BREAKS.md](REPLAY-BREAKS.md)), reads in, for `next` and for `resume`,
+under the build that wrote it alone. No released build
+wrote a checkpoint.
+
 A checkpoint directory is the one its caller names, trusted as [TRUST.md](TRUST.md) states.
 Its digests catch an accident, and no party that can write the directory; a checkpoint is not
 signed (`a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named`).
@@ -329,6 +351,9 @@ Each item that a checkpoint carries stands in `record.json`, in the fields below
   fixed result waits for its reply
   (`a_closed_duty_whose_reply_ended_prints_none_with_the_result_and_the_revision`,
   `a_pending_reply_and_a_spent_one_are_each_read_in_as_what_they_are`).
+- The answers: `answers`, each that counted and the last 3 refused ones of each group, and
+  `refused`, how many were refused in each group above 3
+  (`counts_of_refused_answers_read_in_as_the_record_kept_them`).
 - The evidence: the `evidence` of each entry of `actions`, with its copy under `files/`
   (`a_closed_duty_whose_reply_ended_prints_none_with_the_result_and_the_revision`).
 
@@ -814,7 +839,9 @@ release of the command.
 
 `resume` starts the one duty that `<dir>` names, under the request's id, and grants no use of the
 runtime. The duty is one workflow in Temporal that holds every wait. It keeps its request, its
-acceptance, its successor and each entry of its record, and both deadlines count from the first
+acceptance, its successor and each entry of its record, goes on from the counts of refused answers
+that the set states (`a_resumed_duty_goes_on_from_the_counts_of_refused_answers_that_its_set_states`),
+and both deadlines count from the first
 acceptance (`three_duties_move_between_two_installations`,
 `a_resume_from_every_safe_pause_installs_then_reads_ahead_of_all_else`). Its record gains one
 application of unknown end at the workflow's start, for what the installation that was left may
