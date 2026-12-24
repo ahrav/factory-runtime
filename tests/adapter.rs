@@ -713,6 +713,23 @@ fn a_delivery_passes_over_a_place_whose_staging_name_stands() {
     });
 }
 
+/// A factory whose umask closes its files to others delivers a copy that a holder of another user
+/// can read, and writes its own files as that umask has them. Rejects a copy whose mode is the
+/// umask's, which counts as delivered and which its holder cannot open.
+#[test]
+fn a_delivered_copy_can_be_read_by_its_holder_under_a_closed_umask() {
+    under_each_shell(|shop| {
+        shop.started();
+        let text = format!("umask 077\nexec {} \"$@\"\n", shop.command());
+        shop.write("closed.sh", &text);
+        let words = ["deliver", "profile.json", ID];
+        assert_eq!(shop.run_text(&shop.path("closed.sh"), &words).0, 0);
+        let mode = |name: &str| fs::metadata(shop.path(name)).expect(name).mode() & 0o777;
+        assert_eq!(mode("places/ada/report-7.1.md"), 0o644);
+        assert_eq!(mode("work/report-7/delivered/ada.1"), 0o600);
+    });
+}
+
 /// Two deliveries of one instruction that overlap at the staging step, each run's tools held where
 /// the other's step falls. In the first schedule the second run stands ahead of its create while
 /// the first links, and is through it when the first removes its staging name; in the second the

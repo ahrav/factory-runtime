@@ -265,9 +265,11 @@ start() { # <profile> <responsibility> <id>
 # entry. The run removes the staging name where its own create made it and in no other case: a name
 # that stands there, as a run that died can leave it, has the place passed over. Where <file>
 # stands already it counts as delivered if a whole read that follows no link finds equal bytes.
+# The copy's mode is 644 whatever the caller's umask, since its holder can be another user.
 lay() { # <instruction> <file>
     staging=.$2.$$.staging made='' laid=1
-    trouble=$(dd if="$1" of="$staging" bs=65536 conv=excl oflag=nofollow status=none 2>&1) && made=1 laid=0
+    trouble=$(umask 022 && dd if="$1" of="$staging" bs=65536 conv=excl oflag=nofollow status=none 2>&1) &&
+        made=1 laid=0
     # A write that failed is behind the create, a failed open is not.
     case $trouble in *'error writing'*) made=1 ;; esac
     [ -n "$made" ] || return 1

@@ -10,7 +10,9 @@ names and the sha256 of the binary that the factory built, checked ahead of
 every act of every command. A holder's place is another party's directory: the
 adapter follows no link there, replaces nothing and opens each file with no
 wait. It reads an entry's kind by a test of the name ahead of the open, so an
-entry swapped behind the test is read as bytes, through no link.
+entry swapped behind the test is read as bytes, through no link. A delivered
+copy has the mode 644 whatever the factory's umask, so that a holder who is
+another user can read it; the place's own mode says who else reaches it.
 `bring` runs the runtime's `answer` under coreutils' `timeout`, which sends TERM
 at 30 seconds and KILL five seconds behind it,
 and takes an answer file of at most 256 bytes, of which it reads 257 to tell a
