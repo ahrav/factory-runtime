@@ -1019,3 +1019,183 @@ async fn a_later_request_reads_a_result_past_its_bound_as_no_result() {
     assert!(told.contains(&added), "{told}");
     assert_eq!(fs::read_to_string(&path).expect("read the entry"), past);
 }
+
+/// Starts `request` of the case's file as the process `name` in a further namespace, with no
+/// worker there yet, and returns both once the server took its start.
+async fn request_beside(case: &Case, id: &str, name: &str, until: Instant) -> (Process, String) {
+    let namespace = support::namespace(&format!("{id}-{name}"));
+    support::client(&namespace).await;
+    let file = case.path("request.json");
+    let args = ["request", file.to_str().expect("a UTF-8 path")];
+    let head = Path::new(env!("CARGO_BIN_EXE_factory-runtime"));
+    let process = Process::start(head, name, case.dir.path(), &namespace, &args);
+    while !case.log(name).contains(" started; ") {
+        assert!(Instant::now() < until, "the start of {name} was not taken");
+        tokio::time::sleep(POLL).await;
+    }
+    (process, namespace)
+}
+
+/// Starts a worker of the further `namespace` in the case's directory.
+fn worker_beside(case: &Case, namespace: &str) -> Process {
+    let head = Path::new(env!("CARGO_BIN_EXE_factory-runtime"));
+    let args = [
+        "worker",
+        "--apply",
+        "sh apply.sh",
+        "--verify",
+        "sh verify.sh",
+    ];
+    Process::start(head, "worker-beside", case.dir.path(), namespace, &args)
+}
+
+/// Serves and answers the case's own request, whose reply has let the path's hold go at its end.
+async fn completes_first(case: &mut Case, id: &str, request: &mut Process, until: Instant) {
+    case.start_worker();
+    case.wait_for(&format!("assignments/ada/{id}.md"), until)
+        .await;
+    assert!(case.answer(id, "ada", until).await.success());
+    let status = request.wait(until).await;
+    assert!(status.success(), "the first request ended with {status}");
+}
+
+/// A worker killed on the update's last task, behind the reply (issue 219). No answer comes, so
+/// the update fails at `assignment` at its deadline of 3 seconds. `strace` holds the first worker's
+/// reply for 7 seconds behind its result's publication; a second comes to poll and is held by
+/// SIGSTOP; the first takes SIGTERM, so it ends its polls and then its reply, and the second is
+/// killed over the last task. A third serves from there on, and the task's timeout of 10 seconds
+/// passes the end of `request`'s wait of 15. Rejects a `request` that ends at status 3 beside its
+/// own published result.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_worker_killed_on_the_last_task_leaves_request_its_results_status() {
+    let id = "killed-on-the-last-task";
+    let mut case = Case::without_worker(Some(&request(id, 1, 3)), None).await;
+    case.start_held("/^unlink", &case.path("holds/result.json"), "7s");
+    let (_, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+    let until = started + deadline + REPLY_MARGIN;
+    case.wait_for("result.json", until).await;
+    let first = case.worker.take().expect("the first worker");
+    let worker = super::power::worker(&first);
+    case.start_worker();
+    // A made delay behind the second worker's line, which it writes ahead of its first poll.
+    case.worker_log(2, until).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let second = case.worker.take().expect("the second worker");
+    second.signal(Signal::STOP);
+    super::power::end(first, worker).await;
+    let handed = |events: &[HistoryEvent]| {
+        count(events, EventType::WorkflowTaskStarted)
+            > count(events, EventType::WorkflowTaskCompleted)
+    };
+    while !handed(&history(&case, id).await) {
+        assert!(Instant::now() < until, "the last task was not handed out");
+        tokio::time::sleep(POLL).await;
+    }
+    drop(second);
+    case.start_worker();
+    let status = request.wait(until + Duration::from_secs(2)).await;
+    assert_eq!(case.status(id).await, WorkflowExecutionStatus::Running);
+
+    let told = told_by(&case, "request");
+    assert_eq!(status.code(), Some(1), "request said {told:?}");
+    assert_eq!(case.result(id).outcome, Outcome::Failed(Stage::Assignment));
+    let line = format!(
+        "{id}: failed at assignment; result {}\n",
+        case.path("result.json").display()
+    );
+    assert_eq!(case.out("request"), format!("request {line}"));
+    let unclosed = format!(
+        "\nfactory-runtime: request {id}: the engine had not closed the update inside the wait of \
+         15 seconds; its reply has completed there, so the status is its result's, and \
+         `factory-runtime record --request {id} --out <file>` shows how it stands\n"
+    );
+    assert!(told.ends_with(&unclosed), "{told}");
+    let closed = case.closed(id, until + Duration::from_secs(10)).await;
+    assert_eq!(closed, WorkflowExecutionStatus::Completed);
+    let events = history(&case, id).await;
+    assert_eq!(count(&events, EventType::WorkflowTaskTimedOut), 1);
+}
+
+/// Two `request`s of one file in two namespaces, so two updates of one `id` and one path (issue
+/// 219): the first completes, and `holds`, closed behind it, takes no name, so the second's reply
+/// is still tried when its wait ends beside the first's result. The second ends at status 3 and
+/// does not take that result as its run's. Rejects a line or a status that takes it.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_result_of_another_namespaces_update_is_not_taken_at_the_waits_end() {
+    let id = "two-namespaces";
+    let mut case = Case::without_worker(Some(&request(id, 6, 8)), None).await;
+    let (_, deadline) = case.deadlines();
+    let until = Instant::now() + deadline + REPLY_MARGIN;
+    let (mut beside, namespace) = request_beside(&case, id, "beside", until).await;
+    let (mut request, ..) = case.request();
+    completes_first(&mut case, id, &mut request, until).await;
+    let holds = case.path("holds");
+    let _closed = Mode::set(holds.clone(), 0o555);
+    if takes_a_name(&holds) {
+        eprintln!("the directory takes a name under mode 555 here: case passed over");
+        return;
+    }
+    let _worker = worker_beside(&case, &namespace);
+    let status = beside.wait(until + Duration::from_secs(2)).await;
+
+    let told = told_by(&case, "beside");
+    assert_eq!(status.code(), Some(3), "request said {told:?}");
+    let tried = case.log("worker-beside");
+    assert!(
+        tried.contains(": reply failed at attempt "),
+        "no reply was tried: {tried}"
+    );
+    let line = format!(
+        "request {id}: started, and it may still be running: its end was not seen inside its wait \
+         of 20 seconds; a result of this id stands at {}, and no completed reply of this update \
+         was read at the engine, so it is not taken as this run's; `factory-runtime record \
+         --request {id} --out <file>` shows how it stands\n",
+        case.path("result.json").display()
+    );
+    assert_eq!(case.out("beside"), line);
+}
+
+/// The same pair behind an end that the engine reads as failed, seen inside the wait (issue 219):
+/// beside the first's `completed` result, the second's reply, whose own reads `failed`, ends at
+/// once, and a third update, which no worker takes, is terminated. Each `request` ends at status 3.
+/// Rejects a `request` that ends at status 0 there, by another update's result.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn no_result_is_taken_behind_an_end_that_the_engine_reads_as_failed() {
+    let id = "failed-end";
+    let mut case = Case::without_worker(Some(&request(id, 20, 60)), None).await;
+    let (_, deadline) = case.deadlines();
+    let until = Instant::now() + deadline;
+    let (mut beside, namespace) = request_beside(&case, id, "beside", until).await;
+    let (mut stopped, unserved) = request_beside(&case, id, "stopped", until).await;
+    let (mut request, ..) = case.request();
+    completes_first(&mut case, id, &mut request, until).await;
+    let _worker = worker_beside(&case, &namespace);
+    let client = support::client(&unserved).await;
+    let handle = client.get_workflow_handle::<TargetUpdate>(id);
+    let ended = handle.terminate(WorkflowTerminateOptions::default()).await;
+    ended.expect("the server ends the update");
+    let statuses = [beside.wait(until).await, stopped.wait(until).await];
+
+    let path = case.path("result.json");
+    let path = path.display();
+    let unequal =
+        format!("its reply's attempts failed: {path}: another file stands there already and stays");
+    for (name, status, how) in [
+        ("beside", statuses[0], unequal.as_str()),
+        ("stopped", statuses[1], "terminated"),
+    ] {
+        let told = told_by(&case, name);
+        assert_eq!(status.code(), Some(3), "{name} said {told:?}");
+        let line = format!(
+            "\nfactory-runtime: request {id}: ended, and the result of this id at {path} is not \
+             taken as this run's; the engine ended this update with no reply ({how}); {}",
+            unreplied(id)
+        );
+        assert!(told.ends_with(&line), "{told}");
+        assert_eq!(case.out(name), "");
+    }
+}
