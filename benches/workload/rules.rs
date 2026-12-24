@@ -290,8 +290,8 @@ impl Reading {
 }
 
 /// Reads `slower` or `faster` where each arm has at least [`RUNS`] runs, the arms' ranges do not
-/// overlap and their medians differ by more than [`THRESHOLD`] of the base arm's median, by the
-/// side the head's median stands on; else `inconclusive`.
+/// overlap and their medians differ by more than [`THRESHOLD`] of the base arm's median and a
+/// billionth of the greater median, by the side the head's median stands on; else `inconclusive`.
 pub fn judge(head: &[f64], base: &[f64], worse: Worse) -> Reading {
     if head.len() < RUNS || base.len() < RUNS {
         return Reading::Inconclusive;

@@ -1456,7 +1456,8 @@ uses:
 - `FACTORY_RUNTIME_PORT_BASE`: the first of its 10 ports on 127.0.0.1, default 17230, from 1024
   to 32758, since the server keeps each membership port in a column of PostgreSQL's `smallint`.
 - `FACTORY_RUNTIME_CACHE`: the directory of the cached server archive, of the earlier build and,
-  under `bench/`, of the trees that `./bench.sh --against` lays, a directory of the caller's own
+  under `bench/`, of the trees that `./bench.sh --against` lays, beside its locks
+  `bench.lay.lock` and `bench.use.lock`, a directory of the caller's own
   outside the tree; default `factory-runtime` under `$XDG_CACHE_HOME`, else under `~/.cache`.
   The earlier build takes one directory there,
   `replay`, beside its lock `replay.lock`; a `replay` that the stage did not make, with no `mark`
@@ -1507,8 +1508,8 @@ prints one report over 5 runs:
 recovery time, and `./bench.sh --against REVISION` compares the tree with the commit REVISION
 names. It needs the prerequisites of `./check.sh`. A comparison lays its commit's tree with a
 release build of it under `bench/<commit>/` of the cache directory, and keeps there the trees of
-the 3 commits compared against last; removing `bench/` clears them, and the next comparison
-lays and builds its own again.
+the 3 commits compared against last, and an older one while another comparison runs; removing
+`bench/` clears them, and the next comparison lays and builds its own again.
 
 ## Public text
 

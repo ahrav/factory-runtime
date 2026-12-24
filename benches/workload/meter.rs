@@ -211,12 +211,21 @@ pub fn group_ticks(table: &HashMap<u32, Stat>, roots: [u32; 3]) -> Result<[u64; 
     Ok(ticks)
 }
 
-/// The CPU time of each group, in milliseconds, from a census that held still up to the one
-/// behind it; a fault where none did within [`CENSUSES`], or a group's root is gone.
+/// The CPU time of each group, in milliseconds, by [`held_cpu_ms`] over the host's processes.
 fn cpu_ms(roots: [u32; 3]) -> Result<[f64; 3], Fault> {
-    let mut first = processes()?;
+    held_cpu_ms(processes, roots)
+}
+
+/// The CPU time of each group, in milliseconds, from the first of the censuses that `census` takes
+/// that held still up to the one behind it; a fault where none did within [`CENSUSES`], or a
+/// group's root is gone.
+pub fn held_cpu_ms(
+    mut census: impl FnMut() -> Result<HashMap<u32, Stat>, Fault>,
+    roots: [u32; 3],
+) -> Result<[f64; 3], Fault> {
+    let mut first = census()?;
     for _ in 1..CENSUSES {
-        let second = processes()?;
+        let second = census()?;
         if held_still(&first, &second, roots) {
             return Ok(group_ticks(&first, roots)?.map(|ticks| ticks as f64 * TICK_MS));
         }

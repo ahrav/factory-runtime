@@ -214,7 +214,8 @@ serves every run of a command, so a report states the order of its runs.
 A report gives each count and each figure with its least, median and greatest over its runs,
 5 by default, and where a run holds no value of a figure the row says how many of the arm's runs
 hold one, as `(2 of 3)`. It names the scenario with its parameters, the workload's identifier,
-the commit of the harness with whether its tree is clean, and the host's architecture, cores and
+the commit of the harness with whether its tracked files stand as committed, or that git names no
+commit, and the host's architecture, cores and
 memory, and no name or path of the host. A figure holds for the host shape its report states and
 is no claim of capacity.
 
@@ -237,7 +238,9 @@ files by their content and its names one by one, the mark and the build apart, a
 no mark, or with a file changed, missing or added, goes with its build and is laid again; a
 mode, an owner and a time are not compared. The trees of 3 commits stay, a working value:
 the one compared against and the 2 compared against last before it; an older one goes with its
-build, and a later comparison against it lays and builds it again. A revision with no workload
+build once no other comparison runs, and a later comparison against it lays and builds it again.
+The path of the cache directory holds no quote, no backslash and no control character, or the
+comparison is refused. A revision with no workload
 is refused by name. The two arms run by turns on one stack, and the arm that goes first changes
 from pair to pair. Each arm runs on its own revision's harness, and one line of JSON for each
 run is all that passes between them: the workload's identifier, the scenario with its

@@ -12,6 +12,7 @@ mod common;
 #[path = "../benches/workload/main.rs"]
 mod program;
 
+use std::ffi::OsString;
 use std::fs;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
@@ -348,8 +349,8 @@ fn a_recovery_reads_its_times_from_the_kill_and_needs_its_open_updates_completed
     later.appeared = Some(kill + Duration::from_millis(1_500));
     later.times = Some(Times {
         accepted: kill - s(1),
-        tasks: vec![kill + s(3)],
-        completed_tasks: vec![kill + s(3)],
+        tasks: vec![kill - s(1), kill + s(3)],
+        completed_tasks: vec![kill - s(1), kill + s(3)],
         replied: Some(written(&later)),
     });
     let mut failed = update(&dir, "u-3", Some(Outcome::Failed(Stage::Application)), 0);
@@ -465,21 +466,27 @@ fn a_recovery_with_an_open_result_ahead_of_its_kill_is_a_fault_and_no_figure() {
 /// leaves the run with no figure, as a step of the wall clock between the two sets it; so does a
 /// pair of times the clocks reversed, as a first task ahead of the acceptance, where the line
 /// would read a delay of 0. A result at its reply's completion, as the reply links it ahead of
-/// its end, has its figures. Rejects a line that takes the result's time unchecked against its
-/// history, and one that reads a reversed pair as 0.
+/// its end, has its figures. A first task 1 ms ahead of the acceptance or 1 ms behind the reply is
+/// that fault in an `idle` and in a `recovery` run as well, which read no delay. Rejects a line that
+/// takes the result's time unchecked against its history, one that reads a reversed pair as 0, and
+/// one that holds a pair in the scenario alone whose figure reads it.
 #[test]
 fn a_result_or_a_task_out_of_its_historys_order_is_a_fault_and_no_figure() {
     let dir = TempDir::new();
     let mut one = update(&dir, "u-1", Some(Outcome::Completed), 1);
     one.times = Some(times(&one, 10, 100));
     let now = written(&one);
-    let run = |one: &Update| {
-        line(&load_run(
-            vec![one.clone()],
-            now,
-            now + Duration::from_secs(1),
-        ))
+    let (ms, second) = (Duration::from_millis, Duration::from_secs(1));
+    let window = Window {
+        start: now,
+        end: now + second,
     };
+    let run_as = |one: &Update, kind: Kind| {
+        let mut run = load_run(vec![one.clone()], now, now + second);
+        run.kind = kind;
+        line(&run)
+    };
+    let run = |one: &Update| run_as(one, Kind::Load(window));
     assert!(run(&one).is_ok(), "a result at its reply");
     let outside =
         "update u-1: its result appeared outside its history, ahead of its acceptance or \
@@ -491,9 +498,20 @@ fn a_result_or_a_task_out_of_its_historys_order_is_a_fault_and_no_figure() {
     }
     let mut reversed = one.clone();
     let accepted = reversed.times.as_ref().expect("times").accepted;
-    reversed.times.as_mut().expect("times").tasks[0] = accepted - Duration::from_millis(1);
-    let fault = run(&reversed).expect_err("a task ahead of its acceptance");
-    assert_eq!(fault.0, "update u-1: its times stand reversed");
+    let recovery = || Kind::Recovery {
+        window,
+        kill: now - ms(50),
+        open: vec![0],
+    };
+    for first in [accepted - ms(1), now + ms(1)] {
+        reversed.times.as_mut().expect("times").tasks[0] = first;
+        for kind in [Kind::Load(window), Kind::Idle, recovery()] {
+            let name = kind.name();
+            let fault = run_as(&reversed, kind).expect_err(name);
+            assert_eq!(fault.0, "update u-1: its times stand reversed", "{name}");
+        }
+    }
+    assert!(run_as(&one, recovery()).is_ok(), "in order, recovery");
 }
 
 /// A file's appearance at its name is read from its change time, which its link into place sets,
@@ -667,6 +685,36 @@ fn a_result_that_appeared_past_the_grace_leaves_the_run_with_no_figure() {
         run(&one, Kind::Idle).expect_err("past the grace, idle").0,
         past
     );
+}
+
+/// The warm update is held to its history and to the grace as any update of a run is: with a
+/// deadline of 120 s and the grace of 60 s, a result 180 s behind its acceptance passes and one a
+/// millisecond later is past the grace; one whose history records no completion of its reply, and
+/// one whose result appeared a second ahead of its acceptance, are faults. Rejects a warm update
+/// that is held to its outcome and to its workflow's close alone, which passes each of the three.
+#[test]
+fn the_warm_update_is_held_to_its_history_and_to_the_grace_from_its_acceptance() {
+    let dir = TempDir::new();
+    let warm = |latency_ms| {
+        let mut warm = update(&dir, "warm", Some(Outcome::Completed), 1);
+        warm.times = Some(times(&warm, 10, latency_ms));
+        warm
+    };
+    assert_eq!(drive::warmed(warm(180_000)), Ok(()));
+    let past =
+        "update warm: its result appeared past the grace of 60 seconds behind its deadline, \
+                counted from its acceptance; the run is invalid";
+    assert_eq!(drive::warmed(warm(180_001)), Err(Fault(past.into())));
+    let mut unreplied = warm(100);
+    unreplied.times.as_mut().expect("times").replied = None;
+    let none = "update warm: no reply in its history";
+    assert_eq!(drive::warmed(unreplied), Err(Fault(none.into())));
+    let mut early = warm(100);
+    let accepted = early.times.as_ref().expect("times").accepted;
+    early.appeared = Some(accepted - Duration::from_secs(1));
+    let fault = drive::warmed(early).expect_err("a result ahead of its acceptance");
+    let outside = "update warm: its result appeared outside its history";
+    assert!(fault.0.starts_with(outside), "{fault}");
 }
 
 /// The events of a made history, each typed and with its attributes as the server records them.
@@ -892,7 +940,8 @@ fn a_settles_pass_reads_the_owners_failure_and_passes_no_update_with_an_activity
     let waits = || seen("u-1", Ok(laid.to_vec()));
     let pass = |seen: &[drive::Seen]| drive::unsettled(None, seen, made::at(4_000));
     let open = |id: &str| {
-        let why = "an activity is open, or an answer went or is not due";
+        let why =
+            "its instruction is not laid, an activity is open, or an answer went or is not due";
         Ok(Some(format!("update {id}: {why}")))
     };
     let runs = pass(&[waits(), seen("u-2", Ok(replied.clone()))]);
@@ -942,6 +991,24 @@ fn an_instruction_that_does_not_read_is_a_fault_and_one_not_laid_is_none() {
         let fault = drive::comes_due(&path, delay).expect_err("a fault");
         let named = format!("the instruction {} does not read: ", path.display());
         assert!(fault.0.starts_with(&named), "{fault}");
+    }
+}
+
+/// The answers owed to an update are due where an instruction is laid and the answer to every laid
+/// one is due: with none laid they are not; one that comes due at the moment of the look is, and
+/// one a millisecond behind it is not; of two, the second not yet due keeps the first back, in
+/// either order. Rejects a rule that takes one due answer for all, under which the recovery's kill
+/// falls inside the owner's delay behind a handoff's instruction, and one that takes no
+/// instruction laid as due.
+#[test]
+fn an_update_is_due_where_an_answer_is_laid_and_every_laid_one_is_due() {
+    let (now, ms) = (made::at(5_000), Duration::from_millis(1));
+    assert!(!drive::all_due(&[], now), "none laid");
+    assert!(drive::all_due(&[now], now), "due at the look");
+    assert!(!drive::all_due(&[now + ms], now), "a millisecond ahead");
+    assert!(drive::all_due(&[now - ms, now], now), "both due");
+    for laid in [[now, now + ms], [now + ms, now]] {
+        assert!(!drive::all_due(&laid, now), "one of two");
     }
 }
 
@@ -999,6 +1066,63 @@ fn the_worker_runs_on_a_copy_of_the_examples_whole_directory() {
     let said = String::from_utf8_lossy(&ran.stderr);
     assert!(ran.status.success(), "{said}");
     assert_eq!(String::from_utf8_lossy(&ran.stdout), "helped read\n");
+}
+
+/// A copy of the example into a directory inside it is refused ahead of the copy, also where the
+/// example is named by a link to it, and lays nothing there; one into a directory whose name
+/// starts with the example's goes. Rejects a walk that meets its own copy, which lays it again
+/// below itself until a path is too long, and a comparison of the paths' text.
+#[test]
+fn a_copy_into_the_examples_own_directory_is_refused() {
+    let dir = TempDir::new();
+    let (example, named) = (dir.path().join("example"), dir.path().join("named"));
+    let (inside, beside) = (example.join("scratch/run"), dir.path().join("example-run"));
+    for made in [&inside, &beside] {
+        fs::create_dir_all(made).expect("a run's directory");
+    }
+    std::os::unix::fs::symlink(&example, &named).expect("a link to the example");
+    for from in [&example, &named] {
+        let refused = drive::copy_example(from, &inside.join("example"));
+        let why = refused.expect_err("a copy into the example").to_string();
+        assert_eq!(why, "the run's directory stands inside the example's");
+        let laid = fs::read_dir(&inside).expect("the run's directory").count();
+        assert_eq!(laid, 0, "the refusal laid an entry");
+    }
+    drive::copy_example(&example, &beside.join("example")).expect("a copy beside the example");
+}
+
+/// A relative link that leads out of the example leads to the same place from the run's copy: an
+/// example whose `apply.sh` is the link `../shared/apply.sh` runs from the copy, which stands at
+/// another depth, and prints "applied"; a relative link to a file of the example and one to no
+/// entry stay as they read. Rejects a copy that lays every link as it reads, from which `sh` finds
+/// no applier, and one that lays every link as a whole path, which leads out of the copy to the
+/// file that the caller can edit.
+#[test]
+fn a_relative_link_that_leaves_the_example_names_the_same_place_from_the_copy() {
+    use std::os::unix::fs::symlink;
+    let dir = TempDir::new();
+    let (example, copy) = (dir.path().join("example"), dir.path().join("a/run/example"));
+    for made in ["example", "shared", "a/run"] {
+        fs::create_dir_all(dir.path().join(made)).expect("a directory");
+    }
+    dir.write("shared/apply.sh", "echo applied\n");
+    dir.write("example/data.txt", "");
+    let links = [("data.txt", "data"), ("absent", "nowhere")];
+    for (leads, name) in [("../shared/apply.sh", "apply.sh"), links[0], links[1]] {
+        symlink(leads, example.join(name)).expect("a link of the example");
+    }
+    drive::copy_example(&example, &copy).expect("the copy");
+    let mut applier = std::process::Command::new("sh");
+    let ran = applier
+        .arg(copy.join("apply.sh"))
+        .output()
+        .expect("sh runs");
+    let said = String::from_utf8_lossy(&ran.stderr);
+    assert_eq!(String::from_utf8_lossy(&ran.stdout), "applied\n", "{said}");
+    for (leads, name) in links {
+        let read = fs::read_link(copy.join(name)).expect("a link of the copy");
+        assert_eq!(read, Path::new(leads));
+    }
 }
 
 /// A `failed` result written at or behind its request's deadline is `timed out`, one written
@@ -1481,6 +1605,44 @@ fn a_census_that_a_reap_cuts_across_gives_no_cpu_time() {
     );
 }
 
+/// A reading of the groups' CPU time is the first census of the first pair of censuses, one behind
+/// the other, that agrees. Over a made sequence of one process whose own time reads 10, 20, 30 and
+/// 40 ticks, and whose reaped children's time grows ahead of the third census alone, from 1 to 6
+/// ticks, the first pair agrees: 11 ticks, 110 ms. With the children's time grown ahead of the
+/// second census as well, the second pair, of 20 and 30 ticks, is the first that agrees: 26 ticks,
+/// 260 ms. A sequence in which it grows at each census has no reading behind exactly 100 censuses.
+/// Rejects a loop that reads the second census of the pair, one that reads its first census
+/// whatever pair agrees, and one that takes more or fewer than its bound.
+#[test]
+fn a_reading_of_the_cpu_time_is_the_first_census_of_the_first_pair_that_agrees() {
+    use std::collections::HashMap;
+    // The reading over censuses whose n-th, from 0, has the children's time `reaped(n)`, and how
+    // many were taken.
+    let read = |reaped: fn(u64) -> u64| {
+        let mut taken = 0;
+        let census = || {
+            let stat = meter::Stat {
+                parent: 0,
+                ticks: 10 * (taken + 1),
+                children_ticks: reaped(taken),
+                started: 5,
+                flags: 0,
+            };
+            taken += 1;
+            Ok(HashMap::from([(1, stat)]))
+        };
+        let read = meter::held_cpu_ms(census, [1; 3]);
+        (read, taken)
+    };
+    let first = read(|n| if n < 2 { 1 } else { 6 });
+    assert_eq!(first, (Ok([110.0; 3]), 2));
+    let second = read(|n| if n < 1 { 1 } else { 6 });
+    assert_eq!(second, (Ok([260.0; 3]), 3));
+    let (none, taken) = read(|n| n);
+    let fault = "the groups' CPU time did not read whole: no census of 100 held still";
+    assert_eq!((none, taken), (Err(Fault(fault.into())), 100));
+}
+
 /// A group's memory sums every member's: a member's record of 300 KiB reads 300, one gone reads
 /// none, and one that states no size, or does not read for another cause, is a fault that names
 /// it, as is one whose directory stands with its `stat` record and no record of its memory, and
@@ -1796,7 +1958,8 @@ fn the_kill_audit_reads_every_update_and_a_retried_activitys_earlier_attempt() {
         ("u-1".to_owned(), activity(Some(60), 1, 0, 1)),
         ("u-2".to_owned(), replied),
     ];
-    let audit = |count| drive::open_at_kill(&histories[..count], t(3), t(3));
+    let ids = ["u-1", "u-2"];
+    let audit = |count| drive::open_at_kill(&ids[..count], &histories[..count], t(3), t(3));
     let fault = audit(2).expect_err("an activity across the kill");
     assert_eq!(fault.0, "update u-2: an activity stood open at the kill");
     assert_eq!(audit(1), Ok(()));
@@ -1813,8 +1976,30 @@ fn the_kill_audit_reads_every_update_and_a_retried_activitys_earlier_attempt() {
     assert!(over(&between), "completed between them");
     assert!(!over(&ended(Duration::ZERO)), "completed at the earlier");
     let histories = [("u-3".to_owned(), between)];
-    let fault = drive::open_at_kill(&histories, t(0), made::at(1)).expect_err("both readings");
+    let fault =
+        drive::open_at_kill(&["u-3"], &histories, t(0), made::at(1)).expect_err("both readings");
     assert_eq!(fault.0, "update u-3: an activity stood open at the kill");
+}
+
+/// The kill's audit names an update that it was handed no history of: of three updates with two
+/// histories, the third, which stands last, is that fault, and with its history the audit passes.
+/// Rejects an audit that walks the histories it has, which passes over an update without one.
+#[test]
+fn the_kill_audit_names_an_update_with_no_history() {
+    use made::{completed, event, scheduled};
+    let ended = |id: &str| {
+        let verify = scheduled("Activities::verify", Some(60));
+        (
+            id.to_owned(),
+            vec![event(5, 0, verify), event(6, 1_000, completed(5))],
+        )
+    };
+    let histories = ["u-1", "u-2", "u-3"].map(ended);
+    let (ids, kill) = (["u-1", "u-2", "u-3"], made::at(3_000));
+    let audit = |count| drive::open_at_kill(&ids, &histories[..count], kill, kill);
+    let fault = "update u-3: no history at the audit of the kill";
+    assert_eq!(audit(2), Err(Fault(fault.into())));
+    assert_eq!(audit(3), Ok(()));
 }
 
 /// A recovery is refused where an answer owed to an update open at the kill came due behind
@@ -2463,8 +2648,12 @@ fn an_updates_request_keeps_its_files_in_its_own_directory() {
 fn a_runs_requests_are_read_from_its_copy_of_the_example() {
     let dir = TempDir::new();
     let (named, work) = (dir.path().join("named"), dir.path().join("work"));
+    let shipped = fs::read_to_string(common::example("request.json")).expect("read");
+    let shipped: Value = serde_json::from_str(&shipped).expect("the shipped request");
     let write = |example: &Path, duty: u64, deadline: u64| {
-        let request = json!({"duty_deadline_seconds": duty, "deadline_seconds": deadline});
+        let mut request = shipped.clone();
+        request["duty_deadline_seconds"] = duty.into();
+        request["deadline_seconds"] = deadline.into();
         fs::write(example.join("request.json"), request.to_string()).expect("the request");
     };
     let read = || {
@@ -2488,7 +2677,7 @@ fn a_runs_requests_are_read_from_its_copy_of_the_example() {
 /// name, and every other link as the link it is: a relative link to a file beside the example and a
 /// link by the whole path both give the text that the file held at the copy, also once that file has
 /// another. A link to a directory is an error. Rejects a copy that lays the link, under which the
-/// relative one leads nowhere from the run's directory and the other to the file as it now stands.
+/// run reads the file as it now stands.
 #[test]
 fn a_runs_copy_holds_the_request_that_a_link_of_the_example_leads_to() {
     use std::os::unix::fs::symlink;
@@ -2516,6 +2705,45 @@ fn a_runs_copy_holds_the_request_that_a_link_of_the_example_leads_to() {
     let refused = drive::copy_for_run(&example, &dir.path().join("run-2"));
     let why = refused.expect_err("no request").to_string();
     assert_eq!(why, "it is no regular file");
+}
+
+/// The example's request is read as the runtime reads a request: the shipped one gives its text,
+/// and refused, each by the reader's own words, are one that repeats `change`, one a byte above the
+/// 196,608 bytes that a request may have, and a pipe, whose read would not return, as is a link to
+/// one. The reads run on a thread with a bound. Rejects a request read by the harness's rewrite
+/// alone, which keeps the last of two values and takes a text of any size.
+#[test]
+fn the_examples_request_is_read_as_the_runtime_reads_a_request() {
+    let dir = TempDir::new();
+    let shipped = common::example("request.json");
+    let text = fs::read_to_string(&shipped).expect("the shipped request");
+    assert_eq!(drive::example_request(&shipped), Ok(text.clone()));
+    let change = "\"change\": \"another\",\n  \"change\":";
+    let repeated = dir.write("repeated.json", &text.replace("\"change\":", change));
+    let long = format!("{text}{}", " ".repeat(196_609 - text.len()));
+    let long = dir.write("long.json", &long);
+    let (piped, linked) = (dir.path().join("pipe"), dir.path().join("link"));
+    pipe(&piped);
+    std::os::unix::fs::symlink(&piped, &linked).expect("a link to the pipe");
+    let reasons = [
+        (repeated, "change"),
+        (long, "196608"),
+        (piped, "it is no regular file"),
+        (linked, "it is no regular file"),
+    ];
+    for (path, reason) in reasons {
+        let (told, read) = std::sync::mpsc::channel();
+        let asked = path.clone();
+        std::thread::spawn(move || told.send(drive::example_request(&asked)));
+        let read = read.recv_timeout(Duration::from_secs(5));
+        let read = read.unwrap_or_else(|_| panic!("the read of {path:?} does not return"));
+        let why = read.expect_err("a request that the reader refuses");
+        assert!(
+            why.starts_with("the example's request is refused: "),
+            "{why}"
+        );
+        assert!(why.contains(reason), "{why}");
+    }
 }
 
 /// The figures a comparison judges, with their worse sides, and those it judges none of.
@@ -2705,7 +2933,8 @@ fn a_report_gives_each_figure_over_its_runs_and_of_the_host_its_shape_alone() {
         .expect(named);
     let hex = |text: &str| text.len() == 40 && text.bytes().all(|b| b.is_ascii_hexdigit());
     let state = |rest: &'static str| commit.strip_prefix("commit ")?.strip_suffix(rest);
-    let committed = state(", clean").or(state(" with changes to its tracked files"));
+    let committed =
+        state(", its tracked files as committed").or(state(" with changes to its tracked files"));
     assert!(
         commit == "an unknown commit" || committed.is_some_and(hex),
         "{named}"
@@ -2962,8 +3191,9 @@ fn a_cell_wider_than_its_column_stands_apart_from_the_one_ahead_of_it() {
 /// `inconclusive`, and the count of updates is not judged; verified completions of 80 to 85 a
 /// second against 100 to 105 would read `slower`, and read `inconclusive` where one run of the
 /// head holds none. Over four runs an arm the same latencies read `inconclusive`, and arms whose
-/// rates differ give no report. Rejects a head that goes first in every pair, a table that
-/// judges the runs holding a value, and a report that compares arms whose workloads differ.
+/// rates differ give no report, behind the first pair alone of the twelve runs asked. Rejects a
+/// head that goes first in every pair, a table that judges the runs holding a value, a report that
+/// compares arms whose workloads differ, and a comparison that makes every run ahead of the look.
 #[test]
 fn a_comparison_runs_its_arms_by_turns_and_reports_no_arms_whose_workloads_differ() {
     // The lines of an arm's runs; the run `lacks` names holds no verified completions.
@@ -3008,12 +3238,35 @@ fn a_comparison_runs_its_arms_by_turns_and_reports_no_arms_whose_workloads_diffe
     let (four, _) = compared(4, 1.0);
     let four = four.expect("a comparison of four runs an arm");
     assert_eq!(row(&four, "latency_p95_ms").last(), Some(&"inconclusive"));
-    let (differing, _) = compared(6, 4.0);
+    let (differing, calls) = compared(6, 4.0);
     let why = differing.expect_err("arms whose rates differ");
     assert!(
         why.starts_with("the arms' workloads differ (base runs "),
         "{why}"
     );
+    assert_eq!(calls.lines().count(), 2, "{calls}");
+}
+
+/// A figure that the harness's table of names does not hold reads as no figure of it beside its
+/// spreads, where a count reads as not judged: two arms whose lines hold `latency_p59_ms`, of 120
+/// to 124 ms against 100 to 104, get no judgment of it. Rejects one reading for both, under which
+/// a figure misspelled in the lines passes as one that no comparison judges.
+#[test]
+fn a_figure_that_the_table_of_names_does_not_hold_reads_so() {
+    let dir = TempDir::new();
+    let lines = |least: u32| {
+        let line = |n| run_line(1.0, json!({"latency_p59_ms": least + n}));
+        (0..5).map(line).collect::<Vec<Option<Value>>>()
+    };
+    let (head, base) = (
+        arm(&dir, "head", &lines(120)),
+        arm(&dir, "base", &lines(100)),
+    );
+    let base = base.to_str().expect("a path");
+    let report = reported(&head, &["--base", "0abc", "--base-run", base]).expect("a report");
+    let reading = |name: &str| row(&report, name)[11..].join(" ");
+    assert_eq!(reading("latency_p59_ms"), "no figure of this harness");
+    assert_eq!(reading("started"), "not judged");
 }
 
 /// A comparison reads the two recovery times `inconclusive`, with the cause, where the arms'
@@ -3117,23 +3370,26 @@ printf '{"reason":"compiler-artifact","target":{"kind":["bench"]},"executable":"
 
     /// [`Bench::run`] where the caller's environment holds the variables `set` as well.
     fn run_with(&self, args: &[&str], set: &[(&str, &Path)]) -> (Option<i32>, String, String) {
+        let output = self.command(args).envs(set.iter().copied()).output();
+        let output = output.expect("bash runs");
+        let calls = fs::read_to_string(self.at.join("calls")).unwrap_or_default();
+        let _ = fs::remove_file(self.at.join("calls"));
+        let errors = String::from_utf8_lossy(&output.stderr).into_owned();
+        (output.status.code(), errors, calls)
+    }
+
+    /// The command that runs the script with `args`, as [`Bench::run`] does.
+    fn command(&self, args: &[&str]) -> std::process::Command {
         let at = &self.at;
         let path = std::env::var("PATH").expect("a PATH");
         let mut bench = std::process::Command::new("timeout");
-        let bench = bench.args(["30", "bash"]);
-        let bench = bench.arg(at.join("tree/bench.sh")).args(args);
-        let bench = bench.env("TMPDIR", at.join("scratch"));
-        let bench = bench.envs(set.iter().copied());
-        let bench = bench.current_dir(at).env("STAND_IN", at);
-        let bench = bench.env("PATH", format!("{}:{path}", at.join("bin").display()));
-        let output = bench
-            .env("FACTORY_RUNTIME_CACHE", at.join("cache"))
-            .output();
-        let output = output.expect("bash runs");
-        let calls = fs::read_to_string(at.join("calls")).unwrap_or_default();
-        let _ = fs::remove_file(at.join("calls"));
-        let errors = String::from_utf8_lossy(&output.stderr).into_owned();
-        (output.status.code(), errors, calls)
+        bench.args(["30", "bash"]);
+        bench.arg(at.join("tree/bench.sh")).args(args);
+        bench.env("TMPDIR", at.join("scratch"));
+        bench.current_dir(at).env("STAND_IN", at);
+        bench.env("PATH", format!("{}:{path}", at.join("bin").display()));
+        bench.env("FACTORY_RUNTIME_CACHE", at.join("cache"));
+        bench
     }
 }
 
@@ -3239,6 +3495,188 @@ fn bench_sh_keeps_the_trees_of_the_three_base_arms_used_last() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/PERFORMANCE.md");
     let text = fs::read_to_string(path).expect("read the definitions");
     assert!(text.contains("The trees of 3 commits stay"), "the count");
+}
+
+/// `./bench.sh --against` removes no tree that a comparison beside it laid. A tree of v1 stands
+/// with no mark; the first comparison is held in its move of that tree aside, by a stand-in of
+/// `mv` that waits there, and a second one starts. Once the second waits for the lock, which a
+/// stand-in of `flock` records, or has ended, the first goes on. Both end at status 0 and one tree
+/// is laid in all. Rejects a script that judges a tree and removes it by name with no lock over
+/// the two, under which the second lays and builds the tree while the first is held and the first
+/// then removes it, its build with it.
+#[test]
+fn bench_sh_removes_no_tree_that_a_comparison_beside_it_laid() {
+    let bench = Bench::new(ARCHIVING);
+    let (at, commit) = (&bench.at, "1".repeat(40));
+    fs::create_dir(at.join("source")).expect("the commit's tree");
+    fs::write(at.join("source/Cargo.toml"), "").expect("a file of the tree");
+    fs::create_dir_all(at.join("cache/bench").join(&commit)).expect("a tree with no mark");
+    let passed_on = |name: &str, first: &str| {
+        let script = format!("#!/bin/sh\n{first}\nPATH=${{PATH#*:}} exec {name} \"$@\"\n");
+        stand_in(&at.join("bin"), name, &script);
+    };
+    passed_on("flock", "echo \"flock $*\" >>\"$STAND_IN/locks\"");
+    passed_on(
+        "mv",
+        "case \"$*\" in\n\
+         *.gone.*) mkdir \"$STAND_IN/held\" 2>/dev/null &&\n\
+         until [ -e \"$STAND_IN/go\" ]; do sleep 0.01; done ;;\n\
+         *) echo laid >>\"$STAND_IN/laid\" ;;\nesac",
+    );
+    let start = || {
+        let mut bench = bench.command(&["--against", "v1", "--runs", "1"]);
+        bench.spawn().expect("bash runs")
+    };
+    let until = |what: &str, holds: &mut dyn FnMut() -> bool| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while !holds() {
+            assert!(std::time::Instant::now() < deadline, "{what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let mut first = start();
+    until("the first is not held", &mut || at.join("held").exists());
+    let mut second = start();
+    // The first comparison takes the one lock ahead of its look at the tree.
+    until("the second neither waits nor ends", &mut || {
+        let locks = fs::read_to_string(at.join("locks")).unwrap_or_default();
+        locks.lines().count() == 2 || second.try_wait().expect("the second").is_some()
+    });
+    fs::write(at.join("go"), "").expect("the first goes on");
+    let ends = [&mut first, &mut second].map(|bench| bench.wait().expect("its end").code());
+    assert_eq!(ends, [Some(0); 2]);
+    let laid = fs::read_to_string(at.join("laid")).expect("a tree laid");
+    assert_eq!(laid, "laid\n", "the tree was laid more than once");
+}
+
+/// `./bench.sh --against` prunes no tree while another comparison runs: a holder of the shared
+/// lock that a comparison keeps through its runs leaves v1's tree standing at the fourth
+/// comparison, which says so and runs; with the lock let go, the next comparison prunes it. The
+/// command that `./bench.sh` ends as holds that lock: a stand-in of `check.sh` cannot take it whole.
+/// Rejects a script that prunes a tree under a running comparison, and one that lets its own lock
+/// go ahead of its runs.
+#[test]
+fn bench_sh_prunes_no_tree_while_another_comparison_runs() {
+    let bench = Bench::new(ARCHIVING);
+    let (at, trees) = (&bench.at, bench.at.join("cache/bench"));
+    fs::create_dir(at.join("source")).expect("the commits' tree");
+    fs::write(at.join("source/Cargo.toml"), "").expect("a file of the tree");
+    let asks =
+        "#!/bin/sh\nflock -n \"$STAND_IN/cache/bench.use.lock\" true || : >\"$STAND_IN/kept\"\n";
+    stand_in(&at.join("tree"), "check.sh", asks);
+    let tree = |digit: u32| trees.join(digit.to_string().repeat(40));
+    let against = |digit: u32| {
+        let (status, errors, _) = bench.run(&["--against", &format!("v{digit}"), "--runs", "1"]);
+        assert_eq!(status, Some(0), "against v{digit}: {errors}");
+        set_time(&tree(digit), 1_000 * u64::from(digit));
+        errors
+    };
+    for digit in 1..=3 {
+        assert_eq!(against(digit), "", "against v{digit}");
+    }
+    assert!(at.join("kept").exists(), "the runs hold no lock");
+    let lock = fs::File::open(at.join("cache/bench.use.lock")).expect("the lock");
+    lock.lock_shared().expect("another comparison's lock");
+    let said = "bench.sh: the trees were not pruned: another comparison runs\n";
+    assert_eq!(against(4), said);
+    assert!(tree(1).is_dir(), "a tree went under a running comparison");
+    drop(lock);
+    assert_eq!(against(4), "");
+    assert!(!tree(1).exists(), "v1's tree stays");
+}
+
+/// `./bench.sh --against` lays a tree again where the removal of the one that stood with no mark
+/// moved it aside and then failed: its name is free. A stand-in of `rm` fails at the first removal
+/// that crosses no file system. Rejects a script that ends there, though nothing stands in the way
+/// of the laying.
+#[test]
+fn bench_sh_lays_again_a_tree_with_no_mark_whose_removal_freed_its_name_and_failed() {
+    let bench = Bench::new(ARCHIVING);
+    let at = &bench.at;
+    fs::create_dir(at.join("source")).expect("the commit's tree");
+    fs::write(at.join("source/Cargo.toml"), "").expect("a file of the tree");
+    let tree = at.join("cache/bench").join("1".repeat(40));
+    fs::create_dir_all(&tree).expect("a tree with no mark");
+    let failing = "#!/bin/sh\ncase \" $* \" in *\" --one-file-system \"*)\n\
+                   mkdir \"$STAND_IN/failed\" 2>/dev/null && exit 1 ;;\nesac\n\
+                   PATH=${PATH#*:} exec rm \"$@\"\n";
+    stand_in(&at.join("bin"), "rm", failing);
+    let (status, errors, _) = bench.run(&["--against", "v1", "--runs", "1"]);
+    assert_eq!((status, errors.as_str()), (Some(0), ""));
+    assert!(at.join("failed").exists(), "no removal failed");
+    assert!(tree.join("Cargo.toml").exists(), "the tree was not laid");
+}
+
+/// `./bench.sh --against` sweeps what its own removals left aside and nothing else: a directory
+/// `.gone.by-hand` under `bench/` of the cache stays behind a comparison, as do names that miss
+/// the script's form by one part, and one of that form, its commit of 40 or of 64 digits, goes.
+/// Rejects a sweep of every name that starts with `.gone.`, which removes a caller's own
+/// directory, and a script that sweeps nothing.
+#[test]
+fn bench_sh_sweeps_no_aside_directory_of_another_name() {
+    let bench = Bench::new(ARCHIVING);
+    let (at, trees) = (&bench.at, bench.at.join("cache/bench"));
+    fs::create_dir(at.join("source")).expect("the commit's tree");
+    fs::write(at.join("source/Cargo.toml"), "").expect("a file of the tree");
+    let commit = "2".repeat(40);
+    let stay = [
+        ".gone.by-hand".into(),
+        format!(".gone.{commit}.17"),
+        format!(".gone.{commit}.17.x"),
+    ];
+    let go = [40, 64].map(|digits| format!(".gone.{}.17.4", "2".repeat(digits)));
+    for name in stay.iter().chain(&go) {
+        fs::create_dir_all(trees.join(name)).expect("a directory laid aside");
+    }
+    let (status, errors, _) = bench.run(&["--against", "v1", "--runs", "1"]);
+    assert_eq!((status, errors.as_str()), (Some(0), ""));
+    for name in &stay {
+        assert!(trees.join(name).is_dir(), "{name} was removed");
+    }
+    for name in &go {
+        assert!(!trees.join(name).exists(), "{name} stays");
+    }
+}
+
+/// `./bench.sh --against` refuses a cache directory whose path holds a character that Cargo's JSON
+/// writes escaped, a quote, a backslash or a control character, ahead of any tree laid; a report,
+/// which reads no program's path there, goes. Rejects a script that lays and builds the base arm
+/// there and hands on a program's path that names no file, which ends the command behind the
+/// stack's start.
+#[test]
+fn bench_sh_refuses_a_cache_whose_path_json_would_escape() {
+    let bench = Bench::new(ARCHIVING);
+    let at = &bench.at;
+    fs::create_dir(at.join("source")).expect("the commit's tree");
+    for name in ["a \"quote\"", "a\\backslash", "a\ttab"] {
+        let cache = at.join(name);
+        let set = [("FACTORY_RUNTIME_CACHE", cache.as_path())];
+        let (status, errors, calls) = bench.run_with(&["--against", "v1", "--runs", "1"], &set);
+        let refusal = format!(
+            "bench.sh: the cache directory's path holds a quote, a backslash or a control \
+             character: {}\n",
+            cache.display()
+        );
+        assert_eq!((status, errors), (Some(1), refusal), "{name:?}");
+        assert_eq!((calls.as_str(), cache.exists()), ("", false), "{name:?}");
+        let (status, errors, _) = bench.run_with(&["--runs", "1"], &set);
+        assert_eq!((status, errors.as_str()), (Some(0), ""), "{name:?}");
+    }
+}
+
+/// `./bench.sh` takes the word behind `--example` as a directory's name whatever it is: one
+/// named `--against` goes to the program as the caller's own directory. The option `--against`
+/// behind another word is refused still. Rejects a script that reads each word as an option.
+#[test]
+fn bench_sh_takes_an_examples_directory_spelled_as_an_option() {
+    let bench = Bench::new(ARCHIVING);
+    let (status, errors, calls) = bench.run(&["--example", "--against"]);
+    assert_eq!((status, errors.as_str()), (Some(0), ""));
+    let handed = format!("--example {}/--against\n", bench.at.display());
+    assert!(calls.ends_with(&handed), "{calls}");
+    let refused = bench.run(&["--runs", "1", "--against", "v1"]);
+    let refusal = "bench.sh: --against goes first\n".to_owned();
+    assert_eq!(refused, (Some(1), refusal, String::new()));
 }
 
 /// `./bench.sh --against` runs no tree that stands under its commit's name in part. A tree laid
@@ -3667,6 +4105,86 @@ fn the_program_runs_the_definitions_values_where_the_caller_gives_none() {
     assert_eq!(plan(&args), given);
 }
 
+/// A plan that the schedule cannot hold is refused ahead of the run, by its rate and its window:
+/// at 1e-20 a second an update starts each 1e20 s, more than a duration holds; at 1e-11 each 1e11
+/// s, 1e20 ns, more than the interval's count of nanoseconds; at 5e9 each 0.2 ns; and at 1e9 over
+/// 5 s the 5,000,000,000 starts are past the schedule's greatest place, 4,294,967,295. At 1e-10 a
+/// second, 1e19 ns apart, and at 1e9 over 4 s, 4,000,000,000 starts, the schedule holds the plan. A
+/// window of the most seconds a duration holds ends past the clocks' range, a fault of the
+/// schedule. A report of as many runs as the machine counts starts its runs one by one, and ends
+/// with the second, which gives no line; as many an arm are refused. Rejects a schedule that sends
+/// under a rate its line does not name, one that panics over its window, and a run order laid whole
+/// ahead of the first run.
+#[test]
+fn a_plan_that_the_schedule_cannot_hold_is_refused_and_no_run_order_is_laid_whole() {
+    let most = u64::MAX.to_string();
+    let count = |rate: &str, seconds: &str| {
+        let args = ["--rate", rate, "--seconds", seconds].map(String::from);
+        let (arrivals, _, _) = program::plan(&program::parse(&args).expect("options"))?;
+        Ok(arrivals.expect("the arrivals").count)
+    };
+    let refused = [
+        ("0.00000000000000000001", most.as_str()),
+        ("0.00000000001", "1"),
+        ("5000000000", "1"),
+        ("1000000000", "5"),
+    ];
+    for (rate, seconds) in refused {
+        let why = format!("{rate} a second over {seconds} seconds is no schedule the run can hold");
+        assert_eq!(count(rate, seconds), Err(Fault(why)));
+    }
+    assert_eq!(count("0.0000000001", "1"), Ok(1));
+    assert_eq!(count("1000000000", "4"), Ok(4_000_000_000));
+    let arrivals = drive::Arrivals {
+        count: 1,
+        interval: Duration::from_secs(1),
+        window: Duration::from_secs(u64::MAX),
+        answer: Duration::ZERO,
+    };
+    let past = format!("the arrival window of {most} seconds ends past the clocks' range");
+    assert_eq!(drive::schedule(&arrivals).err(), Some(Fault(past)));
+    let dir = TempDir::new();
+    let head = arm(&dir, "head", &[run_line(1.0, json!({}))]);
+    let why = reported(&head, &["--runs", &most]).expect_err("a second run with no line");
+    let second = format!("run 2 of {most} (head) gave no line: ");
+    assert!(why.starts_with(&second), "{why}");
+    let two = ["--runs", &most, "--base", "0abc", "--base-run", "base"];
+    let why = reported(&head, &two).expect_err("twice as many runs");
+    assert_eq!(
+        why,
+        format!("{most} runs an arm are past the command's count")
+    );
+}
+
+/// The base arm's commit and its program are each named once: a second `--base` or `--base-run`
+/// is refused by its name. Rejects a parser that keeps the last value, under which a `--base` of
+/// the caller's behind `./bench.sh --against REVISION` names the base arm another commit.
+#[test]
+fn the_base_arm_is_named_once() {
+    let given = ["--base", "a", "--base-run", "x"];
+    for flag in ["--base", "--base-run"] {
+        let args = [&given[..], &[flag, "b"]].concat();
+        let args: Vec<String> = args.into_iter().map(String::from).collect();
+        assert!(program::parse(&args[..4]).is_ok(), "each once");
+        let refusal = program::parse(&args).err();
+        assert_eq!(refusal, Some(format!("{flag} stands twice")));
+    }
+}
+
+/// An argument that is no UTF-8 is refused in the program's words, where text passes as it
+/// stands. Rejects `std::env::args`, which panics on it.
+#[test]
+fn an_argument_that_is_no_utf8_is_refused() {
+    use std::os::unix::ffi::OsStringExt;
+    let words = |last: &[u8]| {
+        let args = [&b"--example"[..], last].map(|arg| OsString::from_vec(arg.to_vec()));
+        program::words(args.into_iter())
+    };
+    assert_eq!(words(b"\xff"), Err("an argument is no UTF-8".into()));
+    let given = ["--example", "\u{e9}"].map(String::from);
+    assert_eq!(words("\u{e9}".as_bytes()), Ok(given.to_vec()));
+}
+
 /// `cargo bench` hands the program the word `--bench` behind the caller's words. An option that
 /// stands last with no value is refused as one that takes a value, with that word behind it as
 /// without; behind an option with its value, and alone, the word changes nothing. Rejects a
@@ -3816,6 +4334,37 @@ fn a_work_directory_with_a_mount_below_it_stays_and_is_a_fault_of_the_run() {
     assert!(mounted.join("a-file").exists(), "it was removed");
     let fault = drive::survivor().unwrap_or_default();
     assert!(fault.contains("stays, since a file system"), "{fault:?}");
+}
+
+/// A work directory whose removal fails stays and is a fault of the run that names it: one that
+/// holds a directory of mode 0555 with a file in it, which its owner cannot empty. It runs in a
+/// process of its own, since the fault is the process's; root, whom no mode keeps from the removal,
+/// passes it over. Rejects a drop that passes the removal's failure by.
+#[test]
+fn a_work_directory_that_was_not_removed_is_a_fault_of_the_run() {
+    use std::os::unix::fs::PermissionsExt;
+    if rustix::process::geteuid().is_root() {
+        return eprintln!("skipped: no mode keeps root from the removal");
+    }
+    if !alone("a_work_directory_that_was_not_removed_is_a_fault_of_the_run") {
+        return;
+    }
+    let name = format!("factory-runtime-stays-{}", std::process::id());
+    let work = drive::Workdir::new(&name).expect("a work directory");
+    let (path, held) = (work.0.clone(), work.0.join("held"));
+    let mode = |mode| fs::set_permissions(&held, fs::Permissions::from_mode(mode));
+    fs::create_dir(&held).expect("a directory");
+    fs::write(held.join("file"), "").expect("its file");
+    mode(0o555).expect("a directory that takes no removal");
+    drop(work);
+    let fault = drive::survivor().unwrap_or_default();
+    mode(0o755).expect("its mode again");
+    fs::remove_dir_all(&path).expect("the test's own removal");
+    let named = format!(
+        "the work directory {} stays, since its removal failed: ",
+        path.display()
+    );
+    assert!(fault.starts_with(&named), "{fault:?}");
 }
 
 /// The drop's reading of the list of mounts, over the lists of `common::mount_lists`, which run
