@@ -1996,7 +1996,7 @@ async fn an_export_across_a_change_outside_a_safe_pause_or_of_a_missing_file_lea
     // and does not read.
     for (directory, problem) in [
         (false, "No such file or directory (os error 2)"),
-        (true, "Is a directory (os error 21)"),
+        (true, "expected a plain file"),
     ] {
         let work = TempDir::new();
         let unlaid = lay(&work, &awaiting(), &[]);
@@ -2346,6 +2346,44 @@ async fn a_copy_under_a_default_acl_holds_no_entry_of_it() {
     assert_eq!(held("files/1-form-1.md"), Err(rustix::io::Errno::NODATA));
     let copy = fs::metadata(to.join("files/1-form-1.md")).expect("the copy");
     assert_eq!(copy.permissions().mode() & 0o777, 0o640);
+}
+
+/// A named pipe with no writer at an evidence path, and a link there to a plain file, each end the
+/// export inside 10 seconds with one line, no set at the destination and no staging directory left.
+/// Rejects an open that waits for a writer, a copy of what is no plain file, and a followed link.
+#[test]
+fn an_export_refuses_an_evidence_path_that_holds_no_plain_file_at_once() {
+    for (link, problem) in [
+        (false, "expected a plain file"),
+        (true, "Too many levels of symbolic links (os error 40)"),
+    ] {
+        let work = TempDir::new();
+        let text = lay(&work, &verified(), &[ADA_MD, APPLIED_MD, VERIFIED_MD]);
+        let file = work.path().join("runs/form-1/verify/attempt-1/evidence.md");
+        fs::rename(&file, work.path().join("kept.md")).expect("move the evidence");
+        if link {
+            std::os::unix::fs::symlink(work.path().join("kept.md"), &file).expect("a link");
+        } else {
+            let made = Command::new("mkfifo").arg(&file).status();
+            assert!(made.expect("run mkfifo").success(), "a named pipe");
+        }
+        let to = work.path().join("checkpoint");
+        let (ended, end) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let staging = checkpoint::staging(&to).expect("a name");
+            let export =
+                checkpoint::export(&to, &staging, scripted(vec![text.clone(), text]), |_| false);
+            ended.send(futures::executor::block_on(export))
+        });
+        let end = end.recv_timeout(std::time::Duration::from_secs(10));
+        let line = format!(
+            "{}: the record names it, and it does not read: {problem}",
+            file.display()
+        );
+        assert_eq!(end, Ok(Err(line)));
+        let left = fs::read_dir(work.path()).expect("list the work").count();
+        assert_eq!(left, 3, "the two trees and the kept file");
+    }
 }
 
 /// Group 4: the refusal outside a safe pause is one line where the result's directory, and so the
@@ -5171,4 +5209,43 @@ async fn an_export_keeps_to_the_directory_a_link_gave_at_its_entry() {
     assert_eq!(ended, Ok(()));
     assert_eq!(contents(&other), before);
     checkpoint::check(&here.join("set")).expect("the set stands in the directory of the entry");
+}
+
+/// Group 4, in a process of its own at umask 022: the first read points the link above both paths
+/// below a directory that cannot be searched, and the set takes the bits that a request file of 640
+/// lends in the directory bound at the entry. By hand: 750 for each directory, 640 for each file.
+/// Rejects modes asked through the destination as given, whose failed look lends the owner's bits
+/// alone, `700 700 600 600`; as root that look does not fail, and the case tells nothing.
+#[tokio::test]
+async fn an_export_asks_its_entry_s_directory_for_the_modes() {
+    use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
+    let Some((work, text)) = child_of("an_export_asks_its_entry_s_directory_for_the_modes") else {
+        return;
+    };
+    rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o022));
+    let record: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let request = work.join("request.json");
+    fs::write(&request, record["request"]["text"].as_str().unwrap()).unwrap();
+    fs::set_permissions(&request, fs::Permissions::from_mode(0o640)).unwrap();
+    let [here, shut, link] = ["here", "shut", "current"].map(|name| work.join(name));
+    fs::create_dir(&here).unwrap();
+    fs::create_dir_all(shut.join("in")).unwrap();
+    fs::set_permissions(&shut, fs::Permissions::from_mode(0o000)).unwrap();
+    symlink(&here, &link).unwrap();
+    let mut first = true;
+    let reads = async || {
+        if std::mem::replace(&mut first, false) {
+            fs::remove_file(&link).unwrap();
+            symlink(shut.join("in"), &link).unwrap();
+        }
+        Ok::<_, String>(text.clone())
+    };
+    let (to, staging) = (link.join("set"), link.join(".set.export"));
+    let ended = checkpoint::export(&to, &staging, reads, |_| false).await;
+    fs::set_permissions(&shut, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(ended, Ok(()));
+    let bits = ["", "files", "record.json", "manifest.json"]
+        .map(|name| fs::metadata(here.join("set").join(name)).unwrap().mode() & 0o777)
+        .map(|bits| format!("{bits:o}"));
+    assert_eq!(bits, ["750", "750", "640", "640"]);
 }
