@@ -841,51 +841,61 @@ fn a_pass_killed_at_any_moment_leaves_a_store_that_starts_and_goes_on() {
     assert!(host.releases() <= 3, "{said}");
 }
 
-#[test]
-fn an_exercise_that_a_kill_cut_is_repeated_by_the_next_pass() {
-    let host = Host::new();
-    // The campaign's check writes down each release it judges. While the gate stands it says so and
-    // waits, and it fails once the gate is gone.
-    let [gate, held, judged] = ["gate", "held", "judged"].map(|name| host.dir.join(name));
+/// Makes the campaign's check write down each release it judges. While the gate stands the check says
+/// so and waits, and it fails once the gate is gone.
+fn gated(host: &Host) {
+    let [gate, held, judged] = ["gate", "held", "judged"].map(|name| host.path(name));
     script(
         &host.dir.join("store/checks/made/tool/own/says"),
         &format!(
             "echo $GENERATION >>{judged}\n\
              [ ! -e {gate} ] || {{ while [ -e {gate} ]; do : >{held}; sleep 0.01; done; rm {held}; exit 1; }}\n\
-             \"$TREE/bin/tool\" probe >out && grep -q '^release ' out",
-            judged = judged.display(),
-            gate = gate.display(),
-            held = held.display()
+             \"$TREE/bin/tool\" probe >out && grep -q '^release ' out"
         ),
     );
-    host.ship("echo release 1 \"$@\"");
-    host.pass();
-    // Ships release N and kills the pass inside its checks.
-    let cut = |n: u32| {
-        fs::write(&gate, "").unwrap();
-        host.ship(&format!("echo release {n} \"$@\""));
-        let mut pass = host
-            .command()
-            .args(["pass", &host.path("store")])
-            .spawn()
-            .unwrap();
-        while !held.exists() {
-            let ended = pass.try_wait().unwrap();
-            assert!(ended.is_none(), "the pass ended ahead of the checks");
-            std::thread::yield_now();
-        }
+}
+
+/// One pass with the gate standing: true where it was killed inside the checks, and false where it
+/// ended by itself.
+fn cut(host: &Host) -> bool {
+    let (gate, held) = (host.dir.join("gate"), host.dir.join("held"));
+    fs::write(&gate, "").unwrap();
+    let mut pass = host
+        .command()
+        .args(["pass", &host.path("store")])
+        .spawn()
+        .unwrap();
+    let mut reached = true;
+    while reached && !held.exists() {
+        reached = pass.try_wait().unwrap().is_none();
+        std::thread::yield_now();
+    }
+    if reached {
         pass.kill().unwrap();
         assert_eq!(pass.wait().unwrap().signal(), Some(9));
-        // The check that the pass left behind ends once the gate is gone.
-        fs::remove_file(&gate).unwrap();
-        while held.exists() {
-            std::thread::yield_now();
-        }
+    }
+    // The check that a killed pass left behind ends once the gate is gone.
+    fs::remove_file(&gate).unwrap();
+    while held.exists() {
+        std::thread::yield_now();
+    }
+    reached
+}
+
+#[test]
+fn an_exercise_that_a_kill_cut_is_repeated_by_the_next_pass() {
+    let host = Host::new();
+    gated(&host);
+    host.ship("echo release 1 \"$@\"");
+    host.pass();
+    let active = || {
         let data = host.ok(&["status", "--json", &host.path("store")]);
         let data: Value = serde_json::from_str(&data).unwrap();
-        assert_eq!(data["campaigns"][0]["active"], n * 1000, "{data}");
+        data["campaigns"][0]["active"].clone()
     };
-    cut(2);
+    host.ship("echo release 2 \"$@\"");
+    assert!(cut(&host));
+    assert_eq!(active(), 2000);
     // No job takes a release that has not passed.
     assert_eq!(host.start(), "release 1 x");
     // A newer release that does not fit is never taken, and the cut exercise is repeated under it.
@@ -898,7 +908,9 @@ fn an_exercise_that_a_kill_cut_is_repeated_by_the_next_pass() {
     );
     assert_eq!(host.start(), "release 2 x");
     // A cut release that is the newest is repeated with no ship between.
-    cut(4);
+    host.ship("echo release 4 \"$@\"");
+    assert!(cut(&host));
+    assert_eq!(active(), 4000);
     assert_eq!(host.start(), "release 2 x");
     let said = host.pass();
     assert!(
@@ -907,8 +919,32 @@ fn an_exercise_that_a_kill_cut_is_repeated_by_the_next_pass() {
     );
     assert_eq!(host.start(), "release 4 x");
     // The checks of each cut release ran twice, and those of the release that does not fit never.
-    let judged = fs::read_to_string(judged).unwrap();
+    let judged = fs::read_to_string(host.dir.join("judged")).unwrap();
     assert_eq!(judged, "1000\n2000\n2000\n4000\n4000\n");
+}
+
+#[test]
+fn a_release_whose_checks_end_three_passes_gives_way_to_its_successor() {
+    let host = Host::new();
+    gated(&host);
+    host.ship("echo release 1 \"$@\"");
+    host.pass();
+    host.ship("echo release 2 \"$@\"");
+    assert!(cut(&host) && cut(&host));
+    // A release whose checks ended two passes is still taken up again ahead of its successor.
+    host.ship("echo release 3 \"$@\"");
+    assert!(cut(&host));
+    let judged = || fs::read_to_string(host.dir.join("judged")).unwrap();
+    assert_eq!(judged(), "1000\n2000\n2000\n2000\n");
+    assert_eq!(host.start(), "release 1 x");
+    // Behind the third such pass the successor is judged at once, and the older release no more.
+    let said = host.pass();
+    assert!(
+        said.contains("made tool: runs release 3, the newest"),
+        "{said}"
+    );
+    assert_eq!(host.start(), "release 3 x");
+    assert_eq!(judged(), "1000\n2000\n2000\n2000\n3000\n");
 }
 
 #[test]

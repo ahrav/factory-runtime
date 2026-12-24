@@ -100,7 +100,7 @@ fn waits(seen: &Observation, tried: u64) -> bool {
     seen.failure.as_ref().is_some_and(|failure| {
         // A pass that was killed says nothing on the release, so the next one tries at once. A release
         // that ends its pass every time waits like any other that fails.
-        let again = failure.interrupted && failure.attempts < 3;
+        let again = failure.interrupted && failure.attempts < deployment::INTERRUPTED_TRIES;
         failure.generation == tried && !again && !older(&failure.at, retry_after(failure.attempts))
     })
 }

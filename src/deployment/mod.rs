@@ -23,6 +23,9 @@ const MAX_DOCUMENT: u64 = 64 * 1024;
 const MAX_CLOCKS: usize = 256;
 // A reason holds a check's last lines and stays far below a record's bound.
 const MAX_REASON: usize = 2048;
+/// The tries of one release that may end their caller before the release waits like one that failed,
+/// and gives way to a newer one that fits.
+pub const INTERRUPTED_TRIES: u32 = 3;
 
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -988,10 +991,19 @@ pub fn reconcile(root: &Path, verify: &Path, key: &Subscription) -> io::Result<O
         "selection and target do not agree",
     )?;
     let policy = policy(&dir)?;
-    if resumed && !release.compatible(key, &policy)? {
-        // Policy changed while the exercise was interrupted. Roll back before
-        // trying its successor.
-        local.fail(release.generation, "the policy changed during its exercise");
+    let spent = resumed
+        && release.generation < target.release.generation
+        && target.incompatible != Some(target.release.generation)
+        && local.failure.as_ref().is_some_and(|f| {
+            f.interrupted && f.generation == release.generation && f.attempts >= INTERRUPTED_TRIES
+        });
+    let forbidden = resumed && !release.compatible(key, &policy)?;
+    if forbidden || spent {
+        // Policy changed while the exercise was interrupted, or the exercise has ended its caller
+        // that often while a newer release fits. Roll back before trying its successor.
+        if forbidden {
+            local.fail(release.generation, "the policy changed during its exercise");
+        }
         local.active.clone_from(&local.exercised);
         local.activated_at = None;
         save(&path, &local)?;
