@@ -1734,7 +1734,9 @@ uses:
   did); one of the same commit, machine and compiler is kept.
 - `FACTORY_RUNTIME_REPLAY_BASE`: the commit of the earlier build, default HEAD's merge base with
   `refs/remotes/origin/main` where it is not HEAD, else `HEAD^1`; empty reads as unset. A value
-  that names no commit fails the command.
+  that names no commit fails the command. With a command given in the place of the ignored tests
+  there is no default: the earlier build is made where the variable names its commit, and the
+  command gets its program. The word `stack` and `./bench.sh` make none.
 
 The platforms: Linux on arm64 or amd64; no run of the checks stands on amd64, as the notes and
 [docs/VERSIONS.md](docs/VERSIONS.md) have it.

@@ -64,8 +64,9 @@ no use above the first, and a release cut with its records at its commit can.
 
 A kind's record is a file under `release/evidence/v<version>/`, named by its row in that
 directory's table; the table above then gives its path, the commit of its runs and whether that
-commit is the release's. For local checks and recovery a stranger runs again the clean
-checkout's line of `docs/RELEASING.md` ("Behind the landing", step 1, whole) at the commit the
+commit is the release's. Each kind's command, with what decides it, stands in
+`docs/RELEASING.md` under "Each kind's command". For local checks and recovery it is the clean
+checkout's line ("Behind the landing", step 1, whole): a stranger runs it again at the commit the
 record names, on the README's prerequisites, and compares its own statuses, counts and binary's
 sum with the record's. What rests on the record alone: the platform of the record's own run, that
 its clone was anonymous, and that run's statuses. The table, `records.tsv`, is tab-separated under

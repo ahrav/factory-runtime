@@ -215,13 +215,19 @@ was read behind the duty's close, as the duty is closed. No case runs that acros
 
 `./check.sh` builds a second build beside the head and carries updates across the two
 ([docs/VERIFICATION.md](VERIFICATION.md), "Replay across two builds" and "The cutover and the
-rollback rehearsed"). Run at the tree of the later release with the earlier release named as its
-base,
+rollback rehearsed"). Two commands show a pair of releases, each by a case of its own, run at the
+tree of the later release with the earlier release named as its base:
 
-    FACTORY_RUNTIME_REPLAY_BASE=v<earlier version> ./check.sh
+    FACTORY_RUNTIME_REPLAY_BASE=v<earlier version> ./check.sh cargo test --locked --test stack_update -- --ignored --exact --show-output replay::an_update_ends_under_the_other_build_with_its_history_replayed
+    FACTORY_RUNTIME_REPLAY_BASE=v<earlier version> ./check.sh cargo test --locked --test stack_update -- --ignored --exact --show-output rehearsal::an_update_moves_between_the_two_builds_each_way_and_applies_once
 
-it crosses one schedule at one wait for that pair, and the rehearsal moves one update by a
-transfer at one more place. Read the run by the step that ended it:
+The first crosses one schedule at one wait for that pair and makes the record of the kind
+rollback; the second moves one update by a transfer at one more place and makes the record of the
+kind rollback rehearsal ([docs/RELEASING.md](RELEASING.md), "Each kind's command"). The whole of
+`./check.sh` with the same base runs both among every ignored test. A failed case there hides no
+case of another test binary: each binary runs, each failed case is named, and the command ends
+above status 0 with the outage's step not started. Read a run by the case and the step that ended
+it:
 
 - A failure at a crossing shows that the pair does not cross there.
 - A run that ends ahead of any crossing (a cache it refuses, a build that fails, a worker that
@@ -231,23 +237,38 @@ transfer at one more place. Read the run by the step that ended it:
 
 Its pass alone lifts the rule above for no pair. The record of the kind rollback for v0.1.0,
 [rollback.md](../release/evidence/v0.1.0/rollback.md), states two runs of `./check.sh` at a
-commit of `main` behind the tag, whose tree holds the replay's case and not the rehearsal: with
+commit of `main` behind the tag and ahead of the change of the engine's names, whose tree holds the
+replay's case and not the rehearsal: with
 v0.1.0 as the base the run ended at status 0, so no step ended it, and the replay's one crossing
 passed each way; [docs/ADOPTION.md](ADOPTION.md) names each kind's record. For the move from
 v0.1.0 to a later build the rule holds at either status: the two builds differ in what an update
 reads ahead of a retry, which v0.1.0 does not hold ([docs/ADOPTION.md](ADOPTION.md), "Steps a
-factory can remove"). At a tree that holds the rehearsal the stage with v0.1.0 as its base ends
-above 0 at the rehearsal's step 12, since the head reads out no duty that v0.1.0
-closed at a failed application, and at its run back, at its step 6, a crossing: the worker of v0.1.0
-that takes the update behind the transfer reads the target ahead of no further application and
-waits for the successor's answer, so `request` ends at no status 0 inside the request's deadline,
-with no failed workflow task; the replay's case passes on that pair. The case that crosses a replay
+factory can remove").
+
+At a tree behind the change of the engine's names each of the two commands ends at status 101 with
+v0.1.0 as its base, by that declared break, and carries no update across. The replay's case ends in
+its run `earlier-alone`, which has v0.1.0 on both sides of the stop, at its first assertion on a
+queue's name: the first task behind the stop went to v0.1.0's queue,
+`factory-runtime-dashboard-update`, where the case looks for the head's. So neither crossing is
+judged there. The rehearsal ends each way at its step 5, where the transfer of one build, sent for an
+update of the other, has no outcome in 15 seconds; and at its step 12 the head's `record` of the duty
+that v0.1.0 closed gets no answer in as long. The whole of `./check.sh` over that pair ends at
+status 101 as well, and at this tree three further cases fail there. The
+case that crosses a replay
 rule (`tests/stack/joined_tasks.rs`) fails there ahead of its transfer, from the head to v0.1.0 at
 its wait for the application behind the owner's answer, since the worker of v0.1.0 polls another
-queue and takes no task of the update. A kind of crossing on that pair that is neither of these
-ends with a failed workflow task, and the stage as it stands does not run it: an update that one
+queue and takes no task of the update. The replay's second case
+(`replay::an_update_behind_a_failed_install_ends_under_the_other_build`) fails in each run that
+holds v0.1.0: where v0.1.0 starts the update its history shows no failed install, since it leaves
+an install's tries to the engine, and where it is to carry the head's update no task reaches its
+worker. And the case of two duties that the earlier build closed at the assignment
+(`rehearsal::a_duty_closed_behind_a_failed_laying_or_resolution_reads_out_with_that_end_under_the_head`)
+fails where the head's `record` of such a duty gets no answer.
+
+The stage as it stands does not run one kind of crossing: an update that one
 of the two builds moved over an open application or an open verification and that the other then
-took, as above. The stage's two-build case, which is the replay's, moves no update over an open
+took, which between v0.1.0 and a later build of its names ends with a failed workflow task, as
+above. The replay's cases, the stage's two-build cases, move no update over an open
 stage ahead of its crossing, and in the rehearsal the build that takes the update is the one that
 moves it.
 
