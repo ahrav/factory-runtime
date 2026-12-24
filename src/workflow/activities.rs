@@ -403,11 +403,24 @@ fn take_and_look(request: &Request, owed: Option<&Path>) -> Result<Option<bool>,
         FormatError::Stands { .. } => held_by(request),
         error => classified(error),
     })?;
-    let path = request.result();
-    match fs::symlink_metadata(path) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(classified(FormatError::io(path, error))),
-        Ok(_) => Ok(Some(linked)),
+    Ok(looked(request)?.then_some(linked))
+}
+
+/// [`result_stands`] for a take, which a look that the system refuses fails as its other steps do.
+fn looked(request: &Request) -> Result<bool, ActivityError> {
+    result_stands(request).map_err(|e| classified(FormatError::io(request.result(), e)))
+}
+
+/// Why an attempt starts no command where [`result_stands`].
+const RESULT_STOOD: &str = "an entry stood at the result's path";
+
+/// Whether an entry stands at the result's path of `request`, looked up by name with no link
+/// followed and with nothing of it read: behind it an install, an application and a read start no
+/// command, whoever laid it, since the update has replied or can write no result there.
+fn result_stands(request: &Request) -> std::io::Result<bool> {
+    match fs::symlink_metadata(request.result()) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        entry => entry.map(|_| true),
     }
 }
 
@@ -591,7 +604,10 @@ fn sync_evidence(evidence: &Path, stood: &Path) -> Result<(), FormatError> {
 /// moment fails its attempt with nothing made and no command started, since the engine has ended
 /// that attempt and the update may have gone on behind it (issue 130). The check is made at the
 /// call's start, and [`ridden`] makes it again ahead of each further making and behind each of
-/// its waits. Where the attempt fails, the worker writes its line, as [`told`] has it.
+/// its waits. Behind that check, ahead of the first making and of each further one, the call looks
+/// at the result's path by [`result_stands`], and an entry there ends the attempt with nothing
+/// further made and no command started; a look that the system refuses is a refused making. Where
+/// the attempt fails, the worker writes its line, as [`told`] has it.
 ///
 /// The engine keeps a failure's message in the update's history, which every client of the
 /// namespace can read. So the message of a run that failed holds the run's end, as
@@ -760,18 +776,25 @@ fn staged(
         Some(bound) if (bound.gone)() => Some("the engine let the attempt go"),
         _ => None,
     };
-    if let Some(ended) = ended {
+    let late = |ended: &str| {
         let late = format!("{ended} ahead of the {stage} command's start");
-        return Err(ActivityError::application(ApplicationFailure::new(late)));
+        ActivityError::application(ApplicationFailure::new(late))
+    };
+    if let Some(ended) = ended {
+        return Err(late(ended));
     }
     let dir = stage_directory(request, stage)?;
     let stood = deepest_standing(request.beside());
     match ridden(bound, limit, |left| {
+        if result_stands(request).map_err(RunError::Io)? {
+            return Ok(Err(late(RESULT_STOOD)));
+        }
         // Asked at each making, as the directory stands then.
         let modes = request.modes_in(&dir);
-        run_numbered(command, instruction, &dir, left, modes, stands)
+        run_numbered(command, instruction, &dir, left, modes, stands).map(Ok)
     }) {
-        Ok(evidence) => {
+        Ok(made) => {
+            let evidence = made?;
             sync_evidence(&evidence, &stood)?;
             Ok(Ok(evidence))
         }
@@ -824,8 +847,9 @@ struct Bound<'a> {
 /// reaches the engine a second ahead of the allowance's end: no command
 /// started, so nothing is repeated, the attempt's heartbeat goes on meanwhile, and no making
 /// begins behind a check that finds the attempt let go. The engine's hold is the word that the last
-/// heartbeat's answer brought, one heartbeat a second, so a command can start about a second, and
-/// more where that answer is late, behind its update's end. Any other end, and the last refusal,
+/// heartbeat's answer brought, one heartbeat a second, so that word is about a second old, and
+/// more where that answer is late; `run` itself looks for a result, by [`result_stands`]. Any
+/// other end, and the last refusal,
 /// are the stage's: an error that no further try changes, as a name too long for the file system or
 /// a command that cannot start, ends the attempt at once with the runner's report. `run` takes
 /// the command's limit, `limit` less the time ridden out: what is left of the attempt's 60 seconds
@@ -856,14 +880,18 @@ fn ridden<T, E: Curable>(
 /// An application's take of its hold, as [`take_path`] makes it, within `bound`, ridden out by
 /// [`ridden`]: what it leaves of the attempt's 60 seconds to the command. A further try writes the
 /// request's own line again by [`hold::renew`], so none counts the hold as made by a later sync
-/// alone, and syncs each directory up to the deepest that stood ahead of the first. An entry seen
+/// alone, and syncs each directory up to the deepest that stood ahead of the first; ahead of that
+/// it looks at the result's path, so none writes a line behind an entry there. An entry seen
 /// at the result's path ends the application, whatever meets the steps behind it.
 fn taken(request: &Request, bound: Option<Bound<'_>>) -> Result<Duration, ActivityError> {
     let (begun, mut again) = (Instant::now(), false);
     let stood = deepest_standing(request.beside());
     let seen = ridden(bound, ACTIVITY_TIMEOUT, |_| {
-        holds_directory(request)?;
         let further = std::mem::replace(&mut again, true);
+        if further && looked(request)? {
+            return Ok(Some(false));
+        }
+        holds_directory(request)?;
         if further {
             hold::renew(request).map_err(classified)?;
         }
@@ -1794,6 +1822,71 @@ mod tests {
         assert_eq!(started, "started\n");
     }
 
+    /// An entry that stands at the result's path where a stage begins, an install, an application
+    /// and a read in turn, starts no command and makes no directory, and the stage gives that
+    /// reason: the request's own result, and a link that leads nowhere, which stands by its name. A
+    /// read whose first making is refused, by a file at the name of `runs` that goes where the
+    /// riding-out first asks the engine ahead of its wait, makes its files again a second later:
+    /// with a result laid in that moment no verifier starts and the read gives the same reason, and
+    /// with none laid the verifier starts once. The engine holds each attempt throughout. Rejects a
+    /// look at the application alone, one at the entry alone, and one that follows a link.
+    #[test]
+    fn a_stage_starts_no_command_once_an_entry_stands_at_its_updates_result_path() {
+        let dir = hold_dir("stage-replied");
+        let request = request_in(&dir, "result.json");
+        let command = noted(&dir, 0);
+        let limit = ACTIVITY_TIMEOUT;
+        let stage = |stage, bound: Option<Bound<'_>>| match stage {
+            VERIFY => run_stage(&command, &request, stage, bound, "", limit, Ok),
+            _ => run_applier(&command, &request, stage, bound, "", limit),
+        };
+        let told = |ended: Result<PathBuf, ActivityError>| match ended {
+            Err(ActivityError::Application(failure)) => failure.source_error().to_string(),
+            other => format!("{other:?}"),
+        };
+        let mut entry = Vec::new();
+        for link in [false, true] {
+            match link {
+                true => std::os::unix::fs::symlink("nowhere", request.result()).unwrap(),
+                false => completed().write(request.result()).unwrap(),
+            }
+            for name in [INSTALL, APPLY, VERIFY] {
+                let ended = told(stage(name, held(10_000)));
+                entry.push((name, ended, starts(&dir), dir.join("runs").exists()));
+            }
+            fs::remove_file(request.result()).unwrap();
+        }
+        let ridden = [true, false].map(|replied| {
+            let runs = dir.join("runs");
+            fs::write(&runs, "").unwrap();
+            let asked = std::cell::Cell::new(0);
+            // Asked at the entry, then ahead of the wait and behind it.
+            let word = || {
+                asked.set(asked.get() + 1);
+                if asked.get() == 2 {
+                    fs::remove_file(&runs).unwrap();
+                    if replied {
+                        fs::write(request.result(), "a result\n").unwrap();
+                    }
+                }
+                false
+            };
+            let until = Instant::now() + Duration::from_secs(10);
+            let ended = stage(VERIFY, Some(Bound { until, gone: &word }));
+            let _ = fs::remove_file(request.result());
+            (told(ended), starts(&dir), runs.exists())
+        });
+        fs::remove_dir_all(&dir).unwrap();
+        let reason = |name| {
+            format!("an entry stood at the result's path ahead of the {name} command's start")
+        };
+        let none = [INSTALL, APPLY, VERIFY].map(|name| (name, reason(name), 0, false));
+        assert_eq!(entry, [none.clone(), none].concat());
+        assert_eq!(ridden[0], (reason(VERIFY), 0, false), "behind a result");
+        assert!(ridden[1].0.starts_with("Ok("), "{:?}", ridden[1]);
+        assert_eq!((ridden[1].1, ridden[1].2), (1, true), "with none laid");
+    }
+
     /// An activity's work runs on a thread of its own, which knows the moment of its hand-over
     /// and runs in the runtime's context it was handed over in, and gives back its value; a panic
     /// of the work reaches the awaiting side as a failure that names the panic's message. The
@@ -1896,6 +1989,8 @@ mod tests {
             lay_instruction(&request, "ada", 2).unwrap();
             let second = fs::read_to_string(request.instruction("ada")).unwrap();
             let (text, limit) = ("# Stage\n", ACTIVITY_TIMEOUT);
+            // No stage starts beside an entry at the result's path.
+            fs::rename(request.result(), request.beside().join("moved.json")).unwrap();
             run_stage(&command, &request, APPLY, None, text, limit, Ok).unwrap();
             let (mut made, mut left) = ([Vec::new(), Vec::new()], vec![dir.join("x")]);
             while let Some(path) = left.pop() {
@@ -2459,11 +2554,11 @@ mod tests {
                 let request = request_in(dir, "trees/result.json");
                 lay_instruction(&request, "ada", 1).unwrap();
                 hold::take(&request).unwrap();
-                write_result(&request, &completed()).unwrap();
-                let result = read(request.result());
                 let (run, limit) = (noted(dir, 0), Duration::from_secs(10));
                 let ran = staged(&run, &request, APPLY, None, "", limit, &mut None).unwrap();
                 let attempt = ran.unwrap().with_file_name("instruction.md");
+                write_result(&request, &completed()).unwrap();
+                let result = read(request.result());
                 let under = [
                     request.instruction("ada"),
                     request.hold(),
@@ -3164,18 +3259,21 @@ mod tests {
         assert_eq!((quick, started), (true, 0));
     }
 
-    /// Four ends of an application's take behind a fault at its sync of index `at`, each with what
+    /// Five ends of an application's take behind a fault at its sync of index `at`, each with what
     /// the case does at that sync. An entry seen at the result's path ends the application though
     /// its sync failed and the entry went meanwhile; an attempt that the engine lets
-    /// go inside its take starts nothing behind it; a link that came to stand at `holds` ends the
+    /// go inside its take starts nothing behind it; an entry that came to stand at the result's
+    /// path and a link that came to stand at `holds` each end the
     /// further try with nothing written behind it; and where the take made `x/y`, a further try
     /// behind the failed sync of `x` syncs `x` again ahead of its link and the applier. Rejects one
-    /// that forgets what its earlier try saw or made, and one that asks the engine at waits alone.
+    /// that forgets what its earlier try saw or made, one that asks the engine at waits alone, and
+    /// one that looks at the result's path behind its take alone.
     #[test]
     fn a_further_take_keeps_what_the_first_one_saw_and_made() {
         let cases = [
             ("occupied", "result.json", Some(2), 0),
             ("let-go", "result.json", None, 0),
+            ("replied", "result.json", Some(1), 0),
             ("linked", "result.json", Some(1), 0),
             ("above", "x/y/result.json", Some(1), 1),
         ];
@@ -3195,6 +3293,7 @@ mod tests {
             recorder::on(at.unwrap_or(0), move || match case {
                 "occupied" => fs::remove_file(root.join("result.json")).unwrap(),
                 "let-go" => letting.store(true, std::sync::atomic::Ordering::SeqCst),
+                "replied" => fs::write(root.join("result.json"), "a result\n").unwrap(),
                 "linked" => {
                     fs::rename(root.join("holds"), root.join("elsewhere")).unwrap();
                     std::os::unix::fs::symlink("elsewhere", root.join("holds")).unwrap();
@@ -3214,7 +3313,8 @@ mod tests {
             assert_eq!(started, due, "{case}: {ended:?}");
             let staged = |c: &recorder::Call| c.path.starts_with(dir.join("holds")) && c.held;
             let written = calls.iter().skip(2).filter(|c| staged(c)).count();
-            assert!(case != "linked" || written == 0, "a line behind the link");
+            let ends = matches!(case, "linked" | "replied");
+            assert!(!ends || written == 0, "{case}: a line behind the entry");
             // The further try syncs `x/y`, `x` and the directory that stood ahead of its link.
             let at = |name: &str| calls.iter().skip(2).position(|c| c.path == dir.join(name));
             let line = calls.iter().skip(2).position(|c| c.held);
