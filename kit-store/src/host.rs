@@ -21,6 +21,9 @@ pub const SELF: &str = "kit-store";
 pub struct Config {
     pub host: String,
     pub channel: Channel,
+    /// The least serial of a head that this host takes, from its setup.
+    #[serde(default)]
+    pub least: u64,
     /// How long an unneeded release stays, and how many of the newest stay beyond that.
     pub keep_hours: u64,
     pub keep: usize,
@@ -88,9 +91,14 @@ pub struct Join {
     pub renewed: BTreeSet<String>,
     #[serde(default)]
     pub renew: Option<PathBuf>,
+    /// The campaign's program that counts the ordinary jobs which ended well on a release since SINCE. It
+    /// judges a release on trial in place of the store's own count of starts.
+    #[serde(default)]
+    pub used: Option<PathBuf>,
 }
 
-const FIELDS: [&str; 13] = [
+const FIELDS: [&str; 14] = [
+    "used",
     "renewed",
     "renew",
     "ready",
@@ -113,6 +121,7 @@ struct Asked {
     after: Option<Vec<u8>>,
     ready: Option<Vec<u8>>,
     renew: Option<Vec<u8>>,
+    used: Option<Vec<u8>>,
 }
 
 impl Asked {
@@ -218,12 +227,14 @@ impl Asked {
         let after = join.after.as_ref().map(read).transpose()?;
         let ready = join.ready.as_ref().map(read).transpose()?;
         let renew = join.renew.as_ref().map(read).transpose()?;
+        let used = join.used.as_ref().map(read).transpose()?;
         Ok(Asked {
             join,
             tests,
             after,
             ready,
             renew,
+            used,
         })
     }
 }
@@ -415,6 +426,7 @@ fn subscribe(top: &Top, asked: &Asked) -> Res<()> {
         ("after", &asked.after),
         ("ready", &asked.ready),
         ("renew", &asked.renew),
+        ("used", &asked.used),
     ] {
         if let Some(text) = text {
             files::write(&checks.join(name), text, 0o700)?;

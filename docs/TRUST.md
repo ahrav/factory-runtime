@@ -116,10 +116,20 @@ from the channel. A second `setup` replaces it with the key of the file that its
   the login reaches, the channel's credentials among it. The mark of a first release (`.kit/as-stands`)
   comes from the same hand: at its first lay a host writes nothing and takes the campaign's files
   as they stand.
-- **A writer of the channel** can hold every host on its present release, by removing or
-  damaging the newest description. He can put an older signed description in its place. A host that
-  holds a newer release refuses it and says so. A new host, or a join behind a leave, has nothing to compare
-  it with and takes it. A signed description has no end of validity.
+- **A writer of the channel** can hold every host on its present release for as long as he removes or damages
+  what it reads, and each host then says so. He can put an older signed text in its place. Where the channel has a
+  head, that serves him for the 72 hours of that head at most, and only at a host that has seen no later one: each
+  host keeps the greatest serial that it has seen. It takes nothing by a head below that, by one that has ended, or
+  without one. A new host has seen none, so its `setup` gives it the least serial by a road outside the channel. A
+  host whose clock is set back takes an ended head. A channel without a head has no such bound: a host refuses only
+  what is older than its own release, and a new host, or a join behind a leave, takes any signed description.
+- **The head is signed by the key that signs the releases,** and by it alone the publisher says which host takes
+  what. `advance` runs by a timer, so the key lies open to the login that runs it. The publisher signs from its own
+  copy of the last head, and never on top of what the channel shows where that is older.
+- **A release moves on by the hosts' own reports, which nobody signs.** Every host can write the report of each
+  other one. So one bad host can vouch for a bad release at every stage, or stop a good one. It can sign none and
+  put none in the channel. The first stage is a host that the publisher names. The stages bound the reach of a
+  mistake. They are no defense against the holder of the key, or against a host that lies.
 - **`hosts/` and `revisions/` in the channel are unsigned.** The first is what each host reports, with the last
   words of a failed check. The second is each revision that a campaign made, whole, whether a hand or
   `revise_after_minutes` made it. Every reader of the channel reads both, so a campaign that revises lets its

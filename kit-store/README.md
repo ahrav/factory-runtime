@@ -50,14 +50,16 @@ days from the last need of it, however many there are, also behind a `leave`. En
 | `programs` | A launcher takes the program's place, and the campaign's own program moves to `PATH.own`. |
 | `links` | A link that leads to the whole tree in use. It moves in one step. |
 | `tree` | A directory that holds the release's files as its own, between the campaign's state. Such a join names no unit, program or link. The join makes it where the directory above it stands. |
+| `used` | The campaign's program that says whether ordinary jobs ran well on a release on trial. Its last line is the count of the jobs that ended well since the time in `SINCE`. Where a job failed by the release, it ends with another status than 0, and its last words are the reason. |
 | `ready` | The campaign's test of whether a lay would cut something in hand. While it fails, the lay waits, and each pass asks again. A wait of more than a day is a fault in `status`. |
 | `after` | The campaign's test behind each lay in `tree`. Its failure takes the lay back. |
 | `revise_after_minutes` | The campaign's changes in `tree` become its own revision once they have read the same this long. |
 | `renewed`, `renew` | Files that follow from the others, such as a list of digests, and the campaign's program that writes them anew. It runs in a tree that joins a release with the campaign's own changes, and `TREE` is the campaign's last revision. |
 
 A test runs in an empty directory with `TREE`, `CAMPAIGN` and `GENERATION` set, and the kit's checks
-have 45 seconds together. `ready` and `after` run in the campaign's directory with `TREE` and `GENERATION`
-set, for at most 30 and 120 seconds.
+have 45 seconds together. `ready`, `after` and `used` run in the campaign's directory with `TREE` and `GENERATION`
+set, for at most 30, 120 and 30 seconds. `used` runs at each pass while a release is on trial, also ahead of the
+first use, and prints 0 then.
 
 ## Ship a release
 
@@ -71,7 +73,54 @@ once a minute, so a host that was away takes the newest release when it returns.
 to the channel can put bytes there, and a host refuses what the key has not signed. The same tree again
 ships nothing. A later release keeps every check of the earlier ones.
 
-To take a release back, ship the earlier tree again. It becomes the next generation.
+To take a release back, ship the earlier tree again. It becomes the next generation. `stop` below takes back
+one that is still on trial.
+
+## A release goes from host to host
+
+A channel with a head takes no release to every host at once. The head is one signed text, `head.json`. It
+names for each kit the release that stands, the one on trial and the hosts that may take that one.
+
+```sh
+kit-store sign CHANNEL.json KEY editor kit-store          # once: the head; each kit stands at its newest release
+kit-store ship CHANNEL.json KEY editor v1 TREE reads,starts "commit 1a2b3c" --stages "host-a / host-b host-c / *"
+kit-store advance CHANNEL.json KEY                        # a timer calls this every five minutes
+kit-store stop CHANNEL.json KEY editor "it loses rows"    # takes the release on trial back by hand
+```
+
+A release takes the first stage at once. `*` is every host with the kit. A kit that more than one host has
+needs `--stages`. `advance` moves a release to the next stage once every host of the stages so far has used it in
+ordinary work, and `fleet` says what it waits for. A quiet host or one without a report of the last 20 minutes
+holds the stage. Behind the last stage the release stands: every other host takes it, and so does a new one.
+
+| What the host has | What counts as a use. `--uses N` asks for N of them, 5 by default |
+|---|---|
+| `used` in the join | what that program prints |
+| `units` | the last start of the unit, looked at once a pass, where it ended with success |
+| `programs` | a start that ended. Nothing says how it ended, so name `used` where that matters |
+| `tree` without `used` | nothing, so the release stays on trial until its successor or a `stop` |
+| the store's own program | a pass that ended well: 10 by default, with one release entered among them or two hours of passes, and no fault that began under it |
+
+One failure at one host stops the release: a refused check or contract, files that were not laid, a unit that
+ended badly, a start that fell back to the campaign's own program, a `used` that says so, or a program of the
+store that failed its first pass. The head then names the way back, and `fleet` the host and its reason. The hosts
+that took the release go back to the tree that they ran ahead of it, with what the campaign changed since. The
+other hosts see nothing of it. A kit's first release has nothing behind it, so its hosts keep it until the next one
+or a `leave`.
+
+A release that is shipped while another is on trial takes its place. The hosts that run the earlier one keep it
+until their stage comes.
+
+A head lasts for 72 hours, and `advance` signs it anew each hour. A host that has seen a head takes nothing without
+a valid one: it runs on with what it has, and `status` says why and since when. The publisher keeps a copy of its
+last head beside its key and goes on from that, whatever the channel shows. Keep the two together.
+
+`kit-store serial CHANNEL.json` prints the number of the head. As `"least"` in the `CHANNEL.json` of a new host it
+keeps an older head from that host.
+
+One release can go through the hosts of several channels. Each of these commands takes their files as one word,
+with a comma between them, and a stage names hosts of any of them. A channel without a head works without stages.
+An earlier build of the store reads no head. It takes each release behind its last stage, and it counts for no `*`.
 
 ## A kit whose programs work inside the campaign's directory
 
@@ -168,5 +217,6 @@ that pass fails, a second unit returns to the previous program and that build is
 start, so a campaign's sandbox shows this place read-only or not at all. `--top DIR` sets another place,
 whose last name is also the name of its units.
 
-`kit-store/rehearse.sh PROGRAM` takes the whole life of a store through a real login of systemd.
+`kit-store/rehearse.sh PROGRAM` takes the whole life of a store through a real login of systemd, and
+`kit-store/rehearse-stages.sh PROGRAM` a good and a bad release through five hosts.
 [The trust boundary](../docs/TRUST.md) says what a holder of the key or a writer of the channel can do.

@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 pub use clean::{clean, Cleaned, Keep};
-pub use start::{last_start, start, BrokenPipe, Start};
+pub use start::{last_start, start, starts, BrokenPipe, Start};
 
 const DEADLINE: Duration = Duration::from_secs(600);
 const PROBE: Duration = Duration::from_secs(45);

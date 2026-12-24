@@ -87,6 +87,9 @@ pub struct Record {
     /// release had it.
     #[serde(default)]
     own: BTreeMap<String, Option<Entry>>,
+    /// The tree that a stop brings back next, by its digest, with what is the campaign's own in it.
+    #[serde(default)]
+    next: Option<(String, BTreeMap<String, Option<Entry>>)>,
 }
 
 /// The acts of one lay, written ahead of the first of them. An interrupted one is undone whole.
@@ -432,21 +435,22 @@ pub fn list(paths: &[String]) -> String {
     }
 }
 
-/// Runs a test of the campaign in its directory. The return is how a failed one ended, with its last
-/// words. A test that does not start is an error.
+/// Runs a test of the campaign in its directory. The return is its last words, and with them how a failed one
+/// ended. A test that does not start is an error.
 fn ask(
     script: &Path,
     dir: &Path,
-    (tree, generation): (&Path, u64),
+    (tree, generation, since): (&Path, u64, &str),
     scratch: &Path,
     limit: Duration,
-) -> Res<Option<String>> {
+) -> Res<Result<String, String>> {
     let log = scratch.join("asked.log");
     let out = File::create(&log).at(log.display())?;
     let mut child = Command::new(script)
         .current_dir(dir)
         .env("GENERATION", generation.to_string())
         .env("TREE", tree)
+        .env("SINCE", since)
         .stdin(Stdio::null())
         .stdout(out.try_clone().at("log")?)
         .stderr(out)
@@ -476,14 +480,14 @@ fn ask(
     let _ = kill_process_group(group, Signal::KILL);
     let ended = child.wait().at(script.display())?;
     let status = stopped.unwrap_or_else(|| ended.to_string());
-    if status == "exit status: 0" {
-        return Ok(None);
-    }
     let said = tail(&log).unwrap_or_default();
     let said = String::from_utf8_lossy(&said);
     let last: Vec<_> = said.lines().collect();
     let last = last[last.len().saturating_sub(10)..].join("\n");
-    Ok(Some(format!("{status}: {last}")))
+    Ok(match status.as_str() {
+        "exit status: 0" => Ok(last),
+        _ => Err(format!("{status}: {last}")),
+    })
 }
 
 fn tail(path: &Path) -> std::io::Result<Vec<u8>> {
@@ -635,7 +639,7 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
     let checks = top.checks(&join.campaign, &join.kit);
     if join.ready.is_some() && !steps.is_empty() {
         let ready = checks.join("ready");
-        if let Some(why) = ask(&ready, dir, (tree, generation), &top.scratch(), READY)? {
+        if let Err(why) = ask(&ready, dir, (tree, generation, ""), &top.scratch(), READY)? {
             return Ok(Lay::Waits(why));
         }
     }
@@ -652,7 +656,7 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
         steps: steps.clone(),
     };
     files::save(&places.journal, &journal)?;
-    let laid = (|| {
+    let laid = (|| -> Res<Option<String>> {
         for step in &steps {
             if let Some(Entry(_, program)) = &step.to {
                 let (from, path) = (tree.join(&step.path), &step.path);
@@ -672,9 +676,10 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
                 None => spot.kind(spot.name) == Err(Errno::NOENT),
                 from => spot.seen() == *from,
             };
-            // What has arrived since the first look is the campaign's, and the lay goes back.
+            // What has arrived since the first look is the campaign's, and the lay goes back. It says nothing on
+            // the release, so the next pass tries again.
             if !as_seen {
-                return Err(format!("{path} changed during the lay"));
+                return Ok(Some(format!("{path} changed during the lay")));
             }
             if step.vacant {
                 spot.rename(spot.name, &aside(path, digest)).at(path)?;
@@ -688,7 +693,7 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
         settle(dir, &steps)?;
         if join.after.is_some() && !steps.is_empty() {
             let after = checks.join("after");
-            if let Some(why) = ask(&after, dir, (tree, generation), &top.scratch(), AFTER)? {
+            if let Err(why) = ask(&after, dir, (tree, generation, ""), &top.scratch(), AFTER)? {
                 return Err(format!(
                     "the campaign's test behind the lay ended with {why}"
                 ));
@@ -697,15 +702,17 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
         // A job can go on in a directory that gave way. The file it wrote there takes the lay back.
         for step in steps.iter().filter(|step| step.vacant) {
             let path = &step.path;
-            Spot::of(dir, path, false)
-                .and_then(|spot| vacant(&spot.held, &aside(path, digest), false))
-                .map_err(|_| format!("a file has arrived in {path}"))?;
+            let left = Spot::of(dir, path, false)
+                .and_then(|spot| vacant(&spot.held, &aside(path, digest), false));
+            if left.is_err() {
+                return Ok(Some(format!("a file has arrived in {path}")));
+            }
         }
-        Ok(())
+        Ok(None)
     })();
-    if let Err(why) = laid {
+    if !matches!(laid, Ok(None)) {
         undo(dir, &places)?;
-        return Err(why);
+        return laid.map(|why| Lay::Waits(why.unwrap_or_default()));
     }
     // A change that this release leaves as it was goes on resting.
     let changed_at = if kept == held.changed {
@@ -727,6 +734,9 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
         }
         own.retain(|path, before| before.as_ref() != new.get(path));
     }
+    if let Some((_, noted)) = held.next.filter(|(next, _)| next == digest) {
+        own = noted;
+    }
     let record = Record {
         generation,
         digest: digest.to_owned(),
@@ -735,10 +745,28 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
         changed_at,
         refusal: None,
         own,
+        next: None,
     };
     files::save(&places.record, &record)?;
     finish(dir, &places, &journal)?;
     Ok(Lay::Done)
+}
+
+/// Notes what of TREE, which a stop brings back, is the campaign's own beside RELEASE. Its lay takes that over.
+pub fn note(top: &Top, join: &Join, release: &Path, tree: &Path, digest: &str) -> Res<()> {
+    let places = places(top, join);
+    let Some(mut held) = files::optional::<Record>(&places.record)? else {
+        return Ok(());
+    };
+    let (mut was, mut now) = (BTreeMap::new(), BTreeMap::new());
+    walk(release, "", &mut was)?;
+    walk(tree, "", &mut now)?;
+    let paths: BTreeSet<_> = was.keys().chain(now.keys()).collect();
+    let own = (paths.into_iter())
+        .filter(|path| was.get(*path) != now.get(*path))
+        .map(|path| (path.clone(), was.get(path).cloned()));
+    held.next = Some((digest.to_owned(), own.collect()));
+    files::save(&places.record, &held)
 }
 
 /// Joins into TREE, a release, the changes of the campaign's own revision that stands at NOW and that
@@ -839,11 +867,26 @@ pub fn carry(
     }
     if join.renew.is_some() {
         let renew = top.checks(&join.campaign, &join.kit).join("renew");
-        if let Some(why) = ask(&renew, tree, (now, 0), &top.scratch(), AFTER)? {
+        if let Err(why) = ask(&renew, tree, (now, 0, ""), &top.scratch(), AFTER)? {
             return Err(format!("the campaign's `renew` ended with {why}"));
         }
     }
     Ok(Ok(true))
+}
+
+/// The campaign's own count of the jobs that ended well since SINCE on the release in use, in the words of its
+/// program `used`, or how that program ended.
+pub fn used(
+    top: &Top,
+    join: &Join,
+    tree: &Path,
+    generation: u64,
+    since: &str,
+) -> Res<Result<String, String>> {
+    let used = top.checks(&join.campaign, &join.kit).join("used");
+    let scratch = top.scratch();
+    let dir = join.tree.as_deref().unwrap_or(&scratch);
+    ask(&used, dir, (tree, generation, since), &scratch, READY)
 }
 
 /// Notes a lay that did not happen, with its first time and its count.
