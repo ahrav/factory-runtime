@@ -30,3 +30,6 @@ shows another risk.
 - For a critical check the pull request's body shows that a plausible broken
   implementation fails it.
 - A measured figure enters the pull request's body as text.
+- Under "A declared break of replay" a body that changes
+  `tests/replay_walk/kept` names the kinds that its line declares and the
+  histories they touch.
