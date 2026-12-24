@@ -27,6 +27,9 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_COMMON_DIR G
 # the command is called by a relative path, into a directory of that name under one of its
 # parts.
 unset CDPATH
+# A caller's options of tar would filter what the archive's and the earlier commit's
+# extractions lay.
+unset TAR_OPTIONS
 
 # The pins. docs/VERSIONS.md names each one; the toolchain's pin is in rust-toolchain.toml and the
 # SDK's in Cargo.lock.
