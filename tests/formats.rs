@@ -2894,6 +2894,33 @@ fn a_holders_file_at_the_bound_reads_and_one_a_byte_above_it_is_refused() {
     );
 }
 
+/// A named pipe with no writer at the holders file's path is refused with the path named, inside the
+/// 10 seconds that the case waits, and a link to a holders file reads as the file does. Rejects an
+/// open that waits for a writer, under which the worker never starts, and one that follows no link
+/// (pull request 48, the third round's C59).
+#[test]
+fn a_holders_path_with_a_pipe_is_refused_at_once_and_a_link_to_a_file_reads() {
+    let dir = TempDir::new();
+    let [pipe, link] = ["pipe.json", "link.json"].map(|name| dir.path().join(name));
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.expect("run mkfifo").success());
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let asked = pipe.clone();
+    std::thread::spawn(move || sender.send(Holders::read(&asked)));
+    let told = receiver.recv_timeout(std::time::Duration::from_secs(10));
+    let error = told
+        .expect("the reader waits for no writer")
+        .expect_err("a pipe");
+    let line = format!(
+        "{}: expected a regular file, or a link to one",
+        pipe.display()
+    );
+    assert_eq!(error.to_string(), line);
+    std::os::unix::fs::symlink(dir.write("holders.json", HOLDERS), &link).expect("link the file");
+    let holders = Holders::read(&link).expect("a link to a holders file reads");
+    assert!(holders.holding("reports", "weekly-board").is_some());
+}
+
 /// A key of a limits' file with its limits.
 type Keyed = ((&'static str, &'static str), Limit);
 

@@ -963,6 +963,8 @@ field's name, an entry's field by its place, `holders[<n>].<field>`:
 Each name is an id, the successor differs from the owner, and an address stands at most once.
 The file holds at most 1,048,576 bytes, a working value: the worker reads no further than one byte
 above it, and refuses a longer file with the file and that bound named.
+It refuses at once a path that leads to no regular file, as to a named pipe, and follows a link to
+one.
 The worker reads the file once, at its start: a change of the file takes effect at each worker's
 next start, and a file it cannot read by these rules ends the worker above status 0 at its
 start, ahead of its first task. The resolution runs on whichever worker of the namespace takes

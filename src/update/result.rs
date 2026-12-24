@@ -167,7 +167,7 @@ fn no_result_name(path: &Path) -> FormatError {
 
 /// Opens `path` for a read, a link followed, with no wait on a writer where it is a FIFO, and
 /// refuses a handle that is no regular file.
-fn open_regular(path: &Path) -> io::Result<File> {
+pub(super) fn open_regular(path: &Path) -> io::Result<File> {
     use rustix::fs::{Mode, OFlags};
     let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC;
     let file = File::from(rustix::fs::open(path, flags, Mode::empty())?);
