@@ -81,7 +81,7 @@ fn each_moved_pin_fails_step_1_with_the_pin_named() {
         (
             "postgres-prefix",
             "check.sh",
-            "POSTGRES_MAJOR=17",
+            "POSTGRES_MAJOR=19",
             "POSTGRES_MAJOR=1".into(),
             "the pin `postgresql 1` is not in",
         ),
