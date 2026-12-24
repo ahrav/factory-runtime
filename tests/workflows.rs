@@ -137,7 +137,10 @@ fn merge_with(
     // A child writes the program, so no process of this test holds it open where it starts.
     let gh = r#"case "$*" in
 *check-runs*) cat "$ANSWERS/runs" ;;
-*/status*) cat "$ANSWERS/statuses" ;;
+*/statuses*)
+    cat "$ANSWERS/statuses"
+    ! grep -q unread "$ANSWERS/statuses" || exit 1
+    ;;
 "pr view"*) cat "$ANSWERS/pull" ;;
 "pr merge"*)
     echo "$*" >"$ANSWERS/merged"
@@ -209,16 +212,13 @@ fn runs(runs: &[(&str, &str)]) -> String {
     )
 }
 
+/// The host's answer on the statuses of one context, given oldest first and listed newest first.
 fn statuses(states: &[&str]) -> String {
-    let each: Vec<_> = states
-        .iter()
-        .map(|state| format!(r#"{{"context":"hold","state":"{state}"}}"#))
+    let each = states.iter().enumerate().rev();
+    let each: Vec<_> = each
+        .map(|(id, state)| format!(r#"{{"id":{id},"context":"hold","state":"{state}"}}"#))
         .collect();
-    format!(
-        r#"[{{"total_count":{},"statuses":[{}]}}]"#,
-        each.len(),
-        each.join(",")
-    )
+    format!("[[{}]]", each.join(","))
 }
 
 #[test]
@@ -232,7 +232,7 @@ fn a_head_with_every_check_green_is_merged_at_that_head() {
         ][..],
         &[("checks", "cancelled"), ("checks", "success")],
     ] {
-        let (passed, said, merged) = merge(&open, &runs(green), &statuses(&["success"]));
+        let (passed, said, merged) = merge(&open, &runs(green), &statuses(&["pending", "success"]));
         assert!(passed, "{said}");
         let merged = merged.expect("a merge");
         assert!(
@@ -315,14 +315,20 @@ fn no_other_head_is_merged() {
         (
             &open,
             green.clone(),
-            &statuses(&["pending"]),
+            &statuses(&["success", "pending"]),
             "the status hold is pending",
         ),
         (
             &open,
             green.clone(),
-            &statuses(&["success", "failure"]),
-            "the status hold is failure",
+            &String::from("unread"),
+            "the list of checks was not read",
+        ),
+        (
+            &open,
+            green.clone(),
+            &statuses(&["failure", "success"]),
+            "the status hold was failure",
         ),
         (
             &open,

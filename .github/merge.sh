@@ -21,27 +21,33 @@ refuse() {
 number=${1:?usage: merge.sh NUMBER}
 
 # What keeps the commit $1 from being green, on one line, and nothing where it is green. Each answer
-# is a list of pages. The count that the host names tells whether all of it was read.
+# is a list of pages. The count that the host names with the runs tells whether all were read.
 red() {
-    local said
-    said=$(jq -rn --slurpfile runs <(gh api --paginate --slurp \
-        "repos/$repo/commits/$1/check-runs?filter=all&per_page=100") \
-        --slurpfile statuses <(gh api --paginate --slurp \
-            "repos/$repo/commits/$1/status?per_page=100") '
+    local runs statuses said
+    local at=repos/$repo/commits/$1
+    if ! runs=$(gh api --paginate --slurp "$at/check-runs?filter=all&per_page=100") ||
+        ! statuses=$(gh api --paginate --slurp "$at/statuses?per_page=100"); then
+        echo "the list of checks was not read"
+        return
+    fi
+    said=$(jq -rn --slurpfile runs <(echo "$runs") --slurpfile statuses <(echo "$statuses") '
         ($runs | first) as $runs | ($statuses | first) as $statuses |
         def whole(list): length > 0 and .[0].total_count == (map(list | length) | add);
         def failed: IN("failure", "timed_out", "startup_failure", "action_required");
         [$runs[].check_runs[]] as $all |
         ($all | group_by([.app.id, .name]) | map(max_by(.id))) as $last |
-        if ($runs | whole(.check_runs)) and ($statuses | whole(.statuses)) | not
+        [$statuses[][]] as $told |
+        if ($runs | whole(.check_runs)) and ($statuses | length > 0) | not
         then "the list of checks was not read whole" else empty end,
         ($all[] | select(.conclusion | failed) | "\(.name) ended with \(.conclusion)"),
         ($all[] | select(.status != "completed") | "\(.name) is \(.status)"),
         ($last[] | select(.status == "completed") |
             select(.conclusion | failed or IN("success", "neutral", "skipped") | not) |
             "\(.name) ended with \(.conclusion)"),
-        ($statuses[].statuses[] | select(.state != "success") |
-            "the status \(.context) is \(.state)"),
+        ($told[] | select(.state | IN("failure", "error")) |
+            "the status \(.context) was \(.state)"),
+        ($told | group_by(.context) | map(max_by(.id))[] | select(.state == "pending") |
+            "the status \(.context) is pending"),
         if any($last[]; .name == "checks" and .app.slug == "github-actions" and
             .conclusion == "success")
         then empty else "no run of checks has passed" end') || {
