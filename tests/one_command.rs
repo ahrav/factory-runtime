@@ -32,8 +32,9 @@ const FILES: [&str; 6] = [
     "stack/dynamic.yaml",
 ];
 
-/// The README's count of the command's ports; the frontend's is the second of them.
-const PORTS: u16 = 10;
+/// The README's count of the command's ports: ten of the stack, the frontend's the second of them,
+/// and nine that the tests are handed, which the word `stack` leaves out.
+const PORTS: u16 = 19;
 
 /// A working value: how long a run of the command on the stand-ins may take, where it takes
 /// about a second on a quiet host, and the cases of `QUICK` take about 2 s more of the stop's
@@ -246,6 +247,9 @@ case "$name $*" in
     # a file of its own in its temporary directory.
     echo "handed $FACTORY_RUNTIME_SERVER_PID $FACTORY_RUNTIME_CLUSTER $TMPDIR, where the server" \
         "is $(cat "$STAND_IN_WORLD/server.pid")" >>"$STAND_IN_WORLD/calls"
+    echo "for a server $FACTORY_RUNTIME_SERVER_PROGRAMS $FACTORY_RUNTIME_SERVER_PORTS" \
+        "$STACK_POSTGRES_PORT $STACK_POSTGRES_USER ${#STACK_POSTGRES_PASSWORD}" \
+        >>"$STAND_IN_WORLD/calls"
     : >"$TMPDIR/a-file-of-the-command"
     # In the case mount it leaves a file system mounted below that directory, with a file in it.
     [ "$STAND_IN_CASE" != mount ] ||
@@ -572,11 +576,11 @@ fn ends_within(child: &mut Child, limit: Duration) -> Option<ExitStatus> {
 
 /// A block of ports that are free on the loopback address, below the range that the kernel gives
 /// to outgoing connections, and the listener that holds the block: it listens on the port
-/// behind the block's ten, which the command does not read, so a second process of these tests
+/// behind the block's nineteen, which the command does not read, so a second process of these tests
 /// finds the block held and takes another. Each process starts at a block of its own count.
 fn free_base() -> (u16, TcpListener) {
-    /// The blocks, of ten ports and the holder's each, end under the README's last base.
-    const BLOCKS: u32 = 1000;
+    /// The blocks, of nineteen ports and the holder's each, end under the README's last base.
+    const BLOCKS: u32 = 600;
     static NEXT: AtomicU16 = AtomicU16::new(0);
     loop {
         let next = u32::from(NEXT.fetch_add(1, Ordering::Relaxed));
@@ -1062,8 +1066,8 @@ fn lay(world: &mut World, case: &str) {
             fs::write(&shadow, read).expect("the world's read");
             world.vars.push(("BASH_ENV", shadow.into()));
         }
-        "high-base" => world.base = 32759,
-        "top-base" => world.base = 32758,
+        "high-base" => world.base = 32750,
+        "top-base" => world.base = 32749,
         "fifo" => {
             let versions = world.dir.join("tree/docs/VERSIONS.md");
             fs::remove_file(&versions).expect("the copy of docs/VERSIONS.md");
@@ -1775,7 +1779,7 @@ fn each_failing_step_ends_above_0_with_its_line_last_and_leaves_nothing() {
         ("outage", 101, "the outage's case failed", true, 1),
         ("major", 1, "initdb is of PostgreSQL 18, where the pin is 19", false, 1),
         ("extension", 1, "btree_gin is not installed under SHARE", false, 1),
-        ("port", 1, "the port PORT is taken; name the first of 10 free ports in FACTORY_RUNTIME_PORT_BASE", false, 1),
+        ("port", 1, "the port PORT is taken; name the first of 19 free ports in FACTORY_RUNTIME_PORT_BASE", false, 1),
         ("fetched", 1, "is not at its pinned sha256", false, 0),
         ("archive", 1, "is not at its pinned sha256; it is removed", false, 0),
         ("replay-base", 1, "FACTORY_RUNTIME_REPLAY_BASE is set, and the tree is the top level of no repository", false, 1),
@@ -2013,7 +2017,8 @@ fn ignored(signal: i32) -> bool {
 /// INT's world sets, one that skips the prerequisites or registers no namespace, one that leaves
 /// the stack
 /// behind a signal, one that ignores one of the three while it serves, a README whose script names
-/// another server than the line, and a line whose port is not the frontend's at the command's
+/// another server than the line, a run that asks for the nine ports of the tests, the first of
+/// which is held here, and a line whose port is not the frontend's at the command's
 /// default port base.
 #[test]
 fn the_word_stack_serves_the_stack_alone_until_a_signal_and_leaves_nothing() {
@@ -2044,10 +2049,11 @@ fn the_word_stack_serves_the_stack_alone_until_a_signal_and_leaves_nothing() {
             println!("this process ignores {signal}, and so would the command: left out");
             continue;
         }
+        let mut world = world(&format!("stack-{signal}"));
+        let _held = TcpListener::bind(("127.0.0.1", world.base + 10)).expect("a free port");
         // A repository with an earlier commit, which the word builds no program of, also where the
         // variable names it, as in the last of the three; the second's names no commit, and the
         // word reads none.
-        let mut world = world(&format!("stack-{signal}"));
         let commits = format!("HEAD^1 {FIRST_PARENT}\n");
         fs::write(world.dir.join("commits"), commits).expect("the commits");
         if let Some(base) = base {
@@ -2150,7 +2156,7 @@ fn the_word_stack_ends_above_0_where_a_step_fails_and_leaves_nothing() {
 // repair ends, and each repair's cases run in a test of their own, so that one can be run alone.
 
 /// The server keeps each membership port in a column of PostgreSQL's smallint, so without the
-/// limit a base whose tenth port is 32768 would pass on the stand-ins and fail at the server on
+/// limit a base whose last port is 32768 would pass on the stand-ins and fail at the server on
 /// the real stack; the port check refuses it. The base below it, the last of the README's range,
 /// passes the limit and reaches the listeners, where the test holds one of its ports.
 #[test]
@@ -2159,13 +2165,13 @@ fn a_port_base_whose_last_port_is_above_32767_is_refused_at_the_port_check() {
         "high-base",
         &run("high-base", false),
         1,
-        "its 10 ports outside 1024 to 32767, the limit of the server's membership ports: 32759",
+        "its 19 ports outside 1024 to 32767, the limit of the server's membership ports: 32750",
         false,
         1,
     );
     let top = run("top-base", false);
     let line =
-        "the port PORT is taken; name the first of 10 free ports in FACTORY_RUNTIME_PORT_BASE";
+        "the port PORT is taken; name the first of 19 free ports in FACTORY_RUNTIME_PORT_BASE";
     ends_on("top-base", &top, 1, line, false, 1);
 }
 
@@ -2646,7 +2652,10 @@ fn last_line(run: &Run) -> &str {
 
 /// Given a command, the script runs it on the stack in the place of the ignored tests, with
 /// the address and the namespace they get, the server's process id, the cluster's directory and
-/// the scratch directory as its temporary directory, and its status is the script's. Rejects a
+/// the scratch directory as its temporary directory, and what a case needs for a server of its
+/// own: the directory of the archive's two programs, the first of the nine ports behind the
+/// stack's ten, and the cluster's port, user and password, here by its 48 hex digits' count. Its
+/// status is the script's. Rejects a
 /// seam that runs the ignored tests as well, one that hands the command another process id or
 /// directory, one that leaves the command the caller's temporary directory, where the file
 /// it leaves would stay, and one that builds an earlier commit where the variable names none.
@@ -2678,6 +2687,12 @@ fn a_command_given_runs_on_the_stack_in_the_place_of_the_ignored_tests_and_leave
     let server = handed.last().expect("the server's process id");
     let expected = format!("handed {server} {cluster} {scratch}, where the server is {server}");
     assert_eq!(line("handed "), expected);
+    let own = format!(
+        "for a server {scratch} {} {} check 48",
+        run.base + 10,
+        run.base
+    );
+    assert_eq!(line("for a server "), own);
     left_nothing("a command given", &run, 1);
 }
 
