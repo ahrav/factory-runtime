@@ -18,6 +18,15 @@ Cargo's bench profile, which takes the release profile's settings, with the bina
 The command needs the prerequisites of `./check.sh` and nothing more, and it ends above status
 0 where a run has no line, with no figure printed.
 
+Ahead of its first run the command takes the steps of `./check.sh` up to the stack: the pins, the
+prerequisites and the ports, the three plain checks in the head's tree, which build it where it is
+not built and run its plain tests, and the stack's start. Then cargo builds the bench target. A
+comparison builds the base's tree ahead of them all. A tree that fails a check measures nothing.
+The runs follow one by one, each over one window, with its warm update ahead of the window and the
+wait for its results behind it: at the values below a report of `load` or of `idle` holds 5 windows
+of 60 seconds, a report of `recovery` 5 windows of 10 seconds, and a comparison the windows of both
+arms, 10.
+
 The harness runs in the tree it was built in. Where cargo names another tree, or another program of
 the worker, at the report's run than the build held, as in a tree copied with its build directory,
 the command prints both values, says to build the harness anew, starts no run and ends at status 1;
@@ -365,9 +374,6 @@ completions a second fall under 0.9 of the rate or the queue delay's p95 passes 
   documents, tests or decision files alone owes none. A change of the example is compared with
   `--examples-differ`. One that changes the workload's identifier says so in the comparison's place,
   since the command refuses it. A release publishes its own.
-- Every `./bench.sh` runs the prerequisites and the three plain checks of `./check.sh` in the head's
-  tree ahead of the workload, so a tree that fails one of them measures nothing. A comparison is two
-  release builds, those checks and the runs of both arms.
 - A change of what the harness calls or reads changes the harness in the same pull request.
 - `./check.sh` with no argument runs the workload's cases on the stack among the ignored tests and
   prints no report. The short form, 5 updates at once on one worker through the harness's code,

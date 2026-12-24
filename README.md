@@ -1720,10 +1720,12 @@ prints one report over 5 runs:
 
 `./bench.sh --scenario idle` and `./bench.sh --scenario recovery` measure the idle cost and the
 recovery time, and `./bench.sh --against REVISION` compares the tree with the commit REVISION
-names. It needs the prerequisites of `./check.sh`. A comparison lays its commit's tree with a
-release build of it under `bench/<commit>/` of the cache directory, and keeps there the trees of
-the 3 commits compared against last, and an older one while another comparison runs; removing
-`bench/` clears them, and the next comparison lays and builds its own again.
+names. It needs the prerequisites of `./check.sh`. It runs the three checks of `./check.sh` ahead
+of the workload, and a report of the default workload holds 5 runs and a comparison 10. A
+comparison lays its commit's tree with a release build of it under `bench/<commit>/` of the cache
+directory, and keeps there the trees of the 3 commits compared against last, and an older one while
+another comparison runs; removing `bench/` clears them, and the next comparison lays and builds its
+own again.
 
 ## Public text
 
