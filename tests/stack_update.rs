@@ -2234,26 +2234,38 @@ fn worker_in(
 }
 
 /// A number whose start reads otherwise behind the lookup's look at its process than ahead of it
-/// names no worker, and one of one start names it; rejects a lookup that reads the start once.
+/// names no worker, one of one start names it, and one whose process ends at the first read
+/// names none; rejects a lookup that reads the start once, or first reads it behind its look.
 #[test]
 fn a_number_whose_start_changes_during_the_lookup_names_no_worker() {
     let dir = TempDir::new();
     let demo = &dir.path().canonicalize().expect("the copy's path");
-    dir.write("worker", "read line\n");
+    dir.write("worker", "echo\nread line\n");
     let mut shell = Command::new("sh");
     shell.arg("worker").current_dir(demo).stdin(Stdio::piped());
-    let mut worker = shell.spawn().expect("sh runs");
+    let mut worker = shell.stdout(Stdio::piped()).spawn().expect("sh runs");
     let pid = Pid::from_child(&worker);
+    // The shell prints behind its exec alone, so its command line stands for every lookup.
+    let mut output = worker.stdout.take().expect("its output");
+    let printed = std::io::Read::read_exact(&mut output, &mut [0]);
     let mut reads = 0;
     let changed = worker_in(demo, |asked| {
         reads += u32::from(asked == pid);
         Some(reads.to_string())
     });
     let stood = worker_in(demo, |_| Some("7".to_owned()));
+    let ended = worker_in(demo, |asked| {
+        if asked == pid {
+            let _ = worker.kill().and_then(|()| worker.wait());
+        }
+        Some("7".to_owned())
+    });
     let _ = worker.kill();
     let _ = worker.wait();
+    printed.expect("the shell's line");
     assert_eq!(changed, None, "a number of two starts named a worker");
     assert_eq!(stood, Some((pid, "7".to_owned())));
+    assert_eq!(ended, None, "a process ended at the first read was named");
 }
 
 /// A number that names a process of another start is sent nothing; rejects a stop by number.
