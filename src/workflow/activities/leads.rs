@@ -103,12 +103,13 @@ async fn reported(
 /// stands with these bytes counts as laid. It makes each directory that does not stand, from the
 /// top, and syncs the one above it behind each, so a try that ended left at most the name of the
 /// deepest one that stands unsynced; it syncs the directory above that one first. The entries
-/// takes the modes that the worker's umask leaves.
+/// take the modes that the worker's umask leaves.
 ///
 /// A directory above the deepest one that the worker may not open is one it cannot sync, and is
-/// passed over there, since a factory can lay `instructions` in such a one itself. A directory
-/// that the laying made and whose name it could not sync is taken away again, so a try behind a
-/// failed one does not take it for the factory's; behind a killed worker it can.
+/// passed over there, since a factory can lay `instructions` in such a one itself. The laying makes
+/// none in such a one: it syncs the one above ahead of each making as well, and a refusal ends the
+/// try. It takes none away, since another laying can have read it as standing, and where that one
+/// went it makes no level above the one at hand again.
 ///
 /// The layings of one lead, also those of two runs, take turns under a lock of `leads/<k>`, and an
 /// ask that finds `retire.md` there in its turn is refused, so none comes behind its retirement.
@@ -128,8 +129,10 @@ fn laid(file: &Path, text: &str) -> Result<(), FormatError> {
     }
     let missing: Vec<&Path> = own.ancestors().take_while(|dir| *dir != stood).collect();
     for dir in missing.into_iter().rev() {
-        fs::create_dir_all(dir).map_err(|e| FormatError::io(dir, e))?;
-        synced(dir).inspect_err(|_| drop(fs::remove_dir(dir)))?;
+        synced(dir)?;
+        let made = fs::create_dir(dir);
+        made.or_else(|e| dir.is_dir().then_some(()).ok_or(FormatError::io(dir, e)))?;
+        synced(dir)?;
     }
     let turn = fs::File::open(own).and_then(|dir| dir.lock().map(|()| dir));
     let _turn = turn.map_err(|e| FormatError::io(own, e))?;
@@ -142,6 +145,7 @@ fn laid(file: &Path, text: &str) -> Result<(), FormatError> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::order::Fixture;
     use super::*;
     use crate::update::recorder;
     use futures::future::{pending, ready};
@@ -179,9 +183,7 @@ mod tests {
     /// loss of power can take.
     #[test]
     fn an_instruction_is_laid_once_under_directories_that_the_laying_makes() {
-        let top =
-            std::env::temp_dir().join(format!("factory-runtime-leads-{}", std::process::id()));
-        fs::create_dir(&top).unwrap();
+        let top = &Fixture::new("leads").0;
         let file = top.join("for-leads/leads/1/ask.md");
         let read = || fs::read_to_string(&file).unwrap();
         recorder::start(None, Some(&file));
@@ -191,7 +193,6 @@ mod tests {
         let first = (read(), laid(&file, "ask\n").is_ok());
         let other = laid(&file, "another\n");
         let stood = read();
-        fs::remove_dir_all(&top).unwrap();
         assert_eq!(first, ("ask\n".to_owned(), true));
         assert!(
             matches!(other, Err(FormatError::Stands { .. })),
@@ -211,9 +212,7 @@ mod tests {
     /// and a look for `retire.md` ahead of the turn.
     #[test]
     fn an_ask_is_not_laid_behind_its_leads_retirement() {
-        let top =
-            std::env::temp_dir().join(format!("factory-runtime-order-{}", std::process::id()));
-        fs::create_dir(&top).unwrap();
+        let top = &Fixture::new("lead-order").0;
         let of = |lead: u8, name: &str| top.join(format!("leads/{lead}/{name}"));
         for (lead, names) in [(1, ["ask.md", "retire.md"]), (2, ["retire.md", "ask.md"])] {
             let ends = names.map(|name| laid(&of(lead, name), "text\n").is_ok());
@@ -236,25 +235,34 @@ mod tests {
             }
         }
         let laid = [1, 2, 3].map(|lead| of(lead, "ask.md").exists());
-        fs::remove_dir_all(&top).unwrap();
         assert_eq!(laid, [true, false, false]);
     }
 
     /// An `instructions` that the factory laid in a directory that the worker may enter and not
     /// list takes the instruction. Rejects a laying that fails at every try since it cannot open
-    /// that directory for a sync, though it made no name in it.
+    /// that directory for a sync, though it made no name in it. With no `instructions` there the
+    /// try ends with the refusal, and the directory's time of change stands at the 0 set ahead of
+    /// it. Rejects a laying that makes a name there and takes it away, or is killed ahead of that.
     #[test]
     fn an_instruction_is_laid_below_a_directory_that_cannot_be_opened() {
         use std::os::unix::fs::PermissionsExt;
-        let top =
-            std::env::temp_dir().join(format!("factory-runtime-closed-{}", std::process::id()));
-        fs::create_dir_all(top.join("for-leads")).unwrap();
-        let mode = |mode| fs::set_permissions(&top, fs::Permissions::from_mode(mode)).unwrap();
+        let top = &Fixture::new("lead-closed").0;
+        fs::create_dir(top.join("for-leads")).unwrap();
+        let mode = |mode| fs::set_permissions(top, fs::Permissions::from_mode(mode)).unwrap();
+        let zero = std::time::UNIX_EPOCH;
+        fs::File::open(top).unwrap().set_modified(zero).unwrap();
         mode(0o311);
-        let first = laid(&top.join("for-leads/leads/1/ask.md"), "ask\n");
+        let opens = fs::File::open(top).is_ok();
+        let ends = ["for-leads", "none"].map(|at| laid(&top.join(at).join("leads/1/ask.md"), ""));
         mode(0o755);
-        fs::remove_dir_all(&top).unwrap();
-        assert!(first.is_ok(), "{first:?}");
+        if opens {
+            return eprintln!("a directory at mode 311 opens for this user: case passed over");
+        }
+        let [Ok(()), Err(FormatError::Io { path, source })] = &ends else {
+            panic!("{ends:?}")
+        };
+        assert_eq!((path, source.kind()), (top, ErrorKind::PermissionDenied));
+        assert_eq!(fs::metadata(top).unwrap().modified().unwrap(), zero);
     }
 
     /// A try behind a worker that was killed between making a directory and the sync of its name:
@@ -264,15 +272,13 @@ mod tests {
     /// one it makes, so a loss of power takes `leads` with the instruction that was laid in it.
     #[test]
     fn a_try_syncs_the_name_of_the_deepest_directory_that_stood() {
-        let top =
-            std::env::temp_dir().join(format!("factory-runtime-stood-{}", std::process::id()));
+        let top = &Fixture::new("lead-stood").0;
         fs::create_dir_all(top.join("for-leads/leads")).unwrap();
         let file = top.join("for-leads/leads/1/ask.md");
         recorder::start(None, Some(&file));
         let first = laid(&file, "ask\n");
         let ahead = recorder::take().into_iter().filter(|call| !call.stands);
         let synced: Vec<PathBuf> = ahead.map(|call| call.path).collect();
-        fs::remove_dir_all(&top).unwrap();
         first.unwrap();
         assert!(synced.contains(&top.join("for-leads")), "{synced:?}");
     }
@@ -280,19 +286,18 @@ mod tests {
     /// A try whose sync fails, each one in turn, and then a try that passes: each directory that
     /// holds a name which either try made was synced by one of them. Rejects a second try that
     /// takes a directory which the first one made and did not sync for one that stood, as one that
-    /// reads the deepest standing directory and syncs up to it does.
+    /// reads the deepest standing directory and syncs up to it does. The failed try leaves what it
+    /// made, counted by hand from the two syncs around each making. Rejects one that takes it away.
     #[test]
     fn a_second_try_syncs_the_names_that_a_failed_one_left() {
-        let temp = std::env::temp_dir();
         for failed in 0.. {
-            let top = temp.join(format!(
-                "factory-runtime-again-{}-{failed}",
-                std::process::id()
-            ));
-            fs::create_dir(&top).unwrap();
+            let top = &Fixture::new("lead-again").0;
             let file = top.join("for-leads/leads/1/ask.md");
             recorder::start(Some(failed), None);
             let first = laid(&file, "ask\n");
+            let made = file.ancestors().skip(1).take(3);
+            let left = made.filter(|dir| dir.is_dir()).count();
+            assert_eq!(left, *[0, 0, 1, 1, 2, 2].get(failed).unwrap_or(&3));
             let mut synced = recorder::take();
             synced.truncate(failed);
             recorder::start(None, Some(&file));
@@ -300,7 +305,6 @@ mod tests {
             let own = file.parent().unwrap();
             let ahead = |call: &recorder::Call| !call.stands || call.path == own;
             synced.extend(recorder::take().into_iter().filter(ahead));
-            fs::remove_dir_all(&top).unwrap();
             second.unwrap();
             for holds in ["", "for-leads", "for-leads/leads", "for-leads/leads/1"] {
                 let holds = top.join(holds);
@@ -311,6 +315,29 @@ mod tests {
                 assert!(failed > 3, "{failed} syncs");
                 return;
             }
+        }
+    }
+
+    /// Another laying makes `for-leads` ahead of this one's making, or it goes behind that, each at
+    /// a sync of the directory above the next making. The one that came is taken, and stays where
+    /// the sync behind it fails; behind the one that went the try ends. Rejects a laying that fails
+    /// over a directory that came or takes it away, one that syncs only behind a making, and one
+    /// that makes the levels above again, the topmost with no sync of its name.
+    #[test]
+    fn a_directory_that_comes_is_taken_and_one_that_goes_is_not_made_again() {
+        for (at, fail) in [(1, None), (1, Some(2)), (3, None)] {
+            let top = &Fixture::new("lead-comes").0;
+            let (other, comes) = (top.join("for-leads"), at == 1);
+            recorder::start(fail, Some(&other));
+            let dir = other.clone();
+            let change = [fs::remove_dir, fs::create_dir][usize::from(comes)];
+            recorder::on(at, move || change(dir).unwrap());
+            let end = laid(&other.join("leads/1/ask.md"), "ask\n");
+            let mut calls = recorder::take();
+            calls.retain(|call| call.path == *top);
+            assert!(calls.iter().map(|call| call.stands).eq([false, true]));
+            assert_eq!(end.is_ok(), comes && fail.is_none(), "{end:?}");
+            assert_eq!(other.is_dir(), comes);
         }
     }
 }
