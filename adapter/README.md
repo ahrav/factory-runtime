@@ -361,8 +361,10 @@ directory that holds `dashboard.md`, into which they write the cell under `chang
 the line `- <change> (request <id>)`, and where they read it.
 
 An applier receives the cell under `change` verbatim, one line, and makes that change once. For each
-authority version that a handoff takes it also runs as an install: it stores the version at the
-target. It refuses a lower version than the stored one at status 3 with evidence.
+authority version that a handoff takes it also runs as an install. It stores the version at the
+target for each request's id and refuses a lower one for that id at status 3 with evidence. Each of
+the two commands writes its evidence at the path it is given. Parts 4 and 5 of the contract state
+the rest.
 
 The worker lays the instructions and writes the result under `<work>/<id>/run/`. So it runs as the
 adapter's user, on a host where `<work>` and the target stand at the same paths.
