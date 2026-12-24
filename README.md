@@ -1415,11 +1415,13 @@ one on its way as the entry goes is not recalled.
 
   An ask waits `ask_seconds` for an answer that counts. At the first task that many seconds behind
   it, which the one timer brings, a lead with none retires, also where its ask could not be laid; an
-  answer that this task reads still counts. While duties wait a further lead is asked for under the
-  next number: in that task where `leads_at_most` leaves a place beside the retired lead's, and else
-  in the next one, which the end of the retirement's laying brings. So with an adapter that answers
-  no ask each lapse brings the next ask for as long as duties wait, a new number and two files each
-  time, and no bound on repeated lapses stands yet.
+  answer that this task reads still counts. An ask that failed ends by the other causes of a
+  retirement too. While duties wait that no other asked lead's room covers, and `leads_at_most`
+  leaves a place, a further lead is asked for under the next number: in that task where a place is
+  free beside the retired lead's, and else at the next one, whatever brings it, as the end of the
+  retirement's laying does. So with an adapter that answers no ask each lapse brings the next ask
+  for as long as such demand remains, a new number and two files each time where both layings end
+  well, and no bound on repeated lapses stands yet.
 - **A retirement** is the file `leads/<k>/retire.md`, which states that lead k is retired for its
   key and says to stop serving the key as lead k. It is laid once no open duty and no unsettled
   move names the lead: behind the install of each duty that a landed move took off it and that still

@@ -5,8 +5,8 @@ seconds from 1 to 3,153,600,000, the 100 years that bound a request's deadline a
 At a task that many seconds or more behind the task that ruled an ask, by the limits that stand, a
 lead with no counted answer is leaving. Its room is credited no more, it is no candidate of spare,
 and since it has no name the gate passes and the same ruling retires it. The budget of that ruling
-still counts it: a further lead is asked for there where `leads_at_most` leaves another place, and
-else at the next task, which the end of `retire.md`'s laying brings. A task reads its answers ahead
+still counts it: while demand remains that no asked lead covers, a further lead is asked for there
+where `leads_at_most` leaves another place, and else at the next evaluation, whatever brings it. A task reads its answers ahead
 of the rule, so an answer that it reads counts. A later one is refused and changes nothing but that
 lead's latest refused answer, and nothing once the lead is off the record. An ask that could not be
 laid lapses as any other.
@@ -16,8 +16,8 @@ rule now reads it. The one timer is due at the earliest lapse as well, beside th
 spare span and the earliest `closes_by`. The carried form stays at version 0, since its own members
 are as they were; the limits' text inside it is the one that this build's reader takes.
 
-With an adapter that answers no ask, each lapse brings the next ask for as long as duties wait, a
-new number and two files each time.
+With an adapter that answers no ask, each lapse brings the next ask for as long as such demand remains,
+a new number and two files each time where both layings end well.
 
 **Across builds:** a declared break. A build with the field refuses an entry without it, and an earlier
 one an entry with it, while a change with no entry reads under both; no path is kept for the earlier
