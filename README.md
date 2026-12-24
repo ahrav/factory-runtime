@@ -81,6 +81,10 @@ them:
     while kill -0 $request 2>/dev/null; do kill -0 $worker; sleep 1; done
     wait $request
 
+A second example, [examples/planned-job](examples/planned-job/README.md), holds a duty that outlasts
+any application: the driver of a plan, which starts agents and campaigns for hours, runs until the
+plan has ended.
+
 ### The worker and its stop
 
 The worker runs the workflow and its activities until it is stopped; it creates no namespace, and
