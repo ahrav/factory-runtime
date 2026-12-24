@@ -380,7 +380,13 @@ kept lines of the two commits to the kinds that both replays together found:
 - A line whose inputs the replaying walk does not take, one whose end the replaying build does not
   know, and the lines behind either are counted ahead of the compare. Where either replay leaves
   such lines, the kind found is `walk`, which the head's line declares like any other; so `none`
-  says that every line was compared. A declared `walk` is refused where every line was.
+  says that every line was compared. A declared `walk` is refused where both replays state their
+  counts and every line was compared.
+- A replay states the counts of the two points above under five words. One that states none of the
+  five, as the walk that stands on `main` since pull request 239 writes none, is named in the line
+  of the kinds found: for it `walk` is neither asked nor refused, and no short trace and no line
+  from an unreached state is told. One that states some of the five and not all is refused under any
+  base, with the words that it lacks.
 - A kind counts whichever gives it, a build's step or the form of its walk: a walk that writes a
   command in other words is found as `command`. The pull request's body says which kinds are the
   walk's own, and behind `walk` what its walk does not take or does not know of the other's trace.

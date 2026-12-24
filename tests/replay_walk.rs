@@ -1048,8 +1048,9 @@ fn short(stated: &str, trace: &str) -> Option<usize> {
 /// that is short; two that differ are refused unless the kinds found are exactly those that the
 /// later line declares, but under a base named by hand, and where the earlier tree holds no kept
 /// line, the declaration is not held. A kind counts whether a build's step or the form of its walk
-/// gives it, and lines that were not compared are the kind `walk`. A replay that states no count of
-/// them, as the walk ahead of these counts writes none, is named, and `walk` is then not refused.
+/// gives it, and lines that were not compared are the kind `walk`. A replay that states none of the
+/// counts of `UNCOMPARED`, as the walk ahead of them writes none, is named, and `walk` is then not
+/// refused; one that states some of them and not all is refused under any base.
 fn hold(base: &str, kept: [Option<&str>; 2], replays: [&str; 2]) -> (Vec<String>, String) {
     let mut refused = Vec::new();
     let mut found: [Option<(usize, String)>; 6] = Default::default();
@@ -1081,16 +1082,24 @@ fn hold(base: &str, kept: [Option<&str>; 2], replays: [&str; 2]) -> (Vec<String>
                 found[kind] = Some((tasks, course));
             }
         }
-        let count = |word: &str| -> Option<usize> {
-            let row = rows.clone().find(|row| row[0] == word)?;
-            row.get(1)?.parse().ok()
-        };
-        let counts: Option<Vec<usize>> = UNCOMPARED.iter().map(|word| count(word)).collect();
-        let Some(counts) = counts else {
+        if !rows.clone().any(|row| UNCOMPARED.contains(&row[0])) {
             let line = "build's replay states no count of lines not compared";
             let _ = write!(uncounted, "; the {played} {line}");
             continue;
-        };
+        }
+        let counts = UNCOMPARED.map(|word| -> Option<usize> {
+            let row = rows.clone().find(|row| row[0] == word)?;
+            row.get(1)?.parse().ok()
+        });
+        let lacks: Vec<String> = (UNCOMPARED.iter().zip(counts))
+            .filter(|(_, count)| count.is_none())
+            .map(|(word, _)| format!("`{word}`"))
+            .collect();
+        if !lacks.is_empty() {
+            let line = format!("states no count of {}", lacks.join(", "));
+            refused.push(format!("the {played} build's replay {line}"));
+        }
+        let counts = counts.map(Option::unwrap_or_default);
         passed += counts[..3].iter().sum::<usize>();
         for (count, what) in counts[3..].iter().zip([
             "from a state that no line ahead of it reaches",
@@ -1880,8 +1889,9 @@ fn a_trace_is_held_to_the_count_and_the_digest_that_its_writer_states() {
 /// two; one that names a longer course; one that refuses under a base named by hand or an earlier
 /// tree with no line, or is silent there; one that passes a stray line or a short trace; one that
 /// passes lines not compared under `none`, or `walk` where every line was compared; one that
-/// passes over a kind that another commit's walk names and this one does not know; and one that
-/// asks `walk` of a replay which states no such count, or is silent on it.
+/// passes over a kind that another commit's walk names and this one does not know; one that asks
+/// `walk` of a replay which states no such count, or is silent on it; and one that takes any file
+/// short of a count for that walk's.
 #[test]
 fn the_declared_kinds_are_held_to_what_two_replays_found() {
     let kept = |digest: &str, kinds: &str| Some(format!("{digest} {kinds}\n"));
@@ -1968,6 +1978,26 @@ fn the_declared_kinds_are_held_to_what_two_replays_found() {
         stands,
         format!("the kinds found: command record{uncounted}")
     );
+    // A file of some of the five words is no such walk's: it is refused under any base by the words
+    // that it lacks, and the counts that it states are held.
+    let four = "untaken\t0\nunknown\t0\nbehind\t0\nstray\t0\n";
+    let lacks_one = "the later build's replay states no count of `short`";
+    let lacks_four = "the later build's replay states no count of `untaken`, `unknown`, `behind`, \
+        `short`";
+    let two_stray =
+        "the earlier build's trace: 2 lines from a state that no line ahead of it reaches";
+    for (base, end) in [("default", ""), ("hand", not_held)] {
+        for (replay, refusals) in [
+            (four, &[lacks_one][..]),
+            ("stray\t2\n", &[lacks_four, two_stray]),
+        ] {
+            let kept = [old(), new("none")];
+            let kept = kept.each_ref().map(Option::as_deref);
+            let (refused, stands) = hold(base, kept, [replay, counts]);
+            assert_eq!(refused, refusals, "{base}: {replay:?}");
+            assert_eq!(stands, format!("the kinds found: none{end}"));
+        }
+    }
 }
 
 /// A difference of one kind of text hides none of the other on its course, whichever stands

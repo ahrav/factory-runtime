@@ -30,8 +30,13 @@ trace short of the count that its writer states, are refused under any base. A
 line behind a difference of commands, of a timer or of an end is not among
 those: every break of commands has such lines, and its kind is held. The walk
 that stands on `main` since pull request 239 alone writes no such count; for its
-replay the holding says so and neither asks for `walk` nor refuses it. Behind
-this change's landing no default pair meets that walk.
+replay the holding says so and neither asks for `walk` nor refuses it. On the one
+pair that this serves, that walk replays the head's trace and reads no stated
+count, so nothing refuses a head's trace that was cut at a line's end: the count
+of tasks in that replay's report, beside the one that the head's writer printed,
+alone shows it. A replay that states some of the counts and not all is no such
+walk's and is refused. Behind this change's landing no default pair meets that
+walk.
 
 The walk's model of the driver follows `start_named`, `begin` and the first task
 of `run` for an update that starts from a request. A timer whose due moment has
