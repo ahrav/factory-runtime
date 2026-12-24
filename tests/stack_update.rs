@@ -33,7 +33,8 @@
 //! case over the request's deadline ends each wait where `request` ends its own, 12 seconds
 //! behind that deadline.
 //! The cases of `stack/joined_tasks.rs` end each wait 15 seconds behind their request's deadline.
-//! Those of `stack/carried.rs` bound every wait by 90 seconds from their worker's or client's start.
+//! Those of `stack/carried.rs` bound every wait by 90 seconds from their worker's or client's start,
+//! and its case of an unanswered question two commands by 35 seconds, 5 past the 30 of their calls.
 //! The cases of `stack/killed_writes.rs` hold a write for 4 seconds, and bound the update's end by
 //! 10 or 15 seconds from a worker's kill.
 //! The made delays of `stack/failed_room.rs` are the constants it names, its fourth case's 80
