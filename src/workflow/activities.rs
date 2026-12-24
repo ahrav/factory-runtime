@@ -2801,8 +2801,9 @@ mod tests {
     /// A laying ends its turn while a second handle of the turn's open file lives, as a child
     /// that another thread starts holds one until it runs its own program: behind a laying that
     /// links, one that replaces a lower version and one that is refused, the next taker's lock
-    /// succeeds at once. Rejects a turn that ends by its descriptor's close alone, whose lock
-    /// stands for as long as the second handle lives.
+    /// succeeds at once, and it is refused while a laying syncs its staged file. Rejects a turn
+    /// that ends by its descriptor's close alone, whose lock stands for as long as the second
+    /// handle lives, and one that ends ahead of the publication.
     #[test]
     fn a_laying_ends_its_turn_where_a_second_handle_of_it_lives() {
         use std::os::fd::BorrowedFd;
@@ -2812,6 +2813,12 @@ mod tests {
         let own = |n| format!("# Assignment\n\n- authority: {n}\n");
         let ends = [1, 2, 1].map(|version| {
             let second = std::cell::OnceCell::new();
+            let held = std::rc::Rc::new(std::cell::OnceCell::new());
+            let (at_sync, probed) = (held.clone(), dir.clone());
+            recorder::at_next_call(move || {
+                let refused = fs::File::open(probed).unwrap().try_lock().is_err();
+                at_sync.set(refused).unwrap();
+            });
             // The mode is asked for under the turn, so the laying's own handle is open here.
             let mode = || {
                 let handles = fs::read_dir("/proc/self/fd").unwrap().flatten();
@@ -2826,11 +2833,14 @@ mod tests {
                 0o600
             };
             let laid = super::lay(&path, &own, version, &mode).is_ok();
-            let next = fs::File::open(dir).unwrap().try_lock();
+            let probe = fs::File::open(dir).unwrap();
+            let next = probe.try_lock().map_err(|e| e.to_string());
+            probe.unlock().unwrap();
             assert!(second.get().is_some(), "no second handle was made");
-            (laid, next.map_err(|e| e.to_string()))
+            (laid, held.get().copied(), next)
         });
-        assert_eq!(ends, [(true, Ok(())), (true, Ok(())), (false, Ok(()))]);
+        let written = (true, Some(true), Ok(()));
+        assert_eq!(ends, [written.clone(), written, (false, None, Ok(()))]);
     }
 
     /// A regular file standing at the name that cannot be read is reported by the read's error,

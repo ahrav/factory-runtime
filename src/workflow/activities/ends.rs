@@ -483,14 +483,14 @@ extern "C" {
 /// for the first `taken` calls and refuses each later one with EPERM. The filter also holds for
 /// each thread and process that `work` starts.
 ///
-/// A signal, that of another test's child among them, interrupts a held call, and the kernel then
-/// takes no reply to it and makes the call again: the supervisor answers that one with no second
-/// wait.
+/// A signal, that of another test's child among them, can interrupt a held call. The kernel then
+/// refuses the reply to it with ENOENT and, where the caller lives on, makes the call again: the
+/// supervisor answers the next held call with no second wait.
 ///
 /// The case ends inside `bound`, and no wait of it is longer. Any other reply that the kernel does
-/// not take ends the supervisor, whose close of its descriptor lets every held call go on, and fails
-/// the case with the reply's error; a panic of `work` ends the supervisor ahead of its hand-on;
-/// a `work` that has not returned by `bound` fails the case and is left to its thread.
+/// not take ends the supervisor, whose close of its descriptor lets every held call go on, and
+/// fails the case with the reply's error; a panic of `work` ends the supervisor ahead of its
+/// hand-on; a `work` that has not returned by `bound` fails the case and is left to its thread.
 fn refusing_after<T: Send + 'static>(
     call: u32,
     delay: Duration,
@@ -552,7 +552,7 @@ fn refusing_after<T: Send + 'static>(
             // SAFETY: the kernel reads `answer`, of the size the request names.
             if unsafe { ioctl(fd, ANSWER, &answer as *const Answer) } != 0 {
                 let error = std::io::Error::last_os_error();
-                // ENOENT: a signal interrupted the call, which comes again as a new held one.
+                // ENOENT: a signal interrupted the call, which can come again as a new held one.
                 if error.kind() == std::io::ErrorKind::NotFound {
                     wait = Duration::ZERO;
                     continue;
