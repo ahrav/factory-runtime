@@ -414,6 +414,9 @@ async fn a_resumes_install_outlasts_the_duty_deadline_and_the_driver_does_not_sp
     assert_eq!(handed["at"], raised["installed_at"]);
     let raises = [&raised["cause"], &handed["cause"], &handed["holder"]];
     assert_eq!(raises, ["resume", "deadline", "lin"]);
+    let former = fs::read_to_string(case.path(&format!("assignments/ada/{id}.md")));
+    let former = former.expect("the former holder's file");
+    assert!(former.contains("\n- moved to version: 3\n"), "{former}");
     let course = [
         ("apply", 1, "unknown"),
         ("install", 2, "completed"),

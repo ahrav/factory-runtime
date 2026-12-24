@@ -1455,14 +1455,15 @@ fn read_in_holds(record: &Record, out: &Value) -> Result<(), String> {
     let derived = |r: &Record| {
         (
             (r.holder().map(str::to_owned), r.version(), r.handoff_due()),
+            r.terms(),
             r.answered_by().map(str::to_owned),
             r.result().cloned(),
             r.replied(),
         )
     };
     if derived(&read) != derived(record) {
-        let broken = "P1: the record read in holds another holder, version, handoff, answer, \
-            result or reply";
+        let broken = "P1: the record read in holds another holder, version, handoff, laying's \
+            terms, answer, result or reply";
         return Err(broken.to_owned());
     }
     let (told, written) = (read.summary(1), record.summary(1));
@@ -4496,9 +4497,10 @@ fn each_open_action_ends_its_tries_at_the_deadline_that_the_record_names() {
 /// who held the duty one version ahead. Each row is worked by hand from its course: the deadline
 /// binds the owner and a stranger ahead of 20 seconds, and nobody once a task read it, nor the
 /// successor at any time; a version that a further transfer overtook ahead of its install's return
-/// is still the one ahead. Rejects the task's moment for the acceptance's, `answer by` told by the
-/// clock or by the owner's name, and a former holder taken from the first version or from the last
-/// one whose install returned.
+/// is still the one ahead. A resume's version keeps its holder, so nobody is former there, and its
+/// acceptance is the first one's. Rejects the task's moment for the acceptance's, `answer by` told
+/// by the clock or by the owner's name, and a former holder taken from the first version or from
+/// the last one whose install returned.
 #[test]
 fn a_layings_terms_are_the_records_at_the_task_that_opens_it() {
     let install = |moving: Record, number, seconds| {
@@ -4518,6 +4520,10 @@ fn a_layings_terms_are_the_records_at_the_task_that_opens_it() {
     let back = install(to(handed.clone(), OWNER, 2, 22), 2, 23);
     let overtaking = install(to(to(accepted(), STRANGER, 1, 5), "kai", 2, 6), 2, 7);
     let address = record::task(unassigned(), vec![resolved("kai", "mira")], at(2));
+    let asked = record::task(accepted(), vec![laid(OWNER, 1, true)], at(1));
+    let started = asked.resume(at(5)).expect("a safe pause");
+    let raised = install(record::task(started, Vec::new(), at(5)), 2, 6);
+    let resumed = record::task(raised, vec![verified(3, reads()[2].clone())], at(7));
     let rows = [
         (accepted(), lay(OWNER, 1), SUCCESSOR, true, None),
         (strangers, lay(STRANGER, 2), SUCCESSOR, true, Some(OWNER)),
@@ -4526,6 +4532,7 @@ fn a_layings_terms_are_the_records_at_the_task_that_opens_it() {
         (back, lay(OWNER, 3), SUCCESSOR, false, Some(SUCCESSOR)),
         (overtaking, lay("kai", 3), SUCCESSOR, true, Some(STRANGER)),
         (address, lay("kai", 1), "mira", true, None),
+        (resumed, lay(OWNER, 2), SUCCESSOR, true, None),
     ];
     for (record, laying, successor, answer_by, former) in rows {
         assert!(record::open(&record).contains(&laying), "{laying:?}");

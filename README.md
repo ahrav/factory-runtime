@@ -589,8 +589,9 @@ so a second request can be admitted beside them. Where an earlier build laid the
 a name, in words that this build does not take for its own (part 4 of the contract), a later
 laying for that name reads it as another entry
 and fails
-the update at `assignment`, or at `application` where one had started, so a holder who returns
-behind the change of build ends the update; a laying for a name with no such instruction takes
+the update at `assignment`, or at `application` where one had started, so a holder who returns, or
+whose duty is resumed, behind the change of build ends the update; a laying for a name with no such
+instruction takes
 the hold and goes on. A second request that is admitted beside such an update takes the hold,
 and the earlier build's update then fails each application at that hold and ends with no result.
 
@@ -839,7 +840,8 @@ and types the holder's name answers for the holder. Who may call it is the adopt
 decide, as part 8 of the contract has it for the server. An
 instruction is laid for whoever holds the duty, also a name the request does not hold, save a
 holder that a transfer named over an open verification, who holds the duty under the new version
-with no answer due while the target is read again; a laying
+with no answer due while the target is read again, and on a duty that a resume took up only once
+the read behind that resume's install has stated the change; a laying
 replaces a standing file only where its bytes are exactly this request's own instruction for that
 holder at a lower version, or the notice of one, and is refused by any other, one of a higher
 version among them; one

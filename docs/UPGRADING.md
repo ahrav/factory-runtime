@@ -167,8 +167,9 @@ beside the result; where a worker of v0.1.0 ends that update, the file stays, an
 build's `request` on that path starts nothing until the file is removed, as its line says. A
 worker of an earlier build takes no lock of `holds`, so the fence that keeps a late removal off a
 later request's hold stands for a directory once every worker that uses it runs this build. An
-instruction that one of the two builds laid is another entry to the other, so a duty moved back to
-a name that held it under the other build fails at `assignment`, or at `application` where one had
+instruction that one of the two builds laid is another entry to the other, so a duty moved back to,
+or resumed for, a name that held it under the other build fails at `assignment`, or at `application`
+where one had
 started; and a duty that moves on from a name whose instruction the other build laid leaves that
 file as it is, with its command that answers and no notice, and the record refuses that answer.
 Between a build with a former holder's notice
@@ -192,6 +193,10 @@ worker takes a later build's laying, passes over what it does not know, and lays
 no notice; where the later build had laid its own words there already and the laying had not ended,
 the earlier build's worker refuses that file and the update fails at its open stage. The two-build
 stage below shows none of this, since no laying is open at its crossing.
+
+A resume does not carry such a laying across: it stands at no safe pause, so `export` and `resume`
+refuse its duty with the laying named, and every laying of a resumed duty takes its input from the
+build that resumed it. A resumed duty whose own laying is open at the crossing is as any other here.
 
 v0.1.0 holds a request's paths to `assignments` and `runs` alone, and a later build to `holds` as
 well: where an update that v0.1.0 took has `holds` as its result's name or its result's

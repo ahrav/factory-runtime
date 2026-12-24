@@ -16,7 +16,8 @@ in the place of the former holder's file, only where that file is exactly this r
 instruction for that name under a lower version. Any other entry there stays and fails nothing, and
 its holder is left with a file that can still read as an instruction: the record refuses its answer
 with the reason, and the paragraph above the answer's command sends it to the record first. A
-notice that a system error fails is tried again with its laying. One function, `own_file`, tells
+notice that a system error fails is tried again with its laying. A version that a resume took keeps
+its holder, so nobody is former there and no notice is written. One function, `own_file`, tells
 what a standing file is of this request's own, and each writer says for itself what it replaces.
 This changes two earlier entries: of "One update holds a result's path, from its take to its reply"
 the list of the instruction's items, and of "A replaced instruction keeps no wider bits than the one
