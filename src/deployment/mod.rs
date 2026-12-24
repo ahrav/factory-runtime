@@ -4,7 +4,7 @@ pub mod bundle;
 mod clean;
 mod start;
 
-use crate::update::{check_id, parse_rfc3339, replace, rfc3339, run, sync, Durable};
+use crate::update::{check_id, parse_rfc3339, replace, rfc3339, run, sync, Durable, RunError};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 pub use clean::{clean, Cleaned};
-pub use start::{last_start, start, Start};
+pub use start::{last_start, start, BrokenPipe, Start};
 
 const DEADLINE: Duration = Duration::from_secs(600);
 const PROBE: Duration = Duration::from_secs(45);
@@ -179,8 +179,9 @@ impl Release {
     }
 }
 
+// A stored record can come from a later build that was taken back, so a field that this build does not
+// know is no fault of it. A description from outside is held to the known fields.
 #[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 struct Desired {
     release: Release,
     oldest: String,
@@ -203,7 +204,6 @@ impl Desired {
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Selection {
     installed: Option<Release>,
     activated_at: Option<String>,
@@ -226,6 +226,15 @@ pub struct Failure {
     pub at: String,
     pub attempts: u32,
     pub why: String,
+    /// The attempt began and its end is on no record, since its caller ended first.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub interrupted: bool,
+}
+
+// The last lines name the check and its error.
+fn end_of(text: &str) -> String {
+    let extra = text.chars().count().saturating_sub(MAX_REASON);
+    text.chars().skip(extra).collect()
 }
 
 impl Selection {
@@ -239,7 +248,8 @@ impl Selection {
             since,
             at: now,
             attempts: attempts.saturating_add(1),
-            why: why.chars().take(MAX_REASON).collect(),
+            why: end_of(why),
+            interrupted: false,
         });
     }
 }
@@ -412,7 +422,6 @@ fn desired(root: &Path, dir: &Path, key: &Subscription, local: &Selection) -> io
 // A direct publication reserves its generation but cannot enroll another
 // subscriber. Only a distributed release is available to a new subscriber.
 #[derive(Default, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 struct Publications {
     distributed: Option<Release>,
     staged: Option<Release>,
@@ -597,10 +606,11 @@ fn publish_release(
     Ok(compatible)
 }
 
-/// The generation last delivered to the whole store.
-pub fn delivered(root: &Path, kit: &str) -> io::Result<Option<u64>> {
+/// The generation last delivered to the whole store, with the checks that each later one keeps.
+pub fn delivered(root: &Path, kit: &str) -> io::Result<Option<(u64, BTreeSet<String>)>> {
     require(name(kit), "invalid kit name")?;
-    Ok(publications(root, kit)?.distributed.map(|r| r.generation))
+    let last = publications(root, kit)?.distributed;
+    Ok(last.map(|r| (r.generation, r.checks)))
 }
 
 /// Seal one build and publish to each local subscriber. Return failures per
@@ -621,6 +631,7 @@ pub fn distribute(
     let subscriptions = root.join("subscriptions");
     trusted(&subscriptions, false)?;
     let registry = root.join("registry").join(&release.kit);
+    discard_damaged(root, &registry, &release.digest)?;
     bundle::prepare(tree, &registry, &release.digest)?;
     let _writer = publication_lock(root, &release.kit)?;
     let published = record(root, &release, true)?;
@@ -777,6 +788,15 @@ pub fn resolve(root: &Path, key: &Subscription) -> io::Result<PathBuf> {
     Ok(pin(root, key)?.tree)
 }
 
+// An earlier cleanup or a change on disk can leave a copy that no install accepts.
+fn discard_damaged(root: &Path, place: &Path, digest: &str) -> io::Result<()> {
+    let tree = place.join(digest);
+    if tree.symlink_metadata().is_ok() && bundle::verify(&tree, digest).is_err() {
+        clean::set_aside(root, &tree)?;
+    }
+    Ok(())
+}
+
 /// Restores the sealed tree of the release in use from the store's other copy where a byte or a
 /// mode of it has changed. Until then each start falls back to the campaign's own program.
 pub fn repair(root: &Path, key: &Subscription) -> io::Result<bool> {
@@ -796,10 +816,12 @@ pub fn repair(root: &Path, key: &Subscription) -> io::Result<bool> {
             "both copies of the release in use have changed",
         ));
     }
-    if tree.symlink_metadata().is_ok() {
-        clean::set_aside(root, &tree)?;
-    }
-    bundle::prepare(&source, &cache, &release.digest).map(|_| true)
+    // The new copy stands ahead of the exchange, so a job that reads the tree finds one at each moment.
+    let fresh = root.join("fresh");
+    discard_damaged(root, &fresh, &release.digest)?;
+    let copy = bundle::prepare(&source, &fresh, &release.digest)?;
+    clean::exchange(root, &copy, &tree)?;
+    Ok(true)
 }
 
 fn verify_selection(
@@ -828,6 +850,33 @@ struct Proof {
     passed: BTreeSet<String>,
 }
 
+/// The numbered directories of the checks, the newest last.
+fn attempts(checks: &Path) -> io::Result<Vec<(u64, PathBuf)>> {
+    let entries = match fs::read_dir(checks) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        entries => entries?,
+    };
+    let mut found = Vec::new();
+    for entry in entries {
+        let path = entry?.path();
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        if let Some(n) = name.strip_prefix("attempt-").and_then(|n| n.parse().ok()) {
+            found.push((n, path));
+        }
+    }
+    found.sort_unstable();
+    Ok(found)
+}
+
+fn last_output(checks: &Path) -> String {
+    let last = attempts(checks).ok().and_then(|mut all| all.pop());
+    let bytes = last.and_then(|(_, dir)| fs::read(dir.join("output.log")).ok());
+    let bytes = bytes.unwrap_or_default();
+    end_of(&String::from_utf8_lossy(
+        &bytes[bytes.len().saturating_sub(8192)..],
+    ))
+}
+
 fn run_adapter<T: DeserializeOwned>(
     dir: &Path,
     tree: &Path,
@@ -850,7 +899,16 @@ fn run_adapter<T: DeserializeOwned>(
         PROBE,
         (0o600, 0o700),
     )
-    .map_err(|error| Error::other(format!("kit {purpose} failed: {error}")))?;
+    .map_err(|error| {
+        // A command that was stopped at its limit gives no output of its own.
+        let said = match error {
+            RunError::Stopped { .. } | RunError::Overran { .. } => {
+                format!("; its last output:\n{}", last_output(&dir.join("checks")))
+            }
+            _ => String::new(),
+        };
+        Error::other(format!("kit {purpose} failed: {error}{said}"))
+    })?;
     let proof = read(&evidence)?;
     bundle::verify(tree, &release.digest)?;
     sync(Durable::File {
@@ -936,6 +994,9 @@ pub fn reconcile(root: &Path, verify: &Path, key: &Subscription) -> io::Result<O
         return report(key, &policy, &target, &local);
     }
     let source = root.join("registry").join(&key.kit).join(&release.digest);
+    if !settled {
+        discard_damaged(root, &cache, &release.digest)?;
+    }
     let prepared = bundle::prepare(&source, &cache, &release.digest)
         .and_then(|tree| start::lease(root, &release.digest).map(|_| tree));
     let tree = match prepared {
@@ -958,21 +1019,31 @@ pub fn reconcile(root: &Path, verify: &Path, key: &Subscription) -> io::Result<O
     if !resumed {
         local.installed = Some(release.clone());
         save(&path, &local)?;
-        local.previous.clone_from(&local.active);
         local.active = Some(release.clone());
         local.activated_at = Some(rfc3339(SystemTime::now()));
         save(&path, &local)?;
     }
     // A crash while the probe runs leaves an unconfirmed selection. The
-    // next pass retries it first if policy still permits it.
+    // next pass retries it first if policy still permits it. The record counts the attempt ahead
+    // of it, so an exercise that ends its own caller is no free retry.
+    let before = local.failure.clone();
+    local.fail(release.generation, "its exercise began and did not end");
+    if let Some(failure) = &mut local.failure {
+        failure.interrupted = true;
+    }
+    save(&path, &local)?;
     if let Err(error) = exercise(&dir, &tree, verify, key, &release) {
         local.active.clone_from(&local.exercised);
         local.activated_at = None;
+        local.failure = before;
         local.fail(release.generation, &error.to_string());
         save(&path, &local)?;
         return Err(error);
     }
     local.used = None;
+    if local.exercised.as_ref() != Some(&release) {
+        local.previous = local.exercised.take();
+    }
     local.exercised = Some(release);
     local.exercised_at = Some(rfc3339(SystemTime::now()));
     local.failed = None;

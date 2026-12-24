@@ -61,12 +61,31 @@ until_status() { # TEXT SECONDS: wait for a status that says TEXT, and print tha
 until_log "own a b" 15; say "the campaign ticks with its own program"
 first=$(ticks) start=$(date +%s)
 
+# A unit whose later drop-in keeps its command, and a unit with two commands, are refused whole.
+for bad in wins two; do
+    printf '[Service]\nType=oneshot\nExecStart=%s x\n' "$dir/own" > "$units/$name-$bad.service"
+    sed "s/$tick/$name-$bad/" "$dir/join/join.json" > "$dir/join/$bad.json"
+done
+printf 'ExecStart=%s y\n' "$dir/own" >> "$units/$name-two.service"
+mkdir -p "$units/$name-wins.service.d"
+printf '[Service]\nExecStart=\nExecStart=%s z\n' "$dir/own" > "$units/$name-wins.service.d/90-mine.conf"
+s daemon-reload
+for bad in wins two; do
+    if "$program" --top "$top" --host "$name" setup "$dir/channel.json" "$dir/join/$bad.json" > "$dir/said" 2>&1; then say "$bad was taken"; exit 1; fi
+    tail -n 1 "$dir/said"
+done
+[ "$(ls "$units/$name-wins.service.d")" = 90-mine.conf ]; [ ! -e "$units/$name-two.service.d" ]
 "$program" --top "$top" --host "$name" setup "$dir/channel.json" "$dir/join/join.json"
 s is-active -q "$name.timer"; say "setup: one command, and the timer runs"
 at=$(date +%s); ship 1 "$(good 1)"; until_log "release 1 a b 100%" 90; say "release 1 is in use after $(($(date +%s) - at)) s"
 ship broken 'echo "no such table" >&2; exit 3'
 until_status "runs release 1. release 2 failed" 90; grep -q "no such table" "$dir/status"; until_log "release 1 a b" 5; say "a broken release changes no tick and says why"
-at=$(date +%s); ship 3 "$(good 3)"; until_log "release 3 a b" 90; say "release 3 is in use after $(($(date +%s) - at)) s"
+# A check that takes all the memory it may have ends alone. The pass goes on and records it.
+mkdir -p "$units/$name.service.d"; printf '[Service]\nMemoryMax=200M\nMemorySwapMax=0\n' > "$units/$name.service.d/limit.conf"; s daemon-reload
+ship hungry 'x=0123456789abcdef; while :; do x=$x$x$x$x; done'
+until_status "release 3 failed" 150; until_log "release 1 a b" 5; say "a check that ran out of memory is on record"
+rm -r "$units/$name.service.d"; s daemon-reload
+at=$(date +%s); ship 4 "$(good 4)"; until_log "release 4 a b" 90; say "release 4 is in use after $(($(date +%s) - at)) s"
 
 ship_self() { # WORD: this build as a release of the store, with a fault added where WORD is bad
     t=$dir/self-$1; mkdir -p "$t/bin"; p=$t/bin/kit-store-$(uname -m)
@@ -84,10 +103,10 @@ if [ $# -lt 3 ]; then
 fi
 # A pass that is killed hard, and the timer goes on.
 s start --no-block "$name.service"; sleep 0.05; s kill -s KILL "$name.service" 2>/dev/null || true
-at=$(date +%s); ship 4 "$(good 4)"; until_log "release 4 a b" 150; say "release 4 is in use after $(($(date +%s) - at)) s, behind a killed pass"
+at=$(date +%s); ship 5 "$(good 5)"; until_log "release 5 a b" 150; say "release 5 is in use after $(($(date +%s) - at)) s, behind a killed pass"
 
 "$top/program" --top "$top" remove
-[ "$(command_now)" = "$before" ]; [ ! -e "$top" ]; [ -z "$(ls "$units" | grep "^$name" | grep -v "$tick" || true)" ]
+[ "$(command_now)" = "$before" ]; [ ! -e "$top" ]; [ -z "$(ls "$units" | grep "^$name" | grep -v -e "$tick" -e "$name-two" -e "$name-wins" || true)" ]
 until_log "own a b" 10; say "one command removes it, and the unit's command reads as before"
 spent=$(($(date +%s) - start)) made=$(($(ticks) - first))
 grep -vE '^(own a b|release [0-9] a b 100%)$' "$log" && { say "a tick with another text"; exit 1; }

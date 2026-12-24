@@ -3,8 +3,9 @@
 //! a time behind the last of these. Where one record does not read, nothing goes.
 
 use super::start::{free, lease};
-use super::{optional, publications, selection, trusted, Desired, Subscription};
+use super::{attempts, optional, publications, selection, trusted, Desired, Subscription};
 use crate::checkpoint::staging;
+use rustix::fs::{renameat_with, RenameFlags, CWD};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, Permissions};
@@ -15,6 +16,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const TRASH: &str = "trash";
+/// The attempts of a subscription's checks that stay for a reader, each with a log of up to 16 MiB.
+const ATTEMPTS: usize = 5;
 /// An abandoned copy of an interrupted install.
 const DEBRIS_AGE: Duration = Duration::from_secs(24 * 3600);
 
@@ -62,6 +65,10 @@ fn named(root: &Path) -> io::Result<BTreeSet<String>> {
                 )
             };
             let dir = key.dir(root).map_err(blamed)?;
+            let old = attempts(&dir.join("checks")).map_err(blamed)?;
+            for (_, attempt) in old.iter().rev().skip(ATTEMPTS) {
+                remove_tree(attempt).map_err(blamed)?;
+            }
             let local = selection(&dir).map_err(blamed)?;
             let target = optional::<Desired>(&dir.join("desired.json")).map_err(blamed)?;
             let releases = [
@@ -92,11 +99,12 @@ fn named(root: &Path) -> io::Result<BTreeSet<String>> {
 // The digests behind each `releases/` in a text of the kernel's. A sandbox can show the store at
 // another path, so the search takes no prefix.
 fn mentioned(text: &[u8], found: &mut BTreeSet<String>) {
+    // The dot stands where the cleanup has just moved a tree aside.
     const MARK: &[u8] = b"releases/";
     for (at, _) in text
         .windows(MARK.len())
         .enumerate()
-        .filter(|(_, w)| *w == MARK)
+        .filter(|(_, w)| w.starts_with(b"releases") && matches!(w[8], b'/' | b'.'))
     {
         let digest = text.get(at + MARK.len()..at + MARK.len() + 64);
         if let Some(digest) = digest.and_then(|d| std::str::from_utf8(d).ok()) {
@@ -151,6 +159,21 @@ fn unneeded_for(root: &Path, mark: &str) -> io::Result<Duration> {
         .modified()?
         .elapsed()
         .unwrap_or(Duration::ZERO))
+}
+
+/// Puts COPY in the place of TREE in one step and leaves the replaced tree to the next cleanup.
+pub(super) fn exchange(root: &Path, copy: &Path, tree: &Path) -> io::Result<()> {
+    if tree.symlink_metadata().is_err() {
+        fs::set_permissions(copy, Permissions::from_mode(0o700))?;
+        fs::rename(copy, tree)?;
+        return fs::set_permissions(tree, Permissions::from_mode(0o500));
+    }
+    for dir in [copy, tree] {
+        fs::set_permissions(dir, Permissions::from_mode(0o700))?;
+    }
+    renameat_with(CWD, copy, CWD, tree, RenameFlags::EXCHANGE)?;
+    fs::set_permissions(tree, Permissions::from_mode(0o500))?;
+    set_aside(root, copy)
 }
 
 /// Moves a damaged copy out of the way. The next cleanup removes it.

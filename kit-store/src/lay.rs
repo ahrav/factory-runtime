@@ -53,7 +53,7 @@ pub struct Record {
 /// The acts of one lay, written ahead of the first of them. An interrupted one is undone whole.
 #[derive(Deserialize, Serialize)]
 struct Journal {
-    generation: u64,
+    digest: String,
     steps: Vec<Step>,
 }
 
@@ -177,6 +177,12 @@ fn undo(dir: &Path, places: &Places) -> Res<()> {
     let Some(journal) = files::optional::<Journal>(&places.journal)? else {
         return Ok(());
     };
+    let held: Record = files::optional(&places.record)?.unwrap_or_default();
+    if held.digest == journal.digest {
+        // The record is the lay's last word. What stands is whole.
+        files::remove(&places.journal)?;
+        return files::remove(&places.back);
+    }
     let mut lost = Vec::new();
     for step in journal.steps.iter().rev() {
         let _ = fs::remove_file(stage_of(dir, &step.path));
@@ -349,7 +355,7 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
         files::write(&to, &bytes, 0o600)?;
     }
     let journal = Journal {
-        generation,
+        digest: digest.to_owned(),
         steps: steps.clone(),
     };
     files::save(&places.journal, &journal)?;

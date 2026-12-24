@@ -93,6 +93,34 @@ fn say(line: &str) {
     let _ = writeln!(io::stderr(), "{}", shown(line));
 }
 
+/// What a write to a closed pipe does to the started program. The caller had this setting ahead of
+/// this process, whose own start changed it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BrokenPipe {
+    Ends,
+    IsAnError,
+}
+
+impl BrokenPipe {
+    fn restore(self, command: &mut Command) -> &mut Command {
+        extern "C" {
+            fn signal(number: i32, action: usize) -> usize;
+        }
+        const IGNORE: usize = 1;
+        if self == BrokenPipe::IsAnError {
+            let pipe = rustix::process::Signal::PIPE.as_raw();
+            // SAFETY: the closure makes one async-signal-safe call and touches no memory.
+            unsafe {
+                command.pre_exec(move || {
+                    signal(pipe, IGNORE);
+                    Ok(())
+                });
+            }
+        }
+        command
+    }
+}
+
 /// Becomes PROGRAM of the last release that passed its exercise, with ARGS. Where the store
 /// cannot give that release, or its program cannot start, the process becomes OWN, the
 /// campaign's own copy, says why and records it. It returns the reason where neither starts.
@@ -103,6 +131,7 @@ pub fn start(
     own: Option<&Path>,
     program: &str,
     args: &[OsString],
+    broken_pipe: BrokenPipe,
 ) -> String {
     // A full disk or a damaged record must not stop the campaign's job.
     let record = |release: Option<&PinnedRelease>, why: Option<&str>| {
@@ -137,7 +166,10 @@ pub fn start(
         Ok((release, path, _held)) => {
             record(Some(&release), None);
             let pinned = serde_json::to_string(&release).unwrap_or_default();
-            let error = Command::new(&path).args(args).env("KIT_PIN", pinned).exec();
+            let mut command = Command::new(&path);
+            let error = broken_pipe
+                .restore(command.args(args).env("KIT_PIN", pinned))
+                .exec();
             format!("{program} of release {}: {error}", release.generation)
         }
         Err(error) => error.to_string(),
@@ -145,7 +177,10 @@ pub fn start(
     let Some(own) = own else { return why };
     say(&format!("kit: {why}; starting {}", own.display()));
     record(None, Some(&why));
-    let error = Command::new(own).args(args).exec();
+    let mut command = Command::new(own);
+    let error = broken_pipe
+        .restore(command.args(args).env_remove("KIT_PIN"))
+        .exec();
     format!("{why}; {}: {error}", own.display())
 }
 

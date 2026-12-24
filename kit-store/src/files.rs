@@ -2,7 +2,7 @@
 
 use std::fs::{self, DirBuilder, File};
 use std::io::{self, ErrorKind, Write};
-use std::os::unix::fs::{symlink, DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::{symlink, DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 pub type Res<T> = Result<T, String>;
@@ -15,6 +15,15 @@ pub trait At<T> {
 impl<T, E: std::fmt::Display> At<T> for Result<T, E> {
     fn at(self, place: impl std::fmt::Display) -> Res<T> {
         self.map_err(|error| format!("{place}: {error}"))
+    }
+}
+
+/// The directory of PATH, which is the working directory for a bare name.
+pub fn directory_of(path: &Path) -> &Path {
+    match path.parent() {
+        Some(dir) if dir.as_os_str().is_empty() => Path::new("."),
+        Some(dir) => dir,
+        None => Path::new("/"),
     }
 }
 
@@ -42,8 +51,12 @@ pub fn write(path: &Path, bytes: &[u8], mode: u32) -> Res<()> {
             .open(&new)?;
         file.write_all(bytes)?;
         file.sync_all()?;
+        // The caller's umask takes no bit of the mode it asks for.
+        file.set_permissions(fs::Permissions::from_mode(mode))?;
+        // A program that is still open for writing cannot start.
+        drop(file);
         fs::rename(&new, path)?;
-        File::open(path.parent().unwrap_or(Path::new("/")))?.sync_all()
+        File::open(directory_of(path))?.sync_all()
     })();
     if written.is_err() {
         let _ = fs::remove_file(&new);
@@ -79,7 +92,6 @@ pub fn save(path: &Path, value: &impl serde::Serialize) -> Res<()> {
 
 /// Removes a tree that holds sealed directories. An absent one is no error.
 pub fn remove(path: &Path) -> Res<()> {
-    use std::os::unix::fs::PermissionsExt;
     let kind = match path.symlink_metadata() {
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
         seen => seen.at(path.display())?,

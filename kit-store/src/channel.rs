@@ -11,9 +11,13 @@ use factory_runtime::update::rfc3339;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fs::{self, File};
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::SystemTime;
+
+/// A signed description is far below this, and everyone who writes to the channel can put more there.
+const MAX_ENVELOPE: u64 = 64 * 1024;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -44,6 +48,10 @@ pub struct Parcel {
     pub release: Release,
     /// The SHA-256 of the archive that holds the tree.
     pub archive: String,
+    /// The archive's length, which bounds what a host reads of it.
+    pub bytes: u64,
+    /// The channel that this release was signed for. Another channel of the same key refuses it.
+    pub source: String,
     /// Where the tree was built from, in the publisher's words.
     #[serde(default)]
     pub from: String,
@@ -150,33 +158,28 @@ impl Channel {
         Some(rest.split_once('/').unwrap_or((rest, "")))
     }
 
-    /// Copies the object NAME to the file TO. It answers false where the channel has none.
-    fn get(&self, name: &str, to: &Path) -> Res<bool> {
+    /// Copies the object NAME to the file TO, at most LIMIT bytes and one more of it. It answers
+    /// false where the channel has none.
+    fn get(&self, name: &str, to: &Path, limit: u64) -> Res<bool> {
         let Some((bucket, prefix)) = self.bucket() else {
             let from = Path::new(&self.source).join(name);
-            return match fs::copy(&from, to) {
-                Ok(_) => Ok(true),
+            let file = match File::open(&from) {
+                Ok(file) => file,
                 // An absent channel is a fault. An absent object in it is an answer.
-                Err(e)
-                    if e.kind() == std::io::ErrorKind::NotFound
-                        && Path::new(&self.source).is_dir() =>
-                {
-                    Ok(false)
+                Err(e) if e.kind() == ErrorKind::NotFound && Path::new(&self.source).is_dir() => {
+                    return Ok(false)
                 }
-                Err(e) => Err(format!("{}: {e}", from.display())),
+                Err(e) => return Err(format!("{}: {e}", from.display())),
             };
+            let mut out = File::create(to).at(to.display())?;
+            std::io::copy(&mut file.take(limit + 1), &mut out).at(to.display())?;
+            return Ok(true);
         };
         let key = format!("{prefix}/{name}");
+        let range = format!("bytes=0-{limit}");
         let to = to.to_string_lossy();
-        let words = [
-            "s3api",
-            "get-object",
-            "--bucket",
-            bucket,
-            "--key",
-            &key,
-            &to,
-        ];
+        let mut words = vec!["s3api", "get-object", "--bucket", bucket, "--key", &key];
+        words.extend(["--range", &range, &to]);
         match self.aws(&words) {
             Ok(_) => Ok(true),
             Err(why) if why.contains("NoSuchKey") => Ok(false),
@@ -217,8 +220,11 @@ impl Channel {
     /// The newest release of KIT, its signature checked. SCRATCH holds the download.
     pub fn newest(&self, kit: &str, scratch: &Path) -> Res<Option<Parcel>> {
         let file = scratch.join(format!("{kit}.latest"));
-        if !self.get(&format!("{kit}/latest.json"), &file)? {
+        if !self.get(&format!("{kit}/latest.json"), &file, MAX_ENVELOPE)? {
             return Ok(None);
+        }
+        if file.metadata().at(file.display())?.len() > MAX_ENVELOPE {
+            return Err(format!("{kit}: the newest release is no signed release"));
         }
         let envelope: Envelope = files::read(&file)?;
         let key = UnparsedPublicKey::new(&ED25519, unhex(&self.key)?);
@@ -230,6 +236,12 @@ impl Channel {
                 "{kit}: the channel holds a release of another kit there"
             ));
         }
+        if parcel.source != self.source {
+            return Err(format!(
+                "{kit}: the newest release was signed for {}",
+                parcel.source
+            ));
+        }
         Ok(Some(parcel))
     }
 
@@ -238,7 +250,7 @@ impl Channel {
         let kit = &parcel.release.kit;
         let file = scratch.join(format!("{kit}.archive"));
         let name = format!("{kit}/archives/{}.tar.zst", parcel.archive);
-        if !self.get(&name, &file)? {
+        if !self.get(&name, &file, parcel.bytes)? {
             return Err(format!(
                 "{kit}: the channel lacks the archive of the newest release"
             ));
@@ -271,6 +283,13 @@ impl Channel {
             from,
             holds,
         } = wanted;
+        let inside = fs::canonicalize(key).at(key.display())?;
+        if inside.starts_with(fs::canonicalize(tree).at(tree.display())?) {
+            return Err(format!(
+                "{}: the private key lies in the tree",
+                key.display()
+            ));
+        }
         // One publisher ships at a time, on whichever host holds the key.
         let turn = File::open(key).at(key.display())?;
         turn.lock().at(key.display())?;
@@ -290,6 +309,7 @@ impl Channel {
         let archive = scratch.join(format!("{kit}.archive"));
         pack(tree, &archive)?;
         let (_, sum) = sha256(File::open(&archive).at("archive")?).at("archive")?;
+        let bytes = archive.metadata().at("archive")?.len();
         self.put(&archive, &format!("{kit}/archives/{sum}.tar.zst"), false)?;
         fs::remove_file(&archive).at("archive")?;
         let mut release = Release {
@@ -305,6 +325,8 @@ impl Channel {
             let parcel = Parcel {
                 release: release.clone(),
                 archive: sum.clone(),
+                bytes,
+                source: self.source.clone(),
                 from: from.to_owned(),
                 holds: holds.clone(),
             };
@@ -354,7 +376,7 @@ impl Channel {
     }
 
     /// Every host's last report.
-    pub fn reports(&self, scratch: &Path) -> Res<Vec<serde_json::Value>> {
+    pub fn reports(&self, scratch: &Path) -> Res<Vec<Res<serde_json::Value>>> {
         let dir = match self.bucket() {
             None => Path::new(&self.source).join("hosts"),
             Some((bucket, prefix)) => {
@@ -382,7 +404,8 @@ impl Channel {
             .map(|e| e.path())
             .collect();
         paths.sort();
-        paths.iter().map(|p| files::read(p)).collect()
+        // One report that does not read hides no other.
+        Ok(paths.iter().map(|p| files::read(p)).collect())
     }
 }
 

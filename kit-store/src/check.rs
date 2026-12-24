@@ -1,9 +1,10 @@
 //! The verifier that the store runs on each new release, and the store's own test of a new
 //! program of itself.
 
+use crate::attach::Laid;
 use crate::channel::{make_key, Channel, Shipment};
 use crate::files::{self, At, Res};
-use crate::host::{join, remove, setup, Config, Top};
+use crate::host::{remove, setup, Config, Top, HOST};
 use crate::pass::{pass, State};
 use factory_runtime::deployment::{self, bundle, Subscription};
 use serde::Deserialize;
@@ -32,8 +33,22 @@ pub fn check(top: &Top, instruction: &Path, evidence: &Path) -> Res<()> {
     }
     let Subscription { campaign, kit } = &asked.subscription;
     let own = top.checks(campaign, kit).join("own");
-    let scratch = top.scratch().join(format!("check-{}", std::process::id()));
+    let scratch = top.at("tmp").join(format!("check-{}", std::process::id()));
     let home = std::env::var_os("HOME").unwrap_or_default();
+    // A release that lacks a program which the campaign starts from it would send each start back to
+    // the campaign's own.
+    if campaign != HOST {
+        let laid: Laid = files::read(&top.laid(campaign, kit))?;
+        let join = laid.join.iter();
+        for name in join.flat_map(|j| j.units.values().chain(j.programs.values())) {
+            let found = asked.tree.join(name).metadata();
+            if !found.is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o100 != 0) {
+                return Err(format!(
+                    "the release has no program {name}, which {campaign} starts"
+                ));
+            }
+        }
+    }
     let done = asked.checks.iter().try_for_each(|name| {
         let tests: Vec<_> = [own.join(name), asked.tree.join(".kit/checks").join(name)]
             .into_iter()
@@ -45,6 +60,8 @@ pub fn check(top: &Top, instruction: &Path, evidence: &Path) -> Res<()> {
             ));
         }
         for test in tests {
+            // A check that is stopped leaves its name here as the last line.
+            println!("check {name}: {} begins", test.display());
             files::remove(&scratch)?;
             files::directory(&scratch)?;
             let status = Command::new(&test)
@@ -101,8 +118,9 @@ pub fn self_test(dir: &Path) -> Res<()> {
         keep_hours: 0,
         keep: 0,
         units: false,
+        archive: None,
     };
-    setup(&top, &config)?;
+    setup(&top, &config, &[])?;
     let script = |path: &Path, text: &str| files::write(path, text.as_bytes(), 0o755);
     script(&dir.join("own"), "#!/bin/sh\necho own $1\n")?;
     script(
@@ -114,7 +132,7 @@ pub fn self_test(dir: &Path) -> Res<()> {
         "checks":{"says":"says"},"programs":{dir.join("own").to_string_lossy():"bin/tool"},
         "links":[dir.join("kit")]});
     files::save(&file, &made)?;
-    join(&top, &file)?;
+    setup(&top, &config, &[&file.to_string_lossy()])?;
     let started = || -> Res<String> {
         let out = Command::new(dir.join("own")).arg("x").output().at("own")?;
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
@@ -170,7 +188,7 @@ pub fn self_test(dir: &Path) -> Res<()> {
         kept == 2,
         "the cleanup keeps the release in use and the one before it",
     )?;
-    let state = State::of(&top)?;
+    let state = State::of(&top);
     expect(
         state.faults.is_empty(),
         &format!("no fault stands: {:?}", state.faults),

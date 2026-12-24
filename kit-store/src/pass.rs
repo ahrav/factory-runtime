@@ -2,9 +2,10 @@
 //! store's own program, remove what nothing needs, and report. A fault in one part leaves the
 //! others to run, and each fault stays in the state with the time it began.
 
+use crate::attach::{obstacles, Laid};
 use crate::channel::{Parcel, Release};
 use crate::files::{self, At, Res};
-use crate::host::{replaced, retired, Config, Join, Laid, Top, HOST, SELF};
+use crate::host::{retired, Config, Join, Top, HOST, SELF};
 use crate::lay;
 use factory_runtime::deployment::{self, bundle, Observation, Subscription};
 use factory_runtime::update::{parse_rfc3339, rfc3339};
@@ -35,9 +36,13 @@ pub struct State {
     /// The digest that the store's program runs from. A pass that it finished proves it.
     #[serde(default)]
     pub proven: Option<String>,
-    /// Programs of the store that failed in use. Only another build replaces one.
+    /// True from the change of the store's program to the end of the pass that made it. A failure in
+    /// that time is the earlier program's.
     #[serde(default)]
-    pub refused: BTreeSet<String>,
+    pub changing: bool,
+    /// Programs of the store that failed in use, each with the time and the count of its failures.
+    #[serde(default)]
+    pub failed: BTreeMap<String, (String, u32)>,
     #[serde(default)]
     pub reported: Option<(String, String)>,
     /// The last time that the trees in use were read whole.
@@ -52,8 +57,18 @@ pub struct State {
 }
 
 impl State {
-    pub fn of(top: &Top) -> Res<State> {
-        Ok(files::optional(&top.at("state.json"))?.unwrap_or_default())
+    /// The state of the last pass. One that does not read stops no pass: the pass begins anew and
+    /// says so.
+    pub fn of(top: &Top) -> State {
+        files::optional(&top.at("state.json"))
+            .and_then(|state| state.ok_or_else(String::new))
+            .unwrap_or_else(|why: String| {
+                let mut state = State::default();
+                if !why.is_empty() {
+                    state.note("last state", Err(why));
+                }
+                state
+            })
     }
 
     fn note(&mut self, part: &str, result: Res<()>) {
@@ -70,6 +85,9 @@ impl State {
     }
 }
 
+/// A program of the store that failed its first pass can have met a passing trouble of the host.
+const PROGRAM_RETRY: Duration = Duration::from_secs(1800);
+
 /// The wait behind the n-th failed attempt at one release.
 fn retry_after(attempts: u32) -> Duration {
     (FIRST_RETRY * 2u32.pow(attempts.saturating_sub(1).min(6))).min(LAST_RETRY)
@@ -77,7 +95,12 @@ fn retry_after(attempts: u32) -> Duration {
 
 fn waits(seen: &Observation) -> bool {
     seen.failure.as_ref().is_some_and(|failure| {
-        failure.generation == seen.desired && !older(&failure.at, retry_after(failure.attempts))
+        // A pass that was killed says nothing on the release, so the next one tries at once. A release
+        // that ends its pass every time waits like any other that fails.
+        let again = failure.interrupted && failure.attempts < 3;
+        failure.generation == seen.desired
+            && !again
+            && !older(&failure.at, retry_after(failure.attempts))
     })
 }
 
@@ -151,8 +174,16 @@ fn take(
     let release = parcel.release.generation;
     let store = top.store(&join.campaign, &join.kit);
     let target = deployment::delivered(&store, &join.kit).at(&join.kit)?;
-    if target >= Some(release * STEP) {
-        return Ok(());
+    if let Some((target, _)) = target {
+        if target / STEP > release {
+            return Err(format!(
+                "the channel's newest is release {release}, behind {} here",
+                named(target)
+            ));
+        }
+        if target >= release * STEP {
+            return Ok(());
+        }
     }
     if let Some(seen) = observed(top, &key_of(join))? {
         let revised = seen.exercised.is_some_and(|g| g % STEP != 0);
@@ -227,14 +258,14 @@ pub fn revise(top: &Top, join: &Join, tree: Option<&Path>) -> Res<String> {
             named(base.generation)
         ));
     }
-    let last = deployment::delivered(&store, &join.kit)
-        .at("store")?
-        .unwrap_or(0);
+    let last = deployment::delivered(&store, &join.kit).at("store")?;
+    let (last, kept) = last.unwrap_or_default();
     let generation = last.max(seen.desired).max(base.generation) + 1;
     if generation % STEP == 0 {
         return Err("this release has had 999 revisions".into());
     }
     let mut checks = seen.exercised_checks;
+    checks.extend(kept);
     checks.extend(join.checks.keys().cloned());
     let description = Release {
         kit: join.kit.clone(),
@@ -319,14 +350,19 @@ fn renew(top: &Top, state: &mut State) -> Res<()> {
         return Ok(());
     };
     let current = digest_of(&top.program());
-    if state.refused.contains(&digest) {
-        return Err(format!(
-            "{} of the store failed its first pass here; the previous program runs",
-            named(seen.exercised.unwrap_or_default())
-        ));
-    }
     if current.as_ref() == Some(&digest) {
         return Ok(());
+    }
+    if let Some((at, times)) = state.failed.get(&digest) {
+        let wait = PROGRAM_RETRY * 2u32.pow(times.saturating_sub(1).min(5));
+        if !older(at, wait) {
+            return Err(format!(
+                "{} of the store failed its first pass here at {at}; the previous program runs, \
+                 and the next try comes {} min behind that",
+                named(seen.exercised.unwrap_or_default()),
+                wait.as_secs() / 60
+            ));
+        }
     }
     let tree = deployment::pin(&top.store(HOST, SELF), &key)
         .at("own release")?
@@ -337,24 +373,42 @@ fn renew(top: &Top, state: &mut State) -> Res<()> {
     }
     let now = fs::read_link(top.program()).at("program")?;
     files::link(&now, &top.previous())?;
-    state.proven = None;
+    (state.proven, state.changing) = (None, true);
     files::save(&top.at("state.json"), state)?;
     files::link(&program, &top.program())
 }
 
-/// The unit behind a failed pass calls this from the previous program. A program that has never
-/// finished a pass is replaced by the one before it and is not taken again.
+/// The unit behind a failed pass calls this from the previous program. It repairs a program whose
+/// bytes have changed. A program that has never finished a pass is replaced by the
+/// one before it, and tried again after a wait. Any other failure is no fault of the program.
 pub fn back(top: &Top) -> Res<String> {
     let _turn = top.turn()?;
-    let mut state = State::of(top)?;
-    let current = digest_of(&top.program());
-    if state.proven.is_some() && state.proven == current {
-        return Ok("the program has finished a pass before; it stays".into());
+    let mut state = State::of(top);
+    let Some(digest) = digest_of(&top.program()) else {
+        return Ok("the program that setup laid runs; nothing stands behind it".into());
+    };
+    let key = Subscription {
+        campaign: HOST.into(),
+        kit: SELF.into(),
+    };
+    let repaired = deployment::repair(&top.store(HOST, SELF), &key);
+    if matches!(repaired, Ok(true)) {
+        return Ok("the program's bytes had changed; it stands as released again".into());
+    }
+    if repaired.is_ok() && state.changing {
+        state.changing = false;
+        files::save(&top.at("state.json"), &state)?;
+        return Ok("the pass that laid a new program failed; the new one has its try".into());
+    }
+    if repaired.is_ok() && state.proven.as_ref() == Some(&digest) {
+        return Ok("the program did not cause this failure; it stays".into());
     }
     let previous = fs::read_link(top.previous()).at("previous")?;
-    if let Some(digest) = current {
-        state.refused.insert(digest);
-    }
+    let times = state.failed.get(&digest).map_or(0, |(_, times)| *times);
+    state.failed.insert(
+        digest,
+        (rfc3339(SystemTime::now()), times.saturating_add(1)),
+    );
     let why = "a new program of the store failed its first pass; the previous one runs again";
     state.note("own program", Err(why.into()));
     files::save(&top.at("state.json"), &state)?;
@@ -386,14 +440,25 @@ fn advance(top: &Top, key: &Subscription, join: &Join, read: bool) -> Res<()> {
     let store = top.store(&key.campaign, &key.kit);
     let fell = deployment::last_start(&store, key)
         .is_ok_and(|last| last.is_some_and(|start| start.fallback.is_some()));
-    if seen.exercised.is_some() && (read || fell) {
-        deployment::repair(&store, key).at("the release in use")?;
-    }
+    let damaged = if seen.exercised.is_some() && (read || fell) {
+        deployment::repair(&store, key)
+            .at("the release in use")
+            .err()
+    } else {
+        None
+    };
     let current = seen.exercised == Some(seen.desired);
     if !current && !waits(&seen) && seen.misfit.is_none() {
         let verifier = top.verifier(&key.campaign, &key.kit);
-        // The record holds the reason of a failed attempt, so it is no fault of the pass.
-        let _ = deployment::reconcile(&store, &verifier, key);
+        // The record holds the reason of a failed attempt. Any other error is the pass's to say.
+        if let Err(error) = deployment::reconcile(&store, &verifier, key) {
+            if observed(top, key)?.is_none_or(|now| now.failure == seen.failure) {
+                return Err(error.to_string());
+            }
+        }
+    }
+    if let Some(why) = damaged {
+        return Err(why);
     }
     let Some(seen) = observed(top, key)? else {
         return Ok(());
@@ -429,7 +494,7 @@ fn tidy(top: &Top, config: &Config, joins: &[Laid], state: &mut State) -> Res<()
                 state.removed.extend(cleaned.removed);
                 state.kept.extend(cleaned.kept);
             }
-            Err(error) => faults.push(format!("it removed nothing: {error}")),
+            Err(error) => faults.push(format!("it stopped ahead of the next removal: {error}")),
         }
     }
     state.kept.extend(retired(top)?);
@@ -445,8 +510,22 @@ fn tidy(top: &Top, config: &Config, joins: &[Laid], state: &mut State) -> Res<()
 pub fn pass(top: &Top) -> Res<()> {
     let _turn = top.turn()?;
     let config = top.config()?;
-    let mut state = State::of(top)?;
-    let joins = top.joins()?;
+    let mut state = State::of(top);
+    if !state.at.is_empty() {
+        state.faults.remove("last state");
+    }
+    state.changing = false;
+    let me = running(top).then(|| digest_of(&top.program())).flatten();
+    top.sweep()?;
+    let (joins, unread) = top.joins()?;
+    state.note(
+        "joins",
+        if unread.is_empty() {
+            Ok(())
+        } else {
+            Err(unread.join("; "))
+        },
+    );
     let parts: BTreeSet<_> = joins.iter().flat_map(|l| &l.join).map(part_of).collect();
     state.faults.retain(|part, _| {
         !part.contains('/') || parts.contains(part.rsplit(' ').next().unwrap_or(part))
@@ -472,8 +551,16 @@ pub fn pass(top: &Top) -> Res<()> {
     let cleaned = tidy(top, &config, &joins, &mut state);
     state.note("cleanup", cleaned);
     state.at = rfc3339(SystemTime::now());
-    if running(top) {
-        state.proven = digest_of(&top.program());
+    state.changing = false;
+    // A program that cannot serve its own renewal has proved nothing.
+    let own = format!("{HOST}/{SELF}");
+    let well = !state.faults.contains_key(&own)
+        && !state.faults.contains_key(&format!("channel for {own}"));
+    if me.is_some() && well {
+        if let Some(digest) = &me {
+            state.failed.remove(digest);
+        }
+        state.proven = me;
     }
     files::save(&top.at("state.json"), &state)?;
     let told = tell(top, &config, &mut state);
@@ -510,7 +597,7 @@ fn tell(top: &Top, config: &Config, state: &mut State) -> Res<()> {
 }
 
 /// What one campaign runs of a kit and, where that is not the newest release, why.
-fn line(key: &Subscription, seen: &Observation) -> String {
+fn line(key: &Subscription, seen: &Observation, last: Option<&str>) -> String {
     let name = format!("{} {}", key.campaign, key.kit);
     let runs = match seen.exercised {
         Some(generation) if !seen.paused => format!("runs {}", named(generation)),
@@ -522,8 +609,11 @@ fn line(key: &Subscription, seen: &Observation) -> String {
         }
         None => "starts its own programs: no release has passed yet".into(),
     };
-    if seen.exercised == Some(seen.desired) {
-        return format!("{name}: {runs}, the newest");
+    if seen.exercised == Some(seen.desired) && !seen.paused {
+        let fell = last.map_or(String::new(), |why| {
+            format!(". But the last start took the campaign's own program: {why}")
+        });
+        return format!("{name}: {runs}, the newest{fell}");
     }
     let why = if let Some(misfit) = &seen.misfit {
         format!("{} does not fit: {misfit}", named(seen.desired))
@@ -555,7 +645,8 @@ pub fn report(top: &Top, state: &State) -> Res<serde_json::Value> {
     let mut rows = Vec::new();
     let program = digest_of(&top.program());
     let mut all = Vec::new();
-    for join in top.joins()?.iter().flat_map(|laid| &laid.join) {
+    let (joins, _) = top.joins()?;
+    for join in joins.iter().flat_map(|laid| &laid.join) {
         let store = top.store(&join.campaign, &join.kit);
         all.extend(deployment::status(&store).at(store.display())?);
     }
@@ -564,7 +655,10 @@ pub fn report(top: &Top, state: &State) -> Res<serde_json::Value> {
             Ok(seen) => {
                 let held = state.held.get(&format!("{}/{}", key.campaign, key.kit));
                 let held = held.map_or(String::new(), |why| format!(". {why}"));
-                lines.push(line(&key, &seen) + &held);
+                let store = top.store(&key.campaign, &key.kit);
+                let last = deployment::last_start(&store, &key).ok().flatten();
+                let last = last.and_then(|start| start.fallback);
+                lines.push(line(&key, &seen, last.as_deref()) + &held);
                 rows.push(serde_json::json!(seen));
             }
             Err(_) if key.campaign == HOST && program.is_none() => lines.push(
@@ -581,16 +675,14 @@ pub fn report(top: &Top, state: &State) -> Res<serde_json::Value> {
             )),
         }
     }
-    for laid in top.joins()? {
+    for laid in &joins {
         if let Some(said) = laid.join.as_ref().and_then(|j| lay::sentence(top, j)) {
             let campaign = laid.join.as_ref().map_or("", |j| &j.campaign);
             lines.push(format!("{campaign}: {said}"));
         }
-        for path in replaced(&laid) {
+        for why in obstacles(laid) {
             let campaign = laid.join.as_ref().map_or("", |j| &j.campaign);
-            lines.push(format!(
-                "{campaign}: {path} was changed by hand, so the store no longer starts it"
-            ));
+            lines.push(format!("{campaign}: {why}"));
         }
     }
     for (part, (since, why)) in &state.faults {
@@ -616,6 +708,30 @@ pub fn pulse(at: &str) -> String {
     match parse_rfc3339(at).and_then(|at| at.elapsed().ok()) {
         Some(since) if since < SILENT => format!("last pass {} s ago", since.as_secs()),
         Some(since) => format!("SILENT: last pass {} min ago", since.as_secs() / 60),
+        None if parse_rfc3339(at).is_some() => {
+            format!("last pass at {at}, which is ahead of this clock")
+        }
         None => "no pass yet".into(),
     }
+}
+
+/// What this build reads in each record of the store, one line a join. A new build of the store has
+/// to give the same lines as the one in use ahead of its first pass, so their form does not change.
+pub fn records(top: &Top) -> Res<String> {
+    let (joins, unread) = top.joins()?;
+    let mut lines: Vec<_> = unread.iter().map(|_| "a join: unread".to_owned()).collect();
+    for join in joins.iter().flat_map(|laid| &laid.join) {
+        let key = key_of(join);
+        let said = match observed(top, &key) {
+            Ok(None) => "no release".to_owned(),
+            Ok(Some(seen)) => format!(
+                "release {} digest {}",
+                seen.exercised.unwrap_or(0),
+                seen.exercised_digest.as_deref().unwrap_or("none")
+            ),
+            Err(_) => "unread".to_owned(),
+        };
+        lines.push(format!("{} {}: {said}", key.campaign, key.kit));
+    }
+    Ok(lines.join("\n"))
 }

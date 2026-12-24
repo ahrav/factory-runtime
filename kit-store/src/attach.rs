@@ -1,0 +1,439 @@
+//! Puts a campaign's programs behind the store and gives them back. Every change outside the store
+//! is on record ahead of the act, so an interrupted one can be finished or undone.
+
+use crate::files::{self, At, Res};
+use crate::host::{systemctl, unit_directory, Config, Join, Top};
+use factory_runtime::checkpoint::sha256;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::fs;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
+
+/// How long a launcher that has already begun may take to reach the campaign's own program.
+const LAUNCHERS: Duration = Duration::from_secs(1);
+
+/// What a join changed outside the store.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub struct Laid {
+    pub join: Option<Join>,
+    #[serde(default)]
+    pub units: BTreeMap<String, Unit>,
+    #[serde(default)]
+    pub programs: BTreeMap<PathBuf, Program>,
+    /// Each link with the target that it had ahead of the store.
+    #[serde(default)]
+    pub links: BTreeMap<PathBuf, Option<PathBuf>>,
+}
+
+/// A unit's drop-in, and the command that the unit's own file held at that time.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Unit {
+    file: PathBuf,
+    text: String,
+    command: String,
+}
+
+/// A launcher, and the campaign's own program that it starts otherwise.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Program {
+    own: PathBuf,
+    text: String,
+    sum: String,
+}
+
+impl Laid {
+    /// What this record holds beyond BEFORE.
+    pub fn beyond(&self, before: &Laid) -> Laid {
+        fn more<K: Ord + Clone, V: Clone>(
+            all: &BTreeMap<K, V>,
+            less: &BTreeMap<K, V>,
+        ) -> BTreeMap<K, V> {
+            all.iter()
+                .filter(|(k, _)| !less.contains_key(k))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect()
+        }
+        Laid {
+            join: self.join.clone(),
+            units: more(&self.units, &before.units),
+            programs: more(&self.programs, &before.programs),
+            links: more(&self.links, &before.links),
+        }
+    }
+}
+
+fn plain(value: &str, what: &str) -> Res<()> {
+    let ok = !value.is_empty()
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "/._-@".contains(c))
+        && Path::new(value)
+            .components()
+            .all(|c| !matches!(c, Component::ParentDir));
+    ok.then_some(())
+        .ok_or_else(|| format!("{what} {value:?}: expected letters, digits and /._-@"))
+}
+
+/// The part of the command line that says who starts what.
+fn call(top: &Top, join: &Join) -> String {
+    format!(
+        "{} run {} {} {}",
+        top.program().display(),
+        top.path().display(),
+        join.campaign,
+        join.kit
+    )
+}
+
+fn sum(path: &Path) -> Res<String> {
+    let file = fs::File::open(path).at(path.display())?;
+    sha256(file).map(|(_, sum)| sum).at(path.display())
+}
+
+// A program of the system under another name reads the campaign's file as its input, so a launcher
+// in that file's place would break the unit.
+fn of_the_system(path: &Path) -> bool {
+    let real = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    [path, &real].iter().any(|p| {
+        ["/usr", "/bin", "/sbin", "/lib", "/lib64"]
+            .iter()
+            .any(|dir| p.starts_with(dir))
+    })
+}
+
+/// The one command of a unit by its own files, without the store's drop-in.
+fn command_of(unit: &str, but: &Path) -> Res<String> {
+    let text = systemctl(&["cat", unit])?;
+    let mut found: Vec<String> = Vec::new();
+    let mut ours = false;
+    for line in text.lines() {
+        if let Some(file) = line.strip_prefix("# /") {
+            ours = Path::new(&format!("/{file}")) == but;
+        }
+        let Some(("ExecStart", value)) = line.split_once('=').map(|(k, v)| (k.trim(), v.trim()))
+        else {
+            continue;
+        };
+        if ours {
+            continue;
+        }
+        if value.is_empty() {
+            found.clear();
+        } else {
+            found.push(value.to_owned());
+        }
+    }
+    match found.as_slice() {
+        [one] => Ok(one.clone()),
+        [] => Err(format!("{unit}: it has no ExecStart")),
+        more => Err(format!(
+            "{unit}: it has {} commands, and the store takes a unit with one",
+            more.len()
+        )),
+    }
+}
+
+fn drop_in(top: &Top, join: &Join, unit: &str, command: &str, program: &str) -> Res<String> {
+    let (lenient, line) = match command.strip_prefix('-') {
+        Some(rest) => ("-", rest),
+        None => ("", command),
+    };
+    let (own, words) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+    plain(own, unit)?;
+    if !own.starts_with('/') || words.ends_with('\\') {
+        return Err(format!(
+            "{unit}: its command does not start with a program's whole path on one line"
+        ));
+    }
+    if of_the_system(Path::new(own)) {
+        return Err(format!(
+            "{unit}: it starts {own}, a program of the system. The store takes a unit that starts \
+             a program of the campaign by its path"
+        ));
+    }
+    // The program sees a closed pipe as the unit's setting has it.
+    let ignores = systemctl(&["show", "-p", "IgnoreSIGPIPE", "--value", unit])?;
+    let pipe = if ignores.trim() == "no" {
+        ""
+    } else {
+        "--ignore-pipe "
+    };
+    let start = call(top, join).replacen(" run ", &format!(" run {pipe}"), 1);
+    let line = format!(
+        "{} version >/dev/null 2>&1 && exec {start} --else {own} {program} \"$$@\"; \
+         exec {own} \"$$@\"",
+        top.program().display()
+    );
+    Ok(format!(
+        "# Laid by the kit store at {}. Its command `leave` removes this file.\n[Service]\n\
+         ExecStart=\nExecStart={lenient}/bin/sh -c '{line}' {own} {words}\n",
+        top.path().display()
+    ))
+}
+
+fn launcher(top: &Top, join: &Join, path: &Path, own: &Path, program: &str) -> String {
+    let (path, own) = (path.display(), own.display());
+    let start = call(top, join).replacen(" run ", " run $pipe ", 1);
+    format!(
+        "#!/bin/sh\n# Laid by the kit store at {}. Its command `leave` puts {own} back here.\n\
+         pipe=\nwhile read -r name bits; do\n    [ \"$name\" = SigIgn: ] || continue\n    \
+         case $bits in *[13579bdf]???) pipe=--ignore-pipe ;; esac\ndone </proc/$$/status\n\
+         {} version >/dev/null 2>&1 && exec {start} --else {own} {program} \"$@\"\n\
+         [ -x {own} ] && exec {own} \"$@\"\nexec {path} \"$@\"\n",
+        top.path().display(),
+        top.program().display()
+    )
+}
+
+/// Puts each of a join's programs behind the store, and finishes a join that was interrupted.
+pub fn attach(top: &Top, config: &Config, join: &Join, laid: &mut Laid) -> Res<()> {
+    let record = top.laid(&join.campaign, &join.kit);
+    let mut reload = Vec::new();
+    for (unit, program) in &join.units {
+        if !config.units {
+            return Err("this store changes no unit".into());
+        }
+        plain(unit, "unit")?;
+        plain(program, "program")?;
+        if !unit.ends_with(".service") {
+            return Err(format!(
+                "{unit}: expected the unit's whole name, with .service"
+            ));
+        }
+        let dir = unit_directory()?.join(format!("{unit}.d"));
+        let file = dir.join(format!("50-{}.conf", top.unit()));
+        let command = command_of(unit, &file)?;
+        let text = drop_in(top, join, unit, &command, program)?;
+        let made = Unit {
+            file: file.clone(),
+            text: text.clone(),
+            command,
+        };
+        laid.units.insert(unit.clone(), made);
+        files::save(&record, laid)?;
+        if fs::read_to_string(&file).ok().as_ref() != Some(&text) {
+            files::directory(&dir)?;
+            files::write(&file, text.as_bytes(), 0o644)?;
+        }
+        reload.push(unit);
+    }
+    if !reload.is_empty() {
+        systemctl(&["daemon-reload"])?;
+    }
+    for unit in reload {
+        // Another drop-in of the campaign can stand behind this one and win.
+        let now = systemctl(&["show", "-p", "ExecStart", "--value", unit])?;
+        if !now.contains(&format!(" {} {} --else ", join.campaign, join.kit)) {
+            return Err(format!(
+                "{unit}: another file of the unit sets its command behind the store's"
+            ));
+        }
+    }
+    for (path, program) in &join.programs {
+        attach_program(top, join, path, program, laid, &record)?;
+    }
+    for link in &join.links {
+        if laid.links.contains_key(link) {
+            continue;
+        }
+        let earlier = match link.symlink_metadata() {
+            Ok(seen) if !seen.is_symlink() => {
+                return Err(format!("{}: expected a link or nothing", link.display()))
+            }
+            Ok(_) => Some(fs::read_link(link).at(link.display())?),
+            Err(_) => None,
+        };
+        laid.links.insert(link.clone(), earlier);
+        files::save(&record, laid)?;
+    }
+    Ok(())
+}
+
+fn attach_program(
+    top: &Top,
+    join: &Join,
+    path: &Path,
+    program: &str,
+    laid: &mut Laid,
+    record: &Path,
+) -> Res<()> {
+    plain(&path.to_string_lossy(), "path")?;
+    plain(program, "program")?;
+    let own = PathBuf::from(format!("{}.own", path.display()));
+    if let Some(held) = laid.programs.get(path) {
+        // Where the program ahead of the store still stands, an earlier join did not finish. Else the
+        // launcher stands, or the campaign has put another program there since.
+        if !sum(path).is_ok_and(|now| now == held.sum) {
+            return Ok(());
+        }
+        if own.exists() && !same(&own, path) {
+            if sum(&own)? != held.sum {
+                return Err(format!(
+                    "{}: a file of this name stands already",
+                    own.display()
+                ));
+            }
+            files::remove(&own)?;
+        }
+    } else {
+        let seen = fs::symlink_metadata(path).at(path.display())?;
+        if !seen.is_file() || seen.permissions().mode() & 0o111 == 0 {
+            return Err(format!("{}: expected a program", path.display()));
+        }
+        if of_the_system(path) {
+            return Err(format!("{}: a program of the system", path.display()));
+        }
+        if own.symlink_metadata().is_ok() {
+            return Err(format!(
+                "{}: a file of this name stands already",
+                own.display()
+            ));
+        }
+        let made = Program {
+            text: launcher(top, join, path, &own, program),
+            sum: sum(path)?,
+            own: own.clone(),
+        };
+        laid.programs.insert(path.to_owned(), made);
+        files::save(record, laid)?;
+    }
+    let mode = path.metadata().at(path.display())?.permissions().mode() & 0o777;
+    if !same(&own, path) {
+        fs::hard_link(path, &own).at(own.display())?;
+    }
+    files::write(path, laid.programs[path].text.as_bytes(), mode)
+}
+
+fn same(a: &Path, b: &Path) -> bool {
+    match (a.metadata(), b.metadata()) {
+        (Ok(a), Ok(b)) => (a.dev(), a.ino()) == (b.dev(), b.ino()),
+        _ => false,
+    }
+}
+
+/// Gives each program of LAID back to the campaign.
+pub fn detach(top: &Top, config: &Config, laid: &Laid) -> Res<Vec<String>> {
+    give_back(top, config, laid, None)
+}
+
+/// Gives each program back. It changes nothing where one of the campaign's own programs is lost.
+/// A file that someone has replaced since stays as it is and is named in the answer, and KEPT
+/// takes the campaign's earlier program.
+pub fn give_back(top: &Top, config: &Config, laid: &Laid, kept: Option<&Path>) -> Res<Vec<String>> {
+    let launches =
+        |path: &Path, held: &Program| fs::read_to_string(path).is_ok_and(|text| text == held.text);
+    for (path, held) in &laid.programs {
+        if launches(path, held) && !held.own.exists() {
+            return Err(format!(
+                "{} is lost, so {} would start nothing without the store. Lay the campaign's \
+                 program there, by name {}, and leave again",
+                held.own.display(),
+                path.display(),
+                held.own.display()
+            ));
+        }
+    }
+    let mut said = Vec::new();
+    for held in laid.units.values() {
+        let seen = fs::read_to_string(&held.file);
+        if seen.as_ref().is_ok_and(|text| *text != held.text) {
+            said.push(format!(
+                "{} was changed by hand and stays",
+                held.file.display()
+            ));
+            continue;
+        }
+        files::remove(&held.file)?;
+        if let Some(dir) = held.file.parent() {
+            let _ = fs::remove_dir(dir);
+        }
+    }
+    if config.units && !laid.units.is_empty() {
+        systemctl(&["daemon-reload"])?;
+    }
+    let mut behind = Vec::new();
+    for (path, held) in &laid.programs {
+        if launches(path, held) {
+            // The program is back ahead of the removal of its other name, which a launcher that
+            // has begun still starts.
+            let new = PathBuf::from(format!("{}.back", path.display()));
+            files::remove(&new)?;
+            fs::hard_link(&held.own, &new).at(new.display())?;
+            fs::rename(&new, path).at(path.display())?;
+            behind.push(&held.own);
+        } else if same(&held.own, path) || sum(path).is_ok_and(|now| now == held.sum) {
+            behind.push(&held.own);
+        } else {
+            said.push(format!("{} was changed by hand and stays", path.display()));
+            if let (Some(dir), true) = (kept, held.own.exists()) {
+                files::directory(dir)?;
+                let to = dir.join(path.file_name().unwrap_or_default());
+                fs::copy(&held.own, &to).at(to.display())?;
+                said.push(format!(
+                    "the program it had ahead of the store is {}",
+                    to.display()
+                ));
+                behind.push(&held.own);
+            }
+        }
+    }
+    if !behind.is_empty() {
+        std::thread::sleep(LAUNCHERS);
+    }
+    for own in behind {
+        files::remove(own)?;
+    }
+    for (link, earlier) in &laid.links {
+        let Ok(now) = fs::read_link(link) else {
+            continue;
+        };
+        if !now.starts_with(top.path()) {
+            if earlier.as_ref() != Some(&now) {
+                said.push(format!("{} was changed by hand and stays", link.display()));
+            }
+            continue;
+        }
+        match earlier {
+            Some(to) => files::link(to, link)?,
+            None => files::remove(link)?,
+        }
+    }
+    Ok(said)
+}
+
+/// What stands in the way of the store's starts now, in sentences for a status.
+pub fn obstacles(laid: &Laid) -> Vec<String> {
+    let mut said = Vec::new();
+    for (unit, held) in &laid.units {
+        match fs::read_to_string(&held.file) {
+            Ok(text) if text == held.text => {
+                let now = command_of(unit, &held.file);
+                if now.is_ok_and(|now| now != held.command) {
+                    said.push(format!(
+                        "{unit} has another command since the join; join again to take it"
+                    ));
+                }
+            }
+            _ => said.push(format!(
+                "{} was changed by hand, so the store no longer starts {unit}",
+                held.file.display()
+            )),
+        }
+    }
+    for (path, held) in &laid.programs {
+        if fs::read(path).map_or(true, |seen| seen != held.text.as_bytes()) {
+            said.push(format!(
+                "{} was changed by hand, so the store no longer starts it",
+                path.display()
+            ));
+        } else if !held.own.exists() {
+            said.push(format!(
+                "{} is lost, so nothing starts where the store cannot",
+                held.own.display()
+            ));
+        }
+    }
+    said
+}

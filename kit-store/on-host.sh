@@ -27,11 +27,11 @@ pack=$(mktemp -d)
 trap 'rm -rf "$pack"' EXIT
 cp "$programs/kit-store-$arch" "$pack/kit-store"
 cp "$channel" "$pack/channel.json"
-names=
+names= n=0
 for join in "$@"; do
-    name=$(basename "$join")
-    cp -r "$join" "$pack/join-$name"
-    names="$names \"\$dir/join-$name/join.json\""
+    n=$((n + 1))
+    cp -r "$join" "$pack/join-$n"
+    names="$names \"\$dir/join-$n/join.json\""
 done
 {
     printf 'set -euo pipefail; umask 077\n%s\ndir=$(mktemp -d "${TMPDIR:-/tmp}/kit-store-setup.XXXXXX"); trap '\''rm -rf "$dir"'\'' EXIT\n' "$place"

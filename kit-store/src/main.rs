@@ -1,5 +1,6 @@
 //! `kit-store`: brings each new release of a kit into the campaigns of a host.
 
+mod attach;
 mod channel;
 mod check;
 mod files;
@@ -8,7 +9,7 @@ mod lay;
 mod pass;
 
 use channel::{Channel, Shipment};
-use factory_runtime::deployment::{self, Subscription};
+use factory_runtime::deployment::{self, BrokenPipe, Subscription};
 use factory_runtime::update::shown;
 use files::Res;
 use host::{Config, Top};
@@ -43,13 +44,20 @@ fn say(line: &str) {
     let _ = writeln!(io::stdout(), "{line}");
 }
 
+fn archive(top: &Top) -> Res<PathBuf> {
+    let home = std::env::var_os("HOME").ok_or("HOME is unset")?;
+    let state = std::env::var_os("XDG_STATE_HOME")
+        .map_or_else(|| Path::new(&home).join(".local/state"), PathBuf::from);
+    Ok(state.join(top.unit()))
+}
+
 fn hostname() -> String {
     let name = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
     name.trim().split('.').next().unwrap_or("host").to_owned()
 }
 
 fn status(top: &Top, json: bool) -> Res<ExitCode> {
-    let state = State::of(top)?;
+    let state = State::of(top);
     let mut report = pass::report(top, &state)?;
     report["at"] = state.at.clone().into();
     if json {
@@ -80,13 +88,20 @@ fn fleet(channel: &Channel) -> Res<ExitCode> {
     let seen = channel.reports(&scratch);
     files::remove(&scratch)?;
     for report in seen? {
+        let report = match report {
+            Ok(report) => report,
+            Err(why) => {
+                say(&shown(&format!("a report that does not read: {why}")));
+                continue;
+            }
+        };
         let text = |name: &str| report[name].as_str().unwrap_or("none").to_owned();
         let program = text("program").chars().take(12).collect::<String>();
-        say(&format!(
+        say(&shown(&format!(
             "{}: {}, program {program}",
             text("host"),
             pass::pulse(&text("at"))
-        ));
+        )));
         for line in report["lines"].as_array().into_iter().flatten() {
             say(&format!("  {}", shown(line.as_str().unwrap_or_default())));
         }
@@ -123,11 +138,9 @@ fn run(args: &[&str]) -> Res<ExitCode> {
                 keep_hours: 7 * 24,
                 keep: 2,
                 units,
+                archive: Some(archive(&top)?),
             };
-            host::setup(&top, &config)?;
-            for file in joins {
-                host::join(&top, Path::new(file))?;
-            }
+            host::setup(&top, &config, joins)?;
             pass::pass(&top)?;
             return status(&top, false);
         }
@@ -153,7 +166,7 @@ fn run(args: &[&str]) -> Res<ExitCode> {
         ["changed", campaign, kit, to] => {
             let top = given(top)?;
             let _turn = top.turn()?;
-            let laid: host::Laid = files::read(&top.laid(campaign, kit))?;
+            let laid: attach::Laid = files::read(&top.laid(campaign, kit))?;
             let join = laid.join.ok_or("the join did not finish")?;
             for path in lay::changed(&top, &join, Path::new(to))? {
                 say(&path);
@@ -163,7 +176,8 @@ fn run(args: &[&str]) -> Res<ExitCode> {
             let top = given(top)?;
             {
                 let _turn = top.turn()?;
-                let laid: host::Laid = files::read(&top.laid(campaign, kit))?;
+                top.sweep()?;
+                let laid: attach::Laid = files::read(&top.laid(campaign, kit))?;
                 let join = laid.join.ok_or("the join did not finish")?;
                 say(&pass::revise(&top, &join, tree.first().map(Path::new))?);
             }
@@ -185,6 +199,7 @@ fn run(args: &[&str]) -> Res<ExitCode> {
             let path = rest.iter().find(|word| **word != "--json");
             return status(&given(path.map(PathBuf::from).or(top))?, json);
         }
+        ["records", at] => say(&pass::records(&given(Some(PathBuf::from(at)))?)?),
         ["back", at] => say(&pass::back(&given(Some(PathBuf::from(at)))?)?),
         ["check", at, instruction, evidence] => check::check(
             &given(Some(PathBuf::from(at)))?,
@@ -228,6 +243,10 @@ fn run(args: &[&str]) -> Res<ExitCode> {
 
 /// Becomes a program of the release. The words for that program pass as they are, in any encoding.
 fn start(words: &[OsString]) -> Res<ExitCode> {
+    let (words, pipe) = match words.split_first() {
+        Some((first, rest)) if first == "--ignore-pipe" => (rest, BrokenPipe::IsAnError),
+        _ => (words, BrokenPipe::Ends),
+    };
     let text = |at: usize| words.get(at).and_then(|w| w.to_str());
     let (Some(top), Some(campaign), Some(kit)) = (words.first(), text(1), text(2)) else {
         return usage();
@@ -246,7 +265,7 @@ fn start(words: &[OsString]) -> Res<ExitCode> {
     let store = Path::new(top)
         .join("store")
         .join(format!("{campaign}.{kit}"));
-    let why = deployment::start(&store, &key, own, program, &words[at + 1..]);
+    let why = deployment::start(&store, &key, own, program, &words[at + 1..], pipe);
     let _ = writeln!(io::stderr(), "{}", shown(&format!("kit-store: {why}")));
     Ok(ExitCode::from(127))
 }
