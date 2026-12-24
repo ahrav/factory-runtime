@@ -60,11 +60,15 @@ The first change that lets a request reach a worker from a party other than the 
 owns the file operations that hold against such a party: opens relative to a held directory, with
 no link followed, for every path that party names.
 
-Kit adoption (`docs/KIT-ADOPTION.md`) adds one store to that boundary. The store's root and every
-directory through which its path resolves, the verifier, the reader, and the publisher's tree and
-file during a delivery are the service account's own, and nobody else writes there. The runtime
+Kit adoption (`docs/KIT-ADOPTION.md`) adds one store to that boundary. The store's root, the
+verifier, the reader, and the publisher's tree and file during a delivery are the service account's
+own. They and every directory through which their paths resolve are writable by that account and by
+parties it trusts with its own rights, and by nobody else. The runtime
 refuses a root, a subscription's directory, a verifier or a reader of another owner, reached
-through a link, or writable by its group or by others. Its digest covers each entry's name, kind
+through a link, or writable by its group or by others. It checks the store's `registry/` and
+`releases/` for links alone, and neither their owner nor their mode. A job that pins runs as the
+service account, so each campaign's job can read the whole store, the policies and the selections of
+other campaigns among it. Its digest covers each entry's name, kind
 and bytes, and shows that a tree changed; it says nothing of who built the tree or whether it is
 fit to run. A verifier and a reader run as that account and are believed: what they report of the
 loaded release is their word. The order of a store's writers rests on file locks, so every process
