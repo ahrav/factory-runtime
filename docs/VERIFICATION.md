@@ -152,17 +152,21 @@ cannot pass for one that holds. The case fails on the tree ahead of the ordered 
 Ahead of the ignored tests, `./check.sh` builds a second build of the runtime beside the head:
 the commit that `FACTORY_RUNTIME_REPLAY_BASE` names, else HEAD's merge base with
 `refs/remotes/origin/main` where that is not HEAD, else `HEAD^1`, the commit the head stands
-on; with the word `stack` or a command given, which run no ignored test, it builds none. It
+on; with the word `stack` or a command given, which run no ignored test, it builds none. A
+lookup of that ref that fails for another reason than an absent ref ends the command with git's
+line, where git 2.43 or later tells the two apart (`git show-ref --exists`). It
 builds that commit in one
 directory of its cache, `replay` under `FACTORY_RUNTIME_CACHE`,
 under a lock that covers the lay, the build and the copy. The directory holds a target directory
 that the stage sets itself, the stage's own copy of the program, `factory-runtime`, and `id`, the
 record of the build that ended whole there: one line of the words `paths compared:`, the commit's
-id, the machine (`uname -m`) and the compiler's version line. A record written ahead of the
+id, the machine (`uname -m`), the compiler's version line, the compiler's host and the word
+`settings` with a SHA-256 of the caller's settings that the README lists, and a second line of
+the SHA-256 of the copy. A compiler's version that is no one line as printed ends the stage. A
+record written ahead of the
 compare of the laid tree's paths begins with no such words, so that its build is made anew. Where
-the record, read as one line
-from a plain file and
-compared whole, is not the build's, or the copy is
+the record, a plain file compared byte for byte, is not the build's line with the digest of the
+copy as it stands, or the copy is
 missing, the stage removes the record first, then the copy, the worker's program
 and the package's own artifacts; it lays the commit's tree by `git archive` in the command's
 scratch directory, which the command's teardown removes, so that an archive or an extraction
@@ -179,19 +183,24 @@ children (`cargo clean`, `git archive`, `tar`, `cargo build`) by SIGKILL when th
 shell ends, by any signal, since `setpriv --pdeathsig KILL` starts it. Behind the build the
 command's shell copies the program from `debug/factory-runtime` under the host's directory of
 the target directory to its own copy, under a
-temporary name and a rename, and writes the record last. The target directory is a build cache
+temporary name and a rename, runs that copy for its version, and writes the record last: the
+command ends unless the copy ends at 0 and prints the commit behind a `+`. For a commit whose
+source reads no `FACTORY_RUNTIME_COMMIT`, one ahead of `ae0d6b0`, the stage asks nothing and
+says in one line that it cannot tell that program from another commit's. The target directory is a build cache
 alone: what a compiler that cargo started, or a caller's build, lays at cargo's output path
 behind the copy reaches no test. A `replay/tree` that an earlier revision of the stage laid is left as
-it stands. Where the record is the build's and the copy stands and can be started, the build is
-kept. Either way the stage copies its copy into the command's scratch directory and hands that
+it stands. Where the record is the build's, with the digest of the copy as it stands, and the
+copy is a plain file with its execute bit, the build is
+kept; a kept copy is started for nothing. Either way the stage copies its copy into the command's scratch directory and hands that
 copy to the tests in `FACTORY_RUNTIME_REPLAY_PROGRAM`, so no test holds a path that a later stage
-for another commit writes again. The stage prints the commit, a line where the two builds' `src`,
+for another commit writes again. The stage prints the commit with the rule that gave it, a line where the two builds' `src`,
 `Cargo.toml` and `Cargo.lock` are equal, and the build's time or that the build is kept.
 Its git calls run with replacement refs off (`GIT_NO_REPLACE_OBJECTS`), so no replacement ref
 lays another tree under the named commit, and its archive reads no attributes file of the
 caller's configuration or of the system's and converts no line end by a setting of the caller's
-(`core.autocrlf`, `core.eol`); the clone's own attributes file still applies, and a path that it
-leaves out of the laid tree ends the command.
+(`core.autocrlf`, `core.eol`); a clone's own attributes file (`info/attributes`) that holds a
+byte or is no plain file ends the stage ahead of its git calls that read attributes, and a path
+that a commit's own `.gitattributes` leaves out of the laid tree ends the command.
 
 Plain `cargo test` holds the stage on stand-ins of `git` and `cargo`
 (`tests/one_command.rs`): in a world that is a repository the tests get a copy, in the scratch
