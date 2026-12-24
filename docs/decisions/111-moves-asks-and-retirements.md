@@ -33,7 +33,8 @@ lock of its directory, and no ask is laid where `retire.md` stands: a lead's dir
 holds `retire.md` is a retired lead's, whatever else stands in it or comes to stand in it.
 
 At most 1,000 items run at once, half of the 2,000 pending activities past which the pinned server
-fails a workflow task at every try; the record names the others again at each end. One task begins at
+fails a workflow task at every try, and at most 500 of them are layings, since a laying that is tried
+again and again keeps its place; the record names the others again at each end. One task begins at
 most 1 MiB of their names and paths as JSON, moves ahead of layings, since the server takes no message above
 4 MiB and ends a run whose completion it refuses for its size; the next task begins more. A run's first
 task reads the record at its own time, with its events, ahead of any start, so a carried move whose
