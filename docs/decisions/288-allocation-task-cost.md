@@ -9,7 +9,10 @@ once a task", reads the same way.
 
 A key is marked to be evaluated again where
 
-1. an event, a reading of the record or a taken ruling changes its duties, leads or moves;
+1. an event, a reading of the record or a taken ruling changes its duties, leads or moves as the
+   rule reads them. Three changes of a member set no mark, since the rule reads none of them: a
+   refused answer kept on a lead, the kept end of a move, and an ask's laying that stands or is
+   spent;
 2. a taking changes what the record keeps of it;
 3. the count of a name over every key's open duties and unsettled moves passes between 0 and 1, and
    an asked lead of the key serves under that name: D6's gate, the one place where the rule reads

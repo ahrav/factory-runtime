@@ -697,7 +697,10 @@ impl Record {
     /// record kept of it; the names of its asked leads that another key's duties and moves hold;
     /// and the task's time, against the end of its spare span alone. The view marks the key where
     ///
-    /// 1. an event, a reading of the record or a taken ruling changes its duties, leads or moves;
+    /// 1. an event, a reading of the record or a taken ruling changes its duties, leads or moves as
+    ///    [`rule`] reads them. Three changes of a member set no mark, since it reads none of them: a
+    ///    refused answer kept on a lead, the kept end of a move, and an ask's laying that stands or
+    ///    is spent;
     /// 2. a taking changes what the record keeps of it;
     /// 3. the duties and moves of every key come to hold a name of its asked leads, or hold it no
     ///    more: D6's gate lets a lead go only where none holds its name, so between the first one
