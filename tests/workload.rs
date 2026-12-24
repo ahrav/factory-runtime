@@ -4682,11 +4682,10 @@ fn example_whose_applier_runs(dir: &TempDir, lines: &str) -> std::path::PathBuf 
 /// the line counts. A neighbour's load only adds to a recovery's last result, so half the delay
 /// stands above what such a load adds, and the shipped figure is the least of three recoveries at
 /// the most: another is read while the move from the least so far is short, which gives the
-/// verdict that all three give. Rejects a kill that falls
-/// inside the owner's delay of the youngest open updates, whose answers then go up to that delay
-/// behind the kill, apart from one another as their arrivals are, and stand in the time: the kill
-/// moves later with a slower update by as much as the last result does, so the figure does not
-/// move.
+/// verdict that all three give. Rejects, by the answers, a kill that falls inside the owner's delay
+/// of the youngest open updates: their answers then go up to that delay behind the kill, apart from
+/// one another as their arrivals are, and stand in the time. Rejects, by the move, a last result
+/// that ends ahead of the open updates' applications, as at their first task or their answer.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn the_recoverys_last_result_reads_the_recovery_and_not_the_owners_delay() {
