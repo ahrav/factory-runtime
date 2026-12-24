@@ -539,7 +539,8 @@ file that stands with its sync unconfirmed. Ended at once, the same at every att
 that the reader refuses; an entry at a publication's name other than its own (at the result's
 path anything readable but its own equal result, another request's result among it; at an
 instruction's name other bytes, a link or a directory); a link where the runtime expects its
-directory; a name too long for the file system; a holders file that names no holder of the
+directory; a name too long for the file system; a laying for a name that no holder can have, one
+of more than 200 bytes or no id; a holders file that names no holder of the
 address. Where the engine ends the tries at the deadline, the deadline's timer ends the stage,
 so no refused write ends a stage early, and a holder's instruction refused to the duty's deadline
 hands the duty to the successor. The record lists such a laying as `failed` in the task that reads

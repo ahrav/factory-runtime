@@ -18,7 +18,7 @@ use temporalio_sdk::ApplicationFailure;
 use super::{ACTIVITY_TIMEOUT, HEARTBEAT_INTERVAL};
 use crate::lines;
 use crate::update::hold::{self, Hold};
-use crate::update::record::{Acted, Ended, Reading};
+use crate::update::record::{unnameable, Acted, Ended, Reading};
 use crate::update::standing;
 use crate::update::{
     applier_instruction, assignment_instruction, deepest_standing, install_instruction,
@@ -341,10 +341,15 @@ fn admitted(
     told(served(ctx), kind, Attempt::Directory(None), request)
 }
 
-/// The laying's steps for `name` at `version`: a link at the instructions' directories ends it
-/// at once; then it takes the hold and looks at the result's path by [`take_path`], and lays the
+/// The laying's steps for `name` at `version`: a name that no holder has, by [`unnameable`], which
+/// would lead the instruction's path elsewhere, and a link at the instructions' directories each end
+/// it at once; then it takes the hold and looks at the result's path by [`take_path`], and lays the
 /// instruction.
 fn assigned(request: &Request, name: &str, version: u64) -> Result<(), ActivityError> {
+    if let Some(refused) = unnameable(name) {
+        let refused = format!("the instruction's name: {refused}");
+        return Err(ApplicationFailure::non_retryable(refused).into());
+    }
     holder_directory(&request.instruction(name))?;
     take_path(request)?;
     lay_instruction(request, name, version).map_err(classified)
@@ -2307,6 +2312,25 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
         assert!(matches!(back, Err(FormatError::Stands { .. })), "{back:?}");
         assert_eq!(stands, laid, "the second's instruction went");
+    }
+
+    /// A name that no holder has, `../x` and one of 201 bytes, ends its laying at once, not tried
+    /// again, with nothing made beside the request's file; the name `ada` lays behind them. Rejects
+    /// a laying that joins any text into its path, which lays `x/update-7.md` beside `assignments`
+    /// (pull request 48, the third round's C16).
+    #[test]
+    fn a_name_that_no_holder_has_lays_nothing_and_is_not_tried_again() {
+        let dir = hold_dir("no-holder");
+        let request = request_in(&dir, "result.json");
+        let made = || fs::read_dir(&dir).unwrap().count() - 1;
+        let ends = ["../x", &"u".repeat(201)].map(|name| {
+            let end = assigned(&request, name, 1);
+            (end.map_err(handed), made())
+        });
+        let laid = assigned(&request, "ada", 1).is_ok() && request.instruction("ada").is_file();
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(ends, [(Err(false), 0), (Err(false), 0)]);
+        assert!(laid, "ada's instruction");
     }
 
     /// A conflicting instruction ends its laying at once also where the sync of `assignments`,
