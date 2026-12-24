@@ -1439,10 +1439,12 @@ up to 30 seconds apart, for as long as it is refused, and stands under `open` me
 that is still tried as its lead retires is given up ahead of the retirement. Another
 file at its path, or a name too long for the file system, ends it at once, and the worker says so on
 its standard error: the lead of such an
-ask stays `asked` and counts toward `leads_at_most` until its answer counts, spare or a lowered
-`leads_at_most` retires it or its key's entry goes, and the
+ask has no file and no time, and reads `asked` with its place and its room for waiting duties until its
+answer counts, spare or a lowered `leads_at_most` retires it, or its key's entry goes, and the
 lead of such a retirement leaves the
-record with no instruction. Both files of a lead stand under the `instructions` of its ask: until
+record with no instruction. The read-out names no ask's laying that ended so: its lead has an entry
+neither under `instructions` nor under `open`, and the worker's line alone says why. Both files of a
+lead stand under the `instructions` of its ask: until
 the lead is gone, a retirement can be laid into a directory that the standing limits no longer
 name, and while one is refused there the lead stays on record as `retired`. An ask's laying that never
 ends holds its lead's place and its waiting duties for as long as the directory refuses writes, and no

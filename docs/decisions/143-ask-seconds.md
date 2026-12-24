@@ -17,6 +17,11 @@ its success. A lead that was never told cannot be late, and a directory that ref
 bound it had, `leads_at_most`; counted from the ask, each lapse there added a retired lead and a laying
 that never ends. A bound on what a lapse leaves behind, held some other way, would change it.
 
+A lead whose ask's laying ended with its attempts spent reads `asked` and keeps its place and its room
+for waiting duties until its answer counts, spare or a lowered `leads_at_most` retires it, or its key's
+entry goes. The read-out lists such an ask neither under `instructions` nor under `open`, and the
+worker's line of the refused laying alone says why.
+
 The record gains no field: its lead's entry already keeps the end of the ask's laying, absent while
 none has ended with the file laid, and the rule now reads it. The one timer is due at the earliest
 lapse as well, beside the earliest end of a
