@@ -132,3 +132,29 @@ from the channel. A second `setup` replaces it with the key of the file that its
 - **The operator keeps four places writable by the login alone:** the store's directory, the campaign's programs
   that a join names, the directory that `tree` names, and the login's unit files. The store sets the mode of
   its own directory and checks none of the others. `tar`, `zstd` and `aws` run as the login.
+
+## Hosted CI
+
+This repository is public, so anyone can open a pull request, and its code runs in CI ahead of any
+review. The code host asks for an approval only ahead of an account's first contribution. `.github/workflows/` rests on these rules, and `tests/workflows.rs` fails where a workflow
+breaks one of the first three:
+
+- **Each job runs on a runner of the code host,** a machine made for that job and thrown away behind it. A
+  runner of our own would run a stranger's code on a machine that keeps state and reaches other hosts.
+- **Each action is held to a commit.** A tag can be moved to other code.
+- **The jobs hold no secret, and their token can only read.** The code they run can print everything they hold.
+- **What a job installs is trusted.** The PostgreSQL packages come from Ubuntu's and PostgreSQL's signed
+  archives at their newest build of the pinned major. The Rust toolchain comes from rustup at the pinned
+  version. The server's archive is held to its SHA-256, and each crate to its checksum in `Cargo.lock`.
+
+**A green check says that the head, merged into its base as the base stood when the run began, passed the checks
+in that same merge.** Two things follow:
+
+- A pull request that changes `.github/`, `check.sh` or a test also changes what green means. It can even add a job
+  that reports under the name `checks`. A reader of such a change reads those files first.
+- `main` can move behind the run. Two pull requests that are each green can break `main` together, and the run on
+  `main` then shows it.
+
+**Nothing on the code host enforces a green check.** `main` has no branch protection, so any token that can
+push a branch can push to `main`, merge a red head, or report a status of its own. `.github/merge.sh`
+keeps an honest agent from merging a red, unfinished or moved head. It does not stop a stolen token.
