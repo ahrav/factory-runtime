@@ -384,7 +384,13 @@ worker sends SIGKILL to the rest of the group as it does at the limit, and a pro
 group takes no step of its own once the signal reaches it, though one that runs on another
 processor can still execute until it takes it, a store into a shared mapping among its steps. The
 worker waits for the leader alone: a system call that a killed process was inside can still finish
-behind the report of the script's end. A process that must outlive its script leaves the group.
+behind the report of the script's end. A process that must outlive its command has left the group by
+the command's end: the command waits for that process's own word that it runs in a group or a
+session of its own, since the worker's signal follows the command's end at once. A process that a
+shell started with `setsid` and `&` is still a member of the group until its own call; `nohup`, a
+subshell and `disown` leave the group at no time. Such a process closes the lock's descriptor and
+closes or redirects the command's output, or the lock stays held and the attempt's log open until
+it ends.
 Where the host refuses the worker's signal to the group, as a sandbox or a service's policy can,
 the attempt does not pass: at the limit the worker's wait need not end, and where the
 script then ends, the attempt ends `unknown` as one the runner lost, not as one stopped, while a
@@ -489,9 +495,12 @@ of that id would else have an owner answer for another change, and, as for `assi
 case; the contract's part 2 says which spellings that check does not tell. A more distant directory
 named `holds` does not itself cause refusal; if it is a runtime hold tree, a deeper result's
 directory can block another result's hold. Of two requests that pass these
-looks at one moment the link decides: the other's activities end at once, its update fails, and
-its `request` says that the update ended with no result and who holds the path, read from the
-hold's file where it still stands. Losing a take does not bar a later activity of the same request
+looks at one moment the link decides: the other's laying, application and reply end at once, its
+update fails, and its `request` says that the update ended with no result and who holds the path,
+read from the hold's file where it still stands. An install takes no hold, so an update that another's hold
+excludes can still install a version at the target, by the handoff at the duty's deadline or by a
+transfer, ahead of the laying that ends it; it lays, applies and writes nothing at the path.
+Losing a take does not bar a later activity of the same request
 from taking the path once the winner has replied and its result has been moved.
 
 What frees a path is its own update, by what stands on disk and with no memory across attempts:
@@ -567,7 +576,12 @@ The record's timers are relative: the server counts
 each from the completion of the
 task that starts it, as it counts an activity's timeout, so a timer carries the same lag as an
 attempt's bound above, and a task that completes late can put the duty's wake behind the
-request's deadline, which then closes the assignment with no turn of the successor. An attempt
+request's deadline, which then closes the assignment with no turn of the successor. A timer can
+also fire up to one second behind its due moment where an earlier timer of the same update ended
+inside that time ahead of it, so where a deadline stands inside that second, a read that was due
+ahead of it can be left unmade and the reads can come to one fewer. That second is the default of
+the server's dynamic configuration key `history.timerProcessorMaxTimeShift`, which an adopter can
+set; the runtime relies on no value of it, and the local stack does not set it. An attempt
 blocked in a file call that never returns keeps its slot of the worker's 100, and a worker whose
 slots are all held starts no activity until it is started again, while another worker of the
 namespace still does. A directory under `runs` that takes no
@@ -1680,6 +1694,7 @@ needs the programs of the last two of the prerequisites below, `mkfifo` and `set
 - a `request` that ends over an open update;
 - a second request on the result's path of an open one;
 - two requests on one path at one moment;
+- an update that another request's hold excludes, whose handoff still installs its version;
 - holds that an ended update or an unknown id left;
 - a checkpoint exported at each safe pause and refused over the running application;
 - fifty open updates and six closed ones read by `updates`, beside the namespace's allocation,
