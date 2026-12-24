@@ -14,9 +14,8 @@ Linux archives and the PostgreSQL major at the head of `check.sh`.
 | Temporal Rust SDK, the crates `temporalio-sdk`, `temporalio-client` (with its feature `vendored-protox`) and `temporalio-sdk-core` (with its feature `disable_workflow_task_chunking`) | `temporalio-sdk 1.4.0`, `temporalio-client 1.4.0`, `temporalio-sdk-core 0.13.0` | MIT | https://github.com/temporalio/sdk-rust/blob/v1.4.0/LICENSE.txt | The MIT License |
 | PostgreSQL, the server programs of the major | `postgresql 19` | PostgreSQL License | https://www.postgresql.org/about/licence/ | The PostgreSQL License |
 
-The sums are those that the release's `checksums.txt` names. `./check.sh` ran on the Linux arm64
-archive, and holds it to its sum on every run; the Linux amd64 archive rests on its sum alone,
-with no run on that platform.
+The sums are those that the release's `checksums.txt` names. `./check.sh` holds the
+archive of its platform to its sum on every run, and hosted CI runs it on both platforms.
 
 The build also takes the host's C compiler, assembler and linker, for the crate `aws-lc-sys`
 that the SDK's client brings; no pin holds them. An outside reader measured on Linux arm64 that
