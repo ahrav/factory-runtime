@@ -54,8 +54,9 @@ refuse() {
 is_name() { case $1 in '' | *[!A-Za-z0-9_-]*) false ;; *) [ ${#1} -le 200 ] ;; esac; }
 stands() { [ -e "$1" ] || [ -L "$1" ]; }
 is_plain() { [ -f "$1" ] && [ ! -L "$1" ]; }
-# Whether the resolved path <a> is <b> or lies inside it.
-inside() { case $1/ in "${2%/}"/*) ;; *) false ;; esac; }
+# Whether the resolved path <a> is <b> or lies inside it. The root's own slash goes ahead of the
+# pattern: bash matches nothing by one that takes it off to an empty text.
+inside() { set -- "$1/" "${2%/}"; case $1 in "$2"/*) ;; *) false ;; esac; }
 # Puts what a command prints into `out`, with the line feeds kept that end a path it prints, where
 # the shell's own substitution drops them.
 kept() { out=$("$@" && printf .) && out=${out%?.}; }

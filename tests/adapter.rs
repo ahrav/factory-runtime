@@ -522,9 +522,12 @@ fn start_refuses_a_duty_a_holder_a_profile_an_id_and_places_ahead_of_an_act() {
         );
 
         // By hand: the places inside the work directory, the work directory, the target and the
-        // profile's own directory inside the places, the first of them through a link.
+        // profile's own directory inside the places, the first of them through a link; and the root,
+        // which holds every path, as the places and as the work directory.
         symlink(shop.path("places"), shop.path("spot")).expect("lay a link");
-        let inside: [(Edit, &str); 4] = [
+        let inside: [(Edit, &str); 6] = [
+            (|p| p["places"] = json!("/"), "`places`, /\n"),
+            (|p| p["work"] = json!("/"), "`work`, /\n"),
             (|p| p["places"] = json!("work/places"), "`places`"),
             (|p| p["work"] = json!("spot/ada/work"), "`work`"),
             (|p| p["target"] = json!("places/ada/board"), "`target`"),
