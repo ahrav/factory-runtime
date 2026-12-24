@@ -7,12 +7,13 @@
 
 use super::allocation::{limits, within};
 use super::driver::count;
-use super::replay::EARLIER;
+use super::replay::{failed_task, EARLIER};
 use super::stopped_holder::{counted, counts, rests};
 use super::*;
 use factory_runtime::update::record::{Summary, WorkState};
 use factory_runtime::workflow::{send_change, Allocation, Change, ALLOCATION_ID, ALLOCATION_QUEUE};
 use futures::StreamExt;
+use serde_json::{json, Value};
 use temporalio_client::WorkflowSignalOptions;
 use temporalio_common::data_converters::RawValue;
 use temporalio_common::protos::temporal::api::common::v1::Payload;
@@ -129,6 +130,80 @@ impl Case {
             tokio::time::sleep(POLL).await;
         }
     }
+
+    /// Sends a change of 1.5 MB that expects another version, so it changes nothing.
+    async fn large(&self, until: Instant) {
+        let (path, text) = ("/factory/limits.json".to_owned(), "x".repeat(1_500_000));
+        let expect = 9;
+        let large = Change { path, text, expect };
+        let sent = within(until, send_change(&self.client, &large)).await;
+        assert_eq!(sent, Ok(()));
+    }
+
+    /// Has `allocate` take `version` by a file of its own, whose limits no other version states.
+    async fn take(&self, version: u64, until: Instant) {
+        let name = format!("limits-{version}.json");
+        let text = limits(&version.to_string(), (version, 4, 60));
+        self.dir.write(&name, &text);
+        let ended = self.allocated(&name, &name, version - 1, until).await;
+        assert_eq!(ended, (0, format!("allocation: version {version}\n")));
+    }
+
+    /// Holds by hand the versions to `version`, the limits it took, and one idle duty of `ada`.
+    fn holds(&self, read: &str, version: u64) {
+        let out: Value = serde_json::from_str(read).expect("the read-out is one JSON object");
+        let versions = out["versions"].as_array().expect("the versions").iter();
+        let numbers = versions.map(|taken| taken["version"].as_u64());
+        assert!(numbers.eq((1..=version).map(Some)), "{read}");
+        let limits = json!([{"scope": "reports", "responsibility": "board",
+            "leads_at_most": version, "held_at_most": 4, "spare_seconds": 60}]);
+        let leads = self.path(&format!("leads-{version}"));
+        assert_eq!(
+            out["requested"],
+            json!({"instructions": leads, "limits": limits})
+        );
+        assert_eq!(counted(read), counts(&[("ada", "idle", 1)]));
+    }
+
+    /// How many events `kind` the run `run` holds, behind which no turn came.
+    async fn held(&self, run: &str, kind: EventType, until: Instant) -> usize {
+        let runs = self.runs(run, until).await;
+        assert_eq!(runs.len(), 1, "a further turn came between");
+        count(&runs[0], kind)
+    }
+
+    /// Whether the build `alone` holds the turn: a run that no other build serves turns past the
+    /// engine's suggestion, or it does not.
+    async fn turns(&self, alone: &Path, until: Instant) -> bool {
+        let _worker = self.serve(alone);
+        self.change(0, until).await;
+        let first = self.current(until).await;
+        loop {
+            self.large(until).await;
+            let runs = self.rested(&first, until).await;
+            if runs.len() > 1 || suggested(&runs[0]) > 0 {
+                return runs.len() > 1;
+            }
+        }
+    }
+
+    /// Hands `run`, which stands at `version` with no worker, to the build `to` and back to the
+    /// head: `to` gives the read-out `owed` and takes the next version by a completed task, with no
+    /// failed one, and the head then counts the duty at that version.
+    async fn crosses(&self, to: &Path, run: &str, owed: &str, version: u64, until: Instant) {
+        let tasks = async |end| self.held(run, end, until).await;
+        let stood = tasks(EventType::WorkflowTaskCompleted).await;
+        let fell = tasks(EventType::WorkflowTaskFailed).await;
+        let mut worker = self.serve(to);
+        assert_eq!(self.read_out("back", until).await, owed);
+        self.take(version + 1, until).await;
+        worker.terminate();
+        assert!(worker.wait(until).await.success(), "the earlier worker");
+        assert!(tasks(EventType::WorkflowTaskCompleted).await > stood);
+        assert_eq!(tasks(EventType::WorkflowTaskFailed).await, fell);
+        let _worker = self.serve(Path::new(env!("CARGO_BIN_EXE_factory-runtime")));
+        self.holds(&self.read_out("forth", until).await, version + 1);
+    }
 }
 
 /// The turn of a run that the earlier build drove past the engine's suggestion. The earlier
@@ -242,7 +317,7 @@ async fn a_run_past_the_suggestion_turns_at_its_next_task_and_a_refused_turn_los
 /// stands idle, by hand the one duty of the read-out, which the case keeps. The head's worker
 /// stops, and one of the earlier build serves the namespace: the run's next task, brought by a
 /// change that changes nothing, fails. At its third attempt the head's `allocation` ends at 1 and
-/// writes nothing, and its `allocate` at 3, each with the line of a refused read; behind them that
+/// writes nothing, and its `allocate` at 3, each with a line of its own; behind them that
 /// worker lays the instruction of a second duty inside [`BOUND`]. That worker stops, and the head's
 /// serves again: once the task completes, the read-out is the one kept, byte for byte, so it holds
 /// nothing of the second duty, whose request lacks `tell`, a field that such a build refuses; and a
@@ -251,12 +326,15 @@ async fn a_run_past_the_suggestion_turns_at_its_next_task_and_a_refused_turn_los
 ///
 /// It needs an earlier build with the allocation on its own queue and with no turn, as `main` at
 /// `2c316bbdd73d1a7ce9db05788886c29b60fdab47`, which `FACTORY_RUNTIME_REPLAY_BASE` names to
-/// `./check.sh`. The run alone tells: where the earlier build completes the task, it holds the
-/// turn, and the case says so in one line and holds its read-out to the one kept.
+/// `./check.sh`. A control run that the earlier build alone serves past the suggestion tells which
+/// build stands, and the case prints it. One with the turn owes the carried run [`Case::crosses`].
+///
+/// A run that has not turned crosses the same way ahead of that. A build with the turn knows the
+/// tell and owes the read-out that counts the duty; one with neither owes the one ahead of the tell.
 ///
 /// Rejects a head that loses a change or a duty's tell taken ahead of the way back, one that
 /// cannot serve a run again behind an earlier build's failed tasks, and a way back on which the
-/// laying of a duty's instruction stops.
+/// laying of a duty's instruction stops; and a turn that loses the limits or a version's moment.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_run_carried_back_waits_whole_and_is_served_again() {
@@ -266,72 +344,94 @@ async fn a_run_carried_back_waits_whole_and_is_served_again() {
         return;
     };
     let case = Case::allocating("carried-back").await;
+    let control = Case::allocating("carried-back-control").await;
     let until = Instant::now() + 2 * BOUND;
+    let turns = control.turns(&earlier, until).await;
+    println!("the earlier build holds the turn and owes the carried run: {turns}");
     let head = Path::new(env!("CARGO_BIN_EXE_factory-runtime"));
+
+    let unturned = Case::allocating("not-turned").await;
+    let mut worker = unturned.serve(head);
+    unturned.take(1, until).await;
+    let run = unturned.current(until).await;
+    let untold = unturned.read_out("untold", until).await;
+    let _counted = unturned.duty("telling-duty", "ada", true);
+    unturned.instruction("telling-duty", "ada", until).await;
+    let idle = |told: &Summary| told.work_state == Some(WorkState::Idle);
+    unturned.told("telling-duty", until, idle).await;
+    let counted = unturned.read_out("counted", until).await;
+    unturned.holds(&counted, 1);
+    worker.terminate();
+    assert!(worker.wait(until).await.success(), "the head's worker");
+    let owed = if turns { &counted } else { &untold };
+    unturned.crosses(&earlier, &run, owed, 1, until).await;
+
     let mut worker = case.serve(head);
-    case.dir.write("limits.json", &limits("first", (2, 4, 60)));
-    let taken = |version| (0, format!("allocation: version {version}\n"));
-    let started = case.allocated("start", "limits.json", 0, until).await;
-    assert_eq!(started, taken(1));
+    case.take(1, until).await;
     let first = case.current(until).await;
-    let (path, text) = ("/factory/limits.json".to_owned(), "x".repeat(1_500_000));
-    let expect = 9;
-    let large = Change { path, text, expect };
+    let ahead = case.read_out("ahead", until).await;
     let mut runs = 1;
     while runs == 1 {
-        let sent = within(until, send_change(&case.client, &large)).await;
-        assert_eq!(sent, Ok(()));
+        case.large(until).await;
         runs = case.rested(&first, until).await.len();
     }
     assert_eq!(runs, 2);
-    let behind = case.allocated("behind", "limits.json", 1, until).await;
-    assert_eq!(behind, taken(2), "the change behind the turn");
+    let second = case.current(until).await;
+    let behind = case.read_out("behind", until).await;
+    assert_eq!(behind, ahead, "the read-outs on the two sides of the turn");
+    case.take(2, until).await;
     let _telling = case.duty("telling-duty", "ada", true);
     case.instruction("telling-duty", "ada", until).await;
-    let idle = |told: &Summary| told.work_state == Some(WorkState::Idle);
     case.told("telling-duty", until, idle).await;
     let kept = case.read_out("kept", until).await;
-    assert_eq!(counted(&kept), counts(&[("ada", "idle", 1)]));
+    case.holds(&kept, 2);
 
-    let second = case.current(until).await;
-    let tasks = async |end| count(&case.runs(&second, until).await[0], end);
+    worker.terminate();
+    assert!(worker.wait(until).await.success(), "the head's worker");
+    let tasks = async |end| case.held(&second, end, until).await;
     let stood = tasks(WorkflowTaskCompleted).await;
     let fell = tasks(WorkflowTaskFailed).await;
     fs::remove_file(case.path("out.json")).expect("remove the read-out");
-    worker.terminate();
-    assert!(worker.wait(until).await.success(), "the head's worker");
+    let signals = tasks(EventType::WorkflowExecutionSignaled).await;
+    if turns {
+        return case.crosses(&earlier, &second, &kept, 2, until).await;
+    }
     worker = case.serve(&earlier);
     case.change(9, until).await;
     while tasks(WorkflowTaskFailed).await == fell {
-        if tasks(WorkflowTaskCompleted).await > stood {
-            println!("the earlier build holds the turn and serves the run: nothing stands to show");
-            assert_eq!(case.read_out("served", until).await, kept);
-            return;
-        }
+        let completed = tasks(WorkflowTaskCompleted).await;
+        assert_eq!(completed, stood, "a build with no turn completed it");
         tokio::time::sleep(POLL).await;
     }
+    let failed = failed_task(&case.runs(&second, until).await[0]).expect("a failed task");
+    let creation = "WORKFLOW_WORKER_UNHANDLED_FAILURE: Failed to create workflow";
+    assert!(failed.contains(creation), "{failed}");
     while case.pending(until).await.attempt < 3 {
         tokio::time::sleep(POLL).await;
     }
-    let read = case.allocation("back", until).await;
-    let unread = "factory-runtime: the engine gave no read-out of the allocation\n";
-    assert_eq!(read, (1, unread.into()));
+    let (status, line) = case.allocation("back", until).await;
+    let own = line.starts_with("factory-runtime: ") && line.lines().count() == 1;
+    assert!(status == 1 && own, "allocation ended at {status}: {line}");
     assert!(!case.path("out.json").exists());
-    let change = case.allocated("back-change", "limits.json", 2, until).await;
+    let change = case.allocated("unsent", "limits-2.json", 2, until).await;
     assert_eq!(change, (3, UNSENT.into()));
     let _silent = case.duty("silent-duty", "ada", false);
     let soon = until.min(Instant::now() + BOUND);
-    case.instruction("silent-duty", "ada", soon).await;
+    let laid = case.instruction("silent-duty", "ada", soon).await;
+    let answer = "factory-runtime answer --request silent-duty --as ada --authority 1\n";
+    assert!(laid.contains("\n- request: silent-duty\n") && laid.contains(answer));
 
     worker.terminate();
     assert!(worker.wait(until).await.success(), "the earlier worker");
+    let stood = tasks(WorkflowTaskCompleted).await;
     worker = case.serve(head);
     while tasks(WorkflowTaskCompleted).await == stood {
         tokio::time::sleep(POLL).await;
     }
+    let sent = tasks(EventType::WorkflowExecutionSignaled).await - signals;
+    assert_eq!(sent, 1, "the refused command sent its change");
     assert_eq!(case.read_out("forth", until).await, kept);
-    let last = case.allocated("last", "limits.json", 2, until).await;
-    assert_eq!(last, taken(3));
+    case.take(3, until).await;
     drop(worker);
 }
 
