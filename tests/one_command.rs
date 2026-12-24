@@ -1470,6 +1470,18 @@ fn the_tests_get_a_copy_of_the_program_built_from_the_named_commit() {
         let rebuilt = line(&output).is_some_and(|l| l.starts_with(&took));
         assert!(rebuilt, "{case}: {output}");
     }
+    // A record that the stage wrote ahead of its compare of the tree's paths lacks the words of
+    // that compare, so the copy beside it, here of other bytes, is built anew and then kept.
+    let earlier = record(&world, FIRST_PARENT).replace(", its tree's paths compared", "");
+    fs::write(replay.join("id"), earlier).expect("an earlier stage's record");
+    fs::write(replay.join("factory-runtime"), "stale\n").expect("an earlier stage's copy");
+    let (_, output, calls) = world.next("built");
+    let ours = Some(format!("commit of-{FIRST_PARENT}"));
+    assert_eq!(handed(&calls), ours, "an earlier stage's record: {output}");
+    let (_, output, calls) = world.next("built");
+    let kept = output.contains(&format!("the earlier build of {FIRST_PARENT} is kept"));
+    assert!(kept, "the build anew is not kept: {output}");
+    assert_eq!(handed(&calls), ours, "{output}");
     // Where refs/remotes/origin/main resolves, the default is HEAD's merge base with it, unless
     // that is HEAD; the stage names a pair of equal source.
     let commits = format!("HEAD^1 {FIRST_PARENT}\nmerge-base {OTHER}\nequal {OTHER}\n");
