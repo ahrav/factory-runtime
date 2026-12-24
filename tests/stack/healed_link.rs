@@ -1,13 +1,13 @@
 //! A worker whose polls for activities the server refuses. The activities' worker rides a
-//! refused poll out, so its run does not fail: in the first three cases the server takes the
-//! polls again, and the worker runs what waits; in the fourth a signal stops it while they are
-//! refused. The relay and the holds of `failed_room.rs` serve here, whose fourth case holds the
-//! same of a worker that no update waits on; the made delays are that case's [`REFUSED`] and the
-//! constants below.
+//! refused poll out while it serves, so its run does not fail: in the first three cases the
+//! server takes the polls again, and the worker runs what waits; in the fourth a signal stops it
+//! while they are refused, and its run fails there. The relay and the holds of `failed_room.rs`
+//! serve here, whose fourth case holds the same where the laying of a new update waits; the made
+//! delays are that case's [`REFUSED`] and the constants below.
 
 use super::failed_room::{hold, of, relay, relayed, turn, REFUSED};
 use super::record::read_out;
-use super::signals::attempt;
+use super::signals::{attempt, completes_polls};
 use super::*;
 use temporalio_client::WorkflowTerminateOptions;
 
@@ -61,7 +61,7 @@ async fn a_failed_worker_of_the_activities_takes_no_attempt_once_its_polls_are_t
     let case = Case::without_worker(Some(&request(id, 100, 200)), None).await;
     let held = turn(&case, "ada");
     let (address, cut, heal) = relay();
-    let worker = relayed(&case, "worker", address, "sh apply.sh");
+    let worker = relayed(&case, "worker", address);
     let until = Instant::now() + Duration::from_secs(40);
     let asked: Vec<String> = (0..ASKED).map(|n| format!("{id}-asked-{n}")).collect();
     for asked in &asked {
@@ -107,15 +107,20 @@ async fn a_failed_worker_of_the_activities_takes_no_attempt_once_its_polls_are_t
     let mut ended = Vec::new();
     for asked in &asked {
         let result = UpdateResult::read(&case.path(&format!("{asked}.json"))).ok();
+        let result = result.map(|result| (result.outcome, result.effect));
         let ran = case.path(&format!("runs/{asked}/apply")).is_dir();
-        ended.push((result.map(|result| (result.outcome, result.effect)), ran));
+        ended.push((case.status(asked).await, result, ran));
     }
-    let completed = (Some((Outcome::Completed, None)), true);
+    let completed = (
+        WorkflowExecutionStatus::Completed,
+        Some((Outcome::Completed, None)),
+        true,
+    );
     assert!(
         ended.iter().all(|end| *end == completed),
         "behind its refused polls the worker did not run each application that waited once its \
-         polls were taken again: the updates stand as (outcome and effect where a result stands, \
-         whether an applier ran) {ended:?}, and these are open: {open:?}; the worker said:\n{}",
+         polls were taken again: the updates stand as (the engine's status, outcome and effect \
+         where a result stands, whether an applier ran) {ended:?}; the worker said:\n{}",
         case.log("worker")
     );
     drop(held);
@@ -141,20 +146,23 @@ const LET_GO: Duration = Duration::from_secs(8);
 /// lost. The case holds the application's applier; a relay ends the connection of the activities'
 /// worker and refuses each call on it. 8 seconds behind the cut the applier goes on and changes
 /// the target; the worker's report of it is refused, and the engine ends the attempt at its
-/// heartbeat timeout, so the read that decides waits for a poll. 80 seconds behind the cut the
+/// heartbeat timeout, so the read that decides waits for a poll, untaken 80 seconds behind the
+/// cut. Then the
 /// relay hands the connection on again: the worker itself reads the target and carries the update
-/// to `completed`, the change made once by one applier, and `request` ends at status 0. The
+/// to `completed`, the change made once by one applier, and `request` ends at status 0; the
+/// record reads the application `unknown`, by its missed heartbeat, and the read as having found
+/// the change. The
 /// worker still runs, has said no line of a failed run, and ends at status 0 at a SIGTERM.
 /// Rejects a worker whose run of the activities fails over the refused polls: no code of it runs
 /// the read once the server takes its polls again, and the update stays open with no second
-/// worker.
+/// worker; and a second application behind the lost report.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_cut_link_of_the_activities_over_an_open_application_loses_no_update() {
     let id = "cut-link";
     let case = Case::without_worker(Some(&request(id, 100, 200)), Some(GATED_APPLIER)).await;
     let (address, cut, heal) = relay();
-    let worker = relayed(&case, "worker", address, "sh made-apply.sh");
+    let worker = relayed(&case, "worker", address);
     let (mut request, started, _) = case.request();
     let until = started + Duration::from_secs(60);
     case.wait_for(&format!("assignments/ada/{id}.md"), until)
@@ -166,6 +174,9 @@ async fn a_cut_link_of_the_activities_over_an_open_application_loses_no_update()
     tokio::time::sleep(LET_GO).await;
     case.dir.write("go-apply", "");
     tokio::time::sleep((refused + REFUSED).saturating_duration_since(Instant::now())).await;
+    // The application's report was refused: the engine ended its attempt, and the read waits.
+    let verify = ActivityDefinition::name(&Activities::verify);
+    assert_eq!(attempt(&case, id, verify).await, Some((1, false)));
     heal();
 
     let status = request.wait(started + Duration::from_secs(215)).await;
@@ -181,24 +192,34 @@ async fn a_cut_link_of_the_activities_over_an_open_application_loses_no_update()
     assert_eq!(case.dashboard(), format!("{DASHBOARD}{}\n", line(id)));
     let appliers = fs::read_to_string(case.path("applications.log")).unwrap_or_default();
     assert_eq!(appliers, "started\n");
+    let until = Instant::now() + Duration::from_secs(30);
+    let out = read_out(&case, id, |out| out["state"] == "closed", until).await;
+    let (applied, read) = (&out["actions"][0], &out["actions"][1]);
+    assert_eq!(applied["kind"], "apply", "{}", out["actions"]);
+    assert_eq!(applied["outcome"], "unknown", "{}", out["actions"]);
+    assert_eq!(applied["reason"], "it missed its heartbeat");
+    assert_eq!(read["kind"], "verify", "{}", out["actions"]);
+    assert_eq!(read["found"], "present", "{}", out["actions"]);
     serves_and_stops(&case, worker, "worker").await;
 }
 
 /// A transfer beside refused polls of the activities' worker, whose rooms serve on: the rooms
-/// take the transfer, so `transfer` ends at status 0 and the record reads the duty as moving, and
-/// the version's install waits for a poll. Until one takes it, the duty has no holder whose
-/// answer counts: the owner's and the new holder's are refused. Once the relay hands the
-/// connection on again, the worker itself installs the version, lays the new holder's instruction
-/// and completes the update by that holder's answer; it still runs, has said no line of a failed
-/// run, and ends at status 0 at a SIGTERM. Rejects a worker whose run of the activities fails
-/// over the refused polls: its process ends at status 1, and no code of it runs the install.
+/// take the transfer, so `transfer` ends at status 0 and the record reads the duty as moving to
+/// the new holder at version 2, and the version's install waits for a poll, the target storing
+/// no version. Until a poll takes it, the duty has no holder whose answer counts: the owner's
+/// and the new holder's are refused. Once the relay hands the connection on again, the worker
+/// itself installs the version, which the target stores ahead of the new holder's answer, lays
+/// that holder's instruction and completes the update by that answer; it still runs, has said no
+/// line of a failed run, and ends at status 0 at a SIGTERM. Rejects a worker whose run of the
+/// activities fails over the refused polls: its process ends at status 1, and no code of it runs
+/// the install; and an answer that counts while the version's install waits untaken.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_transfer_beside_refused_polls_of_the_activities_waits_for_their_return() {
     let id = "moving-duty";
     let case = Case::without_worker(Some(&request(id, 300, 400)), None).await;
     let (address, cut, heal) = relay();
-    let worker = relayed(&case, "worker", address, "sh apply.sh");
+    let worker = relayed(&case, "worker", address);
     let until = Instant::now() + Duration::from_secs(30);
     let moved = format!("{id}-moved");
     let text = request(&moved, 300, 400)
@@ -237,6 +258,10 @@ async fn a_transfer_beside_refused_polls_of_the_activities_waits_for_their_retur
         out["state"], out["holder"], out["authority_version"], out["answers"]
     );
     assert_eq!(attempt(&case, &moved, install).await, Some((1, false)));
+    assert_eq!(out["state"], "moving", "{out}");
+    assert_eq!(out["holder"], "noor", "{out}");
+    assert_eq!(out["authority_version"], 2, "{out}");
+    assert_eq!(case.stored(&moved), None, "a version stands at the target");
     let refused = |n: usize| out["answers"][n]["verdict"] == "refused";
     assert!(refused(0) && refused(1), "{}", out["answers"]);
 
@@ -244,6 +269,8 @@ async fn a_transfer_beside_refused_polls_of_the_activities_waits_for_their_retur
     let until = Instant::now() + Duration::from_secs(60);
     case.wait_for(&format!("assignments/noor/{moved}.md"), until)
         .await;
+    // Ahead of the new holder's answer, whose application stores the version as well.
+    assert_eq!(case.stored(&moved).as_deref(), Some("2\n"));
     case.answer_as(&moved, "noor", 2, until).await;
     let closed = case.closed(&moved, until).await;
     assert_eq!(closed, WorkflowExecutionStatus::Completed);
@@ -254,34 +281,43 @@ async fn a_transfer_beside_refused_polls_of_the_activities_waits_for_their_retur
     serves_and_stops(&case, worker, "worker").await;
 }
 
-/// How long behind the cut of the link the fourth case sends its signal.
-const SIGNALLED: Duration = Duration::from_secs(3);
-
-/// How long the fourth case gives a stopped worker whose polls are refused to end: the 60
-/// seconds for which the client library sends a refused poll again, the 10 between two of its
-/// tries, and 10 more.
+/// How long the fourth case gives its stopped worker to end: with each poll refused at once,
+/// its 60 seconds of tries began inside 5 seconds of the signal's 80, so the first of them ends
+/// 45 seconds behind the signal or sooner, with 35 more. It bounds this case alone: a stopped
+/// worker also waits for the commands it runs, of which this one runs none.
 const STOPPED_REFUSED: Duration = Duration::from_secs(80);
 
-/// A stop while the polls for activities are refused ends the worker, at status 1 with the line
-/// of the failed polls. The relay ends the connection of the activities' worker and refuses each
-/// call on it; 3 seconds on a SIGTERM reaches the worker, which says that it stops. The client
-/// library then hands the worker the error of a refused poll once each poll in its hands has
-/// ended, inside 80 seconds, and the worker's last line is that of the failed polls. Rejects a
-/// stopped worker that keeps a refused poll for as long as the server refuses, which a stop
-/// would not end, and one that ends at status 0 with no line of polls that no server took.
+/// A stop while the polls for activities are refused ends the worker at status 1 with the line
+/// of the failed polls, on a server with the key `frontend.enableCancelWorkerPollsOnShutdown`,
+/// which the case reads of its namespace. The relay ends the connection of the activities' worker
+/// and refuses each call on it. 80 seconds on, past the 60 for which the client library sends a
+/// refused poll again, the worker still runs, and a SIGTERM reaches it: it says that it stops,
+/// the client library hands it the error of the first refused poll that ends, and its last line
+/// is that of the failed polls, inside 80 seconds of the signal. Rejects a worker whose run
+/// fails over the refused polls ahead of any signal, which has ended by then with no line of a
+/// stop; a stopped worker that keeps a refused poll for as long as the server refuses, which a
+/// stop would not end; and one that ends at status 0 with no line of polls that no server took.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_stop_while_the_polls_for_activities_are_refused_ends_the_worker_with_their_line() {
     let id = "stopped-refused";
     let case = Case::without_worker(Some(&request(id, 100, 200)), None).await;
+    assert!(
+        completes_polls(&case).await,
+        "the namespace does not report worker_poll_complete_on_shutdown, the server's key \
+         frontend.enableCancelWorkerPollsOnShutdown, under which this end holds"
+    );
     let (address, cut, _) = relay();
-    let mut worker = relayed(&case, "worker", address, "sh apply.sh");
+    let mut worker = relayed(&case, "worker", address);
     let (_request, started, _) = case.request();
     let until = started + Duration::from_secs(60);
     case.wait_for(&format!("assignments/ada/{id}.md"), until)
         .await;
     cut();
-    tokio::time::sleep(SIGNALLED).await;
+    tokio::time::sleep(REFUSED).await;
+    let ended = worker.child.try_wait().expect("look at the worker");
+    let said = case.log("worker");
+    assert_eq!(ended, None, "the worker ended over refused polls: {said}");
     worker.terminate();
     let ended = worker.wait(Instant::now() + STOPPED_REFUSED).await;
     let said = case.log("worker");

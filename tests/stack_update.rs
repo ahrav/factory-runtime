@@ -32,14 +32,16 @@
 //! The cases of `stack/killed_writes.rs` hold a write for 4 seconds, and bound the update's end by
 //! 10 or 15 seconds from a worker's kill.
 //! The made delays of `stack/failed_room.rs` are the constants it names, its fourth case's 80
-//! seconds among them, and one second in its first case; its cases bound a wait for a laying or an
-//! application by up to 40 seconds, a failed worker's end by 30 and an update's end by up to 60.
-//! Those of `stack/healed_link.rs` are the same 80 seconds, the 8 seconds for which its second
-//! case holds an applier and the 3 ahead of its fourth case's signal; its cases bound the updates'
-//! end by 70 seconds from the moment the
-//! server takes the polls again, a wait for an instruction or an update's end behind a transfer by
-//! 60, a command by 30 and its second case's `request` by 215 from its start, and each bounds its
-//! worker's end at a SIGTERM by 30, the fourth, whose polls are refused then, by 80.
+//! seconds and the 5 behind them among them, and one second in its first case; its cases bound a
+//! wait for a laying or an application by up to 40 seconds, a failed worker's end by 30, as the
+//! end at status 0 of its fourth case's worker, that case's wait for an instruction by 20, and an
+//! update's end by up to 60.
+//! Those of `stack/healed_link.rs` are the same 80 seconds and the 8 seconds for which its second
+//! case holds an applier; its first case bounds its waits ahead of the refusal by 40 seconds, for
+//! a waiting application by 10, and its updates' end by 70 from the moment the server takes the
+//! polls again; its second its waits by 60 from its request's start, that `request` by 215 and
+//! its record by 30; its third its waits by 30 and, once the polls are taken again, by 60; each
+//! bounds its worker's end at a SIGTERM by 30, the fourth, whose polls are refused then, by 80.
 //! The export's
 //! case holds its applier until it has refused an export over the running application, and ends
 //! with one export that waits out the record's call timeout with its worker stopped, beside a

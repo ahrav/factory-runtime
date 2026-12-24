@@ -145,23 +145,33 @@ as container PID 1, with the worker as its child; forward the stop to the worker
 ships no unit file. A room whose run fails stops the other rooms and the worker of the activities
 at once, as a signal does: the process waits for the scripts it runs, reports them and ends at
 status 1 with the failure's line, and an application handed out in that moment can be lost as at a
-signal (below), its update then failed with no applier run. The worker of the activities does not
-fail over polls that the server refuses, by a status such as PERMISSION_DENIED: the SDK sends
-each refused poll again for 60 seconds, and the worker then rides the refusal out and polls
+signal (below), its update then failed with no applier run. While it serves, the worker of the
+activities does not fail over polls for activities that the server refuses, by a status such as
+PERMISSION_DENIED: the SDK's client sends a refused poll again every 10 seconds inside 60 from
+that poll's first refusal, the SDK then keeps the poll's error to itself, and the worker polls
 again behind a pause of up to 12 seconds, for as long as the server refuses. Such a worker
-neither ends by itself nor says a line of the refusal: `updates` shows what waits on it, an item
-with `taken` false whose `at` has passed ("Every open update in one read", item 6). Meanwhile its
-rooms serve on,
-what they schedule waits for a worker that polls, and once the server takes the polls again the
-worker runs what waits, with no restart (issue 247:
-`a_failed_worker_of_the_activities_takes_no_attempt_once_its_polls_are_taken_again` and its
-neighbors in `tests/stack/healed_link.rs`, and the fourth case of `tests/stack/failed_room.rs`).
-While the refusal lasts, a script that ends is reported to a server that refuses the report, and
-an open action hears no word of the engine, so one that has started no script can start it behind
-its update's end, inside its own 60
-seconds. A SIGTERM, SIGINT or SIGHUP while the refusal lasts does end such a worker: the SDK
-hands it the error of a refused poll once each poll in its hands has ended, up to 70 seconds
-behind the signal, and the process then ends at status 1 with the line of the failed polls.
+neither ends by itself nor says a line of the refusal. `updates` shows the work that waits, an
+item with `taken` false whose `at` has passed ("Every open update in one read", item 6), and
+names neither a worker nor a cause. Meanwhile its rooms serve on, what they schedule waits for a
+worker that polls, and once the server takes the polls again the worker runs what waits, with no
+restart (issue 247: the cases of `tests/stack/healed_link.rs`,
+`a_failed_worker_of_the_activities_takes_no_attempt_once_its_polls_are_taken_again` first, and
+the fourth case of `tests/stack/failed_room.rs`). This holds of the polls for activities alone:
+a room's polls keep the SDK's own behavior for the namespace, and where that hands a room the
+error of a refused poll, the room's run fails as above; no case refuses a room's polls. Where
+the server refuses the worker's heartbeats and reports as well, as behind a cut link, a script
+that ends is reported to no one, the engine ends its attempt at the attempt's timeout, and an
+open action hears no word of the engine, so one that has started no script can start it behind
+its update's end, inside its own 60 seconds. A stop is the exception. Behind a SIGTERM, SIGINT
+or SIGHUP, and behind the stop that a failed room brings, the SDK hands the worker the error of
+the first refused poll that ends, and at once that of a poll that stands in its pause, which can
+be up to 12 seconds behind the refusal's end: the run of the activities ends there, and the
+process ends at status 1 with the line of the failed polls once the scripts it runs have ended.
+With the server's key (below) a refused poll in the SDK's hands at the stop is sent again until
+its 60 seconds are over; without the key, by the SDK's code, such a poll is dropped at the stop,
+and a worker with no poll in its pause ends at status 0. A poll that still stands behind that
+error can take a task that is neither run nor given back, as at any stop (below), where the
+server takes polls again before the process has ended.
 A worker that ends by another cause than SIGTERM, SIGINT or SIGHUP starts
 nothing again by itself: until a worker of the namespace runs, the update stays open. A worker
 killed over an open

@@ -410,13 +410,8 @@ pub(super) fn relay() -> (std::net::SocketAddr, impl FnOnce(), impl FnOnce()) {
 }
 
 /// Starts a worker of the case, the process `name`, that reaches the server at `address`, a
-/// relay's, and applies by the command `applier`.
-pub(super) fn relayed(
-    case: &Case,
-    name: &str,
-    address: std::net::SocketAddr,
-    applier: &str,
-) -> Process {
+/// relay's, and applies by the case's applier.
+pub(super) fn relayed(case: &Case, name: &str, address: std::net::SocketAddr) -> Process {
     let serve = [
         &*format!("TEMPORAL_ADDRESS={address}"),
         env!("CARGO_BIN_EXE_factory-runtime"),
@@ -424,7 +419,7 @@ pub(super) fn relayed(
         "--verify",
         "sh verify.sh",
         "--apply",
-        applier,
+        &format!("sh {}", case.applier),
     ];
     let dir = case.dir.path();
     Process::start(Path::new("env"), name, dir, &case.namespace, &serve)
@@ -459,7 +454,10 @@ fn refuse(mut client: std::net::TcpStream) -> std::io::Result<()> {
 }
 
 /// How long the fourth case has the activities' polls refused: the 60 seconds in which the client
-/// library sends each again, the 10 between two of its tries, and 10 more.
+/// library sends each again, the 10 between two of its tries, and 10 more. A case that hands the
+/// link on again there and later stops its worker at status 0 counts on that moment: each poll is
+/// then inside its second 60 seconds, so none stands in a pause whose error a stop would hand
+/// over.
 pub(super) const REFUSED: Duration = Duration::from_secs(80);
 
 /// How long the fourth case watches the worker behind the held laying's turn.
@@ -488,7 +486,7 @@ async fn a_worker_whose_polls_for_activities_are_refused_serves_on_and_runs_what
     let case = Case::without_worker(Some(&request(id, 100, 200)), None).await;
     let held = turn(&case, "ada");
     let (address, cut, heal) = relay();
-    let mut worker = relayed(&case, "worker", address, "sh apply.sh");
+    let mut worker = relayed(&case, "worker", address);
     let until = Instant::now() + Duration::from_secs(20);
     hold(&case, &format!("{id}-held"), &["ada"], until).await;
     cut();

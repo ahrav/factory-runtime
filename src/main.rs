@@ -470,10 +470,12 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
         .register_activities(Activities::new(apply, verify, holders))
         // An activity heartbeats each interval, and the worker sends each heartbeat in that time.
         .max_heartbeat_throttle_interval(HEARTBEAT_INTERVAL)
-        // Under this behavior the library rides out a poll that the server refuses, behind a
-        // pause of up to 12 seconds, and hands the worker no error of it: the run of this worker
-        // does not fail over refused polls, and a poll that the server takes again brings its
-        // task to code that runs it (issue #247).
+        // Under this behavior the library keeps the error of a poll that the server refuses to
+        // itself while the worker serves, and polls again behind a pause of up to 12 seconds:
+        // the run of this worker does not fail over refused polls, and a poll that the server
+        // takes again brings its task to code that runs it (issue #247). A stop is the
+        // exception: a refused poll that ends behind it, or that stands in its pause at it,
+        // hands its error over, and the run of this worker ends there.
         .activity_task_poller_behavior(PollerBehavior::Autoscaling(
             AutoscalingOptions::builder()
                 .minimum(1)
