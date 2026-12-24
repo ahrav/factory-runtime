@@ -378,10 +378,10 @@ kept lines of the two commits to the kinds that both replays together found:
   that no line ahead of it reaches, are refused under any base. A line behind a difference of
   commands is neither: its kind of difference is what the rule holds.
 - A line whose inputs the replaying walk does not take, one whose end the replaying build does not
-  know, and the lines behind either are counted ahead of the compare. Where either replay leaves
-  such lines, the kind found is `walk`, which the head's line declares like any other; so `none`
-  says that every line was compared. A declared `walk` is refused where both replays state their
-  counts and every line was compared.
+  know, and each line behind one that is not compared are counted ahead of the compare. Where either
+  replay leaves such lines, the kind found is `walk`, which the head's line declares like any other;
+  so `none` says that every line was compared. A declared `walk` is refused where both replays state
+  their counts and every line was compared.
 - A replay states the counts of the two points above under five words. One that states none of the
   five, as the walk that stands on `main` since pull request 239 writes none, is named in the line
   of the kinds found: for it `walk` is neither asked nor refused, and no short trace and no line

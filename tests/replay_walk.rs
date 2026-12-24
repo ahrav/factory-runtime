@@ -826,9 +826,9 @@ const KINDS: [&str; 6] = ["command", "timer", "handler", "record", "end", "walk"
 
 /// Why a line of a trace is not compared, as the words under which a replay writes the counts:
 /// the line states inputs that this walk does not take; it ends an item that this build waits on
-/// by an end that this build does not know; it stands behind such a line; it starts from a state
-/// that no line ahead of it reaches; and the lines that the trace lacks of the count that its
-/// writer states. A line behind a difference is none of these.
+/// by an end that this build does not know; it stands behind a line that is not compared; it starts
+/// from a state that no line ahead of it reaches; and the lines that the trace lacks of the count
+/// that its writer states. A line behind a difference is none of these.
 const UNCOMPARED: [&str; 5] = ["untaken", "unknown", "behind", "stray", "short"];
 
 /// The kept line's digest and the kinds it declares, as places in `KINDS`; none for a line of
@@ -935,9 +935,10 @@ fn replay(trace: &str) -> Replayed {
                     replayed.unreached += usize::from(!uncompared);
                     lost.extend(reaches.map(|child| (child, uncompared)));
                 }
-                Some(None) => replayed.uncompared[3] += 1,
-                None => {
-                    replayed.uncompared[0] += 1;
+                // What stands behind a line of another form or a stray one is behind a line that
+                // is not compared.
+                unread => {
+                    replayed.uncompared[if unread.is_some() { 3 } else { 0 }] += 1;
                     lost.extend(reaches.map(|child| (child, true)));
                 }
             }
@@ -1864,6 +1865,13 @@ fn a_line_that_is_not_compared_is_counted_by_its_reason() {
         assert_eq!(gave, ([0; 5], 0, uncompared), "{}", replayed.report());
         assert_eq!(replayed.tasks + 1 + behind, lines.len());
     }
+    // The walk's first line, moved to a state that no line reaches, and one line behind the state
+    // that it reaches.
+    let stray = lines[0].replacen('0', "999999", 1);
+    let behind = first(&|at| field(at, 0) == field(0, 1));
+    let replayed = replay(&[&stray, lines[behind]].join("\n"));
+    let gave = (replayed.counts, replayed.unreached, replayed.uncompared);
+    assert_eq!(gave, ([0; 5], 0, [0, 0, 1, 1, 0]), "{}", replayed.report());
 }
 
 /// A trace is held to the line that its writer printed: `foobar` and its FNV-1a digest, a vector

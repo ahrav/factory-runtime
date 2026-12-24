@@ -22,10 +22,10 @@ declares what the script finds, `none` where it finds nothing.
 
 Each replay counts, ahead of any compare, the lines that it does not compare. A
 line whose inputs the replaying walk does not take, a line whose end that build
-does not know, and the lines behind them are one kind of their own, `walk`, the
-last in the kept line's order. It is held like the others, so a line of `none`
-says that every line was compared. A line from a state that no line ahead of it
-reaches, and a
+does not know, and each line behind one that is not compared are one kind of
+their own, `walk`, the last in the kept line's order. It is held like the
+others, so a line of `none` says that every line was compared. A line from a
+state that no line ahead of it reaches, and a
 trace short of the count that its writer states, are refused under any base. A
 line behind a difference of commands, of a timer or of an end is not among
 those: every break of commands has such lines, and its kind is held. The walk
