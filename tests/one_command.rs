@@ -1513,7 +1513,8 @@ fn the_tests_get_a_copy_of_the_program_built_from_the_named_commit() {
 /// it, else `hand`. Where the script ends at 3 the command says that the walk did not run, by the
 /// script's last line, and goes on. A command given calls no walk, also under a commit named by
 /// the variable. Rejects a stage that reads the variable alone for the base,
-/// one that takes `HEAD^1` for the default beside a merge base, one that builds elsewhere, and one
+/// one that takes `HEAD^1` for the default beside a merge base, or names a base where git computes
+/// none, one that builds elsewhere, one that keeps an earlier build behind a failed script, and one
 /// that calls the script for a command given.
 #[test]
 fn the_walks_of_two_builds_are_called_with_the_stages_settings_and_its_base() {
@@ -1521,12 +1522,15 @@ fn the_walks_of_two_builds_are_called_with_the_stages_settings_and_its_base() {
     world.vars.push(("WALK_SOURCE", "the-callers".into()));
     let commits = format!("HEAD {NO_WORKER}\nHEAD^1 {FIRST_PARENT}\nother {OTHER}\n");
     let merged = format!("{commits}merge-base {OTHER}\nrefs/remotes/origin/main {OTHER}\n");
+    let landed = format!("{commits}merge-base {NO_WORKER}\nrefs/remotes/origin/main {OTHER}\n");
     for (commits, case, earlier, base) in [
         (&commits, "walked", FIRST_PARENT, "default"),
         (&commits, "base-other", OTHER, "hand"),
         (&commits, "base-HEAD^1", FIRST_PARENT, "default"),
         (&merged, "base-other", OTHER, "default"),
         (&merged, "base-HEAD^1", FIRST_PARENT, "hand"),
+        (&landed, "base-HEAD^1", FIRST_PARENT, "default"),
+        (&landed, "base-other", OTHER, "hand"),
     ] {
         fs::write(world.dir.join("commits"), commits).expect("the commits");
         let (status, output, calls) = world.next(case);
@@ -1542,6 +1546,19 @@ fn the_walks_of_two_builds_are_called_with_the_stages_settings_and_its_base() {
         let lock = ["holds the lock", "beside a free lock"].map(|mark| calls.contains(mark));
         assert_eq!(lock, [false; 2], "{case}: {calls}");
     }
+    // A merge base that git fails to compute names no base. A failure of the script leaves no
+    // record of the earlier build, whose tree this clone laid as well.
+    let id = world.dir.join("cache/replay/id");
+    assert!(id.exists(), "the record of the last build");
+    let (status, output, _) = world.next("walk-2");
+    assert_eq!((status, id.exists()), (Some(1), false), "{output}");
+    let fails = format!("{merged}merge-fails\n");
+    fs::write(world.dir.join("commits"), fails).expect("the commits");
+    let (status, output, calls) = world.next("base-other");
+    let line = output.ends_with("check.sh: git merge-base failed: fatal: a bad object\n");
+    assert!(status == Some(1) && line, "{output}");
+    assert!(!calls.contains("two_builds.sh"), "{calls}");
+    fs::write(world.dir.join("commits"), &commits).expect("the commits");
     let last = world.start("walk-3", false, &[]);
     let run = world.end(last);
     assert_eq!(run.status.code(), Some(0), "{}", run.output);

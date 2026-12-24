@@ -626,9 +626,13 @@ elif [ -n "${FACTORY_RUNTIME_REPLAY_BASE:-}" ]; then
         earlier=$(git rev-parse --verify -q "$earlier^{commit}" 2>/dev/null) &&
         [[ $earlier =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] ||
         fail "FACTORY_RUNTIME_REPLAY_BASE names no commit: $FACTORY_RUNTIME_REPLAY_BASE"
-    # The default's commit, as the last branch finds it with the variable unset.
-    default=$(git show-ref --verify --hash refs/remotes/origin/main 2>/dev/null) &&
-        default=$(git merge-base HEAD "$default" 2>/dev/null) || default=
+    # The default's commit, as the last branch finds it with the variable unset, a merge base that
+    # git fails to compute among it: a guess would name the base `hand` and hold no declaration.
+    default=
+    ! base=$(git show-ref --verify --hash refs/remotes/origin/main 2>/dev/null) ||
+        default=$(git merge-base HEAD "$base" 2>"$scratch/merge-base") ||
+        { [ $? -eq 1 ] && [ ! -s "$scratch/merge-base" ]; } ||
+        fail "git merge-base failed: $(head -n 1 "$scratch/merge-base")"
     [ -n "$default" ] && [ "$default" != "$(git rev-parse --verify -q 'HEAD^{commit}')" ] ||
         default=$(git rev-parse --verify -q 'HEAD^1^{commit}') || default=
     [ "$earlier" = "$default" ] || hold=hand
@@ -766,7 +770,12 @@ if [ -n "$earlier" ]; then
         0) ;;
         1) fail "the walks of the two builds were refused, as the lines above say" ;;
         3) step "the walk of two builds did not run: $cause" ;;
-        *) fail_log 1 "$scratch/walk.log" "the walk of two builds failed: $cause" ;;
+        *)
+            # The script can have found that this clone lays another tree than the commit's, so the
+            # next run builds the earlier program anew.
+            rm -f -- "$replay/id"
+            fail_log 1 "$scratch/walk.log" "the walk of two builds failed: $cause"
+            ;;
         esac
     fi
     exec {lock}>&-
