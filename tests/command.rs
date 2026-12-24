@@ -309,33 +309,6 @@ fn request_refuses_a_path_whose_links_do_not_end_by_its_field() {
     );
 }
 
-/// A look on the `target`'s path that fails for another cause than absence, here in a directory at
-/// mode 000, ends `request` with that path's system error and nothing started, and so it ends
-/// `check_paths` as an error that names no field. Rejects a failed look read as a name that does
-/// not stand, under which a target that the runtime could not judge is taken (issue #286). Passed
-/// over where the mode binds nothing, as for root.
-#[test]
-fn request_ends_with_the_system_error_of_a_target_it_cannot_look_at() {
-    use std::os::unix::fs::PermissionsExt;
-    let dir = TempDir::new();
-    let shut = dir.path().join("shut");
-    fs::create_dir(&shut).expect("lay a directory");
-    let mode = |bits| fs::set_permissions(&shut, fs::Permissions::from_mode(bits));
-    mode(0o000).expect("close it");
-    let unseen = fs::symlink_metadata(shut.join("x")).expect_err("no x stands");
-    let told = asked(&dir, "shut/x");
-    let request = Request::read(&dir.path().join("request.json")).expect("it reads");
-    let checked = request.check_paths();
-    mode(0o700).expect("open it");
-    if unseen.kind() != std::io::ErrorKind::PermissionDenied {
-        return eprintln!("mode 000 binds nothing here: passed over");
-    }
-    let line = "factory-runtime: <dir>/shut/x: Permission denied (os error 13)";
-    assert_eq!(told, (Some(3), line.to_owned()));
-    let error = checked.expect_err("a look that fails");
-    assert_eq!(error.field(), None, "{error}");
-}
-
 /// In a directory that folds case, with `out` standing, `OUT` is the same directory: a `target` in
 /// one of the three by that spelling is refused as one spelled as the result's directory is, and
 /// `OUT/board`, outside them, is taken. Rejects a comparison of the two spellings, which takes

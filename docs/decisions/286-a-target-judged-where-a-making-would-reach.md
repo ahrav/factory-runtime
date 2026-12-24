@@ -10,15 +10,14 @@ output of `record` or of an export, is held to the runtime's three directories
 twice: as it resolves whole, and as its directory resolves with its last name as
 given. Either in one of the three refuses it, in the present words.
 
-Links that do not end are refused by the field. A look that the system refuses
-for another cause than absence is that path's system error: it starts nothing at
-`request`, and in an activity it is tried as any system error is.
+Links that do not end are refused by the field. A look that the system refuses,
+for whatever cause, reads as a name that does not stand, as before.
 
 This changes one limit of the entry "The result's directory is told in a path by
 its identity, and by its folded names until it stands": a link to a directory
-that does not stand yet is told now. Its other limits stand. An output that is
-itself a link into one of the three was replaced by a file before and is refused
-now.
+that does not stand yet is told now. Its other limits stand. An output of
+`record` that is itself a link to a file in one of the three was replaced by a
+file before and is refused now.
 
 No command, timer or signal of the workflow and no message's payload changes, so
 each history replays under either build. `docs/UPGRADING.md` says how an open
@@ -44,7 +43,13 @@ later, however late the look comes. It also put a look inside an attempt's
 allowance. With the paths judged by their place it holds nothing more, and it is
 gone.
 
+A failed look could be an error of its own instead. That was built and taken
+back: the reply makes the same check and is tried with no bound, so where a
+worker cannot search a directory of the `target`'s path its update would stay
+open with no result, where it ends with one now. A cause that lasts fails the
+look of a command of the same user as well, so it writes nothing through it.
+
 **What would change it:** a target or an output that a caller needs through a
-link into the three; a worker that has to serve a target behind a directory it
-cannot search; or a call that opens a path and refuses each link that leaves a
-given directory, for a command that takes a handle and not a path.
+link into the three; a reply that no longer checks the `target`, which would let
+a failed look be reported; or a call that opens a path and refuses each link
+that leaves a given directory, for a command that takes a handle and not a path.

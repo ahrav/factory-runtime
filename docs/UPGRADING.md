@@ -186,11 +186,9 @@ directories missing on it are made replays on a later build that judges a path b
 that did not stand yet, and one that names a link inside one of the three. So does one whose
 `target` or result's directory has links that do not end. Each activity that the later build runs for
 it, save the resolution of an address, is refused, its reply among them, so the update ends failed
-with no result, and what the earlier build laid, its hold and what an application changed stay.
-An update whose `target` lies behind a directory that the worker cannot search replays as well; on
-the later build its actions fail and its reply is tried until the look passes or the update is ended
-from outside. Let each of these end on the earlier build first. This is as the code reads, and no
-case runs it across two builds.
+with no result, and what the earlier build laid, its hold and what an application changed stay. Let
+such an update end on the earlier build first. This is as the code reads, and no case runs it across
+two builds.
 
 A worker of a build ahead of the heartbeat of a laying and a reply, v0.1.0 among them, sends none
 over either, so where it takes one that a build with that heartbeat scheduled, the engine ends each

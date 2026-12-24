@@ -476,10 +476,8 @@ of that id would else have an owner answer for another change, and, as for `assi
 `holds`, whose path is the hold of a result in the directory above, each name in any ASCII letter
 case; the contract's part 2 says which spellings that check does not tell. A target is judged by the
 place it reaches once each directory missing on it is made, so one through a link to `runs`, or
-itself a link to a name there, is refused while `runs` does not stand yet; one whose links do not end
-is refused as well, and one on whose path a look fails ends `request` with the system's error. The
-worker makes the same looks, so it needs search on each directory of the target's path that stands:
-without it each action fails, and the reply is tried until the look passes. A more distant directory
+itself a link to a name there, is refused while `runs` does not stand yet, and so is one whose links
+do not end. A more distant directory
 named `holds` does not itself cause refusal; if it is a runtime hold tree, a deeper result's
 directory can block another result's hold. Of two requests that pass these
 looks at one moment the link decides: the other's activities end at once, its update fails, and
