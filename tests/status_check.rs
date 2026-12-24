@@ -978,7 +978,9 @@ fn a_ref_deleted_behind_its_one_look_is_read_as_it_was_found() {
 /// ("The status" of `docs/RELEASING.md`). By hand, on a world that reads `current` ahead of the
 /// loss: git reads a commit's instant with its parents, a landing by the tree of each commit of the
 /// view's first-parent line beside its parent's, down to the commit that changed the file, and a file
-/// of the view by the view's own trees.
+/// of the view by the view's own trees, the table of records by one that the status table's reads
+/// do not open. Each line on the standard output is one that the world printed ahead of the loss,
+/// whole and in its place: none is begun with an instant that did not read.
 #[test]
 fn a_history_that_does_not_read_ends_at_status_2() {
     let checks = "date the landing of release/evidence/v0.1.0/checks.md";
@@ -986,6 +988,10 @@ fn a_history_that_does_not_read_ends_at_status_2() {
         ("HEAD~1", "date the view, <view>"),
         ("HEAD^{tree}", "list release/status.tsv"),
         ("HEAD~1^{tree}", "date the landing of release/status.tsv"),
+        (
+            "HEAD:release/evidence",
+            "list release/evidence/v0.1.0/records.tsv",
+        ),
         ("v0.1.0^{tree}", checks),
         (
             "v0.1.0^2",
@@ -1006,6 +1012,8 @@ fn a_history_that_does_not_read_ends_at_status_2() {
             world.land(ANYONE);
         }
         world.holds(lost, &[], &["local checks"], 0, &world.current());
+        let asked = ["0.1.0", world.pin.as_str(), "local checks"];
+        let sound = world.runs("", &asked, 0);
         let view = world.git(ANYONE, &["rev-parse", "HEAD"]);
         let unread = unread.replace("<view>", &view);
         let unread = unread.replace("<pin>", &world.pin);
@@ -1014,8 +1022,10 @@ fn a_history_that_does_not_read_ends_at_status_2() {
              {unread}\n"
         );
         world.lose(lost);
-        for (output, errors) in world.runs("", &["0.1.0", &world.pin, "local checks"], 2) {
+        let unread = world.runs("", &asked, 2);
+        for ((output, errors), (whole, _)) in unread.into_iter().zip(sound) {
             assert!(!output.contains("result:"), "{lost}: {output}");
+            assert!(whole.starts_with(&output), "{lost}: {output}");
             assert_eq!(errors, due, "{lost}: {output}");
         }
     }

@@ -925,7 +925,8 @@ fn newest_fault(tree: &Path) -> Option<String> {
 /// on trees of the case: of records of 0.9.0 and of 0.10.0 the second are the newest, by number and
 /// not by letter, whatever the document's table names, and a tree with no records passes. Of 0.10.2
 /// and 0.10.10 the second are the newest, by the third number as by the second. A file under
-/// `release/evidence` and a directory whose name is no version are no newer release's records.
+/// `release/evidence` and a directory whose name is no version are no newer release's records, and
+/// a table that names no version is of none, beside records that stand.
 #[test]
 fn the_table_of_kinds_is_of_the_newest_release_with_records() {
     assert_eq!(newest_fault(&tree()), None, "{ADOPTION}");
@@ -950,6 +951,8 @@ fn the_table_of_kinds_is_of_the_newest_release_with_records() {
     assert_eq!(fault(&third, "0.10.2").as_deref(), Some(due));
     assert_eq!(fault(&third, "0.10.10"), None);
     assert_eq!(fault(&["v0.10.0", "drafts"], "0.10.0"), None);
+    let due = "the table of kinds is of no version, and the newest records are v0.10.0's";
+    assert_eq!(fault(&["v0.10.0"], "").as_deref(), Some(due));
     let scratch = records(&both, "0.10.0");
     scratch.write(&format!("{EVIDENCE}/v0.11.0"), "No directory.\n");
     assert_eq!(newest_fault(scratch.path()), None);
