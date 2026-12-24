@@ -446,11 +446,13 @@ build started stands open ahead of the earlier build's first poll, and behind it
 update that the earlier build carries is read the same way. A worker that was killed, or that
 ended by another cause, leaves its updates open until a worker of the namespace runs: a worker of
 the build that started them starts again and carries them to their end ahead of the move. A read can
-be such a cause: the first `record` or `export` of a run that this build cannot create, on the
-updates' queue, ends this build's worker at status 1 with the line
-`factory-runtime: the worker stopped: workflow activation processing failed`, once the run's first task has
-completed. Such a run is a workflow of a type the build does not hold. A `transfer` to it ends with
-no outcome and leaves the worker at work. Each script
+be such a cause. On the updates' queue, the first `record` or `export` whose question reaches this
+build's worker for a workflow run of a type that the build does not hold, once that run's first task
+has completed, ends the process at status 1 with the line
+`factory-runtime: the worker stopped: workflow activation processing failed`. On the allocation's
+queue the worker says that it serves the allocation no longer and goes on with its duties. A
+`transfer` to such a workflow run ends at status 3 behind its 15 seconds with no outcome and ends no
+worker. Each script
 a worker starts is the leader of a process group of its own. A later build's worker kills
 that group at the script's end and at its 60 seconds; v0.1.0's kills it at the 60 seconds alone,
 so a process that a script left behind its end runs on; and behind a killed worker nothing ends a
