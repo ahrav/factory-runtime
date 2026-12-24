@@ -826,11 +826,14 @@ deadline can return behind it, and a resume that sees that return ends at status
 the command there). It ends at status 2 with the usage (in `tests/command.rs`,
 `a_misuse_is_named_on_the_last_line_behind_the_usage`).
 
-One declared break of replay stands with this change: a history whose start another client than
-`request` wrote as a sequence of the path and the text, or as an object that holds a field twice,
-ran under the build ahead of it, whose converter took both forms, and fails every task under this
-build, whose reader refuses each
-(`resume::an_update_starts_from_one_of_two_objects_and_nothing_else`, for the refusals).
+One declared break of replay stands with this change, beside the break of the engine's names
+(`docs/UPGRADING.md`, `docs/decisions/general-update-name.md`): a history on the task queue
+`factory-runtime-target-update` whose start another client than `request` wrote as a sequence of
+the path and the text, or as an object that holds a field twice, ran under a build that holds the
+change of the names and not yet this one, whose converter took both forms, and fails every task
+under this build, whose reader refuses each
+(`resume::an_update_starts_from_one_of_two_objects_and_nothing_else`, for the refusals). A history
+that a build of the earlier names started reaches no worker of this build.
 
 A record whose answer holds more than 1,048,576 bytes is refused to every reader. Where a
 checkpoint stands so near that bound that what the resume writes passes it, the install returns,
