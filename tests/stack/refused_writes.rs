@@ -19,6 +19,13 @@ use super::*;
 use rustix::process::{getrlimit, prlimit, Resource, Rlimit};
 use std::os::unix::fs::PermissionsExt;
 use temporalio_client::{WorkflowCancelOptions, WorkflowTerminateOptions};
+use temporalio_common::protos::temporal::api::command::v1::{
+    command, CancelWorkflowExecutionCommandAttributes, Command,
+};
+use temporalio_common::protos::temporal::api::enums::v1::CommandType;
+use temporalio_common::protos::temporal::api::workflowservice::v1::{
+    PollWorkflowTaskQueueRequest, RespondWorkflowTaskCompletedRequest,
+};
 
 /// A directory whose mode a case changed. Dropping it gives the directory back whole, so that
 /// the case reads what the update left and its directory goes with it.
@@ -703,26 +710,46 @@ async fn a_terminated_update_ends_its_request_with_how_the_engine_ended_it() {
     assert_eq!(told, waits(&case, id) + &ended);
 }
 
-/// A cancel request over an open laying, which the owner's closed directory of instructions keeps
-/// open, ends the update with no reply well ahead of its deadline, and the line says so.
+/// An update that a worker ends as cancelled behind a client's cancel request, as a worker of a
+/// build ahead of issue 185 does over an open activity: this build's worker takes such a request
+/// as the request's deadline (`tests/stack/cancel.rs`), so the case answers the update's one task
+/// itself. The update ends with no reply, and the line says so.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_cancelled_update_ends_its_request_with_how_the_engine_ended_it() {
     let id = "cancelled-update";
-    let case = counting(id, 20, 60).await;
-    let owner = case.path("assignments/ada");
-    fs::create_dir_all(&owner).expect("make the owner's directory");
-    let _closed = Mode::set(owner.clone(), 0o555);
-    if takes_a_name(&owner) {
-        eprintln!("the directory takes a name under mode 555 here: case passed over");
-        return;
-    }
+    let case = Case::without_worker(Some(&request(id, 20, 60)), None).await;
     let (mut request, started, _) = case.request();
     let until = started + Duration::from_secs(15);
-    case.worker_log(2, until).await;
+    case.accepted(id, until).await;
     let handle = case.client.get_workflow_handle::<TargetUpdate>(id);
     let asked = handle.cancel(WorkflowCancelOptions::default()).await;
     asked.expect("the server takes the cancel request");
+    let mut engine = case.client.clone();
+    let poll = PollWorkflowTaskQueueRequest {
+        namespace: case.namespace.clone(),
+        task_queue: Some(TASK_QUEUE.to_owned().into()),
+        ..Default::default()
+    };
+    let task = engine.poll_workflow_task_queue(tonic::Request::new(poll));
+    let task = task.await.expect("the update's task").into_inner();
+    let cancelled = Command {
+        command_type: CommandType::CancelWorkflowExecution.into(),
+        attributes: Some(
+            command::Attributes::CancelWorkflowExecutionCommandAttributes(
+                CancelWorkflowExecutionCommandAttributes::default(),
+            ),
+        ),
+        ..Default::default()
+    };
+    let end = RespondWorkflowTaskCompletedRequest {
+        namespace: case.namespace.clone(),
+        task_token: task.task_token,
+        commands: vec![cancelled],
+        ..Default::default()
+    };
+    let ended = engine.respond_workflow_task_completed(tonic::Request::new(end));
+    ended.await.expect("the server ends the update");
     let status = request.wait(until).await;
 
     let told = told_by(&case, "request");

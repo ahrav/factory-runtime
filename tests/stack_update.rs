@@ -29,7 +29,9 @@
 //! deadlines lie hours ahead and the 15 seconds in which each of its reads ends. In
 //! `stack/overlapping_reads.rs` the 5 seconds between its readers' start and the example's are a
 //! made delay, and in `stack/transfer.rs` the waits and delays that its constants and its made
-//! applier name.
+//! applier name, and in `stack/cancel.rs` the two seconds ahead of its worker's second start; its
+//! case over the request's deadline ends each wait where `request` ends its own, 12 seconds
+//! behind that deadline.
 //! The cases of `stack/joined_tasks.rs` end each wait 15 seconds behind their request's deadline.
 //! The cases of `stack/killed_writes.rs` hold a write for 4 seconds, and bound the update's end by
 //! 10 or 15 seconds from a worker's kill.
@@ -60,6 +62,8 @@ mod support;
 mod address;
 #[path = "stack/allocation.rs"]
 mod allocation;
+#[path = "stack/cancel.rs"]
+mod cancel;
 #[path = "stack/checkpoint.rs"]
 mod checkpoint;
 #[path = "stack/deployment.rs"]
