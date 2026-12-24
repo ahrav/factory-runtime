@@ -26,7 +26,7 @@ use factory_runtime::update::hold::Hold;
 use factory_runtime::update::record::{overlong, Record};
 use factory_runtime::update::{
     check_id, modes, parse_rfc3339, read_text, rfc3339, Effect, FormatError, Holders, Outcome,
-    Request, Stage, UpdateResult, MOMENT_FORM, RESULT_BYTES,
+    Request, Stage, UpdateResult, MOMENT_FORM,
 };
 use factory_runtime::update::{shown, umask};
 use factory_runtime::workflow::{
@@ -54,8 +54,8 @@ use temporalio_common::protos::temporal::api::history::v1::history_event::Attrib
 use temporalio_common::protos::temporal::api::history::v1::HistoryEvent;
 use temporalio_common::protos::temporal::api::taskqueue::v1::TaskQueue;
 use temporalio_common::protos::temporal::api::workflowservice::v1::{
-    DescribeNamespaceRequest, DescribeTaskQueueRequest, DescribeTaskQueueResponse,
-    DescribeWorkflowExecutionRequest, DescribeWorkflowExecutionResponse,
+    DescribeNamespaceRequest, DescribeNamespaceResponse, DescribeTaskQueueRequest,
+    DescribeTaskQueueResponse, DescribeWorkflowExecutionRequest, DescribeWorkflowExecutionResponse,
     GetWorkflowExecutionHistoryRequest, ListWorkflowExecutionsRequest,
     ListWorkflowExecutionsResponse,
 };
@@ -365,7 +365,8 @@ fn usage_fault(args: &[&str]) -> String {
 }
 
 /// Both workers install the signal handlers only after connecting to the namespace.
-async fn worker_connection() -> Result<(Target, Client, impl Future<Output = ()>), String> {
+/// The fourth value tells whether the server ends a stopped worker's polls.
+async fn worker_connection() -> Result<(Target, Client, impl Future<Output = ()>, bool), String> {
     // Under such a umask each laying and reply would meet its refused mode at every attempt.
     if let Some(umask) = umask().filter(|umask| umask & 0o700 != 0) {
         return Err(format!(
@@ -374,7 +375,7 @@ async fn worker_connection() -> Result<(Target, Client, impl Future<Output = ()>
             umask & 0o700
         ));
     }
-    let (target, client) = connect().await?;
+    let (target, client, ends_polls) = connected().await?;
     let mut terminate = stop_signal(SignalKind::terminate())?;
     let mut interrupt = stop_signal(SignalKind::interrupt())?;
     let mut hangup = stop_signal(SignalKind::hangup())?;
@@ -389,7 +390,21 @@ async fn worker_connection() -> Result<(Target, Client, impl Future<Output = ()>
             _ = hangup.recv() => {}
         }
     };
-    Ok((target, client, stop))
+    Ok((target, client, stop, ends_polls))
+}
+
+/// The clause of the worker's line at its start on the server's answer to the question for the
+/// namespace: whether the server ends a stopped worker's polls, and where it does not, the key
+/// that has it do so and what a stop can then lose.
+fn polls_at_a_stop(ends_polls: bool) -> &'static str {
+    if ends_polls {
+        "the server ends a stopped worker's polls"
+    } else {
+        "the server does not end a stopped worker's polls, so a stop can lose a script or a write \
+         that the server hands out in that moment, which then waits for its timeout: set \
+         `frontend.enableCancelWorkerPollsOnShutdown` to true in the server's dynamic \
+         configuration ahead of a worker's start"
+    }
 }
 
 /// Registers the workflow and its activities on the task queue, and the allocation on a queue of
@@ -416,7 +431,7 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
         Some(file) => Holders::read(file).map_err(|e| located(file, e))?,
         None => Holders::default(),
     };
-    let (target, client, signal) = worker_connection().await?;
+    let (target, client, signal, ends_polls) = worker_connection().await?;
     let stop = async move {
         signal.await;
         // The wait for a running command can last its attempt's limit.
@@ -431,12 +446,13 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
     let line = format!(
         "the worker serves the namespace {} of the server at {}; SIGTERM, SIGINT or SIGHUP stops \
          it; it is version {version}, works in {}, applies by `{} <instruction> <evidence>` and \
-         verifies by `{} <instruction> <evidence>`",
+         verifies by `{} <instruction> <evidence>`; {}",
         target.namespace,
         target.address,
         lines::working_directory(),
         apply.join(" "),
-        verify.join(" ")
+        verify.join(" "),
+        polls_at_a_stop(ends_polls)
     );
     let share = FixedSizeSlotSupplier::new(ACTIVITY_SLOTS / ROOMS);
     let runtime = Runtime::from_current_tokio(Default::default())
@@ -880,9 +896,12 @@ async fn report(
                     Outcome::Completed => (ExitCode::SUCCESS, None),
                     Outcome::Failed(stage) => (ExitCode::FAILURE, Some((stage, result.effect))),
                 },
-                _ => {
+                standing => {
                     let end = ended.and_then(Result::err);
-                    let unreplied = end.and_then(|end| unreplied(id, &end));
+                    let unreplied = end.and_then(|end| {
+                        let unwritten = standing.unwritten(id).filter(|_| reply_failed(&end));
+                        unwritten.or_else(|| unreplied(id, &end))
+                    });
                     return Err(line + &unreplied.unwrap_or_default());
                 }
             };
@@ -951,15 +970,13 @@ fn unreplied(id: &str, end: &WorkflowGetResultError) -> Option<String> {
         WorkflowGetResultError::TimedOut => "timed out".to_owned(),
         WorkflowGetResultError::PayloadConversion(_) => "its details cannot be read".to_owned(),
         WorkflowGetResultError::Failed(failed) => {
-            let causes = || std::iter::successors(Some(&**failed), |failure| failure.cause());
-            // Only the reply's activity fails an update; one that a reader refuses holds none.
-            let replied = causes().any(|cause| matches!(cause, IncomingError::Activity(_)));
-            let how = if replied {
+            let causes = std::iter::successors(Some(&**failed), |failure| failure.cause());
+            let how = if reply_failed(end) {
                 "its reply's attempts failed"
             } else {
                 "failed"
             };
-            let cause = causes().last().map(ToString::to_string);
+            let cause = causes.last().map(ToString::to_string);
             format!("{how}: {}", shown(&cause.unwrap_or_default()))
         }
         _ => return None,
@@ -968,6 +985,16 @@ fn unreplied(id: &str, end: &WorkflowGetResultError) -> Option<String> {
         "; the engine ended this update with no reply ({how}); a result need not stand there, and \
          `factory-runtime record --request {id} --out <file>` shows what the update did"
     ))
+}
+
+/// Whether `end` is that of an update whose reply's attempts failed: only the reply's activity
+/// fails an update, and one that a reader refuses holds none.
+fn reply_failed(end: &WorkflowGetResultError) -> bool {
+    let WorkflowGetResultError::Failed(failed) = end else {
+        return false;
+    };
+    std::iter::successors(Some(&**failed), |failure| failure.cause())
+        .any(|cause| matches!(cause, IncomingError::Activity(_)))
 }
 
 /// What stands at a request's result path.
@@ -983,11 +1010,11 @@ enum Standing {
 }
 
 /// What stands at the result's path of `request`, read by [`UpdateResult::read`], whose bound is
-/// [`RESULT_BYTES`]: a regular file past it reads as no result.
+/// 65,536 bytes: a regular file past it reads as no result.
 fn standing_of(request: &Request) -> Standing {
     let path = request.result();
-    let length = match path.symlink_metadata() {
-        Ok(entry) if entry.is_file() => entry.len(),
+    match path.symlink_metadata() {
+        Ok(entry) if entry.is_file() => {}
         Ok(_) => return Standing::Entry("is not a regular file".to_owned()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return Standing::Nothing(match Hold::read(&request.hold()) {
@@ -996,15 +1023,20 @@ fn standing_of(request: &Request) -> Standing {
             })
         }
         Err(e) => return Standing::Entry(format!("cannot be read: {e}")),
-    };
+    }
     match UpdateResult::read(path) {
         Ok(result) if result.id == request.id() => Standing::Own(result),
         Ok(result) => Standing::Other(result.id),
-        Err(FormatError::Io { source, .. }) => Standing::Entry(format!("cannot be read: {source}")),
-        Err(_) if length > RESULT_BYTES as u64 => Standing::Entry(format!(
-            "reads as no result: it holds more than {RESULT_BYTES} bytes"
-        )),
-        Err(_) => Standing::Entry("reads as no result".to_owned()),
+        Err(e) => Standing::Entry(unread(e)),
+    }
+}
+
+/// Why the entry at a result's path is no result, by the reader's own reason `e`, which names a
+/// field of the file escaped; no control character of the file reaches the line.
+fn unread(e: FormatError) -> String {
+    match e {
+        FormatError::Io { source, .. } => format!("cannot be read: {source}"),
+        e => format!("reads as no result: {}", shown(&e.to_string())),
     }
 }
 
@@ -1033,6 +1065,20 @@ impl Standing {
             ),
             Standing::Nothing(None) => format!("ended with no result: nothing stands at {path}"),
         }
+    }
+
+    /// What the line of the update `id` says where its reply's attempts failed and another
+    /// request has the result's path, by its hold or by its result: that the update wrote nothing
+    /// there, and the step. The change can stand in the target, so the read comes first.
+    fn unwritten(&self, id: &str) -> Option<String> {
+        let (Standing::Other(_) | Standing::Nothing(Some(_))) = self else {
+            return None;
+        };
+        Some(format!(
+            "; this update wrote nothing there: read what it did to the target by \
+             `factory-runtime record --request {id} --out <file>`, and where the target lacks the \
+             change, request it under a new `id` and with another `result`"
+        ))
     }
 
     /// Where the result of an update that is open stands or will stand.
@@ -1064,14 +1110,23 @@ async fn heard(
     by: tokio::time::Instant,
 ) -> Option<String> {
     let (described, named) = word(client, target, request.id(), by).await;
-    added(open(&described?)?, named.as_deref(), request)
+    added(&described?, named.as_deref(), request)
 }
 
-/// The words that [`heard`] adds for an update that is `open` or has ended. Where `named`, the
-/// path that the update's own request named, is another than this file's as both are written, or
+/// The words that [`heard`] adds for the update that `reply` describes, open or ended; of an open
+/// one whose pending task was tried before, those of [`tried`] alone. Where `named`, the path
+/// that the update's own request named, is another than this file's as both are written, or
 /// the server gave none and no result of the update's own stands at this file's, what stands at
 /// this file's path tells nothing of that update, and the words are those of [`refused`].
-fn added(open: bool, named: Option<&Path>, request: &Request) -> Option<String> {
+fn added(
+    reply: &DescribeWorkflowExecutionResponse,
+    named: Option<&Path>,
+    request: &Request,
+) -> Option<String> {
+    let open = open(reply)?;
+    if let Some(tried) = tried(reply, request.id()) {
+        return Some(format!("the update of this id is open, and {tried}"));
+    }
     let (standing, own) = (standing_of(request), request.result().as_os_str());
     let elsewhere = match named {
         Some(path) => path.as_os_str() != own,
@@ -1091,8 +1146,40 @@ fn added(open: bool, named: Option<&Path>, request: &Request) -> Option<String> 
             standing.open(request)
         )),
         (false, Standing::Own(_)) => None,
-        (false, _) => Some(format!("the update of this id {}", standing.ended(request))),
+        (false, _) => {
+            let info = reply.workflow_execution_info.as_ref();
+            let status = info.map(|info| WorkflowExecutionStatus::from(info.status()));
+            let failed = status == Some(WorkflowExecutionStatus::Failed);
+            let unwritten = standing.unwritten(request.id()).filter(|_| failed);
+            Some(format!(
+                "the update of this id {}{}",
+                standing.ended(request),
+                unwritten.unwrap_or_default()
+            ))
+        }
     }
+}
+
+/// The way back of an update that a worker of its namespace cannot replay, as
+/// `docs/UPGRADING.md` ("Two builds serve one queue") has it.
+const WAY_BACK: &str = "stop each worker of the build that cannot replay the update, and start a \
+                        worker of the build that carried it last, which is the one that started \
+                        it unless it had crossed before";
+
+/// What the engine's `reply` tells of the open update `id` whose pending task stands at an attempt
+/// above 1, and what to do. The engine counts a task that failed and one that its worker did not
+/// return alike, so the line names both and gives the way back under its condition; `None` for
+/// any other update.
+fn tried(reply: &DescribeWorkflowExecutionResponse, id: &str) -> Option<String> {
+    let task = reply.pending_workflow_task.as_ref()?;
+    (open(reply)? && task.attempt > 1).then(|| {
+        format!(
+            "the pending task of request {id} stands at attempt {}, so its last task failed or was \
+             not returned on the worker that took it: `factory-runtime record --request {id} --out \
+             <file>` says why, and where that worker cannot replay the update, {WAY_BACK}",
+            task.attempt
+        )
+    })
 }
 
 /// Why `request` starts nothing ahead of its start, by the files: a refusal's line, to which the
@@ -1105,8 +1192,8 @@ enum Refusal {
 
 /// The server's word on the update of a hold's holder.
 enum Holder {
-    /// It runs or is paused.
-    Open,
+    /// It runs or is paused, with what [`tried`] says of its pending task.
+    Open(Option<String>),
     /// It closed.
     Ended,
     /// The server does not know the id.
@@ -1120,7 +1207,7 @@ async fn of_holder(client: &Client, holder: &str) -> Option<Holder> {
     let handle = client.get_workflow_handle::<TargetUpdate>(holder);
     match handle.describe(WorkflowDescribeOptions::default()).await {
         Ok(described) => match open(described.raw())? {
-            true => Some(Holder::Open),
+            true => Some(Holder::Open(tried(described.raw(), holder))),
             false => Some(Holder::Ended),
         },
         Err(WorkflowInteractionError::NotFound(_)) => Some(Holder::Unknown),
@@ -1151,8 +1238,10 @@ fn held_elsewhere(request: &Request, holder: &str, word: Option<Holder>) -> Stri
     let (id, file, path) = (request.id(), request.hold(), request.result());
     let (file, path) = (file.display(), path.display());
     let free = format!("remove {file} once no update writes at {path}");
+    let mut behind = String::new();
     let said = match word {
-        Some(Holder::Open) => {
+        Some(Holder::Open(tried)) => {
+            behind = tried.map_or(behind, |tried| format!("; {tried}"));
             format!("request {holder} holds the result's path {path}, and its update is open")
         }
         Some(Holder::Ended) => {
@@ -1166,7 +1255,7 @@ fn held_elsewhere(request: &Request, holder: &str, word: Option<Holder>) -> Stri
              update"
         ),
     };
-    format!("request {id}: {said}, so this request starts nothing")
+    format!("request {id}: {said}, so this request starts nothing{behind}")
 }
 
 /// The refusal `refused` of a later request of a file, with `held` behind it where one stands.
@@ -1180,16 +1269,32 @@ fn later(refused: String, held: Option<String>) -> String {
 /// `standing` formats the refusal for an occupied result path. The caller sets `readable` for a
 /// regular file; when it reads by [`UpdateResult::read`], inside the bound of a result's text,
 /// as the result of the request's own id, the refusal says how that update ended. Behind a failed
-/// result, `applied` and `unread` add what the target holds or can hold, and [`READ`]. The
-/// second value is the step to a further update, which the caller adds where the server says nothing.
+/// result, `applied` and `unread` add what the target holds or can hold, and [`READ`]. Of another
+/// request's result it names that request, with no word of moving it away, and of a regular file
+/// that reads as no result the reader's reason. The second value is the step to a further update,
+/// which the caller adds where the server says nothing.
 fn standing(path: &Path, readable: bool, file: &Path, id: &str) -> (String, Option<String>) {
-    let earlier = readable
-        .then(|| UpdateResult::read(path).ok())
-        .flatten()
-        .filter(|result| result.id == id);
-    let (ended, next) = match earlier.map(|result| (result.outcome, result.effect)) {
-        Some((Outcome::Completed, _)) => ("completed".to_owned(), None),
-        Some((Outcome::Failed(stage), effect)) => {
+    let read = readable.then(|| UpdateResult::read(path));
+    let (ended, next) = match read {
+        Some(Ok(result)) if result.id != id => {
+            let refused = format!(
+                "{}: a file stands at the result's path: the result of request {}, and the runtime \
+                 replaces no result: name another `result` in {}",
+                path.display(),
+                result.id,
+                file.display()
+            );
+            return (refused, None);
+        }
+        Some(Ok(UpdateResult {
+            outcome: Outcome::Completed,
+            ..
+        })) => ("completed".to_owned(), None),
+        Some(Ok(UpdateResult {
+            outcome: Outcome::Failed(stage),
+            effect,
+            ..
+        })) => {
             let failed = failed_at(stage, effect);
             let next = format!(
                 "an id serves one update and the runtime replaces no result: once the update of \
@@ -1209,11 +1314,13 @@ fn standing(path: &Path, readable: bool, file: &Path, id: &str) -> (String, Opti
                 Some(Effect::Absent) | None => (failed, Some(next)),
             }
         }
-        None => {
+        other => {
+            let why = other.and_then(Result::err).map(unread);
             let refused = format!(
-                "{}: a file stands at the result's path, and the runtime replaces no result: move \
-                 it away, or name another `result` in {}",
+                "{}: a file stands at the result's path{}, and the runtime replaces no result: \
+                 move it away, or name another `result` in {}",
                 path.display(),
+                why.map_or(String::new(), |why| format!(" and {why}")),
                 file.display()
             );
             return (refused, None);
@@ -1325,6 +1432,7 @@ fn refused(
     let stands = named.map_or_else(|| stands(result), will_stand);
     match reply.and_then(open) {
         Some(true) => {
+            let stands = reply.and_then(|reply| tried(reply, id)).unwrap_or(stands);
             format!("{refused} an open update of this id, and an id serves one update; {stands}")
         }
         Some(false) => format!(
@@ -2069,7 +2177,7 @@ fn refusal(call: &Call<'_>, e: WorkflowUpdateError) -> Result<End, WorkflowUpdat
 /// The line of a `transfer` whose question for the namespace failed with another status than a
 /// not-found, by [`unanswered`]: no call was made, so the transfer has no outcome. It is `None`
 /// where the server holds the namespace or says that it holds none, which [`held`] reads.
-fn unconfirmed(address: &str, asked: &Result<(), tonic::Status>) -> Option<String> {
+fn unconfirmed(address: &str, asked: &Result<bool, tonic::Status>) -> Option<String> {
     match asked {
         Err(status) if status.code() != Code::NotFound => Some(unanswered(address, status)),
         _ => None,
@@ -2194,13 +2302,30 @@ fn engine_ended(how: &str, at: Option<SystemTime>) -> String {
 }
 
 /// Why no record came of the query of `record` or `export`: the update refused the read or its
-/// size did, the namespace holds no update of the id, or nothing came, with why.
+/// size did, the namespace holds no update of the id, a worker does not serve the update's
+/// history, or nothing came, with why.
 #[derive(Debug)]
 enum Unread {
     Refused(String),
     Absent,
+    Unserved(Unserved, String),
     Nothing(String),
 }
+
+/// How the engine tells that a worker does not serve an update's history.
+#[derive(Clone, Copy, Debug)]
+enum Unserved {
+    /// The worker that took the query does not replay the history.
+    Answered,
+    /// The server refuses the query while the update's task stands failed.
+    Refused,
+}
+
+/// The tag that the library puts on each failure of a replay.
+const UNREPLAYED: &str = "[TMPRL1100]";
+/// The server's words where it refuses a query of an update whose task failed or was not returned
+/// at several tries.
+const TASK_FAILED: &str = "Workflow Task in failed state";
 
 /// What the query's `answer` brought, `None` where none came in `RECORD_TIMEOUT`. A failed query
 /// reaches the client as an invalid argument with the handler's message, which the server's own
@@ -2215,7 +2340,16 @@ fn came(answer: Option<Result<String, WorkflowQueryError>>) -> Result<String, Un
         Some(Ok(text)) => workflow::capped(text).map_err(Unread::Refused),
         Some(Err(WorkflowQueryError::NotFound(_))) => Err(Unread::Absent),
         Some(Err(WorkflowQueryError::Rpc(failed))) if failed.code() == Code::InvalidArgument => {
-            Err(Unread::Refused(shown(said(&failed))))
+            let why = shown(said(&failed));
+            Err(match why.contains(UNREPLAYED) {
+                true => Unread::Unserved(Unserved::Answered, why),
+                false => Unread::Refused(why),
+            })
+        }
+        Some(Err(WorkflowQueryError::Rpc(failed)))
+            if failed.code() == Code::FailedPrecondition && said(&failed).contains(TASK_FAILED) =>
+        {
+            Err(Unread::Unserved(Unserved::Refused, told(&failed)))
         }
         Some(Err(e)) => Err(Unread::Nothing(format!(
             "no record came: {}",
@@ -2416,7 +2550,38 @@ fn no_record(
             );
             (3, Some(line))
         }
+        (Unread::Unserved(by, why), _) => {
+            let (status, line) = unreplayed(id, by, &why, &ended);
+            (status, Some(line))
+        }
         (Unread::Nothing(why), _) => (3, Some(unserved(id, namespace, &why) + &ended)),
+    }
+}
+
+/// The status and the line of `record` and of `export` where a worker does not serve the history
+/// of the update `id`, told `by` the engine in its words `why`: 1 where the worker that took the
+/// query does not replay it, and 3 where the server refused the query over the update's failed
+/// task, which a worker that ends the task's failures lifts. `ended` is the engine's end of the
+/// update, where it ended it. Each line ends with the act.
+fn unreplayed(id: &str, by: Unserved, why: &str, ended: &str) -> (u8, String) {
+    match by {
+        Unserved::Answered => {
+            let stands = format!(
+                "no record came: the worker that answered does not replay this update's history \
+                 ({why}){ended}"
+            );
+            (1, End::new(Word::Invalid, stands, WAY_BACK).line(id))
+        }
+        Unserved::Refused => {
+            let line = format!(
+                "request {id}: no record came: a worker that runs cannot serve this update, whose \
+                 last tasks failed or were not returned ({why}){ended}; where that worker does not \
+                 replay the history, {WAY_BACK}; where its tasks fail under that build as well, the \
+                 update has stopped, and item 8 of \"Operating a worker\" in the README says what \
+                 ends it"
+            );
+            (3, line)
+        }
     }
 }
 
@@ -2578,7 +2743,8 @@ async fn record_query(client: &Client, id: &str) -> Option<Result<String, Workfl
 
 /// The status and the line of `export` where its query brought no record of the request `id`: 3
 /// where none came, as `record` ends, and 1 where the update refused the read or `namespace` holds
-/// none of the id, in the words that this command keeps.
+/// none of the id, in the words that this command keeps; where a worker does not serve the
+/// update's history, `record`'s end by [`unreplayed`].
 fn unexported(id: &str, namespace: &str, unread: Unread) -> (u8, String) {
     match unread {
         Unread::Refused(why) => (1, format!("no record of request {id}: {why}")),
@@ -2586,6 +2752,7 @@ fn unexported(id: &str, namespace: &str, unread: Unread) -> (u8, String) {
             let why = format!("the namespace {namespace} holds no update of this id");
             (1, format!("no record of request {id}: {why}"))
         }
+        Unread::Unserved(by, why) => unreplayed(id, by, &why, ""),
         Unread::Nothing(why) => (3, unserved(id, namespace, &why)),
     }
 }
@@ -3082,10 +3249,16 @@ fn moment(at: impl TryInto<SystemTime>) -> Option<String> {
 /// Connects to the server that the environment names and asks it for the namespace, and
 /// returns the target with the client, so that a message names the address and the namespace.
 async fn connect() -> Result<(Target, Client), String> {
+    let (target, client, _) = connected().await?;
+    Ok((target, client))
+}
+
+/// [`connect`], with whether the server ends a stopped worker's polls, which the worker says.
+async fn connected() -> Result<(Target, Client, bool), String> {
     let target = Target::from_env().map_err(|e| e.to_string())?;
     let client = target.connect().await.map_err(|e| e.to_string())?;
-    hold_namespace(&target, &client).await?;
-    Ok((target, client))
+    let ends_polls = hold_namespace(&target, &client).await?;
+    Ok((target, client, ends_polls))
 }
 
 /// Asks the server once for the namespace, ahead of the command's own call, and refuses by its
@@ -3095,7 +3268,7 @@ async fn connect() -> Result<(Target, Client), String> {
 /// frontend asked for a name ahead of its registration answers that it is not found for about a
 /// second behind it, so a command started in that second is refused once; and a later failure
 /// of the engine library's own validation of the namespace is not covered.
-async fn hold_namespace(target: &Target, client: &Client) -> Result<(), String> {
+async fn hold_namespace(target: &Target, client: &Client) -> Result<bool, String> {
     held(target, ask_namespace(target, client).await)
 }
 
@@ -3105,7 +3278,7 @@ async fn hold_namespace(target: &Target, client: &Client) -> Result<(), String> 
 async fn refuse_unheld(target: &Target, client: &Client) -> Result<Result<(), String>, String> {
     match ask_namespace(target, client).await {
         Err(status) if status.code() == Code::NotFound => Err(NO_NAMESPACE.to_owned()),
-        asked => Ok(asked.map_err(|status| {
+        asked => Ok(asked.map(|_| ()).map_err(|status| {
             let why = status.code().description();
             format!("the question for the namespace failed: {why}")
         })),
@@ -3113,8 +3286,9 @@ async fn refuse_unheld(target: &Target, client: &Client) -> Result<Result<(), St
 }
 
 /// The server's answer to the question for the namespace that `target` names, which `transfer`
-/// reads as well, since it tells a missing namespace from a call with no outcome.
-async fn ask_namespace(target: &Target, client: &Client) -> Result<(), tonic::Status> {
+/// reads as well, since it tells a missing namespace from a call with no outcome: whether it
+/// [`ends_polls`].
+async fn ask_namespace(target: &Target, client: &Client) -> Result<bool, tonic::Status> {
     let asked = DescribeNamespaceRequest {
         namespace: target.namespace.clone(),
         ..Default::default()
@@ -3123,15 +3297,24 @@ async fn ask_namespace(target: &Target, client: &Client) -> Result<(), tonic::St
         .clone()
         .describe_namespace(tonic::Request::new(asked))
         .await
-        .map(|_| ())
+        .map(|answered| ends_polls(answered.get_ref()))
+}
+
+/// Whether the server's answer on the namespace says that it ends a stopped worker's polls; one
+/// that names no capabilities does not.
+fn ends_polls(answered: &DescribeNamespaceResponse) -> bool {
+    let info = answered.namespace_info.as_ref();
+    let capabilities = info.and_then(|info| info.capabilities.as_ref());
+    capabilities.is_some_and(|held| held.worker_poll_complete_on_shutdown)
 }
 
 /// What the server's answer to that question makes of the command: it goes on where the server
 /// holds the namespace, and is refused by the namespace's name where the server holds none, and
 /// with the server's answer behind any other failure.
-fn held(target: &Target, answered: Result<(), tonic::Status>) -> Result<(), String> {
-    let Err(status) = answered else {
-        return Ok(());
+fn held(target: &Target, answered: Result<bool, tonic::Status>) -> Result<bool, String> {
+    let status = match answered {
+        Ok(answer) => return Ok(answer),
+        Err(status) => status,
     };
     if status.code() == tonic::Code::NotFound {
         return Err(format!(
@@ -3654,7 +3837,7 @@ mod tests {
         assert_eq!(unconfirmed(address, &Err(gone)).as_deref(), Some(silent));
         let missing = tonic::Status::new(Code::NotFound, "Namespace ns is not found.");
         assert_eq!(unconfirmed(address, &Err(missing)), None);
-        assert_eq!(unconfirmed(address, &Ok(())), None);
+        assert_eq!(unconfirmed(address, &Ok(true)), None);
     }
 
     #[test]
@@ -4619,12 +4802,16 @@ mod tests {
         fs::write(dir.join("request.json"), text).unwrap();
         let request = Request::read(&dir.join("request.json")).unwrap();
         let path = dir.join("result.json");
-        let (open, ended) = (added(true, None, &request), added(false, None, &request));
-        let spelled = added(false, Some(&dir.join("./result.json")), &request);
+        let [open, ended] = [1, 2].map(|status| added(&described(Some(status)), None, &request));
+        let spelled = added(
+            &described(Some(2)),
+            Some(&dir.join("./result.json")),
+            &request,
+        );
         let result = r#"{"version": 0, "id": "an-id", "outcome": "failed",
             "failed_stage": "assignment", "live_adoption": "pending"}"#;
         fs::write(&path, result).unwrap();
-        let own = [true, false].map(|open| added(open, None, &request));
+        let own = [1, 2].map(|status| added(&described(Some(status)), None, &request));
         fs::remove_dir_all(&dir).unwrap();
 
         let path = path.display();
@@ -4667,6 +4854,270 @@ mod tests {
         );
     }
 
+    /// A describe reply of an update with the server's number `status` whose pending task stands
+    /// at `attempt`.
+    fn trying(status: i32, attempt: i32) -> DescribeWorkflowExecutionResponse {
+        let mut reply = described(Some(status));
+        reply.pending_workflow_task = Some(PendingWorkflowTaskInfo {
+            attempt,
+            ..Default::default()
+        });
+        reply
+    }
+
+    /// An open update whose pending task stands at an attempt above 1, by a description written by
+    /// hand, says so in each of the three looks of `request`: behind the files' refusal and behind
+    /// the server's refusal of the id in the place of where the result will stand, and behind the
+    /// words that the holder's update is open, for that holder. Each line by hand. With no pending
+    /// task, at attempt 1 and with none given each look keeps its line, and an ended update's task
+    /// is passed over. Rejects a promise of a result under a worker that cannot carry the update, a
+    /// look that leaves the task unsaid, and another build stated as a fact where a worker was
+    /// killed.
+    #[test]
+    fn an_open_update_whose_task_was_tried_before_says_so_in_each_look() {
+        let text = r#"{"version": 0, "id": "an-id", "scope": "reports", "responsibility": "board",
+            "target": "board", "change": "Add a row", "duty_deadline_seconds": 5,
+            "deadline_seconds": 30, "result": "result.json"}"#;
+        let carried = serde_json::json!({ "path": "/none/request.json", "text": text });
+        let request = Request::parse(serde_json::from_value(carried).unwrap()).unwrap();
+        let path = request.result();
+        let behind = |id: &str, attempt: i32| {
+            format!(
+                "the pending task of request {id} stands at attempt {attempt}, so its last task \
+                 failed or was not returned on the worker that took it: `factory-runtime record \
+                 --request {id} --out <file>` says why, and where that worker cannot replay the \
+                 update, stop each worker of the build that cannot replay the update, and start a \
+                 worker of the build that carried it last, which is the one that started it unless \
+                 it had crossed before"
+            )
+        };
+        let files = |reply: &_| added(reply, Some(path), &request).unwrap();
+        let id_held = |reply: &_| refused("ns", "an-id", path, Some(reply), Some(path));
+        let holder = |reply: &_| {
+            let word = Holder::Open(tried(reply, "update-8"));
+            held_elsewhere(&request, "update-8", Some(word))
+        };
+        let begins = "request an-id did not start: the namespace ns holds an open update of this \
+                      id, and an id serves one update; ";
+        let holds = "request an-id: request update-8 holds the result's path /none/result.json, \
+                     and its update is open, so this request starts nothing";
+        for (status, attempt) in [(1, 2), (1, 7), (8, 2)] {
+            let reply = &trying(status, attempt);
+            let own = behind("an-id", attempt);
+            assert_eq!(
+                files(reply),
+                format!("the update of this id is open, and {own}")
+            );
+            assert_eq!(id_held(reply), format!("{begins}{own}"));
+            let other = behind("update-8", attempt);
+            assert_eq!(holder(reply), format!("{holds}; {other}"));
+        }
+        for reply in [&described(Some(1)), &trying(1, 0), &trying(1, 1)] {
+            let stands = "its result will stand at /none/result.json";
+            assert_eq!(
+                files(reply),
+                format!("the update of this id is open, and {stands}")
+            );
+            let named = "the result's path that its own request named";
+            assert_eq!(id_held(reply), format!("{begins}{stands}, {named}"));
+            assert_eq!(holder(reply), holds);
+        }
+        assert_eq!(tried(&trying(2, 7), "an-id"), None);
+    }
+
+    /// The two forms by which the engine tells that a worker does not serve an update's history, by
+    /// errors written by hand, give `record` and `export` one line each, by hand: the library's
+    /// failure of a replay at 1, its control characters escaped, and the server's refusal over a
+    /// failed task at 3, with the engine's end of the update where it ended it. Another failed
+    /// precondition keeps its line. Rejects a line that names no act, one that ends in the engine's
+    /// words, one that sends its reader to a running worker, and a command that tells one form
+    /// alone.
+    #[test]
+    fn a_history_that_a_worker_does_not_serve_names_the_request_and_the_act() {
+        let rpc = |code, message: &str| {
+            let failed = tonic::Status::new(code, message);
+            came(Some(Err(WorkflowQueryError::Rpc(failed)))).unwrap_err()
+        };
+        let act = "stop each worker of the build that cannot replay the update, and start a \
+                   worker of the build that carried it last, which is the one that started it \
+                   unless it had crossed before";
+        let answered = || {
+            let message = "[TMPRL1100] Nondeterminism error: no\n\x1b[2J";
+            rpc(Code::InvalidArgument, message)
+        };
+        let line = format!(
+            r"request u-1: invalid: no record came: the worker that answered does not replay this update's history ([TMPRL1100] Nondeterminism error: no\n\u{{1b}}[2J); {act}"
+        );
+        let told = no_record("u-1", "ns", answered(), &UpdateStanding::Open);
+        assert_eq!(told, (1, Some(line.clone())));
+        assert_eq!(unexported("u-1", "ns", answered()), (1, line));
+        let words = "Unable to query workflow due to Workflow Task in failed state.";
+        let refused = || rpc(Code::FailedPrecondition, words);
+        let line = |ended: &str| {
+            format!(
+                "request u-1: no record came: a worker that runs cannot serve this update, whose \
+                 last tasks failed or were not returned ({words}){ended}; where that worker does \
+                 not replay the history, {act}; where its tasks \
+                 fail under that build as well, the update has stopped, and item 8 of \"Operating \
+                 a worker\" in the README says what ends it"
+            )
+        };
+        let told = no_record("u-1", "ns", refused(), &UpdateStanding::Open);
+        assert_eq!(told, (3, Some(line(""))));
+        assert_eq!(unexported("u-1", "ns", refused()), (3, line("")));
+        let ended = UpdateStanding::Ended {
+            how: "terminated",
+            at: Some(UNIX_EPOCH + Duration::new(1_797_847_200, 123_000_000)),
+        };
+        let by_engine = "; the engine ended this update with no reply (terminated at \
+                         2026-12-21T10:00:00.123Z)";
+        let told = no_record("u-1", "ns", refused(), &ended);
+        assert_eq!(told, (3, Some(line(by_engine))));
+        let other = rpc(
+            Code::FailedPrecondition,
+            "Workflow task is not scheduled yet.",
+        );
+        let (status, line) = unexported("u-1", "ns", other);
+        assert_eq!(status, 3);
+        assert!(
+            line.contains("a running worker of the namespace ns"),
+            "{line}"
+        );
+    }
+
+    /// The clause of the worker's line by the server's answer on its namespace, each by hand: that
+    /// the server ends a stopped worker's polls, or that it does not, with the key and what a stop
+    /// can lose, also where the answer names no capabilities or no namespace. Rejects a server that
+    /// says nothing read as one that ends the polls, and another capability read as this one.
+    #[test]
+    fn the_workers_line_says_whether_the_server_ends_a_stopped_workers_polls() {
+        use temporalio_common::protos::temporal::api::namespace::v1::namespace_info::Capabilities;
+        use temporalio_common::protos::temporal::api::namespace::v1::NamespaceInfo;
+        let answer = |capabilities| {
+            let info = NamespaceInfo {
+                capabilities,
+                ..Default::default()
+            };
+            polls_at_a_stop(ends_polls(&DescribeNamespaceResponse {
+                namespace_info: Some(info),
+                ..Default::default()
+            }))
+        };
+        let capable = |ends| Capabilities {
+            sync_update: true,
+            worker_poll_complete_on_shutdown: ends,
+            ..Default::default()
+        };
+        let ends = "the server ends a stopped worker's polls";
+        let keeps =
+            "the server does not end a stopped worker's polls, so a stop can lose a script \
+                     or a write that the server hands out in that moment, which then waits for its \
+                     timeout: set `frontend.enableCancelWorkerPollsOnShutdown` to true in the \
+                     server's dynamic configuration ahead of a worker's start";
+        assert_eq!(answer(Some(capable(true))), ends);
+        assert_eq!(answer(Some(capable(false))), keeps);
+        assert_eq!(answer(None), keeps);
+        let bare = DescribeNamespaceResponse::default();
+        assert_eq!(polls_at_a_stop(ends_polls(&bare)), keeps);
+    }
+
+    /// An update whose reply failed while another request has its result's path, by its hold or by
+    /// its result, is told in the end's line and in a later look by that request, the path, that it
+    /// wrote nothing there and the step, with no cause in the engine's form; an end at the engine's
+    /// timeout, an update that ended by its reply and an entry that reads as no result keep their
+    /// words, the last with the reader's reason. Each line by hand. Rejects a step that repeats a
+    /// change with no read of the target, and a word that nothing was written of an update whose
+    /// reply completed.
+    #[test]
+    fn a_reply_that_failed_at_anothers_path_names_that_request_and_the_step() {
+        let dir =
+            std::env::temp_dir().join(format!("factory-runtime-others-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let text = r#"{"version": 0, "id": "update-7", "scope": "reports", "responsibility": "board",
+            "target": "board", "change": "Add a row", "duty_deadline_seconds": 5,
+            "deadline_seconds": 30, "result": "result.json"}"#;
+        fs::write(dir.join("request.json"), text).unwrap();
+        let request = Request::read(&dir.join("request.json")).unwrap();
+        let path = dir.join("result.json");
+        let said =
+            |end| report(&request, Some(Err(end)), Duration::from_secs(42)).expect_err("no result");
+        let later = |status| added(&described(Some(status)), Some(&path), &request).unwrap();
+        let looks = || {
+            let failed = said(failed_end(
+                "/r: another file stands there already and stays",
+                true,
+            ));
+            (
+                failed,
+                later(3),
+                said(WorkflowGetResultError::TimedOut),
+                later(2),
+            )
+        };
+        fs::create_dir(dir.join("holds")).unwrap();
+        fs::write(request.hold(), "update-8\n").unwrap();
+        let held = looks();
+        let other = r#"{"version": 0, "id": "update-8", "outcome": "failed",
+            "failed_stage": "assignment", "live_adoption": "pending"}"#;
+        fs::write(&path, other).unwrap();
+        let taken = looks();
+        fs::write(&path, "no result").unwrap();
+        let entry = said(failed_end("/r: no", true));
+        fs::remove_dir_all(&dir).unwrap();
+
+        let path = path.display();
+        let step = "; this update wrote nothing there: read what it did to the target by \
+                    `factory-runtime record --request update-7 --out <file>`, and where the target \
+                    lacks the change, request it under a new `id` and with another `result`";
+        let unreplied = "; the engine ended this update with no reply (timed out); a result need \
+                         not stand there, and `factory-runtime record --request update-7 --out \
+                         <file>` shows what the update did";
+        let nothing = format!(
+            "ended with no result: nothing stands at {path}, and request update-8 holds that path"
+        );
+        let another =
+            format!("ended with no result of its own: {path} is the result of request update-8");
+        for (looks, ended) in [(held, nothing), (taken, another)] {
+            assert_eq!(looks.0, format!("request update-7: {ended}{step}"));
+            assert_eq!(looks.1, format!("the update of this id {ended}{step}"));
+            assert_eq!(looks.2, format!("request update-7: {ended}{unreplied}"));
+            assert_eq!(looks.3, format!("the update of this id {ended}"));
+        }
+        let reason = "not one JSON object: expected ident at line 1 column 2";
+        let begins = format!(
+            "request update-7: ended with no result of its own: the entry at {path} reads as no \
+             result: {reason}; the engine ended this update with no reply (its reply's attempts \
+             failed: /r: no)"
+        );
+        assert!(entry.starts_with(&begins), "{entry}");
+    }
+
+    /// The client library's error of an update that failed with `cause`, in its reply's activity
+    /// where `by_reply`, else as the update's own.
+    fn failed_end(cause: &str, by_reply: bool) -> WorkflowGetResultError {
+        use temporalio_common::data_converters::{
+            DefaultFailureConverter, FailureConverter, SerializationContextData as Context,
+        };
+        use temporalio_common::protos::temporal::api::failure::v1::{
+            failure::FailureInfo, ActivityFailureInfo,
+        };
+        let cause = Failure::application_failure(cause.to_owned(), false);
+        let activity = FailureInfo::ActivityFailureInfo(ActivityFailureInfo::default());
+        let around = Failure {
+            message: "the engine's words".to_owned(),
+            failure_info: if by_reply {
+                Some(activity)
+            } else {
+                cause.failure_info.clone()
+            },
+            cause: Some(Box::new(cause)),
+            ..Default::default()
+        };
+        let decode = DefaultFailureConverter::default();
+        let decoded = decode.to_error(around, &Default::default(), &Context::None);
+        WorkflowGetResultError::Failed(decoded.unwrap().into())
+    }
+
     /// How the line of `request` names an end with no reply, each written by hand: a failure's
     /// innermost cause with its line feed and its escape escaped, as the reply's where an activity
     /// failed in its causes and as the update's own where none did; and an end at the engine's
@@ -4674,37 +5125,8 @@ mod tests {
     /// that reaches the terminal as it came, and a reader's refusal told as a reply that failed.
     #[test]
     fn an_end_with_no_reply_names_its_cause_with_no_control_character() {
-        use temporalio_common::data_converters::{
-            DefaultFailureConverter, FailureConverter, SerializationContextData as Context,
-        };
-        use temporalio_common::protos::temporal::api::failure::v1::{
-            failure::FailureInfo, ActivityFailureInfo, Failure,
-        };
-        let cause = Failure::application_failure("/r: no\nfactory-runtime: \x1b[2J".into(), false);
-        let around = |info| Failure {
-            message: "the engine's words".to_owned(),
-            cause: Some(Box::new(cause.clone())),
-            failure_info: Some(info),
-            ..Default::default()
-        };
-        let activity = around(FailureInfo::ActivityFailureInfo(
-            ActivityFailureInfo::default(),
-        ));
-        let own = around(
-            cause
-                .failure_info
-                .clone()
-                .expect("an application's failure"),
-        );
-        let said = |failure: Failure| {
-            let decoded = DefaultFailureConverter::default().to_error(
-                failure,
-                &Default::default(),
-                &Context::None,
-            );
-            let failed = WorkflowGetResultError::Failed(decoded.unwrap().into());
-            unreplied("an-id", &failed)
-        };
+        let cause = "/r: no\nfactory-runtime: \x1b[2J";
+        let said = |by_reply| unreplied("an-id", &failed_end(cause, by_reply));
         let line = |how: &str| {
             Some(format!(
                 "; the engine ended this update with no reply ({how}); a result need not stand \
@@ -4714,10 +5136,10 @@ mod tests {
         };
         let told = "/r: no\\nfactory-runtime: \\u{1b}[2J";
         assert_eq!(
-            said(activity),
+            said(true),
             line(&format!("its reply's attempts failed: {told}"))
         );
-        assert_eq!(said(own), line(&format!("failed: {told}")));
+        assert_eq!(said(false), line(&format!("failed: {told}")));
         let timed_out = unreplied("an-id", &WorkflowGetResultError::TimedOut);
         assert_eq!(timed_out, line("timed out"));
     }
@@ -4884,7 +5306,10 @@ mod tests {
             address: "127.0.0.1:7233".to_owned(),
             namespace: "ns".to_owned(),
         };
-        assert_eq!(held(&target, Ok(())), Ok(()));
+        assert_eq!(
+            [true, false].map(|ends| held(&target, Ok(ends))),
+            [Ok(true), Ok(false)]
+        );
         let missing = tonic::Status::new(tonic::Code::NotFound, "Namespace ns is not found.");
         let told = "the server at 127.0.0.1:7233 holds no namespace ns, and the runtime creates \
                     none: register the namespace on the server, or name one it holds in \

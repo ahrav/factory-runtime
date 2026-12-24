@@ -30,7 +30,7 @@ pub use request::{modes, read_text, umask, Request, RequestFile};
 pub(crate) use request::{usable, APPLY, INSTALL, MAX_DEADLINE_SECONDS, VERIFY};
 pub use result::{names_a_file, staging_name};
 pub(crate) use result::{publish_once, replace, standing, sync_directory};
-pub use result::{Effect, Outcome, Stage, UpdateResult, RESULT_BYTES};
+pub use result::{Effect, Outcome, Stage, UpdateResult};
 pub(crate) use runner::run_numbered;
 pub(crate) use runner::INSTRUCTION;
 pub use runner::{run, Failure, RunError};

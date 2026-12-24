@@ -180,7 +180,7 @@ async fn wake_subscribers(
 }
 
 async fn worker(root: &Path, verify: &Path) -> Result<ExitCode, String> {
-    let (target, client, stop) = worker_connection().await?;
+    let (target, client, stop, _) = worker_connection().await?;
     let runtime = Runtime::from_current_tokio(Default::default())
         .map_err(|e| format!("no worker runtime: {e}"))?;
     let options = WorkerOptions::new(DEPLOYMENT_QUEUE)

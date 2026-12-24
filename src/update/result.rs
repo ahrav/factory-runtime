@@ -113,8 +113,8 @@ pub(crate) const STAGING: &str = ".result-staging-";
 /// [`UpdateResult::read`], refuses none that the runtime laid. A result the runtime lays stays
 /// under 26 KiB: its evidence path is one the system opened, of at most 4,096 bytes, each escaped
 /// at most six times over, and its id and the name it gives hold letters, digits, `-` and `_`
-/// alone, at most 200 bytes each. It is public for the line in which `request` prints it.
-pub const RESULT_BYTES: usize = 64 * 1024;
+/// alone, at most 200 bytes each.
+const RESULT_BYTES: usize = 64 * 1024;
 
 /// A working value: the writer's check of a file that stands at its path reads at most 256 KiB,
 /// and a longer file stands as another's. The longest text it checks is a holder's instruction

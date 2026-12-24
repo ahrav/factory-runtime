@@ -702,8 +702,8 @@ async fn a_cancelled_update_ends_its_request_with_how_the_engine_ended_it() {
 /// start, which found no result, the case lays another request's result at the path. The
 /// application looks at the path behind its take of the hold and ends at once with no applier
 /// started, the reply ends at once at that result and removes its own hold, and the result stays
-/// as it stands; `request` ends at status 3 and names that request's id, the reply's own cause and
-/// the record; the update fails marked
+/// as it stands; `request` ends at status 3 and names that request's id, that this update wrote
+/// nothing there and the step; the update fails marked
 /// as one that no retry runs again, with the reply's failure as its cause. The worker says each of
 /// the 3 applications in one line with no number, and the reply in one, tried no more (issue
 /// #156). Rejects the other
@@ -732,9 +732,9 @@ async fn another_requests_result_at_the_path_ends_the_reply_at_once() {
     let path = path.display();
     let ended = format!(
         "factory-runtime: request {id}: ended with no result of its own: {path} is the result of \
-         request another-update; the engine ended this update with no reply (its reply's attempts \
-         failed: {path}: another file stands there already and stays); {}",
-        unreplied(id)
+         request another-update; this update wrote nothing there: read what it did to the target \
+         by `factory-runtime record --request {id} --out <file>`, and where the target lacks the \
+         change, request it under a new `id` and with another `result`\n"
     );
     assert_eq!(told, waits(&case, id) + &ended);
     assert_eq!(
@@ -947,7 +947,7 @@ async fn request_ends_at_status_3_over_an_update_that_is_open_and_names_its_resu
 /// an entry at the result's path (`RESULT_BYTES` in `src/update/result.rs`, whose plain case is
 /// `request_tells_how_the_update_of_its_id_ended_where_its_result_stands` in
 /// `tests/command.rs`): behind an update that completed, a later `request` of the file gets the
-/// plain refusal of the files, and its look at the update that the server holds reads the entry
+/// refusal of an entry that reads as no result, and its look at the update that the server holds reads the entry
 /// through the same bound, so it adds that the update ended with no result of its own and why.
 /// Rejects a look that reads the entry whole, which reads the padded file as the update's own
 /// result and adds nothing to the refusal.
@@ -979,14 +979,16 @@ async fn a_later_request_reads_a_result_past_its_bound_as_no_result() {
 
     let told = told_by(&case, "request-later");
     assert_eq!(later.code(), Some(3), "the later request said {told:?}");
+    let why = "field `text`: expected at most 65536 bytes, found 65537";
     let refused = format!(
-        "{}: a file stands at the result's path, and the runtime replaces no result",
+        "{}: a file stands at the result's path and reads as no result: {why}, and the runtime \
+         replaces no result",
         path.display()
     );
     assert!(told.contains(&refused), "{told}");
     let added = format!(
         "; the update of this id ended with no result of its own: the entry at {} reads as no \
-         result: it holds more than 65536 bytes",
+         result: {why}",
         path.display()
     );
     assert!(told.contains(&added), "{told}");

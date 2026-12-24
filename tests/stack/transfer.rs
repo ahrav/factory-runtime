@@ -756,7 +756,7 @@ impl Case {
     /// Sends the update `id` one signal of the name `answer` whose input holds a payload for each
     /// of `payloads`, its text in its payload encoding, as a client other than the `answer`
     /// command sends it.
-    async fn signal_answer_with(&self, id: &str, payloads: &[(&str, &str)]) {
+    pub(super) async fn signal_answer_with(&self, id: &str, payloads: &[(&str, &str)]) {
         use temporalio_client::grpc::WorkflowService;
         use temporalio_client::tonic;
         use temporalio_common::protos::temporal::api::common::v1::{
