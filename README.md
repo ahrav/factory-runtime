@@ -1932,7 +1932,9 @@ uses:
   of the record.
 - `FACTORY_RUNTIME_REPLAY_BASE`: the commit of the earlier build, default HEAD's merge base with
   `refs/remotes/origin/main` where it is not HEAD, else `HEAD^1`; empty reads as unset. A value
-  that names no commit fails the command.
+  that names no commit fails the command, and so does a lookup of that ref that fails for
+  another reason than an absent ref, which `git show-ref --exists` of git 2.43 or later tells
+  apart; the stage's line names which of the three gave the commit.
 
 It and `./bench.sh` read no `CDPATH`, no `TAR_OPTIONS` and no variable of the caller's
 environment that names a repository to git, as `GIT_DIR`, and archive a commit by no attributes
