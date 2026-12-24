@@ -1747,12 +1747,14 @@ mod tests {
     /// marks `s/a` by `lin`'s name alone; one under the same holder marks `s/b` alone, and one that
     /// names another holder marks both. A task at the last one's time, a refused answer, the end of
     /// an ask's laying and the kept end of a move each rule no key; the move is `a-3`'s, which `ada`
-    /// holds above her bound and the rule sends to `lin`. Rejects a name let go and taken again by
-    /// each tell of its duty, under which one key's tells have another key ruled at every task;
-    /// marks that stand joined to the keys that a change of the limits rules, under which a second
-    /// change rules each key at rest; no mark where the first holder of a name comes; every key
-    /// ruled at a task that stands at the last one's time; and a mark by one of the three changes of
-    /// a member that the rule does not read.
+    /// holds above her bound and the rule sends to `lin`. A task 2 seconds earlier than the last one
+    /// rules each key with a member, and the task 1 second behind that one rules none. Rejects a
+    /// name let go and taken again by each tell of its duty, under which one key's tells have
+    /// another key ruled at every task; marks that stand joined to the keys that a change of the
+    /// limits rules, under which a second change rules each key at rest; no mark where the first
+    /// holder of a name comes; every key ruled at a task that stands at the last one's time, or
+    /// behind a fall at each task until the time ahead of the fall is reached again; and a mark by
+    /// one of the three changes of a member that the rule does not read.
     #[test]
     fn a_task_rules_the_keys_that_it_reaches_and_no_other() {
         let told =
@@ -1833,6 +1835,8 @@ mod tests {
             (11, vec![tell(told("a-3", 1, a, "ada"))], vec![a]),
             (12, vec![], vec![a]),
             (13, vec![taken], vec![]),
+            (11, vec![], vec![a, b]),
+            (12, vec![], vec![]),
         ]
         .into_iter()
         .enumerate()
