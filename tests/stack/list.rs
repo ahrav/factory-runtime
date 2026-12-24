@@ -1,6 +1,7 @@
 //! A history read as a list (docs/VERIFICATION.md, "Replay across two builds"). The reader makes
 //! rows of a history's events, and [`list`], a pure function, makes the list of the rows: each
-//! event's kind, an activity's type, a signal's name, and a timer's deadline in whole seconds.
+//! event's kind, an activity's type, a signal's name, and a timer's deadline in whole seconds, or
+//! for the timer of a next attempt its wait.
 //!
 //! Where the engine's library replays a timer's start it checks neither the timer's id nor its
 //! duration, so two timers started in the other order replay unseen. A timer is therefore read by
@@ -9,11 +10,21 @@
 //! and whose start-to-fire times differ by as much, read one timer equal, and two timers started
 //! in the other order read apart.
 //!
+//! The timer of a next install or a next read serves no such deadline: it starts in the task that
+//! read the failed end before it, for one of the runtime's waits, [`WAITS`], counted from that
+//! task's start. The engine names a timer by a number alone, so its start-to-fire time tells it: a
+//! timer of exactly such a wait reads as an attempt's, by that wait, wherever its deadline falls.
+//! So a deadline's timer that a task starts exactly such a wait ahead of its deadline reads as an
+//! attempt's too. Any other timer whose deadline is no whole number of seconds from the first event
+//! fails the reading, a next application's among them, which starts behind the read between for
+//! what is left of its wait.
+//!
 //! The list is the two-build case's measure of equal histories, so a change of [`Entry`] or of
 //! [`list`] changes what that case compares; the plain tests of `rules` hold its rules.
 
 use std::time::Duration;
 
+use factory_runtime::update::record::WAITS;
 use temporalio_common::protos::temporal::api::enums::v1::EventType;
 use temporalio_common::protos::temporal::api::history::v1::history_event::Attributes;
 use temporalio_common::protos::temporal::api::history::v1::HistoryEvent;
@@ -46,6 +57,8 @@ pub enum Entry {
     Signal(String),
     /// A timer's start, by the deadline it serves in whole seconds from the first event.
     Timer(u64),
+    /// The start of a next attempt's timer, by its wait in whole seconds.
+    Attempt(u64),
 }
 
 /// The rows of `events`, in their order.
@@ -95,8 +108,8 @@ fn duration(seconds: i64, nanos: i32) -> Duration {
 }
 
 /// The list of `rows`, a whole history from its first event. A timer whose task's start the rows
-/// do not hold, or whose deadline is no whole number of seconds to the nanosecond, fails the
-/// reading with the timer named.
+/// do not hold, or whose start-to-fire time is no wait of [`WAITS`] and whose deadline is no whole
+/// number of seconds, each to the nanosecond, fails the reading with the timer named.
 pub fn list(rows: &[Row]) -> Result<Vec<Entry>, String> {
     let first = rows.first().map_or(Duration::ZERO, |row| row.time);
     rows.iter()
@@ -104,15 +117,16 @@ pub fn list(rows: &[Row]) -> Result<Vec<Entry>, String> {
             Ok(match row.kind {
                 EventType::ActivityTaskScheduled => Entry::Activity(row.name.clone()),
                 EventType::WorkflowExecutionSignaled => Entry::Signal(row.name.clone()),
-                EventType::TimerStarted => Entry::Timer(deadline(rows, row, first)?),
+                EventType::TimerStarted => started(rows, row, first)?,
                 kind => Entry::Event(kind),
             })
         })
         .collect()
 }
 
-/// The deadline that the started timer `timer` serves, in whole seconds from `first`.
-fn deadline(rows: &[Row], timer: &Row, first: Duration) -> Result<u64, String> {
+/// The entry of the started timer `timer`: a next attempt's wait where its start-to-fire time is
+/// one, else the deadline it serves, in whole seconds from `first`.
+fn started(rows: &[Row], timer: &Row, first: Duration) -> Result<Entry, String> {
     let by_id = |id, kind| rows.iter().find(|row| row.id == id && row.kind == kind);
     let task = by_id(timer.behind, EventType::WorkflowTaskCompleted)
         .and_then(|completed| by_id(completed.behind, EventType::WorkflowTaskStarted))
@@ -122,14 +136,18 @@ fn deadline(rows: &[Row], timer: &Row, first: Duration) -> Result<u64, String> {
                 timer.name, timer.id
             )
         })?;
-    let sum = timer.fire + task.time - first;
-    if sum.subsec_nanos() != 0 {
-        return Err(format!(
-            "the timer {} of event {} serves a deadline of {sum:?}, no whole number of seconds",
-            timer.name, timer.id
-        ));
+    if WAITS.contains(&timer.fire) {
+        return Ok(Entry::Attempt(timer.fire.as_secs()));
     }
-    Ok(sum.as_secs())
+    let sum = timer.fire + task.time - first;
+    if sum.subsec_nanos() == 0 {
+        return Ok(Entry::Timer(sum.as_secs()));
+    }
+    Err(format!(
+        "the timer {} of event {} serves a deadline of {sum:?}, no whole number of seconds, and \
+         waits {:?}, none of an attempt's {WAITS:?}",
+        timer.name, timer.id, timer.fire
+    ))
 }
 
 /// The list's rules, on rows written by hand. Each history starts at a whole second, and its
@@ -235,6 +253,91 @@ mod rules {
             },
         ]);
         assert_eq!(read(&rows).last(), Some(&Entry::Timer(20)));
+    }
+
+    /// The history above behind a failed end, which a task that starts `started` milliseconds
+    /// behind the first event reads, and in which it starts a timer of `fire` milliseconds.
+    fn failed(started: u64, fire: u64) -> Vec<Row> {
+        let mut rows = history(250, [("1", 119_750), ("2", 19_750)], "install");
+        rows.extend([
+            event(8, ActivityTaskFailed, started - 50),
+            event(9, WorkflowTaskStarted, started),
+            Row {
+                behind: 9,
+                ..event(10, WorkflowTaskCompleted, started + 10)
+            },
+            Row {
+                name: "3".to_owned(),
+                fire: Duration::from_millis(fire),
+                behind: 10,
+                ..event(11, TimerStarted, started + 10)
+            },
+        ]);
+        rows
+    }
+
+    /// A task that starts 3.25 seconds behind the first event starts a timer of 1 second. Rejects
+    /// a list that reads it as a deadline's of 4 seconds, and one that leaves it out.
+    #[test]
+    fn a_timer_of_a_wait_off_a_whole_deadline_reads_as_an_attempts() {
+        let behind = [
+            Entry::Event(ActivityTaskFailed),
+            Entry::Event(WorkflowTaskStarted),
+            Entry::Event(WorkflowTaskCompleted),
+            Entry::Attempt(1),
+        ];
+        assert_eq!(read(&failed(3_250, 1_000))[7..], behind);
+    }
+
+    /// A task that starts 3 seconds behind the first event, on that event's fraction of a second.
+    /// Rejects a list that reads a timer whose deadline is a whole second as a deadline's, of 4 or
+    /// 5 seconds here, whatever its wait.
+    #[test]
+    fn a_timer_of_a_wait_on_a_whole_deadline_reads_as_an_attempts() {
+        for wait in [1, 2] {
+            let read = read(&failed(3_000, wait * 1_000));
+            assert_eq!(read.last(), Some(&Entry::Attempt(wait)));
+        }
+    }
+
+    /// Rejects a list that takes every timer off a whole deadline for an attempt's, which reads
+    /// both, and one that takes each of whole seconds there for one, which reads that of 4.
+    #[test]
+    fn a_timer_of_no_wait_off_a_whole_deadline_is_refused() {
+        for fire in [1_500, 4_000] {
+            let refused = list(&failed(3_250, fire)).expect_err("a timer of no wait reads");
+            assert!(refused.contains("the timer 3 of event 11"), "{refused}");
+        }
+    }
+
+    /// Rejects a list that tells a wait to less than the nanosecond, to the millisecond say, which
+    /// reads a timer one nanosecond off a wait as an attempt's.
+    #[test]
+    fn a_timer_one_nanosecond_off_a_wait_is_refused() {
+        let nanosecond = Duration::from_nanos(1);
+        for wait in [1, 2].map(Duration::from_secs) {
+            for off in [wait - nanosecond, wait + nanosecond] {
+                let mut rows = failed(3_250, 0);
+                rows[10].fire = off;
+                let refused = list(&rows).expect_err("a timer off a wait reads");
+                assert!(refused.contains("the timer 3 of event 11"), "{refused}");
+            }
+        }
+    }
+
+    /// A timer whose completed task the rows do not hold: the failed end's id stands in the
+    /// task's place. Rejects a list that tells an attempt's timer ahead of its look for the task
+    /// that wrote it, which reads the first, and one that then takes the latest started task
+    /// ahead of the timer, which reads the second as the duty's deadline.
+    #[test]
+    fn a_timer_behind_no_started_task_is_refused() {
+        for fire in [1_000, 16_750] {
+            let mut rows = failed(3_250, fire);
+            rows[10].behind = 8;
+            let refused = list(&rows).expect_err("a timer behind no task reads");
+            let named = "the timer 3 of event 11 stands behind no started workflow task";
+            assert!(refused.contains(named), "{refused}");
+        }
     }
 
     #[test]

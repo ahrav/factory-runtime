@@ -4,36 +4,36 @@
 //! no result.
 //!
 //! The reader holds a request's text to 196,608 bytes, so no request makes its record that large
-//! alone. Each case's request stands inside that bound, and answers in a long name that is not the
-//! holder's make the rest: the record refuses each and keeps it with its name, whose length and
-//! count nothing bounds.
+//! alone. Each case's request stands inside that bound, and answers in a name that is not the
+//! holder's, of 200 bytes, the most an answer's name holds, make the rest: the record refuses each
+//! and keeps it with its name, and nothing bounds their count.
 
 use super::transfer::{owned, versions};
 use super::*;
 use factory_runtime::update::record::{self, Event, Record};
+use factory_runtime::workflow;
 
 /// How long the read-out's query is given to reach the server ahead of the worker's start.
 pub(super) const QUERY_WAIT: Duration = Duration::from_secs(2);
 
-/// Sends `count` answers by the `answer` command, each in a name of `quotes` quote characters,
-/// and returns them as the record reads them. A quote of a name stands as two bytes in the
-/// record's text and as four in its encoded answer. A name of 131,072 bytes is above what Linux
-/// takes as one argument where a page holds 4 KiB.
+/// Sends `count` answers by the library's one answer, which the `answer` command calls, each in a
+/// name of 200 quote characters, and returns them as the record reads them. A quote of a name
+/// stands as two bytes in the record's text and as four in its encoded answer, so an answer takes
+/// some 1,000 bytes there. A process for each of so many would outlast the duty.
 pub(super) async fn kept_answers(
     case: &Case,
     id: &str,
     count: usize,
-    quotes: usize,
     until: Instant,
 ) -> Vec<Event> {
-    let name = "\"".repeat(quotes);
-    let args = ["answer", "--request", id, "--as", &name];
+    let name = "\"".repeat(200);
     for _ in 0..count {
-        let status = case.start("answer-kept", &args).wait(until).await;
-        assert!(status.success(), "answer ended with {status}");
+        let sent = workflow::answer(&case.client, id, name.clone(), None).await;
+        sent.expect("the server takes the answer");
     }
+    assert!(Instant::now() < until, "the answers took too long");
     let answer = Event::Answer {
-        name: Some(name),
+        name: Ok(name),
         authority: None,
     };
     vec![answer; count]
@@ -42,7 +42,7 @@ pub(super) async fn kept_answers(
 /// The owner's answer as the cases' `answer` sends it: in the name `ada`, naming no version.
 fn owners_answer() -> Event {
     Event::Answer {
-        name: Some("ada".to_owned()),
+        name: Ok("ada".to_owned()),
         authority: None,
     }
 }
@@ -61,7 +61,12 @@ async fn refused_read(
 ) {
     let accepted = Request::read(&case.path("request.json")).expect("the request reads");
     let (id, at) = (accepted.id().to_owned(), SystemTime::UNIX_EPOCH);
-    let read = record::task(Record::accept(accepted, at), events, at).read_out();
+    let read = record::task(
+        Record::accept(accepted, at).expect("the acceptance reads"),
+        events,
+        at,
+    )
+    .read_out();
     let bytes = 2 + read.len() + read.matches(['"', '\\', '\n']).count();
     if let Some(text) = standing {
         case.dir.write("record.json", text);
@@ -91,8 +96,8 @@ async fn refused_read(
 
 /// The read meets the task of the owner's answer, behind a laying that ended, and an earlier
 /// record stands at `--out`. The change holds 98,000 quote characters, a text of 196,237 bytes
-/// and an input of some 392,000, and eight answers in a name of 100,000 quote characters stand
-/// ahead of the owner's: an answer of some 3.98 MB, since the record's text escapes the request's
+/// and an input of some 392,000, and 3,300 answers in a name of 200 quote characters stand
+/// ahead of the owner's: an answer of some 3.95 MB, since the record's text escapes the request's
 /// once more and each name's quotes. Rejects an answer with no cap, beside the application's
 /// start.
 #[tokio::test]
@@ -105,7 +110,7 @@ async fn a_read_out_on_the_task_of_the_owners_answer_leaves_the_update_to_comple
     let (request, started, _) = case.request();
     let until = started + deadline;
     driver::stop_idle_worker(&mut case, id, until).await;
-    let kept = kept_answers(&case, id, 8, 100_000, until).await;
+    let kept = kept_answers(&case, id, 3_300, until).await;
     assert!(case.answer(id, "ada", until).await.success());
     let laid = Event::Laid {
         name: "ada".to_owned(),
@@ -117,8 +122,8 @@ async fn a_read_out_on_the_task_of_the_owners_answer_leaves_the_update_to_comple
 }
 
 /// The read meets the first task, where the owner's answer waits with the start, and nothing
-/// stands at `--out`. The request is plain, a change of 190,000 letters, and three answers in a
-/// name of 100,000 quote characters wait ahead of the owner's: an answer of some 1.39 MB, inside
+/// stands at `--out`. The request is plain, a change of 190,000 letters, and 1,250 answers in a
+/// name of 200 quote characters wait ahead of the owner's: an answer of some 1.39 MB, inside
 /// the server's 2 MiB a payload. Rejects a cap sized by one payload, which gives this read. That
 /// task lays the instruction and starts the application, two commands of the request's size,
 /// some 190,000 bytes each, beside the answer.
@@ -132,16 +137,16 @@ async fn a_read_out_on_the_first_task_beside_a_waiting_answer_leaves_the_update_
     let (request, started, _) = case.request();
     let until = started + deadline;
     case.accepted(id, until).await;
-    let kept = kept_answers(&case, id, 3, 100_000, until).await;
+    let kept = kept_answers(&case, id, 1_250, until).await;
     assert!(case.answer(id, "ada", until).await.success());
     let events = [kept, vec![owners_answer()]].concat();
     refused_read(case, request, events, None, until).await;
 }
 
 /// The read meets the first task, where the owner's answer and a `transfer` to `kai` wait with
-/// the start. The request is plain, a change of 190,000 letters, and two answers in a name of
-/// 106,000 quote characters wait ahead of the owner's: that task's completion holds an answer
-/// some 9,000 bytes under the cap, two commands of the request's size and the transfer's
+/// the start. The request is plain, a change of 190,000 letters, and 885 answers in a name of
+/// 200 quote characters wait ahead of the owner's: that task's completion holds an answer
+/// some 10,000 bytes under the cap, two commands of the request's size and the transfer's
 /// messages. The read is given with the transfer's version 2, the transfer ends at 0,
 /// and the update completes behind `kai`'s answer under version 2: the owner's answer and the
 /// transfer stand in one task, so no application starts under version 1, the transfer's version
@@ -160,7 +165,7 @@ async fn a_read_out_on_the_first_task_beside_a_waiting_transfer_is_given() {
     let (mut request, started, _) = case.request();
     let until = started + deadline;
     case.accepted(id, until).await;
-    kept_answers(&case, id, 2, 106_000, until).await;
+    kept_answers(&case, id, 885, until).await;
     assert!(case.answer(id, "ada", until).await.success());
     let mut transfer = case.transfer(id, "kai", 1);
     let args = ["record", "--request", id, "--out", "record.json"];
