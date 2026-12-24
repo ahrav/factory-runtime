@@ -2,7 +2,8 @@
 //! names the path of an update that is open starts nothing and names the holder; of two
 //! requests that both pass the looks of `request`, the hold's link decides, and exactly one
 //! changes the target; a reply frees the path, and a hold that an ended update left is named
-//! until it is removed. The cases use the harness's own polls and no made delay.
+//! until it is removed. The cases use the harness's own polls, and one made delay,
+//! [`BEHIND_THE_DUTY`], in the case of an install under another request's hold.
 
 use super::refusal::actions;
 use super::refused_writes::{said, COUNTING_APPLIER};
@@ -202,10 +203,9 @@ async fn held_out(
     let mut case = Case::without_worker(Some(&request(id, duty, 60)), None).await;
     let (mut request, started, _) = case.request();
     let until = started + case.deadlines().1;
-    case.accepted(id, until).await;
+    case.sleep_behind_start(id, behind, until).await;
     fs::create_dir(case.path("holds")).expect("make the holds directory");
     let hold = case.dir.write("holds/result.json", "first-holder\n");
-    case.sleep_behind_start(id, behind, until).await;
     case.start_worker();
     assert_eq!(request.wait(until).await.code(), Some(3));
     let (status, written) = case.record(id, "record.json", until).await;
@@ -215,10 +215,10 @@ async fn held_out(
     assert_eq!(closed["state"], "closed", "{closed}");
     let reason = "request first-holder holds the result's path, so this update lays, applies and \
                   writes nothing at that path";
-    let laid = closed["instructions"]
+    let last = closed["instructions"]
         .as_array()
-        .map_or(&[][..], Vec::as_slice);
-    let last = laid.last().expect("a laying's entry");
+        .and_then(|laid| laid.last())
+        .expect("a laying's entry");
     let entry = serde_json::json!({"to": to, "version": version, "outcome": "failed",
         "file": case.path(&format!("assignments/{to}/{id}.md")),
         "at": last["at"], "reason": format!("{}: {reason}", hold.display())});
@@ -237,18 +237,26 @@ async fn a_laying_ended_at_another_requests_hold_is_listed_with_its_holder() {
     assert_eq!(laid, Some(1), "{closed}");
 }
 
+/// The duty's deadline, in seconds, of the case of an install under another request's hold.
+const DUTY: u64 = 2;
+
+/// The one made delay of these cases: that case's worker starts this long behind the acceptance, a
+/// second behind its duty's deadline and well ahead of the request's.
+const BEHIND_THE_DUTY: Duration = Duration::from_secs(DUTY + 1);
+
 /// Issue 294: an install takes no hold, so an update that another request's hold excludes still
 /// installs a version at the target. The worker starts behind the duty's deadline, so its first
 /// task hands the duty to the successor under version 2: the record lists that version's one
 /// install, `completed`, and the target stores version 2 for the id; the successor's laying
 /// behind it fails at the hold, and the update writes no result and leaves the dashboard as it
-/// was. Rejects an install that takes or reads the hold ahead of its command, and a contract
-/// that has such an update start nothing at the target.
+/// was. Rejects an install that another request's hold stops ahead of its command, and a contract
+/// that has such an update start nothing at the target. An install that looks at the hold and goes
+/// on passes here.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn an_update_that_another_requests_hold_excludes_installs_its_version_at_the_target() {
     let id = &*own("held-out-behind-the-duty");
-    let (case, closed) = held_out(id, 2, Duration::from_secs(3), ("lin", 2)).await;
+    let (case, closed) = held_out(id, DUTY, BEHIND_THE_DUTY, ("lin", 2)).await;
     assert_eq!(actions(&closed), [("install", 2, "completed")], "{closed}");
     assert_eq!(case.stored(id).as_deref(), Some("2\n"));
     assert_eq!(case.dashboard(), DASHBOARD);
