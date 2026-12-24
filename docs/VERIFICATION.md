@@ -169,8 +169,10 @@ on, and cargo lays it in the same place, whatever build target the caller's `CAR
 or a configuration file names for the head's; under a named target cargo gives a caller's
 `RUSTFLAGS` to the program's own units and to no build script. The kernel ends each of the
 stage's four long
-children (`cargo clean`, `git archive`, `tar`, `cargo build`) by SIGKILL when the command's
-shell ends, by any signal, since `setpriv --pdeathsig KILL` starts it. Behind the build the
+children (`cargo clean`, `git archive`, `tar`, `cargo build`), and the script of two builds behind
+them, by SIGKILL when the command's
+shell ends, by any signal, since `setpriv --pdeathsig KILL` starts it; a program that the script
+started runs on to its own end. Behind the build the
 command's shell copies the program from `debug/factory-runtime` under the host's directory of
 the target directory to its own copy, under a
 temporary name and a rename, and writes the record last. The target directory is a build cache
@@ -324,7 +326,8 @@ What fails the case, the first or the second by its own schedule:
 What does not fail it: a change of a command's other attributes that alters neither a list nor
 a result, and a change that the schedule does not reach.
 
-The second case passes over one break, the one that the next section states. Where the earlier
+The second case passes over one break, the one that "The wait between two attempts" states. Where
+the earlier
 build's own run of its schedule holds no timer of an attempt, and the head's own run holds both,
 behind the failed install and behind the failed read, the earlier build stands ahead of the wait
 between two attempts. The case then holds each build alone, prints one line that names the break
@@ -352,10 +355,9 @@ and replays each build's trace under the other: the earlier one's under the head
 and the head's under the earlier build the rollback, on every course inside the bounds. Each tree is
 played by its own walk since the walk's file holds the model of the driver, and a change of the
 driver's step changes the model in the same commit: one walk for both would read no build's driver.
-It prints
-for each replay the count of each kind of difference, the shortest course to the first of each and,
-ahead of the compare, the counts of the lines that it does not compare. Then it holds the kept lines
-of the two commits to the kinds that both replays together found:
+It prints for each replay the count of each kind of difference, the shortest course to the first of
+each and, ahead of the compare, the counts of the lines that it does not compare. Then it holds the
+kept lines of the two commits to the kinds that both replays together found:
 
 - Two equal lines with any difference are refused.
 - Two lines that differ are refused unless the kinds found are exactly those that the head's line
@@ -385,7 +387,10 @@ walks of the two builds belong to the whole check, with no argument.
 What a contributor keeps: a change of a command, of a timer's length or of a text that the record
 keeps writes the new digest into `tests/replay_walk/kept` in the same commit and declares there the
 kinds that the two builds differ by; a change of the walk alone writes the digest and declares the
-kinds that the script finds, `none` where it finds none. The file is never merged by hand: the later of two changes takes the digest from its own run
+kinds that the script finds, `none` where it finds none. The line is held against the default's
+commit alone. A branch on a change that has not landed declares its kinds together with that
+change's, and a clone fetches `main` ahead of the command. The file is never merged by hand: the
+later of two changes takes the digest from its own run
 on the merged tree and keeps its own kinds. The declaration names a break and permits none. Neither
 it nor the walks' report excuses a refusal by the stack's two cases above, and whether a declared
 break is acceptable stays with the reviewer and the pull request's body.
@@ -396,15 +401,22 @@ What the walks do not establish:
   of `tests/replay_walk.rs` and the entry "The kept line of the replay walk is how a pull request
   declares a break of replay" list both.
 - An unmeant change of a kind that the line declares already: it passes with the meant one.
+- A kind of difference that stands only behind another. A replay ends a course at its first
+  difference of a command, of a timer's length or of an end, so what the builds do behind it is
+  neither found nor declared.
 - A course behind a line that is not compared. Where the two commits' walks take other inputs, most
   lines can stand behind such a one, so a report under `walk` is read with these counts.
 - A pair whose earlier commit holds no walk where the head's does not compile, or whose base was
   named by hand.
 - The driver's step itself: each walk's model of it is held to one recorded course, so a change of
   the step that leaves the model as it is passes.
-- The bytes of a kept earlier program. A clone's own `info/attributes` can leave a path out of a
-  laid tree or rewrite a file in it. The script ends the command on either, ahead of every test, but
-  for a program that an earlier run built under such a file, since removed, and kept.
+- The tree of the earlier program. The script compares the paths and the bytes of the two trees that
+  it lays itself with their commits, behind the plain tests and ahead of the stack's, and so finds a
+  clone's own `info/attributes` that leaves a path out or rewrites a file; the stage then forgets
+  the earlier program, which was laid under the same file. The stage's own lay also follows the
+  caller's and the system's attributes files, `core.autocrlf`, `core.eol` and `TAR_OPTIONS`, which
+  the script sets aside, so what one of these changes in the earlier program is not found. Nor is it
+  for a program that a run ahead of this check built and kept.
 
 ### The wait between two attempts
 
