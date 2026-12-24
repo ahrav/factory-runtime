@@ -198,7 +198,9 @@ table or the holders' file:
 **What stands under `<work>/<id>/`.**
 
 - `request.json`, the request, written once.
-- `run/`, the runtime's alone: its instructions, its attempts and `result.json`. The adapter changes
+- `run/`, the runtime's alone: its instructions, its attempts and `result.json`. The result's
+  `outcome` reads `completed` or `failed`, a failed one with its stage in `failed_stage`, and
+  `live_adoption` reads `pending` in every result, since no result grants a use. The adapter changes
   nothing there.
 - `delivered/<holder>.<n>` and `brought/<holder>.<n>`, the receipts: this version's instruction was
   delivered to the holder, and the server took the holder's answer to it.
