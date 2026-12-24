@@ -1727,7 +1727,8 @@ assignment ends at status 1, and a
 run whose worker ends ahead of the assignment ends above status 0; behind each run the worker
 and `request` have ended. That case's tree is no repository: there the script's `git` prints its
 refusal on the standard error, `FACTORY_RUNTIME_COMMIT` is empty, and the script goes on, since the
-line that sets the variable does not end it. The case's `cargo` builds nothing; by the code, the
+line that sets the variable does not end it. The case holds that the script's `cargo build` is given
+the variable exported and empty. The case's `cargo` builds nothing; by the code, the
 function `version` of `src/main.rs`, a build made with that variable empty names its version alone.
 One case more runs alone behind them, since it stops the stack's
 database once a made applier has started and starts it again 18 seconds later, a working value,

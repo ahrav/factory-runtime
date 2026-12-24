@@ -2229,7 +2229,10 @@ enum Once {
 }
 
 /// Runs the script `script` by `sh` from `root`, a stand-in of the repository's top, with
-/// `TMPDIR` at `tmp`, and returns its status and the example's copy that it made. The script
+/// `TMPDIR` at `tmp`, and returns its status and the example's copy that it made. The stand-in
+/// is the top level of no repository, and `git` looks for none above it, wherever the caller's
+/// `TMPDIR` stands; the script's environment holds no `FACTORY_RUNTIME_COMMIT` of the caller's.
+/// The script
 /// leads a process group of its own: one that has not ended after `limit` is killed with its
 /// group and fails the case, and the group is killed behind every end. Once the script has
 /// ended, a process that still works in the example's copy after [`STOPPED`] fails the case:
@@ -2251,6 +2254,11 @@ async fn run_readme_script(
         .current_dir(root)
         .env("PATH", format!("{}:{path}", root.join("bin").display()))
         .env("TMPDIR", &tmp)
+        .env(
+            "GIT_CEILING_DIRECTORIES",
+            root.parent().expect("a directory above it"),
+        )
+        .env_remove("FACTORY_RUNTIME_COMMIT")
         .stdin(Stdio::null())
         .stdout(output.try_clone().expect("share the log"))
         .stderr(output)
@@ -2321,8 +2329,15 @@ async fn run_readme_script(
 /// tracked file of the tree or in more than the one line. The
 /// first run and the rerun are bounded by the shipped request's deadline.
 ///
+/// The script's line that gives the build its commit runs as written, in a tree with no
+/// repository: the script's `cargo build` is given the variable exported and empty. Rejects a
+/// script with no such line, one whose line stands behind its `cargo build` or exports another
+/// variable, each of which gives the build no such variable, and one whose line ends the script
+/// where `git` finds no repository.
+///
 /// The repository's top is a stand-in: the shipped example, the built binary at `target/debug`,
-/// and a `cargo` on the `PATH` that builds nothing, since the binary under test is built. In
+/// and a `cargo` on the `PATH` that builds nothing and writes down its first word and what the
+/// variable held, since the binary under test is built. In
 /// the fifth run the stand-in's binary ends its `worker` at once and is the built binary in
 /// every other command.
 #[tokio::test]
@@ -2340,7 +2355,8 @@ async fn the_readmes_script_completes_and_ends_where_either_of_its_processes_end
     }
     let binary = root.join("target/debug/factory-runtime");
     std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_factory-runtime"), &binary).expect("the binary");
-    let cargo = dir.write("bin/cargo", "#!/bin/sh\n");
+    let given = "#!/bin/sh\necho \"$1 ${FACTORY_RUNTIME_COMMIT-unset}\" >>\"$0.given\"\n";
+    let cargo = dir.write("bin/cargo", given);
     let runs = |file: &Path| {
         fs::set_permissions(file, fs::Permissions::from_mode(0o755)).expect("its mode");
     };
@@ -2366,6 +2382,8 @@ async fn the_readmes_script_completes_and_ends_where_either_of_its_processes_end
     assert_eq!(first.code(), Some(0), "the first run");
     let result = UpdateResult::read(&demo.join("result.json")).expect("the first run's result");
     assert_eq!(result.outcome, Outcome::Completed);
+    let given = fs::read_to_string(cargo.with_extension("given")).expect("what cargo was given");
+    assert_eq!(given, "build \n", "the script's build and its commit");
 
     let (second, _) = run(&scripts[0], "tmp-2", SCRIPT_END, Once::Nothing).await;
     assert_eq!(second.code(), Some(1), "the second run of the id");
