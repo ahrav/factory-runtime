@@ -253,10 +253,16 @@ async fn duties_move_ahead_of_an_ask_and_a_lead_retires_behind_its_duties_instal
         "an instruction stands beside a lead with room"
     );
 
-    for (id, owner) in ids.into_iter().zip(owners).skip(4) {
+    for ((id, owner), waiting) in ids.into_iter().zip(owners).skip(4).zip(1..) {
         requests.push(case.duty(id, owner, true));
         case.accepted(id, until).await;
         case.idle_at(id, owner, 1, until).await;
+        // The fifth duty brings the ask by itself, and the sixth waits for the lead it asked for.
+        let waits = |out: &Value| out["actual"][0]["waiting"] == waiting;
+        case.read_until(until, waits).await;
+        let begun = count(&case.quiet(until).await, EventType::ActivityTaskScheduled);
+        assert_eq!(begun, 2, "one move and one ask, behind {id}");
+        assert_eq!(case.laid(), ["leads/1/ask.md"], "behind {id}");
     }
     let asked = |out: &Value| out["actual"][0]["waiting"] == 2 && out["instructions"].is_array();
     let (text, out) = case.read_until(until, asked).await;
