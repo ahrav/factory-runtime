@@ -52,6 +52,13 @@ What is unheld:
   of one of these alone moves no digest.
 - A changed reader of a start's input passes: the walk reads its own two
   requests.
+- A request that holds `tell`: the walk's two requests hold none, so no task of
+  the walk commands the signal by which a duty tells the namespace's allocation
+  of its summary, and a change of that signal passes.
+- An acceptance that is refused by its deadline, a resolved pair that the
+  holders' check refuses, and an end that names an entry which an earlier event
+  of its own task opened: no task of the walk holds one, so a change of what the
+  record does with it passes.
 - The outline: a state that differs from the kept one in what the outline
   leaves out is dropped. The case of the dropped states holds a part of them one
   task further, by the kinds of the commands, the outcome and the next outline;
@@ -62,7 +69,9 @@ What is unheld:
 
 Three rules of the kept file. It is never merged by hand: two changes that both
 rewrite it conflict always, and the later one takes the digest from its own run
-of the case on the merged tree and keeps its own declared kinds. A change of the
+of the case on the merged tree and keeps its own declared kinds. This change
+took the digest of its merged tree so once, when `main` changed a refused
+answer's reason under it, and declared no kind. A change of the
 walk itself moves the digest and declares `none`, where one walk plays both
 builds. And from this entry's landing each open pull request that changes a
 command, a timer or a kept text fails the plain tests at its next merge of

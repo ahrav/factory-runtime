@@ -56,8 +56,13 @@
 //! model writes so: the record names none such in a task of the walk; two ends
 //! of activities in one task, two answers in one task, a message that changes nothing beside
 //! another input; a message in the first task; a cancel request of the update; an answer that
-//! names a version that no longer stands, and the reader of an answer's payload; a task at a time
+//! names a version that no longer stands, and the reader of an answer's payload, but for its
+//! reason of one with no name; a task at a time
 //! between two due moments, and one at a later timer's due moment with the next one passed over;
+//! a request that holds `tell`: the walk's two hold none, so no task commands the signal by which
+//! a duty tells the namespace's allocation of its summary; an acceptance that is refused by its
+//! deadline; a resolved pair that the holders' check refuses; an end that names an entry which an
+//! earlier event of its own task opened;
 //! a second transfer on one course, one that its handler would refuse among them; courses that
 //! differ only in what the outline leaves out; a transfer that the validator refuses at the door.
 
