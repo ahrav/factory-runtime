@@ -201,7 +201,11 @@ impl Case {
             let events = within(until, self.history(ALLOCATION_ID)).await;
             let of = |kind| count(&events, kind);
             let started = of(EventType::ActivityTaskScheduled);
-            if rests(&events) && started == of(EventType::ActivityTaskCompleted) {
+            let ended = of(EventType::ActivityTaskCompleted)
+                + of(EventType::ActivityTaskFailed)
+                + of(EventType::ActivityTaskTimedOut)
+                + of(EventType::ActivityTaskCanceled);
+            if rests(&events) && started == ended {
                 return events;
             }
             tokio::time::sleep(POLL).await;
