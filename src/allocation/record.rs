@@ -690,12 +690,61 @@ impl Record {
         self.leads.insert(entry, lead);
     }
 
-    /// Evaluates the rule once at `at`, for each key with limits, an open duty, a lead or a kept
-    /// evaluation that is not at rest, each from the record as the task's events left it, and
-    /// takes the rulings. A key is at rest where it has limits, no open duty and no lead, and the
-    /// record keeps of it exactly [`Ruled::at_rest`]: evaluating it again changes nothing. A key
-    /// with an unsettled move has a lead, the move's target.
+    /// Evaluates the rule once at `at` for each marked key, in the keys' order, each from the
+    /// record as the task's events left it, and takes the rulings.
+    ///
+    /// What a key's ruling reads: its limits; its leads, open duties and unsettled moves; what the
+    /// record kept of it; the names of its asked leads that another key's duties and moves hold;
+    /// and the task's time, against the end of its spare span alone. The view marks the key where
+    ///
+    /// 1. an event, a reading of the record or a taken ruling changes its duties, leads or moves;
+    /// 2. a taking changes what the record keeps of it;
+    /// 3. the duties and moves of every key come to hold a name of its asked leads, or hold it no
+    ///    more: D6's gate lets a lead go only where none holds its name, so between the first one
+    ///    and the last one the gate reads the same;
+    /// 4. `at` reaches the kept end of its spare span.
+    ///
+    /// A taken change of the limits, a record read back and an evaluation earlier than the last
+    /// one mark every key ([`Record::every`]).
+    ///
+    /// So a key left unruled is one whose last taking changed nothing of the record, and for which
+    /// nothing that the rule reads has changed since: the rule rules the same for it, and the
+    /// taking changes nothing again. That holds though [`Record::take`] reads the leads' counter
+    /// and the task's time: it reads them where it asks, retires or starts a span, each of which
+    /// changes the record and marks the key, and where it keeps a span's end, which it does only
+    /// while the end is later than its task. An end already due at the key's last ruling is due at
+    /// every later task, so it needs no wake.
+    ///
+    /// Two marks are redundant and kept. Mark 2: the rule rules the same from what it just kept.
+    /// And every key of a record read back: the view's making marks each key that holds a member,
+    /// and the others are at rest.
     fn evaluate(&mut self, at: SystemTime) {
+        let view = &mut self.view;
+        view.all |= view.last.replace(at).is_some_and(|last| at < last);
+        while view.spans.first().is_some_and(|(end, _)| *end <= at) {
+            let woken = view.spans.pop_first();
+            view.dirty.extend(woken.map(|(_, key)| key));
+        }
+        let mut keys = std::mem::take(&mut view.dirty);
+        if std::mem::take(&mut view.all) {
+            keys.extend(self.every());
+        }
+        let rulings: Vec<(Key, Ruling)> = (keys.into_iter())
+            .map(|key| {
+                let ruling = self.rule(&key, at);
+                (key, ruling)
+            })
+            .collect();
+        for (key, ruling) in rulings {
+            self.take(key, ruling, at);
+        }
+    }
+
+    /// Each key with limits, an open duty, a lead or a kept evaluation that is not at rest. A key
+    /// is at rest where it has limits, no open duty and no lead, and the record keeps of it
+    /// exactly [`Ruled::at_rest`]: evaluating it again changes nothing. A key with an unsettled
+    /// move has a lead, the move's target.
+    fn every(&self) -> BTreeSet<Key> {
         let owned = |(s, r): (&str, &str)| -> Key { (s.to_owned(), r.to_owned()) };
         let mut keys: BTreeSet<Key> = self.view.places.keys().cloned().collect();
         // The limits and the kept evaluations stand in one order of keys, so one pass over both
@@ -711,15 +760,7 @@ impl Record {
             }
         }
         keys.extend(kept.map(|(unlimited, _)| unlimited.clone()));
-        let rulings: Vec<(Key, Ruling)> = (keys.into_iter())
-            .map(|key| {
-                let ruling = self.rule(&key, at);
-                (key, ruling)
-            })
-            .collect();
-        for (key, ruling) in rulings {
-            self.take(key, ruling, at);
-        }
+        keys
     }
 
     /// D8's `rule` for `key` at `at`, over the record's limits for the key, its leads that are not
@@ -837,15 +878,17 @@ impl Record {
             marked: ruling.marked,
         };
         let (leaving, waiting) = (ruling.leaving, ruling.waiting);
-        match (Ruled {
+        let ruled = Ruled {
             kept,
             leaving,
             waiting,
             due,
-        }) {
-            ruled if ruled == Ruled::default() => self.keys.remove(&key),
-            ruled => self.keys.insert(key, ruled),
         };
+        let stood = self.keys.remove(&key).unwrap_or_default();
+        self.view.keep(&key, &stood, &ruled);
+        if ruled != Ruled::default() {
+            self.keys.insert(key, ruled);
+        }
     }
 }
 
@@ -884,6 +927,7 @@ impl Record {
                         text: text.clone(),
                     };
                     record.requested = Some(Requested { file, limits });
+                    record.view.all = true;
                 }
             }
             Event::Change { .. } => {}
@@ -958,7 +1002,7 @@ pub fn read_back(text: &str, limits: &Limits) -> Option<(u64, bool)> {
 }
 
 /// The record behind the events of one workflow task at `at`, as [`settle`] gives it, and then the
-/// rule evaluated once over that record for each key but those at rest, its rulings taken.
+/// rule evaluated once over that record for each key that the task reaches, its rulings taken.
 pub fn task(record: Record, events: Vec<Event>, at: SystemTime) -> Record {
     let mut record = settle(record, events, at);
     record.evaluate(at);
@@ -1392,11 +1436,15 @@ mod tests {
         members.keys().max().map_or(0, |last| last + 1)
     }
 
-    /// The view made anew from the members of `record`, with nothing left to read.
+    /// The view made anew from the members of `record`, with nothing left to read, and the keys to
+    /// rule as the record's own view has them, which are no function of the members.
     fn anew(record: &Record) -> View {
         View {
             stirred: BTreeSet::new(),
             left: BTreeSet::new(),
+            dirty: record.view.dirty.clone(),
+            all: record.view.all,
+            last: record.view.last,
             ..View::of(record)
         }
     }
@@ -1524,7 +1572,7 @@ mod tests {
 
     /// What the walk must meet, and whether `record` holds it behind a task, which `fell` says
     /// stood earlier than the task ahead of it.
-    fn met(record: &Record, fell: bool) -> [(&'static str, bool); 7] {
+    fn met(record: &Record, fell: bool) -> [(&'static str, bool); 9] {
         let asked = || record.leads().filter(|l| l.number.is_some());
         let rests = |((scope, responsibility), limit): ((&str, &str), &Limit)| {
             let key = (scope.to_owned(), responsibility.to_owned());
@@ -1546,6 +1594,7 @@ mod tests {
             };
             record.duties.values().any(told) || record.moves().any(moved)
         };
+        let left = |key: &Key| !record.view.dirty.contains(key);
         [
             ("an asked lead", asked().next().is_some()),
             ("a move", !record.moves.is_empty()),
@@ -1560,6 +1609,11 @@ mod tests {
                 "an asked lead's name that another key's duty or move holds",
                 asked().any(|l| l.retired_at.is_none() && elsewhere(l)),
             ),
+            (
+                "a key with members that the next task would not rule",
+                !record.view.all && record.view.places.keys().any(left),
+            ),
+            ("a kept end of a spare span", !record.view.spans.is_empty()),
         ]
     }
 
@@ -1567,12 +1621,14 @@ mod tests {
     /// four keys, twelve duties and five names: each task brings none to three events and is read
     /// both ways, each on its own record, and behind every task the two records are equal and the
     /// view that [`task`] kept equals one made anew. Every 37th task the record goes on from its
-    /// carried form, which holds no view. The
-    /// walk fails where it meets nothing of one of the kinds that [`met`] names.
+    /// carried form, which holds no view. The walk fails where it meets nothing of one of the kinds
+    /// that [`met`] names.
     ///
-    /// Rejects a key passed over while the record keeps of it something other than rest, a
-    /// rule handed no name of the other keys' duties, and a view that keeps a settled move or
-    /// misses a dropped duty's holder. The walk does not reach a lead that a move of
+    /// Rejects a key passed over while the record keeps of it something other than rest; a rule
+    /// handed no name of the other keys' duties; a view that keeps a settled move or misses a
+    /// dropped duty's holder; and a key left unruled where its span ends, where another key takes
+    /// or lets go the name of its asked lead, where an event or a change of the limits reaches it,
+    /// and where a task's time falls back. The walk does not reach a lead that a move of
     /// another key alone keeps from retiring: `a_lead_retires_by_the_names_of_every_key` of
     /// `tests/allocation.rs` states that one. The steps that both sides share are held by the
     /// stated cases of that file.
@@ -1595,13 +1651,13 @@ mod tests {
                 whole = whole.task_whole(events, at);
                 assert_eq!(record, whole, "walk {walk}, task {step}");
                 assert_eq!(record.view, anew(&record), "walk {walk}, task {step}");
+                for (what, met) in met(&record, at < last) {
+                    *tasks.entry(what).or_default() += u64::from(met);
+                }
                 if step % 37 == 36 {
                     let text = record.carry().to_string();
                     record = Record::carried(text.as_bytes()).expect("the carried form reads");
                     assert_eq!(record, whole, "walk {walk}, task {step}, read back");
-                }
-                for (what, met) in met(&whole, at < last) {
-                    *tasks.entry(what).or_default() += u64::from(met);
                 }
                 last = at;
             }

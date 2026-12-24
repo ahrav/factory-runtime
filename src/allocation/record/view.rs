@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::SystemTime;
 
-use super::{Key, Lead, Moving, Record};
+use super::{Key, Lead, Moving, Record, Ruled};
 use crate::update::record::Summary;
 
 /// How often each name stands; a name that stands nowhere has no entry.
@@ -31,6 +31,15 @@ pub(super) struct View {
     pub stirred: BTreeSet<String>,
     /// Each key with a name that a duty or a move of the key held and let go since then.
     pub left: BTreeSet<(Key, String)>,
+    /// The keys to rule at the next evaluation, and whether that is every key.
+    pub dirty: BTreeSet<Key>,
+    pub all: bool,
+    /// The kept ends of the spare spans, each with its key.
+    pub spans: BTreeSet<(SystemTime, Key)>,
+    /// The keys of the asked leads, not retired, that serve under each name.
+    pub serving: BTreeMap<String, BTreeSet<Key>>,
+    /// The time of the last evaluation.
+    pub last: Option<SystemTime>,
 }
 
 /// What the view holds of one key.
@@ -71,10 +80,11 @@ fn count(counts: &mut Counts, name: &str, stands: bool) {
 
 impl View {
     /// The view of the members of `record`, with every duty stirred and every lead's and every
-    /// move's name to be read, so that the next reading is a whole one.
+    /// move's name to be read, so that the next reading is a whole one, and every key marked.
     pub fn of(record: &Record) -> View {
         let mut view = View {
             made: true,
+            all: true,
             ..View::default()
         };
         for duty in record.duties.values() {
@@ -89,15 +99,44 @@ impl View {
             view.left
                 .extend(lead.name.clone().map(|name| (lead.key(), name)));
         }
+        for (key, ruled) in &record.keys {
+            view.spans.extend(ruled.due.map(|due| (due, key.clone())));
+        }
         view
     }
 
-    /// Changes the entries of `key` by `change`, and keeps no place that holds nothing.
+    /// Changes the entries of `key` by `change`, marks the key, and keeps no place that holds
+    /// nothing.
     fn place(&mut self, key: Key, change: impl FnOnce(&mut Place)) {
+        self.dirty.insert(key.clone());
         let mut place = self.places.remove(&key).unwrap_or_default();
         change(&mut place);
         if place != Place::default() {
             self.places.insert(key, place);
+        }
+    }
+
+    /// What the record keeps of `key` turns from `stood` to `kept`, which marks the key.
+    pub fn keep(&mut self, key: &Key, stood: &Ruled, kept: &Ruled) {
+        if stood == kept {
+            return;
+        }
+        for (ruled, stands) in [(stood, false), (kept, true)] {
+            if let Some(end) = ruled.due {
+                put(&mut self.spans, (end, key.clone()), stands);
+            }
+        }
+        self.dirty.insert(key.clone());
+    }
+
+    /// Counts a duty or a move that holds `name`, and marks each key with an asked lead of that
+    /// name where the first one comes or the last one goes.
+    fn name(&mut self, name: &str, stands: bool) {
+        let stood = self.names.contains_key(name);
+        count(&mut self.names, name, stands);
+        if stood != self.names.contains_key(name) {
+            let keys = self.serving.get(name).into_iter().flatten();
+            self.dirty.extend(keys.cloned());
         }
     }
 
@@ -107,7 +146,7 @@ impl View {
         self.stirred.insert(request.clone());
         put(&mut self.closing, (duty.closes_by, request.clone()), stands);
         if let Some(holder) = &duty.holder {
-            count(&mut self.names, holder, stands);
+            self.name(holder, stands);
             if !stands {
                 self.left.insert((key.clone(), holder.clone()));
             }
@@ -126,7 +165,7 @@ impl View {
         let key = (moving.scope.clone(), moving.responsibility.clone());
         let change = &moving.change;
         for name in [&change.from, &change.to] {
-            count(&mut self.names, name, stands);
+            self.name(name, stands);
         }
         let mut flights = self.flights.remove(&change.request).unwrap_or_default();
         put(&mut flights, entry, stands);
@@ -149,6 +188,13 @@ impl View {
             self.asked.remove(&number);
             if stands {
                 self.asked.insert(number, entry);
+            }
+            if let (None, Some(name)) = (lead.retired_at, &lead.name) {
+                let mut keys = self.serving.remove(name).unwrap_or_default();
+                put(&mut keys, lead.key(), stands);
+                if !keys.is_empty() {
+                    self.serving.insert(name.clone(), keys);
+                }
             }
         }
         self.place(lead.key(), |place| {
