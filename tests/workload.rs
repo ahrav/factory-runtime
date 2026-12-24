@@ -3545,6 +3545,44 @@ fn bench_sh_lays_and_builds_a_tree_by_no_option_of_the_callers_environment() {
     assert!(!elsewhere.exists(), "the build left the tree");
 }
 
+/// `./bench.sh --against` lays its commit's whole tree, whatever attributes file the caller's git
+/// configuration names. The script's directory is a repository of the host's git, in the
+/// stand-in's place, whose commit holds `benches/workload` and `build.rs`; the caller's
+/// configuration names a file of the one line `build.rs export-ignore`. By hand: the laid tree
+/// holds `build.rs`. Rejects a script whose `git archive` reads the caller's attributes file: the
+/// tree and the archive it is compared with lack the file alike.
+#[test]
+fn bench_sh_lays_a_tree_by_no_attributes_file_of_the_callers_configuration() {
+    let bench = Bench::new("");
+    let (at, tree, config) = (&bench.at, bench.at.join("tree"), bench.at.join("gitconfig"));
+    fs::remove_file(at.join("bin/git")).expect("the stand-in of git goes");
+    fs::create_dir(tree.join("benches")).expect("a directory of the commit");
+    for name in ["benches/workload", "build.rs"] {
+        fs::write(tree.join(name), "").expect("a file of the commit");
+    }
+    let attributes = at.join("attributes");
+    fs::write(&attributes, "build.rs export-ignore\n").expect("the attributes file");
+    let git = |words: &[&str]| {
+        let mut git = std::process::Command::new("git");
+        let git = git.current_dir(&tree).env("GIT_CONFIG_GLOBAL", &config);
+        let git = git.env("GIT_CONFIG_NOSYSTEM", "1");
+        let git = git.args(["-c", "user.name=t", "-c", "user.email=t"]);
+        let output = git.args(words).output().expect("git runs");
+        assert!(output.status.success(), "git {words:?}: {output:?}");
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    };
+    git(&["init", "--quiet"]);
+    git(&["add", "benches", "build.rs"]);
+    git(&["commit", "--quiet", "-m", "the commit"]);
+    let named = attributes.to_str().expect("a path of text");
+    git(&["config", "--global", "core.attributesFile", named]);
+    let set = [("GIT_CONFIG_GLOBAL", config.as_path())];
+    let (status, errors, _) = bench.run_with(&["--against", "HEAD", "--runs", "1"], &set);
+    assert_eq!((status, errors.as_str()), (Some(0), ""));
+    let laid = at.join("cache/bench").join(git(&["rev-parse", "HEAD"]));
+    assert!(laid.join("build.rs").exists(), "the tree lacks a file");
+}
+
 /// `./bench.sh --against` asks what stands at the commit's name behind the laying its mark and its
 /// commit once more: where a stand-in of `mv` leaves an unmarked directory there and fails, as a
 /// move into a directory that came to stand meanwhile does, the command refuses it by the commit,

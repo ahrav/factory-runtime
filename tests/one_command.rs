@@ -2157,6 +2157,45 @@ fn the_earlier_tree_is_laid_by_no_option_of_tar_in_the_callers_environment() {
     left_nothing("tar-options", &run, 3);
 }
 
+/// The earlier build is of its commit's whole tree, whatever attributes file the caller's git
+/// configuration names. The world's tree is a repository of the host's git, in the stand-in's
+/// place, whose first commit holds the files `commit` and `kept`; the caller's configuration
+/// names a file of the one line `kept export-ignore`. By hand: the laid tree holds `kept`, so
+/// the program that the tests get, which holds the names of its tree's files, holds
+/// `commit kept`. Rejects a command whose `git archive` reads the caller's attributes file: the
+/// archive lacks `kept`, and the earlier build is of another tree than its commit's.
+#[test]
+fn the_earlier_tree_is_laid_by_no_attributes_file_of_the_callers_configuration() {
+    let mut world = world("attributes");
+    let (tree, config) = (world.dir.join("tree"), world.dir.join("gitconfig"));
+    fs::remove_file(world.dir.join("bin/git")).expect("the stand-in of git goes");
+    for name in ["commit", "kept"] {
+        fs::write(tree.join(name), "").expect("a file of the commit");
+    }
+    let attributes = world.dir.join("attributes");
+    fs::write(&attributes, "kept export-ignore\n").expect("the attributes file");
+    let git = |words: &[&str]| {
+        let mut git = Command::new("git");
+        let git = git.current_dir(&tree).env("GIT_CONFIG_GLOBAL", &config);
+        let git = git.env("GIT_CONFIG_NOSYSTEM", "1");
+        let git = git.args(["-c", "user.name=t", "-c", "user.email=t"]);
+        output(git.args(words));
+    };
+    git(&["init", "--quiet"]);
+    git(&["add", "commit", "kept"]);
+    git(&["commit", "--quiet", "-m", "the earlier commit"]);
+    git(&["commit", "--quiet", "--allow-empty", "-m", "the head"]);
+    let named = attributes.to_str().expect("a path of text");
+    git(&["config", "--global", "core.attributesFile", named]);
+    world.vars.push(("GIT_CONFIG_GLOBAL", config.into()));
+    let command = world.start("attributes", false, &[]);
+    let run = world.end(command);
+    assert_eq!(run.status.code(), Some(0), "{}", run.output);
+    let handed = run.calls.lines().find(|line| line.starts_with("earlier "));
+    let whole = handed.is_some_and(|line| line.ends_with(": commit kept"));
+    assert!(whole, "{}", run.calls);
+}
+
 /// A relative TMPDIR is the caller's: it resolves against the directory the command starts in,
 /// ahead of the command's own cd, and a name that cd reads as a word of its own, `-`, names the
 /// directory of that name. The stack works under it.
