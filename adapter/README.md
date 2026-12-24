@@ -181,6 +181,11 @@ written ends it at 3; its other answers wait for the next run. Its line for a
 call that the bound ended reads `the runtime's answer did not end inside its bound, TERM at 30
 seconds and KILL 5 seconds behind it`.
 
+A file at a former holder's name under `run/assignments/` can be the notice that this tree's runtime,
+and not the pinned release, leaves there behind a move of the duty. `deliver` carries it to no place
+and counts the version that it names, so a copy of that holder's earlier instruction is not carried.
+With a notice that names no one version `deliver` refuses the `<id>` at status 3.
+
 A `change` is too long where it passes the system's own bound on one argument, on Linux 32 pages of
 memory with the byte that ends it, 131,072 bytes where a page is 4,096. The adapter's call of `jq`
 then fails, and `start` ends at status 3 with `cannot be carried as UTF-8 text`, behind a line of
