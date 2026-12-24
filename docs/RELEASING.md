@@ -502,7 +502,9 @@ tag and no release.
 
 - What the project states of the release today, which no tag's tree can hold: in a full clone
   behind a fetch, `sh release/status.sh <version> <commit> [<kind>]...` ends at status 0 with the
-  result `current`, as "The status" has it. A reader that keeps the commit its last check printed
+  result `current` where it found no fault, at 1 where it found one, as v0.1.0 reads `mismatched`
+  with the kinds of observe, and at 2 with no result, as "The status" has it. A reader that keeps
+  the commit its last check printed
   as `view:` tells an older view by a status above 0 of
 
       git merge-base --is-ancestor <the last view's commit> <the view>
