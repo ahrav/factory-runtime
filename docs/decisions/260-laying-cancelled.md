@@ -15,25 +15,32 @@ else it holds. A cancel in the task that starts it would take the start back,
 and part 4 of the contract has that task lay the owner's
 instruction also where it reads an answer that counts.
 
-A cancel request of the update still ends the wait for the laying at once: the
-workflow reads the request itself there, since the kind above would hold the
-update open until the attempt's report. It stops no attempt in flight, which can
-still lay its file.
+A cancel request of the update reaches no laying by itself. The record takes it
+as the request's deadline (issue 185), stops naming the laying that the
+assignment waited for and lists it as failed; the workflow cancels that laying
+as behind any other such step, and starts the reply or the close's install in
+the same task. An attempt in flight can still lay its file.
 
 This changes three earlier entries. Of "What a laid file tells its holder, and
 the notice a former holder is left" (issue 156) the last thing that would change
 it has come: a laying that runs on behind a move put a command back behind the
-notice's look; the rest of the entry stands. Of "A run that the worker drops is
-freed, by a token of its own for its activities" (issue 176) a laying takes a
-child of the token that every other activity takes. Of "The kept line of the
+notice's look; and a notice that a system error fails is tried again only while
+the record names its laying (the second limit below). The rest of the entry
+stands. Of "A run that the worker drops is
+freed, by a token of its own for its activities" (issue 176), as "A cancel
+request is taken as the request's deadline" (issue 185) left it, a laying takes a
+child of the token that every other activity takes, so no cancel request reaches
+it either. Of "The kept line of the
 replay walk is how a pull request declares a break of replay" (issue 224) a
 line's commands now carry the cancel of a laying; that of a timer still passes.
 
 It is a declared break of replay, of the kind `command`, for a history in which
-an answer that counted, a transfer, the handoff, the request's deadline or a
+an answer that counted, a transfer, the handoff, the request's deadline, a
+cancel request or a
 read that ended the update came over an open laying, but for a laying that the
 first task moved past and that ended by the next. No path reads the earlier
-form (`docs/UPGRADING.md`). The walk's model of the driver changed with it, and
+form (`docs/UPGRADING.md`, and the row of issue 260 in
+`docs/REPLAY-BREAKS.md`). The walk's model of the driver changed with it, and
 one walk plays both builds in `tests/replay_walk/two_builds.sh`, so the script
 finds the two builds equal; the kind was read by each build's own walk.
 
@@ -41,11 +48,12 @@ Three limits stay. An attempt that the engine ended by itself while the worker
 still ran it, at its 60 seconds, at the deadline that bounds its laying or past a
 missed heartbeat, can write behind the next laying. A laying that has laid its
 instruction and waits to try the former holder's notice again is cancelled with
-that notice, where the new holder's answer counts or a further version overtakes
-it, and the former holder keeps its instruction. And a former holder keeps
+that notice, as where the new holder's answer counts, a further version overtakes
+it, a read completes the update or a cancel request comes, and the former holder
+keeps its instruction. And a former holder keeps
 the instruction that the attempt in flight laid where no laying follows it, as
 where the next holder's answer counts while its own laying waits. In each the
-record refuses the former holder's answer.
+record refuses the former holder's answer while the update is open.
 
 **Reason:** the two layings are ordered nowhere but in the workflow. A cure
 inside the laying's activity would take a lock for all layings of one id and a

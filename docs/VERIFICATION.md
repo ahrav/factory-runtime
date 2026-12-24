@@ -397,8 +397,9 @@ schedule reaches no spent install and no refused answer.
 - A cancel request, and a timer other than the two deadlines' and those of a next install and a
   next read: neither schedule holds one, so a change of what a task gives behind either passes
   both cases. A cancel request is a row of the record (issue 185). Neither holds a laying open at
-  its crossing, so a change of a laying's input passes both cases as well, and is a row of the
-  record (issue 156).
+  its crossing, so a change of a laying's input passes both cases as well (issue 156), and so does
+  the cancel of a laying that the record stopped naming while it was open (issue 260); each is a
+  row of the record.
 - A command's attributes beyond its kind and its name, and a change that the schedule does not
   reach.
 - One host, one engine and one database.
