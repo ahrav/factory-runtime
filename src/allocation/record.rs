@@ -2037,9 +2037,11 @@ mod tests {
     /// retires at a task with no event and at one that brings a tell of `t/a` alone, and a task at 13
     /// does not rule `s/a`. A change to 5 seconds at 6 retires it at the first task behind 9, and one
     /// to 20 at 24. A record read back from its carried form behind the laying retires it at 14 too,
-    /// with a task between the two and with none. A spent laying rules no key, then or later. Rejects
-    /// a lapse that wakes no key, or one that wakes it a second early; a laying that stands and marks
-    /// no key, or a spent one that marks it; and a lapse kept by the limits of the laying's task.
+    /// with a task between the two and with none. A spent laying rules no key, then or later, and
+    /// neither does the lapse of a lead that has answered or, behind its retirement, that lead's own.
+    /// Rejects a lapse that wakes no key, or one that wakes it a second early; a laying that stands
+    /// and marks no key, or a spent one that marks it; a lapse kept by the limits of the laying's
+    /// task; and one kept for a lead that does not wait.
     #[test]
     fn a_standing_ask_rules_its_key_at_its_laying_and_at_its_lapse() {
         let [a, _, c, _] = KEYS;
@@ -2061,6 +2063,10 @@ mod tests {
             Event::Tell(Summary { number, ..duty })
         };
         let duty = |request| Event::Tell(open_duty(request, a, "ada", 900));
+        let answer = Event::Answer {
+            lead: 1,
+            name: "lin".to_owned(),
+        };
         let start = [
             (
                 1,
@@ -2072,11 +2078,22 @@ mod tests {
         ];
         let stands = (4, vec![end(true)], vec![a]);
         let quiet = |seconds| (seconds, vec![], vec![]);
-        let lapse = |seconds| (seconds, vec![], vec![a]);
-        // Each course with the second ahead of whose task the record is read back, and whether its
-        // last task retires lead 1.
+        let alone = |seconds| (seconds, vec![], vec![a]);
+        // Each course with the second ahead of whose task the record is read back, and the second of
+        // the task that retires lead 1. Its retirement brings the ask of lead 2 at the next task.
         for (course, back, retires) in [
-            (vec![stands.clone(), quiet(13), lapse(14)], None, true),
+            (
+                vec![
+                    stands.clone(),
+                    quiet(13),
+                    alone(14),
+                    alone(15),
+                    alone(16),
+                    quiet(17),
+                ],
+                None,
+                Some(14),
+            ),
             (
                 vec![
                     stands.clone(),
@@ -2084,17 +2101,17 @@ mod tests {
                     (14, vec![tell(3)], vec![a, c]),
                 ],
                 None,
-                true,
+                Some(14),
             ),
             (
                 vec![
                     stands.clone(),
                     (6, vec![asks(5, 1)], vec![a, c]),
                     quiet(8),
-                    lapse(11),
+                    alone(11),
                 ],
                 None,
-                true,
+                Some(11),
             ),
             (
                 vec![
@@ -2102,34 +2119,43 @@ mod tests {
                     (6, vec![asks(20, 1)], vec![a, c]),
                     quiet(14),
                     quiet(23),
-                    lapse(24),
+                    alone(24),
                 ],
                 None,
-                true,
+                Some(24),
             ),
             (
                 vec![
                     stands.clone(),
                     (5, vec![], vec![a, c]),
                     quiet(13),
-                    lapse(14),
+                    alone(14),
                 ],
                 Some(5),
-                true,
+                Some(14),
             ),
             (
                 vec![stands.clone(), (14, vec![], vec![a, c])],
                 Some(14),
-                true,
+                Some(14),
             ),
             (
                 vec![(4, vec![end(false)], vec![]), quiet(14), quiet(599)],
                 None,
-                false,
+                None,
+            ),
+            (
+                vec![
+                    stands.clone(),
+                    (5, vec![answer], vec![a]),
+                    alone(6),
+                    quiet(14),
+                ],
+                None,
+                None,
             ),
         ] {
             let (mut record, mut whole) = (Record::default(), Record::default());
-            let mut last = 0;
             for (seconds, events, ruled) in start.iter().cloned().chain(course.clone()) {
                 if back == Some(seconds) {
                     let text = record.carry().to_string();
@@ -2140,11 +2166,10 @@ mod tests {
                 let keys = RULED.take();
                 let keys: Vec<_> = keys.iter().map(spelled).collect();
                 assert_eq!(keys, ruled, "at {seconds} of {course:?}");
-                last = seconds;
             }
             let lead = record.leads().find(|l| l.number == Some(1));
             let retired = lead.expect("lead 1 stands").retired_at;
-            assert_eq!(retired, retires.then(|| moment(last)), "{course:?}");
+            assert_eq!(retired, retires.map(moment), "{course:?}");
         }
     }
 
