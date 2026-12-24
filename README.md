@@ -1442,7 +1442,12 @@ ask stays `asked` and counts toward `leads_at_most` until its `ask_seconds` have
 lead of such a retirement leaves the
 record with no instruction. Both files of a lead stand under the `instructions` of its ask: until
 the lead is gone, a retirement can be laid into a directory that the standing limits no longer
-name, and while one is refused there the lead stays on record as `retired`. Two namespaces name two
+name, and while one is refused there the lead stays on record as `retired`. While that directory
+refuses writes and duties wait, each lapse adds such a lead, whose laying does not end, and a further
+ask, with no bound: the layings count toward the 1,000 items that run at once, which moves share, so in
+time no move of any key begins, and the read-out grows toward its cap of 1,048,576 bytes, above which
+`allocate` has nothing to judge by. All of it ends once the directory takes writes again, each laying
+at its next try. Two namespaces name two
 directories, since the leads of each allocation are numbered from 1.
 
 A request with `"tell": "allocation"` says that its duty tells the allocation of its namespace.
