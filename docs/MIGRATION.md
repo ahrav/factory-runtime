@@ -317,7 +317,7 @@ Each item that a checkpoint carries stands in `record.json`, in the fields below
   (`a_record_outside_a_safe_pause_is_refused_with_the_open_item_named`).
 - The retries: each install, application and read of the verifier is one entry of `actions`
   and at most one engine attempt, none where a later step of the same task ended the entry, as a
-  further version does an install's; three of each kind under a version at most, a read counted behind the
+  further version does an install's, and none for the application that a resume enters; three of each kind under a version at most, a read counted behind the
   latest application, and one install and one read under the close's version (issue 30's D5;
   in `tests/transitions.rs`, `every_order_of_the_ends_behind_the_counted_answer_holds_the_rules`;
   `each_kind_of_issue_30s_entries_reads_in_as_its_history_writes_it`); behind a failed one the

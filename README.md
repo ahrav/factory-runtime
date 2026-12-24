@@ -447,7 +447,8 @@ and removes the hold where its own take linked it or where that entry is its req
 result, and leaves any other equal hold to its update's reply. A laying that
 ends so fails the
 update at `assignment` with nothing laid, or at `application` where an application started ahead of
-its end, and an application that ends so starts no command, and the update goes on behind it as
+its end or, on a duty that a resume took up, an answer had counted, and an application that ends so
+starts no command, and the update goes on behind it as
 behind any failed application. A reply
 under another's hold writes nothing and ends at once, unless its own equal result stands at the
 path, which it settles. `request` writes no hold. At its start, behind its look at the result's

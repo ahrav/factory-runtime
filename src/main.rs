@@ -1291,7 +1291,8 @@ fn reasons(request: &Request, stage: Stage, effect: Option<Effect>) -> String {
 
 /// Sends one answer in the name `name`, naming the authority version `authority` where given, to
 /// the update of the request `id`. The server's taking it completes nothing: the record judges
-/// it, the result's `answered_by` names whose answer counted last where an application started,
+/// it, the result's `answered_by` names whose answer counted last but where the update failed at
+/// the assignment,
 /// and the line this prints on its
 /// standard output says so. A name longer than a holder's may be is refused ahead of the
 /// connection, since no duty that this build carries is ever its.
