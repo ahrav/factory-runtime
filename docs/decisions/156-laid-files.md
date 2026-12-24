@@ -7,10 +7,9 @@ record counts them. `answer by` stands only where the duty's deadline binds the 
 has two forms, and a laying takes either for its own. Its words say that the answer takes the duty
 and that the application and the verification follow it, send a holder who comes late to the record
 ahead of the answer's command, and say which verdicts the record lists and what takes the file's
-place. The applier's text says "the target" as the verifier's does. The usage's paragraph on `answer`
-says that status 0 and its line are the server's taking and not the record's counting, and names the
-command that shows the verdict; the line says what must hold for the answer to count, in the words
-of issue 153's unit (c), and names no command; the status stays.
+place. The applier's text says "the target" as the verifier's does. The line of `answer` and its usage say
+that status 0 is the server's taking and not the record's counting, and name the command that shows
+the verdict; the status stays.
 
 The laying of a version that a transfer or the handoff took puts, behind its instruction, a notice
 in the place of the former holder's file, only where that file is exactly this request's own
