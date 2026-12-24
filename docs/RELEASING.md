@@ -15,14 +15,16 @@ A release holds, by path, at its tag:
 - `./check.sh` and the three plain checks that the README names;
 - the manifest `release/contract-release.json`;
 - the license, `LICENSE`;
-- its notes, `release/notes/v<version>.md`;
-- from the cut after v0.1.0, its records, `release/evidence/v<version>/`, as "The records" has
-  them.
+- its notes, `release/notes/v<version>.md`.
 
-`cargo test --locked --test release` holds that each file this list names by its path, the records
-aside, stands, the notes at the package's version among them. It asks no cut for records: it holds
-each directory of records that stands to its table, and each record that `docs/ADOPTION.md` names
-to a row.
+A tag's tree holds no record of its own release, since no file can state a run at the commit that
+holds it. A release's records stand on `main` behind the tag, under
+`release/evidence/v<version>/`, as "The records" has them.
+
+`cargo test --locked --test release` holds that each file this list names by its path stands, the
+notes at the package's version among them. It asks no cut for records: it holds
+each directory of records that stands to its table, each record that `docs/ADOPTION.md` names
+to a row, and that document's table of kinds to the newest release whose records stand.
 
 ## The records
 
@@ -48,7 +50,8 @@ the record, the platform and the table of `Commands` in the forms below, the abs
 whose parts hold `home`, `Users`, `root` or `tmp` in the record and in the table, that each other
 file of the directory is a record a row names, and that the row of each row's kind in
 `docs/ADOPTION.md`, for the version its table of kinds names, names that record's path; the
-author and the second party read each record for any other path of the run's host.
+author of the records and the reviewer of the change that lays them read each record for any other
+path of the run's host.
 
 A row's `platform` is the two words that `uname -s` and `uname -m` print on the run's host, one
 space between: `Linux aarch64` for Linux on arm64 and `Linux x86_64` for Linux on amd64, as the
@@ -85,7 +88,7 @@ case fails is the kind's failure for that reader.
 
 ## The status
 
-A tag's tree states what was run at its commit and never what became of the release later. What
+No tag's tree states what became of its release later. What
 the project states of a release today stands on `main`, in `release/status.tsv`, and a reader
 reads it at `main` as a new fetch shows it, never in the tree it pinned. The table is
 tab-separated under a first line of its column names, a row a statement:
@@ -190,17 +193,19 @@ in UTC with the committer:
 - `platform:`, where a target is given and no kind: that it is compared with no record;
 - `fault: <word>: <what was read>` for each fault, where the word is `missing`, `withdrawn`,
   `mismatched` or `failed`;
-- `result:` last: `current` at status 0, or each fault's word once at status 1. At status 2 no
-  check ran, and one line on the standard error says why.
+- `result:` last: `current` at status 0, or each fault's word once at status 1.
+
+At status 2 no check ran to its end, and one line on the standard error says why. So the check
+ends where the clone's history does not read, as where the clone lacks a commit or a tree below the
+view: the line names the first instant that the history does not date. No `result:` stands then,
+and the lines that the check printed ahead of that read state nothing.
 
 The instants are the dates that the commits themselves state, and they bound nothing where a
-committer's clock was wrong or a date was set by hand; no status rests on one.
+committer's clock was wrong or a date was set by hand; no status rests on what one says.
 
-A record counts as made at the pinned commit where its commit is that one, or where it is an
-ancestor of it and the two trees differ by files under `release/evidence/v<version>/` alone, as
-step 6 of "The cut" lays the records of a release after v0.1.0. A record of v0.1.0 made at a later
-commit of `main` reads `mismatched`, and its own words say at which commit it was made; a release
-cut by step 6 has each of its records at its commit in this sense.
+A record counts as made at the pinned commit where its row's commit is that one, and by nothing
+else. A record of v0.1.0 made at a later commit of `main` reads `mismatched`, as one made at any
+other commit does, and its own words say at which commit it was made.
 
 A record reads `failed` where a row of its table under `Commands` states a status other than a
 bare number whose value is 0, as `0` or `00`, with one fault for each such row that names the
@@ -226,7 +231,9 @@ is no word of the project.
   registers, so each release changes that id: the version alone, or `<version>+<commit>` where the
   build's environment held the commit in `FACTORY_RUNTIME_COMMIT`. The program reads that variable
   at compile time, and no build calls Git: whoever builds sets it. `factory-runtime --version` and
-  the worker's line at its start name the same.
+  the worker's line at its start name the same. From a tag to the next cut a build of `main` reads
+  the last release's number and is not that release. A build names its commit only where its
+  builder set that variable, as the clean checkout's line of "Behind the landing", step 1, does.
 - The contract's version names what the request and result files hold: their `version`, 0,
   which `docs/contract/v0.md` states.
 
@@ -274,7 +281,9 @@ the release that carries it name the change.
 
 ## The cut
 
-One pull request cuts a release, on `main`:
+One pull request cuts a release, on `main`. It holds no record and no row of `release/status.tsv`,
+and it leaves `docs/ADOPTION.md` as it stands: the records are made at the commit that the tag
+names, behind the tag, and step 5 of "Behind the landing" lays them.
 
 1. The version: `version` in `Cargo.toml` takes the release's number.
 2. The lock file's line: `cargo update --workspace` moves the package's one line of `Cargo.lock`.
@@ -282,36 +291,20 @@ One pull request cuts a release, on `main`:
 3. The manifest's sum: `cargo test --locked --test release` fails on the sum left behind and
    shows in its output the sum to write in `build.sha256`; behind the edit it passes, and
    `cargo test --locked --test release -- --show-output` shows the sum on a passing run.
-4. The notes, `release/notes/v<version>.md`, as the section below has them, and the README's
-   section "Releases", which names the release's version, its tag and its notes. The notes' list
+4. The notes, `release/notes/v<version>.md`, as the section below has them, the README's
+   section "Releases", which names the release's version, its tag and its notes, and the sentences
+   of `docs/UPGRADING.md` on the move from the release before it and back. The notes' list
    of open issues is read against the tracker as the last act ahead of the tag, and a pull
    request that closes an issue the notes name changes the notes in the same change, ahead of the
    tag: a tagged release's notes stay as released, and a later release's notes take a later
    change.
-5. The author's run at the pull request's head ahead of the records: the commit, the platform,
+5. The author's run at the pull request's head: the commit, the platform,
    the three plain checks and `./check.sh`, each with its status and its counts (tests passed and
-   ignored, stack cases run), in the pull request's body.
-6. The records, from the cut after v0.1.0, whose own records are written on `main` behind its
-   tag. Once the branch holds `main`'s head with the version, the notes and the manifest,
-   each kind's command runs at that head from an anonymous clone, for local checks and recovery
-   the clean checkout's line of "Behind the landing", step 1, whole, and the records of "The
-   records" are the branch's last commit, which changes files under `release/evidence/v<version>/`
-   alone. Where `main` moves under the cut, the branch
-   takes it in, the author's run of step 5 and each kind's command run again at the new head, and
-   the records are written again ahead of the landing.
-   A kind whose command that head's tree does not hold has no record in the cut: its record and
-   its row are written on `main` behind the landing, and the record names the later commit of
-   `main` it ran at and says that this is not the release's commit.
-   The cut leaves `docs/ADOPTION.md` as it stands; a change of its own behind the landing brings
-   that document to the new release's records.
-7. A second party's run of the same checks at the pull request's head, recorded on the pull
-   request. The author's run and the records' runs are at the commit the records name, the second
-   party's at the head above it, and the two trees differ by files under
-   `release/evidence/v<version>/` alone. The author also runs the checks of step 5 again at the
-   pull request's head, in its body, so that a merge reads the author's run, the second party's
-   and each hosted check at the one commit id it lands.
-8. The landing, by a merge commit, so that the commit the records name stands in `main`'s history
-   below the landing; a squash or a rebase leaves it out of that history.
+   ignored, stack cases run), in the pull request's body. No second party runs them there, since
+   the head that is reviewed is the tree that lands: where `main` moves under the cut, the branch
+   takes it in and the author's run stands at the new head.
+6. The landing, by a merge commit, so that the head the author's run names stands in `main`'s
+   history; a squash or a rebase leaves it out of that history.
 
 **The notes** hold what the release holds by path; each change of a file under `version` 0 since
 the last tag, as part 1 of the contract asks; what was not run; where the figures of its
@@ -321,8 +314,15 @@ of a release that its capability does not meet, with what brings it; what else i
 it; the issues that stand open and concern the released code; the versions and licenses, by
 `docs/VERSIONS.md`; the license; and that a release grants no use. They hold no count, no
 measured figure and no commit id: no file can state a run at the commit that holds it. The runs
-stand in the release's records, which name the commit below their own, in the record of the clean
-checkout and in the release's text on the review host.
+stand in the release's records, which stand on `main` behind the tag and name the tag's commit, in
+the record of the clean checkout and in the release's text on the review host. The notes hold two
+lines at their head, in these words with the release's version:
+
+> What the project states of this release today, `current` or `withdrawn`, stands on `main` in
+> `release/status.tsv`; `docs/RELEASING.md` on `main`, "The status", gives the check.
+>
+> Its records stand on `main` under `release/evidence/v<version>/`, and `docs/ADOPTION.md` on
+> `main` says which use rests on which.
 
 ## Behind the landing
 
@@ -331,8 +331,11 @@ tag and no release.
 
 1. **The clean checkout.** A party that wrote none of the release clones the repository with no
    credential, checks the landed commit out by its id, and runs the README's prerequisites, the
-   documented build as `cargo build --locked`, and `./check.sh`. Its record, on the release's
-   issue, states the commit, the platform, the first line of `rustc --version` and of
+   documented build as `cargo build --locked`, and `./check.sh`. Its record stands on the release's
+   issue, which is the ticket of the release's cut and which the notes name: the issue stays open
+   behind the cut's landing, and the maintainers close it once the tag and the release on the
+   review host stand. The record states the commit, the platform, the first line of
+   `rustc --version` and of
    `cc --version`, each command, its status and its counts: tests passed and ignored, and stack
    cases run, the whole-run stack case
    `the_whole_run_completes_behind_the_owners_one_answer` among them, and the binary's sha256, the
@@ -354,7 +357,15 @@ tag and no release.
    The variable `FACTORY_RUNTIME_COMMIT` gives the build the release's commit, by its full id, so
    the release's sum is of a build that names it: `cargo build` and the builds of `./check.sh` in
    the same target directory read the one value, and a build with another value or with none has
-   another sum.
+   another sum. The release's sum is the one that this line prints at the tag's commit, of the
+   binary as `./check.sh` leaves it, so a build that stopped ahead of `./check.sh` can have another
+   sum. This record and the record of local checks state it.
+
+   `./check.sh` runs the manifest's test among its plain tests, so this run is also the check of the
+   manifest ahead of the tag. With no earlier build named it takes the first parent of the landed
+   commit as the earlier build, which is the same source under the number before: its two-build
+   cases show the harness alone here and no move between two releases, and the record of local
+   checks says so.
 
    The binary holds the paths of its tree, of the cargo home and of the target directory, and
    `mktemp -d` names the third anew at every run: `RUSTFLAGS` maps the three to fixed names for
@@ -363,31 +374,8 @@ tag and no release.
    build id, which the linker computes over them.
 
    Each build and test of this section names a new, empty target directory, so that Cargo runs
-   binaries built from the cloned source. From the cut after v0.1.0, where `<commit>` is the
-   landing's merge commit, the same clone first holds that the cut's table stands with a row, the
-   hold's first command:
-
-       awk 'NR > 1 { rows++ } END { exit !rows }' release/evidence/v<version>/records.tsv
-
-   which ends at status 0 only where the table stands and holds a line behind its first. It then
-   holds the records to `<commit>` ahead of the tag, once for each commit that a row of the cut's
-   table names, as `<the commit the records name>`:
-
-       git merge-base --is-ancestor <the commit the records name> <commit> &&
-           git merge-base --is-ancestor <commit> origin/main &&
-           git diff --name-only --no-renames <the commit the records name> <commit> |
-           awk -v dir='release/evidence/v<version>/' 'index($0, dir) != 1 { bad = 1 } END { exit bad || NR == 0 }'
-
-   It ends at status 0 only where the commit the records name is an ancestor of `<commit>`,
-   `<commit>` is an ancestor of `main` as the clone fetched it, and the diff of paths prints at
-   least one path and every path under `release/evidence/v<version>/`: the same commit on both
-   sides prints none and fails. The tag of step 2 is made only behind a run that passed and, from
-   the cut after v0.1.0, a status 0 of the hold's first command and of the hold for each commit.
-   A run that fails is repaired on `main` and repeated at the repaired commit. From the cut after
-   v0.1.0, where the run or the hold fails,
-   the repair lands on `main`; the records are written again at the repaired head and land by
-   steps 6 to 8 of the cut; the clean checkout runs again at that landing, the hold runs at it,
-   and the tag takes that landing.
+   binaries built from the cloned source. The tag of step 2 is made only behind a run that passed.
+   A run that fails is repaired on `main` and repeated at the repaired commit.
 2. **The tag.** The annotated tag at the commit that the clean checkout's record that passed
    names, made only where the id names that commit, and pushed only where it was made:
 
@@ -436,13 +424,21 @@ tag and no release.
    whatever remote the working directory holds, and `--verify-tag` makes nothing where the tag
    does not stand there.
 
-5. **The status.** The change on `main` that brings `docs/ADOPTION.md` to the new release's
-   records also adds the release's row to `release/status.tsv`, as "The status" has it: the
-   version, the commit the tag names, `release`, `current`, and the issues that state a limit of
-   the release or `-`. It also brings the issues of each other current row to what stands then, and
-   it runs the command of "The withdrawal" at its head ahead of its landing.
-   The cut never adds a row, since its tree stands ahead of the tag that a row states; until the
-   row stands on `main`, a reader's check reads the release as missing.
+5. **The records and the status.** Behind the tag, each kind's command of "The records" runs at the
+   tag's commit from an anonymous clone. A command that fails gives a true record and the kind's
+   failure, and its repair is a new release. One change on `main` then holds, and nothing else:
+   - the five records and their table, `release/evidence/v<version>/`, each made at the commit the
+     tag names;
+   - the release's row of `release/status.tsv`, as "The status" has it: the version, that commit,
+     `release`, `current`, and the issues that state a limit of the release or `-`; and the issues
+     of each other current row, brought to what stands then;
+   - `docs/ADOPTION.md`, brought to these records.
+
+   It runs the command of "The withdrawal" at its head ahead of its landing. Until it lands, each
+   kind of the release, and the release's own row, read `missing` in a reader's check. Behind the
+   landing the reader's check runs at `main` twice: asked for the five kinds, where it reads each
+   failure that a record states, and asked for the kinds whose records state none, where it ends at
+   status 0 with `current`.
 
 ## How a reader checks a release
 
@@ -452,12 +448,12 @@ tag and no release.
   `git rev-parse --verify 'refs/tags/v<version>^{tag}'` prints the id of the annotated tag's own
   object. Each names the tag by its full ref, so neither reads a branch or another ref of that
   name, and each fails where no annotated tag of that name stands.
-- The files of "What a release holds", the records aside, stand at that commit:
+- The files of "What a release holds" stand at that commit:
 
       ls README.md docs/contract/v0.md docs/RELEASING.md docs/VERSIONS.md check.sh release/contract-release.json LICENSE release/notes/v<version>.md
 
 - At that commit, `cargo test --locked --test release` passes: it holds the manifest and the
-  files of "What a release holds", the records aside, and each directory of records that stands,
+  files of "What a release holds", and each directory of records that stands,
   run in a new, empty target directory:
 
       CARGO_TARGET_DIR="$(mktemp -d)" cargo test --locked --test release
@@ -483,21 +479,12 @@ tag and no release.
   fails them, where the test passes over it.
 - A reader's build by the line of step 1 of "Behind the landing", on the record's platform and
   with its two compilers, the `rustc` and the `cc` that the record names, has the record's sum.
-- From the cut after v0.1.0, `release/evidence/v<version>/records.tsv` stands at the tag's
-  commit, and its rows name the commit the records name. For each such commit, the hold of step 1
-  of "Behind the landing" ends at status 0 in a clone of the tag, with the tag's commit as
-  `<commit>`:
-
-      git merge-base --is-ancestor <the commit the records name> 'v<version>^{commit}' &&
-          git merge-base --is-ancestor 'v<version>^{commit}' origin/main &&
-          git diff --name-only --no-renames <the commit the records name> 'v<version>^{commit}' |
-          awk -v dir='release/evidence/v<version>/' 'index($0, dir) != 1 { bad = 1 } END { exit bad || NR == 0 }'
-
-  The tag of v0.1.0 holds no records: its records are written behind the tag, on `main`. The
-  records of local checks and of recovery name the tag's commit; a record whose command the
-  release's tree does not hold names the later commit of `main` it ran at and says that this is
-  not the release's commit. `docs/ADOPTION.md` gives each kind's record or says that none stands
-  yet.
+- The release's records stand on `main` behind the tag, under `release/evidence/v<version>/`, and
+  no tag's tree holds its own. Each row of their `records.tsv` names the commit that the tag names,
+  and the check of the next point reads them there. Of v0.1.0 the records of local checks and of
+  recovery name it; the other three name the later commits of `main` they ran at, say that these are
+  not the release's, and read `mismatched`. `docs/ADOPTION.md` gives each kind's record of the
+  newest release whose records stand.
 
 - What the project states of the release today, which no tag's tree can hold: in a full clone
   behind a fetch, `sh release/status.sh <version> <commit> [<kind>]...` ends at status 0 with the
