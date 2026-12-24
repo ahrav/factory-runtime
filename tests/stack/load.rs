@@ -143,7 +143,7 @@ async fn completes_by(case: &Case, id: &str, name: &str, until: Instant) {
 
 /// The read meets the task of the holder's answer, behind a laying that ended, and an earlier
 /// record stands at `--out`. The change holds 98,000 quote characters, a text of 196,237 bytes
-/// and an input of some 392,000, the duty moved 80 times, and 79 names answer four times each
+/// that no command carries, the duty moved 80 times, and 79 names answer four times each
 /// ahead of the holder. By hand the whole read-out takes 1,072,294 bytes and 166 times the length
 /// of the case's directory: 785,185 for the request and the members beside the lists, 32,151 for
 /// the versions, 47,677 for the instructions, 141,614 for the answers, 21,061 for their counts and

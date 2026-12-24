@@ -17,6 +17,11 @@ be far larger than a request's file: the read-out of a set that `export` wrote h
 bytes as one JSON string, and the field's name and the braces are 11 more. Each activity's start
 reads that event back whole.
 
+The record that such a start holds states the counts of a duty's refused answers
+(`233-refused-answers-kept.md`), and the read-back takes the request out of it as out of any other.
+It refuses what the start refuses: a record that lists a fourth refused answer of one group, as a
+build ahead of the counts wrote it, ends an activity for good, as it ends the start.
+
 A call that has no answer, by an error of the transport or by its time, is made again inside the
 attempt while the attempt's latest start stands; any other refusal fails the attempt at once, and
 the client library's own tries are off for this call, since they would ask a refusal again. The
@@ -77,6 +82,14 @@ whole 1,048,576 bytes of the reserve, where the answers' room is:
   first alone is 17,724 bytes at the scope where the bytes take over, with `T` 10,451, above the 11
   by which the first event can pass the reserve. So the reply keeps its room, and the answers of
   such a duty have those entries' room in the place of the reserve's.
+
+It also changes one sentence of the entry "A duty's record keeps each counted answer, and of the
+refused ones a count and the last three of each group" (`233-refused-answers-kept.md`), on the count
+that the validator of `transfer` holds. That count binds no earlier under a large request than under
+a small one: a duty that tells nothing, under a request at the reader's bound, can be moved 50 times
+and on, to the 2,000, or to about 1,250 where each version leaves a counted answer and an open
+application. So the read-out's cap binds first there as well, and past it the read-out leaves its
+oldest entries out. The three sizes that the entry works stand.
 
 It leaves the bound of "A request's text holds at most 192 KiB" as it stands: the text still stands
 in the workflow's input and, escaped twice, in the read-out, and no longer in a reply's input, whose
