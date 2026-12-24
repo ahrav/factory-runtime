@@ -165,6 +165,25 @@ address, is refused, its reply among them, so the update ends with no result, an
 application changed and any hold it took stay, as the code reads, and no case runs that across two
 builds.
 
+An update whose `target` an earlier build took inside one of those three by a second spelling of
+the result's directory replays on a later build that tells that directory by its identity, and what
+the later build refuses of it is one of three cases, read in this order. Where the `target` names
+the result's directory by another name of that same directory, through a second mount of it that
+shows the same device or in another letter case on a directory that folds case, each activity that
+the later build runs for it, save the resolution of an address, is refused, its reply among them,
+whether the directory stands or not and whether the host tells its rule or not, but while it does
+not stand another letter case is told only as `str::to_lowercase` joins the names: the update ends
+failed with no result, and what the earlier build laid, its hold and what an application changed
+stay; where a worker of the earlier build published the result and stopped ahead of the reply's
+end, that result stays, and the hold may be gone. Else, where the `target` differs by letter case
+alone from a path in one of the three and the host does not tell whether the directory folds case,
+the later build refuses it only while the result's directory does not stand, which is at its first
+laying, with nothing laid, and at the reply behind it, so the update ends failed with no result.
+Where the host tells that the directory does not fold case, the later build refuses no `target` for
+its letter case that the earlier build takes. A worker of the earlier build carries each of these on
+to its reply, so such an update ends on the earlier build first. This is as the code reads, and no
+case runs it across two builds.
+
 A worker of a build ahead of the heartbeat of a laying and a reply, v0.1.0 among them, sends none
 over either, so where it takes one that a build with that heartbeat scheduled, the engine ends each
 attempt that takes longer than the heartbeat timeout of 3 seconds and tries it again, inside the

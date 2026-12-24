@@ -621,8 +621,9 @@ and one that it cannot compare with them; its function holds the staging path to
 (`an_export_to_a_path_the_duty_needs_is_refused_ahead_of_any_staging`; on the stack, at the
 result's path ahead of the reply,
 `an_export_at_each_safe_pause_holds_the_list_and_none_is_written_over_an_application`). The trees
-are told by their resolved paths, so a second mount of one, or another spelling of it in a
-directory that folds case, is not told, and the caller keeps off it. It
+are told as part 2 of [the contract's document](contract/v0.md) has it of a request's `target`: the
+result's directory by its identity, whatever its spelling, and a tree's name in any ASCII letter
+case; a second mount of one tree alone is not told, and the caller keeps off it. It
 takes the record by the query that `record` uses, twice, each within a call timeout of its own of
 15 seconds
 (`an_export_at_each_safe_pause_holds_the_list_and_none_is_written_over_an_application`, with
