@@ -1034,12 +1034,19 @@ fn a_history_that_does_not_read_ends_at_status_2() {
 /// A commit that states no date: git reads each at status 0, and gives no date for a committer's
 /// line with no time or no zone and the first second of 1970 for a time past its range. By hand: the
 /// view is such a commit over the sound world's tree, and the check ends at status 2 and names it.
+/// The same commit dated one second behind that first second reads, with its instant: the form of
+/// the commit ends no check, and the one second alone is refused.
 #[test]
 fn a_commit_with_no_date_ends_at_status_2() {
     let world = World::new();
     let tree = world.git(ANYONE, &["rev-parse", "HEAD^{tree}"]);
     let parent = world.git(ANYONE, &["rev-parse", "HEAD"]);
-    for date in ["", " 1700000000", " 99999999999999999999999 +0000"] {
+    for date in [
+        "",
+        " 1700000000",
+        " 99999999999999999999999 +0000",
+        " 1 +0000",
+    ] {
         let who = "Una Undated <someone@example.invalid>";
         let text = format!(
             "tree {tree}\nparent {parent}\nauthor {who} 1700000000 +0000\ncommitter {who}{date}\n\nA\n"
@@ -1055,6 +1062,17 @@ fn a_commit_with_no_date_ends_at_status_2() {
         ];
         let view = world.git(ANYONE, &write);
         world.git(ANYONE, &["update-ref", "refs/remotes/origin/main", &view]);
+        if date == " 1 +0000" {
+            let first = format!(
+                "view: {view}, the commit at refs/remotes/origin/main, committed \
+                 1970-01-01T00:00:01Z by Una Undated"
+            );
+            for (output, errors) in world.runs("", &["0.1.0", &world.pin], 0) {
+                let found = (output.lines().next(), errors.as_str());
+                assert_eq!(found, (Some(first.as_str()), ""), "{date:?}");
+            }
+            continue;
+        }
         let due = format!(
             "status.sh: the history that this clone holds does not read, and does not date the \
              view, {view}\n"
