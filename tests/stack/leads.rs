@@ -520,7 +520,8 @@ async fn an_unanswered_ask_is_retired_by_the_timer_and_the_next_lead_takes_its_d
 /// deadline has passed the one timer has woken a task, with no signal, that counts it no longer.
 ///
 /// The case tells by the history whether the first build left the item open. None does where no
-/// earlier program is handed, where that build started no allocation, as v0.1.0, nor where it has
+/// earlier program is handed, where that build started no allocation that the head reads
+/// (`Case::begun`), nor where it has
 /// the driver: the case says so in one line,
 /// and holds that the head carries out nothing a second time.
 ///
@@ -532,26 +533,10 @@ async fn an_unanswered_ask_is_retired_by_the_timer_and_the_next_lead_takes_its_d
 async fn a_run_that_an_earlier_build_wrote_has_its_open_item_carried_out_at_its_next_task() {
     let case = Case::allocating("item-left-open").await;
     let until = Instant::now() + BOUND;
-    case.dir.write("limits.json", LIMITS);
     let head = Path::new(env!("CARGO_BIN_EXE_factory-runtime"));
     let earlier = std::env::var_os(EARLIER).map(PathBuf::from);
     let first = earlier.as_deref().unwrap_or(head);
-    let mut worker = case.serve(first);
-    let args = ["allocate", "--file", "limits.json", "--expect", "0"];
-    let mut allocate = Process::start(first, "allocate", case.dir.path(), &case.namespace, &args);
-    let allocated = allocate.wait(until).await;
-    if !allocated.success() {
-        assert_eq!(
-            allocated.code(),
-            Some(2),
-            "allocate failed, and is a command of the build"
-        );
-        println!("the earlier build started no allocation");
-        drop(worker);
-        worker = case.serve(head);
-        let changed = case.allocated("change", "limits.json", 0, until).await;
-        assert_eq!(changed, (0, "allocation: version 1\n".into()));
-    }
+    let (worker, _) = case.begun(first, LIMITS, until).await;
 
     for (number, holder) in [(1, "ada"), (2, "ada"), (3, "kai"), (4, "ada")] {
         case.tell(number, holder, 1, 3600, until).await;

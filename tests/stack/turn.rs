@@ -96,6 +96,62 @@ impl Case {
         Process::start(program, "worker", self.dir.path(), &self.namespace, &args)
     }
 
+    /// Starts the allocation with the limits `text` by the worker and the `allocate` of the build
+    /// `program`, and returns the worker that serves it and whether that build started it. A build
+    /// with no such command ends at 2, and the head starts it. One ahead of `ask_seconds` refuses
+    /// the entry by that field and takes it without: the run is then across a declared break
+    /// (`docs/UPGRADING.md`). That build reads it out at version 1 and the head at 0, with no failed
+    /// task, and the head's first change goes on in the same run.
+    pub(super) async fn begun(
+        &self,
+        program: &Path,
+        text: &str,
+        until: Instant,
+    ) -> (Process, bool) {
+        let head = Path::new(env!("CARGO_BIN_EXE_factory-runtime"));
+        let mut worker = self.serve(program);
+        let args = ["allocate", "--file", "limits.json", "--expect", "0"];
+        let allocate = async |text: &str| {
+            self.dir.write("limits.json", text);
+            let (dir, name) = (self.dir.path(), "allocate");
+            let mut run = Process::start(program, name, dir, &self.namespace, &args);
+            run.wait(until).await.code()
+        };
+        let version = async || {
+            let out = self.read_out("allocation", until).await;
+            let out: serde_json::Value = serde_json::from_str(&out).expect("one JSON object");
+            out["allocation_version"].as_u64()
+        };
+        let mut code = allocate(text).await;
+        let broken = code == Some(1) && self.log("allocate").contains("`limits[0].ask_seconds`");
+        if broken {
+            code = allocate(&text.replace(", \"ask_seconds\": 60", "")).await;
+            assert_eq!((code, version().await), (Some(0), Some(1)));
+        } else if code == Some(0) {
+            return (worker, true);
+        }
+        assert!(
+            broken || code == Some(2),
+            "{code:?}: {}",
+            self.log("allocate")
+        );
+        worker.terminate();
+        worker.wait(until).await;
+        worker = self.serve(head);
+        if broken {
+            assert_eq!(
+                version().await,
+                Some(0),
+                "the head's first read-out of the run"
+            );
+            println!("a declared break: version 1 under the earlier build reads 0 under the head");
+        }
+        self.dir.write("limits.json", text);
+        let changed = self.allocated("change", "limits.json", 0, until).await;
+        assert_eq!(changed, (0, "allocation: version 1\n".into()));
+        (worker, false)
+    }
+
     /// Sends a change that expects `expect`, whose limits name the key `reports`, `board`.
     async fn change(&self, expect: u64, until: Instant) {
         let path = "/factory/limits.json".to_owned();
@@ -129,7 +185,7 @@ impl Case {
 ///
 /// The case tells by the run alone whether one stands to take over. None does where the first
 /// build turns by itself, as the head's does where `./check.sh` hands the case no earlier program,
-/// nor where the earlier build has no `allocate` and started none. The case says so in one line,
+/// nor where the earlier build started none that the head reads ([`Case::begun`]). The case says so in one line,
 /// and holds that a run turned by itself and that the read-out behind the turn equals the one
 /// ahead.
 ///
@@ -150,18 +206,13 @@ async fn a_run_past_the_suggestion_turns_at_its_next_task_and_a_refused_turn_los
     let until = Instant::now() + BOUND;
     let head = Path::new(env!("CARGO_BIN_EXE_factory-runtime"));
     let earlier = std::env::var_os(EARLIER).map(PathBuf::from);
-    let mut worker = case.serve(earlier.as_deref().unwrap_or(head));
-    case.dir.write("limits.json", &limits("first", (2, 4, 60)));
-    let args = ["allocate", "--file", "limits.json", "--expect", "0"];
-    let program = earlier.as_deref().unwrap_or(head);
-    let mut allocate = Process::start(program, "allocate", case.dir.path(), &case.namespace, &args);
-    let mut none = "the first worker's build turned its run";
-    if !allocate.wait(until).await.success() {
-        none = "the earlier build started no allocation";
-        drop(worker);
-        worker = case.serve(head);
-        case.change(0, until).await;
-    }
+    let first = earlier.as_deref().unwrap_or(head);
+    let limits = limits("first", (2, 4, 60));
+    let (mut worker, own) = case.begun(first, &limits, until).await;
+    let none = match own {
+        true => "the first worker's build turned its run",
+        false => "the earlier build started no allocation that the head reads",
+    };
     let first = case.current(until).await;
     let ahead = case.read_out("allocation", until).await;
     let runs = loop {
