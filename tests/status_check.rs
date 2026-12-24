@@ -532,7 +532,7 @@ fn a_withdrawal_that_breaks_the_tables_form_reads_missing() {
 #[test]
 fn what_does_not_stand_reads_missing() {
     type Plant = fn(&World);
-    let cases: [(&str, &[&str], Plant); 22] = [
+    let cases: [(&str, &[&str], Plant); 23] = [
         ("no table", &[], |world| {
             let table = world.dir.path().join("release/status.tsv");
             fs::remove_file(table).expect("the table is removed");
@@ -605,6 +605,16 @@ fn what_does_not_stand_reads_missing() {
             fs::remove_file(record).expect("the record is removed");
             world.land(ANYONE);
         }),
+        (
+            "a record whose text the clone lacks",
+            &["local checks"],
+            |world| {
+                let blob = "HEAD:release/evidence/v0.1.0/checks.md";
+                let blob = world.git(ANYONE, &["rev-parse", blob]);
+                let object = format!(".git/objects/{}/{}", &blob[..2], &blob[2..]);
+                fs::remove_file(world.dir.path().join(object)).expect("the text is removed");
+            },
+        ),
         ("a link in the record's place", &["local checks"], |world| {
             let record = world.dir.path().join("release/evidence/v0.1.0/checks.md");
             fs::remove_file(&record).expect("the record is removed");
@@ -727,6 +737,271 @@ fn what_differs_from_the_readers_pin_reads_mismatched() {
     }
 }
 
+/// A record in the form of "The records" of `docs/RELEASING.md` whose section `Commands` holds
+/// `commands`, behind a run that quotes another record's table in a fence of four, which no line in
+/// it closes, and ahead of a table of another run: neither of the two is the record's own, and each
+/// states a command at status 1.
+fn stating(commands: &str) -> String {
+    let other = "| Command | Status | Counts |\n|---|---|---|\n| `other` | 1 | |";
+    format!(
+        "# The local checks\n\n## Release\n\n0.1.0\n\n\
+         ## Run\n\nOne run. The platform: Linux aarch64.\n\n\
+         ````\n```\n## Commands\n{other}\n~~~~\n````\n\n\
+         ## Commands\n\n{commands}\n\n## Run it again\n\nThe same commands.\n\n\
+         ## What this record does not show\n\n{other}\n"
+    )
+}
+
+/// "A record of a run that failed is a true record, and a reader takes it as the kind's failure"
+/// ("The records" of `docs/RELEASING.md`). By hand: each row under `Commands` whose status is not
+/// 0 gives one line `fault: failed` with the kind, the command and the cell, whether the cell is a
+/// number or not, and the check ends at status 1. A record that states no such row, or that holds
+/// no table with a status, reads `current`, and so does each record where no kind is asked for,
+/// since the check then opens none. A line ends by LF, or by CR and LF as one of the tables may.
+#[test]
+fn a_record_that_states_a_failed_command_reads_failed_for_its_kind() {
+    let world = World::new();
+    let head = "| Command | Status | Counts |\n|---|---|---|";
+    let failed = "| `./check.sh` | 1 | plain tests: 246 passed, 1 failed, 52 ignored |";
+    let one = "`./check.sh` at status 1";
+    let odd = "`./check.sh` with a status that is no bare number:";
+    let two =
+        format!("{head}\n| `cargo build` | 0 | |\n{failed}\n| `sum`, as the line has it | 127 | |");
+    let cases: [(String, &[&str]); 11] = [
+        (two, &[one, "`sum`, as the line has it at status 127"]),
+        (
+            format!("{head}\n| `./check.sh` | 0 each | |"),
+            &[&format!("{odd} 0 each")],
+        ),
+        (
+            format!("{head}\n| `./check.sh` | | |"),
+            &[&format!("{odd} ")],
+        ),
+        // A line of a fenced block is no heading, and the section goes on behind it; a line that
+        // closes its code itself opens no block.
+        (
+            format!("```ran``` once:\n\n```\n## The run\n```\n\n{head}\n{failed}"),
+            &[one],
+        ),
+        // A fence of the other character, and one with a word behind it, close no block.
+        (
+            format!("~~~ sh\n```\n~~~ sh\n~~~\n\n{head}\n{failed}"),
+            &[one],
+        ),
+        // The value of a bare number counts and not its digits: 00 is 0, and 01 is not.
+        (
+            format!("{head}\n| `cargo build` | 00 | |\n| `./check.sh` | 01 | |"),
+            &["`./check.sh` at status 01"],
+        ),
+        // A row of a fenced block is a row: the record's one table may stand in one.
+        (format!("```text\n{head}\n{failed}\n\n```"), &[one]),
+        // The line behind the table's names is a command where it is no rule.
+        (format!("| Command | Status | Counts |\n{failed}"), &[one]),
+        // A status that stands outside the table is the reader's to read.
+        (
+            format!("{head}\n| `./check.sh` |\t0\t| |\n\nIts subject:\n\n| `other` | 1 | |"),
+            &[],
+        ),
+        (
+            "| Command | Seconds |\n|---|---|\n| `./check.sh` | 1 |".to_owned(),
+            &[],
+        ),
+        ("- `./check.sh`: status 1.".to_owned(), &[]),
+    ];
+    let ends = ["\n", "\r\n"].into_iter();
+    for (end, (commands, stated)) in ends.flat_map(|end| cases.iter().map(move |case| (end, case)))
+    {
+        let text = stating(commands).replace('\n', end);
+        world.write("release/evidence/v0.1.0/checks.md", &text);
+        world.land(ANYONE);
+        world.holds(commands, &[], &[], 0, &world.current());
+        let (status, last) = match stated.len() {
+            0 => (0, world.current()),
+            _ => (1, "result: failed. It grants no use.".to_owned()),
+        };
+        let fault = |row| format!("fault: failed: the record of local checks states {row}");
+        let due: Vec<String> = stated.iter().map(fault).collect();
+        let asked = ["0.1.0", world.pin.as_str(), "local checks"];
+        for (output, _) in world.runs("", &asked, status) {
+            let found = output.lines().filter(|line| line.starts_with("fault: "));
+            assert_eq!(found.collect::<Vec<_>>(), due, "{commands}");
+            assert_eq!(output.lines().last(), Some(last.as_str()), "{commands}");
+        }
+    }
+}
+
+/// A read of a record's table that fails is no read that found every command at status 0, and an
+/// answer of git that is no `false` is none that the clone is full: git older than 2.15 prints the
+/// question back. By hand: the first call reads `missing`, and each other one runs no check.
+#[test]
+fn a_read_that_fails_does_not_read_current() {
+    use std::os::unix::fs::PermissionsExt;
+    let world = World::new();
+    let shallow =
+        "status.sh: git does not say whether this clone is shallow, and git from 2.15 on \
+                   does\n";
+    let missing = "result: missing. It grants no use.";
+    for (program, asked, answer, status, last, errors) in [
+        ("awk", "## Commands", "exit 2", 1, Some(missing), ""),
+        ("git", "is-shallow", "echo $2; exit", 2, None, shallow),
+        ("git", "is-shallow", "exit", 2, None, shallow),
+        ("git", "is-shallow", "echo false; exit 1", 2, None, shallow),
+    ] {
+        // The program answers the one call that holds `asked`, and is the host's for each other.
+        let programs = TempDir::new();
+        let file = programs.path().join(program);
+        let text = format!(
+            "#!/bin/sh\ncase $* in *'{asked}'*) {answer} ;; esac\n\
+             PATH=${{PATH#*:}}\nexec {program} \"$@\"\n"
+        );
+        fs::write(&file, text).expect("the program is written");
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).expect("it may run");
+        let dirs = std::env::var("PATH").expect("a PATH stands");
+        let output = command("sh", world.dir.path())
+            .env("PATH", format!("{}:{dirs}", programs.path().display()))
+            .arg(tree().join("release/status.sh"))
+            .args(["0.1.0", &world.pin, "local checks"])
+            .output()
+            .expect("the shell runs");
+        let text = |bytes| String::from_utf8(bytes).expect("the check prints UTF-8");
+        let (printed, said) = (text(output.stdout), text(output.stderr));
+        let found = (output.status.code(), printed.lines().last(), said.as_str());
+        assert_eq!(found, (Some(status), last, errors), "{program}: {answer}");
+    }
+}
+
+/// In a shallow clone the history ends at the commits that were fetched, and the commit at its end
+/// reads as the one that last changed each file. "The check prints the table's landing, the commit
+/// on `main`'s first-parent line that last changed the table" ("The status" of
+/// `docs/RELEASING.md`), so no check runs there, whether the clone holds every landing or not. By
+/// hand: the table landed by the view and the record by the merge below it, so a clone of depth 1
+/// lacks the record's landing, which a check that walks what it holds reads as the view's, and one
+/// of depth 2 holds both.
+#[test]
+fn a_shallow_clone_runs_no_check() {
+    let world = World::new();
+    let source = format!("file://{}", world.dir.path().display());
+    let kinds = ["0.1.0", world.pin.as_str(), "local checks"];
+    for depth in ["1", "2"] {
+        let shallow = World {
+            dir: TempDir::new(),
+            pin: world.pin.clone(),
+        };
+        shallow.git(ANYONE, &["clone", "-q", "--depth", depth, &source, "."]);
+        let tag = ["fetch", "-q", "--depth", "1", "origin", "tag", "v0.1.0"];
+        shallow.git(ANYONE, &tag);
+        let due = "status.sh: this clone is shallow, and the check reads a full one: \
+                   git fetch --unshallow\n";
+        for (output, errors) in shallow.runs("", &kinds, 2) {
+            assert_eq!((output.as_str(), errors.as_str()), ("", due), "{depth}");
+        }
+        shallow.git(ANYONE, &["fetch", "-q", "--unshallow"]);
+        shallow.holds(depth, &[], &kinds[2..], 0, &world.current());
+    }
+}
+
+/// A graft gives a commit other parents than its own, and git walks them: with the view grafted to
+/// no parent, the view reads as the landing of the record, which the merge below it landed. By hand:
+/// no check runs where the clone's grafts file holds a line, one line says why, and an empty file
+/// grafts nothing.
+#[test]
+fn a_grafted_history_runs_no_check() {
+    let world = World::new();
+    let kinds = ["0.1.0", world.pin.as_str(), "local checks"];
+    let view = world.git(ANYONE, &["rev-parse", "HEAD"]);
+    world.write(".git/info/grafts", &format!("{view}\n"));
+    let due = "status.sh: .git/info/grafts holds a line, and the check reads no grafted history\n";
+    for (output, errors) in world.runs("", &kinds, 2) {
+        assert_eq!((output.as_str(), errors.as_str()), ("", due));
+    }
+    world.write(".git/info/grafts", "");
+    world.holds("no graft", &[], &kinds[2..], 0, &world.current());
+}
+
+/// Each `<kind>` of a call names a record that the repository writes, one of the five kinds of
+/// "The records" in `docs/RELEASING.md`, and a fault reads `missing` for what does not stand at
+/// the view. A word that is none of the five names nothing that could stand there: a record's
+/// file name without its ending, a kind in another letter case, the first word of a kind of two,
+/// two kinds in one word, and a kind that `docs/ADOPTION.md` gives to the factory, or to this
+/// repository with no record yet. It is a fault of the call and not of the release. A check that
+/// looks the word up among the rows prints the line of a record that was taken out, at status 1.
+#[test]
+fn a_word_that_is_no_kind_of_the_records_runs_no_check() {
+    let world = World::new();
+    let pin = world.pin.as_str();
+    for (word, named) in [
+        ("checks", "checks"),
+        ("Local checks", "Local checks"),
+        ("local", "local"),
+        (
+            "recovery=recovery.md\nrollback",
+            "recovery=recovery.md rollback",
+        ),
+        ("observation", "observation"),
+        ("*", "*"),
+        (
+            "target compatibility",
+            "target compatibility, of which this repository writes no record yet",
+        ),
+    ] {
+        let due = format!(
+            "status.sh: the kinds of the check are local checks, recovery, rollback, budgets, \
+             rollback rehearsal, and not {named}\n"
+        );
+        for (output, errors) in world.runs("", &["0.1.0", pin, "local checks", word], 2) {
+            assert_eq!((output.as_str(), &errors), ("", &due), "{word}");
+        }
+    }
+}
+
+/// "At status 2 no check ran, and one line on the standard error says why" ("The status" of
+/// `docs/RELEASING.md`). A release is written `v0.1.0` in its tag, its notes and its records'
+/// directory, and a commit is often written short, by its tag or in upper case: a call that gives
+/// one of these for the pin runs no check, and the line that says why names the form due and what
+/// was given. A line that repeats the call's form names neither.
+#[test]
+fn a_pin_of_another_form_is_named_in_the_line_that_says_why() {
+    let world = World::new();
+    let pin = world.pin.as_str();
+    let version = "the version is the release's number with no v ahead of it, as 0.1.0";
+    let commit = "the commit is its full id of 40 lower-case hex digits";
+    let calls = [
+        (["v0.1.0", pin], version, "v0.1.0"),
+        (["0.1.0", &pin[..12]], commit, &pin[..12]),
+        (["0.1.0", "v0.1.0"], commit, "v0.1.0"),
+        (["0.1.0", &pin.to_uppercase()], commit, &pin.to_uppercase()),
+    ];
+    for (call, form, given) in calls {
+        let due = format!("status.sh: {form}, and not {given}\n");
+        for (output, errors) in world.runs("", &call, 2) {
+            assert_eq!((output.as_str(), &errors), ("", &due), "{call:?}");
+        }
+    }
+}
+
+/// `--platform` with no kind says that it held the target to nothing, and changes neither another
+/// line nor the status: a reader who left the kinds out would take `current` for its target's. With
+/// a kind, the kind's own record is held to the target and no such line stands.
+#[test]
+fn a_target_with_no_kind_is_said_to_be_compared_with_no_record() {
+    let world = World::new();
+    let target = ["--platform", "Linux x86_64", "0.1.0", world.pin.as_str()];
+    let line = "platform: Linux x86_64, compared with no record: no kind is asked for\n";
+    for (state, status) in [("current", 0), ("withdrawn", 1)] {
+        world.table(&[world.release(state, "issue 7")], ANYONE);
+        let without = world.runs("", &target[2..], status);
+        for ((output, errors), (other, _)) in world.runs("", &target, status).iter().zip(&without) {
+            assert_eq!(output.matches(line).count(), 1, "{state}: {output}");
+            let last = output.replace(&format!("{line}result: "), "result: ");
+            assert_eq!(&last, other, "{state}");
+            assert_eq!(errors, "", "{state}");
+        }
+        for (output, _) in world.runs("", &[&target[..], &["local checks"]].concat(), 1) {
+            assert!(!output.contains("platform: "), "{state}: {output}");
+        }
+    }
+}
+
 /// A call that names no pin or no view, or an option the check lacks or gives no value, prints one
 /// line on its standard error and nothing else.
 #[test]
@@ -734,11 +1009,10 @@ fn a_call_that_runs_no_check_ends_at_status_2() {
     let world = World::new();
     let pin = world.pin.as_str();
     let long = format!("{pin}0");
-    let calls: [&[&str]; 7] = [
+    let calls: [&[&str]; 6] = [
         &[],
         &["0.1.0", &pin[..39]],
         &["0.1.0", &long],
-        &["v0.1.0", pin],
         &["--ref", "refs/remotes/origin/none", "0.1.0", pin],
         &["--within", "3", "0.1.0", pin],
         &["--platform", "", "0.1.0", pin, "local checks"],
