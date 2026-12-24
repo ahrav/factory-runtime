@@ -6,6 +6,7 @@
 //! responds. The third holds the first's condition with more reads under way than the worker has
 //! rooms for a run (issue #155).
 
+use super::driver::at_rest;
 use super::transfer::{answers, owned, versions};
 use super::*;
 use serde_json::Value;
@@ -70,28 +71,33 @@ async fn a_read_under_way_leaves_the_owners_answer_behind_the_duty_deadline_refu
 }
 
 /// The duty's timer fires with a read of the record under way, and nobody answers. The worker
-/// is killed behind the owner's instruction; `record` is started and waits for a worker; the
-/// duty's timer fires; a second worker starts, answers the read and takes the task that waited
-/// for a worker; it is killed in turn behind the successor's instruction, and a third starts. By
-/// the README's first outcome the update finishes also where nobody responds: it fails at its
-/// assignment at the request's deadline, counted from the acceptance, with the successor's
-/// instruction laid behind the duty's deadline, and `record` behind its end reads the closed
-/// record with the result at status 0. Rejects a driver that starts the duty's timer again in
-/// the read's pass, at the time of the task before: the task that follows sends that timer and
-/// lays no successor's instruction, a replay of the history starts none there, and the update
-/// never ends.
+/// is killed behind the owner's instruction; a quarter of the duty's deadline later `record` is
+/// started and waits for a worker; the duty's timer fires; a second worker starts, answers the
+/// read and takes the task that waited for a worker; it is killed in turn once it has read the
+/// end of the successor's laying, and a third starts. The quarter lets the server drop the killed
+/// worker's polls, which nothing it reports shows: a read that it hands to such a poll, as it can
+/// for some milliseconds behind a kill, ends with no record (issue #252). A stop by SIGTERM leaves
+/// no poll, but behind one a worker that keeps its runs passed the case more often than not. By the
+/// README's first outcome the update finishes also where nobody responds: it fails at its assignment
+/// at the request's deadline, counted from the acceptance, with the successor's instruction laid
+/// behind the duty's deadline, and `record` behind its end reads the closed record with the result at
+/// status 0. Rejects a driver that starts the duty's timer again in the read's pass, at the time of
+/// the task before: the task that follows sends that timer and lays no successor's instruction, a
+/// replay of the history starts none there, and the update never ends.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_read_under_way_at_the_duty_timer_leaves_the_update_to_end_at_its_deadline() {
     let id = "read-at-timer";
     let mut case = Case::new(Some(&request(id, 4, 24)), None).await;
     let (duty, deadline) = case.deadlines();
-    let (mut request, started, started_at) = case.request();
+    let (mut request, started, _) = case.request();
     let far = started + deadline + Duration::from_secs(15);
+    let accepted = case.accepted(id, far).await;
     case.instruction(id, "ada", far).await;
     case.reached(id, EventType::WorkflowTaskCompleted, 2, far)
         .await;
     drop(case.worker.take().expect("the case's worker"));
+    tokio::time::sleep(duty / 4).await;
 
     let mut read = case.start("read", &["record", "--request", id, "--out", "read.json"]);
     case.reached(id, EventType::TimerFired, 1, far).await;
@@ -100,8 +106,8 @@ async fn a_read_under_way_at_the_duty_timer_leaves_the_update_to_end_at_its_dead
     case.start_worker();
     let read = read.wait(far).await;
     assert!(read.success(), "the read under way ended with {read}");
-    // Behind the install and the laying of the handoff, so the kill ends no activity under way.
     case.instruction(id, "lin", far).await;
+    at_rest(&case, id, far).await;
     drop(case.worker.take().expect("the second worker"));
     case.start_worker();
 
@@ -126,14 +132,14 @@ async fn a_read_under_way_at_the_duty_timer_leaves_the_update_to_end_at_its_dead
     let result = case.result(id);
     assert_eq!(result.outcome, Outcome::Failed(Stage::Assignment));
     assert_eq!(result.answered_by, None);
-    let written = case.written();
+    let replied = case.replied(id).await;
     assert!(
-        written >= started_at + deadline,
-        "written ahead of the deadline"
+        replied >= accepted + deadline,
+        "replied ahead of the deadline"
     );
     assert!(
-        written < started_at + deadline + duty,
-        "written as late as a deadline set again"
+        replied < accepted + deadline + duty,
+        "replied as late as a deadline set again"
     );
     let laid = ["ada", "lin"].map(|name| format!("{name}/{id}.md"));
     assert_eq!(case.assignments(), laid);

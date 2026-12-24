@@ -632,14 +632,14 @@ async fn a_transfer_behind_the_handoff_keeps_the_requests_deadline() {
 
     assert!(!status.success(), "request ended with {status}");
     assert_eq!(case.result(id).outcome, Outcome::Failed(Stage::Assignment));
-    let written = case.written();
+    let replied = case.replied(id).await;
     assert!(
-        written >= accepted + deadline,
-        "written ahead of the deadline"
+        replied >= accepted + deadline,
+        "replied ahead of the deadline"
     );
     assert!(
-        written < accepted + deadline + duty,
-        "written as late as a deadline armed again"
+        replied < accepted + deadline + duty,
+        "replied as late as a deadline armed again"
     );
     let out = read_out(
         &case,
@@ -872,6 +872,19 @@ impl Drop for Part {
 }
 
 impl Case {
+    /// The moment at which the workflow of `id` asked for its one reply, the activity that writes
+    /// the result, by the clock of the server, which counts the deadlines. The result file's own
+    /// time is no measure of a deadline: the kernel stamps a file from a clock that it moves on
+    /// at its ticks, so a file written behind a moment can carry a time ahead of it (issue #252).
+    pub(super) async fn replied(&self, id: &str) -> SystemTime {
+        let reply = ActivityDefinition::name(&Activities::reply);
+        let events = self.history(id).await;
+        let asked = events.iter().filter(|event| schedules(event, reply));
+        let asked: Vec<SystemTime> = asked.map(time_of).collect();
+        assert_eq!(asked.len(), 1, "the replies that the workflow asked for");
+        asked[0]
+    }
+
     /// Waits until the history of `id` holds `count` events of the kind `kind`.
     pub(super) async fn reached(&self, id: &str, kind: EventType, count: usize, until: Instant) {
         loop {
