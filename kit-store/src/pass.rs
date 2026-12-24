@@ -95,14 +95,13 @@ fn retry_after(attempts: u32) -> Duration {
     (FIRST_RETRY * 2u32.pow(attempts.saturating_sub(1).min(6))).min(LAST_RETRY)
 }
 
-fn waits(seen: &Observation) -> bool {
+// TRIED is the release that the pass would take now.
+fn waits(seen: &Observation, tried: u64) -> bool {
     seen.failure.as_ref().is_some_and(|failure| {
         // A pass that was killed says nothing on the release, so the next one tries at once. A release
         // that ends its pass every time waits like any other that fails.
         let again = failure.interrupted && failure.attempts < 3;
-        failure.generation == seen.desired
-            && !again
-            && !older(&failure.at, retry_after(failure.attempts))
+        failure.generation == tried && !again && !older(&failure.at, retry_after(failure.attempts))
     })
 }
 
@@ -472,7 +471,12 @@ fn advance(top: &Top, key: &Subscription, join: &Join, read: bool) -> Res<()> {
         None
     };
     let current = seen.exercised == Some(seen.desired);
-    if !current && !waits(&seen) && seen.misfit.is_none() {
+    // A newest release that does not fit is never taken. An exercise that a kill cut is still repeated
+    // under it, behind the waits of its own tries.
+    let cut =
+        (seen.active).filter(|active| seen.misfit.is_some() && Some(*active) != seen.exercised);
+    let due = !current && (seen.misfit.is_none() || cut.is_some());
+    if due && !waits(&seen, cut.unwrap_or(seen.desired)) {
         let verifier = top.verifier(&key.campaign, &key.kit);
         // The record holds the reason of a failed attempt. Any other error is the pass's to say.
         if let Err(error) = deployment::reconcile(&store, &verifier, key) {

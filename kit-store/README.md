@@ -133,8 +133,9 @@ Each pass removes the releases that nothing needs. A release stays while one of 
 
 The last eight bound the disk: each revision of a campaign is a whole tree.
 
-A pass that ends inside the copy of a release leaves that copy unfinished beside the releases. It is no
-release: no record names it and no start takes it. The cleanup removes it once it is a day old.
+A pass that ends inside the copy of a release leaves that copy unfinished under `releases/` or `registry/`,
+beside the finished ones. It is no release: no record names it and no start takes it. A cleanup removes it
+once it is more than a day old. An unfinished copy that a killed repair left under `fresh/` stays.
 
 Each join has a store of its own. Where a record of one does not read, the cleanup removes nothing there
 and says which.

@@ -7,6 +7,7 @@ use std::fs::{self, Permissions};
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -799,40 +800,115 @@ fn a_pass_killed_at_any_moment_leaves_a_store_that_starts_and_goes_on() {
             .args(["-f", &host.path("store/store/made.tool/releases")])
             .status();
     }
-    // A try that a kill cut counts for its release, which can then wait like a failed one. Its
-    // successor is tried at once, and this one ships behind the last kill.
+    // The newest release of the loop can wait like a failed one once its tries were cut. One more
+    // ships behind the last kill: no try of it is on record, so no wait holds it back.
     newest += 1;
     host.ship(&format!("echo release {newest} \"$@\""));
-    // A pass has one duty ahead of a newer release: it runs the checks again that a kill cut. The
-    // record names such a release as active and not yet exercised.
+    // Where the record names a release as active and not yet exercised, a pass takes that release
+    // ahead of newer work, and the newest takes one pass more. No pass behind the kills names a fault.
     let data = host.ok(&["status", "--json", &host.path("store")]);
     let data: Value = serde_json::from_str(&data).unwrap();
     let seen = &data["campaigns"][0];
-    let cut = seen["active"].as_u64().unwrap() / 1000;
-    let mut said = host.pass();
-    if cut != seen["exercised"].as_u64().unwrap() / 1000 {
-        assert_eq!(host.start(), format!("release {cut} x"), "{said}");
-        said = host.pass();
+    let provisional = seen["active"].as_u64().unwrap() != seen["exercised"].as_u64().unwrap();
+    let whole = || {
+        let said = host.pass();
+        assert!(
+            !said.contains("fault") && !said.contains("does not read"),
+            "{said}"
+        );
+        said
+    };
+    let mut said = whole();
+    if provisional {
+        said = whole();
     }
     assert_eq!(host.start(), format!("release {newest} x"), "{said}");
+    // A kill inside the copy of a release leaves that copy unfinished beside the releases, and a
+    // cleanup removes it once it is more than a day old. Each one gets that day here.
+    let releases = host.dir.join("store/store/made.tool/releases");
+    let unfinished = || {
+        let entries = fs::read_dir(&releases).unwrap().map(|e| e.unwrap().path());
+        entries
+            .filter(|path| path.file_name().unwrap().len() != 64)
+            .collect::<Vec<_>>()
+    };
+    for copy in unfinished() {
+        let day = std::time::SystemTime::now() - Duration::from_secs(25 * 3600);
+        fs::File::open(copy).unwrap().set_modified(day).unwrap();
+    }
+    let said = whole();
+    assert!(unfinished().is_empty(), "{said}");
+    assert!(host.releases() <= 3, "{said}");
+}
+
+#[test]
+fn an_exercise_that_a_kill_cut_is_repeated_by_the_next_pass() {
+    let host = Host::new();
+    // The campaign's check writes down each release it judges. While the gate stands it says so and
+    // waits, and it fails once the gate is gone.
+    let [gate, held, judged] = ["gate", "held", "judged"].map(|name| host.dir.join(name));
+    script(
+        &host.dir.join("store/checks/made/tool/own/says"),
+        &format!(
+            "echo $GENERATION >>{judged}\n\
+             [ ! -e {gate} ] || {{ while [ -e {gate} ]; do : >{held}; sleep 0.01; done; rm {held}; exit 1; }}\n\
+             \"$TREE/bin/tool\" probe >out && grep -q '^release ' out",
+            judged = judged.display(),
+            gate = gate.display(),
+            held = held.display()
+        ),
+    );
+    host.ship("echo release 1 \"$@\"");
+    host.pass();
+    // Ships release N and kills the pass inside its checks.
+    let cut = |n: u32| {
+        fs::write(&gate, "").unwrap();
+        host.ship(&format!("echo release {n} \"$@\""));
+        let mut pass = host
+            .command()
+            .args(["pass", &host.path("store")])
+            .spawn()
+            .unwrap();
+        while !held.exists() {
+            let ended = pass.try_wait().unwrap();
+            assert!(ended.is_none(), "the pass ended ahead of the checks");
+            std::thread::yield_now();
+        }
+        pass.kill().unwrap();
+        assert_eq!(pass.wait().unwrap().signal(), Some(9));
+        // The check that the pass left behind ends once the gate is gone.
+        fs::remove_file(&gate).unwrap();
+        while held.exists() {
+            std::thread::yield_now();
+        }
+        let data = host.ok(&["status", "--json", &host.path("store")]);
+        let data: Value = serde_json::from_str(&data).unwrap();
+        assert_eq!(data["campaigns"][0]["active"], n * 1000, "{data}");
+    };
+    cut(2);
+    // No job takes a release that has not passed.
+    assert_eq!(host.start(), "release 1 x");
+    // A newer release that does not fit is never taken, and the cut exercise is repeated under it.
+    let out = host.ship_as("echo release 3 \"$@\"", "v2", "says");
+    assert!(out.status.success(), "{out:?}");
+    let said = host.pass();
     assert!(
-        !said.contains("fault") && !said.contains("does not read"),
+        said.contains("made tool: runs release 2. release 3 does not fit"),
         "{said}"
     );
-    // A kill inside the copy of a release leaves that copy unfinished beside the releases, and the
-    // cleanup removes it a day later. Each one gets that day here.
-    for entry in fs::read_dir(host.dir.join("store/store/made.tool/releases")).unwrap() {
-        let path = entry.unwrap().path();
-        if path.file_name().unwrap().len() != 64 {
-            let status = Command::new("touch")
-                .args(["-d", "25 hours ago"])
-                .arg(&path)
-                .status();
-            assert!(status.unwrap().success());
-        }
-    }
+    assert_eq!(host.start(), "release 2 x");
+    // A cut release that is the newest is repeated with no ship between.
+    cut(4);
+    assert_eq!(host.start(), "release 2 x");
     let said = host.pass();
-    assert!(host.releases() <= 3, "{said}");
+    assert!(
+        said.contains("made tool: runs release 4, the newest"),
+        "{said}"
+    );
+    assert_eq!(host.start(), "release 4 x");
+    // The checks of each cut release ran twice, and those of the release that does not fit never.
+    let judged = fs::read_to_string(judged).unwrap();
+    assert_eq!(judged, "1000\n2000\n2000\n4000\n4000\n");
 }
 
 #[test]
