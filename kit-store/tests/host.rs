@@ -1214,29 +1214,43 @@ fn a_mode_that_only_the_group_can_start_is_a_program_on_both_sides() {
         "camp",
         "v1",
     ];
-    whole
-        .host
-        .ok(&[&words[..], &[tree.to_str().unwrap(), "reads"][..]].concat());
+    let ship = || {
+        whole
+            .host
+            .ok(&[&words[..], &[tree.to_str().unwrap(), "reads"][..]].concat())
+    };
     // The umask of the host's login takes no permission from a release.
-    let out = Command::new("sh")
-        .args(["-c", "umask 077; exec \"$@\"", "sh", PROGRAM, "--no-units"])
-        .args([
-            "--top",
-            &whole.host.path("store"),
-            "--host",
-            "made-host",
-            "pass",
-        ])
-        .env("XDG_STATE_HOME", whole.host.dir.join("state"))
-        .env("TMPDIR", &whole.host.dir)
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{out:?}");
-    let said = whole.host.ok(&["status", &whole.host.path("store")]);
+    let pass = || {
+        let out = Command::new("sh")
+            .args(["-c", "umask 077; exec \"$@\"", "sh", PROGRAM, "--no-units"])
+            .args([
+                "--top",
+                &whole.host.path("store"),
+                "--host",
+                "made-host",
+                "pass",
+            ])
+            .env("XDG_STATE_HOME", whole.host.dir.join("state"))
+            .env("TMPDIR", &whole.host.dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        whole.host.ok(&["status", &whole.host.path("store")])
+    };
+    ship();
+    let said = pass();
     assert!(
         said.contains("camp holds release 1") && !said.contains("changed"),
         "{said}"
     );
+    // The next release lays the file anew, and the laid file has the mode as shipped.
+    fs::write(tree.join("LEAD.md"), "read two\n").unwrap();
+    ship();
+    let said = pass();
+    assert!(said.contains("camp holds release 2"), "{said}");
+    assert_eq!(whole.read("LEAD.md"), "read two\n");
+    let mode = whole.at("LEAD.md").metadata().unwrap().permissions().mode();
+    assert_eq!(mode & 0o7777, 0o654);
 }
 
 #[test]
@@ -2769,6 +2783,7 @@ fn the_way_back_makes_a_directory_below_one_that_its_owner_cannot_write() {
 }
 
 /// A made `aws` over a directory. With MADE_HOLD the write of the newest release waits for the gate.
+/// An object's version holds its two quote characters, as a real answer does.
 const AWS: &str = r#"root=$MADE_S3; if_match=; none=; at=; form=text
 while case $1 in --cli-*) true ;; *) false ;; esac; do shift 2; done
 if [ "$1 $2" = "s3 cp" ]; then f=$3; b=${4#s3://}; k=${b#*/}; b=${b%%/*}; shift 4; else verb=$2; shift 2; fi
@@ -2776,10 +2791,10 @@ while [ $# -gt 0 ]; do case $1 in
   --only-show-errors) shift ;; --bucket) b=$2; shift 2 ;; --key) k=$2; shift 2 ;; --body) f=$2; shift 2 ;; --range) shift 2 ;; --output) form=$2; shift 2 ;;
   --if-none-match) none=1; shift 2 ;; --if-match) if_match=$2; shift 2 ;; *) at=$1; shift ;;
 esac; done
-o=$root/$b/$k; version() { cksum < "$o" | tr -d ' '; }
+o=$root/$b/$k; version() { echo "\"$(cksum < "$o" | tr -d ' ')\""; }
 if [ "$verb" = get-object ]; then
   [ -e "$o" ] || { echo NoSuchKey >&2; exit 254; }
-  cp "$o" "$at"; [ $form = json ] && echo "{\"ETag\": \"$(version)\"}" || version; exit
+  cp "$o" "$at"; [ $form = json ] && echo "{\"ETag\": \"$(version | sed 's/"/\\"/g')\"}" || version; exit
 fi
 body=$(cat "$f")
 late=; case $MADE_HOLD$k in 1*latest.json) late=1; : > "$root/held"; until [ -e "$root/gate" ]; do sleep 0.02; done ;; esac
