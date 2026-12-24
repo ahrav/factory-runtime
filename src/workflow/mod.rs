@@ -25,11 +25,19 @@
 //! the wait for a worker to take the first task. A deadline counts by the task's time: a timer
 //! wakes the workflow where its duration ends as the server counts it, from the completion of the
 //! task that starts it, behind its due moment, and decides nothing by itself. A timer takes no
-//! cancellation, so a cancel request leaves both deadlines standing. While no install of a resume
+//! cancellation, so a cancel request ends no timer. While no install of a resume
 //! has returned, the duty's deadline is read behind that return, and the request's behind the end
 //! of an install that is open; where none is open, as in the wait for a retry or behind spent
 //! installs, the request's ends the duty with no result and no reply. An answer counts on a
 //! resumed duty only once the read behind that return has stated the change present or absent.
+//!
+//! A cancel request is taken as the request's deadline: the driver hands it to the record as an
+//! event behind the messages of each task from the one it came in, and in a first task that holds
+//! one ahead of anything it starts. The record takes it once: a duty that closes or is closed
+//! passes it over, and a resumed duty whose install is open takes it, as that deadline, behind the
+//! install's end. Every activity, timer and wait takes a cancellation token that is not
+//! the run's, so the request reaches nothing but the record, and the close's install, its read and the reply
+//! run as behind that deadline.
 //!
 //! A transfer is one update with no wait inside it. Its validator refuses at the door what the
 //! record refuses as the earlier messages of its task left it, and every transfer ahead of the
@@ -75,9 +83,10 @@
 //! limit is what is left of the attempt's 60 seconds when the making that starts the command
 //! begins, counted on the runner's own timer from behind the command's start; the time of an
 //! application's take of its hold, ahead of its first making, is taken off. An application so
-//! stopped ends `unknown`, since it can have changed the target in part. A process of a command's
-//! group takes no step of its own once the signal reaches it, and the worker waits for the
-//! command's own process alone. The syncs behind a command have no bound of their own.
+//! stopped ends `unknown`, since it can have changed the target in part. What that signal reaches
+//! and what the worker waits for, the doc of [`crate::update::run`] states. An install's and an
+//! application's command starts behind the syncs of its instruction, which are part of a making of
+//! the attempt's files. Neither those nor the syncs behind a command have a bound of their own.
 
 mod activities;
 mod allocation;
@@ -126,7 +135,7 @@ use temporalio_sdk::{
 use crate::update::record::{
     self, encoded, Acted, Event, Laying, Open, Read, Reading, Record, Summary,
 };
-use crate::update::{Fields, FormatError, Request, RequestFile, Stage};
+use crate::update::{Fields, FormatError, Request, RequestFile, Stage, Terms};
 use activities::{Act, Assignment, Reply};
 
 /// The task queue on which the worker polls for the update's tasks and the commands start it.
@@ -456,37 +465,48 @@ impl TargetUpdate {
         if let Some(refused) = ctx.state(|s| s.record.as_ref().err().cloned()) {
             return Err(ApplicationFailure::non_retryable(refused).into());
         }
-        // Every activity takes this child of the run's token, which this frame alone holds. Until
+        // Every activity takes this token, which this frame alone holds and which no cancel request
+        // reaches: the record judges the request, and its close, its read and its reply go on. Until
         // the workflow reads an activity's end, or the token it took is cancelled or freed, the SDK
         // keeps, at that token, a callback that holds the run's context, which holds the run's
         // token: at the run's token the callback would keep a run that the worker drops, its input
-        // with it, for the process's life. A cancel request reaches the child.
-        let token = &ctx.cancellation_token().child_token();
-        let mut started = Vec::new();
-        let mut waiting = Vec::new();
+        // with it, for the process's life.
+        let token = &WorkflowCancellationToken::new();
+        let (mut started, mut waiting, mut events) = (Vec::new(), Vec::new(), Vec::new());
+        let cancel = ctx.cancellation_token();
         let at = now(ctx)?;
-        if let Some(accepted) = ctx.state_mut(|s| s.accepted.take()) {
+        let accepted = ctx.state_mut(|s| s.accepted.take());
+        if let Some(accepted) = accepted.filter(|_| !cancel.is_cancelled()) {
             let file = accepted.request().file().clone();
             // An install comes from the live record alone: where a message of this task moved
             // the version on, the snapshot's install is one the record no longer names (panel
             // finding C4).
             let named = record::task(accepted, Vec::new(), at);
+            // The duty's deadline binds the snapshot's holder only where the live record, which has
+            // judged this task's messages, still waits for that holder's answer.
+            let mut terms = named.terms();
+            terms.answer_by &= ctx.state(|s| {
+                let live = s.record.as_ref();
+                live.is_ok_and(|live| live.version() == named.version() && live.handoff_due())
+            });
             for action in record::open(&named)
                 .into_iter()
                 .filter(|a| !matches!(a, Open::Install { .. }))
             {
                 if action != Open::Answer {
                     let bound = named.bound(&action);
-                    waiting.push((action.clone(), begin(ctx, token, &file, &action, bound, at)));
+                    let begun = begin(ctx, token, &file, &action, bound, terms.clone(), at);
+                    waiting.push((action.clone(), begun));
                 }
                 started.push(action);
             }
         }
-        let mut events = Vec::new();
         let mut unreplied = None;
         loop {
-            // The task's deadlines first, then its ends, behind what its handlers judged.
+            // The task's deadlines first, then a cancel request and its ends, behind what its
+            // handlers judged.
             let at = now(ctx)?;
+            events.extend(cancel.is_cancelled().then_some(Event::Cancelled));
             update(ctx, |record| {
                 record::task(record, std::mem::take(&mut events), at)
             });
@@ -497,7 +517,9 @@ impl TargetUpdate {
             let Some(named) = start_named(ctx, token, &mut started, &mut waiting, at) else {
                 return Ok(());
             };
-            for end in next_task(ctx, &mut waiting, named).await {
+            // One that came already, which the record took or holds back, wakes no further task.
+            let ahead = (!cancel.is_cancelled()).then_some(&cancel);
+            for end in next_task(ctx, &mut waiting, named, ahead).await {
                 events.push(end.unwrap_or_else(|error| {
                     unreplied = Some(error);
                     Event::Replied { ok: false }
@@ -660,11 +682,12 @@ fn start_named<'a>(
     waiting: &mut Vec<(Open, Pending<'a>)>,
     at: SystemTime,
 ) -> Option<Vec<Open>> {
-    let (named, bounds, file) = ctx.state(|s| {
+    let (named, bounds, file, terms) = ctx.state(|s| {
         let record = s.record.as_ref().ok()?;
         let named = record::open(record);
         let bounds: Vec<_> = named.iter().map(|action| record.bound(action)).collect();
-        Some((named, bounds, record.request().file().clone()))
+        let file = record.request().file().clone();
+        Some((named, bounds, file, record.terms()))
     })?;
     // A timer that ended while the record still names it is started again for its due moment.
     started.retain(|action| {
@@ -674,7 +697,8 @@ fn start_named<'a>(
         if !started.contains(action) {
             started.push(action.clone());
             if *action != Open::Answer {
-                waiting.push((action.clone(), begin(ctx, token, &file, action, bound, at)));
+                let begun = begin(ctx, token, &file, action, bound, terms.clone(), at);
+                waiting.push((action.clone(), begun));
             }
         }
     }
@@ -695,12 +719,13 @@ fn detached() -> WaitConditionOptions {
 /// the record names from `named`, or where the task's time reached a timer's due moment that
 /// `named` holds and that this task had not reached, so a task that holds only an end the record
 /// no longer names still reads its
-/// deadlines. The wait on the record takes a token of its own, so a cancel request reaches the
-/// record as the cancelled activities' ends alone.
+/// deadlines, or where a cancel request came by `cancel`, which is none where one came already. The
+/// wait on the record takes a token of its own.
 async fn next_task(
     ctx: &WorkflowContext<TargetUpdate>,
     waiting: &mut Vec<(Open, Pending<'_>)>,
     named: Vec<Open>,
+    cancel: Option<&WorkflowCancellationToken>,
 ) -> Vec<WorkflowResult<Event>> {
     let ahead = |due: &SystemTime| ctx.workflow_time().is_none_or(|at| at < *due);
     let due = (named.iter())
@@ -715,6 +740,7 @@ async fn next_task(
         record.is_none_or(|record| record::open(record) != named)
     };
     let mut renamed = pin!(ctx.wait_condition_with_options(renamed, detached()));
+    let mut cancelled = pin!(cancel.map(|token| token.cancelled()));
     poll_fn(|cx| {
         let mut ends = Vec::new();
         waiting.retain_mut(|(_, end)| match end.as_mut().poll(cx) {
@@ -727,7 +753,9 @@ async fn next_task(
         let reached = due
             .zip(ctx.workflow_time())
             .is_some_and(|(due, at)| at >= due);
-        if ends.is_empty() && !reached && renamed.as_mut().poll(cx).is_pending() {
+        let cancelled = (cancelled.as_mut().as_pin_mut()).is_some_and(|c| c.poll(cx).is_ready());
+        let idle = ends.is_empty() && !reached && !cancelled;
+        if idle && renamed.as_mut().poll(cx).is_pending() {
             Poll::Pending
         } else {
             Poll::Ready(ends)
@@ -737,7 +765,7 @@ async fn next_task(
 }
 
 /// Starts `action` at the task's time `at` on the request's `file`, and returns its end as the
-/// record's event. An activity takes `token`, by which a cancel request reaches it. An action on
+/// record's event. An activity takes `token`, which no cancel request reaches. An action on
 /// the target runs as one attempt under bounds of its own, and ends `unknown` where it ended with
 /// no report of its run or the runner stopped it at its bound. A write of the workflow's own runs
 /// within `bound`, the due moment that the record which names it gives it: one that ended for good
@@ -747,13 +775,14 @@ async fn next_task(
 /// record no end, and a laying hands it its last error; neither starts where its bound has come
 /// at `at`, as a timeout of 0 would read as none: the timer of that bound, which the record names
 /// beside it, ends the stage or the holder's turn. A timer whose due moment has come at `at` starts
-/// nothing as well.
+/// nothing as well. A laying's input takes `terms`, the record's as it named the action.
 fn begin<'a>(
     ctx: &'a WorkflowContext<TargetUpdate>,
     token: &WorkflowCancellationToken,
     file: &RequestFile,
     action: &Open,
     bound: Option<SystemTime>,
+    terms: Terms,
     at: SystemTime,
 ) -> Pending<'a> {
     let file = file.clone();
@@ -789,6 +818,7 @@ fn begin<'a>(
                 file,
                 name: name.clone(),
                 version,
+                terms,
             };
             let laid =
                 ctx.execute_activity(Activities::assign, input, options_at(ACTIVITY_TIMEOUT));
@@ -973,7 +1003,8 @@ fn reported<T: DeserializeOwned + 'static>(error: &ActivityExecutionError) -> Op
     }
 }
 
-/// The options of every activity, the one place of its retries: an attempt asks for `attempt`;
+/// The options of every write of the workflow's own, the one place of its retries: an attempt
+/// asks for `attempt`;
 /// the engine tries again with no count of attempts, 1 second behind the first and `growth` times
 /// as long behind each later one, up to 30 seconds; and where the record names a `bound`, the
 /// schedule-to-close timeout is the time from the task's time `at` to it, which ends the tries
@@ -982,7 +1013,8 @@ fn reported<T: DeserializeOwned + 'static>(error: &ActivityExecutionError) -> Op
 /// scheduling, the worker's completion of the workflow task that schedules it, which a late task
 /// puts behind the record's `bound` by up to that task's timeout; the record's timer ends the
 /// stage, at the bound or behind it by the lag of the task that started the timer, since the
-/// server counts a timer, too, from the completion of that task.
+/// server counts a timer, too, from the completion of that task. No cancel request reaches
+/// `token`, which the activity takes.
 fn options(
     attempt: Duration,
     growth: f64,

@@ -205,8 +205,8 @@ fn package_version(tree: &Path) -> String {
 }
 
 /// The files that a release holds by path, as `docs/RELEASING.md` lists them under "What a
-/// release holds", its records aside, stand in the tree, the notes of the package's version among
-/// them: a cut that moves the version and leaves its notes unwritten fails here.
+/// release holds", stand in the tree, the notes of the package's version among them: a cut that
+/// moves the version and leaves its notes unwritten fails here.
 #[test]
 fn the_files_of_a_release_stand_with_the_notes_of_the_packages_version() {
     let tree = tree();
@@ -870,7 +870,8 @@ fn use_faults(text: &str) -> Vec<String> {
 
 /// `row_faults` holds each row of `rows`, of the table of records of the version that the table of
 /// kinds of `text` names, to that table: the row of the row's kind names the row's record by its
-/// path, so a row whose kind the document gives as having no record is a fault.
+/// path, so a row whose kind the document gives as having no record is a fault. The other way, each
+/// record that a cell of that column names is that version's record of the row's kind.
 fn row_faults(text: &str, rows: &[Vec<String>]) -> Vec<String> {
     let (Some(version), kinds) = kinds_table(text) else {
         return vec!["the table of kinds names no version".to_owned()];
@@ -885,7 +886,76 @@ fn row_faults(text: &str, rows: &[Vec<String>]) -> Vec<String> {
         );
         (!cell.is_some_and(|cell| record_paths(cell).contains(&path.as_str()))).then_some(fault)
     });
-    faults.collect()
+    let mut faults: Vec<String> = faults.collect();
+    for row in &kinds {
+        let file = KINDS.iter().find(|(kind, _)| *kind == row[0]);
+        let own = file.map(|(_, file)| format!("{EVIDENCE}/v{version}/{file}"));
+        for path in row.get(2).map_or(Vec::new(), |cell| record_paths(cell)) {
+            if own.as_deref() != Some(path) {
+                let kind = &row[0];
+                faults.push(format!(
+                    "{kind}: {path} is no record of the kind for v{version}"
+                ));
+            }
+        }
+    }
+    faults
+}
+
+/// `newest_fault` holds the version that the table of kinds of `docs/ADOPTION.md` names to the
+/// newest directory of records of `tree`, by its numbers: none where no directory stands. An older
+/// directory is held to its own table alone, by `evidence_faults`. A directory whose name is no
+/// version is the newest only where no other stands.
+fn newest_fault(tree: &Path) -> Option<String> {
+    let version = |dir: &str| {
+        let numbers = dir.strip_prefix('v')?.split('.');
+        numbers.map(|part| part.parse::<u32>().ok()).collect()
+    };
+    let dirs = evidence(tree).unwrap_or_else(|fault| panic!("{fault}"));
+    let (newest, _) = (dirs.into_iter().filter(|(_, is_dir)| *is_dir))
+        .max_by_key(|(dir, _)| -> Option<Vec<u32>> { version(dir) })?;
+    let text = adoption(tree).unwrap_or_else(|fault| panic!("{fault}"));
+    let version = kinds_table(&text).0;
+    let named = version.map_or("no version".to_owned(), |version| format!("v{version}"));
+    let fault = format!("the table of kinds is of {named}, and the newest records are {newest}'s");
+    (named != newest).then_some(fault)
+}
+
+/// The table of kinds of `docs/ADOPTION.md` is of the newest release whose records stand. By hand,
+/// on trees of the case: of records of 0.9.0 and of 0.10.0 the second are the newest, by number and
+/// not by letter, whatever the document's table names, and a tree with no records passes. Of 0.10.2
+/// and 0.10.10 the second are the newest, by the third number as by the second. A file under
+/// `release/evidence` and a directory whose name is no version are no newer release's records, and
+/// a table that names no version is of none, beside records that stand.
+#[test]
+fn the_table_of_kinds_is_of_the_newest_release_with_records() {
+    assert_eq!(newest_fault(&tree()), None, "{ADOPTION}");
+    let records = |dirs: &[&str], version: &str| {
+        let scratch = TempDir::new();
+        for dir in dirs {
+            let dir = scratch.path().join(EVIDENCE).join(dir);
+            fs::create_dir_all(dir).expect("a directory of records is made");
+        }
+        fs::create_dir(scratch.path().join("docs")).expect("the directory is made");
+        scratch.write(ADOPTION, &KINDS_TABLE.replace("0.1.0", version));
+        scratch
+    };
+    let fault = |dirs: &[&str], version: &str| newest_fault(records(dirs, version).path());
+    let both = ["v0.9.0", "v0.10.0"];
+    let due = "the table of kinds is of v0.9.0, and the newest records are v0.10.0's";
+    assert_eq!(fault(&both, "0.9.0").as_deref(), Some(due));
+    assert_eq!(fault(&both, "0.10.0"), None);
+    assert_eq!(fault(&[], "0.9.0"), None);
+    let third = ["v0.10.2", "v0.10.10"];
+    let due = "the table of kinds is of v0.10.2, and the newest records are v0.10.10's";
+    assert_eq!(fault(&third, "0.10.2").as_deref(), Some(due));
+    assert_eq!(fault(&third, "0.10.10"), None);
+    assert_eq!(fault(&["v0.10.0", "drafts"], "0.10.0"), None);
+    let due = "the table of kinds is of no version, and the newest records are v0.10.0's";
+    assert_eq!(fault(&["v0.10.0"], "").as_deref(), Some(due));
+    let scratch = records(&both, "0.10.0");
+    scratch.write(&format!("{EVIDENCE}/v0.11.0"), "No directory.\n");
+    assert_eq!(newest_fault(scratch.path()), None);
 }
 
 /// The table of kinds of a document of uses written by hand, of the version 0.1.0.
@@ -954,6 +1024,37 @@ fn each_row_of_the_records_is_named_by_the_row_of_its_kind_in_the_document() {
         );
         assert_eq!(faults(kind, record), [due]);
     }
+    // The document is of 0.2.0, which has a record of the rehearsal alone: a cell that still names
+    // the record of 0.1.0 is stale, and one that names another kind's record is not its own.
+    let row = [
+        "rollback rehearsal",
+        "0.2.0",
+        "c",
+        "Linux aarch64",
+        "rehearsal.md",
+    ];
+    let newer = |stale: &str| {
+        let text = KINDS_TABLE.replace("record for v0.1.0", "record for v0.2.0");
+        let text = text.replace("no record yet", "release/evidence/v0.2.0/rehearsal.md");
+        let text = text.replace("`release/evidence/v0.1.0/checks.md`", stale);
+        row_faults(&text, &[row.map(str::to_owned).to_vec()])
+    };
+    assert_eq!(newer("no record yet"), Vec::<String>::new());
+    for stale in [
+        "release/evidence/v0.1.0/checks.md",
+        "release/evidence/v0.2.0/rehearsal.md",
+    ] {
+        let due = format!("local checks: {stale} is no record of the kind for v0.2.0");
+        // Each record that the cell names is held, also behind the kind's own.
+        let two = format!("release/evidence/v0.2.0/checks.md and {stale}");
+        assert_eq!(newer(&two), [due.as_str()]);
+        assert_eq!(newer(stale), [due]);
+    }
+    // A kind that this repository writes no record of has none that its cell could name.
+    let cell = "release/evidence/v0.1.0/checks.md";
+    let text = format!("{KINDS_TABLE}| target compatibility | the factory | {cell} |\n");
+    let due = format!("target compatibility: {cell} is no record of the kind for v0.1.0");
+    assert_eq!(row_faults(&text, &[]), [due]);
 }
 
 /// A record's platform and its `Commands` read in one form: a right record passes, one of a run

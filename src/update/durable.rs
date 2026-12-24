@@ -8,6 +8,9 @@
 //! that a signal interrupted (`EINTR`), and only that one.
 
 use super::format::FormatError;
+use rustix::fs::{accessat, Access, AtFlags, CWD};
+use rustix::io::Errno;
+use std::fmt;
 use std::fs::File;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
@@ -43,10 +46,79 @@ pub(crate) fn sync(what: Durable<'_>) -> Result<(), FormatError> {
     }
 }
 
+/// Where [`sync_upward`] ended: `top`, the topmost directory it synced, and `barred`, the one above
+/// it, in which the worker can make no name; none where `top` is the path's root. It displays as
+/// the attempt's log states it.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Walked {
+    pub top: PathBuf,
+    pub barred: Option<PathBuf>,
+}
+
+impl fmt::Display for Walked {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let top = self.top.display();
+        match &self.barred {
+            Some(barred) => write!(
+                f,
+                "{top}; {} takes no name from the worker",
+                barred.display()
+            ),
+            None => write!(f, "{top}, the path's root"),
+        }
+    }
+}
+
+/// Syncs the directory `from`, which holds a name the caller relies on, then each directory above
+/// it for as long as the worker can make a name in that directory: whatever stood ahead of the
+/// call, a name that the runtime made lies in such a directory, so the walk also makes durable what
+/// an earlier call or attempt left unsynced. The names above where it ends are another party's. It
+/// goes up from the directory that `from` leads to, with each link and `..` resolved, since the
+/// words of a path can name a directory that does not lie above. It stops at the first sync that
+/// fails, an open that is refused among them, with that sync's path.
+pub(crate) fn sync_upward(from: &Path) -> Result<Walked, FormatError> {
+    let from = &from
+        .canonicalize()
+        .map_err(|error| FormatError::io(from, error))?;
+    let mut top = from.as_path();
+    loop {
+        sync_one(top, None)?;
+        match top.parent() {
+            Some(above) if takes_a_name(above) => top = above,
+            barred => {
+                return Ok(Walked {
+                    top: top.to_path_buf(),
+                    barred: barred.map(Path::to_path_buf),
+                })
+            }
+        }
+    }
+}
+
+/// Whether the worker can make a name in `dir`, by the kernel's own check of the worker's effective
+/// ids and capabilities for a write and a search there. It can make none where the kernel refuses
+/// that by the directory's permissions (`EACCES`), a read-only file system (`EROFS`) or the
+/// directory's immutable attribute (`EPERM`). Any other error is no answer, and so is an `EPERM`
+/// behind which the bare question whether `dir` stands gets no answer either: a filter of system
+/// calls gives `EPERM` to a call it does not know. `dir` then counts as one that takes a name, so
+/// its sync is made or fails, and is never passed over.
+fn takes_a_name(dir: &Path) -> bool {
+    answered_as_taking(|what| accessat(CWD, dir, what, AtFlags::EACCESS))
+}
+
+/// [`takes_a_name`] by the kernel's answers to the questions that `asked` puts to it.
+fn answered_as_taking(asked: impl Fn(Access) -> Result<(), Errno>) -> bool {
+    match asked(Access::WRITE_OK | Access::EXEC_OK) {
+        Err(Errno::ACCESS | Errno::ROFS) => false,
+        Err(Errno::PERM) => !matches!(asked(Access::EXISTS), Ok(()) | Err(Errno::NOENT)),
+        _ => true,
+    }
+}
+
 /// The deepest directory on the path to `dir`, an absolute path, `dir` among them, that stands
-/// now: an attempt notes it at its start, and syncs each level up to it, so that the name of
-/// each directory it creates on the way to `dir` is durable. The name of the directory noted is
-/// the caller's.
+/// now: a stage and a reply note it at their start and sync what they end on up to it, so that the
+/// name of each directory they create on the way to `dir` is durable. What stood by then rests on
+/// the walks of [`sync_upward`] that the update made ahead of them.
 pub(crate) fn deepest_standing(dir: &Path) -> PathBuf {
     dir.ancestors()
         .find(|at| at.is_dir())
@@ -196,6 +268,52 @@ mod tests {
             matches!(&refused, Err(FormatError::Io { path, .. }) if path == from),
             "{refused:?}"
         );
+    }
+
+    /// A walk from the root syncs it and ends there, and the two ends of a walk read as the
+    /// attempt's log states them, each written by hand. Rejects a walk that looks above the root.
+    #[test]
+    fn a_walk_ends_at_the_paths_root_and_says_so() {
+        recorder::start(None, None);
+        let walked = sync_upward(Path::new("/")).unwrap();
+        assert_eq!(recorder::take().len(), 1);
+        assert_eq!(walked.to_string(), "/, the path's root");
+        let (top, barred) = ("/a/b".into(), Some("/a".into()));
+        let barred = Walked { top, barred }.to_string();
+        assert_eq!(barred, "/a/b; /a takes no name from the worker");
+    }
+
+    /// The kernel's two answers, the second to whether the directory stands, and what they say, each
+    /// worked by hand from the rule: "no" by `EACCES`, by `EROFS`, and by an `EPERM` behind which
+    /// that second question is answered, by "it stands" or by "it does not". Rejects a walk that
+    /// ends below a directory for which no answer came: one that reads every `EPERM` as "no", and
+    /// one that reads a second question that failed by another error as answered.
+    #[test]
+    fn a_directory_takes_no_name_only_where_the_kernel_answers_so() {
+        let (stands, gone) = (Ok(()), Err(Errno::NOENT));
+        let perm = Err(Errno::PERM);
+        let cases = [
+            (Ok(()), stands, true),
+            (Err(Errno::ACCESS), stands, false),
+            (Err(Errno::ROFS), stands, false),
+            (perm, stands, false),
+            (perm, gone, false),
+            (perm, perm, true),
+            (perm, Err(Errno::IO), true),
+            (perm, Err(Errno::ACCESS), true),
+            (perm, Err(Errno::NOTDIR), true),
+            (Err(Errno::IO), stands, true),
+        ];
+        for (first, second, takes) in cases {
+            let asked = |what| {
+                if what == Access::EXISTS {
+                    second
+                } else {
+                    first
+                }
+            };
+            assert_eq!(answered_as_taking(asked), takes, "{first:?}, {second:?}");
+        }
     }
 
     /// With no recorder on the thread the helper asks the kernel. Linux, the README's platform,

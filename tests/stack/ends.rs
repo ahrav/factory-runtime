@@ -4,7 +4,7 @@
 //! (b)). Every status and every line is written here by hand from the ticket's table and its
 //! sentences; the engine's close time is the one the case's own client reads from the engine.
 
-use super::load::QUERY_WAIT;
+use super::load::{far_moved, holder, kept_answers, left_out, QUERY_WAIT};
 use super::record::read_out;
 use super::*;
 use factory_runtime::update::rfc3339;
@@ -501,49 +501,54 @@ async fn a_refusal_ahead_of_its_version_is_sent_again_once_under_its_further_id(
 }
 
 /// The transfer retry must succeed even when the whole record passes the read-out's cap, where
-/// `record` gives it with entries left out. By hand the text of the request, whose change holds 500
-/// letters, takes 860 bytes of the cap's 1,048,576, and the members beside the answers 1,051 and
-/// twice the length of the case's directory. So 1,093 of the 1,250 answers, at 957 bytes each,
-/// stand beside them for a directory of up to 332 bytes, and the 157 oldest are left out.
+/// `record` gives it with entries left out. The duty moved 300 times ahead of the update's start,
+/// which raised version 302, and 299 names answer four times each. By hand the whole read-out
+/// takes 1,078,727 bytes and 605 times the length of the case's directory: 1,986 for the request,
+/// whose change holds 500 letters, and the members beside the lists, with a count of three digits
+/// in `left_out`, 119,254 for the versions, 179,216 for the instructions, 534,635 for the answers,
+/// 79,581 for their counts and 164,055 for the actions. So some 100 of the 897 answers go, and up
+/// to a directory of 350 bytes the answers stay the longest list.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_refusal_ahead_of_its_version_is_sent_again_beside_a_record_above_the_cap() {
-    let id = "transfer-again-large";
+    let (id, moves) = ("transfer-again-large", 300);
     let text = request(id, 60, 120).replace(CHANGE, &"x".repeat(500));
     let case = Case::new(Some(&text), None).await;
     let (duty, deadline) = case.deadlines();
-    let (_request, started, _) = case.request();
+    let started = far_moved(&case, moves).await;
     let until = started + deadline;
-    case.instruction(id, "ada", until).await;
-    super::load::kept_answers(&case, id, 1_250, until).await;
+    case.instruction(id, &holder(moves), until).await;
+    kept_answers(&case, id, moves, until).await;
     let args = ["record", "--request", id, "--out", "-"];
     let read = case.start("record", &args).wait(until).await;
     assert_eq!(read.code(), Some(0), "the read-out above the cap");
     let read = fs::read_to_string(case.path("record.out.log")).expect("the read-out");
     let read: serde_json::Value = serde_json::from_str(&read).expect("one JSON object");
-    assert_eq!(read["left_out"], serde_json::json!({ "answers": 157 }));
+    let left = left_out(&case, 1_078_727, 605);
+    assert_eq!(read["left_out"], serde_json::json!({ "answers": left }));
 
     let early = format!(
-        "factory-runtime: request {id}: early: refused at version 1: expected version 2, the duty \
-         stands at version 1; the same command again once the record reads version 2\n"
+        "factory-runtime: request {id}: early: refused at version 302: expected version 303, the \
+         duty stands at version 302; the same command again once the record reads version 303\n"
     );
-    let first = moved(&case, "kai-1", (id, "kai", 2), until).await;
+    let first = moved(&case, "kai-1", (id, "kai", 303), until).await;
     assert_eq!(first, (Some(1), String::new(), early));
-    let bob = moved(&case, "bob", (id, "bob", 1), until).await;
+    let bob = moved(&case, "bob", (id, "bob", 302), until).await;
     assert_eq!(bob.0, Some(0), "{bob:?}");
     case.instruction(id, "bob", until).await;
-    let again = moved(&case, "kai-2", (id, "kai", 2), until).await;
+    let again = moved(&case, "kai-2", (id, "kai", 303), until).await;
     assert!(
         started.elapsed() < duty,
         "the transfers went out behind the duty's deadline"
     );
     let notice = format!(
         "factory-runtime: request {id}: the first refusal of this transfer was judged at version \
-         1, while the version 2 it expects stands; it is sent again, once, under its further id\n"
+         302, while the version 303 it expects stands; it is sent again, once, under its further \
+         id\n"
     );
     let own = format!(
-        "request {id}: version 3, moving to kai in the namespace {}; the record reads moving until \
-         the install has returned, and then an instruction is laid for kai at \
+        "request {id}: version 304, moving to kai in the namespace {}; the record reads moving \
+         until the install has returned, and then an instruction is laid for kai at \
          assignments/kai/{id}.md beside the result\n",
         case.namespace
     );

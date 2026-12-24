@@ -72,11 +72,10 @@ use tokio::signal::unix::{signal, Signal, SignalKind};
 /// behind further reads of another update; the case of `tests/stack/read_under_way.rs` with more
 /// reads than rooms counts on more reads than this.
 const ROOMS: usize = 4;
-/// How many activities the worker runs at once, split among its rooms, 25 each: the number of the
-/// SDK's default, set here. The workflow starts no local activity and the worker serves no Nexus
-/// task; their slots take the same share.
+/// How many activities the worker runs at once, all on the one worker of the SDK that takes them
+/// beside the rooms, which take none: the number of the SDK's default, set here.
 const ACTIVITY_SLOTS: usize = 100;
-const _: () = assert!(ROOMS > 0 && ACTIVITY_SLOTS.is_multiple_of(ROOMS));
+const _: () = assert!(ROOMS > 0);
 /// A working value: how long `record` and `export` wait for a worker to answer each query, and
 /// `record` and `answer` for the engine's word of an update.
 const RECORD_TIMEOUT: Duration = Duration::from_secs(15);
@@ -172,8 +171,10 @@ another update holds, or under a hold that an ended update left, starts nothing 
 holder or the hold's file to remove, and one whose id's instruction stands beside the result
 starts nothing. Beside the result, the files of a failed application or verification stand
 under runs/<id>/, and any instruction that a failed assignment laid under assignments/.
-answer: prints that the server took the answer, with the server and the namespace that took it;
-the result's answered_by names whose answer counted last.
+answer: status 0 and its line say that the server took the answer, and not that the answer
+counts; the line names the server and the namespace that took it. Once a worker's task has read
+the answer, factory-runtime record --request <id> --out - shows it under answers, counted or
+refused with its reason; the result's answered_by names whose answer counted last.
 transfer: ends at 0 where the record took the next version and its holder, at 1 where the
 update or the server refused it or no open update of the id stands, and at 3 where no outcome
 came in 15 seconds, which the same command again returns.
@@ -400,7 +401,8 @@ async fn worker_connection() -> Result<(Target, Client, impl Future<Output = ()>
 /// are installed one by one behind the connection, and each signal keeps its inherited disposition
 /// until its own stands. The runner sends SIGKILL to a command's group where the command's limit
 /// ends, and a command whose wait stays open keeps the drain open; an attempt
-/// has its allowance, and the syncs behind a command have no bound of their own. It reads the
+/// has its allowance, and the syncs behind a command, and ahead of an install's or an
+/// application's, have no bound of their own. It reads the
 /// holders file at `holders` once,
 /// ahead of its connection, and ends above status 0 where the file cannot be read by its rules.
 /// It says on its standard error that it serves, ahead of its first poll, with the build it is,
@@ -438,15 +440,16 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
         apply.join(" "),
         verify.join(" ")
     );
-    let share = FixedSizeSlotSupplier::new(ACTIVITY_SLOTS / ROOMS);
+    // The SDK's tuner asks for a supplier of each kind of task: a kind that a worker never takes
+    // gets one slot, which stays free.
+    let one = FixedSizeSlotSupplier::new(1);
     let runtime = Runtime::from_current_tokio(Default::default())
         .map_err(|e| format!("no worker runtime: {e}"))?;
+    // A room takes workflow tasks and no activity, so it polls for none: a room whose run failed
+    // has no open command to wait for and no poll that an attempt can reach.
     let options = WorkerOptions::new(TASK_QUEUE)
         .register_workflow::<TargetUpdate>()
         .map_err(|e| format!("the workflow did not register: {e}"))?
-        .register_activities(Activities::new(apply, verify, holders))
-        // An activity heartbeats each interval, and the worker sends each heartbeat in that time.
-        .max_heartbeat_throttle_interval(HEARTBEAT_INTERVAL)
         // A named build id: without one the SDK checksums the whole executable at each start.
         .deployment_options(WorkerDeploymentOptions::from_build_id(version))
         // No run is kept between tasks (issue #122). A query's pass over a kept run hands the
@@ -458,10 +461,26 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
         // waits in the room for the eviction alone, and the others on the server.
         .tuner(
             TunerHolder::builder()
-                .workflow_task_slot_supplier(FixedSizeSlotSupplier::new(1))
-                .activity_task_slot_supplier(share)
-                .local_activity_task_slot_supplier(share)
-                .nexus_task_slot_supplier(share)
+                .workflow_task_slot_supplier(one)
+                .activity_task_slot_supplier(one)
+                .local_activity_task_slot_supplier(one)
+                .nexus_task_slot_supplier(one)
+                .build(),
+        )
+        .build();
+    // The activities' worker holds no run of a workflow, and takes each attempt by a poll: the
+    // engine hands none to a room with the completion of the task that scheduled it.
+    let activities = WorkerOptions::new(TASK_QUEUE)
+        .register_activities(Activities::new(apply, verify, holders))
+        // An activity heartbeats each interval, and the worker sends each heartbeat in that time.
+        .max_heartbeat_throttle_interval(HEARTBEAT_INTERVAL)
+        .deployment_options(options.deployment_options.clone())
+        .tuner(
+            TunerHolder::builder()
+                .workflow_task_slot_supplier(one)
+                .activity_task_slot_supplier(FixedSizeSlotSupplier::new(ACTIVITY_SLOTS))
+                .local_activity_task_slot_supplier(one)
+                .nexus_task_slot_supplier(one)
                 .build(),
         )
         .build();
@@ -475,13 +494,17 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
         .max_cached_workflows(options.max_cached_workflows)
         .build();
     let mut workers = Vec::new();
-    for room in 0..ROOMS {
-        // The SDK takes one worker of a task queue on a connection.
-        let client = match room {
+    for (n, options) in std::iter::repeat_n(options, ROOMS)
+        .chain([activities])
+        .enumerate()
+    {
+        // The SDK takes one room of a task queue on a connection, and the activities' worker has
+        // one of its own as well.
+        let client = match n {
             0 => client.clone(),
             _ => target.connect().await.map_err(|e| e.to_string())?,
         };
-        let worker = Worker::new(&runtime, client, options.clone());
+        let worker = Worker::new(&runtime, client, options);
         workers.push(worker.map_err(|e| format!("no worker: {e}"))?);
     }
     let allocation = Worker::new(&runtime, client, allocation);
@@ -490,18 +513,21 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
     lines::written(LINE_WAIT);
     let halts: Vec<_> = workers.iter().map(Worker::shutdown_handle).collect();
     let (stop, failed) = (stop.shared(), std::cell::RefCell::new(None));
-    let rooms = futures::future::join_all(workers.into_iter().map(|w| {
+    let served = futures::future::join_all(workers.into_iter().map(|w| {
         let (stop, halts, failed) = (stop.clone(), &halts, &failed);
         async move {
-            // A room that fails stops the others, which wait for their commands as at a signal,
-            // and the worker reports the first room's error once every room has ended.
+            // A failed run of a room returns at once and stops the other rooms and the activities'
+            // worker, which waits for its commands as at a signal. A failed run of the activities'
+            // worker returns behind its own open commands, which hear no word of the engine
+            // meanwhile, and the rooms serve until then. The process reports the first error once
+            // all of them have ended.
             if let Err(e) = run_to_end(w, stop).await {
                 failed.borrow_mut().get_or_insert(e);
                 halts.iter().for_each(|halt| halt());
             }
         }
     }));
-    let duties = rooms.map(|_| failed.take().map_or(Ok(()), Err));
+    let duties = served.map(|_| failed.take().map_or(Ok(()), Err));
     let end = allocation.shutdown_handle();
     let ran = both(duties, run_to_end(allocation, stop), end).await;
     Ok(worker_exit(ran))
@@ -670,7 +696,7 @@ async fn request(file: &Path) -> Result<ExitCode, String> {
         Err(_) => return Err(unstarted(id, None)),
     };
     // The request holds both deadlines, so the line says how long the owner has: a caller who
-    // sends the answer by hand reads it nowhere else ahead of the handoff.
+    // sends the answer by hand reads it ahead of the owner's instruction, which states the moment.
     let (laid, owner, successor) = match request.pair() {
         Some(pair) => (
             format!("at {}", request.instruction(&pair.owner).display()),
@@ -1428,12 +1454,13 @@ fn reasons(request: &Request, stage: Stage, effect: Option<Effect>) -> String {
 
 /// Sends one answer in the name `name`, naming the authority version `authority` where given, to
 /// the update of the request `id`. The server's taking it completes nothing: the record judges
-/// it, the result's `answered_by` names whose answer counted last but where the update failed at
-/// the assignment,
-/// and the line this prints on its
-/// standard output says so. A name that no holder can have, by its length or its form, and the
-/// version 0 are refused ahead of the connection, since the record counts no such answer. Behind a
-/// not-found it asks the engine once how the update stands, and ends as [`undelivered`] says.
+/// it and keeps it with its verdict, a refused one while it is among the last 3 of its group, the
+/// result's `answered_by` names whose answer counted last but where the update failed at the
+/// assignment, and the line this prints on its standard output, by [`delivered`], says that the
+/// server took it and what must hold for it to count. A name that no holder can have, by its length
+/// or its form, and the version 0 are refused ahead of the connection, since the record counts no
+/// such answer. Behind a not-found it asks the engine once how the update stands, and ends as
+/// [`undelivered`] says.
 async fn answer(id: &str, name: &str, authority: Option<u64>) -> Result<ExitCode, String> {
     check_id("id", id).map_err(|e| format!("--request: {e}"))?;
     if let Some(long) = overlong(name) {
@@ -1470,10 +1497,11 @@ fn delivered(target: &Target, id: &str, name: &str, authority: Option<u64>) -> S
     format!(
         "request {id}: the server at {} took the answer of {name} in the namespace {}; it counts \
          only if, when a worker's task reads it, the duty is not moving, {name} is its present \
-         holder at {at} and its assignment is open; unless a transfer read later in that task takes \
-         the duty first, the next step for a counted answer is an application or, if a target read \
-         is due, a read that completes the update if it finds the change present; the result's \
-         answered_by, if present, names whose answer counted last",
+         holder at {at} and its assignment is open; unless a transfer read later in that task \
+         takes the duty first, or that task holds a cancel request, the next step for a counted \
+         answer is an application or, if a target read is due, a read that completes the update if \
+         it finds the change present; the result's answered_by, if present, names whose answer \
+         counted last",
         target.address, target.namespace
     )
 }
@@ -4106,12 +4134,12 @@ mod tests {
         let line = |at: &str| {
             format!(
                 "request u-1: the server at 127.0.0.1:7233 took the answer of ada in the namespace \
-                 held; it counts only if, when a worker's task reads it, the duty is not moving, ada \
-                 is its present holder at {at} and its assignment is open; unless a transfer read \
-                 later in that task takes the duty first, the next step for a counted answer is an \
-                 application or, if a target read is due, a read that completes the update if it \
-                 finds the change present; the result's answered_by, if present, names whose answer \
-                 counted last"
+                 held; it counts only if, when a worker's task reads it, the duty is not moving, \
+                 ada is its present holder at {at} and its assignment is open; unless a transfer \
+                 read later in that task takes the duty first, or that task holds a cancel \
+                 request, the next step for a counted answer is an application or, if a target \
+                 read is due, a read that completes the update if it finds the change present; the \
+                 result's answered_by, if present, names whose answer counted last"
             )
         };
         let first = "the first version that it held";

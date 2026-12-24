@@ -794,8 +794,9 @@ impl Case {
 /// A message of the earlier form, an answer that is a name alone, a payload that is no JSON,
 /// an object of the present form in a payload of another encoding, two such objects in one
 /// input, and an object that repeats its name, the owner's last, reach the update from a client
-/// other than the `answer` command. None is an answer of the present form: the record keeps an
-/// entry in nobody's name for each, `refused` with its reason, and no workflow task fails; as
+/// other than the `answer` command. None is an answer of the present form: the record counts
+/// each among the refused answers of nobody's name, with its reason where it lists it, and no
+/// workflow task fails; as
 /// nobody answers again, the update fails at its assignment at the request's deadline. Rejects
 /// an answer's input that fails to decode, which fails the task that takes it and every task
 /// behind it, so the update writes no result, and an answer read from a payload of any encoding,
@@ -820,24 +821,27 @@ async fn a_message_of_the_earlier_form_is_refused_and_fails_no_task() {
         &[("json/plain", object), ("json/plain", object)],
         &[("json/plain", twice)],
     ];
-    for payloads in inputs {
-        case.signal_answer_with(id, payloads).await;
-    }
-    let read = |out: &Value| answers(out).len() == inputs.len() && at_rest(out);
-    let out = read_out(&case, id, read, until).await;
-    let nobody = ("-".to_owned(), "refused".to_owned());
-    assert_eq!(answers(&out), vec![nobody; inputs.len()]);
     let reason =
         "the answer is no object with a string name and an optional whole-number authority";
-    let reasons = [
-        reason,
-        reason,
-        reason,
-        reason,
-        "the answer repeats its name",
+    let twice_named = "the answer repeats its name";
+    // The record lists the last three of these, so the first three are read ahead of the others.
+    let rounds = [
+        (&inputs[..3], Value::Null, [reason; 3]),
+        (&inputs[3..], Value::from(5), [reason, reason, twice_named]),
     ];
-    for (answer, reason) in reasons.into_iter().enumerate() {
-        assert_eq!(out["answers"][answer]["reason"], reason);
+    for (sent, count, listed) in rounds {
+        for payloads in sent {
+            case.signal_answer_with(id, payloads).await;
+        }
+        let read = |out: &Value| {
+            answers(out).len() == 3 && out["refused"]["others"] == count && at_rest(out)
+        };
+        let out = read_out(&case, id, read, until).await;
+        let nobody = ("-".to_owned(), "refused".to_owned());
+        assert_eq!(answers(&out), vec![nobody; 3]);
+        for (answer, reason) in listed.into_iter().enumerate() {
+            assert_eq!(out["answers"][answer]["reason"], reason);
+        }
     }
     let status = request.wait(until + duty).await;
 
