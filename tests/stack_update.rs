@@ -53,6 +53,8 @@ mod address;
 mod allocation;
 #[path = "stack/checkpoint.rs"]
 mod checkpoint;
+#[path = "stack/deployment.rs"]
+mod deployment;
 #[path = "stack/driver.rs"]
 mod driver;
 #[path = "stack/effect.rs"]
