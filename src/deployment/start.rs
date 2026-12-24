@@ -1,0 +1,161 @@
+//! Starts a program of the last release that passed. The campaign's own copy starts in its
+//! place where the store cannot give one, so no fault of the store or of a release stops a job.
+
+use super::{pin, require, PinnedRelease, Subscription};
+use crate::update::{rfc3339, shown};
+use rustix::fs::{flock, FlockOperation};
+use serde::{Deserialize, Serialize};
+use std::ffi::OsString;
+use std::fs::{self, DirBuilder, File};
+use std::io::{self, ErrorKind, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::process::CommandExt;
+use std::path::{Component, Path, PathBuf};
+use std::process::Command;
+use std::time::SystemTime;
+
+/// The names a start and the cleanup share, below the store and below a subscription.
+const LEASES: &str = "leases";
+const USES: &str = "uses.jsonl";
+const EARLIER_USES: &str = "uses.1.jsonl";
+/// One line takes about 250 bytes, so the two files hold the last 8,000 starts or more.
+const MAX_USES: u64 = 2 * 1024 * 1024;
+
+/// One start of a program through the store. The process becomes that program, so `pid` names
+/// the job itself.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Start {
+    pub at: String,
+    pub pid: u32,
+    pub program: String,
+    pub generation: Option<u64>,
+    pub digest: Option<String>,
+    /// Why the campaign's own copy started. Absent where the release's program started.
+    pub fallback: Option<String>,
+}
+
+fn open(path: &Path) -> io::Result<File> {
+    let file = File::options()
+        .append(true)
+        .create(true)
+        .mode(0o600)
+        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+        .open(path)?;
+    require(file.metadata()?.is_file(), "expected a regular file")?;
+    Ok(file)
+}
+
+pub(super) fn lease(root: &Path, digest: &str) -> io::Result<File> {
+    let dir = root.join(LEASES);
+    match DirBuilder::new().mode(0o700).create(&dir) {
+        Err(error) if error.kind() != ErrorKind::AlreadyExists => Err(error),
+        _ => open(&dir.join(digest)),
+    }
+}
+
+// A sandbox can show the store read-only, and a lock needs no write. The installer makes the file.
+// The lock belongs to the open file, which the program and each of its children inherit. The
+// kernel drops it at the end of the last of them, so a killed job leaves no lease behind.
+fn hold(root: &Path, digest: &str) -> io::Result<File> {
+    let file = File::open(root.join(LEASES).join(digest)).or_else(|_| lease(root, digest))?;
+    flock(&file, FlockOperation::NonBlockingLockShared)?;
+    rustix::io::fcntl_setfd(&file, rustix::io::FdFlags::empty())?;
+    Ok(file)
+}
+
+fn note(root: &Path, key: &Subscription, start: &Start) -> io::Result<()> {
+    let dir = key.dir(root)?;
+    let path = dir.join(USES);
+    if fs::symlink_metadata(&path).is_ok_and(|seen| seen.len() > MAX_USES) {
+        fs::rename(&path, dir.join(EARLIER_USES))?;
+    }
+    // One write of one line, so the lines of starts at one moment stay whole.
+    open(&path)?.write_all(format!("{}\n", serde_json::to_string(start)?).as_bytes())
+}
+
+/// The last start of this subscription, for a reader that joins it to the job's own record.
+pub fn last_start(root: &Path, key: &Subscription) -> io::Result<Option<Start>> {
+    let dir = key.dir(root)?;
+    for name in [USES, EARLIER_USES] {
+        let text = match fs::read_to_string(dir.join(name)) {
+            Err(error) if error.kind() == ErrorKind::NotFound => continue,
+            text => text?,
+        };
+        if let Some(line) = text.lines().next_back() {
+            return Ok(Some(serde_json::from_str(line)?));
+        }
+    }
+    Ok(None)
+}
+
+// A closed standard error loses the line and stops no job.
+fn say(line: &str) {
+    let _ = writeln!(io::stderr(), "{}", shown(line));
+}
+
+/// Becomes PROGRAM of the last release that passed its exercise, with ARGS. Where the store
+/// cannot give that release, or its program cannot start, the process becomes OWN, the
+/// campaign's own copy, says why and records it. It returns the reason where neither starts.
+/// No job runs twice: a program that has started is never replaced.
+pub fn start(
+    root: &Path,
+    key: &Subscription,
+    own: Option<&Path>,
+    program: &str,
+    args: &[OsString],
+) -> String {
+    // A full disk or a damaged record must not stop the campaign's job.
+    let record = |release: Option<&PinnedRelease>, why: Option<&str>| {
+        let line = Start {
+            at: rfc3339(SystemTime::now()),
+            pid: std::process::id(),
+            program: program.to_owned(),
+            generation: release.map(|r| r.generation),
+            digest: release.map(|r| r.digest.clone()),
+            fallback: why.map(str::to_owned),
+        };
+        if let Err(error) = note(root, key, &line) {
+            say(&format!("kit: start not recorded: {error}"));
+        }
+    };
+    let release = || -> io::Result<(PinnedRelease, PathBuf, Option<File>)> {
+        require(
+            Path::new(program)
+                .components()
+                .all(|part| matches!(part, Component::Normal(_))),
+            "PROGRAM must name a file inside the release",
+        )?;
+        let release = pin(root, key)?;
+        // Without the lock the cleanup still sees the process by its program's path.
+        let held = hold(root, &release.digest)
+            .map_err(|error| say(&format!("kit: no lease: {error}")))
+            .ok();
+        let path = release.tree.join(program);
+        Ok((release, path, held))
+    };
+    let why = match release() {
+        Ok((release, path, _held)) => {
+            record(Some(&release), None);
+            let pinned = serde_json::to_string(&release).unwrap_or_default();
+            let error = Command::new(&path).args(args).env("KIT_PIN", pinned).exec();
+            format!("{program} of release {}: {error}", release.generation)
+        }
+        Err(error) => error.to_string(),
+    };
+    let Some(own) = own else { return why };
+    say(&format!("kit: {why}; starting {}", own.display()));
+    record(None, Some(&why));
+    let error = Command::new(own).args(args).exec();
+    format!("{why}; {}: {error}", own.display())
+}
+
+/// Whether a program that started through the store, or a child of one, still holds DIGEST.
+/// The caller keeps the answer's file for as long as no new job may take the release.
+pub(super) fn free(root: &Path, digest: &str) -> io::Result<Option<File>> {
+    let file = lease(root, digest)?;
+    match flock(&file, FlockOperation::NonBlockingLockExclusive) {
+        Ok(()) => Ok(Some(file)),
+        Err(rustix::io::Errno::WOULDBLOCK) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}

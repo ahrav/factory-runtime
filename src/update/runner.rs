@@ -21,8 +21,11 @@ use rustix::process::{kill_process_group, waitid, Pid, Signal, WaitId, WaitIdOpt
 
 use super::format::shown;
 use super::usable;
-use crate::connection::{ADDRESS_VAR, NAMESPACE_VAR};
 use crate::lines::working_directory;
+
+/// The caller's connection to the engine, which `run` keeps from every command.
+pub(crate) const ADDRESS_VAR: &str = "TEMPORAL_ADDRESS";
+pub(crate) const NAMESPACE_VAR: &str = "TEMPORAL_NAMESPACE";
 
 const ATTEMPT: &str = "attempt-";
 const INSTRUCTION: &str = "instruction.md";

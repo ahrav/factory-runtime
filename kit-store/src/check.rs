@@ -1,0 +1,189 @@
+//! The verifier that the store runs on each new release, and the store's own test of a new
+//! program of itself.
+
+use crate::channel::{make_key, Channel, Shipment};
+use crate::files::{self, At, Res};
+use crate::host::{join, remove, setup, Config, Top};
+use crate::pass::{pass, State};
+use factory_runtime::deployment::{self, bundle, Subscription};
+use serde::Deserialize;
+use std::collections::BTreeSet;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+#[derive(Deserialize)]
+struct Instruction {
+    subscription: Subscription,
+    generation: u64,
+    tree: PathBuf,
+    checks: BTreeSet<String>,
+    purpose: String,
+}
+
+/// Runs each check of the release in INSTRUCTION and writes the evidence. A check has the
+/// campaign's test, the release's test or both, and one that has neither fails. Each test runs
+/// in an empty directory with a cleared environment and gets the tree as TREE.
+pub fn check(top: &Top, instruction: &Path, evidence: &Path) -> Res<()> {
+    let asked: Instruction = files::read(instruction)?;
+    if asked.purpose != "exercise" {
+        return Err(format!("{}: expected an exercise", asked.purpose));
+    }
+    let Subscription { campaign, kit } = &asked.subscription;
+    let own = top.checks(campaign, kit).join("own");
+    let scratch = top.scratch().join(format!("check-{}", std::process::id()));
+    let home = std::env::var_os("HOME").unwrap_or_default();
+    let done = asked.checks.iter().try_for_each(|name| {
+        let tests: Vec<_> = [own.join(name), asked.tree.join(".kit/checks").join(name)]
+            .into_iter()
+            .filter(|test| test.is_file())
+            .collect();
+        if tests.is_empty() {
+            return Err(format!(
+                "check {name}: neither the campaign nor the release has a test"
+            ));
+        }
+        for test in tests {
+            files::remove(&scratch)?;
+            files::directory(&scratch)?;
+            let status = Command::new(&test)
+                .env_clear()
+                .env("HOME", &home)
+                .env("PATH", "/usr/local/bin:/usr/bin:/bin")
+                .env("TREE", &asked.tree)
+                .env("CAMPAIGN", campaign)
+                .env("GENERATION", asked.generation.to_string())
+                .current_dir(&scratch)
+                .status()
+                .at(test.display())?;
+            if !status.success() {
+                return Err(format!("check {name} ended with {status}"));
+            }
+        }
+        Ok(())
+    });
+    files::remove(&scratch)?;
+    done?;
+    let proof = serde_json::json!({
+        "subscription": asked.subscription,
+        "generation": asked.generation,
+        "loaded": bundle::digest(&asked.tree).at("tree")?,
+        "passed": asked.checks,
+    });
+    fs::write(evidence, proof.to_string()).at(evidence.display())
+}
+
+fn expect(ok: bool, what: &str) -> Res<()> {
+    ok.then_some(()).ok_or_else(|| format!("self-test: {what}"))
+}
+
+/// Takes a made campaign through the whole cycle in the empty directory DIR, by this program
+/// alone and with no unit: a first release, a start from it, a broken release that changes
+/// nothing, its successor, a cleanup and the removal.
+pub fn self_test(dir: &Path) -> Res<()> {
+    files::directory(dir)?;
+    let dir = &fs::canonicalize(dir).at(dir.display())?;
+    let me = fs::canonicalize("/proc/self/exe").at("the running program")?;
+    let key = dir.join("key");
+    let scratch = dir.join("scratch");
+    files::directory(&scratch)?;
+    files::directory(&dir.join("channel"))?;
+    let channel = Channel {
+        source: dir.join("channel").to_string_lossy().into_owned(),
+        aws: Vec::new(),
+        key: make_key(&key)?,
+    };
+    let top = Top::new(&dir.join("made"))?;
+    let config = Config {
+        host: "made".into(),
+        channel: channel.clone(),
+        keep_hours: 0,
+        keep: 0,
+        units: false,
+    };
+    setup(&top, &config)?;
+    let script = |path: &Path, text: &str| files::write(path, text.as_bytes(), 0o755);
+    script(&dir.join("own"), "#!/bin/sh\necho own $1\n")?;
+    script(
+        &dir.join("says"),
+        "#!/bin/sh\n\"$TREE/bin/tool\" x | grep '^release [0-9]* x$'\n",
+    )?;
+    let file = dir.join("join.json");
+    let made = serde_json::json!({"campaign":"made","kit":"tool","contract":"v1",
+        "checks":{"says":"says"},"programs":{dir.join("own").to_string_lossy():"bin/tool"},
+        "links":[dir.join("kit")]});
+    files::save(&file, &made)?;
+    join(&top, &file)?;
+    let started = || -> Res<String> {
+        let out = Command::new(dir.join("own")).arg("x").output().at("own")?;
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+    };
+    expect(
+        started()? == "own x",
+        "an empty store starts the campaign's own program",
+    )?;
+    let ship = |n: u64, text: &str| -> Res<()> {
+        let tree = dir.join(format!("tree-{n}"));
+        files::directory(&tree.join("bin"))?;
+        script(&tree.join("bin/tool"), text)?;
+        let wanted = Shipment {
+            kit: "tool",
+            contract: "v1",
+            checks: BTreeSet::from(["says".to_owned()]),
+            tree: &tree,
+            from: "self-test",
+        };
+        channel.ship(&key, wanted, &scratch).map(|_| ())
+    };
+    ship(1, "#!/bin/sh\necho release 1 $1\n")?;
+    pass(&top)?;
+    expect(started()? == "release 1 x", "the first release starts")?;
+    ship(2, "#!/bin/sh\necho broken on purpose >&2; exit 3\n")?;
+    pass(&top)?;
+    expect(
+        started()? == "release 1 x",
+        "a broken release changes no start",
+    )?;
+    let key_made = Subscription {
+        campaign: "made".into(),
+        kit: "tool".into(),
+    };
+    let seen = deployment::inspect(&top.store(), &key_made).at("inspect")?;
+    let why = seen.failure.map(|f| f.why).unwrap_or_default();
+    expect(
+        why.contains("broken on purpose"),
+        "the reason holds the check's own words",
+    )?;
+    ship(3, "#!/bin/sh\necho release 3 $1\n")?;
+    pass(&top)?;
+    expect(started()? == "release 3 x", "the next release starts")?;
+    ship(4, "#!/bin/sh\necho release 4 $1\n")?;
+    pass(&top)?;
+    pass(&top)?;
+    expect(started()? == "release 4 x", "one more release starts")?;
+    let kept = fs::read_dir(top.store().join("releases"))
+        .at("releases")?
+        .count();
+    expect(
+        kept == 2,
+        "the cleanup keeps the release in use and the one before it",
+    )?;
+    let state = State::of(&top)?;
+    expect(
+        state.faults.is_empty(),
+        &format!("no fault stands: {:?}", state.faults),
+    )?;
+    remove(&top)?;
+    expect(
+        started()? == "own x",
+        "the campaign starts its own program behind the removal",
+    )?;
+    expect(!top.path().exists(), "the removal leaves no directory")?;
+    expect(
+        me.metadata()
+            .is_ok_and(|m| m.permissions().mode() & 0o100 != 0),
+        "this program stands",
+    )?;
+    files::remove(dir)
+}

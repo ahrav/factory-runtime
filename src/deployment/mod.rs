@@ -1,6 +1,8 @@
 //! A subscription chooses a complete release. Only a trusted factory adapter
 //! can prove that the selected program performed all required operations.
 pub mod bundle;
+mod clean;
+mod start;
 
 use crate::update::{check_id, parse_rfc3339, replace, rfc3339, run, sync, Durable};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -11,11 +13,16 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+pub use clean::{clean, Cleaned};
+pub use start::{last_start, start, Start};
+
 const DEADLINE: Duration = Duration::from_secs(600);
 const PROBE: Duration = Duration::from_secs(45);
 const MAX_DOCUMENT: u64 = 64 * 1024;
 // Each clock takes about 35 bytes of the kit's one publication record.
 const MAX_CLOCKS: usize = 256;
+// A reason holds a check's last lines and stays far below a record's bound.
+const MAX_REASON: usize = 2048;
 
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -156,6 +163,17 @@ impl Release {
         Ok(self.contract == policy.contract && self.checks.is_superset(&policy.checks))
     }
 
+    fn misfit(&self, policy: &Policy) -> Option<String> {
+        if self.contract != policy.contract {
+            let (made, wants) = (&self.contract, &policy.contract);
+            return Some(format!(
+                "it is made for contract {made}, and the campaign has {wants}"
+            ));
+        }
+        let missing: Vec<_> = policy.checks.difference(&self.checks).cloned().collect();
+        (!missing.is_empty()).then(|| format!("it lacks the checks {}", missing.join(", ")))
+    }
+
     fn validate(&self, key: &Subscription, policy: &Policy) -> io::Result<()> {
         require(self.compatible(key, policy)?, "incompatible release")
     }
@@ -194,8 +212,36 @@ struct Selection {
     previous: Option<Release>,
     exercised: Option<Release>,
     failed: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    failure: Option<Failure>,
     #[serde(default)]
     used: Option<Usage>,
+}
+
+/// The last failed attempt at a release: when it began to fail, how often, and why.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Failure {
+    pub generation: u64,
+    pub since: String,
+    pub at: String,
+    pub attempts: u32,
+    pub why: String,
+}
+
+impl Selection {
+    fn fail(&mut self, generation: u64, why: &str) {
+        let now = rfc3339(SystemTime::now());
+        let earlier = self.failure.take().filter(|f| f.generation == generation);
+        let (since, attempts) = earlier.map_or((now.clone(), 0), |f| (f.since, f.attempts));
+        self.failed = Some(generation);
+        self.failure = Some(Failure {
+            generation,
+            since,
+            at: now,
+            attempts: attempts.saturating_add(1),
+            why: why.chars().take(MAX_REASON).collect(),
+        });
+    }
 }
 
 /// Read back by the campaign adapter from an ordinary operation.
@@ -225,7 +271,12 @@ pub struct Observation {
     pub exercised_checks: BTreeSet<String>,
     pub used: Option<Usage>,
     pub failed: Option<u64>,
+    #[serde(default)]
+    pub failure: Option<Failure>,
     pub incompatible: Option<u64>,
+    /// What the target lacks of the campaign's policy, where it does not fit.
+    #[serde(default)]
+    pub misfit: Option<String>,
     /// No release that passed its exercise fits the policy, so no job can start.
     pub paused: bool,
     /// The target has gone ten minutes without passing. Jobs keep the last release that passed.
@@ -546,6 +597,12 @@ fn publish_release(
     Ok(compatible)
 }
 
+/// The generation last delivered to the whole store.
+pub fn delivered(root: &Path, kit: &str) -> io::Result<Option<u64>> {
+    require(name(kit), "invalid kit name")?;
+    Ok(publications(root, kit)?.distributed.map(|r| r.generation))
+}
+
 /// Seal one build and publish to each local subscriber. Return failures per
 /// subscription so a bad policy cannot prevent other campaigns from updating.
 pub fn distribute(
@@ -637,7 +694,9 @@ fn report(
             .unwrap_or_default(),
         used: local.used.clone(),
         failed: local.failed,
+        failure: local.failure.clone(),
         incompatible,
+        misfit: target.release.misfit(policy),
         paused: !local.exercised.as_ref().map_or(Ok(false), fits)?,
         overdue: late && local.exercised.as_ref() != Some(&target.release),
         oldest: target.oldest.clone(),
@@ -718,6 +777,31 @@ pub fn resolve(root: &Path, key: &Subscription) -> io::Result<PathBuf> {
     Ok(pin(root, key)?.tree)
 }
 
+/// Restores the sealed tree of the release in use from the store's other copy where a byte or a
+/// mode of it has changed. Until then each start falls back to the campaign's own program.
+pub fn repair(root: &Path, key: &Subscription) -> io::Result<bool> {
+    let dir = key.dir(root)?;
+    let _writer = lock(&dir.join("installation.lock"))?;
+    let Some(release) = selection(&dir)?.exercised else {
+        return Ok(false);
+    };
+    let cache = root.join("releases");
+    let tree = cache.join(&release.digest);
+    if bundle::verify(&tree, &release.digest).is_ok() {
+        return Ok(false);
+    }
+    let source = root.join("registry").join(&key.kit).join(&release.digest);
+    if bundle::digest(&source)? != release.digest {
+        return Err(Error::other(
+            "both copies of the release in use have changed",
+        ));
+    }
+    if tree.symlink_metadata().is_ok() {
+        clean::set_aside(root, &tree)?;
+    }
+    bundle::prepare(&source, &cache, &release.digest).map(|_| true)
+}
+
 fn verify_selection(
     root: &Path,
     dir: &Path,
@@ -766,7 +850,7 @@ fn run_adapter<T: DeserializeOwned>(
         PROBE,
         (0o600, 0o700),
     )
-    .map_err(|_| Error::other(format!("kit {purpose} failed")))?;
+    .map_err(|error| Error::other(format!("kit {purpose} failed: {error}")))?;
     let proof = read(&evidence)?;
     bundle::verify(tree, &release.digest)?;
     sync(Durable::File {
@@ -830,7 +914,7 @@ pub fn reconcile(root: &Path, verify: &Path, key: &Subscription) -> io::Result<O
     if resumed && !release.compatible(key, &policy)? {
         // Policy changed while the exercise was interrupted. Roll back before
         // trying its successor.
-        local.failed = Some(release.generation);
+        local.fail(release.generation, "the policy changed during its exercise");
         local.active.clone_from(&local.exercised);
         local.activated_at = None;
         save(&path, &local)?;
@@ -852,12 +936,14 @@ pub fn reconcile(root: &Path, verify: &Path, key: &Subscription) -> io::Result<O
         return report(key, &policy, &target, &local);
     }
     let source = root.join("registry").join(&key.kit).join(&release.digest);
-    let tree = match bundle::prepare(&source, &cache, &release.digest) {
+    let prepared = bundle::prepare(&source, &cache, &release.digest)
+        .and_then(|tree| start::lease(root, &release.digest).map(|_| tree));
+    let tree = match prepared {
         Ok(tree) => tree,
         // Each pin checks the tree of a settled release itself, and its record holds.
         Err(error) if settled => return Err(error),
         Err(error) => {
-            local.failed = Some(release.generation);
+            local.fail(release.generation, &error.to_string());
             if resumed {
                 local.active.clone_from(&local.exercised);
                 local.activated_at = None;
@@ -882,7 +968,7 @@ pub fn reconcile(root: &Path, verify: &Path, key: &Subscription) -> io::Result<O
     if let Err(error) = exercise(&dir, &tree, verify, key, &release) {
         local.active.clone_from(&local.exercised);
         local.activated_at = None;
-        local.failed = Some(release.generation);
+        local.fail(release.generation, &error.to_string());
         save(&path, &local)?;
         return Err(error);
     }
@@ -890,6 +976,7 @@ pub fn reconcile(root: &Path, verify: &Path, key: &Subscription) -> io::Result<O
     local.exercised = Some(release);
     local.exercised_at = Some(rfc3339(SystemTime::now()));
     local.failed = None;
+    local.failure = None;
     save(&path, &local)?;
     inspect(root, key)
 }
