@@ -653,14 +653,18 @@ else
     # The base is the ref refs/remotes/origin/main itself. git show-ref --exists, of git 2.43 or
     # later, ends at 2 where no such ref stands, and the stage then takes the first parent; on any
     # other failure of that lookup, or of the read of the ref's id behind it, the command ends with
-    # git's own line. git merge-base ends at 1 with no line
+    # git's own line. An older git ends at 129 on the option, which it does not know, and tells
+    # no failed lookup from an absent ref: there a failed read of the id is an absent ref, as it
+    # was. git merge-base ends at 1 with no line
     # alone where the two commits have no common commit; on any other failure the command ends
     # with git's own line. The stage's line names the rule that gave the commit.
     by="the merge base of HEAD and refs/remotes/origin/main"
     ! git rev-parse --verify -q 'HEAD^{commit}' >/dev/null || {
-        base=$(git show-ref --exists refs/remotes/origin/main 2>"$scratch/base" &&
-            git show-ref --verify --hash refs/remotes/origin/main 2>"$scratch/base") ||
-            [ $? -eq 2 ] || fail "git show-ref failed: $(head -n 1 "$scratch/base")"
+        exists=0
+        git show-ref --exists refs/remotes/origin/main 2>"$scratch/base" || exists=$?
+        base=$(git show-ref --verify --hash refs/remotes/origin/main 2>>"$scratch/base") ||
+            [ "$exists" -eq 2 ] || [ "$exists" -eq 129 ] ||
+            fail "git show-ref failed: $(head -n 1 "$scratch/base")"
         [ -z "$base" ] || earlier=$(git merge-base HEAD "$base" 2>"$scratch/merge-base") ||
             { [ $? -eq 1 ] && [ ! -s "$scratch/merge-base" ]; } ||
             fail "git merge-base failed: $(head -n 1 "$scratch/merge-base")"
@@ -678,6 +682,15 @@ if [ -n "$earlier" ]; then
         fail "the program setpriv is not on the PATH, or refuses --pdeathsig"
     replay=$CACHE/replay
     step "the earlier build of $earlier, $by, beside HEAD"
+    # git archive obeys the clone's own attributes file, which can leave a path out of the tree
+    # and rewrite a file in it under the commit's id, and each git call that reads attributes
+    # opens it. So a file there that holds a byte, or that is no plain file, which an open can
+    # wait on, ends the stage ahead of those calls. git names the file, a linked work tree's too.
+    attributes=$(git rev-parse --git-path info/attributes) ||
+        fail "git names no attributes file of the clone"
+    [ ! -e "$attributes" ] || { [ -f "$attributes" ] && [ ! -s "$attributes" ]; } ||
+        fail "the clone's attributes file $attributes holds lines that git archive obeys, or is" \
+            "no plain file; no earlier tree is laid under it"
     # A tree that tracks a symbolic link can lead the build out of the commit, so none is built.
     link=$(git ls-tree -r "$earlier" | awk '$1 == "120000" && !n++ { sub(/^[^\t]*\t/, ""); print }') ||
         fail "git lists no tree of $earlier"
@@ -688,8 +701,9 @@ if [ -n "$earlier" ]; then
     # commit behind a + as its version, and the stage holds its copy to it, since a record vouches
     # for no program's bytes; of a commit ahead of that reading it cannot tell the program.
     named=1
-    git grep -q -F FACTORY_RUNTIME_COMMIT "$earlier" -- src || { [ $? -eq 1 ] && named=; } ||
-        fail "git grep failed on the source of $earlier"
+    git grep -q -F FACTORY_RUNTIME_COMMIT "$earlier" -- src 2>"$scratch/grep" ||
+        { [ $? -eq 1 ] && [ ! -s "$scratch/grep" ] && named=; } ||
+        fail "git grep failed on the source of $earlier: $(head -n 1 "$scratch/grep")"
     [ -n "$named" ] || step "the source of $earlier names no commit to its program, so the stage" \
         "cannot tell that program from another commit's"
     # The record of a build: the words of a tree whose paths the stage compared, which no record of
@@ -706,16 +720,17 @@ if [ -n "$earlier" ]; then
     host=$("$RUSTC" -vV 2>/dev/null | sed -n 's/^host: //p') &&
         [[ $host =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] ||
         fail "the compiler names no host in the output of $RUSTC -vV"
-    # The record ends with a digest of the settings that cargo reads for the build's units from the
-    # caller's environment: the compiler's flags under each of their four names, and each
-    # variable of a profile, an unset one apart from an empty one. Cargo's configuration files
-    # are no part of it.
-    flags=CARGO_TARGET_${host^^}_RUSTFLAGS
-    settings=$(for name in RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS \
-        "${flags//[-.]/_}" "${!CARGO_PROFILE_@}"; do
+    # The record ends with the compiler's host and a digest of the settings that cargo reads for
+    # the build's units from the caller's environment: the compiler's flags under each of their
+    # four names, and each variable of a profile, an unset one apart from an empty one. Cargo's
+    # configuration files are no part of it. The host's name becomes the fourth name's under the
+    # C locale, since another locale's capitals of its letters can be other letters.
+    flags=CARGO_TARGET_$(LC_ALL=C tr 'a-z.-' 'A-Z__' <<<"$host")_RUSTFLAGS
+    settings=$(for name in RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS "$flags" \
+        "${!CARGO_PROFILE_@}"; do
         [ -z "${!name+set}" ] || printf '%s=%s\0' "$name" "${!name}"
     done | LC_ALL=C sort -z | sha256sum) || fail "the build's settings gave no digest"
-    record+=" settings ${settings%% *}"
+    record+=" $host settings ${settings%% *}"
     mkdir -p -- "$CACHE"
     # Each entry of the stage is its own plain directory or file and no link; on any other the
     # command ends with a line that names it, ahead of an open that could wait.
@@ -749,21 +764,20 @@ if [ -n "$earlier" ]; then
     program=$replay/target/$host/debug/factory-runtime
     # The stage's own copy of the program, which a later run keeps; cargo's output is a cache alone.
     kept=$replay/factory-runtime
+    # names tells whether the stage's copy ends at 0 on the call for its version and prints the
+    # earlier commit behind a + there, where the commit's source names it. The copy runs as a job
+    # of the command's, tied to its shell, so that an interrupt stops one that does not return.
     names() {
-        [ -z "$named" ] || [[ $("$kept" --version 2>/dev/null {lock}>&-) == *"+$earlier" ]]
+        local said
+        [ -n "$named" ] || return 0
+        run "${tied[@]}" "$kept" --version >"$scratch/earlier-version" {lock}>&- &&
+            said=$(<"$scratch/earlier-version") && [[ $said == *"+$earlier" ]]
     }
     built_at=$(now)
     if cmp -s -- "$replay/id" - <<<"$record" && [ -f "$kept" ] && [ ! -L "$kept" ] &&
         [ -x "$kept" ] && names; then
         step "the earlier build of $earlier is kept"
     else
-        # git archive obeys the clone's own attributes file, which can leave a path out of the tree
-        # and rewrite a file in it under the commit's id, so a file that holds a byte there ends
-        # the command ahead of every removal. git names the file, a linked work tree's as well.
-        attributes=$(git rev-parse --git-path info/attributes {lock}>&-) ||
-            fail "git names no attributes file of the clone"
-        [ ! -s "$attributes" ] || fail "the clone's attributes file $attributes holds lines that" \
-            "git archive obeys; the earlier tree is not laid under them"
         # The list of mounts is read for the whole of $replay ahead of any removal, so a file
         # system mounted at it or below it, at its target directory as well, loses no entry.
         unmounted "$replay" </proc/self/mountinfo ||
@@ -813,7 +827,8 @@ if [ -n "$earlier" ]; then
         cp --preserve=mode -- "$program" "$partial"
         mv -T -- "$partial" "$kept"
         partial=
-        names || fail "the earlier build of $earlier failed: its program does not name that commit"
+        names || fail "the earlier build of $earlier failed: its program does not print that commit" \
+            "as its version and end at 0"
         printf '%s\n' "$record" >"$replay/id"
         step "the earlier build of $earlier took $(($(now) - built_at))s"
     fi

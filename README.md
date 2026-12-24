@@ -1924,8 +1924,9 @@ uses:
   took 79 seconds with the dependencies on an arm64 host, and more where commits of other
   dependencies were built there. A build behind a changed commit rebuilds the package alone (16
   seconds), and the dependencies where they changed (24 seconds where one dependency's features
-  did); one of the same commit, machine, compiler and settings is kept, where the stage recorded
-  it behind its compare of the laid tree's paths. The settings are the caller's `RUSTFLAGS`,
+  did); one of the same commit, machine, compiler, compiler's host and settings is kept, where
+  the stage recorded it behind its compare of the laid tree's paths and its copy of the program
+  still names that commit as its version. The settings are the caller's `RUSTFLAGS`,
   `CARGO_ENCODED_RUSTFLAGS`, `CARGO_BUILD_RUSTFLAGS`, the variable of that name for the
   compiler's host (`CARGO_TARGET_<host>_RUSTFLAGS`) and each `CARGO_PROFILE_*` variable, so a
   run under another value of one of them builds anew; cargo's configuration files are no part
@@ -1934,7 +1935,8 @@ uses:
   `refs/remotes/origin/main` where it is not HEAD, else `HEAD^1`; empty reads as unset. A value
   that names no commit fails the command, and so does a lookup of that ref that fails for
   another reason than an absent ref, which `git show-ref --exists` of git 2.43 or later tells
-  apart; the stage's line names which of the three gave the commit.
+  apart, where an older git reads each failed lookup as an absent ref; the stage's line names
+  which of the three gave the commit.
 
 It and `./bench.sh` read no `CDPATH`, no `TAR_OPTIONS` and no variable of the caller's
 environment that names a repository to git, as `GIT_DIR`, and archive a commit by no attributes

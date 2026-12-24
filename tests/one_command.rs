@@ -139,11 +139,11 @@ on_the_stack() {
 }
 case "$name $*" in
 "rustc --version")
-    # The pin's channel, and in the case compiler another build of it.
+    # The pin's channel, and in the case compiler another build of it; in the case two-lines a
+    # second line stands behind it, as of a caller's own wrapper, in the one write.
     [ "$STAND_IN_CASE" != compiler ] || build=" 2"
-    echo "rustc $(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml) (stand-in${build-})"
-    # In the case two-lines a second line stands behind it, as of a caller's own wrapper.
-    [ "$STAND_IN_CASE" != two-lines ] || echo "a second line"
+    [ "$STAND_IN_CASE" != two-lines ] || second=$'\n'"a second line"
+    echo "rustc $(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml) (stand-in${build-})${second-}"
     ;;
 "rustc -vV")
     # The long version as rustc prints it; in the case hostless it names no host.
@@ -232,17 +232,21 @@ case "$name $*" in
     target=$target${triple:+/$triple}/debug
     [ "$command" = build ] || { rm -f "$target/deps/factory-runtime"; exit; }
     # The program's first line prints the commit that the build named, behind a +, as its version: a
-    # commit of fives names none, and in the case built-other the build names another commit.
+    # commit of fives names none, in the case built-other the build names another commit, and in
+    # the case failing-built the program ends above 0 behind its line.
     case $(cat "$tree/commit") in 0000*) exit 101 ;; 5555*) unset FACTORY_RUNTIME_COMMIT ;; esac
     [ "$STAND_IN_CASE" != built-other ] || FACTORY_RUNTIME_COMMIT=${FACTORY_RUNTIME_COMMIT//1/2}
+    [ "$STAND_IN_CASE" != failing-built ] || ends=" 1"
     [ ! -e "$tree/kept" ] ||
         echo "kept holds $(od -An -tx1 "$tree/kept" | tr -d ' \n')" >>"$STAND_IN_WORLD/calls"
     [ -e "$target/deps/factory-runtime" ] &&
         [ -z "$(find "$tree" -type f -newer "$target/deps/factory-runtime" | head -n 1)" ] ||
-        { mkdir -p "$target/deps" && { echo "echo ${FACTORY_RUNTIME_COMMIT:++$FACTORY_RUNTIME_COMMIT}; exit"
+        { mkdir -p "$target/deps" && { echo "echo ${FACTORY_RUNTIME_COMMIT:++$FACTORY_RUNTIME_COMMIT}; exit${ends-}"
             ls "$tree"; } >"$target/deps/factory-runtime"; }
     cp "$target/deps/factory-runtime" "$target/factory-runtime" && chmod +x "$target/factory-runtime"
-    # In the case link-built the build leaves a link to its program at the program's path.
+    # In the case link-built the build leaves a link to its program at the program's path, and in
+    # the case plain-built a program with no execute bit.
+    [ "$STAND_IN_CASE" != plain-built ] || chmod -x "$target/factory-runtime"
     [ "$STAND_IN_CASE" != link-built ] ||
         { mv "$target/factory-runtime" "$target/real" && ln -s real "$target/factory-runtime"; }
     ;;
@@ -340,8 +344,10 @@ case "$name $*" in
     # The source of a commit that a line older names holds no word of the variable.
     "grep -q") ! grep -qx "older $5" "$STAND_IN_WORLD/commits" ;;
     "show-ref --exists")
-        # In the case lookup the lookup fails, as git's does on a ref whose file holds no id.
+        # In the case lookup the lookup fails, as git's does on a ref whose file holds no id, and
+        # in the case old-git the option is none of git's, as ahead of git 2.43.
         [ "$STAND_IN_CASE" != lookup ] || { echo "error: a failed lookup" >&2; exit 1; }
+        [ "$STAND_IN_CASE" != old-git ] || { echo "error: unknown option" >&2; exit 129; }
         awk -v r="$3" '$1 == r { f = 1 } END { exit f ? 0 : 2 }' "$STAND_IN_WORLD/commits" ;;
     "show-ref --verify") awk -v r="$4" '$1 == r { print $2; f = 1 } END { exit !f }' "$STAND_IN_WORLD/commits" ;;
     "merge-base HEAD") awk -v b="$3" 'BEGIN { s = 1 }
@@ -1007,7 +1013,8 @@ impl World {
 }
 
 /// The record of a build of `commit` in `world`: the commit, the machine, the version line of
-/// the stand-in compiler, which names the pin's channel, the words of the paths' compare, and the
+/// the stand-in compiler, which names the pin's channel, the words of the paths' compare, the
+/// stand-in compiler's host, and the
 /// digest of no settings, the SHA-256 of no byte, since `start` hands a world none of them.
 fn record(world: &World, commit: &str) -> String {
     let pin = fs::read_to_string(world.dir.join("tree/rust-toolchain.toml")).expect("the pin");
@@ -1017,7 +1024,7 @@ fn record(world: &World, commit: &str) -> String {
         .and_then(|s| s.split('"').next());
     let (channel, arch) = (channel.expect("a channel"), std::env::consts::ARCH);
     let none = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
-    format!("paths compared: {commit} {arch} rustc {channel} (stand-in) settings {none}\n")
+    format!("paths compared: {commit} {arch} rustc {channel} (stand-in) {HOST} settings {none}\n")
 }
 
 /// Takes `port` on the loopback address for a case. Another run of these tests can hold the one
@@ -1154,7 +1161,8 @@ fn lay(world: &mut World, case: &str) {
             fs::create_dir(&world.archive).expect("a directory at the cache's entry");
         }
         "dot-git" => fs::create_dir(world.dir.join("tree/.git")).expect("a .git"),
-        "hostless" | "two-lines" | "built-other" | "link-built" | "lookup" | "attributes" => {
+        "hostless" | "two-lines" | "built-other" | "failing-built" | "link-built"
+        | "plain-built" | "lookup" | "attributes" => {
             let commits = format!("HEAD^1 {FIRST_PARENT}\nHEAD {OTHER}\n");
             fs::write(world.dir.join("commits"), commits).expect("the commits");
             if case == "attributes" {
@@ -1568,22 +1576,31 @@ fn the_tests_get_a_copy_of_the_program_built_from_the_named_commit() {
     let rebuilt = line(&output).is_some_and(|l| l.starts_with(&took));
     assert!(rebuilt, "{output}");
     assert_eq!(handed(&calls), ours, "{output}");
-    // The record holds the caller's settings: a run under a RUSTFLAGS builds anew, and the next
-    // run under the same value keeps that build.
-    world.vars.push(("RUSTFLAGS", "-C opt-level=1".into()));
-    for word in ["took ", "is kept"] {
+    // The record holds the caller's settings by their values: a run under a RUSTFLAGS builds
+    // anew, the next run under the same value keeps that build, and one under another value
+    // builds anew.
+    for (flags, word) in [("-C x", "took "), ("-C x", "is kept"), ("-C y", "took ")] {
+        world.vars.retain(|(name, _)| *name != "RUSTFLAGS");
+        world.vars.push(("RUSTFLAGS", flags.into()));
         let (_, output, _) = world.next("built");
         let start = format!("the earlier build of {FIRST_PARENT} {word}");
         let stage = line(&output).is_some_and(|l| l.starts_with(&start));
-        assert!(stage, "under a RUSTFLAGS, {word}: {output}");
+        assert!(stage, "under the RUSTFLAGS {flags}, {word}: {output}");
     }
     // Where refs/remotes/origin/main resolves, the default is HEAD's merge base with it, unless
-    // that is HEAD; the stage names a pair of equal source.
+    // that is HEAD; the stage names a pair of equal source. The ref's own commit is another than
+    // the merge base, and a git older than 2.43, which knows no `show-ref --exists`, reads the ref
+    // by its id alone.
     let commits = format!("HEAD^1 {FIRST_PARENT}\nmerge-base {OTHER}\nequal {OTHER}\n");
-    let commits = format!("{commits}refs/remotes/origin/main {OTHER}\n");
-    for (head, built) in [(FIRST_PARENT, OTHER), (OTHER, FIRST_PARENT)] {
+    let commits = format!("{commits}refs/remotes/origin/main {OLDER}\n");
+    let heads = [
+        (FIRST_PARENT, OTHER),
+        (OTHER, FIRST_PARENT),
+        (FIRST_PARENT, OTHER),
+    ];
+    for (case, (head, built)) in ["built", "built", "old-git"].into_iter().zip(heads) {
         fs::write(world.dir.join("commits"), format!("{commits}HEAD {head}\n")).expect("commits");
-        let (status, output, calls) = world.next("built");
+        let (status, output, calls) = world.next(case);
         let words = format!("commit of-{built}");
         assert_eq!((status, handed(&calls)), (Some(0), Some(words)), "{output}");
         let by_base = ", the merge base of HEAD and refs/remotes/origin/main, beside HEAD";
@@ -1818,10 +1835,12 @@ fn each_failing_step_ends_above_0_with_its_line_last_and_leaves_nothing() {
         ("host-debug-link", 1, "/cache/replay/target/HOST/debug is a symbolic link or no plain directory; it is left as it stands", false, 3),
         ("hostless", 1, "the compiler names no host in the output of rustc -vV", false, 1),
         ("two-lines", 1, "the compiler's version is not one line in the output of rustc --version", false, 1),
-        ("built-other", 1, "failed: its program does not name that commit", false, 3),
+        ("built-other", 1, "failed: its program does not print that commit as its version and end at 0", false, 3),
+        ("failing-built", 1, "failed: its program does not print that commit as its version and end at 0", false, 3),
         ("link-built", 1, "failed: its program factory-runtime was not built", false, 3),
+        ("plain-built", 1, "failed: its program factory-runtime was not built", false, 3),
         ("lookup", 1, "git show-ref failed: error: a failed lookup", false, 1),
-        ("attributes", 1, "/attributes holds lines that git archive obeys; the earlier tree is not laid under them", false, 3),
+        ("attributes", 1, "/attributes holds lines that git archive obeys, or is no plain file; no earlier tree is laid under it", false, 1),
     ];
     for (case, status, line, started, cached) in cases {
         let run = run(case, false);
@@ -2424,13 +2443,13 @@ fn the_earlier_tree_is_laid_by_nothing_of_the_callers_git_configuration() {
     let whole = handed.is_some_and(|line| line.ends_with(": commit kept"));
     assert!(whole, "{calls}");
     assert!(calls.contains("kept holds 61206c696e650a\n"), "{calls}");
-    fs::remove_dir_all(home.join("cache/replay")).expect("the kept build goes");
     fs::create_dir_all(tree.join(".git/info")).expect("the clone's directory");
     fs::write(tree.join(".git/info/attributes"), "\"\\n\" export-ignore\n").expect("its file");
     let (status, output, calls) = world.next("configuration");
     let named = " .git/info/attributes holds lines that git archive obeys";
     assert!(status == Some(1) && output.contains(named), "{output}");
-    assert!(!calls.contains("cargo clean "), "{calls}");
+    let kept = home.join("cache/replay/id").exists() && !calls.contains("cargo clean ");
+    assert!(kept, "the kept build went: {calls}");
     let own = tree.join(".git/info/attributes");
     fs::rename(own, tree.join(".gitattributes")).expect("the commit's own file");
     git(&["add", ".gitattributes"]);
