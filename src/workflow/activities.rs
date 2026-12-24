@@ -787,7 +787,8 @@ fn staged(
     }
     let stood = deepest_standing(request.beside());
     match ridden(bound, limit, |left| {
-        if result_stands(request).map_err(RunError::Io)? {
+        let entry = result_stands(request).map_err(|e| RunError::Io(named(request.result(), e)));
+        if entry? {
             return Ok(Err(late(RESULT_STOOD)));
         }
         match stage_directory(request, stage).map_err(RunError::Io)? {
@@ -1037,13 +1038,16 @@ fn stage_directory(
     let runs = request.runs();
     let dir = runs.join(stage);
     for each in [runs.parent().unwrap_or(&runs), &runs, &dir] {
-        let named =
-            |e: std::io::Error| std::io::Error::new(e.kind(), format!("{}: {e}", each.display()));
-        if let Some(link) = link_at(each).map_err(named)? {
+        if let Some(link) = link_at(each).map_err(|e| named(each, e))? {
             return Ok(Err(link));
         }
     }
     Ok(Ok(dir))
+}
+
+/// The system's `error` of a look at `path`, of its kind, with the path ahead of its words.
+fn named(path: &Path, error: std::io::Error) -> std::io::Error {
+    std::io::Error::new(error.kind(), format!("{}: {error}", path.display()))
 }
 
 /// The activity reports a non-retryable failure if `holds` beside the result is a link.
