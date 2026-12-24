@@ -474,7 +474,11 @@ beside the result, under any name, as one whose runs stand, since an earlier upd
 of that id would else have an owner answer for another change, and, as for `assignments` and
 `runs`, a result named `holds` or a target under `holds/`, and a result in a directory named
 `holds`, whose path is the hold of a result in the directory above, each name in any ASCII letter
-case; the contract's part 2 says which spellings that check does not tell. A more distant directory
+case; the contract's part 2 says which spellings that check does not tell. The worker checks the
+target once more ahead of each start of the applier or the verifier, behind the making of that
+attempt's directory, which can turn a link in the target into a way into `runs`: a target refused
+there starts no script, the attempt fails with its directory left empty, and the update ends with
+no result. A more distant directory
 named `holds` does not itself cause refusal; if it is a runtime hold tree, a deeper result's
 directory can block another result's hold. Of two requests that pass these
 looks at one moment the link decides: the other's activities end at once, its update fails, and

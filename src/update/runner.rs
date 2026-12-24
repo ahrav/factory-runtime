@@ -20,7 +20,7 @@ use rustix::io::Errno;
 use rustix::process::{kill_process_group, waitid, Pid, Signal, WaitId, WaitIdOptions};
 
 use super::format::shown;
-use super::usable;
+use super::{usable, FormatError};
 use crate::connection::{ADDRESS_VAR, NAMESPACE_VAR};
 use crate::lines::working_directory;
 
@@ -251,12 +251,26 @@ pub fn run<S: AsRef<OsStr>>(
     limit: Duration,
     modes: (u32, u32),
 ) -> Result<PathBuf, RunError> {
-    run_numbered(command, instruction, dir, limit, modes, &mut None)
+    let ran = run_numbered(
+        command,
+        instruction,
+        dir,
+        limit,
+        modes,
+        &mut None,
+        || Ok(()),
+    )?;
+    Ok(ran.expect("no check refuses"))
 }
 
 /// [`run`], which leaves in `stands` the number of its attempt where the attempt's directory
 /// stands behind it, and what `stands` held where the run left none: so over the makings of one
 /// caller's attempt it names the last whose directory stands.
+///
+/// It calls `check` once, behind the making of the attempt's directory and ahead of its files and
+/// of the command's start, so `check` reads the paths as that making leaves them. What `check`
+/// refuses starts no command and is handed on as it is, with the directory standing and nothing in
+/// it; a system error that `check` met is a making refused, as [`RunError::Io`] says.
 pub(crate) fn run_numbered<S: AsRef<OsStr>>(
     command: &[S],
     instruction: &str,
@@ -264,7 +278,8 @@ pub(crate) fn run_numbered<S: AsRef<OsStr>>(
     limit: Duration,
     (files, dirs): (u32, u32),
     stands: &mut Option<u64>,
-) -> Result<PathBuf, RunError> {
+    check: impl FnOnce() -> Result<(), FormatError>,
+) -> Result<Result<PathBuf, FormatError>, RunError> {
     let (program, words) = command.split_first().ok_or_else(|| {
         RunError::Unstartable(io::Error::new(
             ErrorKind::InvalidInput,
@@ -294,6 +309,14 @@ pub(crate) fn run_numbered<S: AsRef<OsStr>>(
         unmade(made);
         RunError::Io(error)
     };
+    match check() {
+        Ok(()) => {}
+        Err(FormatError::Io { path, source }) => {
+            let named = format!("{}: {source}", path.display());
+            return Err(refused(&[], io::Error::new(source.kind(), named)));
+        }
+        Err(refusal) => return Ok(Err(refusal)),
+    }
     let mut new = File::options();
     new.write(true).create_new(true).mode(files);
     let mut written = new
@@ -349,7 +372,7 @@ pub(crate) fn run_numbered<S: AsRef<OsStr>>(
     }
     let evidence_written = (stopped.is_ok() || !status.success()) && holds_text(&evidence);
     if status.success() && evidence_written {
-        Ok(evidence)
+        Ok(Ok(evidence))
     } else {
         Err(RunError::Failed(Failure {
             status,
