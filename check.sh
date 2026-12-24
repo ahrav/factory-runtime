@@ -23,6 +23,10 @@ unset "${!STACK_@}" "${!PG@}" "${!SQL_@}" "${!TEMPORAL_@}" FACTORY_RUNTIME_REPLA
 # file or a graft file of the caller's changes no history git reads.
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_COMMON_DIR GIT_SHALLOW_FILE \
     GIT_GRAFT_FILE
+# A CDPATH of the caller's would lead a cd by a relative word, as the one into the tree where
+# the command is called by a relative path, into a directory of that name under one of its
+# parts.
+unset CDPATH
 
 # The pins. docs/VERSIONS.md names each one; the toolchain's pin is in rust-toolchain.toml and the
 # SDK's in Cargo.lock.

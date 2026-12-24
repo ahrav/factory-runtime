@@ -11,6 +11,10 @@
 set -euo pipefail
 # A caller's options of tar would filter what is laid and what it is compared with alike.
 unset TAR_OPTIONS
+# A CDPATH of the caller's would lead the cd into the script's directory, by a relative word
+# where the script is called by a relative path, into a directory of that name under one of
+# its parts, whose check.sh would then run.
+unset CDPATH
 # Replacement refs are off, as in ./check.sh, so git archives the commit that the report names.
 export GIT_NO_REPLACE_OBJECTS=1
 
