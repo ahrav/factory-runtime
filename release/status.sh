@@ -56,11 +56,11 @@ case $version in
 esac
 is_id() { case $1 in *[!0-9a-f]*) false ;; *) [ ${#1} -eq 40 ] ;; esac; }
 is_id "$commit" || why "the commit is its full id of 40 lower-case hex digits, and not $commit"
-# Where no ref has a full name, git takes the name for the end of another ref's.
-standing() { git show-ref --verify --quiet "$1" 2>/dev/null; }
+# The id that the ref of this full name holds; by the name git could read a ref that ends in it.
+held() { git show-ref --verify --hash "$1" 2>/dev/null; }
 # By git's rules a tag or a local branch of a short name would stand for the branch as fetched.
 case $ref in refs/*) ;; *) ref=refs/remotes/$ref ;; esac
-standing "$ref" && view=$(git rev-parse --verify --quiet "$ref^{commit}" 2>/dev/null) ||
+view=$(held "$ref") && view=$(git rev-parse --verify --quiet "$view^{commit}" 2>/dev/null) ||
     why "no commit stands at $ref in this directory's repository"
 # A shallow clone's history ends at the commits that were fetched, and the commit at its end would
 # read as the landing of each file that an earlier one changed. Git older than 2.15 prints the
@@ -194,8 +194,8 @@ committed "the view, $view" "$view"
 printf '%s\n' "view: $view, the commit at $ref, committed $instant"
 
 # Is this the release I pinned.
-if standing "refs/tags/v$version" &&
-    tagged=$(git rev-parse --verify --quiet "refs/tags/v$version^{tag}^{commit}" 2>/dev/null); then
+if tagged=$(held "refs/tags/v$version") &&
+    tagged=$(git rev-parse --verify --quiet "$tagged^{tag}^{commit}" 2>/dev/null); then
     if [ "$tagged" = "$commit" ]; then
         echo "release: the tag v$version names the pinned commit $commit"
     else

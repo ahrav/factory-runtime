@@ -180,6 +180,31 @@ impl World {
         printed
     }
 
+    /// Runs the reader's check of the pin and its local checks under `sh`, with a `program` ahead of
+    /// the host's that runs `answer` at each call whose words hold `asked` and is the host's for each
+    /// other, and behind an `answer` that ends no call. Returns its status and its two streams.
+    fn answering(&self, program: &str, asked: &str, answer: &str) -> (Option<i32>, String, String) {
+        use std::os::unix::fs::PermissionsExt;
+        let programs = TempDir::new();
+        let file = programs.path().join(program);
+        let text = format!(
+            "#!/bin/sh\nPATH=${{PATH#*:}}\ncase $* in *'{asked}'*) {answer} ;; esac\n\
+             exec {program} \"$@\"\n"
+        );
+        fs::write(&file, text).expect("the program is written");
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).expect("it may run");
+        let dirs = std::env::var("PATH").expect("a PATH stands");
+        let output = command("sh", self.dir.path())
+            .env("PATH", format!("{}:{dirs}", programs.path().display()))
+            .arg(tree().join("release/status.sh"))
+            .args(["0.1.0", &self.pin, "local checks"])
+            .output()
+            .expect("the shell runs");
+        let text = |bytes| String::from_utf8(bytes).expect("the check prints UTF-8");
+        let (printed, said) = (text(output.stdout), text(output.stderr));
+        (output.status.code(), printed, said)
+    }
+
     /// Holds the check's status and its last line for the pin and `kinds`, nothing on its standard
     /// error and the repository's directory unchanged, where `case` names what the case planted.
     /// The last line names the word of each line `fault:` once, in the order of their first print,
@@ -826,7 +851,6 @@ fn a_record_that_states_a_failed_command_reads_failed_for_its_kind() {
 /// question back. By hand: the first call reads `missing`, and each other one runs no check.
 #[test]
 fn a_read_that_fails_does_not_read_current() {
-    use std::os::unix::fs::PermissionsExt;
     let world = World::new();
     let shallow =
         "status.sh: git does not say whether this clone is shallow, and git from 2.15 on \
@@ -838,27 +862,41 @@ fn a_read_that_fails_does_not_read_current() {
         ("git", "is-shallow", "exit", 2, None, shallow),
         ("git", "is-shallow", "echo false; exit 1", 2, None, shallow),
     ] {
-        // The program answers the one call that holds `asked`, and is the host's for each other.
-        let programs = TempDir::new();
-        let file = programs.path().join(program);
-        let text = format!(
-            "#!/bin/sh\ncase $* in *'{asked}'*) {answer} ;; esac\n\
-             PATH=${{PATH#*:}}\nexec {program} \"$@\"\n"
-        );
-        fs::write(&file, text).expect("the program is written");
-        fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).expect("it may run");
-        let dirs = std::env::var("PATH").expect("a PATH stands");
-        let output = command("sh", world.dir.path())
-            .env("PATH", format!("{}:{dirs}", programs.path().display()))
-            .arg(tree().join("release/status.sh"))
-            .args(["0.1.0", &world.pin, "local checks"])
-            .output()
-            .expect("the shell runs");
-        let text = |bytes| String::from_utf8(bytes).expect("the check prints UTF-8");
-        let (printed, said) = (text(output.stdout), text(output.stderr));
-        let found = (output.status.code(), printed.lines().last(), said.as_str());
+        let (code, printed, said) = world.answering(program, asked, answer);
+        let found = (code, printed.lines().last(), said.as_str());
         assert_eq!(found, (Some(status), last, errors), "{program}: {answer}");
     }
+}
+
+/// Another process deletes each ref of the clone right behind the check's look at it, where a tag
+/// that ends in the ref's full name stands at another commit: `main` as fetched at the table's
+/// landing, whose tag stands ahead of the table, and the release's tag at the pin, whose tag stands
+/// at `main`. By hand: the check reads the two commits that it found, and reads `current`. One that
+/// looks a ref up again reads the tag of that ending, and no table or another release.
+#[test]
+fn a_ref_deleted_behind_its_one_look_is_read_as_it_was_found() {
+    let world = World::new();
+    let main = "refs/remotes/origin/main";
+    let view = world.git(ANYONE, &["rev-parse", main]);
+    world.git(ANYONE, &["tag", main, "HEAD~1"]);
+    let tag = ["tag", "-a", "refs/tags/v0.1.0", "-m", "v0.1.0", &view];
+    world.git(ANYONE, &tag);
+    let deletes =
+        "git \"$@\"; found=$?; for ref; do :; done; git update-ref -d \"$ref\"; exit $found";
+    let (status, printed, said) = world.answering("git", "show-ref", deletes);
+    assert_eq!((status, said.as_str()), (Some(0), ""), "{printed}");
+    assert!(printed.starts_with(&format!("view: {view}, ")), "{printed}");
+    assert_eq!(printed.lines().last(), Some(world.current().as_str()));
+    let left = world.git(
+        ANYONE,
+        &[
+            "for-each-ref",
+            "--format=%(refname)",
+            main,
+            "refs/tags/v0.1.0",
+        ],
+    );
+    assert_eq!(left, "", "the two refs are deleted");
 }
 
 /// A clone that lacks one object of its history: the check ends at status 2 at the first instant
