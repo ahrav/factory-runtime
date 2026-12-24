@@ -1,17 +1,19 @@
 //! A worker whose polls for activities the server refuses and then takes again. The activities'
 //! worker rides a refused poll out, so its run does not fail, and it runs what waits once its
-//! polls are taken again. The relay and the holds of `failed_room.rs` serve here; the made delays
-//! are its [`REFUSED`] and the constants below.
+//! polls are taken again. The relay and the holds of `failed_room.rs` serve here, whose fourth
+//! case holds the same of a worker that no update waits on; the made delays are that case's
+//! [`REFUSED`] and the constants below.
 
 use super::failed_room::{hold, of, relay, relayed, turn, REFUSED};
+use super::record::read_out;
 use super::signals::attempt;
 use super::*;
 use temporalio_client::WorkflowTerminateOptions;
 
-/// How many updates the case of the waiting applications has wait at their application.
+/// How many updates the first case has wait at their application.
 const ASKED: usize = 4;
 
-/// How long that case gives its updates to end once the polls are taken again: the client
+/// How long the first case gives its updates to end once the polls are taken again: the client
 /// library's 10 seconds between two tries of a poll, a fifth more by its spread, and 58 for the
 /// applications, the reads and the replies.
 const ENDED: Duration = Duration::from_secs(70);
@@ -58,7 +60,7 @@ async fn a_failed_worker_of_the_activities_takes_no_attempt_once_its_polls_are_t
     let case = Case::without_worker(Some(&request(id, 100, 200)), None).await;
     let held = turn(&case, "ada");
     let (address, cut, heal) = relay();
-    let worker = relayed(&case, "worker", address);
+    let worker = relayed(&case, "worker", address, "sh apply.sh");
     let until = Instant::now() + Duration::from_secs(40);
     let asked: Vec<String> = (0..ASKED).map(|n| format!("{id}-asked-{n}")).collect();
     for asked in &asked {
@@ -116,5 +118,137 @@ async fn a_failed_worker_of_the_activities_takes_no_attempt_once_its_polls_are_t
         case.log("worker")
     );
     drop(held);
+    serves_and_stops(&case, worker, "worker").await;
+}
+
+/// A made applier: an application, whose instruction states a change, records its start and
+/// waits for the file `go-apply`, 50 seconds at most, ahead of the shipped applier; an install
+/// runs at once.
+const GATED_APPLIER: &str = "#!/bin/sh
+n=0
+if grep -q '^- change: ' \"$1\"; then
+    echo started >> applications.log
+    while [ ! -e go-apply ] && [ $n -lt 500 ]; do sleep 0.1; n=$((n + 1)); done
+fi
+exec sh apply.sh \"$@\"
+";
+
+/// How long behind the cut of the link the second case lets the held applier go.
+const LET_GO: Duration = Duration::from_secs(8);
+
+/// The link of the activities' worker is cut over an open application, and the update is not
+/// lost. The case holds the application's applier; a relay ends the connection of the activities'
+/// worker and refuses each call on it. 8 seconds behind the cut the applier goes on and changes
+/// the target; the worker's report of it is refused, and the engine ends the attempt at its
+/// heartbeat timeout, so the read that decides waits for a poll. 80 seconds behind the cut the
+/// relay hands the connection on again: the worker itself reads the target and carries the update
+/// to `completed`, the change made once by one applier, and `request` ends at status 0. The
+/// worker still runs, has said no line of a failed run, and ends at status 0 at a SIGTERM.
+/// Rejects a worker whose run of the activities fails over the refused polls: no code of it runs
+/// the read once the server takes its polls again, and the update stays open with no second
+/// worker.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_cut_link_of_the_activities_over_an_open_application_loses_no_update() {
+    let id = "cut-link";
+    let case = Case::without_worker(Some(&request(id, 100, 200)), Some(GATED_APPLIER)).await;
+    let (address, cut, heal) = relay();
+    let worker = relayed(&case, "worker", address, "sh made-apply.sh");
+    let (mut request, started, _) = case.request();
+    let until = started + Duration::from_secs(60);
+    case.wait_for(&format!("assignments/ada/{id}.md"), until)
+        .await;
+    assert!(case.answer(id, "ada", until).await.success());
+    case.wait_for("applications.log", until).await;
+    cut();
+    let refused = Instant::now();
+    tokio::time::sleep(LET_GO).await;
+    case.dir.write("go-apply", "");
+    tokio::time::sleep((refused + REFUSED).saturating_duration_since(Instant::now())).await;
+    heal();
+
+    let status = request.wait(started + Duration::from_secs(215)).await;
+    println!("{id}: the worker said: {}", case.log("worker"));
+    println!(
+        "{id}: request ended with {status} and said: {}",
+        case.log("request")
+    );
+    let result = UpdateResult::read(&case.path("result.json")).ok();
+    let outcome = result.as_ref().map(|result| &result.outcome);
+    assert_eq!(outcome, Some(&Outcome::Completed), "{result:?}");
+    assert_eq!(status.code(), Some(0));
+    assert_eq!(case.dashboard(), format!("{DASHBOARD}{}\n", line(id)));
+    let appliers = fs::read_to_string(case.path("applications.log")).unwrap_or_default();
+    assert_eq!(appliers, "started\n");
+    serves_and_stops(&case, worker, "worker").await;
+}
+
+/// A transfer beside refused polls of the activities' worker, whose rooms serve on: the rooms
+/// take the transfer, so `transfer` ends at status 0 and the record reads the duty as moving, and
+/// the version's install waits for a poll. Until one takes it, the duty has no holder whose
+/// answer counts: the owner's and the new holder's are refused. Once the relay hands the
+/// connection on again, the worker itself installs the version, lays the new holder's instruction
+/// and completes the update by that holder's answer; it still runs, has said no line of a failed
+/// run, and ends at status 0 at a SIGTERM. Rejects a worker whose run of the activities fails
+/// over the refused polls: its process ends at status 1, and no code of it runs the install.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_transfer_beside_refused_polls_of_the_activities_waits_for_their_return() {
+    let id = "moving-duty";
+    let case = Case::without_worker(Some(&request(id, 300, 400)), None).await;
+    let (address, cut, heal) = relay();
+    let worker = relayed(&case, "worker", address, "sh apply.sh");
+    let until = Instant::now() + Duration::from_secs(30);
+    let moved = format!("{id}-moved");
+    let text = request(&moved, 300, 400)
+        .replace("\"ada\"", "\"bea\"")
+        .replace("result.json", &format!("{moved}.json"));
+    case.start_carried(&moved, &text).await;
+    case.wait_for(&format!("assignments/bea/{moved}.md"), until)
+        .await;
+    cut();
+    tokio::time::sleep(REFUSED).await;
+
+    let until = Instant::now() + Duration::from_secs(30);
+    let status = case.transfer(&moved, "noor", 1).wait(until).await;
+    println!(
+        "{id}: transfer ended with {status} and said: {}",
+        case.said("noor")
+    );
+    assert_eq!(status.code(), Some(0), "{}", case.said("noor"));
+    let install = ActivityDefinition::name(&Activities::install);
+    while attempt(&case, &moved, install).await.is_none() {
+        assert!(Instant::now() < until, "no install waits for a worker");
+        tokio::time::sleep(POLL).await;
+    }
+    assert!(case.answer(&moved, "bea", until).await.success());
+    case.answer_as(&moved, "noor", 2, until).await;
+    let out = read_out(
+        &case,
+        &moved,
+        |out| out["answers"].as_array().is_some_and(|a| a.len() == 2),
+        until,
+    )
+    .await;
+    println!(
+        "{id}: with the install waiting, the record reads the state {}, the holder {}, the \
+         version {} and the answers {}",
+        out["state"], out["holder"], out["authority_version"], out["answers"]
+    );
+    assert_eq!(attempt(&case, &moved, install).await, Some((1, false)));
+    let refused = |n: usize| out["answers"][n]["verdict"] == "refused";
+    assert!(refused(0) && refused(1), "{}", out["answers"]);
+
+    heal();
+    let until = Instant::now() + Duration::from_secs(60);
+    case.wait_for(&format!("assignments/noor/{moved}.md"), until)
+        .await;
+    case.answer_as(&moved, "noor", 2, until).await;
+    let closed = case.closed(&moved, until).await;
+    assert_eq!(closed, WorkflowExecutionStatus::Completed);
+    let result = UpdateResult::read(&case.path(&format!("{moved}.json"))).expect("the result");
+    assert_eq!(result.outcome, Outcome::Completed);
+    assert_eq!(result.answered_by.as_deref(), Some("noor"));
+    assert_eq!(case.dashboard(), format!("{DASHBOARD}{}\n", line(&moved)));
     serves_and_stops(&case, worker, "worker").await;
 }

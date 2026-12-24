@@ -1,5 +1,6 @@
 //! A failed run in a worker process that has commands open: of a room, which takes workflow tasks
-//! alone, in the first three cases, and of the activities' worker itself in the fourth. A room's
+//! alone, in the first three cases. The fourth holds what the activities' worker does in its
+//! place: the server refuses its polls, and its run does not fail. A room's
 //! run fails by the query of `allocation::unheld`. Each case holds layings open by construction,
 //! as `killed_writes.rs` does: each waits for the lock of its holder's directory of instructions,
 //! which the case holds.
@@ -408,8 +409,14 @@ pub(super) fn relay() -> (std::net::SocketAddr, impl FnOnce(), impl FnOnce()) {
     (address, cut, heal)
 }
 
-/// Starts a worker of the case, the process `name`, that reaches the server at `address`, a relay's.
-pub(super) fn relayed(case: &Case, name: &str, address: std::net::SocketAddr) -> Process {
+/// Starts a worker of the case, the process `name`, that reaches the server at `address`, a
+/// relay's, and applies by the command `applier`.
+pub(super) fn relayed(
+    case: &Case,
+    name: &str,
+    address: std::net::SocketAddr,
+    applier: &str,
+) -> Process {
     let serve = [
         &*format!("TEMPORAL_ADDRESS={address}"),
         env!("CARGO_BIN_EXE_factory-runtime"),
@@ -417,7 +424,7 @@ pub(super) fn relayed(case: &Case, name: &str, address: std::net::SocketAddr) ->
         "--verify",
         "sh verify.sh",
         "--apply",
-        "sh apply.sh",
+        applier,
     ];
     let dir = case.dir.path();
     Process::start(Path::new("env"), name, dir, &case.namespace, &serve)
@@ -455,24 +462,33 @@ fn refuse(mut client: std::net::TcpStream) -> std::io::Result<()> {
 /// library sends each again, the 10 between two of its tries, and 10 more.
 pub(super) const REFUSED: Duration = Duration::from_secs(80);
 
-/// A failure of the activities' worker itself, which the process does not bound: its rooms serve
-/// on until its open commands have ended. The worker reaches the server by a relay, which refuses
-/// each call of the connection opened last, the one of the activities' worker, while a laying
-/// waits for its turn, so no poll of it can take an attempt; the run of the activities' worker
-/// fails once its polls were refused for
-/// their 60 seconds. 80 seconds on, the worker still runs, its rooms serve a new update up to its
-/// laying, and no worker takes that laying; once the held one has its turn, the worker ends at
-/// status 1 with the line of the failed polls, and the new laying still waits for another
-/// worker. Rejects a process that serves on behind such a failure once no command is open, and
-/// one that ends over an open command.
+/// How long the fourth case watches the worker behind the held laying's turn.
+const SERVED_ON: Duration = Duration::from_secs(5);
+
+/// How long the fourth case gives a worker whose polls are taken again to lay a waiting
+/// instruction: the client library's 10 seconds between two tries of a poll, a fifth more by its
+/// spread, and the laying.
+const TAKEN_AGAIN: Duration = Duration::from_secs(20);
+
+/// A worker whose polls for activities the server refuses rides the refusal out: it does not end,
+/// says no line of a stop, its rooms serve on, and it runs what waits once the server takes its
+/// polls again. The worker reaches the server by a relay, which refuses each call of the
+/// connection opened last, the one of the activities' worker, while a laying waits for its turn.
+/// 80 seconds on, past the 60 seconds in which the client library sends a refused poll again, the
+/// rooms serve a new update up to its laying, which no poll takes. The held laying then has its
+/// turn, and 5 seconds on the worker still runs and the new laying still waits. The relay hands
+/// the connection on again, the worker lays the new update's instruction itself, and at a SIGTERM
+/// it ends at status 0. Rejects a worker whose run of the activities fails over refused polls:
+/// its process ends at status 1 behind the held laying, and a poll of it that the server takes
+/// again brings its attempt to no code.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
-async fn a_failed_worker_of_the_activities_ends_the_process_behind_its_open_commands() {
-    let id = "failed-activities";
+async fn a_worker_whose_polls_for_activities_are_refused_serves_on_and_runs_what_waits() {
+    let id = "refused-polls";
     let case = Case::without_worker(Some(&request(id, 100, 200)), None).await;
     let held = turn(&case, "ada");
-    let (address, cut, _) = relay();
-    let worker = relayed(&case, "worker", address);
+    let (address, cut, heal) = relay();
+    let mut worker = relayed(&case, "worker", address, "sh apply.sh");
     let until = Instant::now() + Duration::from_secs(20);
     hold(&case, &format!("{id}-held"), &["ada"], until).await;
     cut();
@@ -489,6 +505,21 @@ async fn a_failed_worker_of_the_activities_ends_the_process_behind_its_open_comm
         );
         tokio::time::sleep(POLL).await;
     }
-    ends(&case, worker, held, "activity polling failed").await;
+    drop(held);
+    tokio::time::sleep(SERVED_ON).await;
+    let ended = worker.child.try_wait().expect("look at the worker");
+    let said = case.log("worker");
+    assert_eq!(ended, None, "the worker ended over refused polls: {said}");
+    assert!(!said.contains("the worker stop"), "{said}");
     assert_eq!(attempt(&case, &late, assign).await, Some((1, false)));
+
+    heal();
+    case.wait_for(
+        &format!("assignments/bea/{late}.md"),
+        Instant::now() + TAKEN_AGAIN,
+    )
+    .await;
+    worker.terminate();
+    let ended = worker.wait(Instant::now() + Duration::from_secs(30)).await;
+    assert_eq!(ended.code(), Some(0), "{}", case.log("worker"));
 }
