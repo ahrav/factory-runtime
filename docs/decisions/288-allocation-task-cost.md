@@ -35,7 +35,14 @@ is mark 4. The argument stands in full beside `evaluate`.
 Two of the marks are redundant by an argument and are kept. Mark 2: from what it just kept, the
 rule rules the same. Every key of a record read back: the making of the view marks each key that
 holds a member, and every other key is at rest. They cost little, and without them the argument
-above would rest on two more properties of the rule.
+above would rest on two more properties of the rule. Two more choices are of that kind and are kept,
+though neither is proved redundant and no history of the probe of planted defects gives another
+record without one of them: the mark where the first holder of a name comes, the edge from 0 to 1
+of mark 3, since a lead that the rule lets go under a name that nobody holds retires at that ruling,
+so a key left unruled has no lead on its way out whose name can gain a first holder; and the order
+of the takings, each behind the last key's ruling, since a taking changes for another key's ruling
+only the names that its new moves hold, and each of those was held ahead of it or is the name of an
+asked lead, which no asked lead of another key bears.
 
 Where every key is marked, a key at rest is passed over still. A key is at rest where it has limits,
 no open duty and no lead, and the record keeps of it exactly what the rule's evaluation of such a
