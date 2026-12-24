@@ -206,15 +206,19 @@ fn remove_tree(path: &Path) -> io::Result<()> {
     }
 }
 
+/// How long the releases that nothing needs stay.
+#[derive(Clone, Copy, Debug)]
+pub struct Keep {
+    pub after: Duration,
+    pub newest: usize,
+    pub most: usize,
+}
+
 /// Removes each release that no record, no job and no process needs and that nothing has needed
-/// for `after`. The newest `keep` of those stay as well. `also` holds digests that the caller
-/// needs. The caller runs one cleanup at a time.
-pub fn clean(
-    root: &Path,
-    also: &BTreeSet<String>,
-    after: Duration,
-    keep: usize,
-) -> io::Result<Cleaned> {
+/// for `keep.after`. The newest `keep.newest` of those stay as well, and beyond `keep.most` of them the
+/// oldest go ahead of their time. `also` holds digests that the caller needs. The caller runs one cleanup
+/// at a time.
+pub fn clean(root: &Path, also: &BTreeSet<String>, keep: Keep) -> io::Result<Cleaned> {
     trusted(root, false)?;
     let mut done = Cleaned::default();
     let trash = root.join(TRASH);
@@ -295,13 +299,13 @@ pub fn clean(
         let doubled =
             place != Path::new("releases") && root.join("releases").join(&digest).is_dir();
         spared += usize::from(!doubled);
-        if !doubled && spared <= keep {
+        if !doubled && spared <= keep.newest {
             done.kept
-                .insert(shown, format!("one of the last {keep} unneeded"));
+                .insert(shown, format!("one of the last {} unneeded", keep.newest));
             continue;
         }
-        if !doubled && idle < after {
-            let left = (after - idle).as_secs().div_ceil(3600);
+        if !doubled && idle < keep.after && spared <= keep.most {
+            let left = (keep.after - idle).as_secs().div_ceil(3600);
             done.kept.insert(
                 shown,
                 format!("unneeded for less than its time; {left} h left"),

@@ -147,6 +147,7 @@ fn run(args: &[&str]) -> Res<ExitCode> {
                 channel,
                 keep_hours: 7 * 24,
                 keep: 2,
+                most: host::MOST,
                 units,
                 archive: Some(archive(&top)?),
             };
