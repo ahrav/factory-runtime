@@ -24,7 +24,7 @@ use serde_json::{json, Value};
 use record::Fault;
 use rules::{comparable, judge_runs, spread, worse, Reading};
 
-const USAGE: &str = "usage: ./bench.sh [--against REVISION] [--scenario load|idle|recovery] \
+pub const USAGE: &str = "usage: ./bench.sh [--against REVISION] [--scenario load|idle|recovery] \
 [--rate PER_SECOND] [--seconds SECONDS] [--runs RUNS] [--example DIRECTORY] [--examples-differ]";
 
 /// What the build compiled the harness with, by the names under which cargo hands the program that
