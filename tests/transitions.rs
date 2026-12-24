@@ -27,7 +27,8 @@
 //! its actions hold E1, an application behind one of failed or unknown end only behind
 //! a read that found the change absent, and E2, a close that installs its version ahead of its
 //! read, and a result over an application of unknown end with no read behind it only behind a
-//! close. Rejects a handoff that raises no version, a judgement of an answer by name alone, a
+//! close. Behind a message that ends the duty at the request's deadline, a cancel request of the
+//! same task leaves the record equal. Rejects a handoff that raises no version, a judgement of an answer by name alone, a
 //! transfer taken with no compare, a transition that takes any answer, one that sets the
 //! request's deadline again at a handoff or a transfer, a stage left open at or behind the
 //! request's deadline, a holder that stays the owner's behind the handoff, a read-out that states
@@ -1213,8 +1214,10 @@ impl Rules {
         if *event == Event::Cancelled {
             let before = self.running();
             self.due = false;
-            // No driver started what the messages of this task opened.
-            self.actions.truncate(self.driven);
+            // No driver started what the messages of this task opened for a stage that runs.
+            if before.is_some() {
+                self.actions.truncate(self.driven);
+            }
             self.cancelled = before.is_some();
             self.fail();
             self.ended_at(before, t);
@@ -1339,6 +1342,9 @@ impl Rules {
         }
     }
 }
+
+/// The refusal of a cancel request that changes a duty which a message of its task ended.
+const KEPT: &str = "a cancel request over a close, or behind a result, changed the record";
 
 /// The refusal of W1, which the walk names at the accepted request and behind every delivery.
 const W1: &str = "W1: the work state or may_move is not the one the rules give";
@@ -2032,7 +2038,7 @@ impl Seen {
 /// pause, each result it fixed, the most applications and the most installs one record holds
 /// under one version, how a wait the rules held ended: its entry `opened`, the cause of a
 /// further version, or `fixed`, W1's count of the open nodes by their work state and whether
-/// they may move, and the model with what it counted.
+/// they may move, the closes that a message began, and the model with what it counted.
 struct Report {
     nodes: usize,
     deliveries: usize,
@@ -2043,6 +2049,8 @@ struct Report {
     installs: usize,
     waits: Vec<&'static str>,
     worked: HashMap<(WorkState, bool), usize>,
+    /// The closes that a message of a task began, each held against a cancel request behind it.
+    kept_closes: usize,
 }
 
 /// The deliveries from the accepted request to the node `node`, then `last`.
@@ -2094,7 +2102,7 @@ fn walk(walk: &Walk, course: &[(Event, SystemTime)]) -> Result<Report, String> {
     if (nodes[0].0.work_state(), nodes[0].0.may_move()) != nodes[0].2.work() {
         return Err(W1.to_owned());
     }
-    let (mut deliveries, mut next) = (0, 0);
+    let (mut deliveries, mut next, mut kept_closes) = (0, 0, 0);
     let mut waits = Vec::new();
     while next < nodes.len() {
         let (record, now, was, _) = nodes[next].clone();
@@ -2170,12 +2178,26 @@ fn walk(walk: &Walk, course: &[(Event, SystemTime)]) -> Result<Report, String> {
             let handled = record::transition(record.clone(), &event, t);
             let mut rules = was.clone();
             rules.read(&event, t);
+            // The message read the request's deadline, which ended the duty or began its close: a
+            // cancel request behind it in its task changes nothing, by the rules and the record.
+            let closed = message(&event) && was.running().is_some() && rules.running().is_none();
+            let crossed = closed.then(|| {
+                rules.read(&Event::Cancelled, t);
+                record::task(handled.clone(), vec![Event::Cancelled], t)
+            });
             let after = if message(&event) && rules.due {
                 handled
             } else {
                 rules.drive(t);
                 record::task(handled, Vec::new(), t)
             };
+            if let Some(crossed) = crossed {
+                if crossed != after {
+                    let last = format!("{event:?}, then a cancel request in its task: {KEPT}");
+                    return Err(trace(&nodes, next, last));
+                }
+                kept_closes += usize::from(matches!(rules.phase, Some(Phase::Closing(_))));
+            }
             if rules.ended.is_some() && was.ended.is_none() {
                 rules.fixed = Some(t);
             }
@@ -2295,6 +2317,7 @@ fn walk(walk: &Walk, course: &[(Event, SystemTime)]) -> Result<Report, String> {
         installs,
         waits,
         worked,
+        kept_closes,
     })
 }
 
@@ -2374,6 +2397,9 @@ fn every_order_of_events_holds_the_rules() {
     reached.sort_by_key(|ended| format!("{ended:?}"));
     assert_eq!(reached, results());
     assert!(report.paused > 0, "the walk reaches a safe pause");
+    let closes = report.kept_closes;
+    eprintln!("closes that a message began, held against a cancel request: {closes}");
+    assert!(closes > 0, "no message of the walk began a close");
 }
 
 /// Walks every order of the ends behind `course`, with no message, at 10 and 15 seconds, where

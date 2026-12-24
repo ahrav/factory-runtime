@@ -670,7 +670,8 @@ applier's wait, by a wait whose condition never holds
   behind a fixed result starts from one course, a task at the request's deadline. A cancel request
   comes over each record whose stage runs, in the task that reached it and, where a handoff is
   ahead, in the handoff's; behind it the walk delivers each end and no message, in that task and
-  at the request's deadline.
+  at the request's deadline. Behind each message that reads the request's deadline and so ends the
+  duty, a cancel request of the message's own task leaves what that task leaves with none.
 - A duty from its first holding; `unassigned` is outside.
 
 ### What is not established
