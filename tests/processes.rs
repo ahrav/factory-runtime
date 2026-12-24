@@ -1091,22 +1091,30 @@ fn a_failed_read_of_the_last_byte_leaves_the_dashboard_as_it_was() {
 
 /// A failed look at the stored version fails the applier with nothing written: behind an install
 /// of 2, an application under 1 whose read of the stored file fails ends at status 1, not 3, with
-/// no evidence, and the dashboard and `2` stand (panel round 2, C34). Rejects a failed look read
-/// as version 0, which admits the application, stores 1 and appends its line.
+/// no evidence, and the dashboard and `2` stand (panel round 2, C34); so does an application under
+/// 3 whose look at the stored file's length fails. Rejects a failed look read as version 0, which
+/// admits the application, stores 1 and appends its line, and a length that was not found taken
+/// for one inside the bound, which reads the file, stores 3 and appends its line.
 #[test]
 fn a_failed_look_at_the_stored_version_fails_with_nothing_written() {
-    let (dir, request) = shipped_request();
-    act(&dir, &install_instruction(&request, 2), "install").expect("the install passes");
-    let bin = stub(&dir, "cat", "#!/bin/sh\nexit 1\n");
-    let failed = failure(run(
-        &script_with(&bin, &[], &example("apply.sh")),
-        &applier_instruction(&request, 1),
-        &dir.path().join("apply"),
-    ));
-    assert_eq!(failed.status.code(), Some(1));
-    assert!(!failed.evidence.exists());
-    assert_eq!(dashboard(&dir), DASHBOARD);
-    assert_eq!(stored(&dir, request.id()).as_deref(), Some("2\n"));
+    for (program, version) in [("cat", 1), ("stat", 3)] {
+        let (dir, request) = shipped_request();
+        act(&dir, &install_instruction(&request, 2), "install").expect("the install passes");
+        let bin = stub(&dir, program, "#!/bin/sh\nexit 1\n");
+        let failed = failure(run(
+            &script_with(&bin, &[], &example("apply.sh")),
+            &applier_instruction(&request, version),
+            &dir.path().join("apply"),
+        ));
+        assert_eq!(failed.status.code(), Some(1), "{program}");
+        assert!(!failed.evidence.exists(), "{program}");
+        assert_eq!(dashboard(&dir), DASHBOARD, "{program}");
+        assert_eq!(
+            stored(&dir, request.id()).as_deref(),
+            Some("2\n"),
+            "{program}"
+        );
+    }
 }
 
 /// An entry at the stored version's name that no applier lays, a directory, a named pipe with no

@@ -104,9 +104,10 @@ flock 9
 store_file=$target/$id.authority
 if [ -e "$store_file" ] || [ -L "$store_file" ]; then
     # An applier stores 18 digits and a line end at most, in a plain file: no longer file, no link
-    # and no other entry, a named pipe among them, is read.
+    # and no other entry, a named pipe among them, is read, and none whose length stat does not
+    # give as a number of at most 19.
     if [ -L "$store_file" ] || [ ! -f "$store_file" ] ||
-        [ "$(stat -c %s -- "$store_file")" -gt 19 ]; then
+        ! [ "$(stat -c %s -- "$store_file")" -le 19 ]; then
         echo "apply.sh: the stored version at $store_file is no plain file of at most 19 bytes" >&2
         exit 1
     fi
