@@ -1415,7 +1415,8 @@ one on its way as the entry goes is not recalled.
 
   An ask waits `ask_seconds` for an answer that counts, from the task that reads its file laid, the
   `at` of its entry in the read-out's `instructions`. At the first task that many seconds behind that
-  one, which the one timer brings, a lead with none retires; an answer that this task reads still
+  one, by the limit that stands, a lead with none retires, and the one timer brings that task where no
+  other comes first; an answer that this task reads still
   counts. An ask with no file laid does not lapse, and a laying that fails and then succeeds starts
   the time at its success. While duties wait that no other asked lead's room covers, and `leads_at_most`
   leaves a place, a further lead is asked for under the next number: in that task where a place is
