@@ -993,6 +993,56 @@ async fn a_later_request_reads_a_result_past_its_bound_as_no_result() {
     assert_eq!(fs::read_to_string(&path).expect("read the entry"), past);
 }
 
+/// A making behind its update's end: once an entry stands at an update's result path, no
+/// application of it starts its command. `runs` beside the result takes no name from ahead of the
+/// request on, so the application's one attempt makes its files again each second and starts no
+/// applier; the request's deadline, 8 seconds, closes the update, whose close's install is refused
+/// as well, with `failed` at `application` and the effect `unread`, and `request` ends at status 1.
+/// In that moment `runs` takes names again. No applier starts then or in the three seconds behind
+/// it, and the target is unchanged. The owner answers half a second behind the request's start, so
+/// that the application's makings fall some half second off the reply, and the first of them that
+/// finds `runs` open has an engine's word from ahead of the update's end. Rejects a riding-out that
+/// asks the engine's word alone, which starts the applier behind a result that states `failed`.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_runs_directory_that_opens_as_request_ends_starts_no_applier_behind_the_updates_end() {
+    let id = "opened-at-the-end";
+    let case = counting(id, 4, 8).await;
+    let runs = case.path("runs");
+    fs::create_dir(&runs).expect("make the runs directory");
+    let closed = Mode::set(runs.clone(), 0o555);
+    if takes_a_name(&runs) {
+        eprintln!("runs takes a name under mode 555 here: case passed over");
+        return;
+    }
+    let (_, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+    let until = started + deadline + REPLY_MARGIN;
+    case.wait_for(&format!("assignments/ada/{id}.md"), until)
+        .await;
+    tokio::time::sleep_until((started + Duration::from_millis(500)).into()).await;
+    assert!(case.answer(id, "ada", until).await.success());
+    let status = request.wait(until).await;
+    closed.to(0o755);
+
+    let told = told_by(&case, "request");
+    assert_eq!(status.code(), Some(1), "request said {told:?}");
+    assert_eq!(case.status(id).await, WorkflowExecutionStatus::Completed);
+    let result = case.result(id);
+    assert_eq!(result.outcome, Outcome::Failed(Stage::Application));
+    assert_eq!(result.effect, Some(Effect::Unread), "{told}");
+    assert_eq!(said(&case, "applications.log"), "", "ahead of the end");
+    // Three makings' time behind the update's end: the attempt's allowance stands 45 seconds on.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(
+        said(&case, "applications.log"),
+        "",
+        "an applier started behind the update's end, and the target reads {:?}",
+        case.dashboard()
+    );
+    assert_eq!(case.dashboard(), DASHBOARD);
+}
+
 /// Starts `request` of the case's file as the process `name` in a further namespace, with no
 /// worker there yet, and returns both once the server took its start.
 async fn request_beside(case: &Case, id: &str, name: &str, until: Instant) -> (Process, String) {
