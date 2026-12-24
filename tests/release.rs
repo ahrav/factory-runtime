@@ -1050,6 +1050,11 @@ fn each_row_of_the_records_is_named_by_the_row_of_its_kind_in_the_document() {
         assert_eq!(newer(&two), [due.as_str()]);
         assert_eq!(newer(stale), [due]);
     }
+    // A kind that this repository writes no record of has none that its cell could name.
+    let cell = "release/evidence/v0.1.0/checks.md";
+    let text = format!("{KINDS_TABLE}| target compatibility | the factory | {cell} |\n");
+    let due = format!("target compatibility: {cell} is no record of the kind for v0.1.0");
+    assert_eq!(row_faults(&text, &[]), [due]);
 }
 
 /// A record's platform and its `Commands` read in one form: a right record passes, one of a run
