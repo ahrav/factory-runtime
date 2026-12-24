@@ -1369,7 +1369,9 @@ the new version fences and what a result says.
    and start the other build's once the process of each has ended (item 2); "The order of a move" in
    [docs/UPGRADING.md](docs/UPGRADING.md) gives each step. The namespace's
    allocation stays open across the change, and the other build's workers serve it where that build
-   holds one ("The allocation"). `record` and `export` of an ended update
+   holds one ("The allocation"), but for the two cases that "Two builds serve one queue" there names:
+   a run on a queue that they do not poll, as the duties' queue of the earlier name, and a run that a
+   turn carried, where that build has no turn. `record` and `export` of an ended update
    replay its history as well: take the ones you need ahead of that stop.
 
    A worker ends at the first read, by `record` or `export`, of a workflow run that its build cannot
