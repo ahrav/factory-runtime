@@ -2132,6 +2132,31 @@ fn the_command_reads_the_tree_that_holds_it_whatever_cdpath_the_caller_holds() {
     ends_on("cdpath", &run, 1, line, false, 1);
 }
 
+/// The earlier build is of its commit's whole tree, whatever options of tar the caller's
+/// environment holds. By hand: the stand-in of git archives a commit as the two files `commit`
+/// and `of-<commit>`, and the stand-in of cargo writes the names of the tree's files into the
+/// program, so the program that the tests get holds both names. Rejects a command under which
+/// the caller's `TAR_OPTIONS` reaches tar: the option leaves a file out of the laid tree, and the
+/// earlier build is of another tree than its commit's.
+#[test]
+fn the_earlier_tree_is_laid_by_no_option_of_tar_in_the_callers_environment() {
+    let mut world = world("tar-options");
+    world.vars.push(("TAR_OPTIONS", "--exclude=of-*".into()));
+    let commits = format!("HEAD^1 {FIRST_PARENT}\n");
+    fs::write(world.dir.join("commits"), commits).expect("the commits");
+    let command = world.start("tar-options", false, &[]);
+    let run = world.end(command);
+    assert_eq!(run.status.code(), Some(0), "{}", run.output);
+    let words = format!(": commit of-{FIRST_PARENT}");
+    let handed = run.calls.lines().find(|line| line.starts_with("earlier "));
+    assert!(
+        handed.is_some_and(|line| line.ends_with(&words)),
+        "{}",
+        run.calls
+    );
+    left_nothing("tar-options", &run, 3);
+}
+
 /// A relative TMPDIR is the caller's: it resolves against the directory the command starts in,
 /// ahead of the command's own cd, and a name that cd reads as a word of its own, `-`, names the
 /// directory of that name. The stack works under it.
