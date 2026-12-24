@@ -76,21 +76,26 @@ pub(super) fn starts(events: &[HistoryEvent], activity: &str) -> Vec<Start> {
     found
 }
 
-/// Waits until the worker has read the end of the owner's laying and the history ends on a
-/// completed task, so that the worker holds no task, then stops the worker by SIGTERM and waits
-/// for its end. The case fails where either comes behind `until`.
-pub(super) async fn stop_idle_worker(case: &mut Case, id: &str, until: Instant) {
-    case.accepted(id, until).await;
+/// Waits until the worker has read the end of a laying and the history ends on a completed task, so
+/// that the worker holds no task, and fails the case where that comes behind `until`.
+pub(super) async fn at_rest(case: &Case, id: &str, until: Instant) {
     loop {
         let events = history(case, id).await;
         let last = events.last().map(HistoryEvent::event_type);
         let laid = count(&events, EventType::ActivityTaskCompleted) > 0;
         if laid && last == Some(EventType::WorkflowTaskCompleted) {
-            break;
+            return;
         }
         assert!(Instant::now() < until, "the worker read no laying in time");
         tokio::time::sleep(POLL).await;
     }
+}
+
+/// Waits until the update is [`at_rest`], then stops the worker by SIGTERM and waits for its end.
+/// The case fails where either comes behind `until`.
+pub(super) async fn stop_idle_worker(case: &mut Case, id: &str, until: Instant) {
+    case.accepted(id, until).await;
+    at_rest(case, id, until).await;
     let mut worker = case.worker.take().expect("the case's worker");
     worker.terminate();
     let ended = worker.wait(until).await;

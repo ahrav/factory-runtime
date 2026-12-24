@@ -19,6 +19,11 @@ pub fn namespace(case: &str) -> String {
 /// is not found for a second more, also behind the registration.
 pub async fn client(namespace: &str) -> Client {
     let address = Target::from_env().unwrap_or_else(|e| panic!("{e}")).address;
+    client_at(address, namespace).await
+}
+
+/// The same client of the server at `address`.
+pub async fn client_at(address: String, namespace: &str) -> Client {
     let target = Target {
         address,
         namespace: namespace.to_owned(),

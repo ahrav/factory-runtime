@@ -18,13 +18,13 @@ exec sh apply.sh \"$@\"
 
 impl Case {
     /// The version the target stores for the request `id`, in the example applier's file.
-    fn stored(&self, id: &str) -> Option<String> {
+    pub(super) fn stored(&self, id: &str) -> Option<String> {
         fs::read_to_string(self.path(&format!("dashboard/{id}.authority"))).ok()
     }
 }
 
 /// The actions of a read-out as `(kind, version, outcome)`.
-fn actions(out: &Value) -> Vec<(&str, u64, &str)> {
+pub(super) fn actions(out: &Value) -> Vec<(&str, u64, &str)> {
     fn text<'a>(entry: &'a Value, name: &str) -> &'a str {
         entry[name].as_str().expect("a string")
     }
@@ -215,8 +215,9 @@ async fn an_install_that_fails_to_its_attempts_end_fails_the_update_at_the_origi
     let id = "failed-install";
     let case = Case::new(Some(&request(id, 6, 12)), Some(FAILING_APPLIER)).await;
     let (duty, deadline) = case.deadlines();
-    let (mut request, started, started_at) = case.request();
+    let (mut request, started, _) = case.request();
     let until = started + deadline + duty;
+    let accepted = case.accepted(id, until).await;
 
     case.instruction(id, "ada", until).await;
     let status = case.transfer(id, "lin", 1).wait(until).await;
@@ -225,7 +226,7 @@ async fn an_install_that_fails_to_its_attempts_end_fails_the_update_at_the_origi
     assert!(!status.success(), "request ended with {status}");
     assert_eq!(case.result(id).outcome, Outcome::Failed(Stage::Assignment));
     assert!(
-        case.written() >= started_at + deadline,
+        case.replied(id).await >= accepted + deadline,
         "the update failed ahead of the request's deadline"
     );
     assert_eq!(

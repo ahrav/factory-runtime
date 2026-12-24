@@ -16,7 +16,9 @@ use super::record::read_out;
 use super::replay::EARLIER;
 use super::transfer::{answers, Part};
 use super::*;
+use factory_runtime::update::rfc3339;
 use serde_json::Value;
+use std::time::UNIX_EPOCH;
 use EventType::{
     ActivityTaskCompleted, ActivityTaskFailed, ActivityTaskScheduled, TimerFired,
     WorkflowExecutionSignaled, WorkflowTaskCompleted, WorkflowTaskScheduled, WorkflowTaskStarted,
@@ -244,7 +246,8 @@ async fn reading_under(course: &Course, to: &str) {
 }
 
 /// The same under `kai`, whose answer then counted over the open read in a task that left no
-/// command. Returns the history's length there and the answers that the record reads out.
+/// command. Returns the history's length there and the answers that the record reads out. Where the
+/// answer reads refused by a host too slow for the duty's deadline, the case ends by that first.
 async fn counted_over_a_read(course: &Course) -> (usize, Value) {
     reading_under(course, "kai").await;
     let (case, id) = (&course.case, course.id);
@@ -252,8 +255,35 @@ async fn counted_over_a_read(course: &Course) -> (usize, Value) {
     let ahead = course.rests(WorkflowExecutionSignaled, 2).await;
     let out = course.told().await;
     let counted = ["ada", "kai"].map(|name| (name.to_owned(), "counted".to_owned()));
-    assert_eq!(answers(&out), counted);
+    let read = answers(&out);
+    if read.last() == Some(&("kai".to_owned(), "refused".to_owned())) {
+        read_in_time(&course.history().await, course.case.deadlines().0);
+    }
+    assert_eq!(read, counted);
     (ahead, out["answers"].clone())
+}
+
+/// Holds that the task which read the second answer of `events` started ahead of the duty's
+/// deadline, `duty` behind the acceptance, both by the server's clock. An answer that a task reads
+/// at or behind that deadline is refused by the README's own rule, so there a refused answer tells
+/// of a slow host and not of the defect of issue #236.
+fn read_in_time(events: &[HistoryEvent], duty: Duration) {
+    let rows = list::rows(events);
+    let mut answers = (0..rows.len()).filter(|&at| rows[at].kind == WorkflowExecutionSignaled);
+    let answer = answers.nth(1).expect("the second answer");
+    let mut behind = rows[answer..].iter();
+    let task = behind.find(|row| row.kind == WorkflowTaskCompleted);
+    let started = task.expect("the task that read the answer").behind;
+    let start = rows.iter().find(|row| row.id == started);
+    let start = UNIX_EPOCH + start.expect("the task's start").time;
+    let deadline = UNIX_EPOCH + rows[0].time + duty;
+    assert!(
+        start < deadline,
+        "the answer came too late: the task that read it started at {}, and the duty's deadline \
+         was {}",
+        rfc3339(start),
+        rfc3339(deadline)
+    );
 }
 
 /// `kai`'s answer counted ahead of the duty's deadline. No worker takes the workflow's tasks from
