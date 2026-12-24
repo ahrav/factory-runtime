@@ -199,10 +199,10 @@ table does not hold byte for byte, as where a merge brought the row back to `cur
 status 0 only where it compared the two and there is none. Where it prints one, the change takes
 `main` in with that row as `main` holds it and the command runs again, as where `main` moved since.
 
-The command holds each of the two tables as the reader's check below holds a table: a regular file
-of at most 1048576 bytes with no NUL byte, by the id that the commit's tree names. Where that fails,
-or a table or `main` as fetched does not stand, no row is printed and it ends at status 2, with one
-line that names the side, `origin/main` or `HEAD`, and what failed.
+Behind a fetch that succeeded, the script holds each of the two tables as the reader's check below
+holds a table: a regular file of at most 1048576 bytes with no NUL byte, by the id that the commit's
+tree names. Where that fails, or a table or one of the two commits does not stand, it prints no row
+and ends at status 2, with one line that names the side, `origin/main` or `HEAD`, and what failed.
 
 **A withdrawal's day.** The table types no day. The check prints the table's landing, the commit
 on `main`'s first-parent line that last changed the table, with its committer's date: a row that
