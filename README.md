@@ -641,18 +641,29 @@ returned 0 is taken as kept. Four things are kept apart here: that a file is vis
 activity's end acknowledged it to the worker; that the engine's history holds that end; and that
 the file is reachable behind a loss of power under that model. Each end an activity reports stands
 behind the syncs of what it asserts, ahead of the activity's return: a stage's evidence, then each
-directory from its attempt's up to the result's; each directory from `assignments` up to the
-result's, then the laid instruction and its directory; the result and its directory. The command
+directory from its attempt's up to the result's; each directory from `assignments` up, by the walk
+below, then the laid instruction and its directory; the result and its directory. The command
 of an install or of an application starts behind syncs as well: its attempt's `instruction.md`, then
-each directory from the attempt's up to the result's, and on up to the deepest that stood ahead of
-the attempt; a verification's command starts behind none. A stage whose
+each directory from the attempt's up, by the same walk; a verification's command starts behind
+none. Each take of the hold on the result's path, by a laying, an application and a reply, makes
+that walk from the result's directory up, ahead of the hold's link. The walk goes up for as long as
+the worker can make a name in the next directory, whatever stood ahead of it, so it syncs what an
+earlier call or attempt, or another update, made and left unsynced; it ends, with that directory
+unsynced, at the first in which the worker can make no name, by the kernel's own check of the
+worker's rights there, or, for a worker that may write everywhere, behind the root's sync. The
+second line of an install's and an application's `output.log` says where the walk ahead of its start
+ended. A directory that takes a name from the worker and that it cannot open for the sync, as one
+at mode 1733 of another user, fails the walk as a failed sync does: it refuses each start, laying
+and reply below it, also where the whole path stood ahead of the update, so give the worker read
+there or no write. A stage whose
 command leaves its evidence as a symbolic link fails its attempt ahead of every sync behind the
 command, since the
 walk reaches the link's name alone. The example's verifier syncs the dashboard's content ahead of
-its one read of it. So where every directory on the result's path stood, durable, ahead of the
-update, each file an end names is reachable behind a loss of power under the model, and that loss
-leaves at the target no version and no change that no file of the duty states. The end of
-this section names the directories of that path whose names stay open. The update's
+its one read of it. So each file an end names is reachable behind a loss of power under the model,
+and that loss leaves at the target no version and no change that no file of the duty states. That
+rests on the directories of the result's path in which the worker can make no name: another party
+made what lies in them, and the path's names there must stand durable (the end of this section).
+The update's
 own state, who holds the duty and what is open, is the engine's history, whose durability is the
 Temporal server's and its database's and no promise of the runtime; the stack that `./check.sh`
 starts is removed when the command ends.
@@ -677,19 +688,18 @@ again while a sync of its result fails, so a result that stands with its sync un
 the update open until a try settles it; a reply that ends at once, at an entry other than its
 own equal result at the path, ends the update with no result of its own, and `request` says what
 stands there. Where the runtime creates a directory at or above the result's, that directory's name
-is durable once an attempt that synced its level has ended with success. It stays open where the
-creating attempt failed or was killed ahead of that walk or at a sync in it, and while a stage
-that created it has not reached its walk: a later attempt finds the directory standing and cannot
-tell, so the files below it, the result among them, can be unreachable behind a loss of power. A
-directory on the result's path that another update of the runtime makes while this one runs, by a
-laying, a stage or a result's writing, is open until that update's walk has ended with success,
-and an update that finds it standing cannot tell; so two requests that share a directory the
-runtime would have to make are covered only where the caller made it, and synced its parent,
-ahead of both. A caller that needs the promise makes the result's directory ahead of the request
-and syncs the parent of each level it made, up to a directory whose name is durable already; no
-update of the runtime syncs the name of a directory that stood ahead of it, so an update that ends
-there does not stand in for that sync, and the name of a directory that stood ahead of the update
-is the caller's.
+is durable once a walk that synced its parent has returned with success. Where the creating attempt
+failed or was killed ahead of that, or another update makes the directory while this one runs, the
+next take, laying or start of this update finds it standing and syncs its parent all the same,
+ahead of its own work. A stage's evidence is synced up to the result's directory, and on up to the
+deepest that stood when the stage began, and a written result in its directory: both rest above
+that on the walks that the update made ahead of them. The walk's end leaves these names of the path
+to the caller, who makes each durable ahead of the request by a sync of the directory it lies in:
+each that lies in a directory in which the worker can make no name, and each above that one, as
+`srv` and `duties` of `/srv/duties` for a worker that can write below `/srv/duties` alone. A
+directory whose rights are narrowed behind the runtime's making of a name in it ends the walk as
+well. The walk goes up from the directory that the path leads to, with each link and `..` resolved,
+so the name of a link on the path is the caller's too.
 
 ### The live step
 
@@ -1165,7 +1175,9 @@ what a checkpoint carries, each line, and what a safe pause is.
    `tried no more` marks one that no try cures; `install`, `apply` and `verify` are the scripts',
    numbered by the attempt's directory `runs/<id>/<what>/attempt-<n>` beside the result, whose
    `output.log` holds what the script printed behind one line with the worker's process id and
-   working directory. `record` shows each action's outcome and each refused answer's reason. Part 6
+   working directory and, for `install` and `apply`, one that says up to which directory the
+   worker synced ahead of the script ("What a killed process and a loss of power leave").
+   `record` shows each action's outcome and each refused answer's reason. Part 6
    of the contract names the attempts that write no line and the lines that are lost: read `record`
    and the update's history at the engine there.
 2. **A worker's restart.** Stop it by SIGTERM, SIGINT or SIGHUP, sent to its process alone: it polls

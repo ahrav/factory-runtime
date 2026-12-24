@@ -2,9 +2,18 @@
 
 **Decision:** for an install and an application, and for no verification, the
 runner syncs the attempt's `instruction.md` through the handle that wrote it,
-then each directory from the attempt's up to the result's and on up to the
-deepest that stood ahead of the attempt, and starts the command behind the
-last of them. A sync that fails is a refused making of the attempt's files: no
+then each directory from the attempt's up for as long as the worker can make a
+name in the next one, whatever stood ahead of the attempt, and starts the
+command behind the last of them. The walk ends, with that directory unsynced,
+at the first above it in which the worker can make no name, or behind the
+root's sync. A line of the attempt's `output.log`, written ahead of the start,
+says where it ended. Each take of the hold makes the same walk from the
+result's directory, also over a hold of its own that stands, and a laying from
+`assignments`; for them this changes the entry of 2026-12-21 on an end that
+names a file, whose walk went up to the deepest directory that stood. A stage's
+evidence and a reply's result are synced as that entry has it.
+
+A sync that fails is a refused making of the attempt's files: no
 command started, the runner removes the files it made and the attempt's
 directory where the system lets it and nothing else stands there, and the
 attempt makes its files again a second later while its allowance stands, so the
@@ -18,11 +27,42 @@ The signals of the stack's cases go to a process by its number and its start,
 read again just ahead of the signal, and a record in `/proc` that cannot be
 read fails a case where it read as an ended process.
 
-The walk takes the name of the deepest directory that stood, and of each one
-above it, as durable. One that an earlier attempt created and left unsynced, or
-that another update makes meanwhile, stands and is not made so by it: the
-README's condition, that every directory on the result's path stood, durable,
-ahead of the update, holds for this start as for each end.
+A directory that an earlier call or attempt created and left unsynced, as one
+whose worker was killed between the create and the sync, or that another update
+makes meanwhile, is covered by this walk: a name that the runtime made lies in
+a directory in which the worker can make a name, so the next walk syncs that
+directory, though it finds the name standing and cannot tell who made it. So the
+walk needs no bound noted ahead of a create or handed on to a later try. What the
+guarantee rests on is the directories of the path in which the worker can make
+no name: another party made the path's names there, and they must stand
+durable.
+
+Whether the worker can make a name in a directory is asked of the kernel, by
+`faccessat2` for a write and a search with the worker's effective ids, through
+`rustix`, by which the runtime makes its other calls that the standard library
+lacks. It answers for mode bits, access lists, capabilities, a read-only mount
+and the immutable attribute alike, and leaves no entry behind, as a trial
+create would. `EACCES`, `EROFS` and `EPERM` are its "no". Where no answer can
+be had, the directory counts as one that takes a name: it is synced, or its
+failed sync refuses the start, so an unanswered question costs a sync or a start
+and never the guarantee. Any other error is no answer, and so is an `EPERM`
+that meets the bare question whether the directory stands as well, which is how
+a filter of system calls refuses a call it does not know.
+
+A directory that takes a name from the worker and cannot be opened for its sync
+refuses the start, as a failed sync does, and so each take and laying below it:
+the runtime could have made a name there that no sync reached.
+
+Limits of the walk:
+
+- It goes up from the directory that the path leads to, with each link and `..`
+  resolved, since a word of the path can name a directory that does not lie
+  above the result; so the name of a link on the path is the caller's.
+- A directory whose rights were narrowed behind the runtime's making of a name
+  in it ends the walk, and that name stays as it was.
+- On Linux older than 5.8, which has no `faccessat2`, the question is asked with
+  the worker's real ids, by which a worker of another user than root that holds
+  a capability to write everywhere reads "no" where it could make a name.
 
 Limits that stay, by the row that names each:
 
@@ -51,6 +91,12 @@ could leave a version or a change at the target that no file of the duty
 stated, and a reader of the duty's own files would find the target ahead of
 them.
 
+A walk that ended at the deepest directory that stood ahead of its own call
+ended below a name that an earlier call had made and never made durable, and
+started the command: a loss of power could then take the result's directory,
+with the instruction in it, behind a changed target.
+
 **What would change it:** a target whose command must start within a bound
-that the host's syncs do not keep, or a duty whose files are read from another
-place than the result's directory.
+that the host's syncs do not keep, a duty whose files are read from another
+place than the result's directory, or a host on which a directory above the
+result's takes the worker's names and must stay closed to its reads.

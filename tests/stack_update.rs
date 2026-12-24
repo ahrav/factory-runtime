@@ -615,6 +615,17 @@ fn log(dir: &Path, name: &str) -> String {
     fs::read_to_string(dir.join(format!("{name}.log"))).expect("read a command's log")
 }
 
+/// What stands in an applier's attempt's log at `log` behind the runner's two lines: `runner`, and
+/// the one that says where the syncs ahead of the applier's start ended.
+fn behind_the_walk(log: &Path, runner: &str) -> String {
+    let printed = fs::read_to_string(log).expect("read the attempt's log");
+    let behind = printed.strip_prefix(runner).expect("the runner's line");
+    let (walk, behind) = behind.split_once('\n').expect("the line of the syncs");
+    let said = "the runner: synced the instruction and each directory up to /";
+    assert!(walk.starts_with(said), "{walk}");
+    behind.to_owned()
+}
+
 /// The address of the stack's server, as `TEMPORAL_ADDRESS` names it.
 fn address() -> String {
     factory_runtime::connection::Target::from_env()
@@ -1272,7 +1283,7 @@ exit 3
 ";
 
 /// What a failing applier prints stays in its attempt's directory (issue #81): the marker stands
-/// in each attempt's `output.log`, behind the runner's one line with the worker's process id and
+/// in each attempt's `output.log`, behind the runner's line with the worker's process id and
 /// working directory; each of the applier's three failures in the update's history
 /// is the exit status with that attempt's log's path, and each read behind it the verifier's
 /// status with its own log's path, written out by hand here, and no event of the history holds
@@ -1309,11 +1320,8 @@ async fn a_failed_appliers_output_stands_in_its_log_and_not_in_the_history() {
         case.dir.path().display()
     );
     for (log, _) in &logs {
-        let printed = fs::read_to_string(log).expect("read the attempt's log");
-        assert_eq!(
-            printed,
-            format!("{runner}a-marker-of-the-appliers-output\n")
-        );
+        let printed = behind_the_walk(log, &runner);
+        assert_eq!(printed, "a-marker-of-the-appliers-output\n");
     }
     let events = case
         .client
@@ -1390,13 +1398,12 @@ async fn an_applier_that_cannot_start_is_told_by_its_attempts_directory() {
     let cause = "No such file or directory (os error 2)";
     let lines = [1, 2, 3].map(|n| {
         let log = runs.join(format!("apply/attempt-{n}/output.log"));
-        let printed = fs::read_to_string(log).expect("read the attempt's log");
         let runner = format!(
-            "the runner: the worker's process {worker}, in the working directory {}\n\
-             the runner did not start {program}: {cause}\n",
+            "the runner: the worker's process {worker}, in the working directory {}\n",
             case.dir.path().display()
         );
-        assert_eq!(printed, runner);
+        let said = format!("the runner did not start {program}: {cause}\n");
+        assert_eq!(behind_the_walk(&log, &runner), said);
         format!(
             "factory-runtime: request {id}: apply failed at attempt {n}: the process cannot \
              start: {cause}\n\

@@ -2,9 +2,10 @@
 //! Each list is worked by hand from the order that ticket 42 states ("The order" and "Above the
 //! result's directory"): a stage syncs its evidence, then each directory from its attempt's up
 //! to the result's, and on up to the deepest directory that stood where it created the result's;
-//! an install and an application sync their instruction, then those same directories, ahead of
-//! their command's start as well (issue 190), and a verification does not;
-//! `assign` syncs each directory from `assignments` up to the result's ahead of the publication,
+//! an install and an application sync their instruction ahead of their command's start as well
+//! (issue 190), then each directory from their attempt's up for as long as the worker can make a
+//! name there, whatever stood ahead of them, and a verification does not;
+//! `assign` syncs each directory from `assignments` up by that same rule ahead of the publication,
 //! and `reply` the levels above the result's directory that it created; the publication syncs,
 //! fresh, the staging file, then (behind the link) its directory, and for an equal file that
 //! stands, that file, then its directory. A file's sync goes through the handle that wrote or
@@ -19,7 +20,46 @@
 use super::*;
 use crate::update::recorder::{self, Call};
 use crate::update::Outcome;
-use std::os::unix::fs::MetadataExt;
+use std::io::ErrorKind::{PermissionDenied, ReadOnlyFilesystem};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::sync::OnceLock;
+
+/// In a list, the directories of [`above`], which a walk that goes on past the fixture syncs.
+const ABOVE: &str = "<above the fixture>";
+
+/// Whether this process makes a directory in `dir`, which it removes again: whether `dir` takes a
+/// name, by the act itself and by no word of the code under test.
+fn takes(dir: &Path) -> bool {
+    let own = dir.join(format!("factory-runtime-above-{}", std::process::id()));
+    match fs::create_dir(&own) {
+        Ok(()) => fs::remove_dir(&own).map(|()| true).unwrap(),
+        Err(error) => {
+            let refused = matches!(error.kind(), PermissionDenied | ReadOnlyFilesystem);
+            assert!(refused, "create {}: {error}", own.display());
+            false
+        }
+    }
+}
+
+/// The directories above a case's own that a walk syncs, from the system's temporary directory up,
+/// for as long as each [`takes`] a name, so that the lists hold for any user and any place of it.
+pub(super) fn above() -> &'static [PathBuf] {
+    static FOUND: OnceLock<Vec<PathBuf>> = OnceLock::new();
+    FOUND.get_or_init(|| {
+        let base = std::env::temp_dir().canonicalize().unwrap();
+        let dirs = base.ancestors().take_while(|dir| takes(dir));
+        dirs.map(Path::to_path_buf).collect()
+    })
+}
+
+/// `list` with [`ABOVE`] as the directories it stands for.
+fn whole(list: &[&str]) -> Vec<String> {
+    let each = |path: &&str| match *path {
+        ABOVE => above().iter().map(|d| d.display().to_string()).collect(),
+        path => vec![path.to_owned()],
+    };
+    list.iter().flat_map(each).collect()
+}
 
 /// A directory of its own under the system's temporary directory, removed on drop: it is the first
 /// of its names that this call creates.
@@ -27,7 +67,7 @@ pub(super) struct Fixture(pub(super) PathBuf);
 
 impl Fixture {
     pub(super) fn new(name: &str) -> Fixture {
-        let base = std::path::absolute(std::env::temp_dir()).unwrap();
+        let base = std::env::temp_dir().canonicalize().unwrap();
         let dir = (0..)
             .map(|n| base.join(format!("factory-runtime-order-{name}-{n}")))
             .find(|dir| match fs::create_dir(dir) {
@@ -89,7 +129,8 @@ impl Drop for Fixture {
 
 /// The list's paths and whether the watched name stood at each.
 fn listed(calls: &[(&str, bool)]) -> (Vec<String>, Vec<bool>) {
-    calls.iter().map(|&(path, s)| (path.to_owned(), s)).unzip()
+    let each = |&(path, stood): &(&str, bool)| whole(&[path]).into_iter().map(move |p| (p, stood));
+    calls.iter().flat_map(each).unzip()
 }
 
 fn stands(calls: &[Call]) -> Vec<bool> {
@@ -168,7 +209,7 @@ struct Failed {
 struct StageLists {
     /// The request's result.
     result: &'static str,
-    /// The first attempt's syncs.
+    /// The first attempt's syncs, up to the fixture, the deepest directory that stood.
     first: &'static [&'static str],
     /// The next attempt's syncs behind a failure at a directory, where the first attempt left
     /// every name standing but the next attempt's own.
@@ -176,25 +217,36 @@ struct StageLists {
 }
 
 impl StageLists {
-    /// The syncs of `stage` by `list`, its evidence's: an install and an application sync ahead of
-    /// their command's start the instruction, through the handle that wrote it, then the same
-    /// directories.
-    fn of(list: &[&str], stage: &str) -> Vec<String> {
-        let behind: Vec<_> = list.iter().map(|path| path.replace(APPLY, stage)).collect();
+    /// The syncs of the first attempt of `stage`, or, where `again`, of the next: an install and an
+    /// application sync ahead of their command's start the instruction, through the handle that
+    /// wrote it, then the attempt's directory and each above it, up to the fixture and past it, in
+    /// the first attempt and in the next alike.
+    fn of(&self, stage: &str, again: bool) -> Vec<String> {
+        let named = |list: &[&str]| -> Vec<_> {
+            let paths = list.iter().map(|path| path.replace(APPLY, stage));
+            paths.collect()
+        };
+        let behind = named(if again { self.again } else { self.first });
         if stage == VERIFY {
             return behind;
         }
         let instruction = behind[0].replace("evidence.md", "instruction.md by handle");
-        let ahead = [&[instruction][..], &behind[1..]].concat();
-        [ahead, behind].concat()
+        let own = [instruction, behind[1].clone()];
+        [
+            &own[..],
+            &named(&self.first[2..]),
+            &whole(&[ABOVE]),
+            &behind,
+        ]
+        .concat()
     }
 
-    /// How many syncs of `stage` by `list` stand ahead of its command's start.
-    fn ahead(list: &[&str], stage: &str) -> usize {
+    /// How many syncs of `stage` stand ahead of its command's start.
+    fn ahead(&self, stage: &str) -> usize {
         if stage == VERIFY {
             0
         } else {
-            list.len()
+            self.first.len() + above().len()
         }
     }
 }
@@ -297,7 +349,7 @@ fn a_stage_syncs_its_evidence_and_each_level_up_to_the_results_directory_ahead_o
             let request = fixture.request(lists.result);
             let end = stage(&request, name, &writes_evidence(status), None);
             let case = format!("{}, {name}, status {status}", lists.result);
-            let first = StageLists::of(lists.first, name);
+            let first = lists.of(name, false);
             assert_eq!(fixture.paths(&end.calls), first, "{case}");
             assert_eq!(end.read_behind, Some(first.len()), "{case}: the read");
             match (status, end.ended) {
@@ -311,7 +363,7 @@ fn a_stage_syncs_its_evidence_and_each_level_up_to_the_results_directory_ahead_o
     let request = fixture.request("result.json");
     let script = "exit 1".to_owned();
     let end = stage(&request, APPLY, &["sh".into(), "-c".into(), script], None);
-    let ahead = StageLists::ahead(STAGE_LISTS[0].first, APPLY);
+    let ahead = STAGE_LISTS[0].ahead(APPLY);
     assert_eq!(
         end.calls.len(),
         ahead,
@@ -358,15 +410,16 @@ fn a_stage_syncs_its_evidence_and_each_level_up_to_the_results_directory_ahead_o
 /// Group 4, for the stages: behind a failure at a directory the stage runs again, in its next
 /// attempt's directory, and syncs every level up to the result's directory, where every name
 /// but the new attempt's stood. Rejects a walk that syncs only what its attempt created. Where
-/// the first attempt created the result's directory, the second finds it standing and syncs no
-/// level above it, as the README states. Behind a failure ahead of the start the attempt's number
+/// the first attempt created the result's directory, the second finds it standing: ahead of an
+/// install's and an application's start it syncs each level above it all the same, and behind the
+/// command none. Behind a failure ahead of the start the attempt's number
 /// is free, and the next attempt takes it.
 #[test]
 fn a_failed_sync_fails_the_stage_and_its_next_attempt_syncs_every_level_again() {
     for lists in &STAGE_LISTS {
         for (name, status) in STAGE_ENDS {
-            let first = StageLists::of(lists.first, name);
-            let ahead = StageLists::ahead(lists.first, name);
+            let first = lists.of(name, false);
+            let ahead = lists.ahead(name);
             for k in 0..first.len() {
                 let fixture = Fixture::new("stage-fail");
                 let request = fixture.request(lists.result);
@@ -397,7 +450,7 @@ fn a_failed_sync_fails_the_stage_and_its_next_attempt_syncs_every_level_again() 
                     continue;
                 }
                 let again = stage(&request, name, &writes_evidence(status), None);
-                let mut second = StageLists::of(lists.again, name);
+                let mut second = lists.of(name, true);
                 if unstarted {
                     let numbered = second.iter().map(|p| p.replace("attempt-2", "attempt-1"));
                     second = numbered.collect();
@@ -431,14 +484,11 @@ fn an_acting_command_starts_behind_the_syncs_of_its_instruction() {
         let (first, path) = (written.clone(), instruction.clone());
         recorder::start(None, None);
         recorder::at_next_call(move || *first.borrow_mut() = fs::read_to_string(path).ok());
-        recorder::on(
-            StageLists::ahead(STAGE_LISTS[0].first, name) - 1,
-            move || {
-                std::thread::sleep(Duration::from_millis(200));
-                let laid = fs::read_to_string(&instruction).ok();
-                *note.borrow_mut() = Some((laid, watched.exists()));
-            },
-        );
+        recorder::on(STAGE_LISTS[0].ahead(name) - 1, move || {
+            std::thread::sleep(Duration::from_millis(200));
+            let laid = fs::read_to_string(&instruction).ok();
+            *note.borrow_mut() = Some((laid, watched.exists()));
+        });
         let ended = run_applier(&command, &request, name, None, "# Act\n", ACTIVITY_TIMEOUT);
         recorder::take();
         assert!(ended.is_ok(), "{name}: {ended:?}");
@@ -455,15 +505,14 @@ fn an_acting_command_starts_behind_the_syncs_of_its_instruction() {
 
 /// A sync ahead of the start that fails once is ridden out inside the attempt, whose allowance
 /// stands 10 seconds on: the next making takes the same number, syncs its own instruction and every
-/// directory again, up to the deepest that stood ahead of the first making, which made the
-/// result's, and the command, which counts its starts outside the attempt, starts once.
+/// directory again, and the command, which counts its starts outside the attempt, starts once.
 /// Rejects a stage that ends at the failed sync, a next making that takes another number or whose
 /// walk ends at what the first one made, and a runner that starts the command behind the failed sync
 /// as well.
 #[test]
 fn a_failed_sync_ahead_of_the_start_is_made_again_inside_the_attempt() {
     let lists = &STAGE_LISTS[1];
-    let last = StageLists::ahead(lists.first, APPLY) - 1;
+    let last = lists.ahead(APPLY) - 1;
     for (name, k) in [(INSTALL, 0), (INSTALL, last), (APPLY, 0), (APPLY, last)] {
         let fixture = Fixture::new("ridden");
         let request = fixture.request(lists.result);
@@ -476,11 +525,220 @@ fn a_failed_sync_ahead_of_the_start_is_made_again_inside_the_attempt() {
         recorder::start(Some(k), None);
         let ended = run_applier(&command, &request, name, bound, "", ACTIVITY_TIMEOUT);
         let calls = fixture.paths(&recorder::take());
-        let list = StageLists::of(lists.first, name);
+        let list = lists.of(name, false);
         assert_eq!(calls, [&list[..=k], &list[..]].concat(), "{name}, call {k}");
         let evidence = request.runs().join(name).join("attempt-1/evidence.md");
         assert_eq!(ended.ok(), Some(evidence), "{name}, call {k}");
         assert_eq!(fs::read_to_string(&starts).unwrap(), "started\n", "{name}");
+    }
+}
+
+/// The syncs ahead of the command's start, of `stage`'s run on `request` inside `bound` with the
+/// recorder failing call `fail`: the list up to the first sync at which the attempt's evidence,
+/// which the command alone writes, stands.
+fn syncs_ahead(
+    (fixture, request): (&Fixture, &Request),
+    stage: &str,
+    attempt: u8,
+    bound: Option<Bound<'_>>,
+    fail: Option<usize>,
+) -> (Result<PathBuf, ActivityError>, Vec<String>) {
+    let evidence = format!("{stage}/attempt-{attempt}/evidence.md");
+    recorder::start(fail, Some(&request.runs().join(evidence)));
+    let command = writes_evidence(0);
+    let ended = run_applier(&command, request, stage, bound, "", ACTIVITY_TIMEOUT);
+    let mut calls = recorder::take();
+    calls.truncate(calls.iter().take_while(|call| !call.stands).count());
+    (ended, fixture.paths(&calls))
+}
+
+/// The syncs that stand ahead of `stage`'s start in `attempt` where `beside` lists the directories
+/// that take a name, from the result's up: worked by hand from the rule.
+fn start_list(stage: &str, attempt: u8, beside: &[&str]) -> Vec<String> {
+    let runs = format!("{}/runs", beside[0]);
+    let of = format!("{runs}/update-7/{stage}/attempt-{attempt}");
+    let own = [
+        format!("{of}/instruction.md by handle"),
+        of,
+        format!("{runs}/update-7/{stage}"),
+        format!("{runs}/update-7"),
+        runs,
+    ];
+    [&own[..], &whole(beside)].concat()
+}
+
+/// The parent of the result's directory, whose sync fails behind the create of both, is synced
+/// ahead of the command's start by the further making inside the attempt, and again by a later
+/// attempt, which finds each directory standing. Rejects a walk that ends at the deepest
+/// directory that stood ahead of its own call: the later attempt's then ends at `x/y`, and a
+/// loss of power takes `x/y` with the instruction behind a command that changed the target.
+#[test]
+fn a_parent_whose_sync_failed_is_synced_by_the_further_making_and_by_a_later_attempt() {
+    for name in [INSTALL, APPLY] {
+        let fixture = Fixture::new("parent-failed");
+        let request = fixture.request("x/y/result.json");
+        let (until, gone) = (Instant::now() + Duration::from_secs(10), || false);
+        let bound = Some(Bound { until, gone: &gone });
+        let list = start_list(name, 1, &["x/y", "x", ".", ABOVE]);
+        let parent = list.iter().position(|path| path == "x").unwrap();
+        let of = (&fixture, &request);
+        let (ended, calls) = syncs_ahead(of, name, 1, bound, Some(parent));
+        assert!(ended.is_ok(), "{name}: {ended:?}");
+        assert_eq!(calls, [&list[..=parent], &list].concat(), "{name}");
+        let (ended, calls) = syncs_ahead(of, name, 2, None, None);
+        assert!(ended.is_ok(), "{name}, later: {ended:?}");
+        let list = start_list(name, 2, &["x/y", "x", ".", ABOVE]);
+        assert_eq!(calls, list, "{name}, later");
+    }
+}
+
+/// A result's directory that stands with its parent unsynced, as a worker killed behind the create
+/// leaves it, here made by the case: the start of an install and of an application, a take of the
+/// hold, where it links and where its line stands, and a laying each sync the parent and what is
+/// above it, ahead of the start, of the link and of the instruction. Rejects a walk that takes a
+/// directory that stands for one whose name is durable.
+#[test]
+fn a_parent_left_unsynced_by_a_killed_worker_is_synced_by_each_start_take_and_laying() {
+    let walk = ["x/y", "x", ".", ABOVE];
+    for name in [INSTALL, APPLY] {
+        let fixture = Fixture::new("parent-killed");
+        let request = fixture.request("x/y/result.json");
+        fs::create_dir_all(request.beside()).unwrap();
+        let (ended, calls) = syncs_ahead((&fixture, &request), name, 1, None, None);
+        assert!(ended.is_ok(), "{name}: {ended:?}");
+        assert_eq!(calls, start_list(name, 1, &walk), "{name}");
+    }
+    let fixture = Fixture::new("parent-taken");
+    let request = fixture.request("x/y/result.json");
+    fs::create_dir_all(request.beside()).unwrap();
+    let hold = "x/y/holds/result.json by handle";
+    let staged = "x/y/holds/<staging> by handle";
+    for (linked, line) in [(true, staged), (false, hold)] {
+        recorder::start(None, None);
+        assert_eq!(hold::take(&request).ok(), Some(linked));
+        let calls = fixture.paths(&recorder::take());
+        let list = [&whole(&walk)[..], &whole(&[line, "x/y/holds"])].concat();
+        assert_eq!(calls, list, "a take that links: {linked}");
+    }
+    recorder::start(None, None);
+    lay_instruction(&request, "ada", 1).unwrap();
+    let calls = fixture.paths(&recorder::take());
+    assert_eq!(calls, whole(&ASSIGN_CREATED_AGAIN), "a laying");
+}
+
+/// Sets `dir` to `mode` until it is dropped, so that the fixture around it can be removed.
+struct Mode(PathBuf);
+
+impl Mode {
+    fn new(dir: PathBuf, mode: u32) -> Mode {
+        fs::set_permissions(&dir, fs::Permissions::from_mode(mode)).unwrap();
+        Mode(dir)
+    }
+}
+
+impl Drop for Mode {
+    fn drop(&mut self) {
+        let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o700));
+    }
+}
+
+/// The walk ends at the first directory above the result's that takes no name from the worker, here
+/// `closed` at mode 500: it syncs `closed/open/x` and `closed/open`, neither `closed` nor the
+/// fixture above it, which takes one, and the attempt's log says so in its second line, which a
+/// failed run's output does not hold. Rejects a walk that ends at the result's directory, one that
+/// passes `closed` over and goes on, and a log with no word of the end. Passed over where this
+/// process makes a name there all the same, as root does.
+#[test]
+fn the_walk_ends_at_a_directory_that_takes_no_name_and_the_log_says_where() {
+    for name in [INSTALL, APPLY] {
+        let fixture = Fixture::new("closed");
+        let request = fixture.request("closed/open/x/result.json");
+        fs::create_dir_all(request.beside()).unwrap();
+        let closed = Mode::new(fixture.0.join("closed"), 0o500);
+        if takes(&closed.0) {
+            eprintln!("a directory at mode 500 takes a name from this user: case passed over");
+            return;
+        }
+        let of = (&fixture, &request);
+        let (ended, calls) = syncs_ahead(of, name, 1, None, None);
+        let list = start_list(name, 1, &["closed/open/x", "closed/open"]);
+        assert_eq!(calls, list, "{name}");
+        let evidence = ended.unwrap_or_else(|error| panic!("{name}: {error:?}"));
+        let log = fs::read_to_string(evidence.with_file_name("output.log")).unwrap();
+        let line = format!(
+            "the runner: synced the instruction and each directory up to {0}/open; {0} takes no \
+             name from the worker",
+            closed.0.display()
+        );
+        assert_eq!(log.lines().skip(1).collect::<Vec<_>>(), [line], "{name}");
+        let (stage, modes) = (request.runs().join(name), request.modes());
+        let command = ["sh", "-c", "echo said; exit 1"];
+        let failed = run_numbered(
+            &command,
+            "",
+            &stage,
+            ACTIVITY_TIMEOUT,
+            modes,
+            true,
+            &mut None,
+        );
+        let Err(RunError::Failed(failure)) = failed else {
+            panic!("{name}: {failed:?}")
+        };
+        assert_eq!(failure.output, "said", "{name}");
+    }
+}
+
+/// The walk goes up by the directories themselves and not by the words of the path: where the
+/// request names its result through `closed/..` or through a link in `closed`, a directory that
+/// takes no name and does not lie above the result's, a take syncs `x`, the fixture that holds it
+/// and what is above. Rejects a walk over the path as it is spelled, which meets `closed` there and
+/// ends with the parent of what the runtime made unsynced. Passed over as the case above is.
+#[test]
+fn the_walk_goes_up_by_the_directories_and_not_by_the_words_of_the_path() {
+    for result in ["closed/../x/result.json", "closed/link/result.json"] {
+        let fixture = Fixture::new("words");
+        let request = fixture.request(result);
+        for dir in ["closed", "x"] {
+            fs::create_dir(fixture.0.join(dir)).unwrap();
+        }
+        std::os::unix::fs::symlink("../x", fixture.0.join("closed/link")).unwrap();
+        let closed = Mode::new(fixture.0.join("closed"), 0o500);
+        if takes(&closed.0) {
+            eprintln!("a directory at mode 500 takes a name from this user: case passed over");
+            return;
+        }
+        recorder::start(None, None);
+        hold::take(&request).unwrap();
+        let calls = fixture.paths(&recorder::take());
+        let walk = whole(&["x", ".", ABOVE]);
+        assert_eq!(calls[..walk.len()], walk, "{result}");
+    }
+}
+
+/// A directory above the result's that takes a name from the worker and cannot be opened, here
+/// `blind` at mode 300, refuses the start: the stage ends with that directory and the failed open
+/// named, no command started, and nothing of the attempt is left. Rejects a walk that ends below
+/// such a directory, or passes it over, and starts the command, though a name that the runtime made
+/// can lie in it with no sync. Passed over where this process opens it all the same, as root does.
+#[test]
+fn a_directory_that_takes_a_name_and_cannot_be_opened_refuses_the_start() {
+    for name in [INSTALL, APPLY] {
+        let fixture = Fixture::new("blind");
+        let request = fixture.request("blind/x/result.json");
+        fs::create_dir_all(request.beside()).unwrap();
+        let blind = Mode::new(fixture.0.join("blind"), 0o300);
+        if fs::File::open(&blind.0).is_ok() {
+            eprintln!("a directory at mode 300 opens for this user: case passed over");
+            return;
+        }
+        let (ended, calls) = syncs_ahead((&fixture, &request), name, 1, None, None);
+        assert_eq!(calls, start_list(name, 1, &["blind/x"]), "{name}");
+        let ended = format!("{:?}", ended.expect_err("a directory with no sync"));
+        let refused = format!("{}: the open for the sync failed", blind.0.display());
+        assert!(ended.contains(&refused), "{name}: {ended}");
+        let left = fs::read_dir(request.runs().join(name)).unwrap().count();
+        assert_eq!(left, 0, "{name}: the attempts left");
     }
 }
 
@@ -494,7 +752,7 @@ fn a_refusal_whose_evidence_fails_its_sync_is_still_a_refusal() {
     for (name, status, k) in cases.concat() {
         let (fixture, case) = (Fixture::new("refusal"), format!("{name}, {status}, {k}"));
         let (command, request) = (writes_evidence(status), fixture.request("result.json"));
-        let ahead = StageLists::ahead(STAGE_LISTS[0].first, name);
+        let ahead = STAGE_LISTS[0].ahead(name);
         recorder::start(Some(ahead + k), None);
         let ended = run_applier(&command, &request, name, None, "", ACTIVITY_TIMEOUT);
         recorder::take();
@@ -571,27 +829,35 @@ fn result_path(request: &Request) -> PathBuf {
     request.result().to_path_buf()
 }
 
-const ASSIGN_FRESH: [&str; 4] = [
+const ASSIGN_FRESH: [&str; 5] = [
     "assignments",
     ".",
+    ABOVE,
     "assignments/ada/<staging> by handle",
     "assignments/ada",
 ];
-const ASSIGN_EQUAL: [&str; 4] = [
+const ASSIGN_EQUAL: [&str; 5] = [
     "assignments",
     ".",
+    ABOVE,
     "assignments/ada/update-7.md by handle",
     "assignments/ada",
 ];
-const ASSIGN_CREATED_AGAIN: [&str; 4] = [
+const ASSIGN_CREATED_AGAIN: [&str; 7] = [
     "x/y/assignments",
     "x/y",
+    "x",
+    ".",
+    ABOVE,
     "x/y/assignments/ada/<staging> by handle",
     "x/y/assignments/ada",
 ];
-const ASSIGN_CREATED_AGAIN_EQUAL: [&str; 4] = [
+const ASSIGN_CREATED_AGAIN_EQUAL: [&str; 7] = [
     "x/y/assignments",
     "x/y",
+    "x",
+    ".",
+    ABOVE,
     "x/y/assignments/ada/update-7.md by handle",
     "x/y/assignments/ada",
 ];
@@ -606,6 +872,7 @@ const SEQUENCES: [Sequence; 8] = [
         calls: &[
             ("assignments", false),
             (".", false),
+            (ABOVE, false),
             ("assignments/ada/<staging> by handle", false),
             ("assignments/ada", true),
         ],
@@ -621,6 +888,7 @@ const SEQUENCES: [Sequence; 8] = [
         calls: &[
             ("assignments", true),
             (".", true),
+            (ABOVE, true),
             ("assignments/ada/update-7.md by handle", true),
             ("assignments/ada", true),
         ],
@@ -638,6 +906,7 @@ const SEQUENCES: [Sequence; 8] = [
             ("x/y", false),
             ("x", false),
             (".", false),
+            (ABOVE, false),
             ("x/y/assignments/ada/<staging> by handle", false),
             ("x/y/assignments/ada", true),
         ],
@@ -654,18 +923,23 @@ const SEQUENCES: [Sequence; 8] = [
             ("x/assignments", false),
             ("x", false),
             (".", false),
+            (ABOVE, false),
             ("x/assignments/ada/<staging> by handle", false),
             ("x/assignments/ada", true),
         ],
         again_unlinked: &[
             "x/assignments",
             "x",
+            ".",
+            ABOVE,
             "x/assignments/ada/<staging> by handle",
             "x/assignments/ada",
         ],
         again_linked: &[
             "x/assignments",
             "x",
+            ".",
+            ABOVE,
             "x/assignments/ada/update-7.md by handle",
             "x/assignments/ada",
         ],
@@ -799,7 +1073,8 @@ fn assign_and_reply_sync_each_name_ahead_of_the_publication_that_needs_it() {
 /// every level up to the result's directory, also those that stood, by the fresh sequence where
 /// no link was made and by the equal retry's where it was. Rejects a walk that syncs only what
 /// its call created. Where the first call created the result's directory, the second finds it
-/// standing and syncs no level above it, as the README states.
+/// standing: `assign` syncs each level above it all the same, and `reply`, ahead of whose writing
+/// the activity's take of the hold syncs them, none.
 #[test]
 fn a_failed_sync_fails_assign_and_reply_and_a_second_call_syncs_every_level_again() {
     for sequence in &SEQUENCES {
@@ -833,7 +1108,7 @@ fn a_failed_sync_fails_assign_and_reply_and_a_second_call_syncs_every_level_agai
             } else {
                 sequence.again_unlinked
             };
-            assert_eq!(end.fixture.paths(&calls), second, "{case}, again");
+            assert_eq!(end.fixture.paths(&calls), whole(second), "{case}, again");
         }
     }
 }

@@ -22,7 +22,7 @@ use crate::update::record::{Acted, Ended, Reading};
 use crate::update::standing;
 use crate::update::{
     applier_instruction, assignment_instruction, deepest_standing, install_instruction,
-    publish_once, replace, run_numbered, stated_authority, sync, sync_directory,
+    publish_once, replace, run_numbered, stated_authority, sync, sync_directory, sync_upward,
     verifier_instruction, Durable, FormatError, Holders, Holding, Request, RequestFile, RunError,
     UpdateResult, APPLY, INSTALL, VERIFY,
 };
@@ -387,7 +387,7 @@ fn replied(request: &Request, result: &UpdateResult) -> Result<(), ActivityError
 /// attempt; an equal hold beside another entry stays for the update's reply, which frees it.
 fn take_path(request: &Request) -> Result<(), ActivityError> {
     holds_directory(request)?;
-    match take_and_look(request, None)? {
+    match take_and_look(request)? {
         Some(linked) => {
             clear(request, linked).map_err(classified)?;
             Err(occupied(request, ""))
@@ -396,10 +396,10 @@ fn take_path(request: &Request) -> Result<(), ActivityError> {
     }
 }
 
-/// The take of [`take_path`], by [`hold::take_again`] with `owed`, and its look at the result's
+/// The take of [`take_path`], by [`hold::take`], and its look at the result's
 /// path: none where nothing stands there, else whether this take linked the hold.
-fn take_and_look(request: &Request, owed: Option<&Path>) -> Result<Option<bool>, ActivityError> {
-    let linked = hold::take_again(request, owed).map_err(|error| match error {
+fn take_and_look(request: &Request) -> Result<Option<bool>, ActivityError> {
+    let linked = hold::take(request).map_err(|error| match error {
         FormatError::Stands { .. } => held_by(request),
         error => classified(error),
     })?;
@@ -505,9 +505,9 @@ fn curable(error: &std::io::Error) -> bool {
 }
 
 /// Lays the instruction of `name` for `request`. Ahead of the publication it syncs each
-/// directory from `assignments` up to the result's directory, whether or not this call created
-/// it; where the result's directory did not stand at the start, it syncs on up to the deepest
-/// directory that did. The publication then syncs the instruction's content and its directory.
+/// directory from `assignments` up for as long as the worker can make a name there, by
+/// [`sync_upward`], whether or not this call created
+/// it. The publication then syncs the instruction's content and its directory.
 /// `Ok` means that the instruction was visible and that each of those syncs returned 0 in this
 /// call. The instruction states `version`, the authority version that `name` holds. The
 /// directories it creates take the request's directory mode as one lookup ahead of their create
@@ -515,7 +515,6 @@ fn curable(error: &std::io::Error) -> bool {
 /// for the laying's turn, ahead of the publication, reads it.
 /// An entry at the instruction's name that [`lay`] would refuse ends it ahead of every sync.
 fn lay_instruction(request: &Request, name: &str, version: u64) -> Result<(), FormatError> {
-    let stood = deepest_standing(request.beside());
     let path = request.instruction(name);
     let own = |version| assignment_instruction(request, name, version);
     standing(&path, &|bytes| {
@@ -524,11 +523,7 @@ fn lay_instruction(request: &Request, name: &str, version: u64) -> Result<(), Fo
     })?;
     let owner = path.parent().unwrap_or(Path::new("/"));
     request.make(owner)?;
-    let assignments = owner.parent().unwrap_or(owner);
-    sync(Durable::Directories {
-        from: assignments,
-        upto: &stood,
-    })?;
+    sync_upward(owner.parent().unwrap_or(owner))?;
     lay(&path, &own, version, &|| request.modes().0)
 }
 
@@ -580,8 +575,9 @@ fn sync_evidence(evidence: &Path, stood: &Path) -> Result<(), FormatError> {
 /// a stage's end that names evidence stands behind those syncs. A sync that fails ends the call
 /// with a retryable failure whose message names the path and that carries no evidence. A run
 /// that wrote no evidence, ran to its limit or failed to run syncs nothing behind its command. An
-/// install's and an application's command starts behind the syncs of its instruction, up to that
-/// same deepest directory, by [`run_numbered`]: one that fails is a refused making, which
+/// install's and an application's command starts behind the syncs of its instruction, whose walk
+/// goes up for as long as the worker can make a name, whatever stood when the call began, by
+/// [`run_numbered`]: one that fails is a refused making, which
 /// starts nothing. The command runs in
 /// the worker's working directory, and the stage's directory holds the attempt's files. The
 /// limit `limit`, which the activities give as `ACTIVITY_TIMEOUT`, less the time that [`ridden`]
@@ -766,9 +762,9 @@ fn staged(
     let dir = stage_directory(request, stage)?;
     let stood = deepest_standing(request.beside());
     let modes = request.modes();
-    let upto = matches!(stage, APPLY | INSTALL).then_some(stood.as_path());
+    let synced = matches!(stage, APPLY | INSTALL);
     match ridden(bound, limit, |left| {
-        run_numbered(command, instruction, &dir, left, modes, upto, stands)
+        run_numbered(command, instruction, &dir, left, modes, synced, stands)
     }) {
         Ok(evidence) => {
             sync_evidence(&evidence, &stood)?;
@@ -854,18 +850,16 @@ fn ridden<T, E: Curable>(
 /// An application's take of its hold, as [`take_path`] makes it, within `bound`, ridden out by
 /// [`ridden`]: what it leaves of the attempt's 60 seconds to the command. A further try writes the
 /// request's own line again by [`hold::renew`], so none counts the hold as made by a later sync
-/// alone, and syncs each directory up to the deepest that stood ahead of the first. An entry seen
+/// alone, and syncs each directory as the first does. An entry seen
 /// at the result's path ends the application, whatever meets the steps behind it.
 fn taken(request: &Request, bound: Option<Bound<'_>>) -> Result<Duration, ActivityError> {
     let (begun, mut again) = (Instant::now(), false);
-    let stood = deepest_standing(request.beside());
     let seen = ridden(bound, ACTIVITY_TIMEOUT, |_| {
         holds_directory(request)?;
-        let further = std::mem::replace(&mut again, true);
-        if further {
+        if std::mem::replace(&mut again, true) {
             hold::renew(request).map_err(classified)?;
         }
-        take_and_look(request, further.then_some(&*stood))
+        take_and_look(request)
     })?;
     if let Some(linked) = seen {
         let failed = clear(request, linked).err().map(|e| format!("; {e}"));
@@ -1623,10 +1617,10 @@ mod tests {
                 format!("{end}{third}"),
             ];
             assert_eq!(messages, expected);
-            // The runner's own first line stands ahead of the output.
-            let outputs = printed
-                .iter()
-                .map(|log| log.split_once('\n').map(|(_, output)| output));
+            // The runner's own first lines stand ahead of the output, two of an application's and
+            // one of a read's.
+            let own = 1 + usize::from(stage == APPLY);
+            let outputs = printed.iter().map(|log| log.splitn(own + 1, '\n').nth(own));
             assert_eq!(outputs.collect::<Vec<_>>(), [Some("a-line\n"); 3]);
         }
         fs::remove_dir_all(&dir).unwrap();
@@ -1704,7 +1698,7 @@ mod tests {
             &long,
             limit,
             request.modes(),
-            None,
+            false,
             &mut stands,
         );
         fs::remove_dir_all(&dir).unwrap();
@@ -1742,7 +1736,7 @@ mod tests {
                 Path::new(&stage),
                 limit,
                 (0o600, 0o700),
-                None,
+                false,
                 &mut stands,
             );
             std::process::exit(match (made, stands) {
@@ -2243,8 +2237,8 @@ mod tests {
         let lower = assignment_instruction(&request, "ada", 1);
         let ends = [(&other, 1), (&lower, 2)].map(|(standing, version)| {
             fs::write(&path, standing).unwrap();
-            // Behind the two syncs of the take, which finds its hold standing.
-            recorder::start(Some(2), None);
+            // Behind the take's syncs: its walk, and the two of the hold that it finds standing.
+            recorder::start(Some(3 + above().len()), None);
             let end = assigned(&request, "ada", version).expect_err("no laying");
             let synced = recorder::take().iter().any(|c| c.path == assignments);
             let said = format!("{end:?}").contains("another file stands there already");
@@ -2566,12 +2560,13 @@ mod tests {
         );
     }
 
-    use super::order::completed;
+    use super::order::{above, completed};
 
-    /// A directory of its own for a case of the hold, under the system's temporary directory.
+    /// A directory of its own for a case of the hold, under the system's temporary directory, with
+    /// each link on the way resolved, as a walk of syncs names its directories.
     fn hold_dir(name: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("factory-runtime-{name}-{}", std::process::id()));
+        let base = std::env::temp_dir().canonicalize().unwrap();
+        let dir = base.join(format!("factory-runtime-{name}-{}", std::process::id()));
         fs::create_dir(&dir).unwrap();
         dir
     }
@@ -2698,14 +2693,16 @@ mod tests {
             hold::take(&request).unwrap();
             let held = getrlimit(Resource::Nofile);
             recorder::start(None, None);
-            // Behind the two syncs of the equal take and the one of the staged result.
-            recorder::on(3, move || {
+            // Behind the walk of the equal take, its two syncs of the hold and the one of the
+            // staged result.
+            let at = 4 + above().len();
+            recorder::on(at, move || {
                 let (current, maximum) = (Some(0), held.maximum);
                 setrlimit(Resource::Nofile, Rlimit { current, maximum }).unwrap();
             });
             let ended = replied(&request, &completed());
             setrlimit(Resource::Nofile, held).unwrap();
-            assert_eq!(recorder::take()[3].path, request.beside());
+            assert_eq!(recorder::take()[at].path, request.beside());
             let first = match ended {
                 Ok(()) => "ended".to_owned(),
                 Err(error) => format!("failed, tried again: {}", handed(error)),
@@ -2930,9 +2927,9 @@ mod tests {
             let dir = hold_dir(&format!("take-ridden-{standing}"));
             let request = request_in(&dir, "result.json");
             let holds = dir.join("holds");
-            // The take's last sync, of `holds`: behind the standing file's, or behind those of
-            // the result's directory and of the staged line.
-            let at = if standing { 1 } else { 2 };
+            // The take's last sync, of `holds`: behind the walk's and that of the standing file
+            // or of the staged line.
+            let at = 2 + above().len();
             if standing {
                 hold::take(&request).unwrap();
             }
@@ -2986,16 +2983,18 @@ mod tests {
     /// Four ends of an application's take behind a fault at its sync of index `at`, each with what
     /// the case does at that sync. An entry seen at the result's path ends the application though
     /// its sync failed and the entry went meanwhile; an attempt that the engine lets
-    /// go inside its take starts nothing behind it; a link that came to stand at `holds` ends the
+    /// go inside its take starts nothing behind it; a link that came to stand at `holds` at the
+    /// take's last sync ends the
     /// further try with nothing written behind it; and where the take made `x/y`, a further try
     /// behind the failed sync of `x` syncs `x` again ahead of its link and the applier. Rejects one
     /// that forgets what its earlier try saw or made, and one that asks the engine at waits alone.
     #[test]
     fn a_further_take_keeps_what_the_first_one_saw_and_made() {
+        let above = above().len();
         let cases = [
-            ("occupied", "result.json", Some(2), 0),
+            ("occupied", "result.json", Some(3 + above), 0),
             ("let-go", "result.json", None, 0),
-            ("linked", "result.json", Some(1), 0),
+            ("linked", "result.json", Some(2 + above), 0),
             ("above", "x/y/result.json", Some(1), 1),
         ];
         for (case, result, at, due) in cases {
@@ -3032,11 +3031,12 @@ mod tests {
             fs::remove_dir_all(&dir).unwrap();
             assert_eq!(started, due, "{case}: {ended:?}");
             let staged = |c: &recorder::Call| c.path.starts_with(dir.join("holds")) && c.held;
-            let written = calls.iter().skip(2).filter(|c| staged(c)).count();
+            let further = || calls.iter().skip(at.map_or(0, |at| at + 1));
+            let written = further().filter(|c| staged(c)).count();
             assert!(case != "linked" || written == 0, "a line behind the link");
             // The further try syncs `x/y`, `x` and the directory that stood ahead of its link.
-            let at = |name: &str| calls.iter().skip(2).position(|c| c.path == dir.join(name));
-            let line = calls.iter().skip(2).position(|c| c.held);
+            let at = |name: &str| further().position(|c| c.path == dir.join(name));
+            let line = further().position(|c| c.held);
             let walk = ["x/y", "x", ""].map(at);
             let ahead = walk.iter().all(|at| at.is_some() && *at < line);
             assert!(case != "above" || ahead, "{walk:?} ahead of {line:?}");
