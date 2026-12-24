@@ -51,7 +51,7 @@ seven days. End those jobs ahead of `remove`, which keeps nothing.
 | `tree` | A directory that holds the release's files as its own, between the campaign's state. Such a join names no unit, program or link. |
 | `ready` | The campaign's test of whether a lay would cut something in hand. While it fails, the lay waits, and each pass asks again. A wait of more than a day is a fault in `status`. |
 | `after` | The campaign's test behind each lay in `tree`. Its failure takes the lay back. |
-| `revise_after_minutes` | The campaign's changes in `tree` become its own revision once they have rested this long. |
+| `revise_after_minutes` | The campaign's changes in `tree` become its own revision once they have read the same this long. |
 
 A test runs in an empty directory with `TREE`, `CAMPAIGN` and `GENERATION` set, and the kit's checks
 have 45 seconds together. `ready` and `after` run in the campaign's directory with `TREE` and `GENERATION`
@@ -129,7 +129,9 @@ Each pass removes the releases that nothing needs. A release stays while one of 
 - a record names it: the release in use, the one before it, the target or a staged one;
 - a job that started from it runs, or a child of that job;
 - a process of the login refers to its path, by its program, an open file, its words or its environment;
-- it became unneeded less than seven days ago, or is one of the last two that did.
+- it became unneeded less than seven days ago and is one of the last eight that did, or one of the last two.
+
+The last eight bound the disk: each revision of a campaign is a whole tree.
 
 Each join has a store of its own. Where a record of one does not read, the cleanup removes nothing there
 and says which.
