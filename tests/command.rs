@@ -36,6 +36,7 @@ const USAGE: &str = "usage:
   factory-runtime allocate --file <f> --expect <n>
   factory-runtime allocation --out <file>
   factory-runtime updates [--prefix <text>]
+  factory-runtime kit --help
   factory-runtime --help
   factory-runtime --version
 The server is the one TEMPORAL_ADDRESS names, in the namespace TEMPORAL_NAMESPACE names; the
@@ -90,11 +91,11 @@ the update, and refuses outside one, as while the update waits for its next run 
 failed.
 next: reads the checkpoint directory --from names with no server and prints the next safe
 action at --at, a time of the form YYYY-MM-DDTHH:MM:SS.mmmZ, the present moment by default.
-allocate: sends the limits' file <f> as a change of the namespace's allocation that expects its
+allocate: sends the limits' file <f> as a change of the namespace's allocation where it stands at
 version <n>, and ends at 0 where the allocation stands at n+1 with the file's limits, at 3
 where it still stands at n, no connection came or no value came in 15 seconds, and at 1 where
 it stands at another version, at n+1 with other limits, or has ended, and where the server holds
-no such namespace.
+no such namespace or the engine takes no further signal of the allocation.
 allocation: writes the allocation's read-out, and waits up to 15 seconds for one.
 updates: prints one JSON line for each open update of the namespace, or for each whose id begins
 with <text>, and then a last line with their count, without which the lines are a part of them. It
@@ -600,12 +601,12 @@ fn a_misuse_is_named_on_the_last_line_behind_the_usage() {
         (
             vec![OsStr::new("deliver")],
             "`deliver` is none of the commands worker, request, answer, transfer, record, export, \
-             next, allocate, allocation and updates",
+             next, allocate, allocation, updates and kit",
         ),
         (
             vec![OsStr::new("de\nliver")],
             "`de\\nliver` is none of the commands worker, request, answer, transfer, record, \
-             export, next, allocate, allocation and updates",
+             export, next, allocate, allocation, updates and kit",
         ),
         (vec![not_utf8], "an argument is not UTF-8 text"),
         (unquoted.map(OsStr::new).to_vec(), worker),
@@ -901,6 +902,7 @@ fn an_unknown_subcommand_prints_the_usage_and_ends_at_status_2() {
         "allocate",
         "allocation",
         "updates",
+        "kit",
         "--help",
         "--version",
     ];
@@ -1297,14 +1299,22 @@ fn an_answer_a_transfer_and_a_record_of_the_allocation_s_id_are_refused_by_id() 
 }
 
 /// `record` and `allocation` refuse an `--out` of a staging name's form ahead of any connection,
-/// and go on to it with another `.tmp` name. Rejects a refusal of every `.tmp` name.
+/// and go on to it with another `.tmp` name; `allocation` refuses there as well a name that begins
+/// as the result's staging files do, in any case, which `record` refuses behind its read. Rejects
+/// a refusal of every `.tmp` name, and an `allocation` that goes on with the result's prefix.
 #[test]
 fn an_out_that_spells_a_staging_name_is_refused_ahead_of_any_connection() {
     let (dir, address) = (TempDir::new(), nothing_listens().to_string());
     let reserved = "a name the runtime reserves for its staging files; no record was written; ";
-    for (name, line) in [("r.71-0.tmp", reserved), ("r.71.tmp", "no connection")] {
+    let none = "no connection";
+    for (name, lines) in [
+        ("r.71-0.tmp", [reserved; 2]),
+        ("r.71.tmp", [none; 2]),
+        (".Result-staging-r", [none, reserved]),
+    ] {
         let out = dir.path().join(name).display().to_string();
-        for form in ["record --request an-id --out", "allocation --out"] {
+        let forms = ["record --request an-id --out", "allocation --out"];
+        for (form, line) in forms.into_iter().zip(lines) {
             let args = form.split(' ').chain([&*out]).collect::<Vec<_>>();
             let output = run_at(&address, &args);
             let stderr = String::from_utf8_lossy(&output.stderr);

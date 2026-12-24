@@ -1,0 +1,19 @@
+{"version": 0, "record": {
+  "versions": [[1,{"nanos_since_epoch":0,"secs_since_epoch":1798761601}]],
+  "requested": {"path":"/factory/limits.json","text":"{\"version\": 0, \"instructions\": \"leads\", \"limits\": [{\"scope\": \"reports\", \"responsibility\": \"board\",\n                \"leads_at_most\": 3, \"held_at_most\": 1, \"spare_seconds\": 0}]}"},
+  "numbered": 2,
+  "duties": {
+    "a-1": {"accepted_at":{"nanos_since_epoch":0,"secs_since_epoch":1798761600},"authority_version":1,"cause":"accepted","closes_by":{"nanos_since_epoch":0,"secs_since_epoch":1798762200},"holder":"ada","may_move":false,"number":1,"request":"a-1","responsibility":"board","scope":"reports","state":"held","successor":"lin","work_state":"active"},
+    "x-1": {"accepted_at":{"nanos_since_epoch":0,"secs_since_epoch":1798761600},"authority_version":1,"cause":"accepted","closes_by":{"nanos_since_epoch":0,"secs_since_epoch":1798762200},"holder":"ada","may_move":true,"number":1,"request":"x-1","responsibility":"board","scope":"reports","state":"held","successor":"lin","work_state":"idle"},
+    "y-1": {"accepted_at":{"nanos_since_epoch":0,"secs_since_epoch":1798761600},"authority_version":1,"cause":"accepted","closes_by":{"nanos_since_epoch":0,"secs_since_epoch":1798762200},"holder":"ada","may_move":true,"number":1,"request":"y-1","responsibility":"board","scope":"reports","state":"held","successor":"lin","work_state":"idle"}
+  },
+  "leads": [
+    {"answered_at":null,"ask":null,"instructions":null,"name":"ada","number":null,"refused":null,"responsibility":"board","retired_at":null,"scope":"reports","since":{"nanos_since_epoch":0,"secs_since_epoch":1798761601}},
+    {"answered_at":{"nanos_since_epoch":0,"secs_since_epoch":1798761602},"ask":{"stands":{"nanos_since_epoch":0,"secs_since_epoch":1798761602}},"instructions":"/factory/leads","name":"lin","number":1,"refused":null,"responsibility":"board","retired_at":null,"scope":"reports","since":{"nanos_since_epoch":0,"secs_since_epoch":1798761601}},
+    {"answered_at":null,"ask":"owed","instructions":"/factory/leads","name":null,"number":2,"refused":["ada","another lead serves as ada"],"responsibility":"board","retired_at":null,"scope":"reports","since":{"nanos_since_epoch":0,"secs_since_epoch":1798761601}}
+  ],
+  "moves": [
+    {"change":{"expect":1,"from":"ada","request":"x-1","to":"lin"},"outcome":"open","responsibility":"board","scope":"reports"}
+  ],
+  "keys": [[["reports","board"],{"due":null,"kept":{"bound":3,"marked":[],"spare_since":null},"leaving":[],"waiting":1}]]
+}}
