@@ -2017,4 +2017,57 @@ mod tests {
         let lead = lead.expect("lead 1 stands");
         assert_eq!((lead.answered_at, &lead.refused), (Some(moment(50)), &None));
     }
+
+    /// A duty told again at another key under an unsettled move is moved there as well, and both
+    /// moves settle with it. At `s/a`, with `held_at_most` 1, `ada` holds two duties and lead 1
+    /// answers as `lin`, so `a-2` moves toward `lin` under version 1. Its next tell, of the same
+    /// version, names `kay` at `s/b`, where `kay` holds a duty that may not move: the first move
+    /// stands, lead 2 is asked for there and answers as `bo`, and `a-2` moves toward `bo`. Its
+    /// closing tell settles both. Rejects a reading that settles the first move of a changed duty
+    /// alone, under which the second stands with no duty.
+    #[test]
+    fn a_duty_moved_at_two_keys_settles_both_moves() {
+        let [a, b, ..] = KEYS;
+        let stays = Summary {
+            may_move: false,
+            ..open_duty("b-1", b, "kay", 900)
+        };
+        let first = open_duty("a-2", a, "ada", 900);
+        let events = vec![
+            first_limits(&[(a, 2, 1, 600), (b, 2, 1, 600)]),
+            Event::Tell(open_duty("a-1", a, "ada", 900)),
+            Event::Tell(first.clone()),
+            Event::Tell(stays),
+        ];
+        let answer = |lead, name: &str| Event::Answer {
+            lead,
+            name: name.to_owned(),
+        };
+        let moves = |record: &Record| -> Vec<(Key, String, String, String)> {
+            let moves = record.moves().map(|m| (m, m.change.clone()));
+            let moves = moves.map(|(m, c)| ((m.scope.clone(), m.responsibility.clone()), c));
+            moves.map(|(k, c)| (k, c.request, c.from, c.to)).collect()
+        };
+        let moving = |key: (&str, &str), from: &str, to: &str| {
+            let key = (key.0.to_owned(), key.1.to_owned());
+            (key, "a-2".to_owned(), from.to_owned(), to.to_owned())
+        };
+        let mut whole = Record::default();
+        let record = both(Record::default(), &mut whole, events, 1);
+        let record = both(record, &mut whole, vec![answer(1, "lin")], 2);
+        assert_eq!(moves(&record), [moving(a, "ada", "lin")]);
+        let second = Summary {
+            number: 2,
+            ..open_duty("a-2", b, "kay", 900)
+        };
+        let record = both(record, &mut whole, vec![Event::Tell(second.clone())], 3);
+        let record = both(record, &mut whole, vec![answer(2, "bo")], 4);
+        let two = [moving(a, "ada", "lin"), moving(b, "kay", "bo")];
+        assert_eq!(moves(&record), two);
+        let record = both(record, &mut whole, vec![], 5);
+        assert_eq!(moves(&record), two);
+        let record = both(record, &mut whole, vec![close_of(&second)], 6);
+        assert_eq!(moves(&record), []);
+        assert!(!record.duties.contains_key("a-2"));
+    }
 }
