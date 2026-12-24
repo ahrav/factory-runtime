@@ -1403,6 +1403,26 @@ mod tests {
         }
     }
 
+    /// How many moves of `record` go toward each name in each key, tallied from the moves alone.
+    fn toward(record: &Record) -> BTreeMap<(&str, &str, &str), u64> {
+        let mut toward = BTreeMap::new();
+        for m in record.moves() {
+            let target = (&*m.scope, &*m.responsibility, &*m.change.to);
+            *toward.entry(target).or_default() += 1;
+        }
+        toward
+    }
+
+    /// The same as the view of `record` kept it.
+    fn kept_toward(record: &Record) -> BTreeMap<(&str, &str, &str), u64> {
+        let places = record.view.places.iter();
+        let counts = places.flat_map(|(key, place)| {
+            let counts = place.toward.iter();
+            counts.map(|(name, &count)| ((&*key.0, &*key.1, &**name), count))
+        });
+        counts.collect()
+    }
+
     const KEYS: [(&str, &str); 4] = [("s", "a"), ("s", "b"), ("t", "a"), ("u", "c")];
     const NAMES: [&str; 5] = ["ada", "kay", "lin", "n1", "n2"];
     const STATES: [WorkState; 4] = [
@@ -1597,6 +1617,11 @@ mod tests {
                 whole = whole.task_whole(events, at);
                 assert_eq!(record, whole, "walk {walk}, task {step}");
                 assert_eq!(record.view, anew(&record), "walk {walk}, task {step}");
+                assert_eq!(
+                    kept_toward(&record),
+                    toward(&record),
+                    "walk {walk}, task {step}"
+                );
                 if step % 37 == 36 {
                     let text = record.carry().to_string();
                     record = Record::carried(text.as_bytes()).expect("the carried form reads");
