@@ -149,8 +149,8 @@ impl Case {
         assert_eq!(ended, (0, format!("allocation: version {version}\n")));
     }
 
-    /// Holds by hand the versions to `version`, the limits it took, and one idle duty of `ada`.
-    fn holds(&self, read: &str, version: u64) {
+    /// Holds by hand the versions to `version`, its limits, and an idle duty of `ada` where `told`.
+    fn holds(&self, read: &str, version: u64, told: bool) {
         let out: Value = serde_json::from_str(read).expect("the read-out is one JSON object");
         let versions = out["versions"].as_array().expect("the versions").iter();
         let numbers = versions.map(|taken| taken["version"].as_u64());
@@ -162,7 +162,8 @@ impl Case {
             out["requested"],
             json!({"instructions": leads, "limits": limits})
         );
-        assert_eq!(counted(read), counts(&[("ada", "idle", 1)]));
+        let duty = told.then(|| counts(&[("ada", "idle", 1)]));
+        assert_eq!(out.get("actual").map(|_| counted(read)), duty);
     }
 
     /// How many events `kind` the run `run` holds, behind which no turn came.
@@ -202,7 +203,7 @@ impl Case {
         assert!(tasks(EventType::WorkflowTaskCompleted).await > stood);
         assert_eq!(tasks(EventType::WorkflowTaskFailed).await, fell);
         let _worker = self.serve(Path::new(env!("CARGO_BIN_EXE_factory-runtime")));
-        self.holds(&self.read_out("forth", until).await, version + 1);
+        self.holds(&self.read_out("forth", until).await, version + 1, true);
     }
 }
 
@@ -355,12 +356,13 @@ async fn a_run_carried_back_waits_whole_and_is_served_again() {
     unturned.take(1, until).await;
     let run = unturned.current(until).await;
     let untold = unturned.read_out("untold", until).await;
+    unturned.holds(&untold, 1, false);
     let _counted = unturned.duty("telling-duty", "ada", true);
     unturned.instruction("telling-duty", "ada", until).await;
     let idle = |told: &Summary| told.work_state == Some(WorkState::Idle);
     unturned.told("telling-duty", until, idle).await;
     let counted = unturned.read_out("counted", until).await;
-    unturned.holds(&counted, 1);
+    unturned.holds(&counted, 1, true);
     worker.terminate();
     assert!(worker.wait(until).await.success(), "the head's worker");
     let owed = if turns { &counted } else { &untold };
@@ -384,7 +386,7 @@ async fn a_run_carried_back_waits_whole_and_is_served_again() {
     case.instruction("telling-duty", "ada", until).await;
     case.told("telling-duty", until, idle).await;
     let kept = case.read_out("kept", until).await;
-    case.holds(&kept, 2);
+    case.holds(&kept, 2, true);
 
     worker.terminate();
     assert!(worker.wait(until).await.success(), "the head's worker");
