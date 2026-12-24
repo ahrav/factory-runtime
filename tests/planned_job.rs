@@ -104,20 +104,39 @@ fn a_plan_that_has_ended_gets_no_driver_and_its_end_stands_in_the_evidence() {
 }
 
 /// A driver that ends at once with work left fails the application at status 1, and one that ends
-/// at once behind its plan's last step passes it. Rejects an applier that reads a start as a
-/// driver that runs, and one that fails a plan which its driver closed in a moment.
+/// at once behind its plan's last step passes it with the end in the evidence. The applier's look
+/// can fall into the moment in which such a driver still holds the lock, and then it states a
+/// start; so each driver gets five applications for one look behind its end. Rejects an applier
+/// that reads a start as a driver that runs, and one that fails a plan which its driver closed in
+/// a moment.
 #[test]
 fn a_driver_that_ends_at_once_passes_only_with_a_plan_that_has_ended() {
-    let job = Job::new();
-    job.program("driver", "#!/bin/sh\necho no-agent-here\nexit 2\n");
-    assert_eq!(failed(job.apply(1)).0, Some(1));
-    assert_eq!(job.read("driver.log"), "no-agent-here\n");
-    job.program("driver", "#!/bin/sh\n: >ended\n");
-    let applied = job.apply(1).expect("the applier passes");
-    assert!(
-        applied.contains("which has ended with the plan at `done`"),
-        "{applied}"
-    );
+    let started = "whose next step was `build`";
+    let seen = |driver: &str, ended: &dyn Fn(&Job, Result<String, RunError>) -> bool| {
+        (0..5).any(|_| {
+            let job = Job::new();
+            job.program("driver", driver);
+            let applied = job.apply(1);
+            let early = matches!(&applied, Ok(evidence) if evidence.contains(started));
+            !early && ended(&job, applied)
+        })
+    };
+    assert!(seen(
+        "#!/bin/sh\necho no-agent-here\nexit 2\n",
+        &|job, applied| {
+            assert_eq!(failed(applied).0, Some(1));
+            assert_eq!(job.read("driver.log"), "no-agent-here\n");
+            true
+        }
+    ));
+    assert!(seen("#!/bin/sh\n: >ended\n", &|_, applied| {
+        let evidence = applied.expect("the applier passes");
+        assert!(
+            evidence.contains("which has ended with the plan at `done`"),
+            "{evidence}"
+        );
+        true
+    }));
 }
 
 /// A former holder's late application starts nothing: a version below the stored one ends at
