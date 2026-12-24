@@ -415,8 +415,9 @@ fn looked(request: &Request) -> Result<bool, ActivityError> {
 const RESULT_STOOD: &str = "an entry stood at the result's path";
 
 /// Whether an entry stands at the result's path of `request`, looked up by name with no link
-/// followed and with nothing of it read: behind it an install, an application and a read start no
-/// command, whoever laid it, since the update has replied or can write no result there.
+/// followed and with nothing of it read: a making that finds one starts no command of an install,
+/// an application or a read, whoever laid it, since the update has replied or can write no result
+/// there but one equal to that entry.
 fn result_stands(request: &Request) -> std::io::Result<bool> {
     match fs::symlink_metadata(request.result()) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
