@@ -105,11 +105,14 @@ status 1, since a request names an owner and a successor of two different names,
 stays (part 4).
 
 **The deadlines.** No deadline is read from the table. The factory states two whole numbers of
-seconds, which count from the moment the server accepts the request. At `duty_deadline_seconds` a
-duty with no answer that counted goes to the successor. `deadline_seconds` is above it and ends the update
+seconds, which count from the moment the server accepts the request, with
+`0 <= duty_deadline_seconds < deadline_seconds <= 3153600000`. At the first a duty with no answer
+that counted goes to the successor. The second ends the update
 at the stage then open, the application and the verification among them. An entry of `deadlines`
 gives both numbers. An entry whose name no line of the table holds is held to this form and used for
 no duty, with no line, so behind a misspelled name the profile's own pair stays in force.
+The adapter refuses any pair of another shape or kind at status 3; the runtime refuses the one pair
+that `start` sends outside the range, or with a fraction, at status 1, and `request.json` stays.
 
 **What stands ahead of a command.** The profile and the binary stand ahead of every command but
 `version`, and the table and the holders' file ahead of `start`, which alone reads them; `deliver`
