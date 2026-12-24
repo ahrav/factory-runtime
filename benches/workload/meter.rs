@@ -2,7 +2,7 @@
 //! database's postmaster, each with its descendants. CPU time is the group's user and system
 //! time, that of its ended children included; memory is its summed proportional set size.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -174,25 +174,27 @@ pub fn stat(pid: u32) -> Result<Option<Stat>, Fault> {
 const CENSUSES: usize = 100;
 
 /// Whether the census `first` held still up to the census `second` behind it, for the groups of
-/// `roots`: each member of a group in `first` stands in `second`, of the same start, with the same
-/// time of its reaped children. A process reaped while a census reads `/proc` moves its time into
-/// its parent's; the census loses it where it reads the parent first and the process gone, and
-/// counts it twice where it reads the process first and the parent behind the reap. Either way
-/// the census behind it finds the parent's time of its reaped children changed, or the process
-/// gone, and the pair does not agree.
+/// `roots`: each group has the same members in both, each under the same parent, of the same start
+/// and with the same time of its reaped children. A process reaped while a census reads `/proc`
+/// moves its time into its parent's; the census loses it where it reads the parent first and the
+/// process gone, and counts it twice where it reads the process first and the parent behind the
+/// reap. Either way the census behind it finds the parent's time of its reaped children changed, or
+/// the process gone, and the pair does not agree; nor does one in which a member came, or went to
+/// another parent, between the two.
 pub fn held_still(
     first: &HashMap<u32, Stat>,
     second: &HashMap<u32, Stat>,
     roots: [u32; 3],
 ) -> bool {
-    roots.into_iter().all(|root| {
-        members(first, root).iter().all(|pid| {
-            let (was, now) = (first[pid], second.get(pid));
-            now.is_some_and(|now| {
-                now.started == was.started && now.children_ticks == was.children_ticks
-            })
-        })
-    })
+    let group = |table: &HashMap<u32, Stat>, root| -> HashSet<_> {
+        let of = |pid| {
+            let stat = table[&pid];
+            (pid, stat.parent, stat.started, stat.children_ticks)
+        };
+        members(table, root).into_iter().map(of).collect()
+    };
+    let mut roots = roots.into_iter();
+    roots.all(|root| group(first, root) == group(second, root))
 }
 
 /// Each group's CPU time in ticks from the census `table`; a fault where a group's root is gone.
@@ -226,14 +228,19 @@ fn cpu_ms(roots: [u32; 3]) -> Result<[f64; 3], Fault> {
 }
 
 /// The proportional set size of the process `pid` in KiB, from its record `smaps_rollup` under
-/// the process directory `root`: none for a process gone, whose memory is gone with it, as a
-/// process that ended and is not reaped reads; a fault for a record that does not read for
-/// another cause or states no size.
+/// the process directory `root`: 0 for a process that has ended, whose memory is gone with it, by
+/// the kernel's word that there is no such process, as one not reaped reads, or by its directory
+/// gone; a fault for a process whose directory stands without the record, and for a record that
+/// does not read for another cause or states no size.
 pub fn pss_of(root: &Path, pid: u32) -> Result<u64, Fault> {
-    let path = root.join(pid.to_string()).join("smaps_rollup");
-    let text = match fs::read(&path) {
+    let process = root.join(pid.to_string());
+    let ended = |e: &io::Error| {
+        e.raw_os_error() == Some(rustix::io::Errno::SRCH.raw_os_error())
+            || matches!(process.try_exists(), Ok(false))
+    };
+    let text = match fs::read(process.join("smaps_rollup")) {
         Ok(bytes) => bytes,
-        Err(e) if gone(&e) => return Ok(0),
+        Err(e) if ended(&e) => return Ok(0),
         Err(e) => {
             return Err(Fault(format!(
                 "the memory of process {pid} does not read: {e}"
@@ -281,10 +288,14 @@ pub enum End {
 }
 
 impl End {
-    fn come(&self) -> bool {
+    /// The end's moment, where it has come: the sight of the last file, or the moment itself.
+    fn come(&self) -> Option<SystemTime> {
         match self {
-            End::Files(files) => files.iter().all(|file| file.exists()),
-            End::At(at) => SystemTime::now() >= *at,
+            End::Files(files) => {
+                let all = files.iter().all(|file| file.exists());
+                all.then(SystemTime::now)
+            }
+            End::At(at) => (SystemTime::now() >= *at).then_some(*at),
         }
     }
 }
@@ -297,7 +308,8 @@ type Last = Result<([f64; 3], [u64; 3]), Fault>;
 /// the peak of its memory, sampled each second. A thread of its own looks for the end each
 /// [`LOOK`] and takes the window's last readings there, whenever the meter is finished. A
 /// sample that does not read whole leaves the window with no figure, and so does a window whose
-/// end had not come at the finish.
+/// end had not come at the finish, or whose first reading of the CPU time took longer than the
+/// meter's bound, or whose last returned further behind its end than that.
 pub struct Meter {
     before: [f64; 3],
     stop: Arc<AtomicBool>,
@@ -305,18 +317,36 @@ pub struct Meter {
 }
 
 impl Meter {
-    pub fn start(roots: [u32; 3], end: End) -> Result<Meter, Fault> {
+    pub fn start(roots: [u32; 3], end: End, bound: Duration) -> Result<Meter, Fault> {
+        let past = move |what: &str, by: Duration| {
+            Fault(format!(
+                "the {what} {by:?}, past the bound of {bound:?}; the run is invalid"
+            ))
+        };
+        let from = Instant::now();
         let before = cpu_ms(roots)?;
+        let took = from.elapsed();
+        if took > bound {
+            return Err(past("window's first reading of the CPU time took", took));
+        }
         let stop: Arc<AtomicBool> = Arc::default();
         let stopped = stop.clone();
         let thread = std::thread::spawn(move || {
             let (mut peak, mut sample) = ([0; 3], Instant::now());
             loop {
-                // The end is looked for ahead of the stop, so a finish behind the end reads it.
-                if end.come() {
-                    return Ok((cpu_ms(roots)?, peak));
+                // The stop is read ahead of the look for the end, so a finish behind the end reads
+                // it: a stop read behind the look can be one set behind an end that came since.
+                let stopping = stopped.load(Ordering::SeqCst);
+                if let Some(ended) = end.come() {
+                    let after = cpu_ms(roots)?;
+                    let behind = SystemTime::now().duration_since(ended).unwrap_or_default();
+                    if behind > bound {
+                        let what = "window's last reading of the CPU time stands behind its end by";
+                        return Err(past(what, behind));
+                    }
+                    return Ok((after, peak));
                 }
-                if stopped.load(Ordering::SeqCst) {
+                if stopping {
                     return Err(Fault(
                         "the meter's window had not ended at its finish".into(),
                     ));
@@ -335,6 +365,14 @@ impl Meter {
             stop,
             thread: Some(thread),
         })
+    }
+
+    /// Whether the sampling thread has returned its last reading or a fault.
+    #[cfg(test)]
+    pub fn reader_finished(&self) -> bool {
+        self.thread
+            .as_ref()
+            .is_some_and(std::thread::JoinHandle::is_finished)
     }
 
     /// Each group's CPU time over the window in milliseconds, and its peak memory in MiB.

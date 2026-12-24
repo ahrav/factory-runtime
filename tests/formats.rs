@@ -2494,14 +2494,15 @@ fn each_fixture_of_the_contract_reads_as_its_place_says() {
         );
     }
 
-    // (the id's bytes, the duty's deadline, the request's deadline, the owner of its pair) of
-    // each accepted request; each names the address of scope `dashboards` and responsibility
-    // `build-report`, and a pair's successor is `lin`.
+    // (the id's bytes, the duty's deadline, the request's deadline, the owner of its pair,
+    // whether it tells the allocation) of each accepted request; each names the address of scope
+    // `dashboards` and responsibility `build-report`, and a pair's successor is `lin`.
     let requests = [
-        ("absolute-paths", 18, 20, 120, Some("ada")),
-        ("at-the-bounds", 200, 0, 3_153_600_000, Some("ada")),
-        ("fields-in-another-order", 18, 20, 120, Some("ada")),
-        ("no-pair", 18, 20, 120, None),
+        ("absolute-paths", 18, 20, 120, Some("ada"), false),
+        ("at-the-bounds", 200, 0, 3_153_600_000, Some("ada"), false),
+        ("fields-in-another-order", 18, 20, 120, Some("ada"), false),
+        ("no-pair", 18, 20, 120, None, false),
+        ("tells-the-allocation", 18, 20, 120, Some("ada"), true),
     ];
     let accepted = fixtures("request", "accepted");
     assert_eq!(
@@ -2509,8 +2510,9 @@ fn each_fixture_of_the_contract_reads_as_its_place_says() {
         requests.len(),
         "each accepted request has its values here"
     );
-    for (case, id_bytes, duty, deadline, owner) in requests {
+    for (case, id_bytes, duty, deadline, owner, tells) in requests {
         let read = Request::read(&accepted.join(format!("{case}.json"))).expect(case);
+        assert_eq!(read.tells(), tells, "{case}");
         let values = (
             read.id().len(),
             read.duty_deadline_seconds(),
@@ -2793,6 +2795,26 @@ fn a_holders_file_outside_the_rules_is_refused_by_the_field_name() {
     let names = edited(HOLDERS, r#""noor""#, &format!("\"{}\"", "u".repeat(200)));
     let names = edited(&names, r#""sol""#, &format!("\"{}\"", "v".repeat(200)));
     Holders::read(&dir.write("holders.json", &names)).expect("names of 200 bytes");
+}
+
+/// Group 2: the bound of a holders file, 1,048,576 bytes: an object grown with blank space to the
+/// bound reads, and the same object one byte above it is refused by `text` with the bound, where
+/// its text alone would read. Rejects a file read whole whatever its length.
+#[test]
+fn a_holders_file_at_the_bound_reads_and_one_a_byte_above_it_is_refused() {
+    let dir = TempDir::new();
+    let read = |len: usize| {
+        let text = format!("{HOLDERS}{}", " ".repeat(len - HOLDERS.len()));
+        Holders::parse(text.as_bytes()).expect("the text alone reads");
+        Holders::read(&dir.write("holders.json", &text))
+    };
+    let holders = read(1_048_576).expect("a file at the bound reads");
+    assert!(holders.holding("reports", "weekly-board").is_some());
+    let error = read(1_048_577).expect_err("a file one byte above the bound");
+    assert_eq!(
+        error.to_string(),
+        "field `text`: expected at most 1048576 bytes, found more"
+    );
 }
 
 /// A key of a limits' file with its limits.
