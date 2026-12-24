@@ -700,8 +700,10 @@ fn a_resume_whose_installs_all_failed_takes_no_further_version_and_ends_with_no_
 
 /// While the read behind a resume's install is owed, the holder's own answer is refused by that
 /// read, and an answer in another name by its name, as of any duty, since that read's statement
-/// does not let it count. Neither counts. Rejects a judge that gives the read's reason ahead of
-/// the name.
+/// does not let it count. An answer in nobody's name, one that gives its name twice or one in a
+/// name of 201 bytes, is kept refused with no name and its reader's own reason. None counts.
+/// Rejects a judge that gives the read's reason ahead of the name or of the reader's, whose sender
+/// waits for the read and sends the same answer again for nothing.
 #[test]
 fn an_answer_over_the_read_that_settles_a_resume_is_told_the_read_or_whose_the_duty_is() {
     let back = (Some(installed(2, returned())), "10.750");
@@ -714,6 +716,28 @@ fn an_answer_over_the_read_that_settles_a_resume_is_told_the_read_or_whose_the_d
         let entry = format!("\"reason\": \"{reason}\"");
         assert!(answered.read_out().contains(&entry), "{answered:?}");
         assert_eq!(answered.answered_by(), None, "{name}");
+    }
+    let long = format!("{{\"name\": \"{}\"}}", "k".repeat(201));
+    for (sent, reason) in [
+        (
+            r#"{"name": "ada", "name": "ada"}"#,
+            "the answer repeats its name",
+        ),
+        (
+            &long,
+            "the answer gives a name of 201 bytes: expected at most 200",
+        ),
+    ] {
+        let answer = Event::answer_of(sent.as_bytes());
+        let answered = step(settling.clone(), &(answer, "10.900"));
+        let kept = object(&[
+            ("at", &t("10.900")),
+            ("verdict", "refused"),
+            ("reason", reason),
+        ]);
+        let out = answered.read_out();
+        assert!(out.contains(&list("answers", &[&kept])), "{out}");
+        assert_eq!(answered.answered_by(), None, "{sent}");
     }
 }
 

@@ -12,7 +12,8 @@ update of the shipped example on the stack of `./check.sh`: the owner answers, a
 named in the update's own directory, which stands ahead of the worker. The worker runs under
 `strace`, which follows its threads and the applier and the verifier it starts, and keeps, with
 each path and each written byte, the calls that make, write, cut, link, rename or remove a file or
-a directory, or sync one. The case keeps the update's directory as it stood ahead of the worker,
+a directory, or sync one. The recorder answers `copy_file_range` with `ENOSYS`, so GNU `cat` 9 copies
+by writes whose bytes the record holds. The case keeps the update's directory as it stood ahead of the worker,
 ends the worker and the recorder behind the reply, and reads the directory again. It reads each
 file, the record among them, up to 16 MiB (`MOST` in `tests/stack/power/states.rs`), about 11
 times the record and 15,800 times the update's largest write, and fails by the file's name

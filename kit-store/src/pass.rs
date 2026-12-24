@@ -5,7 +5,7 @@
 use crate::attach::{obstacles, Laid};
 use crate::channel::{Parcel, Release};
 use crate::files::{self, At, Res};
-use crate::host::{keep, retired, Config, Join, Top, HOST, SELF};
+use crate::host::{retired, Config, Join, Top, HOST, SELF};
 use crate::lay::{self, Lay};
 use factory_runtime::deployment::{self, bundle, Observation, Subscription};
 use factory_runtime::update::{parse_rfc3339, rfc3339};
@@ -513,14 +513,14 @@ fn advance(top: &Top, key: &Subscription, join: &Join, read: bool) -> Res<()> {
 
 // One store whose record does not read keeps its own trees and stops no other store's cleanup.
 fn tidy(top: &Top, config: &Config, joins: &[Laid], state: &mut State) -> Res<()> {
-    let after = keep(config);
+    let keep = config.keep();
     let mut faults = Vec::new();
     state.kept.clear();
     for join in joins.iter().flat_map(|laid| &laid.join) {
         let programs = [top.program(), top.previous()];
         let own = programs.iter().filter_map(|p| digest_of(p)).collect();
         let store = top.store(&join.campaign, &join.kit);
-        match deployment::clean(&store, &own, after, config.keep) {
+        match deployment::clean(&store, &own, keep) {
             Ok(cleaned) => {
                 state.removed.extend(cleaned.removed);
                 state.kept.extend(cleaned.kept);
@@ -528,7 +528,7 @@ fn tidy(top: &Top, config: &Config, joins: &[Laid], state: &mut State) -> Res<()
             Err(error) => faults.push(format!("it stopped ahead of the next removal: {error}")),
         }
     }
-    state.kept.extend(retired(top, after)?);
+    state.kept.extend(retired(top, keep)?);
     let extra = state.removed.len().saturating_sub(20);
     state.removed.drain(..extra);
     if faults.is_empty() {
