@@ -34,10 +34,10 @@ sorted by their whole relative paths in byte order. A record is
 symbolic link, `x` for a file with any execute bit set and `f` for any other file, and an entry of
 another kind is a fault that ends the run; a length is in bytes, in ASCII decimal with no leading
 zero; paths and link targets are raw bytes; and the body is a file's bytes, a link's target, which
-is not followed, or empty for a directory. Equal digests state equal recorded content and no more: times, owners and the other
-mode bits stay out, and so do the worker's binary, the scenario, what a link's target outside the
-directory holds, but for the request's, which the copy holds as a file, and what is written into the
-copy later. A relative link whose target's own steps climb above the example is laid with the whole
+is not followed, or empty for a directory. Equal digests state equal recorded content and no more:
+times, owners and the other mode bits stay out, and so do the worker's binary, the scenario and what
+a link's target outside the directory holds, but for the request's text, which the copy holds as a
+file. What is written into the copy later stays out as well. A relative link whose target's own steps climb above the example is laid with the whole
 path of its place, so its record holds that path; any other target is laid as it reads.
 
 Each run has a namespace and a worker of its own: the release build's `worker` subcommand as
