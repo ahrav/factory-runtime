@@ -305,10 +305,14 @@ async fn an_export_at_each_safe_pause_holds_the_list_and_none_is_written_over_an
     );
     assert_eq!(
         status.code(),
-        Some(1),
+        Some(3),
         "export ended with {status}: {printed}"
     );
-    let line = format!("factory-runtime: no worker gave the record of request {id} in 15s\n");
+    let line = format!(
+        "factory-runtime: request {id}: no worker gave the record in 15s; a running worker of the \
+         namespace {} returns the record, of an ended update as well\n",
+        case.namespace
+    );
     assert_eq!(printed, line);
     nothing_new(&case, &before, "unanswered");
 }

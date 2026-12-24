@@ -5038,9 +5038,10 @@ async fn an_export_to_a_path_the_duty_needs_is_refused_ahead_of_any_staging() {
     let reads = scripted(vec![text.clone(), text]);
     let refusal = checkpoint::export(&to, &staging, reads, |_| false).await;
     let line = format!(
-        "{}: not compared with the paths the runtime writes for request form-1: No such file or \
-         directory (os error 2); no set was written",
-        to.display()
+        "{}: not compared with the paths the runtime writes for request form-1: {}: No such file \
+         or directory (os error 2); no set was written",
+        to.display(),
+        work.path().join("later/..").display()
     );
     assert_eq!(refusal, Err(line));
     assert_eq!(contents(work.path()), []);

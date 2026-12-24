@@ -81,8 +81,8 @@ async fn an_update_that_the_engine_ended_reads_out_at_1_with_a_worker_and_at_3_w
     let file = fs::read(case.path("record.json")).expect("the record stands");
     assert_eq!(status.code(), Some(1), "{said}");
     let line = format!(
-        "factory-runtime: request {id}: {ended}; the record at record.json is as its last task \
-         left it, and nothing it names open is waited for\n"
+        "factory-runtime: request {id}: ended: {ended}; read the record at record.json: it is as \
+         its last task left it, and nothing it names open is waited for\n"
     );
     assert_eq!(said, line);
     let out: Value = serde_json::from_slice(&file).expect("the record is one JSON object");
@@ -96,15 +96,17 @@ async fn an_update_that_the_engine_ended_reads_out_at_1_with_a_worker_and_at_3_w
     );
     assert!(!case.path("-").exists(), "a file named - was written");
     let line = format!(
-        "factory-runtime: request {id}: {ended}; the record on standard output is as its last \
-         task left it, and nothing it names open is waited for\n"
+        "factory-runtime: request {id}: ended: {ended}; read the record on standard output: it is \
+         as its last task left it, and nothing it names open is waited for\n"
     );
     assert_eq!(said, line);
 
     let status = case.transfer(id, "kai", 1).wait(until).await;
     assert_eq!(status.code(), Some(1), "{}", case.said("kai"));
-    let line =
-        format!("factory-runtime: request {id}: {ended}, and an ended update takes no transfer\n");
+    let line = format!(
+        "factory-runtime: request {id}: ended: {ended}, and the transfer moved nothing; read its \
+         record, which a running worker of the namespace returns\n"
+    );
     assert_eq!(
         (case.out("transfer-kai"), case.log("transfer-kai")),
         (String::new(), line)
@@ -162,8 +164,8 @@ async fn an_update_that_the_engine_ends_while_record_waits_reads_out_as_ended_an
     match status.code() {
         Some(1) => {
             let line = format!(
-                "factory-runtime: request {id}: {ended}; the record at record.json is as its last \
-                 task left it, and nothing it names open is waited for\n"
+                "factory-runtime: request {id}: ended: {ended}; read the record at record.json: \
+                 it is as its last task left it, and nothing it names open is waited for\n"
             );
             assert_eq!(said, line);
             let file = file.expect("the record stands");
@@ -206,8 +208,9 @@ async fn an_id_never_held_and_an_update_ended_by_its_reply_move_nothing() {
     );
     assert_eq!(status.code(), Some(1), "{said}");
     let line = format!(
-        "factory-runtime: no record of request never-held: the namespace {} holds no update of \
-         this id\n",
+        "factory-runtime: request never-held: unknown: the namespace {} holds no update of this id, \
+         and no record was written; hold the id and TEMPORAL_NAMESPACE against those that its \
+         request started with\n",
         case.namespace
     );
     assert_eq!(said, line);
@@ -215,8 +218,9 @@ async fn an_id_never_held_and_an_update_ended_by_its_reply_move_nothing() {
     let status = case.transfer("never-held", "kai", 1).wait(until).await;
     assert_eq!(status.code(), Some(1), "{}", case.said("kai"));
     let line = format!(
-        "factory-runtime: request never-held: the namespace {} holds no update of this id, and \
-         the transfer moved nothing\n",
+        "factory-runtime: request never-held: unknown: the namespace {} holds no update of this id, \
+         and the transfer moved nothing; hold the id and TEMPORAL_NAMESPACE against those that \
+         its request started with\n",
         case.namespace
     );
     assert_eq!(case.said("kai"), line);
@@ -229,8 +233,8 @@ async fn an_id_never_held_and_an_update_ended_by_its_reply_move_nothing() {
     let status = case.transfer(id, "lin", 1).wait(until).await;
     assert_eq!(status.code(), Some(1), "{}", case.said("lin"));
     let line = format!(
-        "factory-runtime: request {id}: the update has ended by its reply, and an ended update \
-         takes no transfer: its result stands at the result's path its request named\n"
+        "factory-runtime: request {id}: ended: the update has ended by its reply, and the transfer \
+         moved nothing; read its result at the path its request named, or its record\n"
     );
     assert_eq!(case.said("lin"), line);
 }
@@ -328,6 +332,7 @@ async fn taken_ids(case: &Case, id: &str) -> Vec<String> {
 /// sent again. Rejects a replayed outcome told as the call's own, and a refusal that names no
 /// version. After the transfers to `lin` and `bob` advance the record to version 4, the retry for
 /// `rue` polls the `further` id once, finds no outcome, and ends at 1 with the replayed refusal,
+/// now `stale`, since the record stands past its version,
 /// and the retry preserves the four transfer ids in their original order.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
@@ -356,17 +361,18 @@ async fn the_same_transfer_twice_is_replayed_taken_and_refused() {
     case.instruction(id, "kai", until).await;
 
     let refused = format!(
-        "factory-runtime: request {id}: refused at version 2: expected version 3, the duty \
-         stands at version 2\n"
+        "factory-runtime: request {id}: early: refused at version 2: expected version 3, the duty \
+         stands at version 2; the same command again once the record reads version 3\n"
     );
     let first = moved(&case, "rue-1", (id, "rue", 3), until).await;
     assert_eq!(first, (Some(1), String::new(), refused));
     let replayed = format!(
-        "factory-runtime: request {id}: replayed: an earlier call of this transfer was refused \
-         at version 2, where the record said: expected version 3, the duty stands at version 2\n"
+        "factory-runtime: request {id}: early: replayed: an earlier call of this transfer was \
+         refused at version 2, where the record said: expected version 3, the duty stands at \
+         version 2; the same command again once the record reads version 3\n"
     );
     let again = moved(&case, "rue-2", (id, "rue", 3), until).await;
-    assert_eq!(again, (Some(1), String::new(), replayed.clone()));
+    assert_eq!(again, (Some(1), String::new(), replayed));
     let ids = ["transfer-1-kai", "transfer-3-rue"].map(String::from);
     assert_eq!(taken_ids(&case, id).await, ids);
 
@@ -374,8 +380,13 @@ async fn the_same_transfer_twice_is_replayed_taken_and_refused() {
         let taken = moved(&case, to, (id, to, expect), until).await;
         assert_eq!(taken.0, Some(0), "{taken:?}");
     }
+    let behind = format!(
+        "factory-runtime: request {id}: stale: replayed: an earlier call of this transfer was \
+         refused at version 2, where the record said: expected version 3, the duty stands at \
+         version 2; read the record and send the transfer at the version it reads\n"
+    );
     let past = moved(&case, "rue-3", (id, "rue", 3), until).await;
-    assert_eq!(past, (Some(1), String::new(), replayed));
+    assert_eq!(past, (Some(1), String::new(), behind));
     let ids = [
         "transfer-1-kai",
         "transfer-3-rue",
@@ -412,8 +423,8 @@ async fn a_refusal_ahead_of_its_version_is_sent_again_once_under_its_further_id(
     case.instruction(id, "ada", until).await;
 
     let early = format!(
-        "factory-runtime: request {id}: refused at version 1: expected version 2, the duty \
-         stands at version 1\n"
+        "factory-runtime: request {id}: early: refused at version 1: expected version 2, the duty \
+         stands at version 1; the same command again once the record reads version 2\n"
     );
     let first = moved(&case, "kai-1", (id, "kai", 2), until).await;
     assert_eq!(first, (Some(1), String::new(), early));
@@ -422,8 +433,9 @@ async fn a_refusal_ahead_of_its_version_is_sent_again_once_under_its_further_id(
     case.instruction(id, "bob", until).await;
 
     let replayed = format!(
-        "factory-runtime: request {id}: replayed: an earlier call of this transfer was refused at \
-         version 1, where the record said: expected version 2, the duty stands at version 1\n"
+        "factory-runtime: request {id}: early: replayed: an earlier call of this transfer was \
+         refused at version 1, where the record said: expected version 2, the duty stands at \
+         version 1; the same command again once the record reads version 2\n"
     );
     case.worker = None;
     let unread = moved(&case, "kai-2", (id, "kai", 2), until).await;
@@ -507,8 +519,8 @@ async fn a_refusal_ahead_of_its_version_is_sent_again_beside_a_record_above_the_
     assert_eq!(read["left_out"], serde_json::json!({ "answers": 157 }));
 
     let early = format!(
-        "factory-runtime: request {id}: refused at version 1: expected version 2, the duty \
-         stands at version 1\n"
+        "factory-runtime: request {id}: early: refused at version 1: expected version 2, the duty \
+         stands at version 1; the same command again once the record reads version 2\n"
     );
     let first = moved(&case, "kai-1", (id, "kai", 2), until).await;
     assert_eq!(first, (Some(1), String::new(), early));
@@ -538,7 +550,8 @@ async fn a_refusal_ahead_of_its_version_is_sent_again_beside_a_record_above_the_
 /// command again meets its refusal replayed, judged at version 1 below its 2, reads version 2
 /// standing, says that it sends again, and sends under the further id, which the update refuses
 /// at its door, since kai holds the duty at that version: the call ends at 1 with that reason
-/// behind its notice, and the history holds the two transfers that passed the door and no
+/// behind its notice, with nothing to do by the record read behind it, and the history holds the
+/// two transfers that passed the door and no
 /// third. Rejects a refused second sending that ends with the first refusal's line, which names
 /// a version that no longer stands, and a second sending that the record takes for the holder.
 #[tokio::test]
@@ -552,8 +565,8 @@ async fn a_second_sending_that_the_door_refuses_ends_with_its_own_reason() {
     case.instruction(id, "ada", until).await;
 
     let early = format!(
-        "factory-runtime: request {id}: refused at version 1: expected version 2, the duty \
-         stands at version 1\n"
+        "factory-runtime: request {id}: early: refused at version 1: expected version 2, the duty \
+         stands at version 1; the same command again once the record reads version 2\n"
     );
     let first = moved(&case, "kai-1", (id, "kai", 2), until).await;
     assert_eq!(first, (Some(1), String::new(), early));
@@ -568,11 +581,80 @@ async fn a_second_sending_that_the_door_refuses_ends_with_its_own_reason() {
     let refused = format!(
         "factory-runtime: request {id}: the first refusal of this transfer was judged at version \
          1, while the version 2 it expects stands; it is sent again, once, under its further id\n\
-         factory-runtime: request {id}: kai holds the duty at version 2\n"
+         factory-runtime: request {id}: same: kai holds the duty at version 2; nothing is to do\n"
     );
     assert_eq!(again, (Some(1), String::new(), refused));
     let ids = ["transfer-2-kai", "transfer-1-kai"].map(String::from);
     assert_eq!(taken_ids(&case, id).await, ids);
+}
+
+/// A call of each of the six classes over one update, and one over an id that the namespace never
+/// held, each at status 1 with its word and its next step by hand from the ticket (unit (c)): a
+/// transfer ahead of the version that stands, one behind it, one to the holder that stands, a
+/// `record` at the result and a transfer to a name that no holder has; behind the update's end an
+/// answer and a transfer, and an answer to the id never held. Rejects a line that a script cannot
+/// sort by its first word, and a word made of another class's refusal.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_call_of_each_class_ends_at_1_with_its_word_and_its_next_step() {
+    let id = "six-words";
+    let case = Case::new(Some(&request(id, 30, 60)), None).await;
+    let (_, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+    let until = started + deadline;
+    case.instruction(id, "ada", until).await;
+    let refused = |line: &str| {
+        let line = format!("factory-runtime: request {line}\n");
+        (Some(1), String::new(), line)
+    };
+    let answer = async |name: &str, id: &str| {
+        let args = ["answer", "--request", id, "--as", "kai", "--authority", "2"];
+        let status = case.start(name, &args).wait(until).await;
+        (status.code(), case.out(name), case.log(name))
+    };
+
+    let early = moved(&case, "early", (id, "rue", 3), until).await;
+    let line = "six-words: early: expected version 3, the duty stands at version 1; the same \
+                command again once the record reads version 3";
+    assert_eq!(early, refused(line));
+    let taken = moved(&case, "taken", (id, "kai", 1), until).await;
+    assert_eq!(taken.0, Some(0), "{taken:?}");
+    case.instruction(id, "kai", until).await;
+    let stale = moved(&case, "stale", (id, "rue", 1), until).await;
+    let line = "six-words: stale: expected version 1, the duty stands at version 2; read the \
+                record and send the transfer at the version it reads";
+    assert_eq!(stale, refused(line));
+    let same = moved(&case, "same", (id, "kai", 2), until).await;
+    let line = "six-words: same: kai holds the duty at version 2; nothing is to do";
+    assert_eq!(same, refused(line));
+    let invalid = moved(&case, "invalid", (id, "a b", 2), until).await;
+    let line = "six-words: invalid: field `to`: expected ASCII letters, digits, - and _ alone, \
+                found \\\"a b\\\"; the same command again is refused alike";
+    assert_eq!(invalid, refused(line));
+    let (status, stdout, said) = read(&case, "at-result", id, "result.json", until).await;
+    let line = "six-words: invalid: result.json: --out names its result, and no record was \
+                written; choose a separate output file";
+    assert_eq!((status.code(), String::new(), said), refused(line));
+    assert!(stdout.is_empty() && !case.path("result.json").exists());
+
+    let counted = answer("counted", id).await;
+    assert_eq!(counted.0, Some(0), "{counted:?}");
+    let status = request.wait(until).await;
+    assert!(status.success(), "request ended with {status}");
+    let line = "six-words: ended: the update has ended by its reply, and no answer was delivered; \
+                read its result at the path its request named, or its record";
+    assert_eq!(answer("ended", id).await, refused(line));
+    let line = "six-words: ended: the update has ended by its reply, and the transfer moved \
+                nothing; read its result at the path its request named, or its record";
+    let ended = moved(&case, "ended-transfer", (id, "rue", 2), until).await;
+    assert_eq!(ended, refused(line));
+    let line = format!(
+        "never-held: unknown: the namespace {} holds no update of this id, and no answer was \
+         delivered; hold the id and TEMPORAL_NAMESPACE against those that its request started \
+         with",
+        case.namespace
+    );
+    assert_eq!(answer("unknown", "never-held").await, refused(&line));
 }
 
 /// The failing case of a refusal that stays, brought in as an outside seat wrote it at commit

@@ -380,8 +380,8 @@ impl Request {
     /// reaches it, is the result's by device and inode, and its final name is the result's by
     /// `Request::one_name` under the directory's rule, or finds, no link followed, the standing
     /// result of one link. Where the names are one without regard to case a failed lookup, a
-    /// parent that is no directory, or a directory whose rule cannot be read is the error, but for
-    /// a result's directory plainly absent.
+    /// parent that is no directory, or a directory whose rule cannot be read is the error, which
+    /// names that directory, but for a result's directory plainly absent.
     pub fn is_result(&self, path: &Path) -> io::Result<bool> {
         self.is_result_by(path, folds)
     }
@@ -393,7 +393,11 @@ impl Request {
         folds: impl Fn(&Path) -> io::Result<bool>,
     ) -> io::Result<bool> {
         // The trailing separator that `join("")` adds asks the kernel for a directory.
-        let id = |dir: &Path| fs::metadata(dir.join("")).map(|dir| (dir.dev(), dir.ino()));
+        let id = |dir: &Path| {
+            let found = fs::metadata(dir.join("")).map(|dir| (dir.dev(), dir.ino()));
+            // Two directories are looked up here, so the error says whose lookup failed.
+            found.map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", dir.display())))
+        };
         let at = |path: &Path| fs::symlink_metadata(path).map(|f| (f.dev(), f.ino(), f.nlink()));
         let parent = path.parent().filter(|dir| !dir.as_os_str().is_empty());
         let dir = parent.unwrap_or(Path::new("."));
