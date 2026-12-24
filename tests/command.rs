@@ -36,6 +36,7 @@ const USAGE: &str = "usage:
   factory-runtime allocate --file <f> --expect <n>
   factory-runtime allocation --out <file>
   factory-runtime updates [--prefix <text>]
+  factory-runtime kit --help
   factory-runtime --help
   factory-runtime --version
 The server is the one TEMPORAL_ADDRESS names, in the namespace TEMPORAL_NAMESPACE names; the
@@ -600,12 +601,12 @@ fn a_misuse_is_named_on_the_last_line_behind_the_usage() {
         (
             vec![OsStr::new("deliver")],
             "`deliver` is none of the commands worker, request, answer, transfer, record, export, \
-             next, allocate, allocation and updates",
+             next, allocate, allocation, updates and kit",
         ),
         (
             vec![OsStr::new("de\nliver")],
             "`de\\nliver` is none of the commands worker, request, answer, transfer, record, \
-             export, next, allocate, allocation and updates",
+             export, next, allocate, allocation, updates and kit",
         ),
         (vec![not_utf8], "an argument is not UTF-8 text"),
         (unquoted.map(OsStr::new).to_vec(), worker),
@@ -901,6 +902,7 @@ fn an_unknown_subcommand_prints_the_usage_and_ends_at_status_2() {
         "allocate",
         "allocation",
         "updates",
+        "kit",
         "--help",
         "--version",
     ];

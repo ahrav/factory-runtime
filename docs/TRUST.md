@@ -59,3 +59,14 @@ party that swaps a name in `holds` (issue #77).
 The first change that lets a request reach a worker from a party other than the worker's user
 owns the file operations that hold against such a party: opens relative to a held directory, with
 no link followed, for every path that party names.
+
+Kit adoption (`docs/KIT-ADOPTION.md`) adds one store to that boundary. The store's root and every
+directory through which its path resolves, the verifier, the reader, and the publisher's tree and
+file during a delivery are the service account's own, and nobody else writes there. The runtime
+refuses a root, a subscription's directory, a verifier or a reader of another owner, reached
+through a link, or writable by its group or by others. Its digest covers each entry's name, kind
+and bytes, and shows that a tree changed; it says nothing of who built the tree or whether it is
+fit to run. A verifier and a reader run as that account and are believed: what they report of the
+loaded release is their word. The order of a store's writers rests on file locks, so every process
+on one store runs on hosts whose file system honors them, one host in the tree's own cases. A
+release's `ready_at` is read against the host's clock, and one ahead of it is refused.

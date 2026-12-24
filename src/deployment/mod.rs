@@ -214,13 +214,20 @@ pub struct Observation {
     pub used: Option<Usage>,
     pub failed: Option<u64>,
     pub incompatible: Option<u64>,
+    /// No release that passed its exercise fits the policy, so no job can start.
     pub paused: bool,
+    /// The target has gone ten minutes without passing. Jobs keep the last release that passed.
+    pub overdue: bool,
     pub oldest: String,
 }
 
 impl Observation {
     pub fn ready(&self) -> bool {
-        !self.paused && self.active == Some(self.desired) && self.exercised == self.active
+        !self.paused
+            && self.failed.is_none()
+            && self.incompatible.is_none()
+            && self.active == Some(self.desired)
+            && self.exercised == self.active
     }
 }
 
@@ -498,13 +505,13 @@ fn publish_release(
     let store = if let Some(store) = distributed {
         store
     } else {
-        if !compatible {
-            let source = root.join("registry").join(&key.kit).join(&release.digest);
-            require(
-                bundle::digest(&source)? == release.digest,
-                "bundle digest mismatch",
-            )?;
-        }
+        // The worker installs from the registry alone. A generation recorded with no
+        // tree behind it, or with a wrong digest, could not be corrected in place.
+        let source = root.join("registry").join(&key.kit).join(&release.digest);
+        require(
+            bundle::digest(&source)? == release.digest,
+            "bundle digest mismatch",
+        )?;
         staged = record(root, &release, false)?;
         &staged
     };
@@ -569,8 +576,6 @@ fn report(key: &Subscription, target: &Desired, local: &Selection) -> io::Result
     let number = |r: &Option<Release>| r.as_ref().map(|r| r.generation);
     let oldest = parse_rfc3339(&target.oldest).ok_or_else(|| Error::other("missing clock"))?;
     let late = oldest.elapsed().unwrap_or_default() >= DEADLINE;
-    let confirmed =
-        local.active.is_some() && local.exercised == local.active && local.exercised_at.is_some();
     let current = local.active.as_ref() == Some(&target.release);
     if let Some(active) = &local.active {
         require(
@@ -599,28 +604,55 @@ fn report(key: &Subscription, target: &Desired, local: &Selection) -> io::Result
         used: local.used.clone(),
         failed: local.failed,
         incompatible,
-        paused: !confirmed
-            || incompatible.is_some()
-            || local.failed.is_some()
-            || (!current && late),
+        paused: local.exercised.is_none(),
+        overdue: late && local.exercised.as_ref() != Some(&target.release),
         oldest: target.oldest.clone(),
     })
 }
 
-pub fn inspect(root: &Path, key: &Subscription) -> io::Result<Observation> {
+// Reads the records alone and hashes no tree.
+fn survey(root: &Path, key: &Subscription) -> io::Result<(PathBuf, Selection, Observation)> {
     let dir = key.dir(root)?;
     let local = selection(&dir)?;
     let mut observation = report(key, &desired(root, &dir, key, &local)?, &local)?;
+    if let Some(exercised) = &local.exercised {
+        observation.paused = !exercised.compatible(key, &read(&dir.join("policy.json"))?)?;
+    }
+    Ok((dir, local, observation))
+}
+
+pub fn inspect(root: &Path, key: &Subscription) -> io::Result<Observation> {
+    let (dir, local, observation) = survey(root, key)?;
     if !observation.paused {
-        if let Some(active) = &local.active {
-            if !active.compatible(key, &read(&dir.join("policy.json"))?)? {
-                observation.paused = true;
-                return Ok(observation);
-            }
-        }
-        verify_selection(root, &dir, key, local.active.as_ref())?;
+        verify_selection(root, &dir, key, local.exercised.as_ref())?;
     }
     Ok(observation)
+}
+
+/// Every subscription of the store by its records, in the order of their names. A
+/// subscription that does not read keeps its own error beside the others.
+pub fn status(root: &Path) -> io::Result<Vec<(Subscription, io::Result<Observation>)>> {
+    trusted(root, false)?;
+    let names = |dir: &Path| -> io::Result<Vec<String>> {
+        let mut names = fs::read_dir(dir)?
+            .map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned()))
+            .collect::<io::Result<Vec<_>>>()?;
+        names.sort_unstable();
+        Ok(names)
+    };
+    let subscriptions = root.join("subscriptions");
+    let mut all = Vec::new();
+    for campaign in names(&subscriptions)? {
+        for kit in names(&subscriptions.join(&campaign))? {
+            let key = Subscription {
+                campaign: campaign.clone(),
+                kit,
+            };
+            let seen = survey(root, &key).map(|(_, _, observation)| observation);
+            all.push((key, seen));
+        }
+    }
+    Ok(all)
 }
 
 #[derive(Serialize)]
@@ -630,17 +662,16 @@ pub struct PinnedRelease {
     pub digest: String,
 }
 
-/// Take the generation and path from the same selection, even if a later
-/// generation reuses the tree.
+/// Take the generation and path of the last release that passed its exercise, even if
+/// a later generation reuses the tree. A newer release that is late, incompatible,
+/// failed or under its exercise leaves this answer as it is.
 pub fn pin(root: &Path, key: &Subscription) -> io::Result<PinnedRelease> {
-    let dir = key.dir(root)?;
-    let local = selection(&dir)?;
-    let target = desired(root, &dir, key, &local)?;
+    let (dir, local, observation) = survey(root, key)?;
     require(
-        !report(key, &target, &local)?.paused,
-        "kit update pending repair",
+        !observation.paused,
+        "no release that passed its exercise fits the policy",
     )?;
-    verify_selection(root, &dir, key, local.active.as_ref())
+    verify_selection(root, &dir, key, local.exercised.as_ref())
 }
 
 pub fn resolve(root: &Path, key: &Subscription) -> io::Result<PathBuf> {
@@ -651,16 +682,16 @@ fn verify_selection(
     root: &Path,
     dir: &Path,
     key: &Subscription,
-    active: Option<&Release>,
+    release: Option<&Release>,
 ) -> io::Result<PinnedRelease> {
-    let active = active.ok_or_else(|| Error::other("no active release"))?;
-    active.validate(key, &read(&dir.join("policy.json"))?)?;
-    let tree = root.join("releases").join(&active.digest);
-    bundle::verify(&tree, &active.digest)?;
+    let release = release.ok_or_else(|| Error::other("no exercised release"))?;
+    release.validate(key, &read(&dir.join("policy.json"))?)?;
+    let tree = root.join("releases").join(&release.digest);
+    bundle::verify(&tree, &release.digest)?;
     Ok(PinnedRelease {
         tree,
-        generation: active.generation,
-        digest: active.digest.clone(),
+        generation: release.generation,
+        digest: release.digest.clone(),
     })
 }
 
@@ -758,7 +789,7 @@ pub fn reconcile(root: &Path, verify: &Path, key: &Subscription) -> io::Result<O
     let policy = read(&dir.join("policy.json"))?;
     if resumed && !release.compatible(key, &policy)? {
         // Policy changed while the exercise was interrupted. Roll back before
-        // trying its successor and keep callers paused until an exercise passes.
+        // trying its successor.
         local.failed = Some(release.generation);
         local.active.clone_from(&local.exercised);
         local.activated_at = None;
@@ -774,6 +805,12 @@ pub fn reconcile(root: &Path, verify: &Path, key: &Subscription) -> io::Result<O
     }
 
     let cache = root.join("releases");
+    let settled = local.exercised.as_ref() == Some(&release) && local.failed.is_none();
+    // An idle pass comes every scan for each subscription. Each pin hashes the tree
+    // ahead of a job, so the idle pass looks only for its presence.
+    if settled && cache.join(&release.digest).is_dir() {
+        return report(key, &target, &local);
+    }
     let source = root.join("registry").join(&key.kit).join(&release.digest);
     let tree = match bundle::prepare(&source, &cache, &release.digest) {
         Ok(tree) => tree,
@@ -787,7 +824,7 @@ pub fn reconcile(root: &Path, verify: &Path, key: &Subscription) -> io::Result<O
             return Err(error);
         }
     };
-    if local.exercised.as_ref() == Some(&release) && local.failed.is_none() {
+    if settled {
         return report(key, &target, &local);
     }
     if !resumed {
@@ -807,7 +844,10 @@ pub fn reconcile(root: &Path, verify: &Path, key: &Subscription) -> io::Result<O
         save(&path, &local)?;
         return Err(error);
     }
-    local.used = None;
+    // A repeated exercise of one generation leaves the receipt of its earlier use.
+    if local.exercised.as_ref() != Some(&release) {
+        local.used = None;
+    }
     local.exercised = Some(release);
     local.exercised_at = Some(rfc3339(SystemTime::now()));
     local.failed = None;

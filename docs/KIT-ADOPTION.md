@@ -64,8 +64,9 @@ factory-runtime kit deliver "$ROOT" "$TREE" "$FILE"
 Use the actual ready time in UTC with three fractional digits. Keep this file
 for retries. Deliver seals one copy under `registry/KIT/DIGEST`, records the
 desired version for each subscriber, and sends notices. A nonzero exit can
-mean partial delivery. Retry the same file and tree. A duplicate publication
-is harmless. A new generation must exceed the previous one and retain all
+mean partial delivery. The same call again repairs a missed target or notice.
+It cannot repair a refusal: an incompatible release needs a new generation,
+and a kit with no subscriber needs one. A duplicate publication is harmless. A new generation must exceed the previous one and retain all
 previous checks. A conflicting reuse of a generation is refused throughout
 the store. A delivery records its release under a per-kit lock before writing
 the subscribers' targets. A new subscriber takes that release on its next
@@ -80,11 +81,9 @@ already on the preceding release or a newer one keeps its own clock.
 
 A complete newer release that fails the subscriber's contract or required
 checks still returns an error. Inspect shows its generation in `incompatible`.
-That subscription immediately refuses new calls. Existing pins stay valid.
-The next compatible cumulative generation must pass its exercise to clear
-the refusal. Stale, conflicting or incomplete descriptions leave the target
-unchanged. For a single incompatible publication the registry must already
-hold the matching tree. Send a refusal to the owner of the incompatible
+That subscription's new jobs stay on the last release that passed. The next
+compatible cumulative generation that passes its exercise clears the mark.
+Stale, conflicting or incomplete descriptions leave the target unchanged. Send a refusal to the owner of the incompatible
 change. Check the contract before changing state. Breaking migrations,
 supervisor replacement, and campaign-specific permissions remain separate
 operations. A release that requires earlier migrations cannot skip them.
@@ -92,12 +91,16 @@ operations. A release that requires earlier migrations cannot skip them.
 For a single staged release, `kit publish ROOT CAMPAIGN KIT FILE` writes
 one target. It reserves the generation in the store but leaves peers on the
 last distributed release. Use the same description and tree to distribute
-the staged release. If a campaign requires additional checks, its prior
+the staged release. The registry must already hold the matching tree under
+`registry/KIT/DIGEST`: publish checks its digest and records nothing without
+it. If a campaign requires additional checks, its prior
 generation must still be well formed. Only the replacement must pass the
-new policy before work resumes.
+new policy before new jobs start.
 
 `kit notify CAMPAIGN KIT` starts or wakes a subscriber's workflow. Every
-started workflow checks again after 30 seconds even without a notice. Workflow
+started workflow checks again after 30 seconds even without a notice. A check
+that fails moves the next one apart, up to 8 minutes, and a notice starts it at
+once. A check with nothing to do reads the records and hashes no tree. Workflow
 history continues in a new run after 512 events or an earlier server suggestion.
 
 ## Selection and use
@@ -116,25 +119,36 @@ with the job and check the executable it actually loaded. Two generations
 can share a digest, so a separate status query can give the wrong generation.
 Use `kit resolve` when only the path matters. Keep the returned absolute
 path for the lifetime of that operation. An existing job can finish on its
-original tree. Keep the old trees while any such job exists. If resolve fails,
-keep new work queued and check the subscription before retrying.
+original tree. Keep the old trees while any such job exists.
+
+**A pin is the last release that passed its exercise.** A newer release that is
+late, incompatible, failed or under its exercise changes no pin, so a bad
+release stops no campaign. Pin and resolve fail in three cases: no release has
+passed yet, the campaign's policy no longer permits the one that passed, or its
+sealed tree changed on disk. Then keep new work queued and check the subscription.
 
 Inspect reports the desired generation, the copy installed in the host cache,
 the active selection, the previous version and the last successful exercise.
-An active generation awaiting its exercise is provisional. The selection
-stays paused until the verifier passes. A missing build or a failed check
-blocks new work on this subscription. On a failed check the previous
-exercised version is selected again. Existing pins remain usable. If a
-compatible publication is still outstanding ten minutes after the earliest
-unserved publication, resolution also stops. A new publication cannot restart
-that clock. A later successful exercise clears the pause on this subscription.
-Other campaign holds still apply.
+An active generation awaiting its exercise is provisional and no job takes it.
+On a failed check the previous exercised version is selected again. These fields
+say what needs attention:
+
+| Field | Meaning | New jobs |
+|---|---|---|
+| `failed` | The generation whose build or exercise failed last. The worker tries it again. | on `exercised` |
+| `incompatible` | The newest release misses the campaign's contract or checks. | on `exercised` |
+| `overdue` | The target has not passed ten minutes after the earliest release still owed. A new publication cannot restart that clock. | on `exercised` |
+| `paused` | No release that passed fits the policy. | stopped |
+
+`kit status ROOT` prints one such line for each subscription of the store. It
+reads the records alone, so it works with no server and no worker. It ends above
+0 where a subscription does not read.
 
 The worker verifies the sealed tree before and after each exercise. On
 interruption, the next pass checks the existing selection and repeats an
 unfinished exercise before taking newer work if the policy still permits it.
 If the policy has changed and forbids that exercise, the worker restores the
-last exercised selection, keeps calls paused and tries a compatible successor.
+last exercised selection and tries a compatible successor.
 Run
 `kit reconcile ROOT VERIFY CAMPAIGN KIT` for the same single pass offline.
 It returns zero only when the current target has passed.

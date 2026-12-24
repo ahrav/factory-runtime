@@ -52,24 +52,18 @@ pub async fn notify(client: &Client, key: Subscription) -> Result<(), &'static s
         })
 }
 
-// A pause blocks new jobs. It must not delay a compatible successor to an
-// older selection that has already passed its exercise.
-fn follow_up_patch(seen: &Observation) -> Option<&'static str> {
-    if seen.active? >= seen.desired
-        || seen.active != seen.exercised
-        || seen.exercised_at.is_none()
-        || seen.failed.is_some()
-        || seen.incompatible.is_some()
-    {
-        return None;
-    }
-    // An older history can contain the first patch and still have a scan
-    // timer after an overdue exercise. Keep the two decisions distinct.
-    Some(if seen.paused {
-        "deployment-follow-overdue-selection"
-    } else {
-        "deployment-follow-pending-selection"
-    })
+// An interrupted exercise that passed on this pass can leave a newer release waiting.
+fn follow_up(seen: &Observation) -> bool {
+    seen.active.is_some_and(|active| active < seen.desired)
+        && seen.active == seen.exercised
+        && seen.failed.is_none()
+        && seen.incompatible.is_none()
+}
+
+// A release that keeps failing takes the worker from the other subscriptions, so its
+// tries move apart: 30 seconds, then up to 8 minutes. A notice starts the count anew.
+fn pause(failures: u32) -> Duration {
+    SCAN * 2u32.pow(failures.saturating_sub(1).min(4))
 }
 
 /// Notices received during an attempt coalesce into one immediate follow-up.
@@ -94,6 +88,7 @@ impl ReconcileDeployment {
             );
         }
         let token = ctx.cancellation_token().child_token();
+        let mut failures: u32 = 0;
         loop {
             if token.is_cancelled() {
                 return Err(WorkflowTermination::cancelled());
@@ -106,18 +101,13 @@ impl ReconcileDeployment {
                 .retry_policy(RetryPolicy::builder().maximum_attempts(1).build())
                 .cancellation_token(token.clone())
                 .build();
-            // The wake for a newer release may have started this very inspection.
-            // Reconfirming an interrupted selection can leave that release waiting.
-            let pending = ctx
+            let seen = ctx
                 .execute_activity(DeploymentActivities::inspect, key.clone(), options)
-                .await
-                .ok()
-                .as_ref()
-                .and_then(follow_up_patch);
-            let again =
-                ctx.state(|state| state.dirty) || pending.is_some_and(|patch| ctx.patched(patch));
+                .await;
+            failures = if seen.is_ok() { 0 } else { failures + 1 };
+            let again = ctx.state(|state| state.dirty) || seen.as_ref().is_ok_and(follow_up);
             if !again {
-                let timer = TimerOptions::builder(SCAN)
+                let timer = TimerOptions::builder(pause(failures))
                     .cancellation_token(token.clone())
                     .build();
                 let mut scan = pin!(ctx.timer(timer));
@@ -126,6 +116,7 @@ impl ReconcileDeployment {
                     wake = ctx.wait_condition(|state| state.dirty) => {
                         scan.cancel();
                         wake?;
+                        failures = 0;
                     }
                 }
             }
@@ -173,32 +164,34 @@ mod tests {
 
     #[test]
     fn only_a_confirmed_selection_with_a_newer_target_skips_the_scan() {
-        let mut seen: Observation = serde_json::from_value(serde_json::json!({
-            "subscription": {"campaign": "sample", "kit": "editor"},
-            "desired": 3, "installed": 2, "active": 2, "exercised": 2,
-            "exercised_at": "2026-01-01T00:00:01.000Z",
-            "exercised_checks": ["read"], "paused": false,
-            "oldest": "2026-01-01T00:00:00.000Z"
-        }))
-        .unwrap();
-        let fresh = follow_up_patch(&seen).unwrap();
-        seen.paused = true;
-        let overdue = follow_up_patch(&seen).unwrap();
-        assert_ne!(fresh, overdue);
-        seen.failed = Some(3);
-        assert_eq!(follow_up_patch(&seen), None);
-        seen.failed = None;
-        seen.incompatible = Some(3);
-        assert_eq!(follow_up_patch(&seen), None);
-        seen.incompatible = None;
-        seen.active = Some(1);
-        assert_eq!(follow_up_patch(&seen), None);
-        seen.active = Some(2);
-        seen.desired = 2;
-        assert_eq!(follow_up_patch(&seen), None);
-        seen.desired = 3;
-        seen.exercised_at = None;
-        assert_eq!(follow_up_patch(&seen), None);
+        let seen = |change: &serde_json::Value| -> Observation {
+            let mut seen = serde_json::json!({
+                "subscription": {"campaign": "sample", "kit": "editor"},
+                "desired": 3, "installed": 2, "active": 2, "exercised": 2,
+                "exercised_at": "2026-01-01T00:00:01.000Z",
+                "exercised_checks": ["read"], "paused": false, "overdue": false,
+                "oldest": "2026-01-01T00:00:00.000Z"
+            });
+            let fields = change.as_object().unwrap().clone();
+            seen.as_object_mut().unwrap().extend(fields);
+            serde_json::from_value(seen).unwrap()
+        };
+        for (change, follows) in [
+            (serde_json::json!({}), true),
+            (serde_json::json!({"overdue": true}), true),
+            (serde_json::json!({"failed": 3}), false),
+            (serde_json::json!({"incompatible": 3}), false),
+            (serde_json::json!({"active": 1}), false),
+            (serde_json::json!({"desired": 2}), false),
+        ] {
+            assert_eq!(follow_up(&seen(&change)), follows, "{change}");
+        }
+    }
+
+    #[test]
+    fn repeated_failures_move_the_scans_apart_up_to_a_bound() {
+        let seconds = [0, 1, 2, 3, 4, 5, 6, u32::MAX].map(|n| pause(n).as_secs());
+        assert_eq!(seconds, [30, 30, 60, 120, 240, 480, 480, 480]);
     }
 
     #[test]

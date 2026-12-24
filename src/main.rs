@@ -116,6 +116,7 @@ const USAGE: &str = "usage:
   factory-runtime allocate --file <f> --expect <n>
   factory-runtime allocation --out <file>
   factory-runtime updates [--prefix <text>]
+  factory-runtime kit --help
   factory-runtime --help
   factory-runtime --version
 The server is the one TEMPORAL_ADDRESS names, in the namespace TEMPORAL_NAMESPACE names; the
@@ -323,7 +324,7 @@ fn usage_fault(args: &[&str]) -> String {
         ["updates", ..] => "updates takes [--prefix <text>]".to_owned(),
         [other, ..] => format!(
             "`{}` is none of the commands worker, request, answer, transfer, record, export, \
-             next, allocate, allocation and updates",
+             next, allocate, allocation, updates and kit",
             other.escape_debug()
         ),
     }

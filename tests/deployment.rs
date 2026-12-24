@@ -71,7 +71,9 @@ impl Campaign {
             if matches!(action, "reconcile" | "observe") {
                 cmd.arg(self.root.with_file_name("verify"));
             }
-            cmd.args(["sample", "editor"]);
+            if action != "status" {
+                cmd.args(["sample", "editor"]);
+            }
             if action == "publish" {
                 cmd.arg(self.temp.path().join("release"));
             }
@@ -135,6 +137,8 @@ fn publishing_keeps_one_cumulative_target() {
         (3, "digest", json!("a".repeat(64))),
         (4, "checks", json!(READ)),
         (4, "kit", json!("other")),
+        // Compatible, with no tree in the registry: the worker could install nothing.
+        (4, "digest", json!("a".repeat(64))),
         (4, "ready_at", json!("2021-02-29T00:00:00.000Z")),
         (4, "ready_at", json!("2999-01-01T00:00:00.000Z")),
     ] {
@@ -169,10 +173,12 @@ fn a_new_target_does_not_restart_the_ten_minute_clock() {
     c.publish(&release, 0);
     let pending = c.inspect();
     assert_eq!(pending.oldest, overdue);
-    assert!(pending.paused);
-    c.command("resolve", 1);
+    assert!(pending.overdue && !pending.paused && !pending.ready());
+    c.command("resolve", 0);
     c.command("reconcile", 0);
-    assert_eq!(c.inspect().exercised, Some(3));
+    let current = c.inspect();
+    assert_eq!(current.exercised, Some(3));
+    assert!(!current.overdue && current.ready());
     c.command("resolve", 0);
 }
 
@@ -207,9 +213,10 @@ fn only_a_matching_exercise_releases_new_calls_and_old_pins_stay_valid() {
         assert_eq!(failed.installed, Some(2));
         assert_eq!(failed.active, Some(1));
         assert_eq!(failed.exercised, Some(1));
-        assert!(failed.paused);
-        c.command("pin", 1);
-        c.command("resolve", 1);
+        assert!(!failed.paused && !failed.ready());
+        let pin: Value = serde_json::from_str(&c.command("pin", 0)).unwrap();
+        assert_eq!(pin["generation"], json!(1));
+        assert_eq!(c.command("resolve", 0), old);
     }
     c.verifier(".");
     c.command("reconcile", 0);
@@ -351,7 +358,7 @@ fn one_publication_reaches_compatible_campaigns_and_reports_each_refusal() {
 }
 
 #[test]
-fn a_refused_release_blocks_only_new_calls_until_a_compatible_exercise() {
+fn a_refused_release_leaves_new_calls_on_the_last_one_that_passed() {
     let c = Campaign::new();
     let first = c.release(2, READ);
     c.publish(&first, 0);
@@ -376,10 +383,10 @@ fn a_refused_release_blocks_only_new_calls_until_a_compatible_exercise() {
 
     for _ in 0..2 {
         c.publish(&refused, 1);
-        c.command("resolve", 1);
+        assert_eq!(c.command("resolve", 0), pin);
         c.command("reconcile", 1);
         let blocked = c.inspect();
-        assert!(blocked.paused);
+        assert!(!blocked.paused && !blocked.ready());
         assert_eq!(blocked.active, Some(2));
         assert_eq!(blocked.desired, 3);
         assert_eq!(blocked.incompatible, Some(3));
@@ -393,7 +400,7 @@ fn a_refused_release_blocks_only_new_calls_until_a_compatible_exercise() {
     fixed["generation"] = json!(4);
     c.publish(&fixed, 0);
     assert_eq!(c.inspect().incompatible, Some(3));
-    c.command("resolve", 1);
+    assert_eq!(c.command("resolve", 0), pin);
     c.command("reconcile", 0);
     assert_eq!(c.inspect().incompatible, None);
     assert!(c.inspect().ready());
@@ -541,7 +548,8 @@ exit 1
         let interrupted = c.inspect();
         assert_eq!(interrupted.active, Some(2));
         assert_eq!(interrupted.exercised, Some(1));
-        assert!(interrupted.paused);
+        assert!(!interrupted.paused && !interrupted.ready());
+        assert_eq!(c.command("resolve", 0), pin);
 
         if tighten {
             fs::write(
@@ -551,7 +559,7 @@ exit 1
             .unwrap();
         }
         c.publish(&c.release(3, BOTH), 0);
-        c.command("resolve", 1);
+        c.command("resolve", i32::from(tighten));
         if !tighten {
             c.command("reconcile", 1);
             assert_eq!(c.inspect().exercised, Some(2));
@@ -604,9 +612,9 @@ fn a_missed_release_keeps_its_deadline_across_replacement() {
             fs::write(&policy, "incomplete").unwrap();
             assert!(!distribute(&c, &next));
             fs::write(&policy, valid).unwrap();
-            assert!(pin(&c.root, &laggard).is_err());
+            assert_eq!(pin(&c.root, &laggard).unwrap().generation, 1);
             let missed = inspect(&c.root, &laggard).unwrap();
-            assert!(missed.paused);
+            assert!(missed.overdue && !missed.paused);
             assert_eq!(missed.desired, 2);
         }
         c.command("reconcile", 0);
@@ -634,8 +642,8 @@ fn a_missed_release_keeps_its_deadline_across_replacement() {
         let missed = inspect(&c.root, &laggard).unwrap();
         assert_eq!(missed.desired, 3);
         assert_eq!(missed.oldest, overdue);
-        assert!(missed.paused);
-        assert!(pin(&c.root, &laggard).is_err());
+        assert!(missed.overdue && !missed.paused);
+        assert_eq!(pin(&c.root, &laggard).unwrap().tree, old.tree);
         assert_eq!(run_pin(old.tree.to_str().unwrap()), json!(READ));
         if unreadable {
             // Restoring the files and publishing again must not erase the
@@ -643,7 +651,6 @@ fn a_missed_release_keeps_its_deadline_across_replacement() {
             next["generation"] = json!(4);
             assert!(distribute(&c, &next));
             assert_eq!(inspect(&c.root, &laggard).unwrap().oldest, overdue);
-            assert!(pin(&c.root, &laggard).is_err());
             c.command("pin", 0);
         }
         assert!(reconcile(&c.root, &verifier, &laggard).unwrap().ready());
@@ -674,4 +681,67 @@ fn a_wave_of_missed_writes_cannot_block_the_next_release() {
     assert!(!distribute(&c, &release));
     c.command("reconcile", 0);
     assert_eq!(c.inspect().exercised, Some(2));
+}
+
+/// Rejects an idle pass that hashes the tree on each scan, and a pin that trusts a
+/// changed one. The mode stands for any change that the check of a sealed tree refuses.
+#[test]
+fn an_idle_pass_reads_no_tree_and_a_pin_does() {
+    let c = Campaign::new();
+    c.publish(&c.release(1, READ), 0);
+    c.command("reconcile", 0);
+    let tree = c.command("resolve", 0);
+    fs::set_permissions(&tree, Permissions::from_mode(0o700)).unwrap();
+    c.command("reconcile", 0);
+    c.command("status", 0);
+    c.command("resolve", 1);
+    let calls = fs::read_to_string(c.temp.path().join("calls")).unwrap();
+    assert_eq!(calls.lines().count(), 1);
+}
+
+/// Each subscription's line stands on its own: one that is current, one behind a failed
+/// release, one with no release yet and one whose policy does not read.
+#[test]
+fn a_status_reads_every_subscription_and_names_the_one_that_does_not_read() {
+    let c = Campaign::new();
+    let policy = r#"{"contract":"v1","checks":["read"]}"#;
+    c.publish(&c.release(1, READ), 0);
+    c.command("reconcile", 0);
+    c.publish(&c.release(2, BOTH), 0);
+    c.verifier(".generation = 1");
+    c.command("reconcile", 1);
+    let waiting = c.root.join("subscriptions/other/viewer");
+    fs::create_dir_all(&waiting).unwrap();
+    fs::write(waiting.join("policy.json"), policy).unwrap();
+    let lines = |expected| -> Vec<Value> {
+        let text = c.command("status", expected);
+        let line = |line| serde_json::from_str(line).unwrap();
+        text.lines().map(line).collect()
+    };
+    let seen = lines(0);
+    assert_eq!(seen.len(), 2);
+    assert_eq!(seen[0]["subscription"]["campaign"], json!("other"));
+    assert_eq!(seen[0]["error"], json!("no release"));
+    let failed = &seen[1];
+    assert_eq!(
+        json!([
+            failed["desired"],
+            failed["exercised"],
+            failed["failed"],
+            failed["paused"]
+        ]),
+        json!([2, 1, 2, false])
+    );
+    let broken = c.root.join("subscriptions/third/editor");
+    fs::create_dir_all(&broken).unwrap();
+    fs::write(broken.join("policy.json"), "incomplete").unwrap();
+    fs::copy(
+        c.root.join("subscriptions/sample/editor/desired.json"),
+        broken.join("desired.json"),
+    )
+    .unwrap();
+    let seen = lines(1);
+    assert_eq!(seen.len(), 3);
+    assert!(seen[2]["error"].is_string());
+    assert_eq!(seen[1], *failed);
 }
