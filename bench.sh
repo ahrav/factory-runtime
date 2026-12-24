@@ -95,6 +95,17 @@ as_committed() (
     [ "$due" = "$held" ]
 )
 
+# odd_paths prints each path that the commit $1 holds and the tree $2 lacks, or the other way,
+# the mark and the build directory apart, with ? for a line feed in it: a path of both stands
+# twice in the sorted list, by its whole name. The attributes files of the clone and of the
+# commit, which git still reads, can leave a path out of an archive. What they rewrite in a
+# file is not compared.
+odd_paths() {
+    { git ls-tree -r -z --name-only "$1" && cd -- "$2" && find . -mindepth 1 \
+        \( -path ./target -o -path "./$MARK" \) -prune -o ! -type d -printf '%P\0'; } |
+        LC_ALL=C sort -z | LC_ALL=C uniq -z -u | tr '\n\0' '?\n'
+}
+
 # The caller's relative paths are read against the caller's directory, before the cd, and
 # ./check.sh gets them absolute.
 CACHE=${FACTORY_RUNTIME_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/factory-runtime}
@@ -128,8 +139,10 @@ if [ "${1:-}" = --against ]; then
     # and no setting of the caller's converts a line's end in it.
     GIT_ATTR_NOSYSTEM=1 git -c core.attributesFile=/dev/null -c core.autocrlf=false \
         -c core.eol=lf archive "$commit" >"$archive"
-    # A tree that does not stand as its commit holds it goes with its build, and is laid again.
-    if ! as_committed "$commit" "$archive"; then
+    # A tree that does not stand as its commit holds it, or whose paths are not its commit's,
+    # goes with its build, and is laid again.
+    if ! as_committed "$commit" "$archive" || ! differs=$(odd_paths "$commit" "$tree") ||
+        [ -n "$differs" ]; then
         remove_tree "$commit" ||
             fail "the tree of $commit does not stand as its commit holds it and was not removed"
         mkdir -p -- "$CACHE/bench"
@@ -138,6 +151,11 @@ if [ "${1:-}" = --against ]; then
         # A path of the revision's own where the mark goes would be overwritten, or followed.
         [ ! -e "$partial/$MARK" ] && [ ! -L "$partial/$MARK" ] ||
             fail "the revision $revision ($commit) holds the path $MARK"
+        # No tree comes to stand under its commit's name that lacks a path of the commit.
+        differs=$(odd_paths "$commit" "$partial") ||
+            fail "the paths of $commit and of its tree were not compared"
+        [ -z "$differs" ] ||
+            fail "the tree of $commit is not the commit's at the path ${differs%%$'\n'*}"
         printf '%s\n' "$commit" >"$partial/$MARK"
         # A run beside this one may have laid the tree first; its tree stands, where it is one.
         mv -T -- "$partial" "$tree" 2>/dev/null || [ -d "$tree" ] ||
@@ -147,12 +165,6 @@ if [ "${1:-}" = --against ]; then
     fi
     rm -rf -- "$archive" ${partial:+"$partial"}
     trap - EXIT
-    # The clone's own attributes file, which git still reads, leaves no path out unseen: a path
-    # of both the commit and the tree stands twice in the sorted list, by its whole name.
-    differs=$({ git ls-tree -r -z --name-only "$commit" && cd -- "$tree" && find . -mindepth 1 \
-        \( -path ./target -o -path "./$MARK" \) -prune -o ! -type d -printf '%P\0'; } |
-        LC_ALL=C sort -z | LC_ALL=C uniq -z -u | tr '\n\0' '?\n') && [ -z "$differs" ] ||
-        fail "the tree of $commit is not the commit's at the path ${differs%%$'\n'*}"
     keep_trees "$commit"
     # The base arm's harness, built in its own tree, where its build stays while the tree does; a
     # target or a build directory of the caller's would hold one build for both arms, and keep the

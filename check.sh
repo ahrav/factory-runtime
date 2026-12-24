@@ -731,17 +731,20 @@ if [ -n "$earlier" ]; then
         tree=$scratch/earlier-tree
         mkdir -- "$tree"
         # No attributes file of the system's or of the caller's configuration filters the archive,
-        # no setting of the caller's converts a line's end in it, and the clone's own attributes
-        # file, which git still reads, leaves no path out unseen: a path of both the commit and
-        # the laid tree stands twice in the sorted list.
+        # no setting of the caller's converts a line's end in it, and the attributes files of the
+        # clone and of the commit, which git still reads, leave no path out unseen: a path of both
+        # the commit and the laid tree stands twice in the sorted list, by its whole name, with ?
+        # for a line feed in it. What those files rewrite in a file is not compared. No program
+        # of the compare holds the lock's descriptor.
         GIT_ATTR_NOSYSTEM=1 run "${tied[@]}" git -c core.attributesFile=/dev/null \
             -c core.autocrlf=false -c core.eol=lf archive --format=tar --output="$tree.tar" \
             "$earlier" {lock}>&-
         run "${tied[@]}" tar -xmf "$tree.tar" -C "$tree" {lock}>&-
         rm -f -- "$tree.tar"
-        differs=$({ git ls-tree -r -z --name-only "$earlier" {lock}>&- &&
+        differs=$(exec {lock}>&- && { git ls-tree -r -z --name-only "$earlier" &&
             find "$tree" ! -type d -printf '%P\0'; } | LC_ALL=C sort -z | LC_ALL=C uniq -z -u |
-            tr '\n\0' '?\n') && [ -z "$differs" ] ||
+            tr '\n\0' '?\n') || fail "the paths of $earlier and of its tree were not compared"
+        [ -z "$differs" ] ||
             fail "the earlier tree is not the commit's at the path ${differs%%$'\n'*}"
         # The variable names the build's commit to it; the head's builds keep the caller's value.
         FACTORY_RUNTIME_COMMIT=$earlier \
