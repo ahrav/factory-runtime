@@ -1321,7 +1321,16 @@ fn a_meters_window_ends_at_its_end_and_not_at_its_finish() {
         let mut shell = piped.spawn().expect("a group");
         let meter = meter::Meter::start([shell.id(); 3], end.clone()).expect("a meter");
         dir.write("end", "");
-        std::thread::sleep(Duration::from_millis(100));
+        // Start the extra work only after the meter has taken its last reading.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !meter.reader_finished() {
+            if std::time::Instant::now() >= deadline {
+                let _ = shell.kill();
+                let _ = shell.wait();
+                panic!("the meter did not finish reading {end:?}");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let mut go = shell.stdin.take().expect("the shell's input");
         go.write_all(b"go\n").expect("start the work");
         let mut burned = String::new();
