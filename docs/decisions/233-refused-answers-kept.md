@@ -19,6 +19,12 @@ well the entry "An answer's name in a duty's record holds at most a holder's byt
 "keeps its entry `refused`" for an answer in a longer name while that entry is among the last 3 of
 all others', and counts it from there on.
 
+A duty resumed from its checkpoint, as the entry "A duty is resumed from its checkpoint by one
+workflow that raises the version once, installs it and reads the target first"
+(`docs/decisions/52-resume.md`) decides, keeps the counts with the entries that the set lists and
+goes on from them: a refused answer behind the resume joins its group by the same rule, and the
+version that the resume raises is one of the record's versions as any other.
+
 The rule is the record's own step and reads the record alone: which answer counts, each reason,
 the result, every command and every message stay, so a history written before replays to the
 bounded read-out. A step reads no name above 200 bytes, which the answer's decoder holds, and no
@@ -36,7 +42,8 @@ that counted adds 341, one a version. A duty that no transfer moves so holds at 
 of answers, whatever is sent, while a group's count has at most five digits and the standing version
 at most four. Both are the engine's bounds and none of the rule's: the pinned server, v1.32.4, takes
 10,000 signals to one update, answers among them, and refuses each further one, and it takes 2,000
-updates on one duty.
+updates on one duty. A resume starts the duty as a further update with both bounds anew, so a count
+of a duty resumed again and again can pass five digits, and each digit more is one byte.
 
 A duty's moves bound the names, and that bound times three entries is not under the cap: the engine
 takes some 2,000 moves. The stated count is 50 moves, a working value and no promise, since each

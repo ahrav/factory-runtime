@@ -286,13 +286,15 @@ is lost, no build with the bound resumes the duty from that set. No released bui
 checkpoint.
 
 A checkpoint written ahead of the counts of refused answers (issue 233), whose record lists more
-than 3 refused answers of one group, is not read in by a build with them: `next` refuses the
-record at status 1 with one line that names `answers` and says to export the update again under
+than 3 refused answers of one group, is not read in by a build with them: `next` and `resume` refuse
+the record at status 1 with one line that names `answers` and says to export the update again under
 this build, and `export` refuses so a read-out that a worker of that build gives, with nothing
-written (`a_fourth_listed_refused_answer_of_a_group_is_refused`). A build ahead of the counts
+written (`a_fourth_listed_refused_answer_of_a_group_is_refused`, by `next` and by the export; no case
+shows `resume`, which holds a set by the same check). A build ahead of the counts
 refuses a set whose record states one, by the field `refused` that it does not know. The way on is
 to export again under the build that reads the set. A set whose update is gone from the engine, or
-stands at no safe pause again, reads in under the build that wrote it alone. No released build
+stands at no safe pause again, reads in, for `next` and for `resume`, under the build that wrote it
+alone. No released build
 wrote a checkpoint.
 
 A checkpoint directory is the one its caller names, trusted as [TRUST.md](TRUST.md) states.
@@ -339,6 +341,9 @@ Each item that a checkpoint carries stands in `record.json`, in the fields below
   fixed result waits for its reply
   (`a_closed_duty_whose_reply_ended_prints_none_with_the_result_and_the_revision`,
   `a_pending_reply_and_a_spent_one_are_each_read_in_as_what_they_are`).
+- The answers: `answers`, each that counted and the last 3 refused ones of each group, and
+  `refused`, how many were refused in each group above 3
+  (`counts_of_refused_answers_read_in_as_the_record_kept_them`).
 - The evidence: the `evidence` of each entry of `actions`, with its copy under `files/`
   (`a_closed_duty_whose_reply_ended_prints_none_with_the_result_and_the_revision`).
 
@@ -817,7 +822,9 @@ release of the command.
 
 `resume` starts the one duty that `<dir>` names, under the request's id, and grants no use of the
 runtime. The duty is one workflow in Temporal that holds every wait. It keeps its request, its
-acceptance, its successor and each entry of its record, and both deadlines count from the first
+acceptance, its successor and each entry of its record, goes on from the counts of refused answers
+that the set states (`a_resumed_duty_goes_on_from_the_counts_of_refused_answers_that_its_set_states`),
+and both deadlines count from the first
 acceptance (`three_duties_move_between_two_installations`,
 `a_resume_from_every_safe_pause_installs_then_reads_ahead_of_all_else`). Its record gains one
 application of unknown end at the workflow's start, for what the installation that was left may
