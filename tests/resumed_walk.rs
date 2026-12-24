@@ -359,7 +359,11 @@ fn walk(seed: u64, steps: usize) -> Result<(), String> {
         if duty.record.stage().is_none() && record::open(&duty.record).is_empty() {
             break;
         }
-        duty.step(&mut choices)?;
+        if let Err(fault) = duty.step(&mut choices) {
+            // Such a walk met the record of the fault ahead of it, while its reply was open.
+            let open = duty.pending.take().map(|_| "BEHIND A PENDING RESULT, ");
+            return Err(format!("{}{fault}", open.unwrap_or_default()));
+        }
     }
     duty.pending.take().map_or(Ok(()), Err)
 }
@@ -368,11 +372,12 @@ fn walk(seed: u64, steps: usize) -> Result<(), String> {
 /// whose resume's read finds the change present; no answer had counted, so the duty stands at the
 /// assignment. The owner's answer then counts in the task of a cancel request, which fails the
 /// stage with no application started: by the record's own step the application, on a duty that a
-/// resume took up, with the change read applied (D6). The reply is written, and the closed record
-/// reads in with that result. Rejects a read-in that takes the resume's read for the read that
-/// completed the update, though the answer counted behind it.
+/// resume took up, with the change read applied (D6). The closed record reads in with that result
+/// where its reply is written, and so does the same record where the reply ended with no result
+/// and while it is open. Rejects a read-in that takes the resume's read for the read that
+/// completed the update, though the answer counted behind it, and one that rebuilds the writer's
+/// result only where the read-out states it.
 #[test]
-#[ignore = "fails at 42fef8325d0f674e4f0d6903eba6d71809e4ce2b: the read-in rebuilds another result"]
 fn a_resumed_duty_that_a_cancel_request_ends_in_its_answers_task_reads_in() {
     let accepted = Record::accept(request(), at(0)).expect("the acceptance reads");
     let laid = Event::Laid {
@@ -414,21 +419,28 @@ fn a_resumed_duty_that_a_cancel_request_ends_in_its_answers_task_reads_in() {
     let failed = Err((Stage::Application, Some(applied)));
     assert_eq!(ended.result(), Some(&failed));
     let replied = vec![Event::Cancelled, Event::Replied { ok: true }];
-    let closed = record::task(ended, replied, at(6));
+    let closed = record::task(ended.clone(), replied, at(6));
     assert_eq!(record::safe_pause(&closed), Ok(()));
     let text = closed.read_out();
     let read = Record::read_in(&text);
     let read = read.unwrap_or_else(|e| panic!("the closed record does not read in: {e}\n{text}"));
     assert_eq!(read.result(), Some(&failed));
+    // The same record while its reply is open, and where its reply ended with no result.
+    let unwritten = vec![Event::Cancelled, Event::Replied { ok: false }];
+    let unwritten = record::task(ended.clone(), unwritten, at(6));
+    for (sibling, replied) in [(ended, None), (unwritten, Some(false))] {
+        let read = Record::read_in(&sibling.read_out()).expect("the sibling reads in");
+        assert_eq!((read.result(), read.replied()), (Some(&failed), replied));
+    }
 }
 
 /// Walks the duty from each seed, on every core, and prints the first seeds that break a rule.
-/// At 42fef8325d0f674e4f0d6903eba6d71809e4ce2b each walk that breaks a rule holds the course of the
+/// On a read-in that takes a resume's read for the read that completed the update, as the one at
+/// 42fef8325d0f674e4f0d6903eba6d71809e4ce2b, each walk that breaks a rule holds the course of the
 /// case above. `WALK_SEEDS` gives the count of seeds and `WALK_FIRST` the first one.
 #[test]
-#[ignore = "fails at 42fef8325d0f674e4f0d6903eba6d71809e4ce2b: the read-in rebuilds another result"]
 fn a_duty_behind_a_resume_reads_in_as_itself_and_keeps_its_rules() {
-    let seeds: u64 = std::env::var("WALK_SEEDS").map_or(20_000, |n| n.parse().expect("a count"));
+    let seeds: u64 = std::env::var("WALK_SEEDS").map_or(160_000, |n| n.parse().expect("a count"));
     let first: u64 = std::env::var("WALK_FIRST").map_or(0, |n| n.parse().expect("a seed"));
     let threads = std::thread::available_parallelism().map_or(4, usize::from) as u64;
     let handles: Vec<_> = (0..threads)
