@@ -1184,11 +1184,19 @@ fn lay(world: &mut World, case: &str) {
         }
         "dot-git" => fs::create_dir(world.dir.join("tree/.git")).expect("a .git"),
         "hostless" | "two-lines" | "built-other" | "failing-built" | "link-built"
-        | "plain-built" | "lookup" | "attributes" => {
+        | "plain-built" | "lookup" | "attributes" | "attributes-link" | "attributes-linked" => {
             let commits = format!("HEAD^1 {FIRST_PARENT}\nHEAD {OTHER}\n");
             fs::write(world.dir.join("commits"), commits).expect("the commits");
-            if case == "attributes" {
-                fs::write(world.dir.join(case), "* -text\n").expect("the clone's attributes");
+            let attributes = world.dir.join("attributes");
+            match case {
+                "attributes" => fs::write(attributes, "* -text\n").expect("the clone's attributes"),
+                // A link at the clone's attributes file: to no file, and to an empty plain file.
+                "attributes-link" => symlink("nowhere", attributes).expect("a dangling link"),
+                "attributes-linked" => {
+                    fs::write(world.dir.join("empty"), "").expect("an empty plain file");
+                    symlink("empty", attributes).expect("a link to it");
+                }
+                _ => {}
             }
         }
         "unmarked" => {
@@ -1967,6 +1975,8 @@ fn each_failing_step_ends_above_0_with_its_line_last_and_leaves_nothing() {
         ("plain-built", 1, "failed: its program factory-runtime was not built", false, 3),
         ("lookup", 1, "git show-ref failed: error: a failed lookup", false, 1),
         ("attributes", 1, "/attributes holds lines that git archive obeys, or is no plain file; no earlier tree is laid under it", false, 1),
+        ("attributes-link", 1, "/attributes holds lines that git archive obeys, or is no plain file; no earlier tree is laid under it", false, 1),
+        ("attributes-linked", 1, "/attributes holds lines that git archive obeys, or is no plain file; no earlier tree is laid under it", false, 1),
     ];
     for (case, status, line, started, cached) in cases {
         let run = run(case, false);

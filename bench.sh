@@ -160,11 +160,13 @@ if [ "${1:-}" = --against ]; then
         fail "the revision $revision ($commit) holds no workload"
     # git archive obeys the clone's own attributes file, which can leave a path out of the tree
     # and rewrite a file in it under the commit's id. So a file there that holds a byte, or that
-    # is no plain file, which an open can wait on, ends the command ahead of the archive, as in
-    # ./check.sh. git names the file, a linked work tree's too.
+    # is no plain file, which an open can wait on, or a symbolic link, behind which a file can come
+    # to stand, ends the command ahead of the archive, as in ./check.sh. git names the file, a
+    # linked work tree's too.
     attributes=$(git rev-parse --git-path info/attributes) ||
         fail "git names no attributes file of the clone"
-    [ ! -e "$attributes" ] || { [ -f "$attributes" ] && [ ! -s "$attributes" ]; } ||
+    [ ! -L "$attributes" ] &&
+        { [ ! -e "$attributes" ] || { [ -f "$attributes" ] && [ ! -s "$attributes" ]; }; } ||
         fail "the clone's attributes file $attributes holds lines that git archive obeys, or is" \
             "no plain file; no tree is laid under it"
     tree=$CACHE/bench/$commit

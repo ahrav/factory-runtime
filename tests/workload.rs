@@ -4402,6 +4402,36 @@ fn bench_sh_lays_a_tree_by_nothing_of_the_callers_git_configuration() {
     assert!(!laid.exists(), "a tree stands under the commit's name");
 }
 
+/// `./bench.sh --against` refuses a clone whose attributes file is a symbolic link, whatever it
+/// leads to: to no file, where git reads what comes to stand at its target, and to an empty plain
+/// file. By hand: each ends at 1 on the line of a file that is no plain file, asks git for no
+/// archive and lays no tree. Rejects a script that asks of the link's target whether it stands
+/// and whether it holds a byte.
+#[test]
+fn bench_sh_refuses_a_clone_whose_attributes_file_is_a_link() {
+    let bench = Bench::new(ARCHIVING);
+    let at = &bench.at;
+    fs::create_dir(at.join("source")).expect("the commit's tree");
+    fs::write(at.join("source/Cargo.toml"), "").expect("a file of the tree");
+    std::os::unix::fs::symlink("empty", at.join("attributes")).expect("a link to no file");
+    let refusal = format!(
+        "bench.sh: the clone's attributes file {}/attributes holds lines that git archive obeys, \
+         or is no plain file; no tree is laid under it\n",
+        at.display()
+    );
+    for target in ["no file", "an empty plain file"] {
+        let (status, errors, calls) = bench.run(&["--against", "v1", "--runs", "1"]);
+        assert_eq!(
+            (status, errors.as_str()),
+            (Some(1), refusal.as_str()),
+            "{target}"
+        );
+        let laid = calls.contains(" archive ") || at.join("cache/bench").exists();
+        assert!(!laid, "a link to {target}: {calls}");
+        fs::write(at.join("empty"), "").expect("the link's target");
+    }
+}
+
 /// `./bench.sh --against` asks what stands at the commit's name behind the laying its mark and its
 /// commit once more: where a stand-in of `mv` leaves an unmarked directory there and fails, as a
 /// move into a directory that came to stand meanwhile does, the command refuses it by the commit,

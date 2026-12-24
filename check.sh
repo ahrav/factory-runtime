@@ -688,10 +688,12 @@ if [ -n "$earlier" ]; then
     # git archive obeys the clone's own attributes file, which can leave a path out of the tree
     # and rewrite a file in it under the commit's id, and each git call that reads attributes
     # opens it. So a file there that holds a byte, or that is no plain file, which an open can
-    # wait on, ends the stage ahead of those calls. git names the file, a linked work tree's too.
+    # wait on, or a symbolic link, behind which a file can come to stand, ends the stage ahead of
+    # those calls. git names the file, a linked work tree's too.
     attributes=$(git rev-parse --git-path info/attributes) ||
         fail "git names no attributes file of the clone"
-    [ ! -e "$attributes" ] || { [ -f "$attributes" ] && [ ! -s "$attributes" ]; } ||
+    [ ! -L "$attributes" ] &&
+        { [ ! -e "$attributes" ] || { [ -f "$attributes" ] && [ ! -s "$attributes" ]; }; } ||
         fail "the clone's attributes file $attributes holds lines that git archive obeys, or is" \
             "no plain file; no earlier tree is laid under it"
     # A tree that tracks a symbolic link can lead the build out of the commit, so none is built.
