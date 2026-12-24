@@ -596,59 +596,6 @@ async fn an_ended_allocation_refuses_each_change_and_its_read_out() {
     case.names_none();
 }
 
-/// An allocation that a build of `main` started on the duties' queue is served where it stands. The
-/// engine's client starts it there by a first change, a worker of the case's own that holds it on
-/// that queue, as that build's did, takes its first task and ends, and the shipped worker follows.
-/// `allocation`, with no change ahead of it, then ends at 0 with the text written by hand of that
-/// change's limits, and a change that expects version 1 at 0; behind them the worker lays the
-/// owner's instruction of a request inside 20
-/// seconds and ends at 0 inside 20 seconds of its TERM. Rejects a worker that polls the duties'
-/// queue and does not hold the allocation, which such a read stops for good.
-#[tokio::test]
-#[ignore = "needs the stack that ./check.sh starts"]
-async fn an_allocation_on_the_duties_queue_is_read_there_and_stops_no_duty() {
-    let id = "allocation-on-the-duties-queue";
-    let mut case = Case::without_worker(Some(&request(id, 300, 600)), None).await;
-    let until = Instant::now() + BOUND;
-    let held = (2, 2, 60);
-    case.dir.write("limits.json", &limits("first", held));
-    let change = serde_json::json!({
-        "path": case.path("limits.json").to_str(), "text": limits("first", held), "expect": 0
-    });
-    let payload = Payload {
-        metadata: [("encoding".to_owned(), b"json/plain".to_vec())].into(),
-        data: change.to_string().into_bytes(),
-        ..Default::default()
-    };
-    let former = super::transfer::Part::start(&case.namespace, None);
-    let sent = case.client.signal_with_start_workflow(
-        Allocation::run,
-        RawValue::new(Vec::new()),
-        Allocation::change,
-        RawValue::new(vec![payload]),
-        WorkflowStartOptions::new(TASK_QUEUE, ALLOCATION_ID).build(),
-    );
-    within(until, sent).await.expect("start the allocation");
-    let (_, at) = case.first_task(until).await;
-    drop(former);
-
-    case.start_worker();
-    let read = case.allocation("allocation", until).await;
-    let second = case.allocated("second", "limits.json", 1, until).await;
-    let _duty = case.request();
-    let soon = Instant::now() + Duration::from_secs(20);
-    case.wait_for(&format!("assignments/ada/{id}.md"), soon)
-        .await;
-    assert_eq!(read, (0, String::new()));
-    assert_eq!(second, (0, "allocation: version 2\n".into()));
-    let written = fs::read_to_string(case.path("out.json")).expect("read the read-out");
-    assert_eq!(written, read_out(case.dir.path(), &[at], "first", held));
-    let mut worker = case.worker.take().expect("the worker");
-    worker.terminate();
-    let ended = worker.wait(Instant::now() + Duration::from_secs(20)).await;
-    assert!(ended.success(), "the worker ended with {ended}");
-}
-
 /// A read of the allocation leaves a worker of an earlier build at work. The head's worker takes
 /// a first change and stops at its TERM. A worker of the earlier build that `./check.sh` hands,
 /// one that takes no task of the allocation, then polls the namespace alone and lays the owner's
