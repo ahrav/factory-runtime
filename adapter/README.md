@@ -202,6 +202,7 @@ in `the table <holders' file> holds 2 lines with <role> under <column>`:
     the table <file> has no one column <column>
     no request of <id> stands at <work>/<id>/request.json
     the field `<field>`, <path>, lies inside the field `places`, <places>
+    the field `places`, <places>, lies inside the field `work`, <work>
 
 **What stands under `<work>/<id>/`.**
 
@@ -330,7 +331,8 @@ resolves outside them. The cost: a factory that reaches one of its own files thr
 the places is refused at status 3 for every command of the adapter but `version`, and it writes the
 file's real path into its profile instead.
 
-The refusal's line (part 4) holds the resolved path of a file that lies inside the places. For a
+The refusal's line (part 4) names the places first where they are the work directory or lie inside
+it. Else it holds the resolved path of a file that lies inside the places. For a
 path that only passes through them it holds the last directory of that path that lies in the places,
 the places themselves for a link that stands directly in them, and neither the path as given nor the
 file's real path.
