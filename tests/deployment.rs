@@ -763,4 +763,37 @@ fn a_status_reads_every_subscription_and_names_the_one_that_does_not_read() {
     assert_eq!(seen.len(), 3);
     assert!(seen[2]["error"].is_string());
     assert_eq!(seen[1], *failed);
+    fs::remove_dir_all(&broken).unwrap();
+    lines(0);
+    fs::remove_file(c.root.join("subscriptions/sample/editor/policy.json")).unwrap();
+    assert!(lines(1)[1]["error"].is_string());
+}
+
+/// Subscribers that stopped on many different generations, each behind a policy that does not
+/// read. Rejects a record that keeps one clock for each of them, whose write fails for want of
+/// room and keeps the release from the subscriber that is well.
+#[test]
+fn many_lagging_generations_cannot_block_the_next_release() {
+    let c = Campaign::new();
+    let mut release = c.release(3000, READ);
+    assert!(distribute(&c, &release));
+    c.command("reconcile", 0);
+    for generation in 1..=2500 {
+        let sub = c.root.join(format!("subscriptions/run{generation}/editor"));
+        private(&sub);
+        fs::write(sub.join("policy.json"), "incomplete").unwrap();
+        let mut old = release.clone();
+        old["generation"] = json!(generation);
+        let desired = json!({"release": old, "oldest": release["ready_at"]});
+        fs::write(sub.join("desired.json"), desired.to_string()).unwrap();
+    }
+    for generation in [3001, 3002] {
+        release["generation"] = json!(generation);
+        assert!(
+            !distribute(&c, &release),
+            "the lagging ones report their policy"
+        );
+        c.command("reconcile", 0);
+        assert_eq!(c.inspect().exercised, Some(generation));
+    }
 }

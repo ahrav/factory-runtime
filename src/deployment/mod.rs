@@ -14,6 +14,8 @@ use std::time::{Duration, SystemTime};
 const DEADLINE: Duration = Duration::from_secs(600);
 const PROBE: Duration = Duration::from_secs(45);
 const MAX_DOCUMENT: u64 = 64 * 1024;
+// Each clock takes about 35 bytes of the kit's one publication record.
+const MAX_CLOCKS: usize = 256;
 
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -275,6 +277,13 @@ fn lock(path: &Path) -> io::Result<File> {
     Ok(handle)
 }
 
+// Every subscription holds a policy, so an absent one is a fault. The kind NotFound is
+// left to a subscription that has no release yet.
+fn policy(dir: &Path) -> io::Result<Policy> {
+    read(&dir.join("policy.json"))
+        .map_err(|error| Error::new(ErrorKind::InvalidData, format!("policy.json: {error}")))
+}
+
 fn selection(dir: &Path) -> io::Result<Selection> {
     Ok(optional(&dir.join("selection.json"))?.unwrap_or_default())
 }
@@ -333,10 +342,7 @@ fn desired(root: &Path, dir: &Path, key: &Subscription, local: &Selection) -> io
         }
     }
     let mut target = current.ok_or_else(|| Error::new(ErrorKind::NotFound, "no release"))?;
-    if !target
-        .release
-        .compatible(key, &read(&dir.join("policy.json"))?)?
-    {
+    if !target.release.compatible(key, &policy(dir)?)? {
         target.incompatible = Some(target.release.generation);
     }
     Ok(target)
@@ -392,6 +398,12 @@ fn missed(root: &Path, record: &mut Publications) -> io::Result<()> {
                 let at = record.missed_at(seen).unwrap_or(&last.ready_at);
                 overdue.insert(seen, at.min(&last.ready_at).clone());
             }
+        }
+        if overdue.len() > MAX_CLOCKS {
+            // One earliest clock stands for them all, as for unreadable targets. A
+            // record above its bound would keep the release from every subscriber.
+            overdue.clear();
+            unreadable_before = Some(last.generation);
         }
         if unreadable_before.is_some() {
             // The lost target could still owe any earlier missed release.
@@ -480,7 +492,7 @@ fn publish_release(
     distributed: Option<&Publications>,
 ) -> io::Result<bool> {
     let dir = key.dir(root)?;
-    let policy = read(&dir.join("policy.json"))?;
+    let policy = policy(&dir)?;
     let compatible = release.compatible(key, &policy)?;
     let path = dir.join("desired.json");
     let local = selection(&dir)?;
@@ -621,7 +633,7 @@ fn survey(root: &Path, key: &Subscription) -> io::Result<(PathBuf, Selection, Ob
     let dir = key.dir(root)?;
     let local = selection(&dir)?;
     let target = desired(root, &dir, key, &local)?;
-    let observation = report(key, &read(&dir.join("policy.json"))?, &target, &local)?;
+    let observation = report(key, &policy(&dir)?, &target, &local)?;
     Ok((dir, local, observation))
 }
 
@@ -689,7 +701,7 @@ fn verify_selection(
     release: Option<&Release>,
 ) -> io::Result<PinnedRelease> {
     let release = release.ok_or_else(|| Error::other("no exercised release"))?;
-    release.validate(key, &read(&dir.join("policy.json"))?)?;
+    release.validate(key, &policy(dir)?)?;
     let tree = root.join("releases").join(&release.digest);
     bundle::verify(&tree, &release.digest)?;
     Ok(PinnedRelease {
@@ -790,7 +802,7 @@ pub fn reconcile(root: &Path, verify: &Path, key: &Subscription) -> io::Result<O
                 .is_none_or(|old| old.generation < release.generation || old == &release),
         "selection and target do not agree",
     )?;
-    let policy = read(&dir.join("policy.json"))?;
+    let policy = policy(&dir)?;
     if resumed && !release.compatible(key, &policy)? {
         // Policy changed while the exercise was interrupted. Roll back before
         // trying its successor.
@@ -897,5 +909,5 @@ pub fn observe(root: &Path, reader: &Path, key: &Subscription) -> io::Result<Obs
         save(&dir.join("selection.json"), &local)?;
     }
     let target = desired(root, &dir, key, &local)?;
-    report(key, &read(&dir.join("policy.json"))?, &target, &local)
+    report(key, &policy(&dir)?, &target, &local)
 }
