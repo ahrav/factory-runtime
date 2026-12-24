@@ -725,10 +725,9 @@ impl Record {
             let woken = view.spans.pop_first();
             view.dirty.extend(woken.map(|(_, key)| key));
         }
-        let mut keys = std::mem::take(&mut view.dirty);
-        if std::mem::take(&mut view.all) {
-            keys.extend(self.every());
-        }
+        let marked = std::mem::take(&mut view.dirty);
+        let every = std::mem::take(&mut view.all);
+        let keys = if every { self.every() } else { marked };
         let rulings: Vec<(Key, Ruling)> = (keys.into_iter())
             .map(|key| {
                 let ruling = self.rule(&key, at);
@@ -1743,7 +1742,8 @@ mod tests {
     /// a lead, which answers as `lin`, the holder of `s/b`'s one duty. That duty's first tell marks
     /// `s/a`, one under the same holder marks `s/b` alone, and one that names another holder marks
     /// both. Rejects a name let go and taken again by each tell of its duty, under which one key's
-    /// tells have another key ruled at every task.
+    /// tells have another key ruled at every task; and marks that stand joined to the keys that a
+    /// change of the limits rules, under which a second change rules each key at rest.
     #[test]
     fn a_task_rules_the_keys_that_it_reaches_and_no_other() {
         let told =
@@ -1783,7 +1783,10 @@ mod tests {
             name: "lin".to_owned(),
         };
         let tell = Event::Tell;
+        let twice = task(Record::default(), vec![limits(0)], moment(1));
         RULED.take();
+        task(twice, vec![limits(1)], moment(2));
+        assert_eq!(RULED.take(), BTreeSet::new());
         let mut record = Record::default();
         for (seconds, (events, ruled)) in (1..).zip([
             (vec![limits(0)], vec![a, c]),
