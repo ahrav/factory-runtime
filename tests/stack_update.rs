@@ -134,6 +134,7 @@ mod schedules;
 
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant, SystemTime};
@@ -141,6 +142,7 @@ use std::time::{Duration, Instant, SystemTime};
 use common::{example, kill_started, start_of, tree, TempDir};
 use factory_runtime::update::{Effect, Outcome, Request, RequestFile, Stage, UpdateResult};
 use factory_runtime::workflow::{Activities, Input, TargetUpdate, TASK_QUEUE};
+use rustix::fs::OFlags;
 use rustix::process::{
     kill_process, kill_process_group, waitid, Pid, Signal, WaitId, WaitIdOptions,
 };
@@ -606,14 +608,17 @@ fn a_print_that_fails_leaves_the_failed_case_its_next_log() {
     assert_eq!(printed, ["--- one.log\n1", "--- two.log\n2"]);
 }
 
-/// The last 64 KiB of the log at `path`, or none where no regular file stands there or a read of it
-/// fails.
+/// The last 64 KiB of the log at `path`, or none where a read of it fails or no regular file stands
+/// there, which the opened file tells with no wait for a pipe's writer.
 fn log_end(path: &Path) -> Option<Vec<u8>> {
     const END: u64 = 64 * 1024;
-    let log = fs::symlink_metadata(path)
-        .ok()
-        .filter(|log| log.is_file())?;
-    let mut file = fs::File::open(path).ok()?;
+    let look = OFlags::NONBLOCK | OFlags::NOFOLLOW;
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(look.bits() as i32)
+        .open(path);
+    let mut file = file.ok()?;
+    let log = file.metadata().ok().filter(|log| log.is_file())?;
     file.seek(SeekFrom::Start(log.len().saturating_sub(END)))
         .ok()?;
     let mut end = Vec::new();
@@ -622,7 +627,8 @@ fn log_end(path: &Path) -> Option<Vec<u8>> {
 }
 
 /// Rejects a failed case that reads a log whole, under which a build's own large log exhausts the
-/// memory and hides the failure, and one that follows a link or stops at a directory.
+/// memory and hides the failure, one that follows a link or stops at a directory, and one that waits
+/// for the writer of a pipe ahead of the worker's end.
 #[test]
 fn a_failed_case_reads_the_end_of_a_log_that_is_a_file() {
     let dir = TempDir::new();
@@ -631,10 +637,15 @@ fn a_failed_case_reads_the_end_of_a_log_that_is_a_file() {
     let short = dir.write("short.log", "one line\n");
     assert!(log_end(&long).is_some_and(|read| read == end.as_bytes()));
     assert_eq!(log_end(&short).as_deref(), Some(&b"one line\n"[..]));
-    let (directory, link) = (dir.path().join("x.log"), dir.path().join("y.log"));
+    let [pipe, directory, link] = ["x.log", "y.log", "z.log"].map(|name| dir.path().join(name));
+    let made = Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.expect("run mkfifo").success());
     fs::create_dir(&directory).expect("create a directory");
     std::os::unix::fs::symlink(&short, &link).expect("create a link");
-    assert_eq!([directory, link].map(|path| log_end(&path)), [None, None]);
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || sender.send([pipe, directory, link].map(|path| log_end(&path))));
+    let read = receiver.recv_timeout(Duration::from_secs(10));
+    assert_eq!(read.expect("a look inside 10 seconds"), [None, None, None]);
 }
 
 /// The line the change adds to the target for the request `id`.
