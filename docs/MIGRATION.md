@@ -790,6 +790,12 @@ shows a break of it). In order:
 3. See that the target, the version stored beside it, the result's path and the files that the
    record names stand where they stood: a resume lays and restores none. Both installations
    address one target, one store of versions and one result path.
+   See as well that the new installation's worker can open each directory it can make a name in,
+   from the result's up to the first in which it can make none: one that it cannot open there
+   refuses each start of an install or an application, each take of the hold and each laying below
+   it (`a_directory_that_takes_a_name_and_cannot_be_opened_refuses_the_start` in
+   `src/workflow/activities/order.rs`), as the README's section "What a killed process and a loss of
+   power leave" states.
 4. Resume on an installation that knows no update of the duty's id, with a worker there.
 
 Where the duty's request holds `tell`, the limits are sent by `allocate` on the new installation
@@ -965,9 +971,15 @@ What stays open (no case shows these):
 - A raise that no activity had acted on stands on no disk, so neither the command nor the check by
   hand shows it, and an empty list does not say that nothing happened. Nor does an empty list on a
   host whose trees were not carried over.
-- A raise whose install reached the target can be missing from the trees after a loss of power: the
-  runtime starts the install with its instruction not yet synced, so that file can be empty or gone
-  while the target stores the version. Neither the command nor the check by hand shows such a raise.
+- A raise whose install reached the target can be missing from the trees after a loss of power
+  where an earlier build started that install: a build without the syncs ahead of a start left the
+  instruction unsynced, so that file can be empty or gone while the target stores the version. This
+  build starts an install and an application behind the syncs of the instruction and of each
+  directory above it for as long as the worker can make a name in the next one
+  (`an_acting_command_starts_behind_the_syncs_of_its_instruction` in
+  `src/workflow/activities/order.rs`, for the order of the calls); a name of the path above that
+  walk's end is its maker's to have synced, and no case cuts power. Neither the command nor the
+  check by hand shows a raise that such a loss took.
 - A close has no holder and lays nothing under `assignments/`: only its install shows it.
 - The window between the export and the stop of the workers stays open.
 
