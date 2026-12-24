@@ -170,6 +170,26 @@ mod tests {
         assert!(first.is_ok(), "{first:?}");
     }
 
+    /// A try behind a worker that was killed between making a directory and the sync of its name:
+    /// `for-leads/leads` stands as that try left it, and the laying syncs `for-leads`, which holds
+    /// the name of the deepest directory that stood, ahead of the file's name. Rejects a laying
+    /// that takes each directory that stands for one whose name is safe and syncs from the first
+    /// one it makes, so a loss of power takes `leads` with the instruction that was laid in it.
+    #[test]
+    fn a_try_syncs_the_name_of_the_deepest_directory_that_stood() {
+        let top =
+            std::env::temp_dir().join(format!("factory-runtime-stood-{}", std::process::id()));
+        fs::create_dir_all(top.join("for-leads/leads")).unwrap();
+        let file = top.join("for-leads/leads/1/ask.md");
+        recorder::start(None, Some(&file));
+        let first = laid(&file, "ask\n");
+        let ahead = recorder::take().into_iter().filter(|call| !call.stands);
+        let synced: Vec<PathBuf> = ahead.map(|call| call.path).collect();
+        fs::remove_dir_all(&top).unwrap();
+        first.unwrap();
+        assert!(synced.contains(&top.join("for-leads")), "{synced:?}");
+    }
+
     /// A try whose sync fails, each one in turn, and then a try that passes: each directory that
     /// holds a name which either try made was synced by one of them. Rejects a second try that
     /// takes a directory which the first one made and did not sync for one that stood, as one that

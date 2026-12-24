@@ -484,8 +484,10 @@ async fn a_run_that_an_earlier_build_wrote_has_its_open_item_carried_out_at_its_
 /// An ask that the file system refuses, behind which its lead retires. A file stands where the
 /// limits name the directory of the instructions, so the ask of lead 1 is tried again; a change
 /// that lowers `leads_at_most` to 2 then retires the lead, which never answered. The ask is
-/// cancelled, and once the directory can be made `retire.md` stands alone. Rejects a driver that
-/// leaves such an ask to its tries, which lays it beside or behind the retirement.
+/// cancelled, and once the directory can be made `retire.md` stands alone. No line that the worker
+/// says of a refused try holds the allocation's id, the namespace or a task queue's name. Rejects
+/// a driver that leaves such an ask to its tries, which lays it beside or behind the retirement,
+/// and a line of a refused try that names the queue its laying ran on.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn an_ask_that_could_not_be_laid_does_not_follow_its_retirement() {
@@ -521,6 +523,13 @@ async fn an_ask_that_could_not_be_laid_does_not_follow_its_retirement() {
     assert_eq!(case.laid(), ["leads/1/retire.md"]);
     let events = within(until, case.history(ALLOCATION_ID)).await;
     assert_eq!(count(&events, EventType::ActivityTaskCanceled), 1);
+    let said = case.log("worker");
+    let refused = |line: &&str| line.contains("a lead's instruction was not laid");
+    for line in said.lines().filter(refused) {
+        for name in [ALLOCATION_ID, &case.namespace, TASK_QUEUE, ALLOCATION_QUEUE] {
+            assert!(!line.contains(name), "a line holds {name}: {line}");
+        }
+    }
 }
 
 /// Two runs that start from a carried record with a move open, as one behind a turn does. The first

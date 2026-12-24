@@ -259,7 +259,8 @@ impl Case {
 }
 
 /// Case 1 of ticket 102, two competing changes on a worker started last. Ahead of the first change
-/// `allocation` ends at 1 and writes nothing, and a change that expects version 1 ends at 1 with
+/// `allocation` ends at 1 and writes nothing, `answer --lead` ends at 1 with the line that no open
+/// allocation stands, and a change that expects version 1 ends at 1 with
 /// the allocation at version 0. In a namespace that the server does not hold, `allocation` and a
 /// change that expects version 0 or 1 each end at 1 with the one line that names the variable and
 /// not the namespace, and nothing is written. With no worker, a change
@@ -276,7 +277,8 @@ impl Case {
 /// its absolute path. No printed line and no file holds the allocation's id, the namespace or the
 /// task queue's name.
 /// Rejects two competing changes both reported at 0, as a record that takes a change whatever
-/// version it expects gives; no allocation read as no outcome; an end at 0 on the limits alone,
+/// version it expects gives; no allocation read as no outcome; an answer of a lead that ends at 0
+/// where the engine holds no allocation to take it; an end at 0 on the limits alone,
 /// with the version left out; a namespace the server does not hold read as one with no allocation,
 /// as an allocation at version 0 or as no outcome, and a line that names it; and a line on the
 /// other stream.
@@ -294,6 +296,11 @@ async fn of_two_changes_that_expect_version_0_one_stands_and_the_other_is_refuse
         case.allocation("allocation-ahead", until).await,
         (1, none.into())
     );
+    let untaken = "factory-runtime: lead 1: no delivery of the answer is confirmed: no open \
+                   allocation stands\n";
+    let mut answer = case.start("answer-ahead", &["answer", "--lead", "1", "--as", "noor"]);
+    let ended = case.printed("answer-ahead", answer.wait(until).await);
+    assert_eq!(ended, (1, untaken.into()));
     let unheld = support::namespace("no-such-namespace");
     let change = |expect| ["allocate", "--file", "first.json", "--expect", expect];
     let forms: [(&str, &[&str]); 3] = [
