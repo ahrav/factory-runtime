@@ -20,7 +20,8 @@ const HISTORY_EVENTS: usize = 51_200;
 const UPDATES: usize = 2_000;
 
 /// A working value: the most bytes of an activity's input beside the request's file as it
-/// encodes: a name, a version and the path of the evidence that a reply names.
+/// encodes: a name, a version and a laying's terms, which hold two names more, or the path of the
+/// evidence that a reply names.
 const BESIDE_FILE: usize = 2_048;
 /// Working values: what one move writes, the inputs of its install and of the laying behind it,
 /// and the events of the two with their tasks and the transfer's own.

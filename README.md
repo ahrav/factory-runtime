@@ -630,8 +630,9 @@ parent, under which the kernel applies no umask, can narrow an entry further, an
 neither the request file's group nor its ACL. A request file that carries an ACL, or whose ACL
 cannot be asked for, lends its owner's bits alone, so a reader whom the owner named by an ACL on it
 does not read what the runtime creates, and on a host where no ACL can be asked for every entry of a
-request is its owner's alone; an instruction laid in the place of one with such an ACL takes only
-the bits that its mode as a new file and that one's owner bits both hold. Where the directory in
+request is its owner's alone; an instruction or a notice laid in the place of a file with such an
+ACL takes only the bits that its mode as a new file and that file's owner bits both hold. Where the
+directory in
 which the entry is made, or the deepest above it that stands, holds a default ACL, the file's mode is
 lent as it reads, and that ACL names who else reads the entry: so a request file whose own ACL
 denies its group, inside a directory whose default ACL admits that group, lends its mask; and a
