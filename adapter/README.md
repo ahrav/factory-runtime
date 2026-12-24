@@ -118,7 +118,9 @@ that `start` sends outside the range, or with a fraction, at status 1, and `requ
 
 **What stands ahead of a command.** The profile and the binary stand ahead of every command but
 `version`, and the table and the holders' file ahead of `start`, which alone reads them; `deliver`
-and `bring` read the request and the receipts.
+and `bring` read the request and the receipts. The target stands too, though no command of the
+adapter asks whether it does: an update over a missing one is started, delivered and answered ahead
+of its failure (part 9).
 `start` makes `work` and what lies under it. The factory makes `places` and in it each holder's
 place, a directory of the holder's name and no link, ahead of the first `deliver`; the adapter never
 makes one. A factory whose holders keep their files elsewhere carries them on from the place by a
