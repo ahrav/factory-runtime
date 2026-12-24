@@ -35,7 +35,9 @@ a new number and two files each time where both layings end well.
 **Across builds:** a declared break. A build with the field refuses an entry without it, and an earlier
 one an entry with it, while a change with no entry reads under both; no path is kept for the earlier
 form. A read-out at a lower version than the one last seen is a sign of it, as a failed task is;
-`docs/UPGRADING.md` says what a factory does. No release holds an allocation.
+`docs/UPGRADING.md` says what a factory does. No release holds an allocation. Between the ticket's two
+units a carried record reads as written, and a history's timers do not replay, the time counting from
+the asking in the first; no build of `main` wrote such a history, since the two land together.
 
 **Reason:** point 29 of the comments of issue #73, with point 31 on a lead that leaves already. An ask
 that nobody answered kept one of `leads_at_most` and the credit of `held_at_most` places for as long
