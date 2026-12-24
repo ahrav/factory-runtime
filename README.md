@@ -1412,7 +1412,7 @@ one on its way as the entry goes is not recalled.
   record changes nothing and shows nowhere; a retired lead's shows as refused until its
   retirement's laying has ended, and nowhere behind it. The command ends at 1, with one line, for a
   name that no transfer takes, ahead of any connection, where no open allocation stands and where
-  the server did not take the answer.
+  no word came that the server took the answer, which it can have taken all the same.
 - **A retirement** is the file `leads/<k>/retire.md`, which states that lead k is retired for its
   key and says to stop serving the key as lead k. It is laid once no open duty and no unsettled
   move names the lead: behind the install of each duty that a landed move took off it and that still

@@ -33,6 +33,11 @@ const NO_NAMESPACE: &str = "factory-runtime: the server holds no namespace of th
 /// The line of `allocation` where no worker answers.
 const NO_WORKER: &str = "factory-runtime: no worker gave the allocation in 15s\n";
 
+/// The line of `answer --lead` where its 15 seconds were spent, also on the connection alone.
+const UNCONFIRMED: &str = "factory-runtime: lead 1: no delivery of the answer is confirmed: the \
+                           server's answer did not come in 15s; the server can have taken it, \
+                           which allocation shows\n";
+
 /// A limits' file of one key, `reports` and `board`, with its three numbers, and the directory of
 /// its instructions, `leads-<name>`.
 pub(super) fn limits(name: &str, (leads, held, spare): (u64, u64, u64)) -> String {
@@ -363,7 +368,8 @@ async fn of_two_changes_that_expect_version_0_one_stands_and_the_other_is_refuse
 /// `allocation` ends at 1 behind its 15 seconds with the line of no worker and writes nothing;
 /// beside it, `allocate` at a listener that takes the connection and answers nothing ends at 3
 /// with the line of no outcome inside 20 seconds, its 15 and 5 for the process's own start and
-/// end, and so does `allocation`, at 1 with the line of no worker, behind a relay that hands on the
+/// end, and beside it `answer --lead`, at 1 with the line of an unconfirmed delivery; and so
+/// does `allocation`, at 1 with the line of no worker, behind a relay that hands on the
 /// server's answer to the connection's first call and none to the question for the namespace; where
 /// that is refused, both end with that cause and the history holds no change of that `allocate`.
 /// A second change, which expects version 1, then waits beside the first, both ahead of the
@@ -409,6 +415,7 @@ async fn an_allocation_that_no_worker_answers_writes_no_read_out() {
     };
     let change = ["allocate", "--file", "first.json", "--expect", "0"];
     let unheard = at(address, &change);
+    let answer = at(address, &["answer", "--lead", "1", "--as", "noor"]);
     let read = ["allocation", "--out", "out.json"];
     let unconfirmed = at(first_answer_alone(false), &read);
     let [sent, asked] = [&change[..], &read].map(|args| at(first_answer_alone(true), args));
@@ -422,7 +429,11 @@ async fn an_allocation_that_no_worker_answers_writes_no_read_out() {
          settles it\n"
     );
     let unread = format!("factory-runtime: {why}\n");
-    let silent = [(unheard, 3, NO_OUTCOME), (unconfirmed, 1, NO_WORKER)];
+    let silent = [
+        (unheard, 3, NO_OUTCOME),
+        (unconfirmed, 1, NO_WORKER),
+        (answer, 1, UNCONFIRMED),
+    ];
     let refused = [(sent, 3, &*unsent), (asked, 1, &*unread)];
     for (process, code, line) in silent.into_iter().chain(refused) {
         let ended = process.wait_with_output().expect("wait for the command");

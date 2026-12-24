@@ -162,7 +162,7 @@ starts nothing. Beside the result, the files of a failed application or verifica
 under runs/<id>/, and any instruction that a failed assignment laid under assignments/.
 answer: prints that the server took the answer; the result's answered_by names whose answer
 counted. With --lead it answers the ask of lead <k> in the name that lead serves under, and
-allocation shows whether that answer counted.
+allocation shows whether that answer counted, while the record holds the lead.
 transfer: ends at 0 where the record took the next version and its holder, at 1 where the
 update or the server refused it or no open update of the id stands, and at 3 where no outcome
 came in 15 seconds, which the same command again returns.
@@ -1333,30 +1333,31 @@ async fn answer_lead(lead: u64, name: &str) -> Result<ExitCode, String> {
     if let Some(long) = overlong(name) {
         return Err(format!("--as: {long}"));
     }
+    const OPEN: &str = "; the server can have taken it, which allocation shows";
     let target = Target::from_env().map_err(|e| e.to_string())?;
-    let client = target.connect().await.map_err(|e| e.to_string())?;
     let sent = async {
+        let client = target.connect().await.map_err(|e| e.to_string())?;
         refuse_unheld(&target, &client).await??;
         match workflow::answer_lead(&client, lead, name.to_owned()).await {
             Ok(true) => Ok(()),
             Ok(false) => Err("no open allocation stands".to_owned()),
             Err(workflow::Unsent::Full) => Err("the allocation takes no further signal".to_owned()),
-            Err(workflow::Unsent::Failed(why)) => Err(why.to_owned()),
+            Err(workflow::Unsent::Failed(why)) => Err(format!("{why}{OPEN}")),
         }
     };
     let sent = tokio::time::timeout(ALLOCATION_TIMEOUT, sent).await;
     let late = |_| {
         Err(format!(
-            "the server's answer did not come in {ALLOCATION_TIMEOUT:?}"
+            "the server's answer did not come in {ALLOCATION_TIMEOUT:?}{OPEN}"
         ))
     };
     sent.unwrap_or_else(late)
-        .map_err(|why| format!("no answer was delivered for lead {lead}: {why}"))?;
+        .map_err(|why| format!("lead {lead}: no delivery of the answer is confirmed: {why}"))?;
     say(
         io::stdout(),
         &format!(
             "lead {lead}: the server took the answer of {name}; it counts where lead {lead} is \
-             asked and no other lead serves as {name}, and allocation shows it counted or refused"
+             asked and no other serves as {name}, which allocation shows while it holds the lead"
         ),
     );
     Ok(ExitCode::SUCCESS)
