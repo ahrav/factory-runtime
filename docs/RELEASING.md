@@ -215,7 +215,8 @@ The check holds what it reads, and ends at status 2 with one of these lines wher
 - `<path> is of <size> bytes, and the check reads a file of at most 1048576`: a table or a record
   above the bound, a working value, which the check asks ahead of the read;
 - `this clone's store gives other bytes for <path> than the tree names`: the bytes of a table or a
-  record do not hash to the id that the view's tree names, which git reads with no word of it. A new
+  record do not hash to the id that the view's tree names, which git reads with no word of it, or
+  the object under that id is no blob, as a tag, which git would follow to another object. A new
   clone of a sound source, which shares no object file with this one, repairs it. The check holds no
   commit and no tree to its id: `git fsck` does;
 - `<path> holds a NUL byte, and the check reads text`: a table or a record whose bytes the shell
