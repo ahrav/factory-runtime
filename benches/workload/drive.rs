@@ -16,7 +16,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use factory_runtime::connection::Target;
 use factory_runtime::update::{Outcome, Request};
-use factory_runtime::workflow::{self, Activities, DashboardUpdate};
+use factory_runtime::workflow::{self, Activities, TargetUpdate};
 use serde_json::{json, Map, Value};
 use temporalio_client::errors::WorkflowInteractionError;
 use temporalio_client::grpc::WorkflowService;
@@ -683,7 +683,7 @@ impl Driver {
     }
 
     async fn history(&self, id: &str) -> Result<Vec<HistoryEvent>, String> {
-        let handle = self.client.get_workflow_handle::<DashboardUpdate>(id);
+        let handle = self.client.get_workflow_handle::<TargetUpdate>(id);
         let options = WorkflowFetchHistoryOptions::default();
         let events = handle.fetch_history(options).into_events().await;
         events.map_err(|e| e.to_string())

@@ -57,7 +57,7 @@ async fn a_failed_worker_of_the_activities_takes_no_attempt_once_its_polls_are_t
             .await;
     }
     let kept = hold(&case, &format!("{id}-held"), &["ada"], until).await;
-    let kept = case.client.get_workflow_handle::<DashboardUpdate>(&kept[0]);
+    let kept = case.client.get_workflow_handle::<TargetUpdate>(&kept[0]);
     let ended = kept.terminate(WorkflowTerminateOptions::default()).await;
     ended.expect("the server ends the held laying's update");
     cut();

@@ -1,4 +1,4 @@
-//! Each dashboard update test runs the built binary's subcommands as child processes on the
+//! Each update test runs the built binary's subcommands as child processes on the
 //! stack that `./check.sh` starts, on its own copy of the
 //! shipped example in a temporary directory and with its own request id. Every expectation comes
 //! from the dashboard target, the result file, the instruction files, the workflow's state as
@@ -69,6 +69,8 @@ mod interval;
 mod load;
 #[path = "stack/memory.rs"]
 mod memory;
+#[path = "stack/moves.rs"]
+mod moves;
 #[path = "stack/outage.rs"]
 mod outage;
 #[path = "stack/overlapping_reads.rs"]
@@ -112,9 +114,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 
-use common::{example, tree, TempDir};
+use common::{example, kill_started, start_of, tree, TempDir};
 use factory_runtime::update::{Effect, Outcome, Request, RequestFile, Stage, UpdateResult};
-use factory_runtime::workflow::{Activities, DashboardUpdate, TASK_QUEUE};
+use factory_runtime::workflow::{Activities, TargetUpdate, TASK_QUEUE};
 use rustix::process::{
     kill_process, kill_process_group, waitid, Pid, Signal, WaitId, WaitIdOptions,
 };
@@ -348,7 +350,7 @@ impl Case {
         .expect("the carried form decodes");
         let options = WorkflowStartOptions::new(TASK_QUEUE, id).build();
         self.client
-            .start_workflow(DashboardUpdate::run, file.clone(), options)
+            .start_workflow(TargetUpdate::run, file.clone(), options)
             .await
             .expect("the server takes the update");
         file
@@ -388,7 +390,7 @@ impl Case {
     /// or panics if the wait times out at `until`. The result is `true` if any event in that
     /// history schedules `Activities::apply`.
     async fn applied_by_signal(&self, id: &str, signals: usize, until: Instant) -> bool {
-        let handle = self.client.get_workflow_handle::<DashboardUpdate>(id);
+        let handle = self.client.get_workflow_handle::<TargetUpdate>(id);
         let apply = ActivityDefinition::name(&Activities::apply).to_owned();
         loop {
             let history = handle
@@ -481,7 +483,7 @@ impl Case {
     /// The workflow's status as the client reads it.
     async fn status(&self, id: &str) -> WorkflowExecutionStatus {
         self.client
-            .get_workflow_handle::<DashboardUpdate>(id)
+            .get_workflow_handle::<TargetUpdate>(id)
             .describe(WorkflowDescribeOptions::default())
             .await
             .expect("describe the workflow")
@@ -491,7 +493,7 @@ impl Case {
     /// The workflow's start as the server reports it, once the server has accepted the request;
     /// the case fails where it has not accepted it at `until`.
     async fn accepted(&self, id: &str, until: Instant) -> SystemTime {
-        let handle = self.client.get_workflow_handle::<DashboardUpdate>(id);
+        let handle = self.client.get_workflow_handle::<TargetUpdate>(id);
         loop {
             let described = handle.describe(WorkflowDescribeOptions::default()).await;
             if let Some(start) = described.ok().and_then(|described| described.start_time()) {
@@ -1312,7 +1314,7 @@ async fn a_failed_appliers_output_stands_in_its_log_and_not_in_the_history() {
     }
     let events = case
         .client
-        .get_workflow_handle::<DashboardUpdate>(id)
+        .get_workflow_handle::<TargetUpdate>(id)
         .fetch_history(WorkflowFetchHistoryOptions::default())
         .into_events()
         .await
@@ -1901,7 +1903,7 @@ async fn refused_ahead_of_every_activity(valid: &str, id: &str, text: &str, fiel
     );
     let events = case
         .client
-        .get_workflow_handle::<DashboardUpdate>(id)
+        .get_workflow_handle::<TargetUpdate>(id)
         .fetch_history(WorkflowFetchHistoryOptions::default())
         .into_events()
         .await
@@ -1987,7 +1989,7 @@ async fn a_request_one_byte_above_the_texts_bound_is_refused_ahead_of_any_start(
     assert_eq!(log, refusal);
     let described = case
         .client
-        .get_workflow_handle::<DashboardUpdate>(id)
+        .get_workflow_handle::<TargetUpdate>(id)
         .describe(WorkflowDescribeOptions::default())
         .await;
     let absent = format!("workflow not found for ID: {id}");
@@ -2011,11 +2013,7 @@ async fn a_request_one_byte_above_the_texts_bound_is_refused_ahead_of_any_start(
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_quote_dense_request_at_the_texts_bound_gets_its_reply() {
     let id = "text-at-bound";
-    let short = request(id, 20, 120);
-    let room = TEXT_BOUND - short.replace(CHANGE, "").len();
-    let change = format!("{}{}", "x".repeat(room % 2), r#"\""#.repeat(room / 2));
-    let text = short.replace(CHANGE, &change);
-    assert_eq!(text.len(), TEXT_BOUND);
+    let text = quote_dense(&request(id, 20, 120));
     let case = Case::new(Some(&text), None).await;
     let (_, deadline) = case.deadlines();
     let (mut request, started, _) = case.request();
@@ -2047,6 +2045,16 @@ async fn a_quote_dense_request_at_the_texts_bound_gets_its_reply() {
     let board = case.dashboard();
     let lines = board.lines().filter(|line| line.ends_with(&marker)).count();
     assert_eq!(lines, 1, "the target holds the change other than once");
+}
+
+/// The request `short` with quote characters for its change, each `\"` in the file, up to the
+/// text's bound: the plain text that encodes to the most bytes.
+fn quote_dense(short: &str) -> String {
+    let room = TEXT_BOUND - short.replace(CHANGE, "").len();
+    let change = format!("{}{}", "x".repeat(room % 2), r#"\""#.repeat(room / 2));
+    let text = short.replace(CHANGE, &change);
+    assert_eq!(text.len(), TEXT_BOUND);
+    text
 }
 
 /// A request that the reader accepts and `check_paths` refuses fails in its activities with
@@ -2155,27 +2163,11 @@ fn worker_in(demo: &Path) -> Option<(Pid, String)> {
     Some((pid, start_of(pid)?))
 }
 
-/// When the process `pid` started, which a later process of its number does not share.
-fn start_of(pid: Pid) -> Option<String> {
-    let stat = fs::read_to_string(format!("/proc/{}/stat", pid.as_raw_nonzero())).ok()?;
-    let fields = stat.rsplit_once(')')?.1;
-    fields.split_whitespace().nth(19).map(str::to_owned)
-}
-
-/// Kills the worker `pid` that started at `start`, or says that its number names it no longer.
-fn end_worker(pid: Pid, start: &str) -> rustix::io::Result<()> {
-    if start_of(pid).as_deref() == Some(start) {
-        return kill_process(pid, Signal::KILL);
-    }
-    println!("the number {pid:?} is no longer the worker's: nothing sent");
-    Ok(())
-}
-
 /// A number that names a process of another start is sent nothing; rejects a stop by number.
 #[test]
 fn a_number_that_names_a_process_of_another_start_is_sent_nothing() {
     let mut other = Command::new("sleep").arg("9").spawn().expect("sleep runs");
-    end_worker(Pid::from_child(&other), "another start").expect("nothing sent");
+    kill_started(Pid::from_child(&other), "another start").expect("nothing sent");
     std::thread::sleep(Duration::from_millis(200));
     let ended = other.try_wait().ok().flatten();
     let _ = other.kill();
@@ -2275,7 +2267,7 @@ async fn run_readme_script(
             if let Some((worker, start)) = laid.and_then(|demo| worker_in(&demo)) {
                 let _ = match once {
                     Once::Term => kill_process(shell, Signal::TERM),
-                    _ => end_worker(worker, &start),
+                    _ => kill_started(worker, &start),
                 };
                 acted = true;
             }
