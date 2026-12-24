@@ -5,8 +5,9 @@
 # from the environment that check.sh sets for the run, every listener on the loopback address,
 # no pprof and no metrics block, whose listeners would stand outside check.sh's ten ports, no
 # archival, and one path: that of the dynamic configuration stack/dynamic.yaml, which check.sh
-# names in STACK_DYNAMIC_CONFIG. check.sh creates the two databases and their schemas in its
-# step 8.
+# names in STACK_DYNAMIC_CONFIG. check.sh creates the two databases, which STACK_DATABASE and
+# STACK_VISIBILITY_DATABASE name, and their schemas in its step 8. The stack case that starts a
+# server of its own hands this file two other databases and nine other ports.
 log:
   stdout: true
   level: info
@@ -19,7 +20,7 @@ persistence:
     postgres-default:
       sql:
         pluginName: "postgres12"
-        databaseName: "temporal"
+        databaseName: {{ env "STACK_DATABASE" | quote }}
         connectAddr: "127.0.0.1:{{ env "STACK_POSTGRES_PORT" }}"
         connectProtocol: "tcp"
         user: "{{ env "STACK_POSTGRES_USER" }}"
@@ -30,7 +31,7 @@ persistence:
     postgres-visibility:
       sql:
         pluginName: "postgres12"
-        databaseName: "temporal_visibility"
+        databaseName: {{ env "STACK_VISIBILITY_DATABASE" | quote }}
         connectAddr: "127.0.0.1:{{ env "STACK_POSTGRES_PORT" }}"
         connectProtocol: "tcp"
         user: "{{ env "STACK_POSTGRES_USER" }}"
