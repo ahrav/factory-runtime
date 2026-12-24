@@ -11,7 +11,8 @@
 //! refusal at the target, spent
 //! installs, two entries of one name, a laying behind the task that stopped naming it, a
 //! resolution that found no holder, a laying that the engine ended at its bound, one that
-//! failed for good and a read open ahead of a laying and an awaited answer. Every
+//! failed for good, a read open ahead of a laying and an awaited answer, and a duty resumed from a
+//! checkpoint, which alone writes the cause `resume`. Every
 //! field name and every fixed word that a read-out holds stands in its list's table, in the
 //! table's order, each open entry holds fields its kind's row names, each held by one entry of
 //! that kind at least, and every field and every
@@ -68,6 +69,7 @@ fn accept(text: &str) -> Record {
     let carried = serde_json::json!({ "path": "/updates/request.json", "text": text });
     let file: RequestFile = serde_json::from_value(carried).expect("the carried form decodes");
     Record::accept(Request::parse(file).expect("the request reads"), at(0))
+        .expect("the acceptance reads")
 }
 
 /// `record` behind each event of `course`, each in a task of its own at its moment in
@@ -90,7 +92,7 @@ fn laid(name: &str, version: u64) -> Event {
 /// An answer in `name`, naming `authority` where given.
 fn answer(name: &str, authority: Option<u64>) -> Event {
     Event::Answer {
-        name: Some(name.to_owned()),
+        name: Ok(name.to_owned()),
         authority,
     }
 }
@@ -373,6 +375,16 @@ fn reading() -> Record {
         ended: Acted::Completed(evidence("install", 1)),
     };
     run(held(), &[(transfer("lin", 1), 3000), (installed, 4000)])
+}
+
+/// The owner's instruction laid at 1 s and the answer awaited, resumed by a workflow that starts at
+/// 19 s and whose first task at 19.5 s raises version 2: its install is open behind the task at the
+/// duty's deadline, 20 s.
+fn resumed() -> Record {
+    let awaited = run(accept(TEXT), &[(laid("ada", 1), 1000)]);
+    let started = awaited.resume(at(19_000)).expect("a safe pause");
+    let first = record::task(started, Vec::new(), at(19_500));
+    run(first, &[(Event::Due(Deadline::Duty), 20_000)])
 }
 
 /// The read-out of `record` as a JSON value.
@@ -692,7 +704,7 @@ fn unlisted(
 }
 
 /// The courses beside the fixtures, each named by what it reaches that the five do not.
-fn courses() -> [(&'static str, Record); 14] {
+fn courses() -> [(&'static str, Record); 15] {
     [
         ("an awaited answer with its laying", accept(TEXT)),
         ("an open reply", replying()),
@@ -711,6 +723,7 @@ fn courses() -> [(&'static str, Record); 14] {
         ),
         ("a read behind an application of unknown end", unreported()),
         ("a read ahead of a laying and an awaited answer", reading()),
+        ("a duty resumed from a checkpoint", resumed()),
     ]
 }
 
@@ -934,6 +947,25 @@ fn the_courses_hold_the_sentences_of_the_part() {
     );
     assert_eq!(value(&handed_on())["holder"], "lin");
 
+    // A resumed duty keeps the first acceptance, enters one application that ends as it starts, at
+    // its workflow's start, and names the duty's timer behind its due moment while the install
+    // behind the resume is open, with no laying and no answer.
+    let resumed = value(&resumed());
+    assert_eq!(resumed["accepted_at"], "2027-01-01T00:00:00.000Z");
+    assert_eq!(cause(&resumed), "resume");
+    let entered = &resumed["actions"][0];
+    let start = Value::from("2027-01-01T00:00:19.000Z");
+    let moments = (&entered["started_at"], &entered["ended_at"]);
+    assert_eq!(
+        (moments, &entered["outcome"]),
+        ((&start, &start), &"unknown".into())
+    );
+    assert_eq!(
+        (&resumed["state"], open_kinds(&resumed)),
+        (&"moving".into(), vec!["timer", "timer", "install"])
+    );
+    assert_eq!(resumed["open"][1]["due"], "2027-01-01T00:00:20.000Z");
+
     let unreported = value(&unreported());
     let apply = &unreported["actions"][0];
     assert_eq!(
@@ -1070,7 +1102,9 @@ fn a_quote_dense_request_at_the_bound_stays_inside_its_measured_ceilings() {
     let file: RequestFile = serde_json::from_value(carried).expect("the carried form decodes");
     let input = serde_json::to_vec(&file).expect("the carried form encodes");
     let request = Request::parse(file).expect("the reader accepts a text at its bound");
-    let read_out = Record::accept(request, at(0)).read_out();
+    let read_out = Record::accept(request, at(0))
+        .expect("the acceptance reads")
+        .read_out();
     let answer = serde_json::to_vec(&read_out).expect("a string encodes");
     assert_eq!(text.len(), 196_608);
     assert!(
