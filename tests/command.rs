@@ -5,6 +5,8 @@
 mod common;
 
 use common::{example, TempDir};
+use factory_runtime::update::Request;
+use rustix::fs::{ioctl_getflags, ioctl_setflags, IFlags};
 use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
@@ -129,6 +131,73 @@ fn request_refuses_a_result_named_as_a_directory_of_the_runtime() {
     assert_eq!(output.status.code(), Some(3));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("field `result`"), "{stderr}");
+}
+
+/// The request with the result `out/result.json` and `target`, in `dir`: it is refused by
+/// `check_paths`, and `request` ends at status 3 with the one line that names the tree as the
+/// result's directory spells it, with no server named to start an update at.
+fn assert_refused_in_a_tree(dir: &TempDir, target: &str, tree: &str) {
+    let text = fs::read_to_string(example("request.json")).expect("read the shipped request");
+    let text = text.replacen(r#""result.json""#, r#""out/result.json""#, 1);
+    let text = text.replacen(r#""dashboard""#, &format!("\"{target}\""), 1);
+    let file = dir.write("request.json", &text);
+    let refused = Request::read(&file).expect("it reads").check_paths();
+    let refused = refused.expect_err(target);
+    assert_eq!(refused.field(), Some("target"), "{target}: {refused}");
+    let output = run(&["request", file.to_str().expect("a UTF-8 path")]);
+    let beside = dir.path().canonicalize().expect("resolve the directory");
+    let line = format!(
+        "factory-runtime: {}: field `target`: expected a path outside {} in any letter case\n",
+        file.display(),
+        beside.join("out").join(tree).display()
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stderr), line, "{target}");
+    assert_eq!(output.status.code(), Some(3), "{target}");
+}
+
+/// A `target` in one of the runtime's three directories beside the result is refused at the door
+/// by its own field and line. Rejects a command that holds the `result` alone to those
+/// directories (issue #271).
+#[test]
+fn request_refuses_a_target_in_a_directory_of_the_runtime() {
+    for (target, tree) in [
+        ("out/assignments/mira", "assignments"),
+        ("out/runs/x", "runs"),
+        ("out/holds/board", "holds"),
+    ] {
+        assert_refused_in_a_tree(&TempDir::new(), target, tree);
+    }
+}
+
+/// In a directory that folds case, with `out` standing, `OUT` is the same directory: a `target` in
+/// one of the three by that spelling is refused as one spelled as the result's directory is, and
+/// `OUT/board`, outside them, is taken. Rejects a comparison of the two spellings, which takes
+/// each (the review of pull request 207, C2). Passed over where the temporary directory's file
+/// system takes no case-folding attribute.
+#[test]
+fn request_refuses_a_target_in_a_folded_spelling_of_the_results_directory() {
+    let dir = TempDir::new();
+    let open = fs::File::open(dir.path()).expect("open the directory");
+    // `FS_CASEFOLD_FL`, which `chattr +F` sets on an empty directory.
+    let folds = IFlags::from_bits_retain(0x4000_0000);
+    if let Err(e) = ioctl_getflags(&open).and_then(|at| ioctl_setflags(&open, at | folds)) {
+        return eprintln!("no directory here takes the case-folding attribute, passed over: {e}");
+    }
+    fs::create_dir(dir.path().join("out")).expect("lay out");
+    for (target, tree) in [
+        ("OUT/runs/x", "runs"),
+        ("OUT/assignments/mira", "assignments"),
+        ("OUT/holds/board", "holds"),
+    ] {
+        assert_refused_in_a_tree(&dir, target, tree);
+    }
+    let text = fs::read_to_string(dir.path().join("request.json")).expect("read the request");
+    let file = dir.write(
+        "request.json",
+        &text.replacen("OUT/holds/board", "OUT/board", 1),
+    );
+    let taken = Request::read(&file).expect("it reads").check_paths();
+    assert!(taken.is_ok(), "OUT/board: {taken:?}");
 }
 
 /// A `result` that names no file is refused by the writer's staging prefix in its text, and by

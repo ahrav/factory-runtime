@@ -241,13 +241,20 @@ impl Request {
     /// `assignments`, `runs` and `holds`: `result` takes none of the three names and lies in no
     /// directory named `holds`, and `target` lies in none of the three. Both are compared as they
     /// resolve in the file system, so these rules stand outside the reader, behind it.
-    /// They tell each name in any ASCII letter case, since a directory can fold its spellings.
+    /// They tell each name in any ASCII letter case, since a directory can fold its spellings, and
+    /// the `target`'s place in the three by `Request::tree_of`, which tells the result's
+    /// directory under another spelling as well.
     ///
     /// Where `result` holds a `..`, its path up to and including the last `..` must be a
     /// directory that stands: the file system reads `sub/..` as nothing while `sub` does not
     /// stand, and the runtime's later writes make `sub`, so the checks and the writes of one
     /// request would read different files.
     pub fn check_paths(&self) -> Result<(), FormatError> {
+        self.check_paths_by(folds)
+    }
+
+    /// [`Request::check_paths`], with a directory's rule read by `folds`.
+    fn check_paths_by(&self, folds: impl Fn(&Path) -> io::Result<bool>) -> Result<(), FormatError> {
         let parts: Vec<Component> = self.result.components().collect();
         if let Some(last) = parts.iter().rposition(|part| *part == Component::ParentDir) {
             let through: PathBuf = parts[..=last].iter().collect();
@@ -290,21 +297,20 @@ impl Request {
             ));
         }
         let result = beside.join(self.result.file_name().unwrap_or_default());
-        let target = resolved(&self.target);
+        let held = Self::tree_of(&resolved(&self.target), &beside, folds);
         for name in [ASSIGNMENTS, RUNS, HOLDS] {
-            let tree = beside.join(name);
             if named(&result, &beside, name) {
                 return Err(refuse(
                     "result",
                     format!("expected a name other than the runtime's {name} in any letter case"),
                 ));
             }
-            if named(&target, &beside, name) {
+            if held == Some(name) {
                 return Err(refuse(
                     "target",
                     format!(
                         "expected a path outside {} in any letter case",
-                        tree.display()
+                        beside.join(name).display()
                     ),
                 ));
             }
@@ -386,15 +392,13 @@ impl Request {
         path: &Path,
         folds: impl Fn(&Path) -> io::Result<bool>,
     ) -> io::Result<bool> {
-        // The trailing separator that `join("")` adds asks the kernel for a directory.
-        let id = |dir: &Path| fs::metadata(dir.join("")).map(|dir| (dir.dev(), dir.ino()));
         let at = |path: &Path| fs::symlink_metadata(path).map(|f| (f.dev(), f.ino(), f.nlink()));
         let parent = path.parent().filter(|dir| !dir.as_os_str().is_empty());
         let dir = parent.unwrap_or(Path::new("."));
         let same = path.file_name() == self.result.file_name();
         let near = Self::one_name(path, &self.result, true);
         let alone = matches!((at(path), at(&self.result)), (Ok(a), Ok(b)) if a == b && a.2 == 1);
-        let shared = id(dir).and_then(|out| match id(self.beside()) {
+        let shared = identity(dir).and_then(|out| match identity(self.beside()) {
             Err(e) if e.kind() == io::ErrorKind::NotFound && absent(self.beside()) => Ok(false),
             at => Ok(at? == out),
         });
@@ -416,20 +420,42 @@ impl Request {
         self.result.parent().unwrap_or(Path::new("/"))
     }
 
-    /// The tree, `ASSIGNMENTS`, `RUNS` or `HOLDS`, holding the resolved `at` beside the resolved
-    /// `beside`.
-    fn tree_of(at: &Path, beside: &Path) -> Option<&'static str> {
-        let tree = |name: &&str| at.starts_with(beside.join(name));
-        [ASSIGNMENTS, RUNS, HOLDS].into_iter().find(tree)
+    /// The tree, `ASSIGNMENTS`, `RUNS` or `HOLDS`, that holds the resolved `at` beside the resolved
+    /// `beside`, however `at` spells that directory. The part of `beside` that stands is told by its
+    /// identity in each directory above `at`; the names behind it, which do not stand yet, by
+    /// [`Request::one_name`] under that part's rule, folded where `folds` cannot tell the rule; and
+    /// the tree's own name in any ASCII letter case.
+    fn tree_of(
+        at: &Path,
+        beside: &Path,
+        folds: impl Fn(&Path) -> io::Result<bool>,
+    ) -> Option<&'static str> {
+        let mut above = beside.ancestors();
+        let (stands, place) = above.find_map(|dir| Some((dir, identity(dir).ok()?)))?;
+        let behind = beside.strip_prefix(stands).ok()?;
+        let folded = stands != beside && folds(stands).unwrap_or(true);
+        let same = |dir: &&Path| identity(dir).is_ok_and(|found| found == place);
+        at.ancestors().skip(1).filter(same).find_map(|dir| {
+            let mut rest = at.strip_prefix(dir).ok()?.iter().map(Path::new);
+            let mut names = behind.iter().map(Path::new);
+            let begins = names.all(|name| {
+                rest.next()
+                    .is_some_and(|at| Self::one_name(at, name, folded))
+            });
+            let next = rest.next().filter(|_| begins)?.as_os_str();
+            let mut trees = [ASSIGNMENTS, RUNS, HOLDS].into_iter();
+            trees.find(|tree| next.eq_ignore_ascii_case(tree))
+        })
     }
 
-    /// Whether `out`, its directory made absolute and resolved, its name as given, is in a tree;
-    /// an error where its directory has no absolute path, or, outside the trees, does not resolve.
+    /// Whether `out`, its directory made absolute and resolved, its name as given, is in a tree by
+    /// `Request::tree_of`; an error where its directory has no absolute path, or, outside the
+    /// trees, does not resolve.
     pub fn in_trees(&self, out: &Path) -> io::Result<bool> {
         let dir = out.parent().filter(|dir| !dir.as_os_str().is_empty());
         let dir = std::path::absolute(dir.unwrap_or(Path::new(".")))?;
         let at = resolved(&dir).join(out.file_name().unwrap_or_default());
-        Self::tree_of(&at, &resolved(self.beside()))
+        Self::tree_of(&at, &resolved(self.beside()), folds)
             .map_or_else(|| dir.canonicalize().map(|_| false), |_| Ok(true))
     }
 
@@ -615,6 +641,12 @@ fn umask_in(status: &[u8]) -> Option<u32> {
     u32::from_str_radix(std::str::from_utf8(mask).ok()?.trim(), 8).ok()
 }
 
+/// The device and the inode of the directory `dir`, links followed.
+fn identity(dir: &Path) -> io::Result<(u64, u64)> {
+    // The trailing separator that `join("")` adds asks the kernel for a directory.
+    fs::metadata(dir.join("")).map(|dir| (dir.dev(), dir.ino()))
+}
+
 /// Whether `dir`, which a lookup did not find, does not stand yet: its first component that does
 /// not resolve is no entry at all, no link followed, and no `..` stands behind it.
 fn absent(dir: &Path) -> bool {
@@ -733,6 +765,59 @@ mod tests {
         fs::write(&request, "{}\n").unwrap();
         fs::set_permissions(&request, fs::Permissions::from_mode(0o644)).unwrap();
         request
+    }
+
+    /// The names of a result's directory that does not stand yet are told by the rule of the deepest
+    /// directory above it that stands, handed here as a value, by hand from the ticket's words: a
+    /// spelling of `out`, or of the two names of `a/b`, in other letter case is the result's
+    /// directory where that rule folds and where it is an error, and another where it does not; a
+    /// name that differs by more than case is another, and the same bytes are the same, under each.
+    /// Once `out` and `OUT` stand as two directories no rule is read, and the identity tells them
+    /// apart; that part is passed over where the file system keeps one entry for both. Rejects an
+    /// error read as a rule that does not fold, a rule that is not read, the first name alone
+    /// compared, and directories that stand compared by a rule (issue #271).
+    #[test]
+    fn a_results_directory_is_told_by_its_folded_names_until_it_stands() {
+        let base = std::path::absolute(std::env::temp_dir()).unwrap();
+        let dir = base.join(format!("factory-runtime-folded-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let refused = |result: &str, target: &str, rule: &dyn Fn(&Path) -> Result<bool, Error>| {
+            let text = format!(
+                r#"{{"version": 0, "id": "update-7", "scope": "reports",
+                "responsibility": "board", "target": "{target}", "change": "Add a row",
+                "duty_deadline_seconds": 5, "deadline_seconds": 30, "result": "{result}"}}"#
+            );
+            let path = dir.join("request.json").to_str().unwrap().into();
+            let request = Request::parse(RequestFile { path, text }).unwrap();
+            let checked = request.check_paths_by(rule);
+            checked.is_err_and(|e| e.field() == Some("target") || panic!("{target}: {e}"))
+        };
+        // Each row says whether the target is refused under a rule that folds, one that does not,
+        // and an error.
+        let cases = [
+            ("out/result.json", "OUT/runs/x", [true, false, true]),
+            ("out/result.json", "OUTER/runs/x", [false; 3]),
+            ("out/result.json", "out/runs/x", [true; 3]),
+            ("a/b/result.json", "A/B/holds/y", [true, false, true]),
+            ("a/b/result.json", "A/c/holds/y", [false; 3]),
+        ];
+        let found = cases.map(|(result, target, _)| {
+            let under = [Some(true), Some(false), None].map(|rule| {
+                let told = move |_: &Path| rule.ok_or(Error::from(ErrorKind::Unsupported));
+                refused(result, target, &told)
+            });
+            (result, target, under)
+        });
+        fs::create_dir(dir.join("out")).unwrap();
+        let kept = fs::create_dir(dir.join("OUT"));
+        let unread = |at: &Path| panic!("the rule of {} is read", at.display());
+        let stand = ["OUT/runs/x", "out/runs/x"].map(|at| refused("out/result.json", at, &unread));
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(found, cases);
+        if let Err(e) = kept {
+            return eprintln!("one entry for out and OUT here, that part passed over: {e}");
+        }
+        assert_eq!(stand, [false, true]);
     }
 
     /// Where the folding rule of the result's directory cannot be read, a name that differs from a
