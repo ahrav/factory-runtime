@@ -730,10 +730,12 @@ if [ -n "$earlier" ]; then
         tree=$scratch/earlier-tree
         mkdir -- "$tree"
         # No attributes file of the system's or of the caller's configuration filters the archive,
-        # and the clone's own, which git still reads, leaves no path out unseen: a path of both
-        # the commit and the laid tree stands twice in the sorted list.
-        GIT_ATTR_NOSYSTEM=1 run "${tied[@]}" git -c core.attributesFile=/dev/null archive \
-            --format=tar --output="$tree.tar" "$earlier" {lock}>&-
+        # no setting of the caller's converts a line's end in it, and the clone's own attributes
+        # file, which git still reads, leaves no path out unseen: a path of both the commit and
+        # the laid tree stands twice in the sorted list.
+        GIT_ATTR_NOSYSTEM=1 run "${tied[@]}" git -c core.attributesFile=/dev/null \
+            -c core.autocrlf=false -c core.eol=lf archive --format=tar --output="$tree.tar" \
+            "$earlier" {lock}>&-
         run "${tied[@]}" tar -xmf "$tree.tar" -C "$tree" {lock}>&-
         rm -f -- "$tree.tar"
         differs=$({ git ls-tree -r -z --name-only "$earlier" {lock}>&- &&

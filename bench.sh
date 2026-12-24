@@ -124,8 +124,10 @@ if [ "${1:-}" = --against ]; then
     tree=$CACHE/bench/$commit
     archive=$(mktemp) partial=
     trap 'rm -rf -- "$archive" ${partial:+"$partial"}' EXIT
-    # No attributes file of the system's or of the caller's configuration filters the archive.
-    GIT_ATTR_NOSYSTEM=1 git -c core.attributesFile=/dev/null archive "$commit" >"$archive"
+    # No attributes file of the system's or of the caller's configuration filters the archive,
+    # and no setting of the caller's converts a line's end in it.
+    GIT_ATTR_NOSYSTEM=1 git -c core.attributesFile=/dev/null -c core.autocrlf=false \
+        -c core.eol=lf archive "$commit" >"$archive"
     # A tree that does not stand as its commit holds it goes with its build, and is laid again.
     if ! as_committed "$commit" "$archive"; then
         remove_tree "$commit" ||
