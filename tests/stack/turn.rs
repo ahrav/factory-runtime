@@ -2,8 +2,8 @@
 //! takes over a run that the earlier build drove past the engine's suggestion, the engine refuses
 //! a turn while a tell waits, a run carried back to a build with no turn is served again, and a run
 //! whose carried record does not read keeps its input. The allocation runs on the product's own
-//! worker, and its changes and tells come from a client of the case, by hand. The expectations come
-//! from the histories and from what the case sent.
+//! worker; its changes and the tells of made-up duties come from a client of the case, by hand. The
+//! expectations come from the histories and from what the case sent.
 
 use super::allocation::{limits, within};
 use super::driver::count;
@@ -95,7 +95,7 @@ fn queue(events: &[HistoryEvent]) -> &str {
 }
 
 impl Case {
-    /// Starts the worker of the build `program`, which serves no duty.
+    /// Starts the worker of the build `program`, whose two commands, `true`, run for no duty.
     fn serve(&self, program: &Path) -> Process {
         let args = ["worker", "--apply", "true", "--verify", "true"];
         Process::start(program, "worker", self.dir.path(), &self.namespace, &args)
@@ -110,7 +110,7 @@ impl Case {
         assert_eq!(sent, Ok(()));
     }
 
-    /// The allocation's open workflow task with its attempt: from the third one on the engine refuses
+    /// The allocation's open workflow task with its attempt: from the third on the engine refuses
     /// a read at once.
     async fn pending(&self, until: Instant) -> PendingWorkflowTaskInfo {
         let handle = self.client.get_workflow_handle::<Allocation>(ALLOCATION_ID);
@@ -241,11 +241,11 @@ async fn a_run_past_the_suggestion_turns_at_its_next_task_and_a_refused_turn_los
 /// and turn the run once. Behind the turn a change takes version 2, and a duty of `ada` that tells
 /// stands idle, by hand the one duty of the read-out, which the case keeps. The head's worker
 /// stops, and one of the earlier build serves the namespace: the run's next task, brought by a
-/// change that changes nothing, fails; at its third attempt `allocation` ends at 1 and `allocate` at
-/// 3, each with the line of a read that the engine refused; and behind them that worker lays
-/// the instruction of a second duty inside [`BOUND`]. That worker stops, and the head's serves
-/// again: once the task completes, the read-out is the one kept, byte for byte, so it holds nothing
-/// of the second duty, whose request lacks `tell`, a field that such a build refuses; and a
+/// change that changes nothing, fails. At its third attempt the head's `allocation` ends at 1 and
+/// writes nothing, and its `allocate` at 3, each with the line of a refused read; behind them that
+/// worker lays the instruction of a second duty inside [`BOUND`]. That worker stops, and the head's
+/// serves again: once the task completes, the read-out is the one kept, byte for byte, so it holds
+/// nothing of the second duty, whose request lacks `tell`, a field that such a build refuses; and a
 /// change that expects version 2 is taken. The case takes twice [`BOUND`]: the engine learns of a
 /// task's first failure alone and waits out the 10 seconds of each further attempt.
 ///
@@ -293,13 +293,16 @@ async fn a_run_carried_back_waits_whole_and_is_served_again() {
     let kept = case.read_out("kept", until).await;
     assert_eq!(counted(&kept), counts(&[("ada", "idle", 1)]));
 
-    let tasks = async |end| count(&case.runs(&first, until).await[1], end);
+    let second = case.current(until).await;
+    let tasks = async |end| count(&case.runs(&second, until).await[0], end);
     let stood = tasks(WorkflowTaskCompleted).await;
+    let fell = tasks(WorkflowTaskFailed).await;
+    fs::remove_file(case.path("out.json")).expect("remove the read-out");
     worker.terminate();
     assert!(worker.wait(until).await.success(), "the head's worker");
     worker = case.serve(&earlier);
     case.change(9, until).await;
-    while tasks(WorkflowTaskFailed).await == 0 {
+    while tasks(WorkflowTaskFailed).await == fell {
         if tasks(WorkflowTaskCompleted).await > stood {
             println!("the earlier build holds the turn and serves the run: nothing stands to show");
             assert_eq!(case.read_out("served", until).await, kept);
@@ -313,10 +316,11 @@ async fn a_run_carried_back_waits_whole_and_is_served_again() {
     let read = case.allocation("back", until).await;
     let unread = "factory-runtime: the engine gave no read-out of the allocation\n";
     assert_eq!(read, (1, unread.into()));
+    assert!(!case.path("out.json").exists());
     let change = case.allocated("back-change", "limits.json", 2, until).await;
     assert_eq!(change, (3, UNSENT.into()));
     let _silent = case.duty("silent-duty", "ada", false);
-    let soon = Instant::now() + BOUND;
+    let soon = until.min(Instant::now() + BOUND);
     case.instruction("silent-duty", "ada", soon).await;
 
     worker.terminate();

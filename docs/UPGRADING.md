@@ -48,8 +48,9 @@ own members alone; under any other build the run's tasks fail or reach no worker
 declared for it is the rollback over a run that a turn carried: `allocate` and `allocation` give
 no value until a build with the turn serves the run again, with nothing lost inside the server's
 bounds, and the duties go on. The stage's case of the turn takes over a run that an earlier build
-with no turn started, one way. `a_run_carried_back_waits_whole_and_is_served_again` carries one back
-and forth again; it shows the way back only under an earlier build with no turn, so it runs whole by
+with no turn started, one way. `a_run_carried_back_waits_whole_and_is_served_again` holds the way
+back for what the run took ahead of it, and shows it only under an earlier build that serves the
+allocation's own queue and holds no turn. One command runs it so:
 `FACTORY_RUNTIME_REPLAY_BASE=2c316bbdd73d1a7ce9db05788886c29b60fdab47 ./check.sh`.
 
 A build with no allocation, as v0.1.0, does not know its workflow. Its worker takes no task of an
