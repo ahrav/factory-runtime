@@ -23,6 +23,14 @@ none of its limit; an earlier making's time, its syncs and the wait behind it,
 is taken off. The
 crate's activities ask for them; the public `run` syncs nothing, as before.
 
+This lifts one limit of the entry of 2026-12-22 on a resume that refuses a set
+shown to be behind (`docs/decisions/52-behind.md`), that an attempt's
+instruction is not synced ahead of its command: it holds no more for an install
+or an application that a build with this change starts, and what stays of it is
+an instruction that an earlier build's install or application left unsynced, and
+the names of the path above the walk's end, which are their makers' to have
+synced.
+
 The signals of the stack's cases go to a process by its number and its start,
 read again just ahead of the signal, and a record in `/proc` that cannot be
 read fails a case where it read as an ended process.
