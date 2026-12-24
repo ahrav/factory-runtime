@@ -12,7 +12,9 @@ and the document of uses", which stays as written. What stands of it: the
 records' form, their table and its test, and the document of uses. What goes:
 the records as the cut's last commit, the second party's run that the cut
 asked for at its head beside the project's conditions of a merge, which stand,
-and the hold of paths ahead of the tag with the reader's copy of it. The
+and the hold of paths ahead of the tag with the reader's copy of it. Of that
+hold one part stays: the tag's commit stands in `main`'s history, which the
+tag's step and the reader each ask. The
 document's table of kinds is of the newest release whose records stand, which
 `tests/release.rs` holds, and for an earlier release the reader's check is the
 word.

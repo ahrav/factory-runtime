@@ -389,13 +389,17 @@ tag and no release.
        test "$(git remote get-url origin)" = https://github.com/ahrav/factory-runtime &&
            test "$(git remote get-url --push --all origin)" = https://github.com/ahrav/factory-runtime &&
            test "$(git rev-parse --verify '<commit>^{commit}')" = <record> &&
+           git fetch origin +refs/heads/main:refs/remotes/origin/main &&
+           git merge-base --is-ancestor <record> refs/remotes/origin/main &&
            test "$(git show '<commit>:Cargo.toml' | sed -n 's/^version = "\(.*\)"$/\1/p' | head -n 1)" = <version> &&
            git tag -a v<version> <commit> -m "factory-runtime v<version>" &&
            git push origin refs/tags/v<version>
 
    where `<commit>` is the commit the maintainer types and `<record>` the full commit id that the
    clean checkout's record that passed names, copied from it. The comparison comes first, so a
-   run whose `<commit>` names no commit or another than the record's leaves no local tag; the
+   run whose `<commit>` names no commit or another than the record's leaves no local tag. Nor does
+   one whose commit stands outside `main`'s history as just fetched, as another branch's head does,
+   whose record shows nothing of a landing. The
    fourth `test` holds `<version>` to the package's version at `<commit>`, the first line
    `version = "<number>"` of its `Cargo.toml` as `package_version` of `tests/release.rs` reads
    it, so the tag's name and the test that holds the notes to the version read one number, the
@@ -458,11 +462,13 @@ tag and no release.
   that the notes name, names, copied here as `<record>`:
 
       tag=$(git show-ref --verify --hash refs/tags/v<version>) &&
-          test "$(git rev-parse --verify "$tag^{tag}^{commit}")" = <record> && git checkout --detach <record>
+          test "$(git rev-parse --verify "$tag^{tag}^{commit}")" = <record> &&
+          git merge-base --is-ancestor <record> refs/remotes/origin/main && git checkout --detach <record>
 
   The first command takes the id of the tag's own object by the exact ref, so no branch and no other
   ref of that name is read. It fails where no such tag stands, and the `test` where the tag is not
-  annotated or names another commit.
+  annotated or names another commit. The line behind it holds that the commit stands in `main`'s
+  history, as the clone fetched it.
 - The files of "What a release holds" stand at that commit:
 
       ls README.md docs/contract/v0.md docs/RELEASING.md docs/VERSIONS.md check.sh release/contract-release.json LICENSE release/notes/v<version>.md
