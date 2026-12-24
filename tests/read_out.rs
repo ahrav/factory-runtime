@@ -1281,22 +1281,32 @@ fn a_duty_moved_2000_times_reads_out_with_its_newest_entries_and_the_counts_left
     assert_eq!(short.read_out_within(CAP), short.read_out());
 }
 
+/// The duty moved twice, behind `count` further answers, each refused and in a name of 200 quote
+/// characters. By hand each takes 957 bytes of the query's answer: four for each quote of its
+/// name, and 157 for the rest of its six lines.
+fn crowded(count: usize) -> Record {
+    let refused = (answer(&"\"".repeat(200), None), 60);
+    run(moved(2), &vec![refused; count])
+}
+
 /// The list that makes a read-out long is the one that leaves entries out: behind a duty moved
-/// twice, four refused answers in names of 100,000 quote characters, each four bytes of the
-/// answer, take 1,600,000 bytes, and two of them alone stand under the cap; the versions, the
-/// instructions and the installs stay whole. One answer in a name of 300,000 of them is above the
-/// cap by itself, so the list keeps none and is left out. Rejects an equal count taken from each
-/// list, and a list that always keeps its newest entry, which the cap then refuses.
+/// twice, 1,600 refused answers take 1,531,200 bytes of the query's answer. By hand the read-out
+/// holds 2,800 bytes with no answer, the list's own two lines take 23 and `left_out` with a count
+/// of three digits 47, which leaves 1,045,706 bytes under the cap: 1,092 answers of 957 bytes
+/// stand there, and the 508 oldest are left out; the versions, the instructions and the installs
+/// stay whole. A smaller cap, of the 2,800 bytes and the 45 of `left_out` with a count of one
+/// digit, has no room for one answer beside the other members, so the list keeps none and is left
+/// out. Rejects an equal count taken from each list, and a list that always keeps its newest entry,
+/// for which another list then gives up its own.
 #[test]
-fn answers_in_long_names_leave_out_answers_alone() {
-    let refused = |quotes: usize| (answer(&"\"".repeat(quotes), None), 60);
-    let record = run(moved(2), &vec![refused(100_000); 4]);
+fn answers_that_make_a_read_out_long_leave_out_answers_alone() {
+    let record = crowded(1_600);
     let read = record.read_out_within(CAP);
     assert!(answered(&read) <= CAP);
-    assert_eq!(holds_the_newest(&read, &record.read_out()), [0, 0, 2, 0]);
-    let record = run(moved(2), &[refused(300_000)]);
-    let read = record.read_out_within(CAP);
-    assert!(answered(&read) <= CAP);
+    assert_eq!(holds_the_newest(&read, &record.read_out()), [0, 0, 508, 0]);
+    let record = crowded(1);
+    let read = record.read_out_within(2_845);
+    assert!(answered(&read) <= 2_845);
     assert_eq!(holds_the_newest(&read, &record.read_out()), [0, 0, 1, 0]);
 }
 
@@ -1331,16 +1341,15 @@ fn a_read_out_is_whole_up_to_its_cap_and_leaves_entries_out_above_it() {
 /// A read-out that leaves entries out is no checkpoint: the read-in refuses it by `left_out`,
 /// ahead of the lists that would not hold together, and says that a checkpoint needs the whole
 /// record, whichever lists left entries out: the versions, the instructions and the installs of
-/// the duty moved 2,000 times, the answers alone behind one answer in a long name, and all four
+/// the duty moved 2,000 times, the answers alone behind 1,600 of them, and all four
 /// of a closed duty held to 100 bytes. Rejects a refusal by the first version or an unknown
 /// field, which names no cause, and a read-in that asks `left_out` for one list alone, which
 /// reads a text that left out another's entries on as a checkpoint's.
 #[test]
 fn the_read_in_refuses_a_read_out_that_leaves_entries_out() {
-    let long = (answer(&"\"".repeat(300_000), None), 60);
     let records = [
         (moved(2000), CAP, [true, true, false, true]),
-        (run(moved(2), &[long]), CAP, [false, false, true, false]),
+        (crowded(1_600), CAP, [false, false, true, false]),
         (closed(), 100, [true; 4]),
     ];
     for (record, cap, lists) in records {
