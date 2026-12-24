@@ -4423,6 +4423,33 @@ mod tests {
         }
     }
 
+    /// The line of a transfer that the count of the duty's moves refuses, by hand, on a record that
+    /// the record's own step moved 2,000 times: `invalid`, what stands as `tests/moves.rs` states
+    /// it, and the next step. Rejects a refusal at the count worded `ended`, as a closed duty's,
+    /// and one that leaves the next step out.
+    #[test]
+    fn a_transfer_at_the_count_of_moves_is_invalid_and_refused_alike() {
+        let start = UNIX_EPOCH + Duration::from_secs(1_797_847_200);
+        let mut record = accepted(r#""owner": "ada", "successor": "lin","#, start);
+        for (version, to) in (1..=2_000).zip(["kai", "ada"].into_iter().cycle()) {
+            let moved = record.transfer(to, version, start + Duration::from_secs(2));
+            moved.expect("a move by the record's own step");
+        }
+        let reason = workflow::door(&record, "kai", 2_001).expect_err("the count is reached");
+        let failure = Failure {
+            message: reason,
+            ..Default::default()
+        };
+        let refused = WorkflowUpdateError::Failed(Box::new(failure));
+        let end = refusal(&call(2_001), refused).expect("the update's refusal");
+        let line = "request u-1: invalid: no further move: a duty has 2000 moves, the updates that \
+                    the engine takes of it, and the record opened 2000 installs, 0 applications and \
+                    0 reads; the duty stays at version 2001, the deadline of the duty alone still \
+                    moves it, to the successor, and what remains is the answer of ada or the \
+                    deadline of the request; the same command again is refused alike";
+        assert_eq!(end.line("u-1"), line);
+    }
+
     /// The moment of a record of [`accepted`], and one of ada's and lin's that a transfer moved to
     /// kai at version 2, behind which the first `failed` of its installs failed.
     fn moved_to_kai(failed: usize) -> (SystemTime, Record) {
