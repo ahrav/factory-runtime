@@ -434,7 +434,8 @@ impl Request {
         let (stands, place) = above.find_map(|dir| Some((dir, identity(dir).ok()?)))?;
         let behind = beside.strip_prefix(stands).ok()?;
         let folded = stands != beside && folds(stands).unwrap_or(true);
-        let same = |dir: &&Path| identity(dir).is_ok_and(|found| found == place);
+        // `stands` under its own spelling needs no second look, whose failure would take the path.
+        let same = |dir: &&Path| *dir == stands || identity(dir).is_ok_and(|found| found == place);
         at.ancestors().skip(1).filter(same).find_map(|dir| {
             let mut rest = at.strip_prefix(dir).ok()?.iter().map(Path::new);
             let mut names = behind.iter().map(Path::new);
@@ -782,6 +783,11 @@ mod tests {
     ///
     /// At the kernel's 4,095-byte pathname limit, `check_paths` identifies the result's directory by
     /// device and inode.
+    ///
+    /// The handed rule of the last row moves the directory `up`, which stands, away: each look at it
+    /// behind the first fails, and `up/out/runs/x` stays refused beside `up/out/result.json`. Rejects
+    /// a second look at the same path that decides, under which a path is taken that a comparison of
+    /// the spellings refuses.
     #[test]
     fn a_results_directory_is_told_by_its_folded_names_until_it_stands() {
         let base = std::path::absolute(std::env::temp_dir()).unwrap();
@@ -832,7 +838,12 @@ mod tests {
             let beside = |name: &str| format!("link/{deepest}/{name}");
             refused(&beside("result.json"), &beside(at), &unread)
         });
+        fs::create_dir(dir.join("up")).unwrap();
+        let moves = |up: &Path| fs::rename(up, dir.join("moved")).map(|()| false);
+        let unseen = refused("up/out/result.json", "up/out/runs/x", &moves);
+        let moved = dir.join("moved").is_dir();
         fs::remove_dir_all(&dir).unwrap();
+        assert_eq!((moved, unseen), (true, true));
         assert_eq!((deep.as_os_str().len(), long), (4095, [true, false]));
         assert_eq!(found, cases);
         if let Err(e) = kept {
