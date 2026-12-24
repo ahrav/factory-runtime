@@ -3298,6 +3298,21 @@ mod tests {
         assert_eq!(stands.unwrap(), "# Assignment\n");
     }
 
+    /// A second handle of the open file that this process holds open at the directory `dir`, a
+    /// turn's, as a child that another thread starts holds one until it runs its own program.
+    fn second_handle(dir: &Path) -> std::os::fd::OwnedFd {
+        use std::os::fd::BorrowedFd;
+        let handles = fs::read_dir("/proc/self/fd").unwrap().flatten();
+        let turn = handles
+            .filter(|fd| fs::read_link(fd.path()).is_ok_and(|to| to == dir))
+            .map(|fd| fd.file_name().to_str().unwrap().parse().unwrap())
+            .next()
+            .expect("the turn's handle");
+        // SAFETY: the turn that a caller asks for ends on this thread, behind this call.
+        let turn = unsafe { BorrowedFd::borrow_raw(turn) };
+        turn.try_clone_to_owned().unwrap()
+    }
+
     /// A laying ends its turn while a second handle of the turn's open file lives, as a child
     /// that another thread starts holds one until it runs its own program: behind a laying that
     /// links, one that replaces a lower version and one that is refused, the next taker's lock
@@ -3306,7 +3321,6 @@ mod tests {
     /// handle lives, and one that ends ahead of the publication.
     #[test]
     fn a_laying_ends_its_turn_where_a_second_handle_of_it_lives() {
-        use std::os::fd::BorrowedFd;
         let fixture = order::Fixture::new("second-handle");
         let dir = &fixture.0;
         let path = dir.join("update-7.md");
@@ -3325,15 +3339,7 @@ mod tests {
             });
             // The mode is asked for under the turn, so the laying's own handle is open here.
             let mode = || {
-                let handles = fs::read_dir("/proc/self/fd").unwrap().flatten();
-                let turn = handles
-                    .filter(|fd| fs::read_link(fd.path()).is_ok_and(|to| to == *dir))
-                    .map(|fd| fd.file_name().to_str().unwrap().parse().unwrap())
-                    .next()
-                    .expect("the turn's handle");
-                // SAFETY: the laying that called this holds the descriptor open until it returns.
-                let turn = unsafe { BorrowedFd::borrow_raw(turn) };
-                second.set(turn.try_clone_to_owned().unwrap()).unwrap();
+                second.set(second_handle(dir)).unwrap();
                 0o600
             };
             let laid = super::lay(&path, &text(version), version, &own, &mode).is_ok();
@@ -3374,6 +3380,30 @@ mod tests {
         assert_eq!(early, first, "the notice did not wait for its turn");
         given.unwrap();
         assert!(notice.contains("\n- moved to version: 2\n"), "{notice}");
+    }
+
+    /// A notice ends its turn while a second handle of the turn's open file lives, as a laying
+    /// does: behind the notice the next taker's lock succeeds at once, and it is refused while the
+    /// notice syncs its staged file. Rejects a turn that ends by its descriptor's close alone, and
+    /// one that ends ahead of the replacement.
+    #[test]
+    fn a_notice_ends_its_turn_where_a_second_handle_of_it_lives() {
+        let dir = hold_dir("notice-second-handle");
+        let request = request_in(&dir, "result.json");
+        assigned(&request, "ada", 1).unwrap();
+        let owner = request.instruction("ada").parent().unwrap().to_path_buf();
+        let held = std::rc::Rc::new(std::cell::OnceCell::new());
+        let (at_sync, probed) = (held.clone(), owner.clone());
+        recorder::at_next_call(move || {
+            let refused = fs::File::open(&probed).unwrap().try_lock().is_err();
+            at_sync.set((refused, second_handle(&probed))).unwrap();
+        });
+        give_notice(&request, "ada", 2, &terms(None)).unwrap();
+        let next = fs::File::open(&owner).unwrap().try_lock();
+        let next = next.map_err(|e| e.to_string());
+        fs::remove_dir_all(&dir).unwrap();
+        let (refused, _second) = held.get().expect("the notice synced no staged file");
+        assert_eq!((*refused, next), (true, Ok(())));
     }
 
     /// A regular file standing at the name that cannot be read is reported by the read's error,
