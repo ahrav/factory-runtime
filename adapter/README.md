@@ -356,10 +356,23 @@ A request of the release has no field for four things that a table of duties can
 
 ## 9. The worker
 
-The factory runs the worker; the adapter starts none. It starts with both commands, one of each for
-a namespace:
+The factory runs the worker; the adapter starts none. The worker reads the server's two variables
+(part 4) from its own caller. It starts with both commands, the same two for every worker of a
+namespace:
 
     factory-runtime worker --apply 'sh apply.sh' --verify 'sh verify.sh'
+
+It splits each of the two into words at blank space and starts it with no shell, in the directory in
+which the worker itself was started. So these two find their scripts only where the worker was
+started in the scripts' own directory. A worker started in another one serves, and each update fails
+at `application` once its owner has answered. Where the duty goes to the successor first, the
+applier's install fails, no instruction is laid for the successor, and the update fails at
+`assignment` at its deadline. The attempt's `output.log` tells the cause, for an application
+`<work>/<id>/run/runs/<id>/apply/attempt-1/output.log`.
+
+A serving worker of the release prints nothing, and SIGTERM or SIGINT ends it at status 0 once the
+commands it runs have ended. This tree's worker says on its standard error that it serves and that
+it stops.
 
 A factory writes the two for its own targets, by parts 4 and 5 of the contract, or keeps a target in
 the form of the reference client's two scripts, `examples/dashboard-update` at the release's tag: a
