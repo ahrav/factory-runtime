@@ -198,8 +198,8 @@ pub fn accepted_late(
 }
 
 /// The run's line of JSON, or the fault that leaves it with no figure. Each update's result must
-/// appear at or behind its acceptance and at or ahead of its reply's completion, as one clock
-/// records them; else the times are no update's.
+/// appear at or behind its acceptance and at or ahead of its reply's completion, and its first
+/// workflow task start between the two, as one clock records them; else the times are no update's.
 pub fn line(run: &Run) -> Result<String, Fault> {
     let outcomes = oracle(&run.updates)?;
     let mut read = Vec::new();
@@ -222,6 +222,9 @@ pub fn line(run: &Run) -> Result<String, Fault> {
                 "update {id}: its result appeared outside its history, ahead of its acceptance \
                  or behind its reply"
             )));
+        }
+        if found.first_task < found.accepted || found.first_task > found.replied {
+            return Err(Fault(format!("update {id}: its times stand reversed")));
         }
         if !in_grace(found.appeared, found.accepted, update.deadline) {
             return Err(Fault(format!(
@@ -300,7 +303,7 @@ pub fn line(run: &Run) -> Result<String, Fault> {
                 }
                 // A result that appeared ahead of the kill is of no update open at it. The kill is
                 // the later of its two readings of the clock itself, and the result is read on the
-                // files' coarse one, so one of the kill's own moment can stand up to a tick ahead.
+                // files' coarse one, so one of the kill's own moment can stand under two ticks ahead.
                 if read[at].appeared + Duration::from_millis(TICK_MS) < *kill {
                     let fault =
                         format!("update {id}: open at the kill, its result appeared ahead of it");
