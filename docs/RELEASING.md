@@ -119,8 +119,11 @@ line more, outside the table that decides its status: the replay's case over the
 and that commit's first parent, each by its id, with the status of that run, in words that it
 crosses no release and that the reader's check does not count it. With no base named the same words
 run the case on the head alone, cross nothing and end at status 0, so the record's command names
-the base. Where a kind's command builds an earlier commit, its record states the stage's line that
-names that build, `the earlier build of <commit>, beside HEAD`, with the commit's full id.
+the base. The same holds at a commit whose `check.sh` stands ahead of issue 262, which passes over
+the base for a command given. So a run of either command counts for the pair, at whatever status,
+only where its output holds the stage's line `the earlier build of <commit>, beside HEAD` with the
+earlier release's commit and, behind it, the line of the named case, `ok` or `FAILED`. A record
+whose command builds an earlier commit states that stage's line with the commit's full id.
 
 With a command given, the counts of the plain tests stand ahead of the line that begins
 `check.sh: the command`, and the command's own behind it; the sum above gives the second as stack

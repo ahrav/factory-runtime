@@ -238,6 +238,10 @@ it:
 - A failure at a crossing shows that the pair does not cross there.
 - A run that ends ahead of any crossing (a cache it refuses, a build that fails, a worker that
   never polls) compares nothing.
+- A run whose output holds no line `the earlier build of <commit>, beside HEAD` with the earlier
+  release's commit ran the case on the head alone, at status 0 as well, and compares nothing: no
+  base was named, or the tree's `check.sh` stands ahead of issue 262 and passes over the base for a
+  command given.
 - Status 0 shows the crossings that passed and no other: other schedules, other waits and the
   updates of an installation are not shown.
 
