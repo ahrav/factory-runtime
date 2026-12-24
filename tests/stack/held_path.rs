@@ -2,8 +2,10 @@
 //! names the path of an update that is open starts nothing and names the holder; of two
 //! requests that both pass the looks of `request`, the hold's link decides, and exactly one
 //! changes the target; a reply frees the path, and a hold that an ended update left is named
-//! until it is removed. The cases use the harness's own polls and no made delay.
+//! until it is removed. The cases use the harness's own polls, and one made delay,
+//! [`BEHIND_THE_DUTY`], in the case of an install under another request's hold.
 
+use super::refusal::actions;
 use super::refused_writes::{said, COUNTING_APPLIER};
 use super::*;
 
@@ -186,18 +188,24 @@ async fn of_two_requests_answered_ahead_of_the_worker_exactly_one_changes_the_ta
     );
 }
 
-/// Issue 154: the laying that another request's hold ends at once stands in the record as
-/// `failed`, with the hold and its holder as the reason. The reply meets the hold as well, so the
-/// engine ends the update with no reply, and `record` writes the record and ends at status 1
-/// (part 6 of the contract). Rejects a join that lists no such end.
-#[tokio::test]
-#[ignore = "needs the stack that ./check.sh starts"]
-async fn a_laying_ended_at_another_requests_hold_is_listed_with_its_holder() {
-    let id = "held-out";
-    let mut case = Case::without_worker(Some(&request(id, 20, 60)), None).await;
+/// Runs the request of `id`, whose duty's deadline is `duty` seconds, under another request's
+/// hold, which the case writes by hand behind the acceptance, with a worker that starts `behind`
+/// the acceptance. The reply meets the hold as well, so the engine ends the update with no reply,
+/// and `record` writes the record and ends at status 1 (part 6 of the contract). Returns the case
+/// and that record, whose last laying is held to be `to`'s under `version`, `failed` with the hold
+/// and its holder as the reason. The hold is held to stand behind the update's end as the case
+/// wrote it: rejects a reply that removes, at its end under a hold, a hold that is not its
+/// request's, behind which a third request would find the path free.
+async fn held_out(
+    id: &str,
+    duty: u64,
+    behind: Duration,
+    (to, version): (&str, u64),
+) -> (Case, serde_json::Value) {
+    let mut case = Case::without_worker(Some(&request(id, duty, 60)), None).await;
     let (mut request, started, _) = case.request();
     let until = started + case.deadlines().1;
-    case.accepted(id, until).await;
+    case.sleep_behind_start(id, behind, until).await;
     fs::create_dir(case.path("holds")).expect("make the holds directory");
     let hold = case.dir.write("holds/result.json", "first-holder\n");
     case.start_worker();
@@ -209,10 +217,57 @@ async fn a_laying_ended_at_another_requests_hold_is_listed_with_its_holder() {
     assert_eq!(closed["state"], "closed", "{closed}");
     let reason = "request first-holder holds the result's path, so this update lays, applies and \
                   writes nothing at that path";
-    let entry = serde_json::json!({"to": "ada", "version": 1, "outcome": "failed",
-        "file": case.path(&format!("assignments/ada/{id}.md")),
-        "at": closed["instructions"][0]["at"], "reason": format!("{}: {reason}", hold.display())});
-    assert_eq!(closed["instructions"], serde_json::json!([entry]));
+    let last = closed["instructions"]
+        .as_array()
+        .and_then(|laid| laid.last())
+        .expect("a laying's entry");
+    let entry = serde_json::json!({"to": to, "version": version, "outcome": "failed",
+        "file": case.path(&format!("assignments/{to}/{id}.md")),
+        "at": last["at"], "reason": format!("{}: {reason}", hold.display())});
+    assert_eq!(*last, entry);
+    assert_eq!(
+        fs::read_to_string(&hold).expect("read the hold"),
+        "first-holder\n"
+    );
+    (case, closed)
+}
+
+/// Issue 154: the laying that another request's hold ends at once stands in the record as
+/// `failed`, with the hold and its holder as the reason ([`held_out`]). Rejects a join that lists
+/// no such end.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_laying_ended_at_another_requests_hold_is_listed_with_its_holder() {
+    let (_case, closed) = held_out("held-out", 20, Duration::ZERO, ("ada", 1)).await;
+    let laid = closed["instructions"].as_array().map(Vec::len);
+    assert_eq!(laid, Some(1), "{closed}");
+}
+
+/// The duty's deadline, in seconds, of the case of an install under another request's hold.
+const DUTY: u64 = 2;
+
+/// The one made delay of these cases: that case's worker starts this long behind the acceptance, a
+/// second behind its duty's deadline and well ahead of the request's.
+const BEHIND_THE_DUTY: Duration = Duration::from_secs(DUTY + 1);
+
+/// Issue 294: an install takes no hold, so an update that another request's hold excludes still
+/// installs a version at the target. The worker starts behind the duty's deadline, so its first
+/// task hands the duty to the successor under version 2: the record lists that version's one
+/// install, `completed`, and the target stores version 2 for the id; the successor's laying
+/// behind it fails at the hold, and the update writes no result and leaves the dashboard as it
+/// was. Rejects an install that another request's hold stops ahead of its command, and a contract
+/// that has such an update start nothing at the target. An install that looks at the hold and goes
+/// on passes here.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn an_update_that_another_requests_hold_excludes_installs_its_version_at_the_target() {
+    let id = &*own("held-out-behind-the-duty");
+    let (case, closed) = held_out(id, DUTY, BEHIND_THE_DUTY, ("lin", 2)).await;
+    assert_eq!(actions(&closed), [("install", 2, "completed")], "{closed}");
+    assert_eq!(case.stored(id).as_deref(), Some("2\n"));
+    assert_eq!(case.dashboard(), DASHBOARD);
+    assert!(!case.path("result.json").exists(), "a result stands");
+    assert!(!case.path(&format!("assignments/lin/{id}.md")).exists());
 }
 
 /// Group 3, an update ended from outside: the first update is terminated while it waits for its
