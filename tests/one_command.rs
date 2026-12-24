@@ -242,6 +242,9 @@ case "$name $*" in
         { mkdir -p "$target/deps" && { echo "echo ${FACTORY_RUNTIME_COMMIT:++$FACTORY_RUNTIME_COMMIT}; exit"
             ls "$tree"; } >"$target/deps/factory-runtime"; }
     cp "$target/deps/factory-runtime" "$target/factory-runtime" && chmod +x "$target/factory-runtime"
+    # In the case link-built the build leaves a link to its program at the program's path.
+    [ "$STAND_IN_CASE" != link-built ] ||
+        { mv "$target/factory-runtime" "$target/real" && ln -s real "$target/factory-runtime"; }
     ;;
 "cargo "*--exact*)
     # The outage's case stops and starts the cluster by what its stage hands it, with the stop's
@@ -1133,7 +1136,7 @@ fn lay(world: &mut World, case: &str) {
             fs::create_dir(&world.archive).expect("a directory at the cache's entry");
         }
         "dot-git" => fs::create_dir(world.dir.join("tree/.git")).expect("a .git"),
-        "hostless" | "two-lines" | "built-other" => {
+        "hostless" | "two-lines" | "built-other" | "link-built" => {
             let commits = format!("HEAD^1 {FIRST_PARENT}\n");
             fs::write(world.dir.join("commits"), commits).expect("the commits");
         }
@@ -1775,6 +1778,7 @@ fn each_failing_step_ends_above_0_with_its_line_last_and_leaves_nothing() {
         ("hostless", 1, "the compiler names no host in the output of rustc -vV", false, 1),
         ("two-lines", 1, "the compiler's version is not one line in the output of rustc --version", false, 1),
         ("built-other", 1, "failed: its program does not name that commit", false, 3),
+        ("link-built", 1, "failed: its program factory-runtime was not built", false, 3),
     ];
     for (case, status, line, started, cached) in cases {
         let run = run(case, false);

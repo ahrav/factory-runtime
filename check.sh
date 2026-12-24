@@ -777,9 +777,10 @@ if [ -n "$earlier" ]; then
             CARGO_BUILD_BUILD_DIR=$replay/target run "${tied[@]}" cargo build --locked --manifest-path \
             "$tree/Cargo.toml" --target-dir "$replay/target" --target "$host" \
             --bin factory-runtime {lock}>&- &&
-            [ -f "$program" ] ||
+            [ -f "$program" ] && [ ! -L "$program" ] && [ -x "$program" ] ||
             fail "the earlier build of $earlier failed: its program factory-runtime was not built"
-        # The shell copies the program under a temporary name, renames it, and then writes the id.
+        # The shell copies the program, a plain file that can be started and no link, which the
+        # copy would follow, under a temporary name, renames it, and then writes the id.
         partial=$(made "$kept.XXXXXX")
         cp --preserve=mode -- "$program" "$partial"
         mv -T -- "$partial" "$kept"
