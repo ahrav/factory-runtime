@@ -8,8 +8,9 @@ use std::error::Error as _;
 use std::time::{Duration, Instant};
 
 use temporalio_client::grpc::WorkflowService;
+use temporalio_client::request_extensions::RetryConfigForCall;
 use temporalio_client::tonic::{Code, Request, Status};
-use temporalio_client::Client;
+use temporalio_client::{Client, RetryOptions};
 use temporalio_common::protos::temporal::api::common::v1::WorkflowExecution;
 use temporalio_common::protos::temporal::api::history::v1::history_event::Attributes;
 use temporalio_common::protos::temporal::api::history::v1::HistoryEvent;
@@ -39,8 +40,15 @@ pub(super) fn request_file(
         let message = format!("the update's request did not read back from the engine: {why}");
         ApplicationFailure::builder(message)
     };
-    let first = answered(until, |within| first_event(client, ctx, within))
-        .map_err(|why| ActivityError::application(unread(why).build()))?;
+    let info = ctx.info();
+    let run = WorkflowExecution {
+        workflow_id: info.workflow_id.clone().unwrap_or_default(),
+        run_id: info.workflow_run_id.clone().unwrap_or_default(),
+    };
+    let first = answered(until, |within| {
+        first_event(client, &info.namespace, &run, within)
+    })
+    .map_err(|why| ActivityError::application(unread(why).build()))?;
     carried(first)
         .map_err(|why| ActivityError::application(unread(why).non_retryable(true).build()))
 }
@@ -78,24 +86,26 @@ fn unanswered(status: &Status) -> bool {
     code || status.source().is_some()
 }
 
-/// The first event of the run whose activity runs in `ctx`, by one call for one page of one
-/// event that takes no longer than `within`.
+/// The first event of `run` in `namespace`, by one call for one page of one
+/// event that takes no longer than `within`. The client library would try the call again by its own
+/// rule, a refusal of the server among what it tries again, for up to 10 seconds, so that `within`
+/// passed ahead of the server's word; this call has no such tries, and [`answered`] alone makes
+/// one again.
 fn first_event(
     client: &Client,
-    ctx: &ActivityContext,
+    namespace: &str,
+    run: &WorkflowExecution,
     within: Duration,
 ) -> Result<Option<HistoryEvent>, Status> {
-    let info = ctx.info();
     let mut client = client.clone();
-    let request = Request::new(GetWorkflowExecutionHistoryRequest {
-        namespace: info.namespace.clone(),
-        execution: Some(WorkflowExecution {
-            workflow_id: info.workflow_id.clone().unwrap_or_default(),
-            run_id: info.workflow_run_id.clone().unwrap_or_default(),
-        }),
+    let mut request = Request::new(GetWorkflowExecutionHistoryRequest {
+        namespace: namespace.to_owned(),
+        execution: Some(run.clone()),
         maximum_page_size: 1,
         ..Default::default()
     });
+    let once = RetryConfigForCall(RetryOptions::no_retries());
+    request.extensions_mut().insert(once);
     let page = tokio::runtime::Handle::current().block_on(async {
         let call = client.get_workflow_execution_history(request);
         let ended = tokio::time::timeout(within, call).await;
@@ -127,6 +137,13 @@ fn carried(first: Option<HistoryEvent>) -> Result<RequestFile, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures::future::BoxFuture;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use temporalio_client::callback_based::{
+        CallbackBasedGrpcService, GrpcRequest, GrpcSuccessResponse,
+    };
+    use temporalio_client::{ClientOptions, Connection, ConnectionOptions, Url};
     use temporalio_common::protos::temporal::api::common::v1::{Payload, Payloads};
     use temporalio_common::protos::temporal::api::history::v1::WorkflowExecutionStartedEventAttributes;
 
@@ -220,6 +237,72 @@ mod tests {
             panic!("a call behind the latest start")
         });
         assert!(none.is_err());
+    }
+
+    /// A refusal of the server ends the read-back at its one call, with the server's words, for
+    /// each code that the client library would try again by its own rule; and a server that is
+    /// unavailable once is asked again by the read-back's own loop. The server is one callback in
+    /// the place of the network, which counts the calls it gets. Rejects a call that keeps the
+    /// library's tries, under which a refusal is asked again up to the latest start and is given
+    /// as no answer.
+    #[test]
+    fn a_servers_refusal_ends_the_read_back_at_its_first_call() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        let _entered = runtime.enter();
+        let asked = |code: Code, refusals: usize| {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let counted = calls.clone();
+            let callback = move |call: GrpcRequest| -> BoxFuture<'static, _> {
+                let answer = match call.rpc.as_str() {
+                    "GetWorkflowExecutionHistory" => {
+                        match counted.fetch_add(1, Ordering::SeqCst) < refusals {
+                            true => Err(Status::new(code, "refused by hand")),
+                            false => Ok(GrpcSuccessResponse {
+                                headers: Default::default(),
+                                proto: Vec::new(),
+                            }),
+                        }
+                    }
+                    _ => Err(Status::unimplemented("unknown method")),
+                };
+                Box::pin(std::future::ready(answer))
+            };
+            let url: Url = "http://localhost:7233".parse().expect("a URL");
+            let options = ConnectionOptions::new(url)
+                .service_override(CallbackBasedGrpcService {
+                    callback: Arc::new(callback),
+                })
+                .dns_load_balancing(None)
+                .build();
+            let connection = runtime.block_on(Connection::connect(options));
+            let client = Client::new(
+                connection.expect("a connection"),
+                ClientOptions::new("n").build(),
+            );
+            let client = client.expect("a client");
+            let until = Instant::now() + Duration::from_secs(2);
+            let run = WorkflowExecution::default();
+            let ended = answered(until, |within| first_event(&client, "n", &run, within));
+            (ended, calls.load(Ordering::SeqCst))
+        };
+        for code in [
+            Code::ResourceExhausted,
+            Code::Internal,
+            Code::Unknown,
+            Code::Aborted,
+            Code::OutOfRange,
+            Code::DataLoss,
+        ] {
+            let (ended, calls) = asked(code, usize::MAX);
+            let why = ended.expect_err("the server refused");
+            assert!(why.contains("refused by hand"), "{code:?}: {why}");
+            assert!(!why.contains("no answer"), "{code:?}: {why}");
+            assert_eq!(calls, 1, "{code:?}");
+        }
+        assert_eq!(asked(Code::Unavailable, 1), (Ok(None), 2));
     }
 
     /// A transport's error is no answer whatever its code, and a server's word of the same code
