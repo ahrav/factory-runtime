@@ -150,6 +150,7 @@ and read nothing of it: it proves no end of the update, and the factory lays not
 
 | Status | Of | When |
 |---|---|---|
+| 0 | `version` | it printed its line |
 | 0 | `start` | the update completed |
 | 0 | `deliver` | each instruction that was due was delivered, or none was due, or an entry stands at the result's name |
 | 0 | `bring` | the server took each answer that was found, or none was found, or an entry stands at the result's name |
