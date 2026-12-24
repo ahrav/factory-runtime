@@ -443,7 +443,8 @@ binary and not this repository. What part 3 names stands, and the server's two v
 the worker, `start` and `bring`. The worker runs (part 9). `start` runs in the background, since it
 waits for the update's end. `deliver` is called until it prints `delivered <path>`: status 3 with
 `no request of <id> stands` means that `start` has not written the request yet, and status 0 with no
-line that no instruction is laid yet. The holder writes the answer file (part 6). `bring` is called
+line that none is due, since no instruction is laid yet or an earlier call delivered it. The holder
+writes the answer file (part 6). `bring` is called
 until it prints `brought the answer`. `start` then prints the runtime's line of the end and ends at
 status 0 where the update completed, and `<work>/<id>/run/result.json` holds the outcome.
 
