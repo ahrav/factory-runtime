@@ -2,8 +2,11 @@
 
 **Decision:** the allocation's workflow starts what `open(record)` names, each item once, and hands
 each end to the record's `task`. This entry takes the place of the sentences of "The allocation runs
-as one workflow a namespace, changed by `allocate` and read out by `allocation`" that it "starts no
-activity or timer"; the turn and the queue stand as their entries have them. The activities run on
+one workflow a namespace, changed by `allocate` and read out by `allocation`" that it "starts no
+activity or timer", and in "A duty tells the allocation where its request says so, and the
+allocation's history turns with its record whole" a task that an answer, an activity's end or the
+timer brings can turn the history as one that brings a change or a tell; the rest of both entries
+and the queue stand. The activities run on
 the allocation's own worker and queue, beside its workflow, and no further queue or worker comes.
 
 A move is one activity that runs what the command `transfer` runs behind its connection: the same
@@ -19,7 +22,14 @@ A laying is one activity, tried with no count of attempts, 1 to 30 seconds apart
 heartbeat of the runtime's other writes. Its input carries the text, so a try under another build
 lays the same bytes. A file that stands with those bytes counts as laid, which a turn that starts a
 laying twice relies on; other bytes end it for good. The two files take the modes that the worker's
-umask leaves: the lead's entry keeps no limits' file whose bits it could lend.
+umask leaves: the lead's entry keeps no limits' file whose bits it could lend. An ask that is still
+tried as its lead retires is cancelled, and the retirement is laid once the ask has ended, so no
+ask appears behind it.
+
+At most 1,000 items run at once, half of the 2,000 pending activities past which the pinned server
+fails a workflow task at every try; the record names the others again at each end. A run's first
+task reads its events ahead of what the carried record names, so a move whose limits those events
+take away is not sent.
 
 One timer stands. The record's due moment moves with each duty that comes and goes, so a timer that
 is due no later than the one named goes on, and only a later one is cancelled for it: a wake
@@ -46,7 +56,8 @@ unbounded length stands on the record as refused.
 **Reason:** D2, D4 and D6 of the specification of scaling (issue #73) with points 14, 17, 19, 20 and
 27 of its comments, and issue #111. Every wait and retry is the engine's; delivery completes
 nothing; and a retirement stands behind the installs because a move settles on the summary that
-reads `held`, and never on the transfer's own end.
+reads `held`, and never on the transfer's own end. A duty that its own deadline handed on ahead of
+its move's install settles the move all the same (point 13).
 
 **What would change it:** a caller of the command's match outside the binary, which moves it into
 the library; an adapter that runs as another user than one whom the umask admits; or a time for an

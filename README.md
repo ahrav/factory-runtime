@@ -1366,8 +1366,10 @@ the millisecond, the time of the task that took it:
   ended, `open`, `accepted`, `refused` or `unknown`.
 
 **What the allocation carries out.** The allocation's worker starts each item that stands open and
-hands its end back to the record; it starts and stops no session. By supplying limits a factory
-delegates the moves of the keys that they name: with no entry for a key no move of it is sent.
+hands its end back to the record; it starts and stops no session. At most 1,000 moves and layings,
+a working value, run at once; a further one starts as one of them ends. By supplying limits a factory
+delegates the moves of the keys that they name: with no entry for a key no move of it is started, and
+one on its way as the entry goes is not recalled.
 
 - **A move** hands a duty to a lead with room by one `transfer`, under that command's update id
   and at the version that the duty last told, and the duty's own record shows it under the cause
@@ -1395,17 +1397,21 @@ delegates the moves of the keys that they name: with no entry for a key no move 
   the server did not take the answer.
 - **A retirement** is the file `leads/<k>/retire.md`, which states that lead k is retired for its
   key and says to stop serving the key as lead k. It is laid once no open duty and no unsettled
-  move names the lead, so behind the install of each duty that moved off it, and the runtime waits
-  on nothing behind it.
+  move names the lead: behind the install of each duty that moved off it, save one whose own
+  deadline handed it on to a further holder first, whose later install the retirement does not wait
+  for. The runtime waits on nothing behind the instruction.
 
 Both files are Markdown, and take the modes that the worker's umask leaves. A file that stands with
 its own text counts as laid. A laying that a system error refuses is tried again, 1 second and then
-up to 30 seconds apart, for as long as it is refused, and stands under `open` meanwhile. Another
-file at its path ends it at once, and the worker says so on its standard error: the lead of such an
+up to 30 seconds apart, for as long as it is refused, and stands under `open` meanwhile; an ask
+that is still tried as its lead retires is given up ahead of the retirement. Another
+file at its path, or a name too long for the file system, ends it at once, and the worker says so on
+its standard error: the lead of such an
 ask stays `asked` and counts toward `leads_at_most`, and the lead of such a retirement leaves the
 record with no instruction. Both files of a lead stand under the `instructions` of its ask: until
 the lead is gone, a retirement can be laid into a directory that the standing limits no longer
-name, and one that cannot be laid there keeps the lead on record as `retired`.
+name, and while one is refused there the lead stays on record as `retired`. Two namespaces name two
+directories, since the leads of each allocation are numbered from 1.
 
 A request with `"tell": "allocation"` says that its duty tells the allocation of its namespace.
 The duty then sends its summary, who holds it, under which version and in which of the four
@@ -1425,9 +1431,9 @@ summary on.
 The read-out needs one polling worker and no holder: `allocation` reads the counts out while a
 holder is stopped and answers nothing, and that holder's duties read `idle` in it until their own
 deadlines hand them on. A read-out shows what the tells that reached the allocation said; it waits
-for none on its way. A summary leaves the record with its duty's last tell, and at the request's
-deadline at the latest: the allocation's one timer wakes a task there, as at the end of a spare
-span, with no signal.
+for none on its way. A summary leaves the record with its duty's last tell, and else at the first
+task at or behind its request's deadline: the allocation's one timer brings that task with no
+signal, as it brings one at the end of a spare span, once a worker polls.
 
 The allocation never ends by itself. Where its history reaches 4,096 events or 4 MiB, the pinned
 server's figures for the suggestion of a new history, the turn of the allocation's history starts
