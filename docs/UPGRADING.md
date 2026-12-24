@@ -286,14 +286,16 @@ From the present build to the next one:
    item 8), ends by no answer and no deadline: a termination ends it (item 6 there), with no
    result, and the move goes on once the engine lists it no more.
 
-   An operator who is not the caller, and so waits for no `request`, reads the open updates:
+   An operator who is not the caller, and so waits for no `request`, reads the open updates,
+   where the present build has the command:
 
        factory-runtime updates
 
    It prints one line for each open update of the namespace and a last line with their count, from
-   the engine alone, with no worker and without the allocation. v0.1.0 has no such command: there,
-   and for one update that `updates` no longer lists, the read is the engine's own view (README,
-   "Operating a worker", item 7).
+   the engine alone, with no worker and without the allocation. v0.1.0 and the first builds behind
+   it have no such command: there the read is the engine's own list of that build's open updates, by
+   the names that "Two builds serve one queue" gives. One update that `updates` no longer lists is
+   read by its id at the engine under any build (README, "Operating a worker", item 7).
 
    `updates` finds work and proves no drain. A run of it with no last line is no whole look, and a
    count of 0 says that the engine's list showed no open update of that build's type; the list can
@@ -373,7 +375,8 @@ From the present build to the next one:
    one. Each command of an update and of the allocation moves to the next build with the workers,
    nine beside `worker`: `request`, `answer`, `transfer`, `record`, `export`, `next`, `allocate`,
    `allocation` and `updates`; and so do each other client that step 1 held back and each reader of
-   the factory's result files: those files carry `version` 0, which
+   the factory's result files. The nine are this tree's: a caller moves only for a command that the
+   build it moves to has. Those files carry `version` 0, which
    promises nothing from one release to the next (README, "Releases"), so a client of one build
    can refuse a result that a worker of the other writes. Between v0.1.0 and a later build a
    `completed` result and one that failed at `assignment` read alike; one that failed at
