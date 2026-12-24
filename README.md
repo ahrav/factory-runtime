@@ -1403,9 +1403,12 @@ on, so with such workers alone `allocate` ends at 3 and `allocation` at 1. Where
 for the allocation alone fails, the worker says so on its standard error and serves its duties on.
 Where its part for the duties fails, it stops the other and ends at status 1 with one line.
 An allocation that an unreleased build started on the duties' queue of the earlier name is served by
-no worker of this build. It moves to its own queue once each caller of an earlier build's `allocate`
-has stopped, with its retries, the run is then deleted, which loses its record, and the next first
-change of this build or a later one follows.
+no worker of this build. It moves to its own queue once every caller of `allocate` and `allocation`,
+of any build, has stopped and its calls and retries have ended, and each change that was formed
+against the earlier allocation is discarded, whatever its end and also where it expects 0, since the
+new allocation counts its versions from 1 again and takes a change whose `--expect` matches. The run
+is then deleted, which loses its record, and the next first change of this build or a later one
+follows.
 The limits' file is the one part 10 of [docs/contract/v0.md](docs/contract/v0.md) states.
 
 `allocate` reads the file by the limits' reader ahead of any call, as a request is read, and a
@@ -1536,7 +1539,13 @@ run, as long as the namespace's retention. Behind that, a first change starts a 
 with an empty record, which the engine's source shows and no check runs, with three limits: the
 version starts again at 1; the leads' numbers start again at 1, so the factory gives a new
 `instructions` directory and ends the earlier leads' sessions itself; and no duty accepted earlier
-is counted until its summary next changes.
+is counted until its summary next changes. The factory sends that first change only once every
+caller of `allocate` and `allocation`, of any build, has stopped and its calls and retries have
+ended, and each change that was formed against the earlier allocation is discarded, whatever its end
+and also where it expects 0, since the new allocation counts its versions from 1 again and takes a
+change whose `--expect` matches. The callers stop ahead of the end of the namespace's retention,
+from which the id is free and a waiting change that expects 0 would itself start the new allocation,
+and they stay stopped until the factory's first change stands at version 1.
 
 Neither command prints the allocation's id in the engine, the namespace or a task queue's name,
 and the read-out holds none of them. The namespace is the one `TEMPORAL_NAMESPACE` names, and it
