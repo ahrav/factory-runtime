@@ -303,9 +303,10 @@ names, behind the tag, and step 5 of "Behind the landing" lays them.
    `-- --show-output` behind it the run shows the sum.
 5. The author's run at the pull request's head: the commit, the platform,
    the three plain checks and `./check.sh`, each with its status and its counts (tests passed and
-   ignored, stack cases run), in the pull request's body. No second party runs them there, since
-   the head that is reviewed is the tree that lands: where `main` moves under the cut, the branch
-   takes it in and the author's run stands at the new head.
+   ignored, stack cases run), in the pull request's body. The cut asks no run of a second party of
+   its own, since the head that is reviewed is the tree that lands, and it lifts no condition that
+   `docs/DECISIONS.md` sets for every merge, the independent party's run among them. Where `main`
+   moves under the cut, the branch takes it in and each run stands again at the new head.
 6. The landing, by a merge commit, so that the head the author's run names stands in `main`'s
    history; a squash or a rebase leaves it out of that history.
 
