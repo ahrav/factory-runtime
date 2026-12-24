@@ -3515,16 +3515,21 @@ fn bench_sh_takes_no_tree_by_a_comparison_that_did_not_end() {
 
 /// `./bench.sh --against` lays and builds the base arm by its own options and none of the caller's
 /// environment: an option of `tar` there that leaves a file out leaves none out of the tree, `git`
-/// is asked for the commit with its replacement refs off, `tar` for its comparison in the C
+/// is asked for the commit with its replacement refs off and with no repository or work tree of
+/// the caller's variables named to it, `tar` for its comparison in the C
 /// locale, where the caller's environment names none, and a build directory of cargo's there
 /// takes no part of the build, which stands in the tree and goes with it. Rejects a script that
 /// hands `tar` the caller's options, under which the tree and the archive's names lack the file
-/// alike, one that archives a commit's replacement under the commit's name, one that reads
+/// alike, one that archives a commit's replacement under the commit's name, one that resolves the
+/// revision in the repository that the caller's `GIT_DIR` names, whose commit of that name would
+/// be laid and built as the base arm, one that reads
 /// `tar`'s words in the caller's locale, and one that pins the target directory alone.
 #[test]
 fn bench_sh_lays_and_builds_a_tree_by_no_option_of_the_callers_environment() {
     let off = "\"archive \"*) [ \"$GIT_NO_REPLACE_OBJECTS\" = 1 ] || exit 3; tar";
-    let bench = Bench::new(&ARCHIVING.replace("\"archive \"*) tar", off));
+    let own = "\"rev-parse --verify\") [ -z \"${GIT_DIR+set}${GIT_WORK_TREE+set}\" ] || exit 3; ";
+    let git = ARCHIVING.replace("\"archive \"*) tar", off);
+    let bench = Bench::new(&git.replace("\"rev-parse --verify\") ", own));
     let at = &bench.at;
     let asked = "#!/bin/sh\ncase \" $* \" in *\" --compare \"*)\n\
                  case ${LC_ALL:-} in C | POSIX) ;; *) exit 3 ;; esac ;;\nesac\n\
@@ -3535,10 +3540,13 @@ fn bench_sh_lays_and_builds_a_tree_by_no_option_of_the_callers_environment() {
         fs::write(at.join("source").join(file), "").expect("a file of the tree");
     }
     let elsewhere = at.join("elsewhere");
+    let other = at.join("other");
     let set = [
         ("TAR_OPTIONS", Path::new("--exclude=build.rs")),
         ("CARGO_BUILD_BUILD_DIR", elsewhere.as_path()),
         ("LC_ALL", Path::new("")),
+        ("GIT_DIR", other.as_path()),
+        ("GIT_WORK_TREE", other.as_path()),
     ];
     let (status, errors, _) = bench.run_with(&["--against", "v1", "--runs", "1"], &set);
     assert_eq!((status, errors.as_str()), (Some(0), ""));
