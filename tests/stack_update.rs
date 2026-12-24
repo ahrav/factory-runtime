@@ -2423,7 +2423,7 @@ async fn run_readme_script(
 ///
 /// The repository's top is a stand-in: the shipped example, the built binary at `target/debug`,
 /// and a `cargo` on the `PATH` that builds nothing, since the binary under test is built, and
-/// rejects a script whose build is not `build --target-dir target`, where its `PATH` looks. In
+/// rejects a script that asks it for other than a `build --target-dir target`. In
 /// the fifth run the stand-in's binary ends its `worker` at once and is the built binary in
 /// every other command.
 #[tokio::test]
@@ -2441,7 +2441,7 @@ async fn the_readmes_script_completes_and_ends_where_either_of_its_processes_end
     }
     let binary = root.join("target/debug/factory-runtime");
     std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_factory-runtime"), &binary).expect("the binary");
-    let builds = "#!/bin/sh\n[ \"$*\" = 'build --target-dir target' ] && exit\n\
+    let builds = "#!/bin/sh\n[ \"$#:$*\" = '3:build --target-dir target' ] && exit\n\
                   echo \"cargo $*: asked for no build into ./target\" >&2\nexit 1\n";
     let cargo = dir.write("bin/cargo", builds);
     let runs = |file: &Path| {
