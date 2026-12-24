@@ -823,7 +823,7 @@ impl World {
             )
             .env("STAND_IN_WORLD", &self.dir)
             .env("STAND_IN_CASE", case)
-            .env("STAND_IN_MAJOR", if case == "major" { "16" } else { "17" })
+            .env("STAND_IN_MAJOR", if case == "major" { "18" } else { "19" })
             .env(
                 "STAND_IN_TEST",
                 std::env::current_exe().expect("this binary"),
@@ -1674,7 +1674,7 @@ fn each_failing_step_ends_above_0_with_its_line_last_and_leaves_nothing() {
         ("test", 101, "the ignored tests failed", true, 1),
         ("server", 1, "the server ended during the tests", true, 1),
         ("outage", 101, "the outage's case failed", true, 1),
-        ("major", 1, "initdb is of PostgreSQL 16, where the pin is 17", false, 1),
+        ("major", 1, "initdb is of PostgreSQL 18, where the pin is 19", false, 1),
         ("extension", 1, "btree_gin is not installed under SHARE", false, 1),
         ("port", 1, "the port PORT is taken; name the first of 19 free ports in FACTORY_RUNTIME_PORT_BASE", false, 1),
         ("fetched", 1, "is not at its pinned sha256", false, 0),
@@ -1952,7 +1952,7 @@ fn the_word_stack_ends_above_0_where_a_step_fails_and_leaves_nothing() {
         (
             "pin",
             1,
-            "the pin `postgresql 17` is not in docs/VERSIONS.md",
+            "the pin `postgresql 19` is not in docs/VERSIONS.md",
             false,
             false,
         ),
@@ -1972,8 +1972,8 @@ fn the_word_stack_ends_above_0_where_a_step_fails_and_leaves_nothing() {
         if case == "pin" {
             let versions = world.dir.join("tree/docs/VERSIONS.md");
             let text = fs::read_to_string(&versions).expect("the copy's pins");
-            assert!(text.contains("`postgresql 17`"), "the pin stands: {text}");
-            fs::write(versions, text.replace("`postgresql 17`", "`postgresql 16`"))
+            assert!(text.contains("`postgresql 19`"), "the pin stands: {text}");
+            fs::write(versions, text.replace("`postgresql 19`", "`postgresql 18`"))
                 .expect("a moved pin");
         }
         let command = world.start(case, false, &["stack"]);

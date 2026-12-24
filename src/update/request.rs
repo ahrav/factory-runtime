@@ -1,4 +1,4 @@
-//! The request file: one dashboard update, as the requester wrote it.
+//! The request file: one update of a target, as the requester wrote it.
 
 use super::format::{check_id, holds_string, refuse, Fields, FormatError};
 use super::holders::Holding;
@@ -313,12 +313,12 @@ impl Request {
         &self.id
     }
 
-    /// The directory of the dashboard target.
+    /// The path of the target.
     pub fn target(&self) -> &Path {
         &self.target
     }
 
-    /// The change to the dashboard, one line of text.
+    /// The change to the target, one line of text.
     pub fn change(&self) -> &str {
         &self.change
     }

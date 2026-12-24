@@ -363,7 +363,7 @@ async fn a_start_ahead_of_the_sets_last_moment_fails_the_update() {
     let input = Input::Record(record.read_out());
     let started = case
         .client
-        .start_workflow(DashboardUpdate::run, input, options);
+        .start_workflow(TargetUpdate::run, input, options);
     let handle = started.await.expect("the server takes the update");
     let line = "the update refused its start: field `id`: expected the id the update was started \
         under";

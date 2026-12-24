@@ -1,4 +1,4 @@
-//! The files and the processes of one dashboard update: the versioned request and result files,
+//! The files and the processes of one update of a target: the versioned request and result files,
 //! the holders file, the three instructions rendered from a request, the hold of a result's path,
 //! the local process runner, and the record of an update with its two functions.
 //! The directories this module works in are trusted as `docs/TRUST.md` states, and a failure
