@@ -3044,9 +3044,12 @@ fn the_teardown_reads_a_list_of_mounts_as_naming_one_at_the_directory_or_below_i
         fs::create_dir_all(&at).expect("the directory");
         assert_eq!(named_as(&at, list), Some(1), "{at:?} in\n{list}");
     }
-    // A list with no line names no mount and clears no directory: by hand, status 1. Rejects a
-    // reading that takes a list it could not read as one with no mount.
-    assert_eq!(named_as(&lists[0].0, ""), Some(1), "an empty list");
+    // A list with no line, and one whose line is cut ahead of its mount point, name no mount and
+    // clear no directory: by hand, status 1 each. Rejects a reading that takes a list it could not
+    // read as one with no mount.
+    for list in ["", "36 22 0:40 /\n"] {
+        assert_eq!(named_as(&lists[0].0, list), Some(1), "{list:?}");
+    }
 }
 
 /// The same function under a locale of UTF-8, which the script hands it from its caller, over a
