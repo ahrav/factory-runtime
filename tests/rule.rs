@@ -1950,3 +1950,33 @@ fn a_lead_whose_ask_lapsed_is_no_candidate_of_spare() {
     };
     assert_eq!(world.rule(), one);
 }
+
+#[test]
+fn an_ask_lapses_where_no_duty_of_its_key_is_left() {
+    // The duties that lead 1 was asked for have closed, and the factory's lead left the record with
+    // the last of them. Lead 1's ask was laid 60 seconds back, so it retires by its lapse. Spare
+    // holds, the last asked lead counting no duty with no lead ahead, and has lasted no span; behind
+    // the retirement no asked lead remains, so it stands for none.
+    let mut world = World::new(sixty(3), vec![asked(1, None)], vec![]);
+    let lapsed = Ruling {
+        transfers: vec![],
+        ask: 0,
+        retirements: vec![1],
+        spare: true,
+        spare_stands: false,
+        leaving: vec![1],
+        waiting: Some(0),
+        bound: Some(3),
+        marked: vec![],
+    };
+    assert_eq!(world.rule(), lapsed);
+    // One second earlier lead 1 is still asked, and spare stands for it.
+    world.now = 99;
+    let waits = Ruling {
+        retirements: vec![],
+        spare_stands: true,
+        leaving: vec![],
+        ..lapsed
+    };
+    assert_eq!(world.rule(), waits);
+}

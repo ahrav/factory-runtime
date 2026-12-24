@@ -2083,8 +2083,8 @@ fn with_fourth(fourth: &[(&str, &str)]) -> Vec<(String, String)> {
 /// that asked, a timer due at or behind the task that names it or past the lapse, a lapse ruled ahead
 /// of the task's answers, a further lead in the retired one's place or under its number, a late answer
 /// that serves, an ask held to the `ask_seconds` that stood when it was ruled, a budget that counts the
-/// retired lead until its `retire.md` is laid, and a refused answer that keeps its ask from lapsing, in
-/// the rule or in the timer.
+/// retired lead until its `retire.md` is laid, a refused answer that keeps its ask from lapsing, in
+/// the rule or in the timer, and a timer that names a lapse only while a duty waits.
 #[test]
 fn an_ask_that_no_one_answers_lapses_and_the_next_one_takes_its_duties() {
     let due = |record: &Record| match record::open(record)[0] {
@@ -2141,6 +2141,14 @@ fn an_ask_that_no_one_answers_lapses_and_the_next_one_takes_its_duties() {
     assert_eq!(due(&unheard), at(62));
     let unheard = record::task(unheard, vec![], at(62));
     assert_eq!(leads(&unheard), with_fourth(&[("4", "retired")]));
+    // The lapse is the timer's also where no duty waits: two of `ada`'s four close at 10 seconds, spare
+    // holds from there until 70, and the timer stays due at 62, whose task retires lead 4.
+    let closed = ["c-09", "c-10"].map(|d| tell(&told(d, 1, 2, Some("ada"), None)));
+    let idle = record::task(world.clone(), closed.to_vec(), at(10));
+    assert_eq!(read_out(&idle)["actual"][0]["waiting"], 0);
+    assert_eq!(due(&idle), at(62));
+    let idle = record::task(idle, vec![], at(62));
+    assert_eq!(leads(&idle), with_fourth(&[("4", "retired")]));
 
     let lowered = |seconds| record::task(world.clone(), vec![change(&asks_in(30), 1)], at(seconds));
     assert_eq!(leads(&lowered(40)), with_fourth(&[("4", "retired")]));
