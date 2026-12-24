@@ -2919,7 +2919,7 @@ async fn five_updates_at_once_complete_with_their_lines_once() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_request_that_names_no_pair_ends_the_run_and_starts_no_update() {
-    use factory_runtime::workflow::DashboardUpdate;
+    use factory_runtime::workflow::TargetUpdate;
     use temporalio_client::{errors::WorkflowInteractionError as Error, WorkflowDescribeOptions};
     let mut target = Target::from_env().unwrap_or_else(|e| panic!("{e}"));
     target.namespace = format!("{}-no-pair-{}", target.namespace, std::process::id());
@@ -2938,7 +2938,7 @@ async fn a_request_that_names_no_pair_ends_the_run_and_starts_no_update() {
     let fault = ran.expect_err("a run of a request with no pair").0;
     assert_eq!(fault, "update warm: its request names no pair");
     let client = target.connect().await.expect("a client");
-    let handle = client.get_workflow_handle::<DashboardUpdate>("warm");
+    let handle = client.get_workflow_handle::<TargetUpdate>("warm");
     let described = handle.describe(WorkflowDescribeOptions::default()).await;
     let not_found = matches!(described.err(), Some(Error::NotFound(_)));
     assert!(not_found, "an update started");
@@ -2995,7 +2995,7 @@ fn the_drop_reads_a_list_of_mounts_as_naming_one_at_the_directory_or_below_it() 
 /// line, and the moment of each update's answer on the server's clock, the signal its history
 /// records, in the order of the arrivals.
 async fn recovery_on_the_stack(tag: &str, example: &Path) -> (Value, Vec<SystemTime>) {
-    use factory_runtime::workflow::DashboardUpdate;
+    use factory_runtime::workflow::TargetUpdate;
     use temporalio_client::WorkflowFetchHistoryOptions;
     use temporalio_common::protos::temporal::api::enums::v1::EventType;
     let mut target = Target::from_env().unwrap_or_else(|e| panic!("{e}"));
@@ -3016,7 +3016,7 @@ async fn recovery_on_the_stack(tag: &str, example: &Path) -> (Value, Vec<SystemT
     let client = target.connect().await.expect("a client");
     let mut answers = Vec::new();
     for k in 1..=arrivals.count {
-        let handle = client.get_workflow_handle::<DashboardUpdate>(format!("u-{k}"));
+        let handle = client.get_workflow_handle::<TargetUpdate>(format!("u-{k}"));
         let options = WorkflowFetchHistoryOptions::default();
         let events = handle.fetch_history(options).into_events().await;
         let signaled = (events.expect("the update's history").iter())
