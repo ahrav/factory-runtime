@@ -7,7 +7,7 @@ use super::*;
 use factory_runtime::deployment::{bundle, pin, status, Observation, Subscription};
 use factory_runtime::update::rfc3339;
 use factory_runtime::workflow::notify;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 
 const VERIFY: &str = r#"#!/bin/sh
 set -eu
@@ -34,7 +34,11 @@ impl Store {
             .expect("the case's directory");
         let root = home.join("store");
         let subscription = root.join("subscriptions/sample/editor");
-        fs::create_dir_all(&subscription).expect("create the subscription");
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&subscription)
+            .expect("create the subscription");
         let policy = r#"{"contract":"v1","checks":["read"]}"#;
         fs::write(subscription.join("policy.json"), policy).expect("write the policy");
         let verify = home.join("verify");

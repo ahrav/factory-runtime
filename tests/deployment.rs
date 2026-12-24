@@ -7,8 +7,8 @@ use common::TempDir;
 use factory_runtime::deployment::Observation;
 use factory_runtime::update::rfc3339;
 use serde_json::{json, Value};
-use std::fs::{self, Permissions};
-use std::os::unix::fs::PermissionsExt;
+use std::fs::{self, DirBuilder, Permissions};
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime};
@@ -25,6 +25,16 @@ jq --argjson passed "$passed" '
   | FILTER' "$1" > "$2"
 "#;
 
+/// Creates `dir` with modes of its own, since the store refuses a directory that the caller's
+/// umask leaves writable by its group.
+fn private(dir: &Path) {
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+        .unwrap();
+}
+
 fn executable(path: &Path, script: &str) {
     fs::write(path, script).unwrap();
     fs::set_permissions(path, Permissions::from_mode(0o700)).unwrap();
@@ -40,10 +50,7 @@ impl Campaign {
         let temp = TempDir::new();
         let root = temp.path().canonicalize().unwrap().join("store");
         let subscription = root.join("subscriptions/sample/editor");
-        fs::create_dir_all(&subscription).unwrap();
-        for dir in [&root, &subscription] {
-            fs::set_permissions(dir, Permissions::from_mode(0o700)).unwrap();
-        }
+        private(&subscription);
         fs::write(
             subscription.join("policy.json"),
             r#"{"contract":"v1","checks":["read"]}"#,
@@ -96,7 +103,7 @@ impl Campaign {
         );
         let digest = self.command("digest", 0);
         let registry = self.root.join("registry/editor");
-        fs::create_dir_all(&registry).unwrap();
+        private(&registry);
         fs::rename(source, registry.join(&digest)).unwrap();
         json!({"kit":"editor","contract":"v1","generation":generation,"digest":digest,
                "checks":supported,"ready_at":rfc3339(SystemTime::now())})
@@ -313,7 +320,7 @@ fn one_publication_reaches_compatible_campaigns_and_reports_each_refusal() {
         ("fourth/other", "v1"),
     ] {
         let dir = subscriptions.join(name);
-        fs::create_dir_all(&dir).unwrap();
+        private(&dir);
         fs::write(
             dir.join("policy.json"),
             json!({"contract":contract,"checks":READ}).to_string(),
@@ -436,7 +443,7 @@ fn an_enrollment_uses_the_store_release_after_retries_and_missed_publications() 
         kit: "editor".into(),
     };
     let dir = c.root.join("subscriptions/late/editor");
-    fs::create_dir_all(&dir).unwrap();
+    private(&dir);
     let policy = dir.join("policy.json");
     fs::write(&policy, r#"{"contract":"v1","checks":["read"]}"#).unwrap();
     let verifier = c.root.with_file_name("verify");
@@ -492,7 +499,7 @@ fn a_staged_release_reserves_its_generation_without_enrolling_peers() {
         kit: "editor".into(),
     };
     let dir = c.root.join("subscriptions/late/editor");
-    fs::create_dir_all(&dir).unwrap();
+    private(&dir);
     fs::write(
         dir.join("policy.json"),
         r#"{"contract":"v1","checks":["read"]}"#,
@@ -586,7 +593,7 @@ fn a_missed_release_keeps_its_deadline_across_replacement() {
             kit: "editor".into(),
         };
         let dir = c.root.join("subscriptions/late/editor");
-        fs::create_dir_all(&dir).unwrap();
+        private(&dir);
         let policy = dir.join("policy.json");
         let valid = r#"{"contract":"v1","checks":["read"]}"#;
         fs::write(&policy, valid).unwrap();
@@ -668,7 +675,7 @@ fn a_wave_of_missed_writes_cannot_block_the_next_release() {
     // overflow a single deployment document if each name keeps its own clock.
     for n in 0..500 {
         let sub = c.root.join(format!("subscriptions/run{n:093}/editor"));
-        fs::create_dir_all(&sub).unwrap();
+        private(&sub);
         fs::write(sub.join("policy.json"), "incomplete").unwrap();
     }
     let names: Vec<_> = (0..231).map(|n| format!("read-assignment-{n}")).collect();
@@ -711,7 +718,7 @@ fn a_status_reads_every_subscription_and_names_the_one_that_does_not_read() {
     c.verifier(".generation = 1");
     c.command("reconcile", 1);
     let waiting = c.root.join("subscriptions/other/viewer");
-    fs::create_dir_all(&waiting).unwrap();
+    private(&waiting);
     fs::write(waiting.join("policy.json"), policy).unwrap();
     let lines = |expected| -> Vec<Value> {
         let text = c.command("status", expected);
@@ -733,7 +740,7 @@ fn a_status_reads_every_subscription_and_names_the_one_that_does_not_read() {
         json!([2, 1, 2, false])
     );
     let broken = c.root.join("subscriptions/third/editor");
-    fs::create_dir_all(&broken).unwrap();
+    private(&broken);
     fs::write(broken.join("policy.json"), "incomplete").unwrap();
     fs::copy(
         c.root.join("subscriptions/sample/editor/desired.json"),
