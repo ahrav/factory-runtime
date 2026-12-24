@@ -18,13 +18,13 @@ exec sh apply.sh \"$@\"
 
 impl Case {
     /// The version the target stores for the request `id`, in the example applier's file.
-    fn stored(&self, id: &str) -> Option<String> {
+    pub(super) fn stored(&self, id: &str) -> Option<String> {
         fs::read_to_string(self.path(&format!("dashboard/{id}.authority"))).ok()
     }
 }
 
 /// The actions of a read-out as `(kind, version, outcome)`.
-fn actions(out: &Value) -> Vec<(&str, u64, &str)> {
+pub(super) fn actions(out: &Value) -> Vec<(&str, u64, &str)> {
     fn text<'a>(entry: &'a Value, name: &str) -> &'a str {
         entry[name].as_str().expect("a string")
     }

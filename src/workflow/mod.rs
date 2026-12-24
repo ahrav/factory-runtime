@@ -16,10 +16,16 @@
 //! on the target, the activity itself waits a second between two makings of the attempt's files.
 //! A query, `record`, reads the record out whole and changes nothing.
 //!
-//! Both deadlines run from the workflow's start as the engine recorded it, so they include the
-//! wait for a worker to take the first task. A deadline counts by the task's time: a timer wakes
-//! the workflow where its duration ends as the server counts it, from the completion of the task
-//! that starts it, behind its due moment, and decides nothing by itself.
+//! Both deadlines run from the acceptance that the record keeps: the workflow's start as the
+//! engine recorded it or, for a duty that a resume took up, its first workflow's. So they include
+//! the wait for a worker to take the first task. A deadline counts by the task's time: a timer
+//! wakes the workflow where its duration ends as the server counts it, from the completion of the
+//! task that starts it, behind its due moment, and decides nothing by itself. A timer takes no
+//! cancellation, so a cancel request ends no timer. While no install of a resume
+//! has returned, the duty's deadline is read behind that return, and the request's behind the end
+//! of an install that is open; where none is open, as in the wait for a retry or behind spent
+//! installs, the request's ends the duty with no result and no reply. An answer counts on a
+//! resumed duty only once the read behind that return has stated the change present or absent.
 //!
 //! A cancel request is taken as the request's deadline: the driver hands it to the record once,
 //! as an event behind the messages of its task, and in a first task that holds one ahead of
@@ -28,10 +34,11 @@
 //! run as behind that deadline.
 //!
 //! A transfer is one update with no wait inside it. Its validator refuses at the door what the
-//! record refuses as the earlier messages of its task left it, and a move behind which the
-//! update's history could not hold its reply ([`room`]), which leaves no event; its handler
-//! compares again behind its own task's deadlines, and raises the version in the same step or
-//! refuses it by value.
+//! record refuses as the earlier messages of its task left it, and every transfer ahead of the
+//! version that a resume owes, and a move behind which the update's history could not hold its
+//! reply ([`room`]), which leaves no event; below the count it passes one that expects the version
+//! which a due handoff would take. Its handler compares again behind its own
+//! task's deadlines, and raises the version in the same step or refuses it by value.
 //!
 //! Install, apply and verify are actions on the target, and each runs as one engine attempt under
 //! the start-to-close bound and a heartbeat timeout, with no retry of the engine's: the record
@@ -96,11 +103,18 @@ use std::time::{Duration, SystemTime};
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use temporalio_client::errors::{WorkflowInteractionError, WorkflowStartError};
-use temporalio_client::{
-    Client, WorkflowHandle, WorkflowIdReusePolicy, WorkflowSignalOptions, WorkflowStartOptions,
+use temporalio_client::errors::{
+    WorkflowGetResultError, WorkflowInteractionError, WorkflowQueryError, WorkflowStartError,
 };
-use temporalio_common::data_converters::RawValue;
+use temporalio_client::tonic::Code;
+use temporalio_client::{
+    Client, WorkflowGetResultOptions, WorkflowHandle, WorkflowIdReusePolicy, WorkflowQueryOptions,
+    WorkflowSignalOptions, WorkflowStartOptions,
+};
+use temporalio_common::data_converters::{
+    PayloadConversionError, RawValue, SerializationContext, TemporalDeserializable,
+    TemporalSerializable,
+};
 use temporalio_common::error::IncomingError;
 use temporalio_common::protos::temporal::api::common::v1::Payload;
 use temporalio_common::{HasWorkflowDefinition, RetryPolicy};
@@ -112,7 +126,7 @@ use temporalio_sdk::{
 };
 
 use crate::update::record::{self, Acted, Event, Laying, Open, Read, Reading, Record, Summary};
-use crate::update::{Request, RequestFile, Stage};
+use crate::update::{Fields, FormatError, Request, RequestFile, Stage};
 use activities::{Act, Assignment, Reply};
 
 /// The task queue on which the worker polls for the update's tasks and the commands start it.
@@ -123,14 +137,138 @@ pub type Started = WorkflowHandle<Client, <TargetUpdate as HasWorkflowDefinition
 
 /// Starts the update of `request` on [`TASK_QUEUE`], under the request's id, refusing an id that
 /// ran before. It is the one start of an update: the binary's `request` and the workload of
-/// `./bench.sh` both call it, so the workload measures the start the runtime makes.
+/// `./bench.sh` both call it, so the workload measures the start the runtime makes. A start by
+/// another client of the server in another form of input, one that decodes as neither form of
+/// [`Input`], a request's file or a record's read-out, leaves an update whose first task fails and
+/// is tried again until a party, or a timeout
+/// that its start set, ends it there; the server authenticates no client.
 pub async fn start(client: &Client, request: Request) -> Result<Started, WorkflowStartError> {
-    let options = WorkflowStartOptions::new(TASK_QUEUE, request.id())
+    let input = Input::Request(request.file().clone());
+    launch(client, request.id(), input).await
+}
+
+/// Starts the update of `record`, a checkpoint's, as [`start`] starts a request's: under its
+/// request's id, refusing an id that ran before. It is the one start from a record.
+pub async fn resume(client: &Client, record: &Record) -> Result<Started, WorkflowStartError> {
+    let input = Input::Record(record.read_out());
+    launch(client, record.request().id(), input).await
+}
+
+/// Waits for the install of `version`, the version that the resume behind `handle` raised, and
+/// returns the resumed workflow's start time once the record shows that install returned, or a
+/// refusal in one line: the target refused the install, or the update refused its start. It
+/// queries the record every `interval` with no bound of its own, and passes over a query with no
+/// answer.
+pub async fn raised(
+    handle: &Started,
+    version: u64,
+    interval: Duration,
+) -> Result<SystemTime, String> {
+    loop {
+        let options = WorkflowQueryOptions::default();
+        match handle.query(TargetUpdate::record, (), options).await {
+            Ok(text) => {
+                if let Some(outcome) = record::raised(&text, version) {
+                    return outcome;
+                }
+            }
+            // The update's own refusal of its start fails the query and ends the update; a query
+            // that fails otherwise leaves it open.
+            Err(WorkflowQueryError::Rpc(failed)) if failed.code() == Code::InvalidArgument => {
+                let ended = handle.get_result(WorkflowGetResultOptions::default());
+                if let Err(WorkflowGetResultError::Failed(_)) = ended.await {
+                    let why = failed.message().escape_debug();
+                    return Err(format!("the update refused its start: {why}"));
+                }
+            }
+            Err(_) => {}
+        }
+        tokio::time::sleep(interval).await;
+    }
+}
+
+async fn launch(client: &Client, id: &str, input: Input) -> Result<Started, WorkflowStartError> {
+    let options = WorkflowStartOptions::new(TASK_QUEUE, id)
         .id_reuse_policy(WorkflowIdReusePolicy::RejectDuplicate)
         .build();
     client
-        .start_workflow(TargetUpdate::run, request.file().clone(), options)
+        .start_workflow(TargetUpdate::run, input, options)
         .await
+}
+
+/// What an update starts from: a request's file, or a record's read-out (the parent's D8). As the
+/// engine's one JSON payload the first is the object with the fields `path` and `text`, and the
+/// second the object with the one field `record`. The reader takes these two forms alone, and
+/// refuses a sequence, a field of another name and a repeated field; it reads the payload's own
+/// bytes, since the SDK's converter drops a repeated field ahead of a typed read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Input {
+    Request(RequestFile),
+    Record(String),
+}
+
+impl Input {
+    /// The input that the JSON text `bytes` holds, else a refusal by the field's name.
+    fn read(bytes: &[u8]) -> Result<Input, FormatError> {
+        let mut fields = Fields::unversioned(bytes)?;
+        let input = match fields.take("record")? {
+            Some(text) => Input::Record(text),
+            None => {
+                let (path, text) = (fields.require("path")?, fields.require("text")?);
+                Input::Request(RequestFile::new(path, text))
+            }
+        };
+        fields.finish().map(|()| input)
+    }
+
+    /// The request of the update that started from the JSON text `bytes`, by the one reader of
+    /// each form: the request of a request's file, or the one that a record's read-out carries,
+    /// where the read-out reads in. `None` for bytes that a start does not read.
+    pub fn request(bytes: &[u8]) -> Option<Request> {
+        match Input::read(bytes).ok()? {
+            Input::Request(file) => Request::parse(file).ok(),
+            Input::Record(text) => Some(Record::read_in(&text).ok()?.request().clone()),
+        }
+    }
+}
+
+impl TemporalSerializable for Input {
+    fn to_payload(&self, _: &SerializationContext<'_>) -> Result<Payload, PayloadConversionError> {
+        let json = match self {
+            Input::Request(file) => serde_json::to_vec(file),
+            Input::Record(text) => serde_json::to_vec(&serde_json::json!({ "record": text })),
+        };
+        json.map(json_payload)
+            .map_err(|e| PayloadConversionError::EncodingError(e.into()))
+    }
+}
+
+impl TemporalDeserializable for Input {
+    fn from_payload(
+        _: &SerializationContext<'_>,
+        payload: Payload,
+    ) -> Result<Self, PayloadConversionError> {
+        match json_of(&payload) {
+            Some(bytes) => Input::read(bytes)
+                .map_err(|refused| PayloadConversionError::EncodingError(refused.into())),
+            None => Err(PayloadConversionError::WrongEncoding),
+        }
+    }
+}
+
+/// `data`, a JSON text, as a payload of the engine.
+fn json_payload(data: Vec<u8>) -> Payload {
+    Payload {
+        metadata: [("encoding".to_owned(), b"json/plain".to_vec())].into(),
+        data,
+        ..Default::default()
+    }
+}
+
+/// The JSON text that `payload` holds, where it holds one.
+fn json_of(payload: &Payload) -> Option<&[u8]> {
+    let encoding = payload.metadata.get("encoding").map(Vec::as_slice);
+    (encoding == Some(b"json/plain".as_slice())).then_some(&payload.data)
 }
 
 /// Sends one answer in the name `name`, naming the authority version `authority` where given, to
@@ -158,12 +296,7 @@ pub async fn answer(
 
 /// `value` as one JSON payload, the form in which the commands send a signal.
 fn json(value: &serde_json::Value) -> RawValue {
-    let payload = Payload {
-        metadata: [("encoding".to_owned(), b"json/plain".to_vec())].into(),
-        data: value.to_string().into_bytes(),
-        ..Default::default()
-    };
-    RawValue::new(vec![payload])
+    RawValue::new(vec![json_payload(value.to_string().into_bytes())])
 }
 
 /// The data of `input` where it is one JSON payload; a handler of a signal reads no other form.
@@ -171,8 +304,7 @@ fn json_data(input: &RawValue) -> Option<Vec<u8>> {
     let [payload] = input.payloads.as_slice() else {
         return None;
     };
-    let encoding = payload.metadata.get("encoding").map(Vec::as_slice);
-    (encoding == Some(b"json/plain".as_slice())).then(|| payload.data.clone())
+    json_of(payload).map(<[u8]>::to_vec)
 }
 
 /// A working value: how long one attempt of an activity may run. `Activities::install`,
@@ -228,7 +360,8 @@ pub fn capped(text: String) -> Result<String, String> {
 /// One update of a target. Its id is the request's.
 #[workflow]
 pub struct TargetUpdate {
-    /// The update's record, or the reader's refusal of the workflow's input.
+    /// The update's record, or the refusal of the workflow's input: the reader's, the id's, the
+    /// acceptance's or the resume's.
     record: Result<Record, String>,
     /// The record as the acceptance left it, until the first task's driver starts what it
     /// names at that task's time: the actions the acceptance opens start in the first task also
@@ -275,31 +408,48 @@ type Pending<'a> = Pin<Box<dyn Future<Output = WorkflowResult<Event>> + 'a>>;
 
 #[workflow_methods]
 impl TargetUpdate {
-    /// Reads its input, the request's file, by the one reader in the workflow's first task, and
-    /// accepts the request at the workflow's start time.
+    /// Reads its input by the one reader in the workflow's first task: a request's file, which it
+    /// accepts at the workflow's start time, or a record's read-out, which it resumes at that
+    /// time ([`Record::resume`]), so both deadlines stay the first acceptance's. A resumed record
+    /// takes its version by the first task's time, ahead of that task's messages, and every action
+    /// it names comes from the live record.
     #[init]
-    pub fn new(ctx: &WorkflowContextView, file: RequestFile) -> Self {
-        let accepted = |request: Request| match ctx.start_time() {
-            _ if request.id() != ctx.workflow_id() => {
-                Err("field `id`: expected the id the update was started under".to_owned())
-            }
-            Some(at) => Ok(Record::accept(request, at)),
-            None => Err("the engine recorded no start time for the update".to_owned()),
+    pub fn new(ctx: &WorkflowContextView, input: Input) -> Self {
+        let at = ctx.start_time();
+        let at = at.ok_or_else(|| "the engine recorded no start time for the update".to_owned());
+        let own = |request: &Request| match request.id() == ctx.workflow_id() {
+            true => Ok(()),
+            false => Err("field `id`: expected the id the update was started under".to_owned()),
         };
-        let record = Request::parse(file)
-            .map_err(|e| e.to_string())
-            .and_then(accepted);
-        TargetUpdate {
-            accepted: record.as_ref().ok().cloned(),
-            record,
-            told: None,
+        match input {
+            Input::Request(file) => {
+                let request = Request::parse(file).map_err(|e| e.to_string());
+                let request = request.and_then(|request| own(&request).map(|()| request));
+                let record = request
+                    .and_then(|request| Record::accept(request, at?).map_err(|e| e.to_string()));
+                TargetUpdate {
+                    accepted: record.as_ref().ok().cloned(),
+                    record,
+                    told: None,
+                }
+            }
+            Input::Record(text) => {
+                let read = Record::read_in(&text)
+                    .map_err(|e| format!("the record it starts from does not read in: {e}"));
+                let record = read.and_then(|record| own(record.request()).map(|()| record));
+                TargetUpdate {
+                    accepted: None,
+                    record: record.and_then(|record| record.resume(at?)),
+                    told: None,
+                }
+            }
         }
     }
 
     /// Drives the record until it keeps nothing open: the reply is sent also where the request's
-    /// deadline passed. Where the reader refused the request's file, the workflow fails with the
-    /// reader's message before any activity starts, marked non-retryable: the refusal is the same
-    /// at every run.
+    /// deadline passed. Where the workflow's input was refused, by the reader, by the id's check, by
+    /// the acceptance or by the resume, the workflow fails with that refusal before any activity
+    /// starts, marked non-retryable: the refusal is the same at every run.
     #[run]
     pub async fn run(ctx: &mut WorkflowContext<Self>) -> WorkflowResult<()> {
         let ctx = &*ctx;
@@ -365,9 +515,11 @@ impl TargetUpdate {
     }
 
     /// Takes an answer in any form of payload and judges it at once: one JSON payload of an
-    /// object with a string `name` and, where given, a whole number `authority` answers in that
-    /// name, and any other input is an answer in nobody's name, which the record refuses. A
-    /// payload the SDK takes as a reference to external storage fails ahead of this handler.
+    /// object with a string `name` of at most 200 bytes and, where given, a whole number
+    /// `authority`, each given once,
+    /// answers in that name, and any other input is an answer in nobody's name, which the record
+    /// refuses. A payload the SDK takes as a reference to external storage fails ahead of this
+    /// handler.
     #[signal]
     pub fn answer(&mut self, ctx: &mut SyncWorkflowContext<Self>, input: RawValue) {
         let data = json_data(&input);
@@ -382,8 +534,9 @@ impl TargetUpdate {
     }
 
     /// Refuses at the door what [`door`] refuses of the record as the earlier messages of its
-    /// task left it: what the record refuses, except a transfer that expects the version a due
-    /// handoff would take, and a move that [`room`] refuses, that exception's among them.
+    /// task left it: every transfer while a resume owes its raise; what the record refuses, except
+    /// a transfer that expects the version a due handoff would take; and a move that [`room`]
+    /// refuses, that exception's among them.
     #[update_validator(transfer)]
     pub fn admit(
         &self,
@@ -428,7 +581,7 @@ impl TargetUpdate {
     }
 
     /// The record as it stands, read out whole; it reads the record alone and changes nothing.
-    /// Where the reader refused the request's file, it ends with the reader's message, and where
+    /// Where the workflow's input was refused, it ends with that refusal, and where
     /// [`capped`] refuses the read-out, with that refusal: the query's failure, not the task's,
     /// though on an open task its bytes travel in that task's completion, as an answer's do.
     #[query]
@@ -503,7 +656,8 @@ fn tell(ctx: &WorkflowContext<TargetUpdate>) {
 /// Starts what the record names and the driver has not started, in the order the record names
 /// it, at the task's time `at`, stops waiting for what the record no longer names, and returns
 /// what the record names, or none where it keeps nothing open. Every timer it names is due
-/// behind `at`, since the task read the deadlines `at` reaches.
+/// behind `at`, since the task read the deadlines `at` reaches, but for one that waits for the
+/// return of a resume's install, which starts nothing.
 fn start_named<'a>(
     ctx: &'a WorkflowContext<TargetUpdate>,
     token: &WorkflowCancellationToken,
@@ -544,7 +698,8 @@ fn detached() -> WaitConditionOptions {
 
 /// Waits for the next task's ends: every end that is ready, or none where a handler changed what
 /// the record names from `named`, or where the task's time reached a timer's due moment that
-/// `named` holds, so a task that holds only an end the record no longer names still reads its
+/// `named` holds and that this task had not reached, so a task that holds only an end the record
+/// no longer names still reads its
 /// deadlines, or where the cancel request that the record has not taken came by `cancel`. The wait
 /// on the record takes a token of its own.
 async fn next_task(
@@ -553,11 +708,13 @@ async fn next_task(
     named: Vec<Open>,
     cancel: Option<&WorkflowCancellationToken>,
 ) -> Vec<WorkflowResult<Event>> {
+    let ahead = |due: &SystemTime| ctx.workflow_time().is_none_or(|at| at < *due);
     let due = (named.iter())
         .filter_map(|action| match action {
             Open::Timer { due, .. } => Some(*due),
             _ => None,
         })
+        .filter(ahead)
         .min();
     let renamed = move |s: &TargetUpdate| {
         let record = s.record.as_ref().ok();
@@ -598,7 +755,8 @@ async fn next_task(
 /// reply's failure as its cause. A resolution whose tries the engine ended at its bound hands the
 /// record no end, and a laying hands it its last error; neither starts where its bound has come
 /// at `at`, as a timeout of 0 would read as none: the timer of that bound, which the record names
-/// beside it, ends the stage or the holder's turn.
+/// beside it, ends the stage or the holder's turn. A timer whose due moment has come at `at` starts
+/// nothing as well.
 fn begin<'a>(
     ctx: &'a WorkflowContext<TargetUpdate>,
     token: &WorkflowCancellationToken,
@@ -608,6 +766,10 @@ fn begin<'a>(
     at: SystemTime,
 ) -> Pending<'a> {
     let file = file.clone();
+    let bound = match action {
+        Open::Timer { due, .. } => Some(*due),
+        _ => bound,
+    };
     if bound.is_some_and(|due| due <= at) {
         return Box::pin(std::future::pending());
     }

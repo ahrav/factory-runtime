@@ -168,8 +168,9 @@ async fn a_cancel_request_ahead_of_the_first_task_leaves_the_reply_alone() {
 /// a transfer to `kai` that expects the version of the due handoff. The first task judges the
 /// message behind the handoff, and the cancel request then fails the assignment. So the reply is
 /// the one activity it schedules, no install of the versions it took runs or is an entry, and
-/// each later task and each read-out replays with no failed task. The owner's answer is refused
-/// by the handoff's version, whose install has not returned. The transfer reaches the
+/// each later task and each read-out replays with no failed task. The owner's answer is refused by
+/// its name, since the handoff gave the duty to `lin`: an answer in another name than the holder's
+/// is refused by the name, ahead of the install's reasons. The transfer reaches the
 /// server in the made delay of 2 seconds ahead of the worker's start. Rejects a first task that
 /// ends the update with no reply or leaves no command (the build ahead of issue 185), one
 /// that names an install that no driver started, one that drops the answer or judges it behind
@@ -218,7 +219,7 @@ async fn a_cancel_request_ahead_of_a_message_over_the_duty_deadline_leaves_the_r
     assert_eq!(transfer::versions(&moved), transfer::owned(&taken));
     let refused = ("ada".to_owned(), "refused".to_owned());
     assert_eq!(transfer::answers(&answered), [refused]);
-    let reason = "the duty moves to version 2, whose install has not returned";
+    let reason = "the duty is lin's";
     assert_eq!(answered["answers"][0]["reason"], reason);
 }
 
