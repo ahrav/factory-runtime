@@ -4,15 +4,49 @@
 # refs/remotes/origin/main reads `withdrawn` and that the table at HEAD does not hold byte for
 # byte. It reads no working tree and no replacement object, and changes nothing.
 # Status 0: the head holds each such row. Status 1: at least one row is printed. Status 2: no
-# check ran.
+# check ran, and the standard error says why.
 set -u
 LC_ALL=C
 export LC_ALL
 export GIT_NO_REPLACE_OBJECTS=1
+# The caller's own of these would change how git matches the path, or hand each program a table.
+unset GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS text main
+BOUND=1048576
+LOWEST=$(printf '\001') HIGHEST=$(printf '\377')
+TAB='	'
+why() { printf 'withdrawals.sh: at %s: %s\n' "$side" "$1" >&2; exit 2; }
+# The twin of read_file in release/status.sh, whose comment says what each line holds: a case of
+# tests/status_check.rs holds the two, and the three values above, to one text.
+read_file() { # <path>
+    text=''
+    entry=$(git ls-tree --full-tree "$view" -- "$1" 2>/dev/null) ||
+        why "the history that this clone holds does not read, and does not list $1"
+    case $entry in 100*) ;; *) return 1 ;; esac
+    entry=${entry%%"$TAB"*}
+    id=${entry##* }
+    other="this clone's store gives other bytes for $1 than the tree names"
+    size=$(printf '%s\n' "$id" |
+        git cat-file --batch-check='%(objecttype) %(objectsize)' 2>/dev/null)
+    case $size in 'blob '*) size=${size#* } ;; '' | *' missing') return 1 ;; *) why "$other" ;; esac
+    [ "$size" -le $BOUND ] ||
+        why "$1 is of $size bytes, and the check reads a file of at most $BOUND"
+    # A shell may say on the standard error that it dropped a byte. The dot keeps the last lines' ends.
+    { text=$(git cat-file blob "$id" && echo .); } 2>/dev/null || return 1
+    text=${text%.}
+    if [ ${#text} -ne "$size" ] ||
+        case $text in *[!"$LOWEST"-"$HIGHEST"]*) ;; *) false ;; esac; then
+        why "$1 holds a NUL byte, and the check reads text"
+    fi
+    [ "$(printf '%s' "$text" | git hash-object --stdin 2>/dev/null)" = "$id" ] || why "$other"
+    text=$(printf '%s' "$text")
+}
 # Where the ref does not stand, git would take a tag that ends in its full name.
-at=$(git show-ref --verify --hash refs/remotes/origin/main) &&
-    main=$(git cat-file blob "$at:release/status.tsv") &&
-    head=$(git cat-file blob HEAD:release/status.tsv) || exit 2
-printf '%s\n' "$main" | HEAD=$head awk -F '\t' '
-    $4 == "withdrawn" && !index("\n" ENVIRON["HEAD"] "\n", "\n" $0 "\n") { print; lost = 1 }
+at=$(git show-ref --verify --hash refs/remotes/origin/main) || exit 2
+side=origin/main view=$at
+read_file release/status.tsv || why "release/status.tsv does not read as a file"
+main=$text side=HEAD view=HEAD
+read_file release/status.tsv || why "release/status.tsv does not read as a file"
+printf '%s\n' "$text" "$main" | awk -F '\t' -v n="$(printf '%s\n' "$text" | awk 'END { print NR }')" '
+    NR <= n { held[$0]; next }
+    $4 == "withdrawn" && !($0 in held) { print; lost = 1 }
     END { exit lost }'

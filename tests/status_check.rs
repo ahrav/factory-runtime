@@ -221,6 +221,25 @@ impl World {
         printed
     }
 
+    /// Lands `main` as the table at `refs/remotes/origin/main`, and `head` as the one at a commit
+    /// above it, HEAD.
+    fn sides(&self, main: &str, head: &str) {
+        self.write("release/status.tsv", main);
+        let fetched = self.land(ANYONE);
+        self.write("release/status.tsv", head);
+        self.land(ANYONE);
+        let fetch = ["update-ref", "refs/remotes/origin/main", &fetched];
+        self.git(ANYONE, &fetch);
+    }
+
+    /// Holds the maintainers' check to status 2, no row and the one line `said` of the table at `side`.
+    fn compares_none(&self, side: &str, said: &str) {
+        let due = format!("withdrawals.sh: at {side}: {said}\n");
+        for printed in self.script("release/withdrawals.sh", "release", &[], 2) {
+            assert_eq!(printed, (String::new(), due.clone()), "{side}");
+        }
+    }
+
     /// Runs the reader's check of the pin and its local checks at `view` under `sh`, with a program
     /// ahead of the host's that runs its answer at each call whose words hold what is asked and is the
     /// host's for each other, where `double` is the three. Returns its status and its two streams.
@@ -464,6 +483,99 @@ fn a_change_that_drops_a_withdrawn_row_prints_it_and_ends_above_0() {
     world.git(ANYONE, &["rm", "-q", "release/status.tsv"]);
     world.git(ANYONE, &["commit", "-q", "-m", "No table"]);
     silent();
+}
+
+/// The maintainers' check reads the table at each of its two commits as the reader's check reads one
+/// ("The status" of `docs/RELEASING.md`). By hand: the head drops the withdrawn row that `main` as
+/// fetched holds. A store that gives the head's table under the id of `main`'s, or `main`'s under the
+/// id of the head's, hides that. The check ends at status 2 with one line of the side and prints no
+/// row, where one that compares what the store gave ends at 0. Where the store lacks the object, a
+/// check that takes no bytes for an empty table would end at 0 for `main`'s.
+#[test]
+fn a_store_of_other_bytes_hides_no_dropped_withdrawal() {
+    for side in ["origin/main", "HEAD"] {
+        let world = World::new();
+        let row = |state, issues| format!("{NAMES}\n{}\n", world.release(state, issues));
+        world.sides(&row("withdrawn", "issue 7"), &row("current", "issue 7"));
+        let id = |at| world.git(ANYONE, &["rev-parse", &format!("{at}:release/status.tsv")]);
+        let (named, other) = match side {
+            "HEAD" => (id("HEAD"), id("origin/main")),
+            _ => (id("origin/main"), id("HEAD")),
+        };
+        world.plant(&named, &other, false);
+        world.compares_none(
+            side,
+            "this clone's store gives other bytes for release/status.tsv than the tree names",
+        );
+        world.lose(&named);
+        world.compares_none(side, "release/status.tsv does not read as a file");
+    }
+}
+
+/// The bound of a table, 1048576 bytes. By hand: with both tables filled up to it by rows of other
+/// releases the check prints the row that the head drops, at status 1, where one that hands a table
+/// to a program as one string of its environment starts none: the system bounds such a string below
+/// that. One byte more at either side ends it at status 2 with one line, where a check with no bound
+/// prints the row as before.
+#[test]
+fn a_table_above_the_bound_is_compared_with_none() {
+    let world = World::new();
+    let (bound, above) = (1_048_576, 1_048_577);
+    let filled = |state, size| {
+        let rows = format!("0.2.0\t{}\trelease\tcurrent\t-\n", "a".repeat(40)).repeat(size / 64);
+        let first = format!("{NAMES}\n{}\n", world.release(state, "issue 7"));
+        (first + &rows)[..size].to_owned()
+    };
+    world.sides(&filled("withdrawn", bound), &filled("current", bound));
+    let due = format!("{}\n", world.release("withdrawn", "issue 7"));
+    for printed in world.script("release/withdrawals.sh", "release", &[], 1) {
+        assert_eq!(printed, (due.clone(), String::new()));
+    }
+    let said =
+        "release/status.tsv is of 1048577 bytes, and the check reads a file of at most 1048576";
+    world.sides(&filled("withdrawn", above), &filled("current", bound));
+    world.compares_none("origin/main", said);
+    world.sides(&filled("withdrawn", bound), &filled("current", above));
+    world.compares_none("HEAD", said);
+}
+
+/// A shell drops a NUL byte of what it captures. By hand: with one in its state, a row of the head's
+/// table is not the withdrawn row that `main` holds, byte for byte, and `main`'s own row is none that
+/// reads `withdrawn`; without the byte each is. The check ends at status 2 with one line of the side,
+/// where one that compares what the shell kept ends at 0.
+#[test]
+fn a_table_that_holds_a_nul_byte_is_compared_with_none() {
+    let row = |world: &World, state| format!("{NAMES}\n{}\n", world.release(state, "issue 7"));
+    for (side, main, head) in [
+        ("origin/main", "with\0drawn", "withdrawn"),
+        ("HEAD", "withdrawn", "with\0drawn"),
+    ] {
+        let world = World::new();
+        world.sides(&row(&world, main), &row(&world, head));
+        let said = "release/status.tsv holds a NUL byte, and the check reads text";
+        world.compares_none(side, said);
+    }
+}
+
+/// The reader's check is one file that needs no other, so the maintainers' check holds a copy of its
+/// `read_file`. The two are one text, with the three values that they rest on, each set once: a
+/// repair of one alone fails here.
+#[test]
+fn the_two_scripts_read_a_table_by_one_text() {
+    let [reader, copy] = ["release/status.sh", "release/withdrawals.sh"].map(|script| {
+        let text = fs::read_to_string(tree().join(script)).expect("the script reads");
+        let from: Vec<&str> = text.split("\nread_file() {").collect();
+        assert_eq!(from.len(), 2, "{script} has one read_file");
+        let (function, _) = from[1].split_once("\n}\n").expect("the function ends");
+        let mut held = vec![function.to_owned()];
+        for value in ["BOUND=", "LOWEST=", "TAB="] {
+            let set: Vec<&str> = text.lines().filter(|line| line.contains(value)).collect();
+            assert_eq!(set.len(), 1, "{script} sets {value} once");
+            held.push(set[0].to_owned());
+        }
+        held
+    });
+    assert_eq!(reader, copy);
 }
 
 /// By hand: 23:59:59 on 6 December one hour behind UTC is 00:59:59 on 7 December. The view is a
