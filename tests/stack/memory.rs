@@ -42,7 +42,7 @@ fn resident(case: &Case) -> usize {
 /// to the name that holds the duty, which the update refuses at the door, so the history grows by
 /// nothing and every task replays the same events.
 async fn refused_transfers(case: &Case, id: &str, tasks: usize, until: Instant) {
-    let handle = case.client.get_workflow_handle::<DashboardUpdate>(id);
+    let handle = case.client.get_workflow_handle::<TargetUpdate>(id);
     for _ in 0..tasks {
         let input = Transfer {
             to: "ada".to_owned(),
@@ -50,7 +50,7 @@ async fn refused_transfers(case: &Case, id: &str, tasks: usize, until: Instant) 
             token: "t-1".to_owned(),
         };
         let options = WorkflowExecuteUpdateOptions::default();
-        let sent = handle.execute_update(DashboardUpdate::transfer, input, options);
+        let sent = handle.execute_update(TargetUpdate::transfer, input, options);
         let ended = tokio::time::timeout_at(until.into(), sent).await;
         let ended = ended.expect("a transfer's outcome in time");
         assert!(
@@ -108,7 +108,7 @@ async fn the_worker_keeps_no_input_of_the_runs_it_drops_with_an_activity_open() 
 async fn a_cancel_request_reaches_the_open_application() {
     let id = "cancelled-application";
     let (case, _request, until) = applying(id, &request(id, 60, 120)).await;
-    let handle = case.client.get_workflow_handle::<DashboardUpdate>(id);
+    let handle = case.client.get_workflow_handle::<TargetUpdate>(id);
     let sent = handle.cancel(WorkflowCancelOptions::default()).await;
     sent.expect("the server takes the cancel request");
     loop {

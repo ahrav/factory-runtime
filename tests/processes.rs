@@ -296,12 +296,10 @@ fn the_instructions_give_the_request_the_target_and_the_change() {
 
 /// The verifier's instruction asks for no kind of target and no mark that every target leaves
 /// (issue 133): it holds the two ruled sentences whole and ends with its list, and it says
-/// "dashboard" nowhere. The other three instructions are, byte for byte, what `c50101ca`
-/// rendered for the same request, copied from its output, since this change is the verifier's
-/// alone. Rejects the text at that commit, under which
+/// "dashboard" nowhere. The other three instructions are held byte for byte, each with the word
+/// "target" for a target of every kind. Rejects a verifier's text under which
 /// a complete read of a target that marks no line states the change absent, an item added to the
-/// verifier's list, and the word "dashboard" taken out of the assignment or the applier's
-/// instruction with the verifier's.
+/// verifier's list, and an instruction that names one kind of target.
 #[test]
 fn the_verifiers_instruction_fits_a_target_that_marks_no_line_and_the_other_three_stand() {
     let dir = TempDir::new();
@@ -331,14 +329,14 @@ fn the_verifiers_instruction_fits_a_target_that_marks_no_line_and_the_other_thre
     assert!(verify.ends_with(list), "{verify}");
     assert_eq!(
         assignment_instruction(&request, "ada", 1),
-        "# Assignment\n\nYou own the dashboard update of request board-7. Answer once you take \
+        "# Assignment\n\nYou own the update of request board-7. Answer once you take \
          the duty; the update goes on behind your answer.\n\n- request: board-7\n- change: Show \
          the count of builds\n- authority: 1\n- result: /srv/out/result.json\n\nThe answer:\n\n    \
          factory-runtime answer --request board-7 --as ada --authority 1\n"
     );
     assert_eq!(
         applier_instruction(&request, 1),
-        "# Apply the change\n\nApply the change to the dashboard target once. Your own look for \
+        "# Apply the change\n\nApply the change to the target once. Your own look for \
          the change's line, where you make one, is a look at the side of the target you write to. \
          Write as evidence what you changed, or that the target held the change already.\n\n\
          - request: board-7\n- target: /srv/board\n- change: Show the count of builds\n\
