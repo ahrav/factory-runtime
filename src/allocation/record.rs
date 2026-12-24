@@ -1645,26 +1645,24 @@ mod tests {
         SystemTime::UNIX_EPOCH + Duration::from_secs(1_798_761_600 + seconds)
     }
 
-    /// Whether a task at `at` with `events` reaches the lapse of an unanswered ask of `record` at a
-    /// key that nothing else has it rule: its events are tells of other keys, and the view has no
-    /// mark of the key and none of every key.
+    /// Whether the evaluation at `at` rules a key of `record`, as it stands behind the task's `events`
+    /// and its reading, for the lapse of an unanswered ask alone: the events are tells of other keys,
+    /// no mark of the key and none of every key stands, the time does not fall and no span of the key
+    /// is due.
     fn lapses_alone(record: &Record, events: &[Event], at: SystemTime) -> bool {
         let view = &record.view;
         let elsewhere =
             |key: &Key, event: &Event| matches!(event, Event::Tell(d) if view::key_of(d) != *key);
         let alone = |key: &Key| {
-            !view.dirty.contains(key) && events.iter().all(|event| elsewhere(key, event))
+            let mut spans = view.spans.iter();
+            let spans = spans.any(|(end, spare)| *end <= at && spare == key);
+            let quiet = events.iter().all(|event| elsewhere(key, event));
+            quiet && !spans && !view.dirty.contains(key)
         };
-        let lapses = |lead: &Lead| {
-            let limit = record
-                .requested()?
-                .limit(&lead.scope, &lead.responsibility)?;
-            let waits = lead.name.is_none() && lead.retired_at.is_none();
-            limit.lapse(lead.laid_at().filter(|_| waits)?)
-        };
+        let due = |lead: &Lead| record.lapse(lead).is_some_and(|due| due <= at);
         let mut leads = record.leads();
-        (view.made && !view.all && view.last.is_some_and(|last| last <= at))
-            && leads.any(|lead| lapses(lead).is_some_and(|due| due <= at) && alone(&lead.key()))
+        (!view.all && view.last.is_some_and(|last| last <= at))
+            && leads.any(|lead| due(lead) && alone(&lead.key()))
     }
 
     /// What the walk must meet, and whether `record` holds it behind a task, which `fell` says
@@ -1746,7 +1744,8 @@ mod tests {
                 let at = course.time();
                 let events: Vec<Event> =
                     (0..course.below(4)).map(|_| course.event(&whole)).collect();
-                let lapsed = lapses_alone(&record, &events, at);
+                let settled = settle(record.clone(), events.clone(), at);
+                let lapsed = lapses_alone(&settled, &events, at);
                 record = task(record, events.clone(), at);
                 whole = whole.task_whole(events, at);
                 assert_eq!(record, whole, "walk {walk}, task {step}");
