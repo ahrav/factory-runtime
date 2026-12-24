@@ -404,7 +404,8 @@ command's last line. Where the earlier commit holds no walk, the head's plays bo
 so; where the head's then does not compile against that commit, the line reads
 `the walk of two builds did not run: <the reason>` and the command goes on. A command given to
 `./check.sh` runs that command, with the earlier build where the base's rule builds one, and the
-walks of the two builds belong to the whole check, with no argument.
+walks of the two builds belong to the whole check, with no argument or with the word `cases`: a
+command given calls none.
 
 What a contributor keeps: a change of a command, of a timer's length or of a text that the record
 keeps writes the new digest into `tests/replay_walk/kept` in the same commit and declares there the
