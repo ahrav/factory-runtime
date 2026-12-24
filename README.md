@@ -1317,7 +1317,10 @@ An allocation that an unreleased build started on the duties' queue of the earli
 no worker of this build. It moves to its own queue once each caller of an earlier build's `allocate`
 has stopped, with its retries, the run is then deleted, which loses its record, and the next first
 change of this build or a later one follows.
-The limits' file is the one part 10 of [docs/contract/v0.md](docs/contract/v0.md) states.
+The limits' file is the one part 10 of [docs/contract/v0.md](docs/contract/v0.md) states. The
+directory that it names as `instructions` serves one namespace's allocation: each numbers the leads
+it asks for from 1, so two allocations that share a directory give lead 1 of each the same `ask.md`
+and the same `retire.md`.
 
 `allocate` reads the file by the limits' reader ahead of any call, as a request is read, and a
 file the reader refuses ends it at status 1 with the reader's words and no connection. It then
@@ -1394,7 +1397,8 @@ one on its way as the entry goes is not recalled.
   `transfer`. A move ends as the command would: `accepted` at its status 0; `refused` at its status
   1, the count of the duty's moves and the server's bound of 2,000 updates among the reasons; and
   `unknown` at its status 3. A refused move is not sent again. One of unknown end is, once its
-  attempt's 15 seconds, a working value, have passed, so an outcome that was lost is read; a stop
+  attempt's 15 seconds, a working value, have passed: under one id it has one effect at most, and it
+  is judged anew where the first sending never reached the duty or was refused at the door; a stop
   of the worker waits for such an attempt, up to 20 seconds. A move
   settles by what its duty tells, not by its own end: the duty held above the version that the
   move expects, or with another holder than the target above it, or closed. Until then it counts,
@@ -1417,22 +1421,22 @@ one on its way as the entry goes is not recalled.
   key and says to stop serving the key as lead k. It is laid once no open duty and no unsettled
   move names the lead: behind the install of each duty that a landed move took off it and that still
   names the move's target. A moved duty that closes, that leaves the record or that its own deadline
-  hands to a further holder holds no retirement, so in that last course the target still admits the
-  retired lead's version until the handoff's install returns, while the lead's name holds no version
-  that stands and its answer counts for nothing. The runtime waits on nothing behind the
-  instruction.
+  has handed on above the move's version holds no retirement, so in that last course the target of
+  that duty's update admits the retired lead's version until the handoff's install returns, while
+  the lead's name holds no version that stands and its answer counts for nothing. The runtime waits
+  on nothing behind the instruction.
 
 Both files are Markdown, and take the modes that the worker's umask leaves. A file that stands with
-its own text counts as laid. A laying that a system error refuses is tried again, 1 second and then
-up to 30 seconds apart, for as long as it is refused, and stands under `open` meanwhile; an ask
+its own text counts as laid. A laying refused by an error that a later try can cure is tried again,
+1 second and then up to 30 seconds apart, for as long as it is refused, and stands under `open`
+meanwhile; an ask
 that is still tried as its lead retires is given up ahead of the retirement. Another
 file at its path, or a name too long for the file system, ends it at once, and the worker says so on
 its standard error: the lead of such an
 ask stays `asked` and counts toward `leads_at_most`, and the lead of such a retirement leaves the
-record with no instruction. Both files of a lead stand under the `instructions` of its ask: until
-the lead is gone, a retirement can be laid into a directory that the standing limits no longer
-name, and while one is refused there the lead stays on record as `retired`. Two namespaces name two
-directories, since the leads of each allocation are numbered from 1.
+record all the same, with no instruction. Both files of a lead stand under the `instructions` of its
+ask: until the lead is gone, a retirement can be laid into a directory that the standing limits no
+longer name, and while one is refused there the lead stays on record as `retired`.
 
 A request with `"tell": "allocation"` says that its duty tells the allocation of its namespace.
 The duty then sends its summary, who holds it, under which version and in which of the four
@@ -1453,14 +1457,15 @@ The read-out needs one polling worker and no holder: `allocation` reads the coun
 holder is stopped and answers nothing, and that holder's duties read `idle` in it until their own
 deadlines hand them on. A read-out shows what the tells that reached the allocation said; it waits
 for none on its way. A summary leaves the record with its duty's last tell, and else at the first
-task at or behind its request's deadline: the allocation's one timer brings that task with no
-signal, as it brings one at the end of a spare span, once a worker polls.
+task at or behind its request's deadline: the allocation's one timer gives that task with no
+signal, as it gives one at the end of a spare span, and the task ends once a worker has run it, for
+which no hour is promised.
 
 The allocation never ends by itself. Where its history reaches 4,096 events or 4 MiB, the pinned
 server's figures for the suggestion of a new history, the turn of the allocation's history starts
 one at its next task, under the same id and with the record whole,
 and a read-out behind the turn equals the one ahead of it. The new history starts again what the
-record names open: a move sent twice so returns its first outcome, and a file laid ahead of the
+record names open: a move sent twice so has one effect at most, and a file laid ahead of the
 turn counts as laid. The replay's time ends the allocation's
 service first, the sooner the more keys it holds: the worker keeps no run between tasks, each task
 replays the history, and one that passes the engine's 10 seconds does not complete, nor turn. The

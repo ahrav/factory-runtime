@@ -41,7 +41,8 @@ starts it anew.
 
 The rule speaks of updates alone. A namespace's allocation never ends by itself and stays open
 across every move, on a task queue of its own. A build that holds the allocation and
-polls the run's queue replays it, whichever build wrote it, until a turn has carried it. A build
+polls the run's queue replays it, whichever build wrote it, until a turn has carried it or this
+build has started a timer or an activity in it, as the paragraph below on the way back says. A build
 with the turn turns such a run where the engine suggests a new history, and hands the record
 on in a form under a `version` of its own, which a build reads at its own version and with its
 own members alone; under any other build the run's tasks fail or reach no worker. The first break

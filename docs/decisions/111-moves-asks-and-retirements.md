@@ -60,9 +60,9 @@ unbounded length stands on the record as refused.
 nothing; and a retirement stands behind the install of each duty that a landed move took off the
 lead and that still names the move's target, because the move settles on the summary that reads
 `held`, and never on the transfer's own end. A moved duty that closes, that the record drops, or that
-its own deadline hands to another holder above the move's version holds no retirement (point 13):
-until that handoff's install returns the target still admits the retired lead's version, while its
-name holds none that stands and its answer counts for nothing.
+its own deadline has handed on above the move's version holds no retirement (point 13): until that
+handoff's install returns the target of that duty's update admits the retired lead's version, while
+its name holds none that stands and its answer counts for nothing.
 
 **What would change it:** a caller of the command's match outside the binary, which moves it into
 the library; an adapter that runs as another user than one whom the umask admits; or a time for an
