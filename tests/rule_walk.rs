@@ -1072,7 +1072,7 @@ impl World {
         floors.transfers[k] += ruling.transfers.len() as u64;
         floors.asks[k] += u64::from(ruling.ask > 0);
         floors.asks_in_a_lapse += u64::from(ruling.ask > 0 && lapses);
-        floors.asks_behind_a_lapse += u64::from(ruling.ask > 0 && !lapses && self.lapsed[k]);
+        floors.asks_behind_a_lapse += u64::from(ruling.ask > 0 && self.lapsed[k]);
         self.lapsed[k] = lapses;
         for _ in 0..ruling.ask {
             let numbers = self.asked.iter().filter(|a| a.key == key).map(|a| a.number);
