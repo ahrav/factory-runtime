@@ -287,7 +287,15 @@ One pull request cuts a release, on `main`. It holds no record and no row of `re
 and it leaves `docs/ADOPTION.md` as it stands: the records are made at the commit that the tag
 names, behind the tag, and step 5 of "Behind the landing" lays them.
 
-1. The version: `version` in `Cargo.toml` takes the release's number.
+1. The version: `version` in `Cargo.toml` takes the release's number. The pin at the head of
+   `adapter/workshop.sh` takes the release's tag, `RELEASE`, and its contract's version, `CONTRACT`,
+   with the names of that release in `adapter/example/profile.json`, `adapter/README.md` and
+   `tests/adapter.rs`, and the adapter's own `VERSION` moves where the adapter changed since the
+   last release. In the cases the release of the profile that passes moves, and the whole expected
+   line of `version`; the releases that they refuse stay others than the pin. `./check.sh` at the
+   cut's head then runs the adapter's cases on that tree's build.
+   At a release whose binary states its version, the cut adds the binary's own word to the pin's
+   check, beside the sum, and the cases' stand-ins for the runtime print that word.
 2. The lock file's line: `cargo update --workspace` moves the package's one line of `Cargo.lock`.
    Until it runs, a command with `--locked` ends above status 0.
 3. The manifest's sum: `cargo test --locked --test release` fails on the sum left behind and
