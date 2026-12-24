@@ -251,6 +251,20 @@ fn instruction(name: &str, n: u8) -> String {
     )
 }
 
+/// The notice of part 4 of the contract that the owner's duty moved to version 2, for the shop's
+/// request.
+const NOTICE: &str = "# Assignment moved on\n\n\
+    The duty on the update of request report-7 moved on from ada, so nothing is asked of you here \
+    and this file holds no command that answers.\n\n\
+    - request: report-7\n- moved to version: 2\n\
+    - result: /factory/work/report-7/run/result.json\n\
+    - the update ends: 2026-12-20T09:16:00.250Z\n\n\
+    The record says who holds the duty now, under which version, and what the update waits \
+    for:\n\n    factory-runtime record --request report-7 --out -\n\n\
+    The command needs `TEMPORAL_ADDRESS` and `TEMPORAL_NAMESPACE` of the stack that accepted the \
+    request. This file is the runtime's: leave its bytes as laid and keep notes elsewhere. Where \
+    an instruction is laid for ada again, it takes this file's place.\n";
+
 /// What a look at a path found, or nothing where nothing stands; another error fails the case.
 fn standing<T>(look: std::io::Result<T>) -> Option<T> {
     match look {
@@ -919,30 +933,38 @@ fn a_delivery_carries_the_instruction_of_the_highest_version_alone() {
 }
 
 /// Behind a handoff the runtime puts its notice, which states no authority, in the place of the
-/// owner's instruction: a delivery passes over it, carries the successor's instruction and leaves
-/// the owner's place with the copy it held. The notice is part 4 of the contract's, by hand, for
-/// the shop's request. A file whose first line differs from the notice's by one byte is refused as
-/// any other that states no authority. Rejects an adapter that a notice stops, one that delivers
-/// it, and one that passes over every file with no authority.
+/// owner's instruction: a delivery carries it to no place, carries the successor's instruction and
+/// leaves the owner's place with the copy it held. A file whose first line differs from the
+/// notice's by one byte is refused as any other that states no authority. Ahead of that, with no
+/// instruction of version 2 laid yet and nothing in the owner's place, a delivery carries nothing.
+/// Files alone hold that for a notice that stands ahead of the run's copies; they cannot hold a
+/// notice that comes between the copy of the owner's instruction and the listing, so there a
+/// stand-in for `cp` puts it behind the copy. Rejects an adapter that a notice stops, one that
+/// delivers it, one that passes over every file with no authority, and one that counts a notice for
+/// nothing and carries the overtaken copy.
 #[test]
 fn a_delivery_passes_over_the_notice_of_a_former_holder() {
     under_each_shell(|shop| {
         shop.started();
-        assert_eq!(shop.deliver().0, 0);
-        let notice = "# Assignment moved on\n\n\
-            The duty on the update of request report-7 moved on from ada, so nothing is asked of \
-            you here and this file holds no command that answers.\n\n\
-            - request: report-7\n- moved to version: 2\n\
-            - result: /factory/work/report-7/run/result.json\n\
-            - the update ends: 2026-12-20T09:16:00.250Z\n\n\
-            The record says who holds the duty now, under which version, and what the update waits \
-            for:\n\n    factory-runtime record --request report-7 --out -\n\n\
-            The command needs `TEMPORAL_ADDRESS` and `TEMPORAL_NAMESPACE` of the stack that \
-            accepted the request. This file is the runtime's: leave its bytes as laid and keep \
-            notes elsewhere. Where an instruction is laid for ada again, it takes this file's \
-            place.\n";
         let laid = "work/report-7/run/assignments/ada/report-7.md";
-        shop.write(laid, notice);
+        let nothing = |end: End| {
+            assert_eq!(end, (0, String::new(), String::new()));
+            assert_eq!(shop.read(laid), NOTICE);
+            assert!(shop.names("places/ada").is_empty());
+            assert!(shop.names("places/lin").is_empty());
+            assert!(shop.receipts("delivered").is_empty());
+        };
+        shop.write(laid, NOTICE);
+        nothing(shop.deliver());
+        shop.lay("ada", 1);
+        shop.write("notice", NOTICE);
+        let notice = shop.path("notice");
+        let overtaken = format!("cp \"$@\" && exec cp '{}' \"$2\"", notice.display());
+        nothing(shop.run_with("cp", &overtaken, &["deliver", "profile.json", ID]));
+
+        shop.lay("ada", 1);
+        assert_eq!(shop.deliver().0, 0);
+        shop.write(laid, NOTICE);
         shop.lay("lin", 2);
         let (status, _, errors) = shop.deliver();
         assert_eq!((status, errors.as_str()), (0, ""));
@@ -951,10 +973,31 @@ fn a_delivery_passes_over_the_notice_of_a_former_holder() {
         assert_eq!(shop.read("places/ada/report-7.1.md"), instruction("ada", 1));
         assert_eq!(shop.receipts("delivered"), ["ada.1", "lin.2"]);
 
-        shop.write(laid, &notice.replacen("moved on\n", "moved in\n", 1));
+        shop.write(laid, &NOTICE.replacen("moved on\n", "moved in\n", 1));
         shop.lay("lin", 3);
         refused(&shop.deliver(), 3, &["ada", "states no one authority"]);
         assert_eq!(shop.names("places/lin"), ["report-7.2.md"]);
+    });
+}
+
+/// A notice that names no version, or two, refuses the id, with the successor's instruction laid
+/// beside it. Rejects an adapter that counts such a notice for nothing, and one that takes either
+/// of its two versions.
+#[test]
+fn a_notice_that_names_no_one_version_refuses_the_delivery() {
+    under_each_shell(|shop| {
+        shop.started();
+        shop.lay("lin", 2);
+        let item = "- moved to version: 2\n";
+        for items in ["", "- moved to version: 2\n- moved to version: 3\n"] {
+            let laid = "work/report-7/run/assignments/ada/report-7.md";
+            shop.write(laid, &NOTICE.replacen(item, items, 1));
+            let file = shop.path(laid).display().to_string();
+            refused(&shop.deliver(), 3, &[&file, "states no one authority"]);
+            assert!(shop.names("places/ada").is_empty());
+            assert!(shop.names("places/lin").is_empty());
+            assert!(shop.receipts("delivered").is_empty());
+        }
     });
 }
 
