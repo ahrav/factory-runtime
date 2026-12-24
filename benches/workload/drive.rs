@@ -36,7 +36,7 @@ use crate::rules::{
 };
 
 /// How often the owner, the waits and the reading of a history look again.
-const POLL: Duration = Duration::from_millis(10);
+pub const POLL: Duration = Duration::from_millis(10);
 
 /// How long a script that outlived its worker has to end behind its kill.
 const STOP: Duration = Duration::from_secs(5);
@@ -317,15 +317,22 @@ pub fn all_due(laid: &[SystemTime], now: SystemTime) -> bool {
 
 /// When the instruction at the name `path` appeared, by [`appeared`]; none where no entry stands
 /// at the name itself. Any other error is a fault, an entry that is no regular file among them: an
-/// instruction that stands and does not read is owed its answer.
+/// instruction that stands and does not read is owed its answer. The notice that the runtime puts
+/// in the place of a former holder's instruction, told by its first line, is none.
 pub fn instructed(path: &Path) -> Result<Option<SystemTime>, Fault> {
-    match appeared(path) {
-        Ok(at) => Ok(Some(at)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(Fault(format!(
+    let unread = |e| {
+        Fault(format!(
             "the instruction {} does not read: {e}",
             path.display()
-        ))),
+        ))
+    };
+    match appeared(path) {
+        Ok(at) => {
+            let notice = fs::read(path).map_err(unread)?;
+            Ok((!notice.starts_with(b"# Assignment moved on\n")).then_some(at))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(unread(e)),
     }
 }
 
@@ -538,7 +545,7 @@ impl Drop for Owner {
 }
 
 /// How often the watch of the clocks reads them.
-const CLOCK_LOOK: Duration = Duration::from_millis(100);
+pub const CLOCK_LOOK: Duration = Duration::from_millis(100);
 
 /// The host's two clocks read as a pair: the wall clock read between two readings of the
 /// monotonic clock no more than a millisecond apart, so the pair stands for one moment.
@@ -1350,9 +1357,9 @@ pub struct Arrivals {
     pub answer: Duration,
 }
 
-/// The lead from the start of the readings to the first send, and the most the readings of the
-/// idle window may start behind its instruction's appearance.
-const LEAD: Duration = Duration::from_millis(50);
+/// The lead from the end of the meter's first reading to the first send, and the most that the
+/// meter's first reading of the idle window may end behind its instruction's appearance.
+pub const LEAD: Duration = Duration::from_millis(50);
 
 /// The bound of a meter's readings at each end of its window.
 const METER: Duration = Duration::from_millis(METER_MS);

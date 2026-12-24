@@ -83,9 +83,10 @@
 //! limit is what is left of the attempt's 60 seconds when the making that starts the command
 //! begins, counted on the runner's own timer from behind the command's start; the time of an
 //! application's take of its hold, ahead of its first making, is taken off. An application so
-//! stopped ends `unknown`, since it can have changed the target in part. A process of a command's
-//! group takes no step of its own once the signal reaches it, and the worker waits for the
-//! command's own process alone. The syncs behind a command have no bound of their own.
+//! stopped ends `unknown`, since it can have changed the target in part. What that signal reaches
+//! and what the worker waits for, the doc of [`crate::update::run`] states. An install's and an
+//! application's command starts behind the syncs of its instruction, which are part of a making of
+//! the attempt's files. Neither those nor the syncs behind a command have a bound of their own.
 
 mod activities;
 mod allocation;
@@ -134,7 +135,7 @@ use temporalio_sdk::{
 use crate::update::record::{
     self, encoded, Acted, Event, Laying, Open, Read, Reading, Record, Summary,
 };
-use crate::update::{Fields, FormatError, Request, RequestFile, Stage};
+use crate::update::{Fields, FormatError, Request, RequestFile, Stage, Terms};
 use activities::{Act, Assignment, Reply};
 
 /// The task queue on which the worker polls for the update's tasks and the commands start it.
@@ -481,13 +482,21 @@ impl TargetUpdate {
             // the version on, the snapshot's install is one the record no longer names (panel
             // finding C4).
             let named = record::task(accepted, Vec::new(), at);
+            // The duty's deadline binds the snapshot's holder only where the live record, which has
+            // judged this task's messages, still waits for that holder's answer.
+            let mut terms = named.terms();
+            terms.answer_by &= ctx.state(|s| {
+                let live = s.record.as_ref();
+                live.is_ok_and(|live| live.version() == named.version() && live.handoff_due())
+            });
             for action in record::open(&named)
                 .into_iter()
                 .filter(|a| !matches!(a, Open::Install { .. }))
             {
                 if action != Open::Answer {
                     let bound = named.bound(&action);
-                    waiting.push((action.clone(), begin(ctx, token, &file, &action, bound, at)));
+                    let begun = begin(ctx, token, &file, &action, bound, terms.clone(), at);
+                    waiting.push((action.clone(), begun));
                 }
                 started.push(action);
             }
@@ -673,11 +682,12 @@ fn start_named<'a>(
     waiting: &mut Vec<(Open, Pending<'a>)>,
     at: SystemTime,
 ) -> Option<Vec<Open>> {
-    let (named, bounds, file) = ctx.state(|s| {
+    let (named, bounds, file, terms) = ctx.state(|s| {
         let record = s.record.as_ref().ok()?;
         let named = record::open(record);
         let bounds: Vec<_> = named.iter().map(|action| record.bound(action)).collect();
-        Some((named, bounds, record.request().file().clone()))
+        let file = record.request().file().clone();
+        Some((named, bounds, file, record.terms()))
     })?;
     // A timer that ended while the record still names it is started again for its due moment.
     started.retain(|action| {
@@ -687,7 +697,8 @@ fn start_named<'a>(
         if !started.contains(action) {
             started.push(action.clone());
             if *action != Open::Answer {
-                waiting.push((action.clone(), begin(ctx, token, &file, action, bound, at)));
+                let begun = begin(ctx, token, &file, action, bound, terms.clone(), at);
+                waiting.push((action.clone(), begun));
             }
         }
     }
@@ -764,13 +775,14 @@ async fn next_task(
 /// record no end, and a laying hands it its last error; neither starts where its bound has come
 /// at `at`, as a timeout of 0 would read as none: the timer of that bound, which the record names
 /// beside it, ends the stage or the holder's turn. A timer whose due moment has come at `at` starts
-/// nothing as well.
+/// nothing as well. A laying's input takes `terms`, the record's as it named the action.
 fn begin<'a>(
     ctx: &'a WorkflowContext<TargetUpdate>,
     token: &WorkflowCancellationToken,
     file: &RequestFile,
     action: &Open,
     bound: Option<SystemTime>,
+    terms: Terms,
     at: SystemTime,
 ) -> Pending<'a> {
     let file = file.clone();
@@ -806,6 +818,7 @@ fn begin<'a>(
                 file,
                 name: name.clone(),
                 version,
+                terms,
             };
             let laid =
                 ctx.execute_activity(Activities::assign, input, options_at(ACTIVITY_TIMEOUT));
