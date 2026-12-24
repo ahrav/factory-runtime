@@ -54,6 +54,8 @@ mod driver;
 mod effect;
 #[path = "stack/ends.rs"]
 mod ends;
+#[path = "stack/engine.rs"]
+mod engine;
 #[path = "stack/export.rs"]
 mod export;
 #[path = "stack/held_path.rs"]
