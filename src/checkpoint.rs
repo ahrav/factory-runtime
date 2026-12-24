@@ -11,6 +11,7 @@
 use std::ffi::{OsStr, OsString};
 use std::fmt::Display;
 use std::fs::{self, File};
+use std::io::ErrorKind::{NotADirectory, NotFound};
 use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -21,7 +22,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use crate::update::record::{self, shown, Event, Open, Record};
-use crate::update::{refuse, rfc3339, sync, Durable, Fields, FormatError, Request, VERSION};
+use crate::update::{
+    refuse, rfc3339, stated_authority, sync, Durable, Fields, FormatError, Request, APPLY, INSTALL,
+    INSTRUCTION, VERSION,
+};
 
 /// The size of the pieces in which [`sha256`] reads.
 const PIECE: usize = 64 * 1024;
@@ -269,7 +273,10 @@ pub fn check(dir: &Path) -> Result<Record, String> {
 /// what moves the duty on, where an open duty keeps nothing but timers open; and `none` with how
 /// the duty ended and the result's path where nothing stays open. `none`
 /// speaks of the read-out: where the reply ended with no result,
-/// the read-out holds none, and the line says so, with no cause and nothing of the disk. Where the
+/// the read-out holds none, and the line says so, with no cause and nothing of the disk; where the
+/// target refused the version that a resume raised, or no install behind a resume had returned by
+/// the request's deadline, the read-out holds none either, and the line says which in the words of
+/// [`Record::ended`]. Where the
 /// duty failed with its effect unread, the line says so and that the target is read ahead of any
 /// further request. The line
 /// `revision:` gives the target's revision, or that none was read, and one line `open:` follows
@@ -319,6 +326,7 @@ pub fn next(
         Some(Err((stage, _))) => format!("failed at {}", stage.name()),
         _ => "completed".to_owned(),
     };
+    let why = || record.ended().unwrap_or_default();
     let unread = match record.result() {
         Some(Err((_, Some(record::Stated::Unread)))) => {
             "; the effect is unread, which says nothing of the target: read the target ahead of \
@@ -356,16 +364,108 @@ pub fn next(
         // spent their attempts, and `none` would read as closed.
         None if record.stage().is_some() => record.stalled(),
         None if record.replied() == Some(true) => format!("none {ended} {result}{unread}"),
-        None => format!(
-            "none {ended} {result}; the record holds no result, since the reply ended without \
-             one{unread}"
-        ),
+        None if record.result().is_some() => format!("none {ended} {result}; {}{unread}", why()),
+        None => format!("none {result}; {}", why()),
     };
     let revision = shown(record.target_revision().unwrap_or("none read"));
     let (id, action) = (shown(record.request().id()), shown(&action));
     let mut lines = format!("request: {id}\nnext: {action}\nrevision: {revision}\n");
     for item in &open {
         lines.push_str(&format!("open: {}\n", shown(&record.describe(item))));
+    }
+    Ok(lines)
+}
+
+/// The record of the checkpoint at `dir` that a resume starts from or, where it is closed, ends
+/// with (the parent's D7). It checks the set by [`check`], and refuses in this order a record
+/// outside a safe pause, an open one that [`Record::resume`] refuses, an open one whose request's
+/// paths [`Request::check_paths`] refuses here,
+/// as the laying would with the id spent,
+/// one with no result where an entry stands at the result's path, since the set is behind that
+/// result, and an open one that [`behind`] finds a higher version beside, with its lines. It
+/// reads the directory, looks up the request's paths and reads the duty's own trees.
+pub fn resumable(dir: &Path) -> Result<Record, String> {
+    let refused = |problem: String| fault(&dir.join("record.json"), problem);
+    let record = check(dir)?;
+    record::safe_pause(&record).map_err(refused)?;
+    if record.stage().is_some() {
+        // The refusals of a resume that hold at any start, ahead of a start that spends the id.
+        let resumed = record.clone().resume(record.last_moment());
+        resumed.map_err(refused)?;
+        let paths = record.request().check_paths();
+        paths.map_err(|e| refused(e.to_string()))?;
+    }
+    let result = record.request().result();
+    match result.symlink_metadata() {
+        Ok(_) if record.replied() != Some(true) => {
+            let problem =
+                "an entry stands at the result's path, and the checkpoint holds no result";
+            return Err(fault(result, problem));
+        }
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(fault(result, e)),
+        _ => {}
+    }
+    let lines = match record.stage() {
+        Some(_) => behind(&record)?,
+        None => Vec::new(),
+    };
+    match lines.is_empty() {
+        true => Ok(record),
+        false => Err(lines.join("\n")),
+    }
+}
+
+/// One line for each instruction in the duty's two trees beside its result that states an
+/// authority version above the record's, in the order of the paths: the holders' under
+/// `assignments/`, and the attempts' of the installs and the applications under `runs/<id>/`. A
+/// line gives the file, both versions, the file's last writing beside the record's acceptance
+/// and, for a holder's, the name. It says what the files hold, and not who holds the duty or that
+/// a transfer completed: a file can be an earlier duty's of the same id, or a resume's own. A
+/// tree or a file that does not stand is passed over, and one that does not read is the error.
+/// Other requests can share the holders' tree, so the scan reads the whole listing and keeps
+/// nothing of it but these lines.
+pub fn behind(record: &Record) -> Result<Vec<String>, String> {
+    let (request, stands) = (record.request(), record.version());
+    let mut lines = Vec::new();
+    let mut trees = vec![(request.assignments(), true)];
+    trees.extend([INSTALL, APPLY].map(|stage| (request.runs().join(stage), false)));
+    for (tree, holders) in trees {
+        let entries = match fs::read_dir(&tree) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(fault(&tree, e)),
+        };
+        let mut stated_above = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(|e| fault(&tree, e))?;
+            let file = match holders {
+                true => entry.path().join(format!("{}.md", request.id())),
+                false => entry.path().join(INSTRUCTION),
+            };
+            let read =
+                fs::read(&file).and_then(|text| Ok((text, fs::metadata(&file)?.modified()?)));
+            let (text, written) = match read {
+                Ok(read) => read,
+                Err(e) if matches!(e.kind(), NotFound | NotADirectory) => continue,
+                Err(e) => return Err(fault(&file, e)),
+            };
+            let stated = stated_authority(&String::from_utf8_lossy(&text));
+            let Some(stated) = stated.filter(|stated| *stated > stands) else {
+                continue;
+            };
+            let (written, accepted) = (rfc3339(written), rfc3339(record.accepted_at()));
+            let holder = match holders {
+                true => format!(", for the holder {}", entry.file_name().display()),
+                false => String::new(),
+            };
+            let problem = format!(
+                "it states authority version {stated}{holder}, above the set's {stands}; it was \
+                 last written at {written}, and the set's accepted_at is {accepted}"
+            );
+            stated_above.push((entry.file_name(), fault(&file, problem)));
+        }
+        stated_above.sort();
+        lines.extend(stated_above.into_iter().map(|(_, line)| line));
     }
     Ok(lines)
 }

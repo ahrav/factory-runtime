@@ -14,12 +14,11 @@ a separate Temporal queue, and read back the version used by an ordinary job. A
 campaign opts in with a compatibility policy and a trusted adapter. This feature
 has no live campaign configured in the repository.
 
-The tree holds these parts of the runtime: the seven commands of one update of a target with its
-record, its transfer, and its checkpoint's export and reader, the two commands of a namespace's
-allocation, the read of a namespace's open updates, the request, result, record, holders and
-limits' files, the checkpoint's layout, the
-local process runner, and the local stack with its checks; no command resumes a duty from a
-checkpoint yet. The sections
+The tree holds these parts of the runtime: the eight commands of one update of a target with its
+record, its transfer, and its checkpoint's export, reader and resume, the two commands of a
+namespace's allocation, the read of a namespace's open updates, the request, result, record,
+holders and limits' files, the checkpoint's
+layout, the local process runner, and the local stack with its checks. The sections
 "What the runtime owns" and "Design" state what the runtime is built toward, and
 [docs/DECISIONS.md](docs/DECISIONS.md) gives the order in which the rest follows.
 
@@ -746,8 +745,8 @@ outcome behind the mark `replayed`, in the past tense; an outcome under the tran
 moves the duty to another holder or version is none of this transfer's and ends it at status 3.
 It ends at status 1 with the reason in one line where the update refused it, with the version it
 was judged at where the handler refused it by value: another version stands, the duty is closed, the duty is unassigned, `--to` holds the duty already or is no name of a
-request's form, or the duty's moves are spent (below); at status 1 as well where no open update of the id stands,
-saying whether it
+request's form, the duty's moves are spent (below), or a resume took the duty up and no install behind that resume has returned, also
+while a failed one waits for its retry; at status 1 as well where no open update of the id stands, saying whether it
 ended by its reply, the engine ended it, or the namespace holds none of the id; and at status 3
 where no outcome came: no connection to the server was made, the server's rate limit held the
 call back, its call timeout of 15 seconds, a working value, passed, or the call ended with
@@ -771,6 +770,9 @@ installs alone.
 A duty that tells the allocation has fewer moves, since each move writes its summary three times:
 1,434 under a small request, and 41 under a scope of 180,000 letters, where the same request
 without `tell` has 125.
+A duty that a resume took up is counted with every install, application and read
+that its record holds, those of the installation it left and the application that the resume
+entered among them, so a resume gives it no further moves.
 **The bound of updates.** The pinned server takes at most 2,000 transfers of one duty, the
 default of its setting `history.maxTotalUpdates` for the engine's updates of one execution;
 behind them it refuses each further transfer, and `transfer` ends at status 1 with the server's
@@ -794,7 +796,8 @@ nothing on, then or later: a holder that a later transfer over the open applicat
 the duty until a further transfer, below the count of the duty's moves, moves it or the duty ends,
 at the request's deadline at the
 latest. A duty with no holder yet leaves the deadline to the task of its
-resolution's return;
+resolution's return, and a duty that a resume took up leaves it, while no install behind that
+resume has returned, to the task that reads that return;
 both deadlines stay as the acceptance set them through every transfer. A transfer that expects
 the version the handoff would take, in a task ahead of the duty's deadline, passes the door, below the count of the duty's moves, and is
 refused by value, and that refusal stays its update id's outcome. Once that version stands, by the
@@ -816,7 +819,9 @@ that repeats it in `--authority <n>`. An answer counts while the assignment is o
 target holds the present version, in the holder's name, under the present version, once a
 version; an answer with no `--authority`
 counts only while the present version is the first its name holds, so a holder that returns
-under a later version answers with it. Any other answer, a message that is no answer of this
+under a later version answers with it. On a duty that a resume took up no answer counts until the
+read behind that resume's install has stated the change present or absent. Any other answer, a
+message that is no answer of this
 form, that gives its name or its version twice or whose name holds more than 200 bytes among them,
 changes nothing but its own entry in
 the record, which states the reason; the
@@ -856,7 +861,10 @@ over a verification the target is read again once the install returned, with no 
 application. An install whose attempts are spent leaves the duty `moving`, with nothing started
 under its version, until the request's deadline fails the update, unless a transfer, below the count of the duty's moves, or the
 handoff takes a further version first. A refusal at the target ends its entry `refused` and is
-never retried; one under the present version fails its stage.
+never retried; one under the present version fails its stage. On a duty that a resume took up,
+until an install behind that resume has returned, neither a transfer nor the handoff takes a
+further version, and a refused install, or the request's deadline once no install is open, fixes
+no failed stage: the duty ends with a closed record, no result and no reply.
 
 The example's applier keeps, beside `dashboard.md`, one file `<id>.authority` for each request
 id, which holds the highest version it admitted for that request, and takes an exclusive `flock`
@@ -1004,7 +1012,10 @@ their oldest entries, from the list that holds the most bytes first, and the mem
 names how many each of them left out; every other member is whole. A worker of a build ahead of
 that change refuses such a read, or returns the whole answer, and a record whose other members
 alone pass the cap is refused as well: `record` then ends at status 1 with the size and the cap
-and writes nothing. A read that
+and writes nothing. A checkpoint near that cap passes it by what its resume writes: the install
+returns, `resume`, which takes the whole record alone, ends at status 3, `record` writes the record
+with its oldest entries left out, whose newest say whether that install returned, and the duty
+goes on. A read that
 meets an open task travels, answer or refusal, in that task's message, and the update goes on where
 its own commands and the transfers that task takes leave space for it in the pinned stack's 4 MiB a
 message, with one query buffered for an update; `docs/DECISIONS.md` gives the measured sizes.
@@ -1062,8 +1073,8 @@ every time is RFC 3339 in UTC to the millisecond, and every list keeps the order
 but `open` the order of its table in part 11:
 
 - `request`: the accepted request as the runtime carries it, its file's path and text.
-- `accepted_at`: the workflow's start time as the engine recorded it; both deadlines count from
-  it.
+- `accepted_at`: the workflow's start time as the engine recorded it, for a resumed duty that of
+  its first workflow; both deadlines count from it.
 - `state`: `unassigned` while a request with no pair waits for its address's resolution, `held`
   while a stage is open under the first version or one whose install returned, `moving` while
   the install of the present version has not returned, `closing` while the update's close
@@ -1076,8 +1087,8 @@ but `open` the order of its table in part 11:
 - `left_out`: where the whole record would pass the cap on its answer, how many of their oldest
   entries the lists `versions`, `instructions`, `answers` and `actions` left out, each by its name.
 - `versions`: each version, less the oldest that `left_out` counts, with its holder, its cause
-  (`accepted`, `transfer`, `deadline` or `close`), when the record took it and, for each version
-  but the first, when its install returned.
+  (`accepted`, `transfer`, `deadline`, `close` or `resume`, which keeps the holder), when the
+  record took it and, for each version but the first, when its install returned.
 - `successor`: whom the duty's deadline hands the duty to.
 - `target_revision`: the target's revision as the latest read of the verifier that stated one read it.
 - `open`: what the update waits for: its timers with their due moments, `request`, `duty`, and
@@ -1110,7 +1121,8 @@ but `open` the order of its table in part 11:
   end, `open`, `completed`, `failed`, `refused`, or `unknown` with the `reason` no report of its
   run came or could be read, its evidence,
   `found` with what a read found of the change and, on an application,
-  what a read behind it found, and, on a read, the revision.
+  what a read behind it found, and, on a read, the revision. A resume enters one application that
+  it did not start, `unknown`, for what the installation that the duty left may have run.
 - `result`: the result as the reply wrote it.
 
 Where nothing stands at `--out`, the file that `record` creates takes the read and write bits
@@ -1135,7 +1147,9 @@ own record alone: it asks no worker, so it answers with every worker stopped, an
 nothing. With `--prefix` the engine lists only the updates whose id begins with `<text>`. A line
 holds the update's `id`, its `accepted_at` as the record gives it, which is the update's first start
 also behind a reset through the engine's own tools, and `pending`, what the engine
-holds for the update that is not done. An item of `pending` has:
+holds for the update that is not done. For a duty that `resume` started, `accepted_at` is the start
+of the workflow that the resume started; its record keeps the first acceptance, which `record`
+prints and from which both deadlines count. An item of `pending` has:
 
 - `kind`: `task` for the update's own next step, which reads its answers and its timers, or the
   runtime's work by its word: `lay`, `resolve`, `install`, `apply`, `verify` or `reply`; `other`
@@ -1189,6 +1203,8 @@ to a version whose installs are spent and each ended `failed`, or it is closed w
 ended, whatever an earlier attempt read. An open update is at none while an attempt that ended
 `unknown` still owes a read that states the change present or absent or, for an application, a
 later version's install that fences it ("A safe pause" in [docs/MIGRATION.md](docs/MIGRATION.md)).
+The application that a resume entered is such an attempt, also where that resume's own installs
+are spent.
 An update that waits for its next attempt behind
 a failed install, application or read is at none, and the refusal names that wait and its due
 moment, 1 or 2 seconds behind that failure. It takes the record by the query that `record`
@@ -1217,14 +1233,42 @@ answer awaited, the install of the successor's version where the duty's deadline
 reply where
 the request's deadline is due, or `none` and how a closed duty ended, with the target's revision
 or that none was read, and each item the record keeps open. For a duty that moves to a version
-whose install spent its attempts it names the holder, the version and the failed installs, and
+whose installs are spent, where no entry of unknown end owes anything, it names the holder, the
+version and the failed installs, and
 what moves the duty on: a transfer to another name, below the count of the duty's moves, or the deadline that moves it with its due
 moment. It refuses a set with a file missing or
 changed with that file named, and a record outside a safe pause with the open item and the way on
 named, a closing duty, an open duty's action of unknown end that no read behind
 it settled and the wait for a next attempt behind a failed one among them. It
-starts nothing and changes no file. [docs/MIGRATION.md](docs/MIGRATION.md) gives the layout,
+starts nothing and changes no file. It speaks of the set alone; with `--trees` it also prints one
+line for each instruction under `assignments/` and `runs/<id>/` beside the result that states an
+authority version above the set's. [docs/MIGRATION.md](docs/MIGRATION.md) gives the layout,
 what a checkpoint carries, each line, and what a safe pause is.
+
+## The resume of a checkpoint
+
+    factory-runtime resume --from checkpoint
+
+`resume` starts the duty of a checkpoint directory on a server that knows no update of its id,
+under the next authority version and the original deadlines, and restores no file: the target, the
+version stored beside it, the result's path and the files the record names stand where they stood.
+A duty paused in its verification, whose latest `apply` in `record.json` reads `completed` while
+the duty is open, is exported and read by `next` and is not resumed: leave it to the installation
+that holds it. For any other, stop every worker of the installation that the duty leaves first, and
+resume one checkpoint once.
+The resumed update installs its version at the target ahead of anything else, reads the target,
+and goes on as the checkpoint had it. `resume` ends at status 0 once that install returned, also
+behind the request's deadline, or
+with nothing started where the update is closed; at status 1 with one line where it refuses,
+where the server holds an update of the id, where the target stores a higher version, since
+the checkpoint is then behind, or where it saw the record closed with no result, as the request's
+deadline closes it once no install is open and none has returned, and with
+one line for each instruction beside the result that states a version above the set's, which a
+raise behind the export leaves there, and an earlier duty of the id or an earlier resume can as
+well; and at status 3 where 15 seconds for the start and the query, counted behind the connection,
+bring no outcome, which `record` settles once a worker
+answers. [docs/MIGRATION.md](docs/MIGRATION.md) gives what must finish ahead of a migration, what
+the new version fences and what a result says.
 
 ## Operating a worker
 
@@ -1746,8 +1790,10 @@ runtime and no system service. It reads `TMPDIR` for its scratch directory, a pa
 links resolved, holds the characters `A-Z a-z 0-9 / . _ + -` alone. Three variables move what it
 uses:
 
-- `FACTORY_RUNTIME_PORT_BASE`: the first of its 10 ports on 127.0.0.1, default 17230, from 1024
-  to 32758, since the server keeps each membership port in a column of PostgreSQL's `smallint`.
+- `FACTORY_RUNTIME_PORT_BASE`: the first of its 19 ports on 127.0.0.1, default 17230, from 1024
+  to 32749, since the server keeps each membership port in a column of PostgreSQL's `smallint`.
+  Ten are the stack's, and nine are those of a second server that one stack case starts; with the
+  word `stack` the command takes the ten alone.
 - `FACTORY_RUNTIME_CACHE`: the directory of the cached server archive, of the earlier build and,
   under `bench/`, of the trees that `./bench.sh --against` lays, a directory of the caller's own
   outside the tree; default `factory-runtime` under `$XDG_CACHE_HOME`, else under `~/.cache`.
@@ -1783,6 +1829,7 @@ promises nothing from one release to the next, so a party pins a release. Of the
 commands that contract holds five, `worker`, `request`, `answer`, `transfer` and `record`;
 the worker's holders file stands in this release, and `export`, `next` and the checkpoint's
 layout stand on `main` behind the tag `v0.1.0` and come with the release after it,
+`resume` stands on `main` beside them and in no release,
 and a caller relies on none of their forms,
 statuses or fields until a release of the duty contract states them (part 7 of the contract);
 the read-out that `record` writes is stated in part 11.
