@@ -9,14 +9,14 @@
 
 use std::fs;
 use std::future::Future;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use factory_runtime::connection::Target;
-use factory_runtime::update::{Outcome, Request};
+use factory_runtime::update::{read_text, Outcome, Request};
 use factory_runtime::workflow::{self, Activities, TargetUpdate};
 use serde_json::{json, Map, Value};
 use temporalio_client::errors::WorkflowInteractionError;
@@ -36,7 +36,7 @@ use crate::rules::{
 };
 
 /// How often the owner, the waits and the reading of a history look again.
-const POLL: Duration = Duration::from_millis(10);
+pub const POLL: Duration = Duration::from_millis(10);
 
 /// How long a script that outlived its worker has to end behind its kill.
 const STOP: Duration = Duration::from_secs(5);
@@ -49,6 +49,7 @@ pub fn survivor() -> Option<String> {
 }
 
 /// A directory of the run's own, removed with what it holds when dropped, unless a mount is in it.
+/// One that stays, by a mount or by a removal that failed, is a fault of the run.
 pub struct Workdir(pub PathBuf);
 
 impl Workdir {
@@ -65,7 +66,10 @@ impl Workdir {
 impl Drop for Workdir {
     fn drop(&mut self) {
         let why = match mounted(&self.0) {
-            Ok(false) => return drop(fs::remove_dir_all(&self.0)),
+            Ok(false) => match fs::remove_dir_all(&self.0) {
+                Ok(()) => return,
+                Err(e) => format!("its removal failed: {e}"),
+            },
             Ok(true) => "a file system is mounted at it or below it".to_owned(),
             Err(e) => format!("its mounts do not read: {e}"),
         };
@@ -305,17 +309,30 @@ pub fn comes_due(instruction: &Path, after: Duration) -> Result<Option<SystemTim
     Ok(instructed(instruction)?.map(|at| at + after))
 }
 
+/// Whether every answer of `laid`, by the moments at which each comes due, is due at `now`: one that
+/// comes due at `now` is, and where no instruction is laid nothing is.
+pub fn all_due(laid: &[SystemTime], now: SystemTime) -> bool {
+    !laid.is_empty() && laid.iter().all(|at| now >= *at)
+}
+
 /// When the instruction at the name `path` appeared, by [`appeared`]; none where no entry stands
 /// at the name itself. Any other error is a fault, an entry that is no regular file among them: an
-/// instruction that stands and does not read is owed its answer.
+/// instruction that stands and does not read is owed its answer. The notice that the runtime puts
+/// in the place of a former holder's instruction, told by its first line, is none.
 pub fn instructed(path: &Path) -> Result<Option<SystemTime>, Fault> {
-    match appeared(path) {
-        Ok(at) => Ok(Some(at)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(Fault(format!(
+    let unread = |e| {
+        Fault(format!(
             "the instruction {} does not read: {e}",
             path.display()
-        ))),
+        ))
+    };
+    match appeared(path) {
+        Ok(at) => {
+            let notice = fs::read(path).map_err(unread)?;
+            Ok((!notice.starts_with(b"# Assignment moved on\n")).then_some(at))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(unread(e)),
     }
 }
 
@@ -480,14 +497,14 @@ impl Owner {
     }
 
     /// Whether the update `id` is owed an answer whose instruction has appeared, and every such
-    /// answer is due now by the owner's rule, so the owner's first pass behind a hold sends them.
+    /// answer is due now, by [`all_due`], so the owner's first pass behind a hold sends them.
     fn due(&self, id: &str) -> Result<bool, Fault> {
         let now = SystemTime::now();
         let dues = self.dues.lock().expect("the owner's list");
         let owed = dues.iter().filter(|due| due.id == id && !due.answered);
         let laid = owed.filter_map(|due| due.comes_due().transpose());
         let laid = laid.collect::<Result<Vec<SystemTime>, Fault>>()?;
-        Ok(!laid.is_empty() && laid.iter().all(|at| now >= *at))
+        Ok(all_due(&laid, now))
     }
 
     /// When each answer owed to the updates `ids` whose instruction has appeared came due.
@@ -528,7 +545,7 @@ impl Drop for Owner {
 }
 
 /// How often the watch of the clocks reads them.
-const CLOCK_LOOK: Duration = Duration::from_millis(100);
+pub const CLOCK_LOOK: Duration = Duration::from_millis(100);
 
 /// The host's two clocks read as a pair: the wall clock read between two readings of the
 /// monotonic clock no more than a millisecond apart, so the pair stands for one moment.
@@ -703,7 +720,9 @@ impl Driver {
     }
 
     /// Ends the watch of the clocks, kept from the driver's start: a fault where they drifted
-    /// apart over the run.
+    /// apart over the run. Each scenario asks it last ahead of the run's line, so a run that a
+    /// stepped clock also made late names the late start, and one whose times it reversed names the
+    /// clocks' fault, since [`line`] reads the times' order.
     fn clocks_held(&mut self) -> Result<(), Fault> {
         self.clocks.take().map_or(Ok(()), Clocks::check)
     }
@@ -851,8 +870,8 @@ impl Driver {
     }
 
     /// The update ahead of the arrivals, which warms the run and stands outside its figures: it
-    /// must complete, and its workflow must close, so that no work of it stands in the readings
-    /// that start behind it.
+    /// must complete, its workflow must close, so that no work of it stands in the readings that
+    /// start behind it, and it is held to what every update is held to, by [`warmed`].
     async fn warm(&mut self, after: Duration) -> Result<(), Fault> {
         let warm = self.prepare("warm", 0, after)?;
         self.owe(&warm);
@@ -867,13 +886,17 @@ impl Driver {
             let events = self.history("warm").await;
             let events = events.map_err(|e| Fault(format!("update warm: its history: {e}")))?;
             if closed(&events) {
-                return Ok(());
+                break;
             }
             if Instant::now() >= until {
                 return Err(Fault("update warm: its workflow did not close".into()));
             }
             tokio::time::sleep(POLL).await;
         }
+        let mut updates = [warm.update];
+        self.histories(&mut updates, until).await?;
+        let [update] = updates;
+        warmed(update)
     }
 
     /// The updates `u-1` to `u-<count>`, each answered `after` behind its instruction.
@@ -884,24 +907,54 @@ impl Driver {
     }
 }
 
+/// Holds the warm update, its times and its result's appearance read, to the checks of a run's
+/// line, by [`line`], and drops the line: no figure stands on it.
+pub fn warmed(update: Update) -> Result<(), Fault> {
+    let run = Run {
+        parameters: Value::Null,
+        kind: Kind::Idle,
+        updates: vec![update],
+        figures: Map::new(),
+    };
+    line(&run).map(drop)
+}
+
 /// The name of the copy of the example's directory in the run's directory, which no update's
 /// directory takes.
 const EXAMPLE: &str = "example";
 
 /// Copies the example's directory `from` whole to the new directory `to`: each directory, each
-/// file with its mode, and each symbolic link as the link it is; any other entry is a fault.
+/// file with its mode, and each symbolic link with its target's text. Where [`climbs`] finds a
+/// relative target that leaves the example, the copy prefixes it with the source link's parent
+/// directory, for a dangling link as well. Any other entry is a fault. [`copy_example`] rejects a
+/// `to` below `from` before copying, because the traversal would descend into the destination.
 pub fn copy_example(from: &Path, to: &Path) -> std::io::Result<()> {
+    let root = fs::canonicalize(from)?;
+    if fs::canonicalize(to.parent().unwrap_or(to))?.starts_with(&root) {
+        let what = "the run's directory stands inside the example's";
+        return Err(std::io::Error::other(what));
+    }
+    copy_entries(&root, to, 0)
+}
+
+/// `from` names the resolved source directory; `depth` counts directory levels from the example
+/// root.
+fn copy_entries(from: &Path, to: &Path, depth: usize) -> std::io::Result<()> {
     fs::create_dir(to)?;
     for entry in fs::read_dir(from)? {
         let entry = entry?;
         let (path, into) = (entry.path(), to.join(entry.file_name()));
         let kind = entry.file_type()?;
         if kind.is_dir() {
-            copy_example(&path, &into)?;
+            copy_entries(&path, &into, depth + 1)?;
         } else if kind.is_file() {
             fs::copy(&path, &into)?;
         } else if kind.is_symlink() {
-            std::os::unix::fs::symlink(fs::read_link(&path)?, &into)?;
+            let mut leads = fs::read_link(&path)?;
+            if climbs(depth, &leads) {
+                leads = from.join(leads);
+            }
+            std::os::unix::fs::symlink(leads, &into)?;
         } else {
             let what = format!("{} is no file, directory or link", path.display());
             return Err(std::io::Error::other(what));
@@ -910,16 +963,28 @@ pub fn copy_example(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// `climbs` returns true if any prefix of the relative link target `leads` crosses above the
+/// example root. `depth` counts the levels from the example root to the link's parent directory.
+fn climbs(depth: usize, leads: &Path) -> bool {
+    let step = |depth: usize, part| match part {
+        Component::ParentDir => depth.checked_sub(1),
+        Component::Normal(_) => Some(depth + 1),
+        _ => Some(depth),
+    };
+    leads.components().try_fold(depth, step).is_none()
+}
+
 /// Copies the example `from` to the run's new directory `to` by [`copy_example`], its request as a
 /// regular file also where the example holds a link at its name: the link is followed from the
 /// example's own directory, once, so each update of the run is laid from one text.
+/// If [`example_request`] refuses the source request, `copy_for_run` leaves `to` unchanged.
 pub fn copy_for_run(from: &Path, to: &Path) -> std::io::Result<()> {
+    let named = from.join("request.json");
+    let source = fs::canonicalize(&named).unwrap_or(named);
+    let text = example_request(&source).map_err(std::io::Error::other)?;
     copy_example(from, to)?;
     let request = to.join("request.json");
     if fs::symlink_metadata(&request).is_ok_and(|entry| entry.is_symlink()) {
-        let source = fs::canonicalize(from.join("request.json"))?;
-        plain(&source)?;
-        let text = fs::read(&source)?;
         fs::remove_file(&request)?;
         fs::write(&request, text)?;
     }
@@ -929,9 +994,18 @@ pub fn copy_for_run(from: &Path, to: &Path) -> std::io::Result<()> {
 /// The request of the update `id`, by [`laid_request`], from the copy of the example in the run's
 /// directory `work`, which an edit of the example the caller named does not reach.
 pub fn copied_request(work: &Path, id: &str, later: u64) -> Result<String, String> {
-    let text = fs::read_to_string(work.join(EXAMPLE).join("request.json"))
-        .map_err(|e| format!("the example's request does not read: {e}"))?;
+    let text = example_request(&work.join(EXAMPLE).join("request.json"))?;
     laid_request(&text, id, later)
+}
+
+/// The text of the example's request at `path`, which the runtime's reader of a request takes; the
+/// entry at the name is itself a regular file, by [`plain`], as [`copy_for_run`] lays it.
+pub fn example_request(path: &Path) -> Result<String, String> {
+    let refused = |why: String| format!("the example's request is refused: {why}");
+    plain(path).map_err(|e| refused(e.to_string()))?;
+    let read = Request::read(path).and_then(|_| read_text(path));
+    read.map(|(_, text)| text)
+        .map_err(|e| refused(e.to_string()))
 }
 
 /// The request of the update `id` from the example's request text: the id set, both deadlines
@@ -1150,14 +1224,21 @@ pub fn open_over(events: &[HistoryEvent], from: SystemTime, to: SystemTime) -> b
     })
 }
 
-/// Refuses a recovery where the history of any of its updates, `histories` by their ids, shows
+/// Refuses a recovery where the history of any of its updates `ids`, `histories` by their ids, shows
 /// an activity open over the kill, by [`open_over`] between the clocks' readings on either side of
-/// it: `ahead`, at which the worker ran, and the kill's own moment `kill`.
+/// it: `ahead`, at which the worker ran, and the kill's own moment `kill`; and where `histories`
+/// holds none of an update.
 pub fn open_at_kill(
+    ids: &[&str],
     histories: &[(String, Vec<HistoryEvent>)],
     ahead: SystemTime,
     kill: SystemTime,
 ) -> Result<(), Fault> {
+    let read = |id: &str| (histories.iter()).any(|(read, events)| read == id && !events.is_empty());
+    if let Some(id) = ids.iter().find(|id| !read(id)) {
+        let none = format!("update {id}: no history at the audit of the kill");
+        return Err(Fault(none));
+    }
     let mut open = histories.iter();
     match open.find(|(_, events)| open_over(events, ahead, kill)) {
         Some((id, _)) => Err(Fault(format!(
@@ -1200,7 +1281,8 @@ pub fn unsettled(
                 if (replied || waits) && !open_at(events, now) {
                     return None;
                 }
-                "an activity is open, or an answer went or is not due".into()
+                "its instruction is not laid, an activity is open, or an answer went or is not due"
+                    .into()
             }
         };
         Some(format!("update {}: {why}", update.id))
@@ -1275,21 +1357,27 @@ pub struct Arrivals {
     pub answer: Duration,
 }
 
-/// The lead from the start of the readings to the first send, and the most the readings of the
-/// idle window may start behind its instruction's appearance.
-const LEAD: Duration = Duration::from_millis(50);
+/// The lead from the end of the meter's first reading to the first send, and the most that the
+/// meter's first reading of the idle window may end behind its instruction's appearance.
+pub const LEAD: Duration = Duration::from_millis(50);
 
 /// The bound of a meter's readings at each end of its window.
 const METER: Duration = Duration::from_millis(METER_MS);
 
-/// The schedule's start, `LEAD` from now, and its arrival window on the host's clock.
-fn schedule(arrivals: &Arrivals) -> (Instant, Window) {
-    let (start, at) = (Instant::now() + LEAD, SystemTime::now() + LEAD);
-    let window = Window {
-        start: at,
-        end: at + arrivals.window,
-    };
-    (start, window)
+/// The start of the schedule `arrivals`, `LEAD` from now, its window's end on the same clock, and
+/// its arrival window on the host's wall clock; a fault where the window ends past the range of
+/// either clock.
+pub fn schedule(arrivals: &Arrivals) -> Result<(Instant, Instant, Window), Fault> {
+    let (now, wall) = clocks();
+    let (start, at) = (now + LEAD, wall + LEAD);
+    let ends = start.checked_add(arrivals.window);
+    let (ends, end) = (ends.zip(at.checked_add(arrivals.window))).ok_or_else(|| {
+        let seconds = arrivals.window.as_secs();
+        Fault(format!(
+            "the arrival window of {seconds} seconds ends past the clocks' range"
+        ))
+    })?;
+    Ok((start, ends, Window { start: at, end }))
 }
 
 /// The load scenario: open arrivals, with the groups' CPU time and memory read from the lead
@@ -1311,7 +1399,7 @@ pub async fn load(
     let results = prepared.iter().map(|p| p.update.result.clone()).collect();
     let meter = roots.map(|roots| Meter::start(roots, End::Files(results), METER));
     let meter = meter.transpose()?;
-    let (start, window) = schedule(arrivals);
+    let (start, _, window) = schedule(arrivals)?;
     let until = driver.send(&prepared, arrivals.interval, start).await?;
     let mut updates: Vec<Update> = prepared.into_iter().map(|p| p.update).collect();
     driver.wait(&updates, until).await?;
@@ -1412,8 +1500,8 @@ pub async fn idle(
     ahead_of_deadlines(accepted, end, METER, duty, open.update.deadline)?;
     if !quiet(&events, appeared, end) {
         return Err(Fault(
-            "update idle: a timer fired or an activity was scheduled inside the idle window; \
-             the run is invalid"
+            "update idle: a timer fired or an activity was scheduled inside the idle window, or its \
+             history holds no assignment; the run is invalid"
                 .into(),
         ));
     }
@@ -1454,9 +1542,8 @@ pub async fn recovery(
     driver.warm(arrivals.answer).await?;
     let prepared = driver.prepare_all(arrivals.count, arrivals.answer)?;
     let parameters = with_deadlines(parameters, &prepared)?;
-    let (start, window) = schedule(arrivals);
+    let (start, end, window) = schedule(arrivals)?;
     // The owner holds from the window's end on, whatever the starts' answers do.
-    let end = start + arrivals.window;
     driver.owner.hold_from(end);
     let until = driver.send(&prepared, arrivals.interval, start).await?;
     tokio::time::sleep_until(end.into()).await;
@@ -1502,12 +1589,13 @@ pub async fn recovery(
     // update's, with its reply or its result as well, since a reply or a result does not tell
     // that no other activity of it ran at the kill.
     let mut histories = Vec::new();
-    for id in updates.iter().map(|update| &update.id) {
+    let ids: Vec<&str> = updates.iter().map(|update| update.id.as_str()).collect();
+    for id in &ids {
         let events = driver.history(id).await;
         let events = events.map_err(|e| Fault(format!("update {id}: {e}")))?;
-        histories.push((id.clone(), events));
+        histories.push((id.to_string(), events));
     }
-    open_at_kill(&histories, ahead, kill)?;
+    open_at_kill(&ids, &histories, ahead, kill)?;
     let ids: Vec<&String> = open.iter().map(|&at| &updates[at].id).collect();
     due_behind_kill(&driver.owner.came_due(&ids)?, kill)?;
     driver.histories(&mut updates, until).await?;

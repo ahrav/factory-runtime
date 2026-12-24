@@ -1109,7 +1109,10 @@ fn a_read_out_with_no_outcome_of_the_raise_is_no_refusal() {
         assert_eq!(record::raised(text, 2), None, "{text}");
     }
     let back = (Some(installed(2, returned())), "10.750");
-    let done = resumed(&awaiting(), "10", &[first, back]).read_out();
+    let back = resumed(&awaiting(), "10", &[first, back]);
+    let (done, trimmed) = (back.read_out(), back.read_out_within(0));
+    assert!(trimmed.contains("\"left_out\""), "{trimmed}");
+    assert_eq!(record::raised(&trimmed, 2), None);
     assert_eq!(record::raised(&done, 2), Some(Ok(moment(&t("10")))));
     assert_eq!(record::raised(&done, 3), None);
 }
@@ -1649,6 +1652,12 @@ fn a_resume_refuses_by_the_callers_files_ahead_of_any_connection() {
     let dir = set(&earlier, &copies);
     let missing = "record.json: field `instructions`: missing field `outcome` at line 7 column 5";
     refused(&resume(dir.path()), &at(&dir, missing));
+    // A read-out that left entries out, laid as a set by hand.
+    let awaited = Record::read_in(&awaiting()).expect("the awaited answer reads in");
+    let dir = set(&awaited.read_out_within(0), &copies);
+    let parts = "record.json: field `left_out`: a checkpoint needs the whole record, and this \
+        read-out leaves out the oldest entries of its lists to stand under its cap";
+    refused(&resume(dir.path()), &at(&dir, parts));
     let dir = set(&awaiting(), &copies);
     let spent = set(&install_failed(), &copies);
     for dir in [&spent, &dir] {
@@ -1748,6 +1757,9 @@ fn a_set_that_the_dutys_own_trees_show_to_be_behind_is_refused_with_each_file_na
     let dir = placed(&place, &awaiting(), &[ADA_MD]);
     let record = fs::read_to_string(dir.path().join("record.json")).expect("read the record");
     let request = record::request_of(&record).expect("the request reads");
+    let terms = Record::read_in(&record)
+        .expect("the record reads in")
+        .terms();
     let line = |file: &str, states: &str| above(&place, file, states);
     let connects = |dir: &TempDir| {
         let output = resume(dir.path());
@@ -1765,7 +1777,7 @@ fn a_set_that_the_dutys_own_trees_show_to_be_behind_is_refused_with_each_file_na
     lay_at(
         &place,
         "assignments/ada/form-1.md",
-        &assignment_instruction(&request, "ada", 1),
+        &assignment_instruction(&request, "ada", 1, &terms),
     );
     lay_at(&place, "assignments/kai/form-2.md", "- authority: 9\n");
     lay_at(
@@ -1777,7 +1789,11 @@ fn a_set_that_the_dutys_own_trees_show_to_be_behind_is_refused_with_each_file_na
     connects(&dir);
 
     let kai = "assignments/kai/form-1.md";
-    lay_at(&place, kai, &assignment_instruction(&request, "kai", 2));
+    lay_at(
+        &place,
+        kai,
+        &assignment_instruction(&request, "kai", 2, &terms),
+    );
     lay_at(&place, second, &install(2));
     let transferred = [line(kai, "2, for the holder kai"), line(second, "2")];
     refused(
