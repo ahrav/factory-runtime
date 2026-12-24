@@ -2315,3 +2315,19 @@ fn a_description_that_no_store_takes_is_refused_ahead_of_its_publication() {
     host.ship("echo release two \"$@\"");
     assert!(host.pass().contains("runs release 2, the newest"));
 }
+
+#[test]
+fn the_self_test_takes_no_directory_that_stands() {
+    let host = Host::new();
+    let kept = host.dir.join("ledger/rows");
+    fs::create_dir(host.dir.join("ledger")).unwrap();
+    fs::write(&kept, "1").unwrap();
+    let test = |place: &str| {
+        let words = ["self-test", &host.path(place)];
+        host.command().args(words).output().unwrap()
+    };
+    assert!(!test("ledger").status.success());
+    assert_eq!(fs::read_to_string(&kept).unwrap(), "1");
+    assert!(test("fresh").status.success());
+    assert!(!host.dir.join("fresh").exists());
+}

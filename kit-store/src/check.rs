@@ -95,11 +95,12 @@ fn expect(ok: bool, what: &str) -> Res<()> {
     ok.then_some(()).ok_or_else(|| format!("self-test: {what}"))
 }
 
-/// Takes a made campaign through the whole cycle in the empty directory DIR, with no unit: a first
+/// Takes a made campaign through the whole cycle in the new directory DIR, with no unit: a first
 /// release, a start from it, a broken release that changes nothing, its successor, a cleanup and the
 /// removal. With OTHER, each start and each pass is that program's, and this one judges the records.
 pub fn self_test(dir: &Path, other: Option<&Path>) -> Res<()> {
-    files::directory(dir)?;
+    // The test deletes the directory at its end, so one that stands is refused.
+    fs::create_dir(dir).at(dir.display())?;
     let dir = &fs::canonicalize(dir).at(dir.display())?;
     let me = fs::canonicalize("/proc/self/exe").at("the running program")?;
     let key = dir.join("key");
