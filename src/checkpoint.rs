@@ -560,6 +560,16 @@ pub fn staging(to: &Path) -> Result<PathBuf, String> {
     Ok(to.with_file_name(staged))
 }
 
+/// Whether `name` has the form of the names that [`staging`] gives.
+fn stages(name: &OsStr) -> bool {
+    let name = name.to_string_lossy();
+    let suffix = name
+        .strip_prefix('.')
+        .and_then(|n| n.rsplit_once(".export-"));
+    let number = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
+    suffix.is_some_and(|(_, n)| n.split('-').count() == 3 && n.split('-').all(number))
+}
+
 /// The first bytes of `name`, `room` at most; of a UTF-8 name whole characters alone.
 pub fn cut(name: &OsStr, room: usize) -> &OsStr {
     let text = name.to_str();
@@ -623,7 +633,9 @@ fn apart(request: &Request, at: &Path, path: &Path, stood: bool) -> Result<(), S
 /// order. It binds the parents of `to` and `staging` once, at its entry, as they resolve then, each
 /// last name joined as given: no callback that enters another directory or changes a link moves a
 /// later step. It does not hold against a directory, or a name in it, being renamed or replaced
-/// between two steps. It refuses a `staging` that is no other name beside `to`, and a `to` that
+/// between two steps. It refuses a `to` that lies in a directory of a [`staging`] name, since the
+/// export that staged there removes it with all it holds where it fails. It refuses a `staging` that
+/// is no other name beside `to`, and a `to` that
 /// stands, whatever it
 /// is, and leaves it as it is. It takes the record by `read`, reads it in, and refuses it outside a
 /// safe pause by [`record::safe_pause`], with the open item or entry named, and a `to` or a
@@ -655,6 +667,15 @@ pub async fn export(
     let (to, staging) = (&resolved(to)?, &resolved(staging)?);
     let stood = to.parent().is_some_and(Path::exists);
     let (at, staged) = (&bound(to, stood)?, &bound(staging, stood)?);
+    let mut above = at.ancestors().skip(1).filter_map(Path::file_name);
+    if let Some(name) = above.find(|name| stages(name)) {
+        let problem = format!(
+            "it lies in {}, an export's staging directory, which that export renames or removes; \
+             choose another directory",
+            name.display()
+        );
+        return Err(fault(to, problem));
+    }
     // One directory holds both, so the one sync behind the rename keeps both names.
     if staged == at || staged.parent() != at.parent() || staging.file_name().is_none() {
         let problem = "expected the staging directory under another name beside the destination";

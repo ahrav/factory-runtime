@@ -1249,7 +1249,7 @@ names and the manifest in a new directory beside `--to`, which one rename puts i
 ends at status 0 with one line that names `--to`. Outside a safe pause,
 where `--to` stands or the directory above it does not, where `--to` is the request's result or
 lies in `assignments`, `runs` or `holds` beside it, told by their resolved paths as for `record`,
-where a file the record names does not
+where `--to` lies in the staging directory of another export, told by its name, where a file the record names does not
 read, where the read-out leaves entries out under its cap, since a checkpoint needs the whole
 record, or where the two read-outs differ, with the first place where they do named,
 it ends at status 1 with one line and leaves nothing new at `--to`. It changes nothing in the
