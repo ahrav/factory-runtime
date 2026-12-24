@@ -98,7 +98,9 @@ for pair in "earlier later" "later earlier"; do
         [ -e "$trace.$kind.read-out" ] || continue
         "$scratch/$wrote.walk" write "$trace.again" "$line" >/dev/null || exit 2
         echo "-- the read-outs behind line $line: the $wrote build's (-), the $replays build's (+)"
-        diff -U 2 "$trace.again.read-out" "$trace.$kind.read-out" | tail -n +3 || true
+        # Status 1 of diff is the difference shown; any other is a failure.
+        { diff -U 2 "$trace.again.read-out" "$trace.$kind.read-out" || [ $? -eq 1 ]; } |
+            tail -n +3
     done <"$trace.differences"
 done
 exit $status
