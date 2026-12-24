@@ -1337,6 +1337,24 @@ fn the_walk_gives_the_kept_digest() {
     );
 }
 
+/// The command of a timer, by rows by hand: the duty's, due 2 seconds behind the acceptance, ahead
+/// of that moment, at it and behind it. Rejects a model that starts a timer whose due moment has
+/// come, for which the driver's `begin` starts nothing; no task of the walk names one.
+#[test]
+fn a_timer_whose_due_moment_has_come_starts_nothing() {
+    let timer = Open::Timer {
+        deadline: record::Deadline::Duty,
+        due: moment(2000),
+    };
+    let record = Node::accepted(true).record;
+    let given = |at| command(&record, &timer, at);
+    assert_eq!(given(1999), ("timer Duty for 1ms".to_owned(), true));
+    for at in [2000, 2001] {
+        let nothing = "nothing at its bound for Timer Duty +2000ms".to_owned();
+        assert_eq!(given(at), (nothing, false));
+    }
+}
+
 /// The form of a kept line, by rows by hand. Rejects a reader that takes a kind it does not
 /// know, a kind twice, two kinds in the other order, `none` beside a kind, no word at all, a
 /// second line or a digest of another length or in upper case.

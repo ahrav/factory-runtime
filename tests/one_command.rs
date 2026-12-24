@@ -293,6 +293,7 @@ case "$name $*" in
 "two_builds.sh "*)
     # The script of the two walks: what the stage named to it by environment, and in a case walk-N
     # its status N behind two lines on the error stream, the cause last.
+    echo "the walk's report"
     echo "the walk's $WALK_HOLD, $WALK_SCRATCH, $WALK_TARGET, $CARGO_BUILD_TARGET, ${WALK_SOURCE:-no source}" \
         >>"$STAND_IN_WORLD/calls"
     ! PATH=${PATH#*:} flock -n "$FACTORY_RUNTIME_CACHE/replay.lock" true ||
@@ -1110,7 +1111,7 @@ fn lay(world: &mut World, case: &str) {
             fs::create_dir(&world.archive).expect("a directory at the cache's entry");
         }
         "dot-git" => fs::create_dir(world.dir.join("tree/.git")).expect("a .git"),
-        "hostless" | "walk-1" | "walk-2" => {
+        "hostless" | "walk-1" | "walk-2" | "walk-137" => {
             let commits = format!("HEAD^1 {FIRST_PARENT}\n");
             fs::write(world.dir.join("commits"), commits).expect("the commits");
         }
@@ -1785,10 +1786,18 @@ fn each_failing_step_ends_above_0_with_its_line_last_and_leaves_nothing() {
         ("hostless", 1, "the compiler names no host in the output of rustc -vV", false, 1),
         ("walk-1", 1, "the walks of the two builds were refused, as the lines above say", false, 3),
         ("walk-2", 1, "the walk of two builds failed: the cause", false, 3),
+        ("walk-137", 1, "the walk of two builds failed: the cause", false, 3),
     ];
     for (case, status, line, started, cached) in cases {
         let run = run(case, false);
         ends_on(case, &run, status, line, started, cached);
+        // The script's report, a refusal's lines among it, reaches the command's reader.
+        let report = if case.starts_with("walk-") {
+            "the walk's report\n"
+        } else {
+            ""
+        };
+        assert!(run.stdout.ends_with(report), "{case}: {}", run.stdout);
         // The tracer's step comes ahead of every build.
         let tracer = ["absent", "older", "refused"].contains(&case);
         let built = run.calls.contains("cargo ");
