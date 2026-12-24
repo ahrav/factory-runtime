@@ -950,7 +950,7 @@ require the key, and the local stack does not set it. A record reads out however
 keeps. Where its
 answer, the record as one JSON string, would hold more than 1,048,576 bytes, as behind many
 hundreds of transfers, each of which adds an entry to three of the record's lists, or behind
-answers in long names, the lists `versions`, `instructions`, `answers` and `actions` leave out
+many thousand answers, the lists `versions`, `instructions`, `answers` and `actions` leave out
 their oldest entries, from the list that holds the most bytes first, and the member `left_out`
 names how many each of them left out; every other member is whole. A worker of a build ahead of
 that change refuses such a read, or returns the whole answer, and a record whose other members
