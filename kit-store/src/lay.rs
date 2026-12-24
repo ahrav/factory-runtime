@@ -798,17 +798,39 @@ pub fn carry(
             both.push(path.clone());
         }
     }
+    let mut joined: BTreeSet<_> = new.keys().map(String::as_str).collect();
+    for (path, entry) in &mine {
+        match entry {
+            None => joined.remove(path.as_str()),
+            Some(_) => joined.insert(path),
+        };
+    }
+    // One of the two has a file where the other has files below that name.
+    let above = joined
+        .iter()
+        .flat_map(|path| Path::new(path).ancestors().skip(1));
+    let files = above
+        .filter_map(Path::to_str)
+        .filter(|name| joined.contains(name));
+    both.extend(files.map(str::to_owned));
+    both.sort();
+    both.dedup();
     if !both.is_empty() {
         return Ok(Err(both));
     }
     if mine.is_empty() {
         return Ok(Ok(false));
     }
+    // What the campaign removed goes first, and a file can then take the place of the directory it was in.
+    mine.sort_by_key(|(_, entry)| entry.is_some());
     for (path, entry) in mine {
         let to = tree.join(path);
         match entry {
             None => files::remove(&to)?,
             Some(Entry(_, program)) => {
+                if to.is_dir() {
+                    vacant(CWD, &to, true).at(path)?;
+                }
                 files::directory(to.parent().unwrap_or(tree))?;
                 let bytes = fs::read(now.join(path)).at(path)?;
                 files::write(&to, &bytes, if *program { 0o755 } else { 0o644 })?;

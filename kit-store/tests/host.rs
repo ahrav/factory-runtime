@@ -3207,3 +3207,40 @@ fn no_tree_of_a_join_with_links_goes_ahead_of_its_time() {
     host.pass();
     assert_eq!(host.releases(), 3);
 }
+
+#[test]
+fn a_campaigns_file_in_the_place_of_a_directory_enters_the_next_release_or_stops_it_by_name() {
+    let whole = Whole::new();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.ship(&[lead, tick, ("config/default", "1")]);
+    whole.host.pass();
+    // Two revisions, since a file takes the place of a directory only once no file is in it.
+    let revise = |n: u32, files: &[(&str, &str)]| {
+        let tree = whole.host.dir.join(format!("revision-{n}"));
+        script(&tree.join(".kit/checks/reads"), "exit 0");
+        script(&tree.join("ops/tick"), TICK);
+        for (path, body) in files {
+            fs::write(tree.join(path), body).unwrap();
+        }
+        let words = ["revise", "whole", "camp", tree.to_str().unwrap()];
+        whole.host.top(&words, 0);
+        whole.host.pass()
+    };
+    revise(1, &[lead]);
+    let said = revise(2, &[lead, ("config", "mine")]);
+    assert!(said.contains("own revision 2"), "{said}");
+    assert_eq!(whole.read("config"), "mine");
+    whole.ship(&[lead, tick, ("config/default", "1"), ("a", "2")]);
+    let said = whole.host.pass();
+    assert!(
+        said.contains("holds release 2 in this campaign's own revision 1"),
+        "{said}"
+    );
+    assert_eq!([whole.read("config"), whole.read("a")], ["mine", "2"]);
+    // The release brings a file of its own below that name.
+    whole.ship(&[lead, tick, ("config/default", "1"), ("config/more", "3")]);
+    let said = whole.host.pass();
+    assert!(said.contains("Release 3 waits"), "{said}");
+    assert!(said.contains("and both changed config\n"), "{said}");
+    assert_eq!(whole.read("config"), "mine");
+}

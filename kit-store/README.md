@@ -111,7 +111,8 @@ store joins them path by path: a file that the campaign changed and the release 
 campaign's, and every other file is the release's. It compares with the earlier revision that the release
 names, or, where it names none, with the release that the revision is of. The joined tree is the campaign's
 own first revision of the new release, and it passes the same checks as any other. Where both changed one
-file, the release waits, and `status` names the file. A file in `renewed` is written anew in place of that.
+file, or one has a file where the other has a directory, the release waits, and `status` names the file. A
+file in `renewed` is written anew in place of that.
 
 For a kit that `tree` lays, the store tests the plain error alone: where a file of the release is as it
 was ahead of the campaign's change, no file is laid and `status` names it. It cannot judge a joined text. A
