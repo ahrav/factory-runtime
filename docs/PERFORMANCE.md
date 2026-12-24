@@ -105,7 +105,7 @@ or sets another.
   offers on arm64 and amd64. A file's change time is the kernel's coarse clock, which moves by whole
   ticks alone and so stands under two ticks ahead of the clock itself. The run's work directory
   stands on a file system whose change times hold that clock; on one that rounds them further a
-  recovery can be refused, and no figure is wrong.
+  recovery can be refused, and a recovery's time can read too small by up to the rounding.
 - The kill's bound: 1 ms, on the monotonic clock, between the readings of the clocks on either
   side of the recovery's kill.
 - The meter's bound: 50 ms, the most that the first reading of a window's CPU time takes, and the
