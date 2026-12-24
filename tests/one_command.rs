@@ -145,10 +145,12 @@ on_the_stack() {
 case "$name $*" in
 "rustc --version")
     # The pin's channel, and in the case compiler another build of it; in the case two-lines an
-    # empty second line stands behind it, in the one write.
+    # empty second line stands behind it, in the one write, and in the case unended no line feed
+    # ends its one line.
     [ "$STAND_IN_CASE" != compiler ] || build=" 2"
     [ "$STAND_IN_CASE" != two-lines ] || second=$'\n'
-    echo "rustc $(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml) (stand-in${build-})${second-}"
+    [ "$STAND_IN_CASE" != unended ] || unended=-n
+    echo ${unended-} "rustc $(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml) (stand-in${build-})${second-}"
     ;;
 "rustc -vV")
     # The long version as rustc prints it; in the case hostless it names no host.
@@ -1186,7 +1188,7 @@ fn lay(world: &mut World, case: &str) {
             fs::create_dir(&world.archive).expect("a directory at the cache's entry");
         }
         "dot-git" => fs::create_dir(world.dir.join("tree/.git")).expect("a .git"),
-        "hostless" | "two-lines" | "built-other" | "failing-built" | "link-built"
+        "hostless" | "two-lines" | "unended" | "built-other" | "failing-built" | "link-built"
         | "plain-built" | "lookup" | "attributes" | "attributes-link" | "attributes-linked" => {
             let commits = format!("HEAD^1 {FIRST_PARENT}\nHEAD {OTHER}\n");
             fs::write(world.dir.join("commits"), commits).expect("the commits");
@@ -1972,6 +1974,7 @@ fn each_failing_step_ends_above_0_with_its_line_last_and_leaves_nothing() {
         ("host-debug-link", 1, "/cache/replay/target/HOST/debug is a symbolic link or no plain directory; it is left as it stands", false, 3),
         ("hostless", 1, "the compiler names no host in the output of rustc -vV", false, 1),
         ("two-lines", 1, "the compiler's version is not one line in the output of rustc --version", false, 1),
+        ("unended", 1, "the compiler's version is not one line in the output of rustc --version", false, 1),
         ("built-other", 1, "failed: its program does not print that commit as its version and end at 0", false, 3),
         ("failing-built", 1, "failed: its program does not print that commit as its version and end at 0", false, 3),
         ("link-built", 1, "failed: its program factory-runtime was not built", false, 3),
