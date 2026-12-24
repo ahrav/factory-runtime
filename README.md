@@ -893,8 +893,8 @@ instruction of a version that a transfer or the handoff took, the laying puts a 
 of the former holder's own instruction: it names the request and that version, holds no answer
 command and points to the record; any other file there stays as it is. A workflow
 task reads, in this order, the request's deadline and a handoff that is due, both by the task's
-time, then its answers, its transfers, and last the ends of what the update waits for; an end of
-something the record no longer names counts for nothing.
+time, then its answers, its transfers, a cancel request, and last the ends of what the update waits
+for; an end of something the record no longer names counts for nothing.
 
 ### The refusal at the target
 
@@ -1164,10 +1164,11 @@ but `open` the order of its table in part 11:
   no file laid by the task that listed it;
   such a laying, left to run, can still write its file. A laying that ends behind the task
   that stopped naming it, the task of an answer that counted, of the handoff, of a transfer,
-  of the request's deadline or of a read that ended the duty while the assignment was open
-  again, as behind a transfer over an open application, is left to run and its end stands
-  in no entry; one that ends in that task is listed, and where that task read the deadline
-  that bounds the laying's tries, it lists the laying as `failed`, as it does a laying whose
+  of the request's deadline, of a cancel request or of a read that ended the duty while the
+  assignment was open again, as behind a transfer over an open application, is left to run and its
+  end stands in no entry; one that ends in that task is listed, and where that task read the
+  deadline that bounds the laying's tries, or a cancel request, it lists the laying as `failed`, as
+  it does a laying whose
   tries the engine ended ahead of that task, with the last try's error. The record tells
   a task by its time, so it reads two tasks at one moment as one (part 11 of the contract).
 - `answers`: each answer the update read, less the oldest that `left_out` counts: for one in a

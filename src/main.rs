@@ -1411,7 +1411,8 @@ async fn answer(id: &str, name: &str, authority: Option<u64>) -> Result<ExitCode
             "request {id}: the server took the answer of {name}, which is not yet that it counts: \
              it counts only where {name} is the duty's present holder at {at} and its assignment is \
              open when a worker's task reads it, and then starts an application unless a transfer \
-             that the same task reads behind it takes the duty first; behind that task, \
+             that the same task reads behind it takes the duty first or that task holds a cancel \
+             request; behind that task, \
              `factory-runtime record --request {id} --out -` shows it under `answers`, counted or \
              refused with its reason, and the result's answered_by names whose answer counted last"
         ),

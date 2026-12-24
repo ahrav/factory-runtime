@@ -192,14 +192,16 @@ change of the engine's names scheduled fails each attempt that a later build's w
 of the activity's
 own code, so that worker prints no line of it. The engine tries it again until the deadline that
 bounds it, and there the update goes on as behind any laying with no file: the duty's deadline hands
-the duty to the successor, and the request's fails the update. A laying that v0.1.0 or another
+the duty to the successor, and the request's, or a cancel request taken as it, fails the update.
+A laying that v0.1.0 or another
 build ahead of that change scheduled stands on the other task queue, where no worker of a build
 with the notice takes it: its update waits, with no failed task, until a worker of its own group
 runs again, as this section says of the engine's names above. The other way an earlier build's
 worker takes a later build's laying, passes over what it does not know, and lays its own words with
 no notice; where the later build had laid its own words there already and the laying had not ended,
 the earlier build's worker refuses that file and the update fails at its open stage. The two-build
-stage below shows none of this, since no laying is open at its crossing.
+stage below shows none of this, since no laying is open at its crossing; the row of issue 156 in
+[REPLAY-BREAKS.md](REPLAY-BREAKS.md) states it.
 
 A resume does not carry such a laying across: it stands at no safe pause, so `export` and `resume`
 refuse its duty with the laying named, or with `left_out` named where the read-out left entries out

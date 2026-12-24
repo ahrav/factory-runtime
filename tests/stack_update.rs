@@ -858,7 +858,8 @@ async fn the_whole_run_completes_behind_the_owners_one_answer() {
                 that it counts: it counts only where ada is the duty's present holder at the first \
                 version that it held and its assignment is open when a worker's task reads it, and \
                 then starts an application unless a transfer that the same task reads behind it \
-                takes the duty first; behind that task, `factory-runtime record --request \
+                takes the duty first or that task holds a cancel request; behind that task, \
+                `factory-runtime record --request \
                 dashboard-update-1 --out -` shows it under `answers`, counted or refused with its \
                 reason, and the result's answered_by names whose answer counted last\n";
     assert_eq!(case.out("answer-ada"), took);
