@@ -135,10 +135,12 @@ worker of an earlier build takes no lock of `holds`, so the fence that keeps a l
 later request's hold stands for a directory once every worker that uses it runs this build. An
 instruction that one of the two builds laid is another entry to the other, so a duty moved back to
 a name that held it under the other build fails at `assignment`, or at `application` where one had
-started. So it is between a build with a
-former holder's notice (part 4 of [the contract's document](contract/v0.md)) and one ahead of it,
-either way; and a duty that moves on from a name whose instruction the other build laid leaves that
+started; and a duty that moves on from a name whose instruction the other build laid leaves that
 file as it is, with its command that answers and no notice, and the record refuses that answer.
+Between a build with a former holder's notice
+(part 4 of [the contract's document](contract/v0.md)) and a build of `main` ahead of it whose
+instruction has the item `- result: `, both hold one way alone, for the earlier build's worker over
+the later build's file: the later build takes the earlier one's instruction for its own.
 
 Between those two builds the input of a laying differs, and that change stops no history from
 replaying, in either direction, since a replay compares an activity by its id and its type and reads

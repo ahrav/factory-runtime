@@ -52,7 +52,8 @@ impl Own {
 const MOVED_TO: &str = "- moved to version: ";
 
 /// What `bytes`, a file at the path of `name`'s instruction, are of this request's own: exactly
-/// the text of `name`'s instruction, in either form, or of its notice at the version that the file
+/// the text of `name`'s instruction, in either form of [`assignment_instruction`] or in either
+/// wording of [`earlier_assignment`], or of its notice at the version that the file
 /// states, or none. It is the one judgment of a standing file's bytes. It says nothing of what may
 /// replace them. `terms` are those of any laying of the update: the acceptance and the successor.
 pub fn own_file(request: &Request, name: &str, terms: &Terms, bytes: &[u8]) -> Option<Own> {
@@ -69,10 +70,29 @@ pub fn own_file(request: &Request, name: &str, terms: &Terms, bytes: &[u8]) -> O
             };
             assignment_instruction(request, name, version, &form) == text
         });
-        return own.then_some(Own::Instruction(version));
+        let earlier = ["the update", "the dashboard update"]
+            .into_iter()
+            .any(|owned| earlier_assignment(request, name, version, owned) == text);
+        return (own || earlier).then_some(Own::Instruction(version));
     }
     let version = stated(MOVED_TO)?;
     (moved_notice(request, name, version, terms) == text).then_some(Own::Notice(version))
+}
+
+/// The instruction of `name` as builds of `main` ahead of this text laid it, `owned` being "the
+/// update" as at `2c316bbdd73d1a7ce9db05788886c29b60fdab47` or "the dashboard update" as at
+/// `3f76aac0da333d472a51c8ce2aa794cdf1bced16`. It is frozen: its bytes are those commits', and no
+/// later change of the words of [`assignment_instruction`] touches it.
+fn earlier_assignment(request: &Request, name: &str, version: u64, owned: &str) -> String {
+    format!(
+        "# Assignment\n\nYou own {owned} of request {id}. Answer once you take the duty; the \
+         update goes on behind your answer.\n\n- request: {id}\n- change: {change}\n\
+         - authority: {version}\n- result: {result}\n\nThe answer:\n\n    factory-runtime answer \
+         --request {id} --as {name} --authority {version}\n",
+        id = request.id(),
+        change = request.change(),
+        result = request.result().display(),
+    )
 }
 
 /// The notice that takes the place of `name`'s instruction once the instruction of `version`,

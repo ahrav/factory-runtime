@@ -27,10 +27,16 @@ deadline binds the holder, and the former holder. It is a declared break: no pat
 form. The change stops no history from replaying, in either direction, since a replay reads no
 activity's input; a laying of an
 earlier build that is open at the crossing fails each attempt on a later build's worker
-(`docs/UPGRADING.md`). A limit goes with it: a file that an earlier build laid is not the laying's
-own, so a duty that returns to that holder fails at `assignment`, or at `application` where one had
-started, and one that leaves it leaves no
-notice.
+(`docs/UPGRADING.md`).
+
+`own_file` also takes for the name's instruction, by its exact bytes, the two texts that `main` laid
+ahead of this one: that of `2c316bbdd73d1a7ce9db05788886c29b60fdab47`, and that of
+`3f76aac0da333d472a51c8ce2aa794cdf1bced16`, just ahead of the names' change, which says "the
+dashboard update". One frozen renderer holds both. A duty that is resumed from a checkpoint can meet
+a file of either. Recognition is no leave to replace: the laying and the notice treat such a file as
+they treat this build's own at its version. A limit stays: v0.1.0's text names no result, so its
+file is not the laying's own; a duty that returns to that holder fails at `assignment`, or at
+`application` where one had started, and one that leaves it leaves no notice.
 
 **Reason:** holders who read the file alone could not tell what they were asked for, until when,
 or whether an answer that the server took had counted, and read "answer once you take the duty" two
@@ -44,5 +50,5 @@ duty that the handoff exists to save.
 
 **What would change it:** holders that take their duty from the record and need no file; a release
 that promises to carry open updates across builds, which asks a reader of the earlier input and of
-the earlier texts; or a laying that is shown to run on behind a handoff often enough to put a
+v0.1.0's text; or a laying that is shown to run on behind a handoff often enough to put a
 command back behind its notice.

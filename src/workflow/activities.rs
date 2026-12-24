@@ -2324,6 +2324,58 @@ mod tests {
         }
     }
 
+    /// What [`own_file`] says of `ada`'s file with the bytes `change` makes of an earlier build's
+    /// instruction of version 2, for "the update" and for "the dashboard update". The text is
+    /// written here by hand from `2c316bbdd73d1a7ce9db05788886c29b60fdab47` and
+    /// `3f76aac0da333d472a51c8ce2aa794cdf1bced16`.
+    fn of_earlier_builds(tag: &str, change: fn(String) -> String) -> [Option<Own>; 2] {
+        let dir = hold_dir(tag);
+        let request = request_in(&dir, "result.json");
+        let result = fs::canonicalize(&dir).unwrap().join("result.json");
+        fs::remove_dir_all(&dir).unwrap();
+        ["the update", "the dashboard update"].map(|owned| {
+            let text = format!(
+                "# Assignment\n\n\
+                 You own {owned} of request update-7. Answer once you take the duty; the update \
+                 goes on behind your answer.\n\n\
+                 - request: update-7\n\
+                 - change: Add a row\n\
+                 - authority: 2\n\
+                 - result: {}\n\n\
+                 The answer:\n\n    \
+                 factory-runtime answer --request update-7 --as ada --authority 2\n",
+                result.display()
+            );
+            own_file(&request, "ada", &terms(None), change(text).as_bytes())
+        })
+    }
+
+    /// An instruction that an earlier build of `main` laid, in either wording, is the request's own
+    /// instruction at the version it states. Rejects a judgment that knows the present words alone,
+    /// and one that knows one of the two wordings.
+    #[test]
+    fn an_earlier_builds_instruction_is_the_requests_own_at_its_version() {
+        let own = Some(Own::Instruction(2));
+        assert_eq!(of_earlier_builds("earlier", |text| text), [own, own]);
+    }
+
+    /// The same file with its last byte gone, with one byte more, or with one byte of its words
+    /// changed is not the request's own, where the whole file is. Rejects a judgment that reads an
+    /// earlier build's file by its items or its version and not by its bytes.
+    #[test]
+    fn an_earlier_builds_instruction_with_one_byte_changed_is_not_the_requests_own() {
+        let own = Some(Own::Instruction(2));
+        assert_eq!(of_earlier_builds("earlier-whole", |text| text), [own, own]);
+        let changes: [fn(String) -> String; 3] = [
+            |text| text[..text.len() - 1].to_owned(),
+            |text| text + "\n",
+            |text| text.replacen("Answer once", "answer once", 1),
+        ];
+        for change in changes {
+            assert_eq!(of_earlier_builds("earlier-byte", change), [None, None]);
+        }
+    }
+
     /// The laying's look for an earlier instruction reads a standing file no further than the
     /// writer's own check of it does: a sparse file of 1 TiB whose head is this request's own
     /// instruction of a lower version ends the laying inside 10 seconds with the file named as
