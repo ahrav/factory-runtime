@@ -60,7 +60,7 @@ is_id "$commit" || why "the commit is its full id of 40 lower-case hex digits, a
 held() { git show-ref --verify --hash "$1" 2>/dev/null; }
 # By git's rules a tag or a local branch of a short name would stand for the branch as fetched.
 case $ref in refs/*) ;; *) ref=refs/remotes/$ref ;; esac
-view=$(held "$ref") && view=$(git rev-parse --verify --quiet "$view^{commit}" 2>/dev/null) ||
+looked=$(held "$ref") && view=$(git rev-parse --verify --quiet "$looked^{commit}" 2>/dev/null) ||
     why "no commit stands at $ref in this directory's repository"
 # A shallow clone's history ends at the commits that were fetched, and the commit at its end would
 # read as the landing of each file that an earlier one changed. Git older than 2.15 prints the
@@ -200,9 +200,10 @@ stated_failures() {
 committed "the view, $view" "$view"
 printf '%s\n' "view: $view, the commit at $ref, committed $instant"
 
-# Is this the release I pinned.
-if tagged=$(held "refs/tags/v$version") &&
-    tagged=$(git rev-parse --verify --quiet "$tagged^{tag}^{commit}" 2>/dev/null); then
+# Is this the release I pinned. Where the view is the release's own tag, one look at it serves both.
+tag=refs/tags/v$version
+if { [ "$ref" = "$tag" ] || looked=$(held "$tag"); } &&
+    tagged=$(git rev-parse --verify --quiet "$looked^{tag}^{commit}" 2>/dev/null); then
     if [ "$tagged" = "$commit" ]; then
         echo "release: the tag v$version names the pinned commit $commit"
     else

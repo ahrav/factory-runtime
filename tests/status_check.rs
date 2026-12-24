@@ -180,11 +180,12 @@ impl World {
         printed
     }
 
-    /// Runs the reader's check of the pin and its local checks under `sh`, with a `program` ahead of
-    /// the host's that runs `answer` at each call whose words hold `asked` and is the host's for each
-    /// other, and behind an `answer` that ends no call. Returns its status and its two streams.
-    fn answering(&self, program: &str, asked: &str, answer: &str) -> (Option<i32>, String, String) {
+    /// Runs the reader's check of the pin and its local checks at `view` under `sh`, with a program
+    /// ahead of the host's that runs its answer at each call whose words hold what is asked and is the
+    /// host's for each other, where `double` is the three. Returns its status and its two streams.
+    fn answering(&self, view: &str, double: [&str; 3]) -> (Option<i32>, String, String) {
         use std::os::unix::fs::PermissionsExt;
+        let [program, asked, answer] = double;
         let programs = TempDir::new();
         let file = programs.path().join(program);
         let text = format!(
@@ -197,7 +198,7 @@ impl World {
         let output = command("sh", self.dir.path())
             .env("PATH", format!("{}:{dirs}", programs.path().display()))
             .arg(tree().join("release/status.sh"))
-            .args(["0.1.0", &self.pin, "local checks"])
+            .args(["--ref", view, "0.1.0", &self.pin, "local checks"])
             .output()
             .expect("the shell runs");
         let text = |bytes| String::from_utf8(bytes).expect("the check prints UTF-8");
@@ -872,7 +873,7 @@ fn a_read_that_fails_does_not_read_current() {
         ("git", "is-shallow", "exit", 2, None, shallow),
         ("git", "is-shallow", "echo false; exit 1", 2, None, shallow),
     ] {
-        let (code, printed, said) = world.answering(program, asked, answer);
+        let (code, printed, said) = world.answering("origin/main", [program, asked, answer]);
         let found = (code, printed.lines().last(), said.as_str());
         assert_eq!(found, (Some(status), last, errors), "{program}: {answer}");
     }
@@ -893,7 +894,7 @@ fn a_ref_deleted_behind_its_one_look_is_read_as_it_was_found() {
     world.git(ANYONE, &tag);
     let deletes =
         "git \"$@\"; found=$?; for ref; do :; done; git update-ref -d \"$ref\"; exit $found";
-    let (status, printed, said) = world.answering("git", "show-ref", deletes);
+    let (status, printed, said) = world.answering(main, ["git", "show-ref", deletes]);
     assert_eq!((status, said.as_str()), (Some(0), ""), "{printed}");
     assert!(printed.starts_with(&format!("view: {view}, ")), "{printed}");
     assert_eq!(printed.lines().last(), Some(world.current().as_str()));
@@ -907,6 +908,15 @@ fn a_ref_deleted_behind_its_one_look_is_read_as_it_was_found() {
         ],
     );
     assert_eq!(left, "", "the two refs are deleted");
+    // A view at the release's own tag, where no table stands: its one look serves the tag as well.
+    let world = World::new();
+    let (status, printed, _) = world.answering("refs/tags/v0.1.0", ["git", "show-ref", deletes]);
+    let release = format!(
+        "release: the tag v0.1.0 names the pinned commit {}",
+        world.pin
+    );
+    assert_eq!(printed.lines().nth(1), Some(release.as_str()), "{printed}");
+    assert_eq!(status, Some(1), "{printed}");
 }
 
 /// A clone that lacks one object of its history: the check ends at status 2 at the first instant
