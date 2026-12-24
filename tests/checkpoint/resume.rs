@@ -698,6 +698,25 @@ fn a_resume_whose_installs_all_failed_takes_no_further_version_and_ends_with_no_
     ends_with_no_reply(&resumed(&awaiting(), "10", &course), 2, NO_RETURN);
 }
 
+/// While the read behind a resume's install is owed, the holder's own answer is refused by that
+/// read, and an answer in another name by its name, as of any duty, since that read's statement
+/// does not let it count. Neither counts. Rejects a judge that gives the read's reason ahead of
+/// the name.
+#[test]
+fn an_answer_over_the_read_that_settles_a_resume_is_told_the_read_or_whose_the_duty_is() {
+    let back = (Some(installed(2, returned())), "10.750");
+    let settling = resumed(&awaiting(), "10", &[(None, "10.500"), back]);
+    let owed = "the duty resumes at version 2, and no read has stated the target's change";
+    for (name, reason) in [("ada", owed), ("kai", "the duty is ada's")] {
+        let sent = format!("{{\"name\": \"{name}\"}}");
+        let answer = Event::answer_of(sent.as_bytes());
+        let answered = step(settling.clone(), &(answer, "10.900"));
+        let entry = format!("\"reason\": \"{reason}\"");
+        assert!(answered.read_out().contains(&entry), "{answered:?}");
+        assert_eq!(answered.answered_by(), None, "{name}");
+    }
+}
+
 /// The two ends of a resumed duty with no reply, a refused install and no install returned by the
 /// request's deadline, are exported by the export's own function, and `next` reads each set back
 /// with the end named: over the second it says that the target is read first, and over the first
