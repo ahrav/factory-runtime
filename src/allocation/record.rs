@@ -1589,11 +1589,12 @@ mod tests {
             for (scope, responsibility) in KEYS {
                 let (leads, held) = (1 + self.below(3), 1 + self.below(2));
                 let spare = self.one(&[0, 2, 5]);
+                let ask = self.one(&[2, 5, 3600]);
                 if self.below(4) > 0 {
                     entries.push(format!(
                         r#"{{"scope": "{scope}", "responsibility": "{responsibility}",
                         "leads_at_most": {leads}, "held_at_most": {held}, "spare_seconds": {spare},
-                        "ask_seconds": 3600}}"#
+                        "ask_seconds": {ask}}}"#
                     ));
                 }
             }
@@ -1640,9 +1641,31 @@ mod tests {
         SystemTime::UNIX_EPOCH + Duration::from_secs(1_798_761_600 + seconds)
     }
 
+    /// Whether a task at `at` with `events` reaches the lapse of an unanswered ask of `record` at a
+    /// key that nothing else has it rule: its events are tells of other keys, and the view has no
+    /// mark of the key and none of every key.
+    fn lapses_alone(record: &Record, events: &[Event], at: SystemTime) -> bool {
+        let view = &record.view;
+        let elsewhere =
+            |key: &Key, event: &Event| matches!(event, Event::Tell(d) if view::key_of(d) != *key);
+        let alone = |key: &Key| {
+            !view.dirty.contains(key) && events.iter().all(|event| elsewhere(key, event))
+        };
+        let lapses = |lead: &Lead| {
+            let limit = record
+                .requested()?
+                .limit(&lead.scope, &lead.responsibility)?;
+            let waits = lead.name.is_none() && lead.retired_at.is_none();
+            limit.lapse(lead.laid_at().filter(|_| waits)?)
+        };
+        let mut leads = record.leads();
+        (view.made && !view.all && view.last.is_some_and(|last| last <= at))
+            && leads.any(|lead| lapses(lead).is_some_and(|due| due <= at) && alone(&lead.key()))
+    }
+
     /// What the walk must meet, and whether `record` holds it behind a task, which `fell` says
-    /// stood earlier than the task ahead of it.
-    fn met(record: &Record, fell: bool) -> [(&'static str, bool); 9] {
+    /// stood earlier than the task ahead of it and `lapsed` says ruled a key by [`lapses_alone`].
+    fn met(record: &Record, fell: bool, lapsed: bool) -> [(&'static str, bool); 10] {
         let asked = || record.leads().filter(|l| l.number.is_some());
         let rests = |((scope, responsibility), limit): ((&str, &str), &Limit)| {
             let key = (scope.to_owned(), responsibility.to_owned());
@@ -1684,6 +1707,7 @@ mod tests {
                 record.view.places.keys().any(|key| !ruled.contains(key)),
             ),
             ("a kept end of a spare span", !record.view.spans.is_empty()),
+            ("a lapse with no event of its key", lapsed),
         ]
     }
 
@@ -1696,9 +1720,10 @@ mod tests {
     ///
     /// Rejects a key passed over while the record keeps of it something other than rest; a rule
     /// handed no name of the other keys' duties; a view that keeps a settled move or misses a
-    /// dropped duty's holder; and a key left unruled where its span ends, where another key takes
-    /// or lets go the name of its asked lead, where an event or a change of the limits reaches it,
-    /// and where a task's time falls back. The walk does not reach a lead that a move of
+    /// dropped duty's holder; and a key left unruled where its span ends, where an ask of it lapses
+    /// or its laying stands, where another key takes or lets go the name of its asked lead, where an
+    /// event or a change of the limits reaches it, and where a task's time falls back. The walk does
+    /// not reach a lead that a move of
     /// another key alone keeps from retiring: `a_lead_retires_by_the_names_of_every_key` of
     /// `tests/allocation.rs` states that one. The steps that both sides share are held by the
     /// stated cases of that file.
@@ -1717,11 +1742,12 @@ mod tests {
                 let at = course.time();
                 let events: Vec<Event> =
                     (0..course.below(4)).map(|_| course.event(&whole)).collect();
+                let lapsed = lapses_alone(&record, &events, at);
                 record = task(record, events.clone(), at);
                 whole = whole.task_whole(events, at);
                 assert_eq!(record, whole, "walk {walk}, task {step}");
                 assert_eq!(record.view, anew(&record), "walk {walk}, task {step}");
-                for (what, met) in met(&record, at < last) {
+                for (what, met) in met(&record, at < last, lapsed) {
                     *tasks.entry(what).or_default() += u64::from(met);
                 }
                 assert_eq!(
@@ -1784,8 +1810,8 @@ mod tests {
     /// marks `s/a` by `lin`'s name alone; one under the same holder marks `s/b` alone, and one that
     /// names another holder marks both. A task at the last one's time, a refused answer and the kept
     /// end of a move each rule no key, and the end of an ask's laying that stands rules `s/a`; the
-    /// move is `a-3`'s, which `ada`
-    /// holds above her bound and the rule sends to `lin`. A task 2 seconds earlier than the last one
+    /// move is `a-3`'s, which `ada` holds above her bound and the rule sends to `lin`. A task 2
+    /// seconds earlier than the last one
     /// rules each key with a member, and the task 1 second behind that one rules none. Rejects a
     /// name let go and taken again by each tell of its duty, under which one key's tells have
     /// another key ruled at every task; marks that stand joined to the keys that a change of the
@@ -2002,6 +2028,124 @@ mod tests {
             asked(&record),
             [(owned(a), 1, retired), (owned(c), 2, retired)]
         );
+    }
+
+    /// An ask's laying that stands and its lapse each rule its key, by hand. Under `ask_seconds` 10,
+    /// `ada` holds two duties at `s/a` above her one place, so lead 1 is asked for at 1 second, and
+    /// `kay` holds one at `t/a`; the task at 3 seconds finds no key marked. Each course goes on from
+    /// there with the keys that each task rules. The ask laid at 4 seconds lapses at 14, where lead 1
+    /// retires at a task with no event and at one that brings a tell of `t/a` alone, and a task at 13
+    /// does not rule `s/a`. A change to 5 seconds at 6 retires it at the first task behind 9, and one
+    /// to 20 at 24. A record read back from its carried form behind the laying retires it at 14 too,
+    /// with a task between the two and with none. A spent laying rules no key, then or later. Rejects
+    /// a lapse that wakes no key, or one that wakes it a second early; a laying that stands and marks
+    /// no key, or a spent one that marks it; and a lapse kept by the limits of the laying's task.
+    #[test]
+    fn a_standing_ask_rules_its_key_at_its_laying_and_at_its_lapse() {
+        let [a, _, c, _] = KEYS;
+        let asks = |seconds: u64, expect| match first_limits(&[(a, 2, 1, 600), (c, 2, 1, 600)]) {
+            Event::Change { path, text, .. } => Event::Change {
+                path,
+                text: text.replace("3600", &seconds.to_string()),
+                expect,
+            },
+            other => other,
+        };
+        let end = |ok| Event::Laid {
+            lead: 1,
+            retire: false,
+            ok,
+        };
+        let tell = |number| {
+            let duty = open_duty("c-1", c, "kay", 900);
+            Event::Tell(Summary { number, ..duty })
+        };
+        let duty = |request| Event::Tell(open_duty(request, a, "ada", 900));
+        let start = [
+            (
+                1,
+                vec![asks(10, 0), duty("a-1"), duty("a-2"), tell(1)],
+                vec![a, c],
+            ),
+            (2, vec![], vec![a, c]),
+            (3, vec![], vec![]),
+        ];
+        let stands = (4, vec![end(true)], vec![a]);
+        let quiet = |seconds| (seconds, vec![], vec![]);
+        let lapse = |seconds| (seconds, vec![], vec![a]);
+        // Each course with the second ahead of whose task the record is read back, and whether its
+        // last task retires lead 1.
+        for (course, back, retires) in [
+            (vec![stands.clone(), quiet(13), lapse(14)], None, true),
+            (
+                vec![
+                    stands.clone(),
+                    (13, vec![tell(2)], vec![c]),
+                    (14, vec![tell(3)], vec![a, c]),
+                ],
+                None,
+                true,
+            ),
+            (
+                vec![
+                    stands.clone(),
+                    (6, vec![asks(5, 1)], vec![a, c]),
+                    quiet(8),
+                    lapse(11),
+                ],
+                None,
+                true,
+            ),
+            (
+                vec![
+                    stands.clone(),
+                    (6, vec![asks(20, 1)], vec![a, c]),
+                    quiet(14),
+                    quiet(23),
+                    lapse(24),
+                ],
+                None,
+                true,
+            ),
+            (
+                vec![
+                    stands.clone(),
+                    (5, vec![], vec![a, c]),
+                    quiet(13),
+                    lapse(14),
+                ],
+                Some(5),
+                true,
+            ),
+            (
+                vec![stands.clone(), (14, vec![], vec![a, c])],
+                Some(14),
+                true,
+            ),
+            (
+                vec![(4, vec![end(false)], vec![]), quiet(14), quiet(599)],
+                None,
+                false,
+            ),
+        ] {
+            let (mut record, mut whole) = (Record::default(), Record::default());
+            let mut last = 0;
+            for (seconds, events, ruled) in start.iter().cloned().chain(course.clone()) {
+                if back == Some(seconds) {
+                    let text = record.carry().to_string();
+                    record = Record::carried(text.as_bytes()).expect("the carried form reads");
+                }
+                RULED.take();
+                record = both(record, &mut whole, events, seconds);
+                let keys = RULED.take();
+                let keys: Vec<_> = keys.iter().map(spelled).collect();
+                assert_eq!(keys, ruled, "at {seconds} of {course:?}");
+                last = seconds;
+            }
+            let lead = record.leads().find(|l| l.number == Some(1));
+            let retired = lead.expect("lead 1 stands").retired_at;
+            assert_eq!(retired, retires.then(|| moment(last)), "{course:?}");
+        }
     }
 
     /// An answer in the task that reaches a duty's `closes_by` is judged behind that deadline. At
