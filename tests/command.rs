@@ -90,11 +90,11 @@ the update, and refuses outside one, as while the update waits for its next run 
 failed.
 next: reads the checkpoint directory --from names with no server and prints the next safe
 action at --at, a time of the form YYYY-MM-DDTHH:MM:SS.mmmZ, the present moment by default.
-allocate: sends the limits' file <f> as a change of the namespace's allocation that expects its
+allocate: sends the limits' file <f> as a change of the namespace's allocation where it stands at
 version <n>, and ends at 0 where the allocation stands at n+1 with the file's limits, at 3
 where it still stands at n, no connection came or no value came in 15 seconds, and at 1 where
 it stands at another version, at n+1 with other limits, or has ended, and where the server holds
-no such namespace.
+no such namespace or the engine takes no further signal of the allocation.
 allocation: writes the allocation's read-out, and waits up to 15 seconds for one.
 updates: prints one JSON line for each open update of the namespace, or for each whose id begins
 with <text>, and then a last line with their count, without which the lines are a part of them. It
@@ -1263,5 +1263,24 @@ fn an_answer_a_transfer_and_a_record_of_the_allocation_s_id_are_refused_by_id() 
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(1), "{form}: {stderr}");
         assert!(stderr.contains(words), "{form}: {stderr}");
+    }
+}
+
+/// `record` and `allocation` refuse an `--out` of a staging name's form ahead of any connection,
+/// and go on to it with another `.tmp` name. Rejects a refusal of every `.tmp` name.
+#[test]
+fn an_out_that_spells_a_staging_name_is_refused_ahead_of_any_connection() {
+    let (dir, address) = (TempDir::new(), nothing_listens().to_string());
+    let reserved = "a name the runtime reserves for its staging files; no record was written; ";
+    for (name, line) in [("r.71-0.tmp", reserved), ("r.71.tmp", "no connection")] {
+        let out = dir.path().join(name).display().to_string();
+        for form in ["record --request an-id --out", "allocation --out"] {
+            let args = form.split(' ').chain([&*out]).collect::<Vec<_>>();
+            let output = run_at(&address, &args);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(1), "{form}: {stderr}");
+            assert!(stderr.contains(line), "{form}: {stderr}");
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0, "{form}");
+        }
     }
 }

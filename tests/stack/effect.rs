@@ -348,7 +348,7 @@ const BEATS_WITHIN: Duration = Duration::from_secs(2);
 /// The moments at which the server recorded a heartbeat of an application of the update `id`,
 /// each once and in order, read from the update's pending activities while `request` runs.
 async fn heartbeats(case: &Case, id: &str, request: &mut Process) -> Vec<Duration> {
-    let handle = case.client.get_workflow_handle::<DashboardUpdate>(id);
+    let handle = case.client.get_workflow_handle::<TargetUpdate>(id);
     let apply = ActivityDefinition::name(&Activities::apply);
     let mut beats: Vec<Duration> = Vec::new();
     while request.child.try_wait().expect("look at request").is_none() {

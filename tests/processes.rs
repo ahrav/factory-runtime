@@ -15,6 +15,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
+use std::sync::{Arc, Barrier};
 use std::time::{Duration, Instant};
 
 /// The dashboard target as the tests lay it down, with a line of another request.
@@ -35,6 +36,18 @@ fn run<S: AsRef<OsStr>>(command: &[S], instruction: &str, dir: &Path) -> Result<
 /// status does not.
 fn runs(pid: &str) -> bool {
     stat_of(pid).is_some_and(|state| !state.starts_with('Z'))
+}
+
+/// Waits 2 seconds at most for the process `pid`, the case's `name`, to end behind a stopped run.
+fn ends(pid: &str, name: &str) {
+    let began = Instant::now();
+    while runs(pid) {
+        assert!(
+            began.elapsed() < Duration::from_secs(2),
+            "the {name} runs behind the stopped run"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 /// A temporary copy of the shipped request, beside a dashboard target written by hand.
@@ -89,8 +102,7 @@ fn words(script: &str) -> Vec<OsString> {
 }
 
 fn stub(dir: &TempDir, name: &str, text: &str) -> PathBuf {
-    let bin = dir.path().join("bin");
-    fs::create_dir_all(&bin).expect("create the stub directory");
+    let bin = dir.programs("bin");
     let path = bin.join(name);
     fs::write(&path, text).expect("write the stub");
     fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("make the stub run");
@@ -293,12 +305,10 @@ fn the_instructions_give_the_request_the_target_and_the_change() {
 
 /// The verifier's instruction asks for no kind of target and no mark that every target leaves
 /// (issue 133): it holds the two ruled sentences whole and ends with its list, and it says
-/// "dashboard" nowhere. The other three instructions are, byte for byte, what `c50101ca`
-/// rendered for the same request, copied from its output, since this change is the verifier's
-/// alone. Rejects the text at that commit, under which
+/// "dashboard" nowhere. The other three instructions are held byte for byte, each with the word
+/// "target" for a target of every kind. Rejects a verifier's text under which
 /// a complete read of a target that marks no line states the change absent, an item added to the
-/// verifier's list, and the word "dashboard" taken out of the assignment or the applier's
-/// instruction with the verifier's.
+/// verifier's list, and an instruction that names one kind of target.
 #[test]
 fn the_verifiers_instruction_fits_a_target_that_marks_no_line_and_the_other_three_stand() {
     let dir = TempDir::new();
@@ -328,14 +338,14 @@ fn the_verifiers_instruction_fits_a_target_that_marks_no_line_and_the_other_thre
     assert!(verify.ends_with(list), "{verify}");
     assert_eq!(
         assignment_instruction(&request, "ada", 1),
-        "# Assignment\n\nYou own the dashboard update of request board-7. Answer once you take \
+        "# Assignment\n\nYou own the update of request board-7. Answer once you take \
          the duty; the update goes on behind your answer.\n\n- request: board-7\n- change: Show \
          the count of builds\n- authority: 1\n- result: /srv/out/result.json\n\nThe answer:\n\n    \
          factory-runtime answer --request board-7 --as ada --authority 1\n"
     );
     assert_eq!(
         applier_instruction(&request, 1),
-        "# Apply the change\n\nApply the change to the dashboard target once. Your own look for \
+        "# Apply the change\n\nApply the change to the target once. Your own look for \
          the change's line, where you make one, is a look at the side of the target you write to. \
          Write as evidence what you changed, or that the target held the change already.\n\n\
          - request: board-7\n- target: /srv/board\n- change: Show the count of builds\n\
@@ -380,43 +390,84 @@ fn the_assignment_gives_the_request_the_change_the_version_and_the_answer_in_its
     }
 }
 
-/// Group 5: the verifier syncs the dashboard's content ahead of its one read of it, with a
-/// stand-in `sync` first on the `PATH`. One that fails ends the verifier above status 0 with no
+/// Group 5: the verifier syncs the dashboard's content, and the directory that holds its name,
+/// ahead of its one read of it, with a stand-in `sync` first on the `PATH` that acts where it is
+/// handed the one or the other. One that fails there ends the verifier above status 0 with no
 /// evidence; one that takes the request's line out of the dashboard and ends at status 0 leaves
-/// the change stated absent. Rejects a read ahead of the sync, which states the line present,
-/// and an ignored status, which writes evidence. What this claims: that the verifier asked for
-/// the sync and read behind it; nothing of the disk behind a loss of power.
+/// the change stated absent. Rejects a verifier that syncs the content alone, which passes over an
+/// applier's rename that a loss of power can undo (pull request 216's C25), a read ahead of either
+/// sync, which states the line present, and an ignored status, which writes evidence. What this
+/// claims: that the verifier asked for both syncs and read behind them; nothing of the disk behind
+/// a loss of power.
+///
+/// The stand-in lists the verifier's temporary directory, one of the case's own, and finds it
+/// empty: a verifier killed in a sync leaves no file behind (issue #70's C34). Rejects a
+/// verifier that makes its copy's file ahead of a sync.
+///
+/// A stand-in `cat` takes the request's line out of the dashboard behind its one read, and the
+/// verdict and the revision stay those of the bytes it read (issue #70's C24). Rejects a verifier
+/// that reads the dashboard again behind its copy.
 #[test]
 fn the_verifier_reads_the_dashboard_behind_its_sync() {
     let (dir, request) = shipped_request();
-    dir.write("dashboard/dashboard.md", &format!("{DASHBOARD}{LINE}\n"));
-    let bin = stub(&dir, "sync", "#!/bin/sh\nexit 1\n");
-    let failed = failure(run(
-        &script_with(&bin, &[], &example("verify.sh")),
-        &verifier_instruction(&request),
-        &dir.path().join("verify"),
-    ));
-    assert!(failed.status.code().is_some_and(|code| code > 0));
-    assert!(
-        !failed.evidence.exists(),
-        "no evidence behind a failed sync"
-    );
+    let with_line = format!("{DASHBOARD}{LINE}\n");
+    let verifier = |bin: &Path, vars: &[(&str, &Path)]| {
+        run(
+            &script_with(bin, vars, &example("verify.sh")),
+            &verifier_instruction(&request),
+            &dir.path().join("verify"),
+        )
+    };
+    let temporary = dir.path().join("temporary");
+    fs::create_dir(&temporary).expect("create the verifier's temporary directory");
+    let listing = dir.path().join("listing");
+    let takes = "for last; do :; done\nsed -i '/(request dashboard-update-1)$/d' \"$last\"\n";
+    let content = dir.path().join("dashboard/dashboard.md");
+    for at in [&content, &dir.path().join("dashboard")] {
+        dir.write("dashboard/dashboard.md", &with_line);
+        let vars = [
+            ("AT", at.as_path()),
+            ("DASHBOARD", &content),
+            ("TMPDIR", &temporary),
+            ("LISTING", &listing),
+        ];
+        let acts = |act: &str| {
+            let handed = "for path; do [ ! \"$path\" -ef \"$AT\" ] || handed=1; done";
+            format!("#!/bin/sh\n{handed}\n[ -n \"$handed\" ] || exit 0\n{act}")
+        };
+        let bin = stub(&dir, "sync", &acts("exit 1\n"));
+        let failed = failure(verifier(&bin, &vars));
+        assert!(failed.status.code().is_some_and(|code| code > 0));
+        assert!(!failed.evidence.exists(), "evidence behind a failed sync");
 
-    let removes =
-        "#!/bin/sh\nfor last; do :; done\nsed -i '/(request dashboard-update-1)$/d' \"$last\"\n";
-    let bin = stub(&dir, "sync", removes);
-    let read = failure(run(
-        &script_with(&bin, &[], &example("verify.sh")),
-        &verifier_instruction(&request),
-        &dir.path().join("verify"),
-    ));
-    assert_eq!(read.status.code(), Some(1));
+        let lists = "ls -A \"$TMPDIR\" >\"$LISTING\"\nset -- \"$DASHBOARD\"\n";
+        let bin = stub(&dir, "sync", &acts(&format!("{lists}{takes}")));
+        let read = failure(verifier(&bin, &vars));
+        assert_eq!(read.status.code(), Some(1));
+        assert_eq!(dashboard(&dir), DASHBOARD, "the stand-in took the line out");
+        let listed = fs::read_to_string(&listing).expect("read the stand-in's listing");
+        assert_eq!(listed, "", "a temporary file stood at the sync");
+        let text = fs::read_to_string(&read.evidence).expect("read the verifier's evidence");
+        // The SHA-256 of `DASHBOARD`, as `sha256sum` gave it for those bytes when this was
+        // written: the revision and the finding both come from the read behind the sync.
+        let revision = "8428633962ea5c6949e1ac166fed1d862aa8a35d0896ebc70cf999d7b2956509";
+        let items = format!("\n- revision: {revision}\n- found: absent\n");
+        assert!(text.ends_with(&items), "{text}");
+    }
+
+    dir.write("dashboard/dashboard.md", &with_line);
+    stub(&dir, "sync", "#!/bin/sh\nexit 0\n");
+    let bin = stub(
+        &dir,
+        "cat",
+        &format!("#!/bin/sh\n\"$REAL_CAT\" \"$@\" || exit 1\n{takes}"),
+    );
+    let evidence = verifier(&bin, &[("REAL_CAT", &on_path("cat"))]).expect("the one read passes");
     assert_eq!(dashboard(&dir), DASHBOARD, "the stand-in took the line out");
-    let text = fs::read_to_string(&read.evidence).expect("read the verifier's evidence");
-    // The SHA-256 of `DASHBOARD`, as `sha256sum` gave it for those bytes when this was written:
-    // the revision and the finding both come from the read behind the sync.
-    let revision = "8428633962ea5c6949e1ac166fed1d862aa8a35d0896ebc70cf999d7b2956509";
-    let items = format!("\n- revision: {revision}\n- found: absent\n");
+    let text = fs::read_to_string(&evidence).expect("read the verifier's evidence");
+    // The SHA-256 of `DASHBOARD` and the line, by `sha256sum` as above.
+    let revision = "f75f6fdeb26578a8a960a59c5ab1405e3880aec268f42613ee92399c00b57aed";
+    let items = format!("\n- revision: {revision}\n- found: present\n");
     assert!(text.ends_with(&items), "{text}");
 }
 
@@ -1440,6 +1491,9 @@ fn the_runner_passes_the_instruction_and_returns_the_evidence() {
 /// A writer that still holds the path of a removed attempt directory must not find a later
 /// run's files there: the numbers go on past the highest that stands, not into a gap. Two gaps
 /// below the highest tell this apart from the lowest free number and from a count of entries.
+/// Three directories laid by hand, the highest of them neither the first nor the last made, tell
+/// it apart from the number of the listing's first or last entry, which leaves a free number
+/// below the highest.
 #[test]
 fn an_attempt_after_a_removed_one_takes_a_number_past_the_highest() {
     let dir = TempDir::new();
@@ -1452,6 +1506,11 @@ fn an_attempt_after_a_removed_one_takes_a_number_past_the_highest() {
     assert_eq!(evidence, dir.path().join("attempt-5/evidence.md"));
     assert!(!dir.path().join("attempt-1").exists());
     assert!(!dir.path().join("attempt-3").exists());
+    for made in [7, 12, 9] {
+        fs::create_dir(dir.path().join(format!("attempt-{made}"))).unwrap();
+    }
+    let evidence = run(&["cp"], "# Copy\n", dir.path()).expect("the run passes");
+    assert_eq!(evidence, dir.path().join("attempt-13/evidence.md"));
 }
 
 #[test]
@@ -1894,6 +1953,23 @@ fn a_failure_carries_20_long_lines_whole() {
     assert_eq!(lines.len(), 20);
     assert_eq!(lines.first(), Some(&format!("line 21 {zeros}").as_str()));
     assert_eq!(lines.last(), Some(&format!("line 40 {zeros}").as_str()));
+}
+
+/// The window the runner reads for a failure is 16 KiB of the log's end: of 40 lines of 2,000
+/// bytes with their ends, a failure carries at most that, the last 8 whole behind the part of
+/// one. Rejects a runner that reads the log whole for its last 20 lines, 40,000 bytes.
+#[test]
+fn a_failure_carries_no_more_than_its_window_of_long_lines() {
+    let dir = TempDir::new();
+    let script =
+        r#"awk 'BEGIN { for (i = 1; i <= 40; i++) printf "%02d%01997d\n", i, 0 }'; exit 3"#;
+    let failure = failure(run(&words(script), "# Talk in long lines\n", dir.path()));
+    assert!(failure.output.len() <= 16_384, "{}", failure.output.len());
+    let lines: Vec<&str> = failure.output.lines().collect();
+    assert_eq!(lines.len(), 9);
+    let zeros = "0".repeat(1997);
+    assert_eq!(lines[1], format!("33{zeros}"));
+    assert_eq!(lines[8], format!("40{zeros}"));
 }
 
 /// The first line of an attempt's `output.log` is the runner's, with this process's id, which
@@ -2339,8 +2415,7 @@ fn standing_in(
     stand_ins: &[(&str, &str)],
     vars: &[(&str, &Path)],
 ) -> Vec<OsString> {
-    let bin = dir.path().join(bin);
-    fs::create_dir_all(&bin).expect("create the stand-ins' directory");
+    let bin = dir.programs(bin);
     for (name, text) in stand_ins {
         let path = bin.join(name);
         fs::write(&path, text).expect("write a stand-in");
@@ -2383,19 +2458,26 @@ fn looking(dir: &TempDir, lookers: usize, secs: u64, holder: &Path) -> Vec<OsStr
 /// one under 2, each held between its look and its write until all sixteen have looked, or to
 /// the test's bound where the lock lets no other look. Each ends at status 0, each request's
 /// line stands once, and each request holds its version. Rejects a check and an append in two
-/// steps, and a rename with no lock: each appends its line.
+/// steps, and a rename with no lock: each appends its line. The sixteen runs start at one
+/// moment, so a request's eight read their stage's directory side by side: rejects a runner that
+/// takes an attempt's directory which another run just made.
 #[test]
 fn appliers_at_once_leave_each_requests_line_once() {
     let (dir, a) = shipped_request();
     let b = other_request(&dir, "dashboard-update-2");
     let command = looking(&dir, 16, 3, &dir.path().join("holder"));
+    let start = Arc::new(Barrier::new(16));
     let appliers: Vec<_> = [(&a, 1), (&b, 2)]
         .into_iter()
         .flat_map(|(request, version)| [(request, version); 8])
         .map(|(request, version)| {
             let (command, stage) = (command.clone(), dir.path().join(request.id()));
             let instruction = applier_instruction(request, version);
-            std::thread::spawn(move || run(&command, &instruction, &stage))
+            let start = start.clone();
+            std::thread::spawn(move || {
+                start.wait();
+                run(&command, &instruction, &stage)
+            })
         })
         .collect();
     for applier in appliers {
@@ -2837,14 +2919,7 @@ fn a_command_that_outlives_its_limit_is_stopped_with_its_descendants() {
     );
     for name in ["command", "descendant"] {
         let pid = fs::read_to_string(dir.path().join(name)).expect("the process's id");
-        let ended = Instant::now();
-        while runs(pid.trim()) {
-            assert!(
-                ended.elapsed() < Duration::from_secs(2),
-                "the {name} runs behind the stopped run"
-            );
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        ends(pid.trim(), name);
     }
     assert!(!dir.path().join("late").exists(), "the command ran on");
     assert!(!dir.path().join("stage/attempt-1/evidence.md").exists());
@@ -2877,6 +2952,62 @@ const MEMBER: &str = "trap \"\" HUP INT QUIT USR1 USR2 ALRM TERM; \
 fn words_in(script: String, dir: &TempDir) -> [OsString; 4] {
     let dir = dir.path().into();
     ["sh".into(), "-c".into(), script.into(), dir]
+}
+
+/// A command that prints without end is stopped with its group once its output log passes
+/// 16,777,216 bytes, the bound that the contract's part 5 states, well ahead of its limit of 5
+/// seconds; the log stays as it was written, past the bound by what the command printed until the
+/// runner's look. It prints 1 MiB at a time with a pause, so it fills no disk under a runner that
+/// stops it at its limit alone, which this case rejects.
+#[test]
+fn a_command_that_prints_past_the_logs_bound_is_stopped_there() {
+    let dir = TempDir::new();
+    let script = format!(
+        "echo $$ >'{marks}/command'; sleep 20 & echo $! >'{marks}/descendant'; \
+         while :; do head -c 1048576 /dev/zero; sleep 0.01; done",
+        marks = dir.path().display(),
+    );
+    let (stage, limit) = (dir.path().join("stage"), Duration::from_secs(5));
+    let began = Instant::now();
+    let stopped = update::run(&words(&script), "# Print\n", &stage, limit, (0o600, 0o700));
+    let took = began.elapsed();
+
+    let error = stopped.expect_err("the run is stopped");
+    assert!(
+        matches!(error, RunError::Overran { bound: 16_777_216 }),
+        "{error:?} behind {took:?}"
+    );
+    assert_eq!(
+        error.to_string(),
+        "the process's output passed its bound of 16777216 bytes and it was stopped"
+    );
+    assert!(
+        took < Duration::from_secs(2),
+        "the run returned {took:?} behind its start"
+    );
+    let log = fs::metadata(stage.join("attempt-1/output.log")).expect("the log stands");
+    assert!(log.len() > 16_777_216, "{}", log.len());
+    for name in ["command", "descendant"] {
+        let pid = fs::read_to_string(dir.path().join(name)).expect("the process's id");
+        ends(pid.trim(), name);
+    }
+}
+
+/// A log of exactly 16,777,216 bytes is inside the bound, which the contract's part 5 states as
+/// "more than": the command fills its log to that length, the runner's line counted, rests for
+/// five looks of the runner's and passes. Rejects a runner that stops a command whose log holds
+/// the bound and no byte more.
+#[test]
+fn a_command_whose_log_holds_the_bound_and_no_more_runs_on() {
+    let dir = TempDir::new();
+    let script = r#"log=${1%/*}/output.log; head -c $((16777216 - $(wc -c <"$log"))) /dev/zero
+        sleep 0.5; echo Filled. >"$1""#;
+    let (stage, limit) = (dir.path().join("stage"), Duration::from_secs(5));
+    let ended = update::run(&words(script), "# Fill\n", &stage, limit, (0o600, 0o700));
+    let log = fs::metadata(stage.join("attempt-1/output.log")).expect("the log stands");
+    assert_eq!(log.len(), 16_777_216);
+    let evidence = ended.expect("a log of the bound's length stops no command");
+    assert_eq!(evidence, stage.join("attempt-1/evidence.md"));
 }
 
 /// A command whose leader a signal ends inside the limit, while a process of its group is at

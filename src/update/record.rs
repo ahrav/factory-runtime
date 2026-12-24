@@ -1,4 +1,4 @@
-//! The record of one dashboard update, and the two functions over it: [`transition`] gives the
+//! The record of one update of a target, and the two functions over it: [`transition`] gives the
 //! record behind one event at the task's time, and [`open`] names what a record keeps open.
 //! Neither reads a clock, a file or an engine: the task's time is an argument. [`task`] applies
 //! the events of one workflow task in their one written order, [`Record::read_out`] writes a
@@ -319,6 +319,7 @@ pub enum WorkState {
 /// tells. It encodes for the engine as one JSON object, with no file, no version and no engine
 /// name; a field that holds nothing is left out.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Summary {
     /// The request's id.
     pub request: String,

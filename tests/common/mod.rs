@@ -37,6 +37,20 @@ impl TempDir {
         &self.0
     }
 
+    /// The directory `name` for programs that a test lays and runs, made where it is missing. It
+    /// stands under Cargo's directory for a test's files and not in this one, since the system's
+    /// temporary directory can be on a mount that runs no file. It goes with this one.
+    pub fn programs(&self, name: &str) -> PathBuf {
+        let dir = self.of_cargo().join(name);
+        fs::create_dir_all(&dir).expect("create a directory of programs");
+        dir
+    }
+
+    fn of_cargo(&self) -> PathBuf {
+        let own = self.0.file_name().expect("a directory of its own");
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(own)
+    }
+
     /// Writes `text` to `name` in the directory and returns its path.
     pub fn write(&self, name: &str, text: &str) -> PathBuf {
         let path = self.0.join(name);
@@ -48,6 +62,7 @@ impl TempDir {
 impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
+        let _ = fs::remove_dir_all(self.of_cargo());
     }
 }
 

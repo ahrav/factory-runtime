@@ -146,6 +146,43 @@ fn the_count_of_moves_is_the_one_worked_by_hand() {
     }
 }
 
+/// A duty that tells weighs each move's three tells beside its inputs. A tell takes `T`, its
+/// summary as it encodes, 327 bytes and the scope's letters, and 1,024 more, with 5 events; the
+/// reserve takes three for two of its 31 inputs. So the bytes leave
+/// `(51,380,224 - 31 A - 46.5 T) / (2 A + 3 T)` moves, and the events `50,200 / (20 + 15)`.
+///
+/// - A scope of 7 letters, with the field: `A` 2,424 and `T` 1,358, so the bytes leave 5,743 and
+///   the events 1,434.3. Without it `A` is 2,398 and the updates leave 2,000.
+/// - One of 180,000, with it: `A` 182,417 and `T` 181,351, so 37,292,476 / 908,887 = 41.03.
+///   Without it `A` is 182,391, so 45,726,103 / 364,782 = 125.4.
+///
+/// Rejects a count that knows no tell, one that weighs a tell by its bytes or by its events
+/// alone, a reserve with no tells (50 moves), and tells weighed where the request asks for none.
+#[test]
+fn a_duty_that_tells_has_the_moves_that_its_tells_leave() {
+    let plain = "\"result.json\"}";
+    let tells = "\"result.json\", \"tell\": \"allocation\"}";
+    let table = [
+        (7, plain, 2_000),
+        (7, tells, 1_434),
+        (180_000, plain, 125),
+        (180_000, tells, 41),
+    ];
+    for (letters, end, count) in table {
+        let scope = format!("\"{}\"", "s".repeat(letters));
+        let text = text("x").replace("\"reports\"", &scope);
+        let request = request(&text.replace(plain, end));
+        let mut record = Record::accept(request, at(0));
+        for _ in 1..count {
+            record = moved(record);
+        }
+        assert_eq!(room(&record), Ok(()), "{letters} letters, {end}");
+        let refused = room(&moved(record));
+        let refused = refused.expect_err(&format!("{count} moves, {letters} letters, {end}"));
+        assert!(refused.contains(&format!(" {count} moves")), "{refused}");
+    }
+}
+
 /// The size that the door reads is the file's as it encodes, to the byte: its path, its text
 /// with each quote escaped, and the object around the two. By the table the bytes hold 2,000
 /// moves at 10,698 bytes and 1,999 at 10,699, so a duty of 1,999 moves has one more under a file

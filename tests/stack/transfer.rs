@@ -56,7 +56,7 @@ impl Case {
 
     pub(super) async fn history(&self, id: &str) -> Vec<HistoryEvent> {
         self.client
-            .get_workflow_handle::<DashboardUpdate>(id)
+            .get_workflow_handle::<TargetUpdate>(id)
             .fetch_history(WorkflowFetchHistoryOptions::default())
             .into_events()
             .await
@@ -804,7 +804,6 @@ impl Part {
     /// takes activity tasks alone and runs the two commands.
     pub(super) fn start(namespace: &str, commands: Option<(&str, &str)>) -> Part {
         use factory_runtime::connection::Target;
-        use factory_runtime::workflow::Allocation;
         use std::sync::atomic::Ordering;
         use temporalio_common::worker::WorkerDeploymentOptions;
         use temporalio_sdk::{Runtime, Worker, WorkerOptions};
@@ -828,9 +827,8 @@ impl Part {
                 let options = WorkerOptions::new(TASK_QUEUE);
                 let options = match commands {
                     None => options
-                        .register_workflow::<DashboardUpdate>()
-                        .and_then(|options| options.register_workflow::<Allocation>())
-                        .expect("the workflows register"),
+                        .register_workflow::<TargetUpdate>()
+                        .expect("the workflow registers"),
                     Some((apply, verify)) => options.register_activities(Activities::new(
                         apply,
                         verify,
@@ -841,6 +839,8 @@ impl Part {
                 // As the shipped worker, it keeps no run between tasks (issue #122).
                 let options = options
                     .deployment_options(build)
+                    // As the shipped worker's; the library's own hold is 2.4 seconds of a timeout of 3.
+                    .max_heartbeat_throttle_interval(factory_runtime::workflow::HEARTBEAT_INTERVAL)
                     .max_cached_workflows(0_usize);
                 let options = options.build();
                 let until = async move {

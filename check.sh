@@ -29,7 +29,7 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_COMMON_DIR G
 TEMPORAL_VERSION=1.32.4
 TEMPORAL_SHA256_LINUX_ARM64=d6888a596f677a4b73bdba975a696c3f94a83d8254e5f92b0d760d5c3d9b5715
 TEMPORAL_SHA256_LINUX_AMD64=ea538f63d02a457e00780411768fd0eedaef4077b8c232db2293c7ce6b8250d4
-POSTGRES_MAJOR=17
+POSTGRES_MAJOR=19
 
 # Working values: how long the server's frontend may take to serve; how long a job, what is left
 # of its process group, or the server may take to stop once signalled, and then to end once
