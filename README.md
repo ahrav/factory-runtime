@@ -1672,7 +1672,8 @@ needs the programs of the last two of the prerequisites below, `mkfifo` and `set
 - a checkpoint exported at each safe pause and refused over the running application;
 - fifty open updates and six closed ones read by `updates`, beside the namespace's allocation,
   with a worker and with every worker killed;
-- the engine's own view by each call that item 7 of "Operating a worker" names.
+- the engine's own view by each call that item 7 of "Operating a worker" names; a plain test holds
+  that item's calls, and each word of it that the case sends or reads, to the ones this case runs.
 
 The cases of the authority version:
 
