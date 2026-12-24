@@ -7,23 +7,37 @@ repository = "https://github.com/ahrav/factory-runtime"
 license = "MIT"
 publish = false
 
+# The kit store runs on every campaign host with no server of Temporal, so its package takes the
+# library without the client.
+[features]
+default = ["temporal"]
+temporal = [
+    "dep:futures", "dep:temporalio-client", "dep:temporalio-common", "dep:temporalio-macros",
+    "dep:temporalio-sdk", "dep:temporalio-sdk-core", "dep:temporalio-workflow", "dep:tokio",
+]
+
+[[bin]]
+name = "factory-runtime"
+path = "src/main.rs"
+required-features = ["temporal"]
+
 [dependencies]
 aws-lc-rs = { version = "1.20.0", default-features = false, features = ["aws-lc-sys"] }
-futures = "0.3.34"
+futures = { version = "0.3.34", optional = true }
 rustix = { version = "1.1.6", default-features = false, features = ["fs", "process", "std"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["raw_value"] }
-temporalio-client = { version = "1.4.0", default-features = false, features = ["vendored-protox"] }
-temporalio-common = "1.4.0"
-temporalio-macros = "1.4.0"
-temporalio-sdk = { version = "1.4.0", default-features = false }
+temporalio-client = { version = "1.4.0", default-features = false, features = ["vendored-protox"], optional = true }
+temporalio-common = { version = "1.4.0", optional = true }
+temporalio-macros = { version = "1.4.0", optional = true }
+temporalio-sdk = { version = "1.4.0", default-features = false, optional = true }
 # For this feature alone (issue #236); no code names the crate. With it the core records, at a run's
 # first completed task, the rule that each task is replayed at its own time, and a run keeps the rule
 # that its first task recorded. At each upgrade this exact version is set again by hand to the core
 # version that temporalio-sdk requires, since resolution fails otherwise.
-temporalio-sdk-core = { version = "=0.13.0", default-features = false, features = ["disable_workflow_task_chunking"] }
-temporalio-workflow = "1.4.0"
-tokio = { version = "1.54.2", features = ["macros", "rt-multi-thread", "signal", "time"] }
+temporalio-sdk-core = { version = "=0.13.0", default-features = false, features = ["disable_workflow_task_chunking"], optional = true }
+temporalio-workflow = { version = "1.4.0", optional = true }
+tokio = { version = "1.54.2", features = ["macros", "rt-multi-thread", "signal", "time"], optional = true }
 
 [dev-dependencies]
 rustix = { version = "1.1.6", default-features = false, features = ["pipe", "thread"] }
@@ -55,4 +69,6 @@ debug-assertions = false
 name = "workload"
 path = "benches/workload/main.rs"
 harness = false
+
 [workspace]
+members = ["kit-store"]
