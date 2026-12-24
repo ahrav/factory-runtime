@@ -1443,9 +1443,9 @@ its standard error: the lead of such an
 ask has no file and no time, and reads `asked` with its place and its room for waiting duties until its
 answer counts, spare or a lowered `leads_at_most` retires it, or its key's entry goes, and the
 lead of such a retirement leaves the
-record with no instruction. The read-out names no ask's laying that ended so: its lead has an entry
-neither under `instructions` nor under `open`, and the worker's line alone says why. Both files of a
-lead stand under the `instructions` of its ask: until
+record with no instruction. Neither `instructions` nor `open` names an ask whose laying ended so, and
+the read-out gives no reason: the worker's line and the failed activity in the run's history do. Both
+files of a lead stand under the `instructions` of its ask: until
 the lead is gone, a retirement can be laid into a directory that the standing limits no longer
 name, and while one is refused there the lead stays on record as `retired`. An ask's laying that never
 ends holds its lead's place and its waiting duties for as long as the directory refuses writes, and no
