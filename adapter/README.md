@@ -11,8 +11,8 @@ their holders as plain files to the commands of one pinned release of the runtim
 things:
 
 - `start` writes one request from one line of the factory's table and starts the update;
-- `deliver` carries each instruction that the runtime lays to its holder's directory, once for each
-  authority version;
+- `deliver` carries the instruction that the runtime lays for the request's owner or its successor
+  to that holder's directory, once for each authority version;
 - `bring` brings the holder's own answer file to the runtime.
 
 The adapter answers for nobody, and a delivered instruction completes nothing. Each command acts
@@ -226,6 +226,9 @@ the responsibility nor the target.
 **The instruction** arrives in the holder's place as `<id>.<n>.md`, readable whatever the factory's
 umask. `<n>` is the authority version: 1 for the owner, and the next number for the holder that the
 duty went to. `deliver` carries an instruction only while no higher version is laid for the request.
+The higher one counts for whichever holder it is laid, but `deliver` serves the owner and the
+successor that `start` wrote into the request and no other, so an instruction that a transfer lays
+for a third holder is not delivered.
 Once a higher number stands, an answer to a lower one for the same id counts no more.
 
 **The answer** is a file `<id>.<n>.answer` beside it. It holds the command that ends the
