@@ -103,6 +103,11 @@ on_the_stack() {
         [ "$STAND_IN_CASE" != orphan-101 ] || exit 101
         sleep 600 & wait
         ;;
+    logpipe)
+        # A pipe with no writer stands at the server's log behind this command, which fails.
+        rm "$TMPDIR/server.log" && mkfifo "$TMPDIR/server.log"
+        exit 101
+        ;;
     server)
         pid=$(cat "$STAND_IN_WORLD/server.pid") && kill "$pid"
         while kill -0 "$pid" 2>/dev/null; do sleep 0.05; done
@@ -2475,19 +2480,60 @@ fn run_given(case: &str) -> Run {
     world.end(command)
 }
 
-/// A first word that starts with `-` is refused as no command's name, behind the stack's
-/// start and ahead of `setsid`, which would take it as an option of its own: the script ends at
-/// status 1 on the refusal and leaves nothing. Rejects a seam that hands `setsid` the word,
-/// whose `--version` ends the script at status 0 with no command run.
+/// A first word that starts with `-` is refused as no command's name, ahead of every step and of
+/// `setsid`, which would take it as an option of its own: the script ends at status 1 on its one
+/// line, which holds none of the caller's words, and starts no program of its steps. Rejects a
+/// seam that hands `setsid` the word, whose `--version` ends the script at status 0 with no
+/// command run, and one that refuses it behind the checks, the builds and the stack's start.
 #[test]
 fn a_command_given_whose_first_word_starts_with_a_dash_is_refused() {
     let world = world("given-option");
     let command = world.start("pass", false, &["--version"]);
     let run = world.end(command);
     assert_eq!(run.status.code(), Some(1), "{}", run.output);
-    let refusal = "check.sh: the command --version starts with -, which no command's name does";
-    assert_eq!(last_line(&run), refusal);
+    let refusal = "check.sh: the command given starts with -, which no command's name does\n";
+    assert_eq!((run.output.as_str(), run.calls.as_str()), (refusal, ""));
     left_nothing("an option given", &run, 1);
+}
+
+/// The script names a command given by one label and by none of its words: with
+/// `env TOKEN=s3cret` ahead of the workload's command, no line of the script's holds the value,
+/// where the command passes, where it fails and where the server ends behind it, and each such line
+/// says "the command given". Rejects a label made of the command's first words, which writes the
+/// value into the script's error stream, and so into the log of whoever keeps it.
+#[test]
+fn a_command_given_stands_in_no_line_of_the_scripts_own() {
+    let command = [&["env", "TOKEN=s3cret"], &GIVEN[..]].concat();
+    for (case, line) in [
+        ("pass", "check.sh: passed"),
+        ("test", "check.sh: the command given failed"),
+        (
+            "server",
+            "check.sh: the server ended during the command given",
+        ),
+    ] {
+        let world = world(&format!("given-secret-{case}"));
+        let started = world.start(case, false, &command);
+        let run = world.end(started);
+        assert_eq!(last_line(&run), line, "{case}: {}", run.output);
+        assert!(!run.output.contains("s3cret"), "{case}: {}", run.output);
+        let step = "check.sh: the command given on 127.0.0.1:";
+        assert!(run.output.contains(step), "{case}: {}", run.output);
+    }
+}
+
+/// Behind a command that failed, a server's log that is no regular file is named and not read: the
+/// command lays a pipe with no writer at the log's name and fails, and the script ends at the
+/// command's status with its line last and nothing left. Rejects a script that reads whatever
+/// stands at the name, which waits on the pipe for good, its stack with it.
+#[test]
+fn a_log_that_is_no_regular_file_is_not_read_behind_a_command_that_failed() {
+    let run = run_given("logpipe");
+    assert_eq!(run.status.code(), Some(101), "{}", run.output);
+    let unread = "check.sh: server.log is no regular file; its lines are not printed\n\
+                  check.sh: the command given failed\n";
+    assert!(run.output.ends_with(unread), "{}", run.output);
+    left_nothing("logpipe", &run, 1);
 }
 
 /// The last line of the script's own in the output of `run`.
@@ -2582,8 +2628,8 @@ fn behind_a_command_given_the_script_ends_with_the_first_failure_of_command_serv
     // The case, its status and the end of the script's last line.
     #[rustfmt::skip]
     let cases = [
-        ("test", 101, "the command cargo bench failed"),
-        ("server", 1, "the server ended during the command cargo bench"),
+        ("test", 101, "the command given failed"),
+        ("server", 1, "the server ended during the command given"),
         ("teardown", 1, "did not stop; its directory stays"),
     ];
     for (case, status, line) in cases {
