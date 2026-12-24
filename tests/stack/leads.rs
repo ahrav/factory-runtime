@@ -416,8 +416,8 @@ done
 exec sh \"$(dirname \"$0\")/apply.sh\" \"$@\"
 ";
 
-/// The kind of the event that brought the workflow task which scheduled the laying of `file`: the
-/// last one ahead of that task in the history `events`.
+/// The kind of the event that scheduled the workflow task which named the laying of `file`, the last
+/// one ahead of that task in the history `events`; the task can have read later ones as well.
 fn brought(events: &[HistoryEvent], file: &str) -> EventType {
     let lays = |event: &HistoryEvent| match &event.attributes {
         Some(Attributes::ActivityTaskScheduledEventAttributes(scheduled)) => {
@@ -435,8 +435,9 @@ fn brought(events: &[HistoryEvent], file: &str) -> EventType {
 
 /// Issue #143. An ask that no one answers, on the local stack. The one lead that the requests name,
 /// `ada`, takes three duties under a bound of one a lead. `duty-2` waits, lead 1 is asked for, and the
-/// adapter answers as `noor` and takes it. `duty-3` waits, lead 2 is asked for, and nobody answers. By
-/// the timer alone `leads/2/retire.md` is laid 6 seconds behind, and that laying's end brings the ask
+/// adapter answers as `noor` and takes it. `duty-3` waits, lead 2 is asked for, and nobody answers. In
+/// a task that a fired timer scheduled `leads/2/retire.md` is laid 6 seconds behind, and that
+/// laying's end brings the ask
 /// of lead 3, which the adapter answers as `pim`; the waiting duty moves to it. `pim` answers `duty-3`,
 /// whose application the made applier holds open, and `duty-2` completes at `noor`: behind the span
 /// `leads/1/retire.md` stands and `leads/3/retire.md` does not, though lead 3 was asked last. Once
@@ -497,7 +498,11 @@ async fn an_unanswered_ask_is_retired_by_the_timer_and_the_next_lead_takes_its_d
     let events = within(until, case.history(ALLOCATION_ID)).await;
     for lead in 1..=3 {
         let by = brought(&events, &format!("leads/{lead}/retire.md"));
-        assert_eq!(by, EventType::TimerFired, "the retirement of lead {lead}");
+        assert_eq!(
+            by,
+            EventType::TimerFired,
+            "what scheduled the task that retires lead {lead}"
+        );
     }
     let by = brought(&events, "leads/3/ask.md");
     assert_eq!(by, EventType::ActivityTaskCompleted, "the ask of lead 3");
