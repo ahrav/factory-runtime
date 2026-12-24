@@ -1209,17 +1209,24 @@ what a checkpoint carries, each line, and what a safe pause is.
    no reply in four ways: terminated, cancelled, timed out, and failed, where its reply's attempts
    failed or the workflow refused the request's file. These names stand outside the contract (its
    part 7).
-8. **An update that stopped.** An update that began under a build ahead of the change of issue 236,
-   v0.1.0 among them, can stop for good: each later workflow task of it fails, and the engine tries
-   it again without end. An update that began under this build does not stop so under its workers
-   ([docs/UPGRADING.md](docs/UPGRADING.md)). It stays running past both of its deadlines.
+8. **An update that stopped.** An update that began under a build ahead of the change of issue 236
+   can stop for good: each later workflow task of it fails, the engine tries it again without end,
+   and the update stays running past both of its deadlines. A worker of this build meets such an
+   update only where a build with the present names (item 7) started it: a build of `main` behind the
+   change of the engine's names and ahead of that of issue 236. An update that a build with the
+   earlier names started, v0.1.0 among them, can stop the same way under its own build's workers, and
+   no command of this build lists it or reads its record, since `updates` and this build's workers
+   look under the present names alone. An update that began under this build does not stop so under
+   its workers ([docs/UPGRADING.md](docs/UPGRADING.md)).
    - **How it shows.** `updates` lists it with a `task` whose `taken` is true and whose `at` moves on
      at each of the engine's tries, so it reads as a task in a worker's hands. `request` ends at
      status 3, and a `transfer` may have ended at status 0 with its line that the duty moves.
      `record` ends at status 3 with the engine's words `Workflow Task in failed state`, or at some
      tries with the line that no worker gave the record in 15 seconds; the end of either line, which
      names a running worker, does not help here, since a worker runs. The worker's log can hold lines
-     of the update's last commands; it holds no line of the stop.
+     of the update's last commands; it holds no line of the stop. For an update of the earlier names
+     the same signs are read with that build's own commands and at the engine; v0.1.0 has no
+     `updates`, its `request` waits with no limit, and its `record` ends at status 1.
    - **Where to read it.** The update's history at the engine holds the failed workflow tasks, each
      with `[TMPRL1100] Nondeterminism error`. The engine's own command-line tool reads it, which the
      local stack does not bring, and so does the engine's HTTP interface, which that stack serves two
