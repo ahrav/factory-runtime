@@ -45,11 +45,18 @@ struct Told {
 impl Told {
     /// The start.
     fn started() -> Told {
-        let text = json!({
+        Told::of(json!({}))
+    }
+
+    /// The start of a request that holds the fields of `more` as well.
+    fn of(more: Value) -> Told {
+        let mut text = json!({
             "version": 0, "id": "update-7", "scope": "reports", "responsibility": "board",
             "target": "board", "change": "Add a row", "owner": "ada", "successor": "lin",
             "duty_deadline_seconds": 30, "deadline_seconds": 60, "result": "result.json",
         });
+        let fields = text.as_object_mut().expect("an object");
+        fields.extend(more.as_object().expect("an object").clone());
         let started = WorkflowExecutionStartedEventAttributes {
             workflow_type: Some(WorkflowType {
                 name: "TargetUpdate".to_owned(),
@@ -189,6 +196,13 @@ impl Told {
         self.push(Type::ActivityTaskCancelRequested, asked);
     }
 
+    /// The workflow's own command: a tell to the namespace's allocation.
+    fn tells(&mut self) {
+        let tell = Default::default();
+        let tell = Attributes::SignalExternalWorkflowExecutionInitiatedEventAttributes(tell);
+        self.push(Type::SignalExternalWorkflowExecutionInitiated, tell);
+    }
+
     /// The engine's end of an activity that was cancelled with no attempt of it running.
     fn canceled(&mut self, scheduled_event_id: i64) {
         let canceled = ActivityTaskCanceledEventAttributes {
@@ -317,6 +331,31 @@ async fn a_transfer_cancels_a_laying_that_waits_for_its_next_try() {
     let next = told.schedule("3", Activities::assign);
     told.completed(next, &Value::Null);
     told.task(8);
+    told.replays().await;
+}
+
+/// The same course of a duty whose request holds `tell`: the transfer's task sends the tell, then
+/// cancels the laying, then starts the install, and the task of the install's return sends the
+/// next tell ahead of the new holder's laying. Rejects a driver that commands the cancel ahead of
+/// the tell, or starts the next laying ahead of either.
+#[tokio::test]
+async fn a_transfer_of_a_duty_that_tells_cancels_the_laying_behind_the_tell() {
+    let mut told = Told::of(json!({ "tell": "allocation" }));
+    told.task(1);
+    told.timer("1", 59);
+    told.timer("2", 29);
+    let laying = told.schedule("1", Activities::assign);
+    told.tells();
+    told.transferred(5, "kai", 1);
+    told.tells();
+    told.cancels(laying);
+    let install = told.schedule("2", Activities::install);
+    told.canceled(laying);
+    told.task(6);
+    told.acted(install);
+    told.task(7);
+    told.tells();
+    told.schedule("3", Activities::assign);
     told.replays().await;
 }
 
