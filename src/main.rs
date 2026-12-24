@@ -64,6 +64,7 @@ use temporalio_common::ActivityDefinition;
 use temporalio_common::WorkflowDefinition;
 use temporalio_sdk::error::WorkerRunError;
 use temporalio_sdk::runtime::worker_tuner::{FixedSizeSlotSupplier, TunerHolder};
+use temporalio_sdk::runtime::{AutoscalingOptions, PollerBehavior};
 use temporalio_sdk::{Runtime, Worker, WorkerOptions};
 use tokio::signal::unix::{signal, Signal, SignalKind};
 
@@ -469,6 +470,17 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
         .register_activities(Activities::new(apply, verify, holders))
         // An activity heartbeats each interval, and the worker sends each heartbeat in that time.
         .max_heartbeat_throttle_interval(HEARTBEAT_INTERVAL)
+        // Under this behavior the library rides out a poll that the server refuses, behind a
+        // pause of up to 12 seconds, and hands the worker no error of it: the run of this worker
+        // does not fail over refused polls, and a poll that the server takes again brings its
+        // task to code that runs it (issue #247).
+        .activity_task_poller_behavior(PollerBehavior::Autoscaling(
+            AutoscalingOptions::builder()
+                .minimum(1)
+                .maximum(5)
+                .initial(5)
+                .build(),
+        ))
         .deployment_options(options.deployment_options.clone())
         .tuner(
             TunerHolder::builder()
