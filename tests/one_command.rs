@@ -1508,10 +1508,11 @@ fn the_tests_get_a_copy_of_the_program_built_from_the_named_commit() {
         // An older commit's program names no commit, and the stage says that it cannot tell it.
         let untold = output.contains("so the stage cannot tell that program from another commit's");
         assert_eq!(untold, case == "base-older", "{case}: {output}");
-        // The stage's first line names the rule that gave the commit.
-        let variable = ", the commit that FACTORY_RUNTIME_REPLAY_BASE names, beside HEAD";
+        // A line of the stage names the rule that gave the commit.
+        let variable =
+            "check.sh: the earlier commit is the commit that FACTORY_RUNTIME_REPLAY_BASE";
         let (parent, set) = (
-            ", the first parent of HEAD, beside HEAD",
+            "check.sh: the earlier commit is the first parent of HEAD\n",
             case.starts_with("base-"),
         );
         let rules = [parent, variable].map(|rule| output.contains(rule));
@@ -1613,7 +1614,7 @@ fn the_tests_get_a_copy_of_the_program_built_from_the_named_commit() {
         let (status, output, calls) = world.next(case);
         let words = format!("commit of-{built}");
         assert_eq!((status, handed(&calls)), (Some(0), Some(words)), "{output}");
-        let by_base = ", the merge base of HEAD and refs/remotes/origin/main, beside HEAD";
+        let by_base = "the earlier commit is the merge base of HEAD and refs/remotes/origin/main\n";
         let (equal, by_base) = (output.contains("are equal"), output.contains(by_base));
         assert_eq!(
             (equal, by_base),

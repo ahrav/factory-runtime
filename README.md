@@ -1941,7 +1941,7 @@ uses:
   `refs/remotes/origin/main` where it is not HEAD, else `HEAD^1`; empty reads as unset. A value
   that names no commit fails the command, and so does a lookup of that ref that fails for
   another reason than an absent ref, which `git show-ref --exists` of git 2.43 or later tells
-  apart, where an older git reads each failed lookup as an absent ref; the stage's line names
+  apart, where an older git reads each failed lookup as an absent ref; a line of the stage names
   which of the three gave the commit.
 
 It and `./bench.sh` read no `CDPATH`, no `TAR_OPTIONS` and no variable of the caller's

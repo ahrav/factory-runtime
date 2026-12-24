@@ -193,7 +193,7 @@ it stands. Where the record is the build's, with the digest of the copy as it st
 copy is a plain file with its execute bit, the build is
 kept; a kept copy is started for nothing. Either way the stage copies its copy into the command's scratch directory and hands that
 copy to the tests in `FACTORY_RUNTIME_REPLAY_PROGRAM`, so no test holds a path that a later stage
-for another commit writes again. The stage prints the commit with the rule that gave it, a line where the two builds' `src`,
+for another commit writes again. The stage prints the commit, a line of the rule that gave it, a line where the two builds' `src`,
 `Cargo.toml` and `Cargo.lock` are equal, and the build's time or that the build is kept.
 Its git calls run with replacement refs off (`GIT_NO_REPLACE_OBJECTS`), so no replacement ref
 lays another tree under the named commit, and its archive reads no attributes file of the

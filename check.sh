@@ -659,7 +659,7 @@ else
     # no failed lookup from an absent ref: there a failed read of the id is an absent ref, as it
     # was. git merge-base ends at 1 with no line
     # alone where the two commits have no common commit; on any other failure the command ends
-    # with git's own line. The stage's line names the rule that gave the commit.
+    # with git's own line. A line of the stage names the rule that gave the commit.
     by="the merge base of HEAD and refs/remotes/origin/main"
     ! git rev-parse --verify -q 'HEAD^{commit}' >/dev/null || {
         exists=0
@@ -683,7 +683,8 @@ if [ -n "$earlier" ]; then
     "${tied[@]}" true 2>/dev/null ||
         fail "the program setpriv is not on the PATH, or refuses --pdeathsig"
     replay=$CACHE/replay
-    step "the earlier build of $earlier, $by, beside HEAD"
+    step "the earlier build of $earlier, beside HEAD"
+    step "the earlier commit is $by"
     # git archive obeys the clone's own attributes file, which can leave a path out of the tree
     # and rewrite a file in it under the commit's id, and each git call that reads attributes
     # opens it. So a file there that holds a byte, or that is no plain file, which an open can
