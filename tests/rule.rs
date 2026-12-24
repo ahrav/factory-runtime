@@ -33,7 +33,8 @@
 //! The worlds of issue #143 state an ask that no answer meets in `ask_seconds`. They reject a lead
 //! that has answered retired by its ask's age, an ask that lapses a second early, never or while it
 //! is not laid, a lapsed lead's room still credited, its place given to an ask of the ruling that
-//! retires it, and a lapsed lead taken for spare's own.
+//! retires it, a lapsed lead taken for spare's own, and an ask held to the shorter time of earlier
+//! limits once a change has raised it.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -1979,4 +1980,44 @@ fn an_ask_lapses_where_no_duty_of_its_key_is_left() {
         ..lapsed
     };
     assert_eq!(world.rule(), waits);
+}
+
+#[test]
+fn a_raised_ask_seconds_gives_a_standing_ask_the_longer_time() {
+    let duties = [1, 2, 3].map(|n| duty(&format!("d{n}"), n, "ada", 1));
+    let leads = vec![named("ada", 1), asked(1, None)];
+    let mut world = World::new(sixty(3), leads, duties.to_vec());
+    // ada counts 3 against 2 and its d3 waits. Lead 1's ask was laid at 40, so under 60 seconds it is
+    // still asked at 99, and its room holds d3.
+    world.now = 99;
+    let waits = Ruling {
+        transfers: vec![],
+        ask: 0,
+        retirements: vec![],
+        spare: false,
+        spare_stands: false,
+        leaving: vec![],
+        waiting: Some(1),
+        bound: Some(3),
+        marked: vec![],
+    };
+    assert_eq!(world.rule(), waits);
+    // A change raises the time to 90 seconds. At 100, where the 60 end, and at 129 nothing changes.
+    world.limit = sixty(3).map(|limit| Limit {
+        ask_seconds: 90,
+        ..limit
+    });
+    for now in [100, 129] {
+        world.now = now;
+        assert_eq!(world.rule(), waits, "at {now}");
+    }
+    // At 130 the 90 end: lead 1 retires, and d3 asks for one lead in the place free under 3.
+    world.now = 130;
+    let lapsed = Ruling {
+        ask: 1,
+        retirements: vec![1],
+        leaving: vec![1],
+        ..waits
+    };
+    assert_eq!(world.rule(), lapsed);
 }
