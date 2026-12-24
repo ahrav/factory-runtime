@@ -90,7 +90,8 @@ fn mounted(path: &Path) -> std::io::Result<bool> {
 /// Whether `list`, in the form of the kernel's list of mounts, names a mount point at the
 /// resolved path `path` or below it. The list writes a blank, a tab, a line's end and a backslash
 /// as a backslash and three octal digits, and other bytes as they are. A list with no line, or
-/// with a line cut ahead of its fifth field, the mount point, errs: it clears no directory.
+/// with a line whose fifth field, the mount point, is missing or empty, errs: it clears no
+/// directory.
 pub fn names_a_mount(path: &Path, list: &str) -> std::io::Result<bool> {
     let mut root = String::new();
     for c in path.to_string_lossy().chars() {
@@ -105,7 +106,10 @@ pub fn names_a_mount(path: &Path, list: &str) -> std::io::Result<bool> {
     } else {
         format!("{root}/")
     };
-    let points: Option<Vec<&str>> = list.lines().map(|line| line.split(' ').nth(4)).collect();
+    let points: Option<Vec<&str>> = list
+        .lines()
+        .map(|line| line.split(' ').nth(4).filter(|point| !point.is_empty()))
+        .collect();
     match points {
         Some(points) if !points.is_empty() => Ok(points
             .iter()

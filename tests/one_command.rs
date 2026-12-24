@@ -3319,10 +3319,11 @@ fn the_teardown_reads_a_list_of_mounts_as_naming_one_at_the_directory_or_below_i
     };
     let lists = common::mount_lists(base.to_str().expect("a path in UTF-8"));
     // A list clears a directory, at status 0, only where it reads and names no mount there: a
-    // list with no line, one whose line is cut ahead of its mount point, and a mount below the
+    // list with no line, one whose line is cut ahead of its mount point or behind the blank
+    // ahead of it, one with two blanks ahead of a mount point there, and a mount below the
     // root in a list with no line of the root give status 1 each. Rejects a reading that takes a
-    // list it could not read as one with no mount, and one that looks below the root for a name
-    // of two slashes.
+    // list it could not read as one with no mount, one that takes an empty fifth field as a
+    // mount point elsewhere, and one that looks below the root for a name of two slashes.
     for (at, list, named) in &lists {
         fs::create_dir_all(at).expect("the directory");
         let status = (*named != Some(false)) as i32;
