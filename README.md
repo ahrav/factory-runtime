@@ -110,11 +110,12 @@ one of its tasks costs, and a server with its default matcher serves waiting rea
 queued tasks: more loops of `record` on long updates than the worker has rooms can hold its tasks
 back past a duty's deadline, so a monitor reads one record at a time. One host's runs of these
 costs, on a worker of one room, stand on issue 122. A room runs no activity: one worker more of
-the SDK in the process takes them all by its polls, up to 100 at once, and on a connection of its
-own. So an attempt, a first one as well, goes to whichever worker of the namespace has a free slot
+the SDK in the process takes all of the duties' by its polls, up to 100 at once, and on a connection
+of its own. So an attempt, a first one as well, goes to whichever worker of the namespace has a free slot
 and polls, and none comes to the room that scheduled it with that room's completed task, also where
 the server's key `system.enableActivityEagerExecution` stands on, as by default. Beside these the
-worker serves the allocation's one run on a task queue of its own, with the SDK's own slots ("The
+worker serves the allocation's one run on a task queue of its own, with the SDK's own slots, and on
+the same worker of the SDK its moves and layings, up to 100 at once by the SDK's default ("The
 allocation"). The worker installs its
 handlers of SIGTERM, SIGINT and SIGHUP behind its connection, one by one, as part 6 of
 `docs/contract/v0.md` states: once its own handler stands, each of these signals asks it to drain,
@@ -1438,9 +1439,10 @@ the new version fences and what a result says.
    and start the other build's once the process of each has ended (item 2); "The order of a move" in
    [docs/UPGRADING.md](docs/UPGRADING.md) gives each step. The namespace's
    allocation stays open across the change, and the other build's workers serve it where that build
-   holds one ("The allocation"), but for the two cases that "Two builds serve one queue" there names:
-   a run on a queue that they do not poll, as the duties' queue of the earlier name, and a run that a
-   turn carried, where that build has no turn. `record` and `export` of an ended update
+   holds one ("The allocation"), but for the three cases that "Two builds serve one queue" there names:
+   a run on a queue that they do not poll, as the duties' queue of the earlier name, a run that a
+   turn carried, where that build has no turn, and a run in which this build carried something out,
+   where that build carries nothing out. `record` and `export` of an ended update
    replay its history as well: take the ones you need ahead of that stop.
 
    A worker ends at the first read, by `record` or `export`, of a workflow run that its build cannot
@@ -1548,6 +1550,9 @@ this build or a later one serves it beside the duties, as one process with one s
 build that holds no allocation, as the release v0.1.0's, takes no task of it and serves its duties
 on, so with such workers alone `allocate` ends at 3 and `allocation` at 1. Where a worker's part
 for the allocation alone fails, the worker says so on its standard error and serves its duties on.
+It says so once the moves and layings that this part had open have ended, and until then the part can
+take an attempt that nothing runs: such a move reads `unknown` at its 15 seconds and is sent again,
+and such a laying is tried again behind its timeout.
 Where its part for the duties fails, it stops the other and ends at status 1 with one line.
 An allocation that an unreleased build started on the duties' queue of the earlier name is served by
 no worker of this build. It moves to its own queue once every caller of `allocate` and `allocation`,
@@ -1561,7 +1566,9 @@ directory that it names as `instructions` serves one namespace's allocation: eac
 it asks for from 1, so two allocations that share a directory give lead 1 of each the same `ask.md`
 and the same `retire.md`. An allocation that starts anew numbers its leads from 1 again, so it is
 given a directory that holds no earlier lead's files, else its ask is declined where an earlier
-`retire.md` stands, and that lead stays `asked`.
+`retire.md` stands, and that lead stays `asked`. Whoever an earlier allocation asked answers no more
+once that allocation has ended: `answer --lead` names a lead by its number alone, so a late answer
+would count for the new allocation's lead of that number once it is asked.
 
 `allocate` reads the file by the limits' reader ahead of any call, as a request is read, and a
 file the reader refuses ends it at status 1 with the reader's words and no connection. It then
@@ -1705,7 +1712,10 @@ deadlines hand them on. A read-out shows what the tells that reached the allocat
 for none on its way. A summary leaves the record with its duty's last tell, and else at the first
 task at or behind its request's deadline: the allocation's one timer gives that task with no
 signal, as it gives one at the end of a spare span, and the task ends once a worker has run it, for
-which no hour is promised.
+which no hour is promised. An update that ends with a reply does not wait for its last tell, and the
+pinned server drops one that it has not delivered when the update's run ends, as its source reads
+and no check runs: until the first task at or behind the request's deadline the allocation then counts
+the ended duty as its holder's.
 
 The allocation never ends by itself. Where its history reaches 4,096 events or 4 MiB, the pinned
 server's figures for the suggestion of a new history, the turn of the allocation's history starts

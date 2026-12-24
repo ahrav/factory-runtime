@@ -8,6 +8,9 @@ allocation's history turns with its record whole" a task that an answer, an acti
 timer brings can turn the history as one that brings a change or a tell; the rest of both entries
 and the queue stand. The activities run on
 the allocation's own worker and queue, beside its workflow, and no further queue or worker comes.
+That worker keeps the form that the rooms left in "The rooms take workflow tasks alone, and one
+worker more of the process takes every activity": there an attempt that a failed room took and nothing
+ran failed its update, where here a lost move is sent again and a lost laying is tried again.
 
 A move is one activity that runs what the command `transfer` runs behind its connection: the same
 update id, a token of its own, the further id behind a refusal judged below the version, and one
@@ -39,7 +42,10 @@ limits or whose duty has gone since the turn is not sent.
 One timer stands. The record's due moment moves with each duty that comes and goes, so a timer that
 is due no later than the one named goes on, and only a later one is cancelled for it: a wake
 decides nothing, and the task behind it starts the one then named. Such a wake is also the task in
-which a duty past its request's deadline leaves the record, with no signal.
+which a duty past its request's deadline leaves the record, with no signal. An update that ends with
+a reply does not wait for its last tell, and the pinned server's source drops a signal that it has not
+delivered when its sender's run ends (`processSignalExecution`, v1.32.4), so the allocation can count
+an ended duty until that task.
 
 Behind a worker's restart the engine keeps what was started, and the replay starts nothing again.
 Behind a turn the new run's first task starts what the carried record names.

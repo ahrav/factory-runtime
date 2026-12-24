@@ -485,6 +485,11 @@ From the present build to the next one:
    allocation that stayed on its own
    queue needs no new first change.
 
+   Whoever an earlier allocation asked for a lead answers no more once that allocation has ended:
+   `answer --lead` names a lead by its number alone and the new allocation counts its leads from 1
+   again, so a late answer would count for the new one's lead of that number once it is asked. Who may
+   call `answer --lead` is the factory's.
+
 6. Behind it read the first update that the next build carries: its result and, by `record`, its
    record, whose `versions` and `actions` say who held the duty and what ran at the target. Step 2
    ended every update, so the first is one that a caller sends once the hold of step 1 is lifted, or
