@@ -217,7 +217,13 @@ the release that carries it name the change.
 
 One pull request cuts a release, on `main`:
 
-1. The version: `version` in `Cargo.toml` takes the release's number.
+1. The version: `version` in `Cargo.toml` takes the release's number. The pin at the head of
+   `adapter/workshop.sh` takes the release's tag, `RELEASE`, and its contract's version, `CONTRACT`,
+   with the names of that release in `adapter/example/profile.json`, `adapter/README.md` and
+   `tests/adapter.rs`, and the adapter's own `VERSION` moves where the adapter changed since the
+   last release. `./check.sh` at the cut's head then runs the adapter's cases on that tree's build.
+   At a release whose binary states its version, the cut adds the binary's own word to the pin's
+   check, beside the sum.
 2. The lock file's line: `cargo update --workspace` moves the package's one line of `Cargo.lock`.
    Until it runs, a command with `--locked` ends above status 0.
 3. The manifest's sum: `cargo test --locked --test release` fails on the sum left behind and

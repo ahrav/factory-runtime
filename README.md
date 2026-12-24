@@ -1305,7 +1305,8 @@ or a change from another party. Who may call `allocate` is the factory's.
 ## What the factory owns
 
 The factory owns plans, priorities, budgets, permissions, staffing policy and success criteria. A
-small adapter, pinned to a runtime release, connects a factory to the runtime.
+small adapter, pinned to a runtime release, connects a factory to the runtime. It stands under
+`adapter/`, and [adapter/README.md](adapter/README.md) states it.
 
 ## Design
 

@@ -1,0 +1,337 @@
+# The workshop adapter
+
+This document states the adapter for a factory that uses it: what it is, what it holds, what a
+factory writes and what a holder does. It grants no use of the runtime: a factory's own check
+decides each use, on the evidence that [docs/ADOPTION.md](../docs/ADOPTION.md) names.
+
+## 1. What it is
+
+`adapter/workshop.sh` is one program of POSIX `sh`. It connects a factory that keeps its duties and
+their holders as plain files to the commands of one pinned release of the runtime, and does three
+things:
+
+- `start` writes one request from one line of the factory's table and starts the update;
+- `deliver` carries each instruction that the runtime lays to its holder's directory, once for each
+  authority version;
+- `bring` brings the holder's own answer file to the runtime.
+
+The adapter answers for nobody, and a delivered instruction completes nothing. Each command acts
+once and ends. The adapter holds no wait, loop, retry or store of its own: the durable wait is the
+runtime's, the repetition is the factory's schedule, and the files it keeps beside a request only
+stop a second act.
+
+It is pinned to the release `v0.1.0`, whose contract has the version 0, and its own version is
+`0.1.0`. The three stand at the script's head, and `sh adapter/workshop.sh version` prints them.
+"The contract" below is `docs/contract/v0.md` at the tag `v0.1.0`.
+
+## 2. The pin and its check
+
+A factory builds the binary from the release's tag and writes the release's name and the binary's
+sum into its profile, as `runtime.release` and `runtime.sha256`:
+
+    git checkout --detach v0.1.0 && cargo build --locked && sha256sum target/debug/factory-runtime
+
+Ahead of every file it makes, each command but `version` refuses at status 3:
+
+- a profile whose `release` is not the adapter's pin; the line names both releases;
+- a binary whose sum is not the profile's; the line names both sums and the release.
+
+So the check finds a profile written for another release and a binary changed since the factory
+recorded it. It proves no origin: a binary that never was the release passes with its own sum. It
+reads the binary of the adapter's own two calls, `request` and `answer`, and no worker. The factory
+starts its worker from the same binary, since two parties that exchange the contract's files run
+one release.
+
+**A move to another release.** While the profile's `release` differs from the pin, every command but
+`version` ends at status 3: `deliver` and `bring` stop, and no update's deadline does. A factory
+therefore moves its adapter, its profile's `release` and `sha256`, its binary and its worker
+together, with no update open. An entry at `<work>/<id>/run/result.json` is the sign that an update
+has ended. [docs/UPGRADING.md](../docs/UPGRADING.md) states the worker's own rule of a move.
+
+## 3. The profile, the table and the holders' file
+
+The profile is one JSON object, as [adapter/example/profile.json](example/profile.json) shows it.
+Every field below stands in it but `deadlines`, which can be left out, and an unknown field is
+refused by its name. A text is not empty and holds no control character. A path is a text, and a
+relative one is read against the profile's directory.
+
+| Field | Kind | What a factory puts there |
+|---|---|---|
+| `profile` | number | 0, the version of this form |
+| `runtime.binary` | path | the runtime's binary |
+| `runtime.release` | text | the release it was built from, the adapter's pin |
+| `runtime.sha256` | text | the binary's sum, as `sha256sum` prints it |
+| `table.file` | path | the table of duties |
+| `table.responsibility` | text | the column of what is owed, a column of names (below) |
+| `table.role`, `table.successor` | text | the columns of the holder's role and of the successor's role |
+| `table.change` | text | the column of the outcome, which becomes the request's `change`: the line the applier makes and the verifier looks for |
+| `holders.file` | path | the holders' file |
+| `holders.role`, `holders.holder` | text | its columns of the role and of the name that holds it |
+| `scope` | text | the scope of each request's address, a name as below; it resolves nothing here, since each request names its owner and successor |
+| `target` | path | what the worker's two commands receive as the target; for the reference client's two scripts, a directory that holds `dashboard.md` |
+| `duty_deadline_seconds`, `deadline_seconds` | number | the two deadlines of every duty (below) |
+| `deadlines` | object | for a responsibility, by its name, a pair of its own: `{"build-report": {"duty_deadline_seconds": 60, "deadline_seconds": 120}}` |
+| `places` | path | the directory that holds each holder's place |
+| `work` | path | the adapter's and the runtime's working files |
+
+**One target.** A profile has one target, and `start` starts any line of its table on it. A factory
+with two targets keeps a profile for each, with a table that holds that target's lines alone.
+
+**The table and the holders' file.** Each is tab-separated text under a first line of column names,
+as [duties.tsv](example/duties.tsv) and [holders.tsv](example/holders.tsv) show. A column that the
+profile names stands there once, and other columns are not read. A cell is compared as text, whole:
+a cell that lists two roles is one role, and the holders' file gives it no holder. Neither file
+holds a NUL byte. The adapter does not check that, and a shell can drop the byte, so a holder's cell
+with one can reach the request as another name.
+
+**Names.** An `<id>` and a holder's name are 1 to 200 ASCII letters, digits, `-` and `_`, since each
+names a directory. Together they are short enough that the answer line of part 6, with an authority
+of 18 digits, takes at most 256 bytes. A responsibility and the `scope` are names of the same
+letters; the runtime's reader refuses another form of these two at status 1. A table that states
+what is owed in words therefore gives the profile a column of names beside it, and the words reach
+no request and no instruction.
+
+**The two roles.** Every duty has a role and a successor's role, and two holders for them: `start`
+refuses an empty cell under either column, and a role that the holders' file lacks or gives on two
+lines, at status 3. Where both roles have one holder, the runtime's reader refuses the request at
+status 1, since a request names an owner and a successor of two different names, and `request.json`
+stays (part 4).
+
+**The deadlines.** No deadline is read from the table. The factory states two whole numbers of
+seconds, which count from the moment the server accepts the request. At `duty_deadline_seconds` a
+duty that nobody answered goes to the successor. `deadline_seconds` is above it and ends the update
+at the stage then open, the application and the verification among them. An entry of `deadlines`
+gives both numbers. An entry whose name no line of the table holds is held to this form and used for
+no duty, with no line, so behind a misspelled name the profile's own pair stays in force.
+
+**What stands ahead of a command.** The profile, the binary, the table and the holders' file stand.
+`start` makes `work` and what lies under it. The factory makes `places` and in it each holder's
+place, a directory of the holder's name and no link, ahead of the first `deliver`; the adapter never
+makes one. A factory whose holders keep their files elsewhere carries them on from the place by a
+step of its own.
+
+**Places and work lie apart.** A profile whose `places` and `work` lie inside one another, or that
+reaches one of its own files through the places, is refused at status 3. Part 7 has the whole rule.
+
+## 4. The commands
+
+    sh adapter/workshop.sh start <profile> <responsibility> <id>
+    sh adapter/workshop.sh deliver <profile> <id>
+    sh adapter/workshop.sh bring <profile> <id>
+    sh adapter/workshop.sh version
+
+`start` finds the duty's one line, writes `<work>/<id>/request.json` and runs the runtime's
+`request` on it, which waits for the update's end. A caller that goes on meanwhile starts it in the
+background. `deliver` and `bring` act once and end, and a factory calls them as often as it wants.
+For an update whose result stands both do nothing but print that it has ended, at every call, so a
+round can leave ended updates out.
+
+| Status | Of | When |
+|---|---|---|
+| 0 | `start` | the update completed |
+| 0 | `deliver` | each instruction that was due was delivered, or none was due, or the update has ended |
+| 0 | `bring` | the server took each answer that was found, or none was found, or the update has ended |
+| 1 | `start` | the runtime's `request` ended above 0: it refused the request or did not start it, or the update failed |
+| 1 | `bring` | the runtime's `answer` ended above 0, or the bound ended it, TERM at 30 seconds and KILL 5 seconds behind it (`ANSWER_SECONDS` and `KILL_SECONDS` at the script's head) |
+| 2 | all | the words are not those of a command above |
+| 3 | all but `version` | the adapter refused: the `PATH` (part 5), the profile, the binary (part 2), the paths (part 7), an `<id>` that is no name, or a file of its own that it could not write |
+| 3 | `start` | no line or two lines of the table for the responsibility; an empty cell under either role, under `change` or under the holder; a role that the holders' file lacks or gives on two lines; a named column that is missing or doubled; a holder's name of another form or an answer line above 256 bytes (part 3); a `change` that is no UTF-8 text or is too long; a `request.json` of another text under this `<id>` |
+| 3 | `deliver`, `bring` | no request of `<id>` stands; or a holder's place is a link or no directory that opens, and the other holder is still served |
+| 3 | `deliver` | an instruction laid for `<id>` states no one authority, and nothing is delivered; or in a place the staging name stands or cannot be made, or the copy's name holds another entry or cannot be written, and the other holder is still served |
+| 4 | `bring` | it passed over an entry of a holder's place (part 6), also where it brought another answer or passed over a place |
+
+At status 1 a run of `bring` ends there, and its other answers wait for the next. Its line for a
+call that the bound ended reads `the runtime's answer did not end inside its bound, TERM at 30
+seconds and KILL 5 seconds behind it`.
+
+A `change` is too long where it passes the system's own bound on one argument, on Linux 32 pages of
+memory with the byte that ends it, 131,072 bytes where a page is 4,096. The adapter's call of `jq`
+then fails, and `start` ends at status 3 with `cannot be carried as UTF-8 text`, behind a line of
+the shell's.
+
+**The streams.** On the standard output the adapter prints the lines of what was done: `delivered
+<path>`, `brought the answer of <holder> to the request <id> under authority <n>`, `the update <id>
+has ended; nothing is left to do`, and the version. Its other lines go to the standard error. The
+runtime's lines stay on the streams the runtime gave them, ahead of the adapter's, so a log that
+keeps one stream loses the other's lines.
+
+**What stands under `<work>/<id>/`.**
+
+- `request.json`, the request, written once.
+- `run/`, the runtime's alone: its instructions, its attempts and `result.json`. The adapter changes
+  nothing there.
+- `delivered/<holder>.<n>` and `brought/<holder>.<n>`, the receipts: this version's instruction was
+  delivered to the holder, and the server took the holder's answer to it.
+- `.run.*`, a run's own scratch, which the run removes at its end; one that was killed can leave it.
+
+**A start that started nothing.** Equal bytes of `request.json` count as written, so `start` with
+the same words over the same files calls the runtime again, which starts the update where none was
+started, as where no server answered, and refuses it at status 1 where one was. A request that the
+runtime's reader refused started nothing, but `request.json` stays, so a corrected `start` under
+that `<id>` ends at status 3. The factory takes another id, or first removes `<work>/<id>/` where
+the runtime's line at status 1 named the request file and a field. A directory under `<work>` with a
+request and no result is thus an open update or a start that started nothing, so a factory takes the
+ids of a round from its own record of each `start`, with its status and its lines.
+
+**The factory's schedule.** An instruction waits for the next `deliver`, and an answer for the next
+`bring`. The runtime judges an answer at the time of the worker's task that reads it, so a holder
+has the duty's deadline less both waits, and a factory sizes its interval against the shortest
+deadline of its duties. While a place does not stand, `deliver` ends at status 3 at every call and
+the update runs on to its deadlines. Its result then reads as that of a duty nobody answered; the
+missing receipt under `delivered/` tells that the instruction never came.
+
+**The server.** The runtime reads its two environment variables, `TEMPORAL_ADDRESS` and
+`TEMPORAL_NAMESPACE`, from the adapter's caller; the profile names no server. `start` reaches the
+server, and so does a `bring` that finds an answer. `deliver` reaches none, so a schedule with
+neither variable set runs clean until the first answer. With no worker in the namespace `start`
+prints nothing and does not end, also behind both deadlines, while `deliver` and `bring` end at
+status 0 with no line.
+
+## 5. The tools
+
+The adapter needs `sh`, `jq`, `sha256sum`, `awk`, `sed`, `cmp` and GNU coreutils: `dd` with
+`conv=excl`, `oflag=nofollow` and `iflag=fullblock,nofollow,nonblock`; `ln -T`; `timeout -k`;
+`readlink -m`; `mktemp -d`; and `cat`, `cp`, `mkdir`, `rm` and `wc`. Each is a prerequisite of
+`./check.sh` or a part of the coreutils it asks for.
+
+Every part of the `PATH` is an absolute path. An empty or a relative part is refused at status 3,
+since it would find a tool in the working directory, which is a holder's place while the adapter
+works there.
+
+## 6. A holder's part
+
+A factory can hand this part to its holders, with its own words for two things that the instruction
+leaves out: which duty it is, and what is changed. The text is the runtime's, byte for byte. It
+speaks of "the dashboard update" and gives the request's id and the cell under `change`, and neither
+the responsibility nor the target.
+
+**The instruction** arrives in the holder's place as `<id>.<n>.md`, readable whatever the factory's
+umask. `<n>` is the authority version: 1 for the owner, and the next number for the holder that the
+duty went to. `deliver` carries an instruction only while no higher version is laid for the request.
+Once a higher number stands, an answer to a lower one for the same id counts no more.
+
+**The answer** is a file `<id>.<n>.answer` beside it. It holds the command that ends the
+instruction, with no blank ahead of it, one line feed behind it and nothing else; the instruction
+shows that command behind four blanks. The holder writes the file whole under another name and
+renames it, since a file read half is passed over. For the id `week-7` and the holder `ada`, in her
+place:
+
+    printf '%s\n' 'factory-runtime answer --request week-7 --as ada --authority 1' >week-7.1.tmp &&
+        mv week-7.1.tmp week-7.1.answer
+
+The holder makes no change. Its answer takes the duty, and the worker's applier makes the change
+behind it.
+
+**What is passed over.** `bring` reads the one name `<id>.<n>.answer`, only for a version whose
+receipt of delivery stands and none of an answer brought. It passes over an entry there, at status 4
+at every call, with a line that names the file and the cause:
+
+- `is a link or no regular file`;
+- `cannot be read`;
+- `holds more than 256 bytes` (`ANSWER_BYTES` at the script's head);
+- `does not hold the answer line of the delivered instruction`: another holder's, id's or version's
+  line, a part of it, the line with its four blanks or with no line feed, or any other text.
+
+An answer to an instruction that went stale is brought where its instruction was delivered: the
+server takes it at status 0, and it counts for nothing.
+
+**What the holder does not learn.** Nothing but instructions comes to a place. That an answer was
+passed over, or was taken and counted for nothing, reaches a holder only by a way of the factory's
+own. The adapter removes no file of a place but its own staging name, so a place keeps every
+update's files until the holder or the factory removes them. That is safe once the update's result
+stands, since `deliver` and `bring` then do nothing for its id.
+
+## 7. What it trusts and what it never does
+
+The profile, the binary, the table, the holders' file and the work directory are the factory's own,
+trusted as [docs/TRUST.md](../docs/TRUST.md) states for the directories a request names. A holder's
+place is another party's directory, of which the adapter trusts a plain file's bytes alone: it
+follows no link there and replaces nothing that stands. The shell cannot read the kind of a file it
+has opened, so an entry swapped behind its test is read as bytes, through no link and with no wait.
+
+**The refused paths.** A profile is refused, at status 3 and ahead of every file a command makes, if
+its places lie inside the work directory or its work directory inside the places, as the paths
+resolve; if the directory that holds the resolved profile file is at or below the places; or if any
+of the binary, the table, the holders' file, the work directory, the target and the profile itself
+lies inside the places by its resolved path, or has the places among the directories of its path as
+given, made absolute, so that a path which passes through the places is refused also where it
+resolves outside them. The cost: a factory that reaches one of its own files through a link inside
+the places is refused at status 3 for every command of the adapter and names the file's real path
+instead.
+
+**The layout that the operator sees to**, since the adapter does not check it: no place lies below
+the target, the work directory does not lie inside the target, and no link of the factory's own
+outside the places leads through them, since such a link is held by where it ends alone.
+
+**What the adapter never does.** It writes no answer file. It reads no receipt, result or
+instruction as an answer. It starts an update from a duty's line alone. It calls neither the
+runtime's `transfer` nor its `record`. It changes no file under `run/` and writes nothing in a
+target. A brought answer means that the server took it: the result's `answered_by` names whose
+answer counted, and an update completes by the verifier's read of the target alone. A duty whose
+instruction nobody answers goes to the successor at its deadline, and the update fails at
+`assignment` at the request's.
+
+## 8. The four cells that are not carried
+
+A request of the release has no field for four things that a table of duties can hold:
+
+| The cell | Where its matter lives at this release |
+|---|---|
+| the deadline in words | the profile's two numbers |
+| what happens when the duty is late | the handoff at the duty's deadline, and `failed` at `assignment` at the request's; a factory's own escalation stays the factory's and reads the update's result |
+| the recovery | not carried |
+| the check | the worker's `--verify` command, one for a namespace, which reads the request's id, target and change from its instruction; the factory turns its table's check into that command |
+
+## 9. The worker
+
+The factory runs the worker; the adapter starts none. It starts with both commands, one of each for
+a namespace:
+
+    factory-runtime worker --apply 'sh apply.sh' --verify 'sh verify.sh'
+
+A factory writes the two for its own targets, by parts 4 and 5 of the contract, or keeps a target in
+the form of the reference client's two scripts, `examples/dashboard-update` at the release's tag: a
+directory that holds `dashboard.md`, into which they write the cell under `change`, as it stands, as
+the line `- <change> (request <id>)`, and where they read it.
+
+An applier receives the cell under `change` verbatim, one line, and makes that change once. For each
+authority version that a handoff takes it also runs as an install: it stores the version at the
+target. It refuses a lower version than the stored one at status 3 with evidence.
+
+The worker lays the instructions and writes the result under `<work>/<id>/run/`. So it runs as the
+adapter's user, on a host where `<work>` and the target stand at the same paths.
+
+## 10. The made-up factory's run
+
+[adapter/example](example) is a made-up factory: a table of one duty, a holders' file of two
+holders, a board and a profile, whose sum of zeros stands for the one a factory records. One command
+runs it whole, from the repository's root on the prerequisites of `./check.sh`:
+
+    ./check.sh cargo test --locked --test adapter -- --ignored --exact an_update_runs_from_the_table_to_completed_behind_the_owners_own_answer --show-output
+
+It starts the local stack, copies the example into a directory of its own, writes the sum of the
+binary it built into the profile under the pin's name, and starts a worker with the reference
+client's scripts. A reader sees `request workshop-1: completed` with the result's path, then each
+call of the adapter with its status and its lines: `deliver` until the instruction is delivered to
+`ada`, the `bring` that brings her answer, and each command once more behind the end, `start` at
+status 1 and the other two at status 0. The case then passes, and `./check.sh` ends at status 0. The
+binary is this tree's build and not the release's.
+
+## 11. The limits
+
+- **A second offer of an instruction.** Where a run of `deliver` died between the copy and its
+  receipt and the holder has removed the copy, the next run delivers it again.
+- **A second answer.** Where the server takes a call of `answer` later than the bound behind the end
+  of its process, no receipt stands and the next `bring` sends the answer again. The runtime counts
+  it once.
+- **No lock.** Two runs of `deliver` at once leave one copy. Two runs of `bring` at once can each
+  send the answer, which the runtime counts once.
+- **The bound of `answer`.** A call that it ends leaves no receipt and ends the run at status 1.
+- **The staging names.** `deliver` writes a copy under `.<id>.<n>.md.<pid>.staging` in the place,
+  with its own process id, and links it to its name. Names of that form are the adapter's. A run
+  removes the one it made and no other, so a run that died leaves its name in the place. The holder
+  or the factory removes such a name only when no run is at work. A run that is given the same
+  process id finds the name standing and passes the place over at status 3. Where several hosts or
+  process-id namespaces share one place, two runs can be given one process id, and the later one's
+  place is passed over the same way.
+- **A loss of power.** The adapter syncs nothing, so a loss of power can take a file that it wrote.
