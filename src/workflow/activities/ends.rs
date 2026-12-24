@@ -14,6 +14,7 @@
 //! or the start of the limit's timer, a thread's start (`clone`). Each reads what the run returns
 //! or what the workflow reads of its end; the expected values are the issue's decisions.
 
+use super::tests::{run_applier, run_stage};
 use super::*;
 use crate::update::record::{self, Event, Open, Read, Record};
 use crate::update::run;

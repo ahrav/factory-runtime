@@ -1,6 +1,7 @@
-//! The resume on the stack (P6, P7 and P8 of the checkpoint's note): three duties exported at
-//! the awaited answer from an installation of the case's own, which is then removed with its
-//! databases, and each resumed on a second one that never saw them; a resume that no worker
+//! The resume on the stack (P6, P7 and P8 of the checkpoint's note): four duties exported at
+//! an awaited answer from an installation of the case's own, which is then removed with its
+//! databases, one of them with its working directory as well, and each resumed on a second one that
+//! never saw them; a resume that no worker
 //! answers, behind the request's deadline; a start that the update refuses by the engine's clock;
 //! a duty's deadline that passes over the open install of a resume; and a transfer sent ahead of
 //! the resumed duty's first task and again behind its install. Every expected value
@@ -42,6 +43,73 @@ pub(super) async fn exported(mut case: Case, id: &'static str) -> Duty {
     read_out(&case, id, |out| laid(out, "ada"), until).await;
     let (status, printed) = export(&case, id, "set", until).await;
     assert!(status.success(), "export ended with {status}: {printed}");
+    stopped(case, id, accepted, until)
+}
+
+/// Runs the duty `id` to the pause behind a transfer over an open application, and exports it as
+/// [`exported`] does: the owner answers, the applier waits ahead of its change, `transfer` moves
+/// the duty to `kai`, `export` is asked until it passes, which is once the read behind the new
+/// version's install stated the change absent and `kai`'s answer is awaited, and the late
+/// application then goes on and is refused at the target. Its record names two instructions and the
+/// evidence of that install and of that read.
+async fn moved_over_an_application(mut case: Case, id: &'static str) -> Duty {
+    case.start_worker();
+    let (_, deadline) = case.deadlines();
+    let (_request, started, _) = case.request();
+    let until = started + deadline;
+    let accepted = case.accepted(id, until).await;
+    case.instruction(id, "ada", until).await;
+    case.answer_as(id, "ada", 1, until).await;
+    let late = format!("runs/{id}/apply/attempt-1");
+    case.wait_for(&format!("{late}/instruction.md"), until)
+        .await;
+    let status = case.transfer(id, "kai", 1).wait(until).await;
+    assert!(status.success(), "{status}: {}", case.said("kai"));
+    while !export(&case, id, "set", until).await.0.success() {
+        assert!(Instant::now() < until, "no safe pause in time");
+        tokio::time::sleep(POLL).await;
+    }
+    case.dir.write("go", "");
+    // The read behind the install failed first, over the absent change.
+    case.reached(id, EventType::ActivityTaskFailed, 2, until)
+        .await;
+    let refused = fs::read_to_string(case.path(&format!("{late}/evidence.md")));
+    let refused = refused.expect("the late application's evidence");
+    assert!(
+        refused.contains("\n- stated: 1\n- stored: 2\n"),
+        "{refused}"
+    );
+    assert_eq!(case.dashboard(), DASHBOARD);
+    let duty = stopped(case, id, accepted, until);
+    for (at, to, version) in [(0, "ada", 1), (1, "kai", 2)] {
+        let entry = &duty.set["instructions"][at];
+        assert_eq!(
+            (&entry["to"], &entry["outcome"]),
+            (&to.into(), &"laid".into())
+        );
+        assert_eq!(entry["version"], version);
+    }
+    assert_eq!(duty.set["instructions"].as_array().map(Vec::len), Some(2));
+    let named = ["install/attempt-1", "verify/attempt-1"];
+    assert_eq!(evidence(&duty.set), attempts(&duty.case, id, &named));
+    duty
+}
+
+/// The evidence that the actions of a read-out name, in their order.
+fn evidence(out: &Value) -> Vec<PathBuf> {
+    let actions = out["actions"].as_array().expect("the actions").iter();
+    let named = actions.filter_map(|a| a["evidence"].as_str());
+    named.map(PathBuf::from).collect()
+}
+
+/// The evidence of the attempts `named` of the request `id`, by hand.
+fn attempts(case: &Case, id: &str, named: &[&str]) -> Vec<PathBuf> {
+    let path = |attempt: &&str| case.path(&format!("runs/{id}/{attempt}/evidence.md"));
+    named.iter().map(path).collect()
+}
+
+/// Stops the worker of the duty `id`, exported to `set`, and reads the set's record.
+fn stopped(mut case: Case, id: &'static str, accepted: SystemTime, until: Instant) -> Duty {
     case.worker = None;
     let set = fs::read(case.path("set/record.json")).expect("read the set's record");
     Duty {
@@ -88,12 +156,17 @@ impl Case {
     }
 }
 
-/// The shipped applier, whose install under version 2 waits for the file `go`, 30 seconds at most.
-const HELD_INSTALL: &str = "#!/bin/sh
+/// The shipped applier, which waits for the file `go`, 30 seconds at most, where its instruction
+/// holds an item that begins with `item`.
+fn held(item: &str) -> String {
+    format!(
+        "#!/bin/sh
 i=0
-while grep -q '^- authority: 2$' \"$1\" && [ ! -e go ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i + 1)); done
+while grep -q '^- {item}' \"$1\" && [ ! -e go ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i + 1)); done
 exec sh apply.sh \"$@\"
-";
+"
+    )
+}
 
 /// The tells that the case's allocation has taken, in the order of its history: each one's duty,
 /// number, authority version and state.
@@ -130,7 +203,64 @@ fn keeps(set: &Value, out: &Value) {
     }
 }
 
-/// Three duties leave one installation for another. `moved`: the resume's read states the change
+/// The end of the duty of [`moved_over_an_application`], resumed on another installation behind the
+/// loss of its working directory: `resume` lays no file and installs version 3, `kai`'s instruction
+/// stands again under it, and `kai`'s answer completes the update inside the request's first
+/// deadline, with the change once in the target. The request is read from the set, since its file is
+/// gone. No attempt behind the resume took a path that the set's record names, the evidence of the
+/// closed record names each path once, and the result's evidence is the last verification's. The set
+/// reads whole behind it all.
+async fn ends_with_no_path_taken_again(duty: &Duty) {
+    let Duty {
+        case, id, until, ..
+    } = duty;
+    let (id, until) = (*id, *until);
+    let (status, _, said) = case.resume("resume", until).await;
+    assert_eq!((status, said.as_str()), (Some(0), ""));
+    let laid = case.instruction(id, "kai", until).await;
+    assert!(laid.contains("\n- authority: 3\n"), "{laid}");
+    case.answer_as(id, "kai", 3, until).await;
+    let status = case.closed(id, until).await;
+    assert_eq!(status, WorkflowExecutionStatus::Completed);
+    let line = super::line(id);
+    assert_eq!(case.dashboard(), format!("{DASHBOARD}{line}\n"));
+    let set = factory_runtime::checkpoint::check(&case.path("set")).expect("the set reads whole");
+    let deadline = Duration::from_secs(set.request().deadline_seconds());
+    assert!(case.written() < duty.accepted + deadline);
+
+    let out = read_out(case, id, |out| out["state"] == "closed", until).await;
+    keeps(&duty.set, &out);
+    for path in evidence(&duty.set) {
+        assert!(!path.exists(), "{} was taken again", path.display());
+    }
+    let course = [
+        ("apply", 1, "unknown"),
+        ("install", 2, "completed"),
+        ("verify", 2, "failed"),
+        ("apply", 2, "unknown"),
+        ("install", 3, "completed"),
+        ("verify", 3, "failed"),
+        ("apply", 3, "completed"),
+        ("verify", 3, "completed"),
+    ];
+    assert_eq!(actions(&out), course);
+    let named = [
+        "install/attempt-1",
+        "verify/attempt-1",
+        "install/attempt-2",
+        "verify/attempt-2",
+        "apply/attempt-1",
+        "verify/attempt-3",
+    ];
+    let named = attempts(case, id, &named);
+    assert_eq!(evidence(&out), named);
+    let result = case.result(id);
+    assert_eq!(result.outcome, Outcome::Completed);
+    assert_eq!(result.answered_by.as_deref(), Some("kai"));
+    assert_eq!(result.evidence.as_ref(), named.last());
+}
+
+/// Four duties leave one installation for another. `moved`: the resume's read states the change
 /// absent, the owner's instruction stands anew under version 2, the shipped applier under the
 /// checkpoint's version is refused with the dashboard left as it was, and the owner's answer
 /// under version 2 completes the update inside the first acceptance's deadline with the change
@@ -142,14 +272,17 @@ fn keeps(set: &Value, out: &Value) {
 /// stands on the second installation: while the install is open, that allocation has taken the
 /// duty's tell number 1 at version 2 and counts the duty under its holder; behind the refusal it
 /// has taken the closing tell, number 2, and counts no duty, long ahead of the request's deadline.
+/// `recovered`: its request's file, instructions and attempts are removed with the installation,
+/// and it ends as [`ends_with_no_path_taken_again`] has it.
 /// Rejects a closing tell sent in the task that ends the duty, which the engine drops, tells
 /// numbered on from those of the installation that was left, a resume that keeps the version,
 /// one that counts the deadlines from its own start, in the record's acceptance or in its timers
 /// alone, one that applies with no read, one that
-/// names a holder who never answered, and a stale one that writes a result.
+/// names a holder who never answered, a stale one that writes a result, and an attempt behind a
+/// resume that is numbered from the disk alone, which takes an earlier entry's path.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
-async fn three_duties_move_between_two_installations() {
+async fn four_duties_move_between_two_installations() {
     let mut cases = Vec::new();
     for id in ["moved", "behind"] {
         cases.push((
@@ -159,26 +292,34 @@ async fn three_duties_move_between_two_installations() {
     }
     let telling = request("stale", 60, 120).replacen('{', "{\"tell\": \"allocation\", ", 1);
     cases.push((
-        Case::without_worker(Some(&telling), Some(HELD_INSTALL)).await,
+        Case::without_worker(Some(&telling), Some(&held("authority: 2$"))).await,
         "stale",
     ));
+    let (text, applier) = (request("recovered", 60, 120), held("change: "));
+    let mut recovered = Case::without_worker(Some(&text), Some(&applier)).await;
     let left = Installation::start().await;
     let mut duties = Vec::new();
     for (mut case, id) in cases {
         case.move_to(&left.address).await;
         duties.push(exported(case, id).await);
     }
-    let [moved, behind, stale] = &mut duties[..] else {
-        panic!("three duties");
+    recovered.move_to(&left.address).await;
+    duties.push(moved_over_an_application(recovered, "recovered").await);
+    let [moved, behind, stale, recovered] = &mut duties[..] else {
+        panic!("four duties");
     };
     let change = applier_instruction(&behind.case.read_request(), 1);
     assert_eq!(behind.case.apply(&change), Some(0));
     drop(left);
+    for tree in ["assignments", "runs"] {
+        fs::remove_dir_all(recovered.case.path(tree)).expect("remove the tree");
+    }
+    fs::remove_file(recovered.case.path("request.json")).expect("remove the request");
     let raise = install_instruction(&stale.case.read_request(), 3);
     assert_eq!(stale.case.apply(&raise), Some(0));
 
     let fresh = Installation::start().await;
-    for duty in [&mut *moved, &mut *behind, &mut *stale] {
+    for duty in [&mut *moved, &mut *behind, &mut *stale, &mut *recovered] {
         duty.case.move_to(&fresh.address).await;
         duty.case.start_worker();
     }
@@ -316,6 +457,8 @@ async fn three_duties_move_between_two_installations() {
     assert_eq!(case.dashboard(), DASHBOARD);
     let laid = case.instruction(id, "ada", stale.until).await;
     assert!(laid.contains("\n- authority: 1\n"), "{laid}");
+
+    ends_with_no_path_taken_again(recovered).await;
 }
 
 /// A resume on a namespace with no worker ends at status 3 at its call timeout, which the usage

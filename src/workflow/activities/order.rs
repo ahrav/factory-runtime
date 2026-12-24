@@ -18,6 +18,7 @@
 //! writers directly; they do not check the activity order through the hold take and release.
 
 use super::ends::reported_by;
+use super::tests::{run_applier, run_stage};
 use super::*;
 use crate::update::recorder::{self, Call};
 use crate::update::Outcome;
@@ -746,7 +747,7 @@ fn the_walk_ends_at_a_directory_that_takes_no_name_and_the_log_says_where() {
             ACTIVITY_TIMEOUT,
             modes,
             true,
-            &mut None,
+            (0, &mut None),
         );
         let Err(RunError::Failed(failure)) = failed else {
             panic!("{name}: {failed:?}")

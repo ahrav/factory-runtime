@@ -260,12 +260,22 @@ pub fn run<S: AsRef<OsStr>>(
     limit: Duration,
     modes: (u32, u32),
 ) -> Result<PathBuf, RunError> {
-    run_numbered(command, instruction, dir, limit, modes, false, &mut None)
+    run_numbered(
+        command,
+        instruction,
+        dir,
+        limit,
+        modes,
+        false,
+        (0, &mut None),
+    )
 }
 
 /// [`run`], which leaves in `stands` the number of its attempt where the attempt's directory
 /// stands behind it, and what `stands` held where the run left none: so over the makings of one
-/// caller's attempt it names the last whose directory stands.
+/// caller's attempt it names the last whose directory stands. The attempt takes a number above
+/// `floor` as well, the highest that the caller's record names in `dir`, so that it takes the path
+/// of no earlier attempt of the record where the directories no longer stand (issue 189).
 ///
 /// Where `synced`, the command starts behind the syncs of its instruction: of `instruction.md`,
 /// through the handle that wrote it, then, by [`sync_upward`], of each directory from the attempt's
@@ -283,7 +293,7 @@ pub(crate) fn run_numbered<S: AsRef<OsStr>>(
     limit: Duration,
     (files, dirs): (u32, u32),
     synced: bool,
-    stands: &mut Option<u64>,
+    (floor, stands): (u64, &mut Option<u64>),
 ) -> Result<PathBuf, RunError> {
     let (program, words) = command.split_first().ok_or_else(|| {
         RunError::Unstartable(io::Error::new(
@@ -296,7 +306,7 @@ pub(crate) fn run_numbered<S: AsRef<OsStr>>(
     checked.map_err(|e| RunError::Io(io::Error::new(ErrorKind::PermissionDenied, e)))?;
     let made = DirBuilder::new().mode(dirs).recursive(true).create(&dir);
     made.map_err(RunError::Io)?;
-    let (n, attempt) = create_attempt(&dir, dirs).map_err(RunError::Io)?;
+    let (n, attempt) = create_attempt(&dir, dirs, floor).map_err(RunError::Io)?;
     let stood = stands.replace(n);
     let instruction_path = attempt.join(INSTRUCTION);
     let evidence = attempt.join(EVIDENCE);
@@ -549,9 +559,10 @@ fn unmake(attempt: &Path, made: &[&str]) -> bool {
     fs::remove_dir(attempt).is_ok()
 }
 
-/// Makes the next attempt's directory in `dir`, and returns its number with its path.
-fn create_attempt(dir: &Path, mode: u32) -> io::Result<(u64, PathBuf)> {
-    let mut n = highest_attempt(dir)?;
+/// Makes the next attempt's directory in `dir`, numbered above `floor` and above each that stands,
+/// and returns its number with its path.
+fn create_attempt(dir: &Path, mode: u32, floor: u64) -> io::Result<(u64, PathBuf)> {
+    let mut n = highest_attempt(dir)?.max(floor);
     loop {
         n = n.checked_add(1).ok_or_else(|| {
             io::Error::other("no attempt number stands past the highest in the directory")
@@ -565,16 +576,16 @@ fn create_attempt(dir: &Path, mode: u32) -> io::Result<(u64, PathBuf)> {
     }
 }
 
+/// The `n` of `attempt-<n>`, the name of an attempt's directory; none for another name.
+pub(super) fn attempt_number(name: &OsStr) -> Option<u64> {
+    name.to_str()?.strip_prefix(ATTEMPT)?.parse().ok()
+}
+
 /// The highest `n` of an `attempt-<n>` entry in `dir`, or 0 where there is none.
 fn highest_attempt(dir: &Path) -> io::Result<u64> {
     let mut highest = 0;
     for entry in fs::read_dir(dir)? {
-        let name = entry?.file_name();
-        let n = name
-            .to_str()
-            .and_then(|name| name.strip_prefix(ATTEMPT))
-            .and_then(|n| n.parse::<u64>().ok());
-        highest = highest.max(n.unwrap_or(0));
+        highest = highest.max(attempt_number(&entry?.file_name()).unwrap_or(0));
     }
     Ok(highest)
 }

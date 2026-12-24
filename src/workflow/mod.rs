@@ -138,7 +138,7 @@ use crate::update::record::{
     self, encoded, Acted, Event, Laying, Open, Read, Reading, Record, Summary,
 };
 use crate::update::{Fields, FormatError, Request, RequestFile, Stage, Terms};
-use activities::{Act, Assignment, Reply};
+use activities::{Act, Assignment, Look, Reply};
 
 /// The task queue on which the worker polls for the update's tasks and the commands start it.
 pub const TASK_QUEUE: &str = "factory-runtime-target-update";
@@ -785,7 +785,9 @@ async fn next_task(
 /// record no end, and a laying hands it its last error; neither starts where its bound has come
 /// at `at`, as a timeout of 0 would read as none: the timer of that bound, which the record names
 /// beside it, ends the stage or the holder's turn. A timer whose due moment has come at `at` starts
-/// nothing as well. A laying's input takes `terms`, the record's as it named the action.
+/// nothing as well. A laying's input takes `terms`, the record's as it named the action. The input of
+/// an install, an application and a read takes the live record's [`Record::floor`], since the live
+/// record alone names them.
 fn begin<'a>(
     ctx: &'a WorkflowContext<TargetUpdate>,
     token: &WorkflowCancellationToken,
@@ -796,6 +798,7 @@ fn begin<'a>(
     at: SystemTime,
 ) -> Pending<'a> {
     let file = file.clone();
+    let floor = ctx.state(|s| s.record.as_ref().map_or(0, |record| record.floor(action)));
     let bound = match action {
         Open::Timer { due, .. } => Some(*due),
         _ => bound,
@@ -865,7 +868,11 @@ fn begin<'a>(
             version,
             closing,
         } => {
-            let input = Act { file, version };
+            let input = Act {
+                file,
+                version,
+                floor,
+            };
             let installed =
                 ctx.execute_activity(Activities::install, input, acts(closing, HEARTBEAT_TIMEOUT));
             Box::pin(async move {
@@ -874,7 +881,11 @@ fn begin<'a>(
             })
         }
         Open::Apply { number, version } => {
-            let input = Act { file, version };
+            let input = Act {
+                file,
+                version,
+                floor,
+            };
             let applied = ctx.execute_activity(
                 Activities::apply,
                 input,
@@ -888,8 +899,9 @@ fn begin<'a>(
         Open::Verify {
             number, closing, ..
         } => {
+            let input = Look { file, floor };
             let verified =
-                ctx.execute_activity(Activities::verify, file, acts(closing, HEARTBEAT_TIMEOUT));
+                ctx.execute_activity(Activities::verify, input, acts(closing, HEARTBEAT_TIMEOUT));
             Box::pin(async move {
                 let ended = read(verified.await);
                 Ok(Event::Verified { number, ended })

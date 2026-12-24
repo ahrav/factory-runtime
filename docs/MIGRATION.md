@@ -790,7 +790,7 @@ application).
 ## What must finish ahead of a migration
 
 In this section a case named with `resume::` ahead of it stands in `tests/checkpoint/resume.rs`;
-`three_duties_move_between_two_installations` and the three cases behind it stand in
+`four_duties_move_between_two_installations` and the three cases behind it stand in
 `tests/stack/checkpoint.rs` and run on the stack of `./check.sh`; and
 `a_resume_from_every_safe_pause_installs_then_reads_ahead_of_all_else` stands in
 `tests/transitions.rs`.
@@ -827,7 +827,7 @@ or where the request's deadline, or a cancel request, which is taken as that dea
 no install returned, closes its workflow once the outcome
 of its closing tell has come. So where the engine did not refuse that tell, the allocation that
 stands on the new installation has taken it by the duty's close, and counts the duty no more
-(`three_duties_move_between_two_installations`, for the refused install; no case shows the
+(`four_duties_move_between_two_installations`, for the refused install; no case shows the
 deadline's end). The engine keeps no order between two tells: an earlier one that a later task of
 the allocation reads behind the closing one puts the duty back into the count, until the first task
 behind the request's deadline that brings a change or a tell (in `tests/allocation.rs`,
@@ -855,7 +855,7 @@ runtime. The duty is one workflow in Temporal that holds every wait. It keeps it
 acceptance, its successor and each entry of its record, goes on from the counts of refused answers
 that the set states (`a_resumed_duty_goes_on_from_the_counts_of_refused_answers_that_its_set_states`),
 and both deadlines count from the first
-acceptance (`three_duties_move_between_two_installations`,
+acceptance (`four_duties_move_between_two_installations`,
 `a_resume_from_every_safe_pause_installs_then_reads_ahead_of_all_else`). Its record gains one
 application of unknown end at the workflow's start, for what the installation that was left may
 have done since the export, and then one authority version, by the time of its first task: behind
@@ -910,7 +910,7 @@ and where it saw the target's refusal of the install, or the record closed with 
 install had returned; and at status 3 with no outcome, where the 15 seconds that bound the start
 and the query, counted from behind the connection, pass,
 or where the start's call ended with none: the update may have started, and `record` settles it
-once a worker answers (`three_duties_move_between_two_installations`,
+once a worker answers (`four_duties_move_between_two_installations`,
 `a_resume_with_no_worker_ends_at_3_and_record_settles_a_late_duty`; no case shows a start's call
 with no outcome). The request's deadline is no status by itself: an install that is open at that
 deadline can return behind it, and a resume that sees that return ends at status 0 (no case shows
@@ -937,7 +937,7 @@ checkpoint (`resume::a_read_out_with_no_outcome_of_the_raise_is_no_refusal`, for
 Status 0 of an open duty means that the record's read-out showed the version this resume raised,
 by its number, with its install returned, for a late duty the close's. It is an observation and no
 barrier: the duty has gone on since. The line gives the start time that the engine recorded
-(`three_duties_move_between_two_installations`).
+(`four_duties_move_between_two_installations`).
 
 ### The clocks
 
@@ -967,7 +967,7 @@ attempts does (`resume::a_set_that_the_dutys_own_trees_show_to_be_behind_is_refu
 A former holder's notice states its version in another item and gives no line: the instruction that
 was laid ahead of it, or a later one, gives its own.
 A second resume of one set is refused so once the first one's install reached the trees
-(`three_duties_move_between_two_installations`).
+(`four_duties_move_between_two_installations`).
 
 The lines state what the files hold. They do not say who holds the duty or that a transfer
 completed: a file can be an earlier duty's of the same id, or a resume's own install behind a
@@ -1017,9 +1017,9 @@ What stays open (no case shows these):
 
 Behind the resume's install the target refuses an action under the checkpoint's version and stays
 as it was, and a change made under it ahead of the install is found by the read
-(`three_duties_move_between_two_installations`). A target that stores a higher version refuses the
+(`four_duties_move_between_two_installations`). A target that stores a higher version refuses the
 install: the set is behind, the resumed duty ends with a closed record and no result, and nothing
-is tried again (`three_duties_move_between_two_installations`).
+is tried again (`four_duties_move_between_two_installations`).
 
 Until one install behind the resume has returned, nothing shows that the target admits the
 resumed duty, so the duty takes no further version, writes no result and makes no reply. A
@@ -1088,7 +1088,7 @@ read that finds the change completes the update in that name with no application
 the update stands at the assignment, and the holder's answer opens an application that finds the
 change standing and a verification that completes the update
 (`resume::a_result_behind_a_resume_names_the_answer_that_counted_last_or_nobody`,
-`three_duties_move_between_two_installations`). Where no answer had counted in the record read in
+`four_duties_move_between_two_installations`). Where no answer had counted in the record read in
 and none counts by the request's deadline, also where the duty is resumed behind it, the result is
 `failed` at `assignment`, with no `answered_by` and
 no `effect`, also where the read found the change: this one result is silent on a changed target,

@@ -88,6 +88,7 @@ use super::format::{
     check_id, parse_rfc3339, refuse, rfc3339, Distinct, Fields, FormatError, MOMENT_FORM, VERSION,
 };
 use super::request::{APPLY, INSTALL, MAX_NAME_BYTES, VERIFY};
+use super::runner::attempt_number;
 use super::{Effect, Holding, Request, RequestFile, Stage, Terms, UpdateResult};
 
 /// How an update ended: the evidence of the verifier's read that completed it, or the failed
@@ -918,6 +919,16 @@ impl Record {
             }
         }
         files
+    }
+
+    /// The highest number of an attempt whose evidence an entry of the kind of `action` names, 0
+    /// where none names one: the next attempt of that kind takes a number above it, so it writes to
+    /// no path that the record names, also where the attempts' directories no longer stand.
+    pub(crate) fn floor(&self, action: &Open) -> u64 {
+        let kind = self.opening(action).kind;
+        let named = self.actions.iter().filter(|a| a.kind == kind);
+        let attempts = named.filter_map(|a| a.evidence.as_deref()?.parent()?.file_name());
+        attempts.filter_map(attempt_number).max().unwrap_or(0)
     }
 
     /// An item that the record keeps open in words, as the read-out states it: its kind, then its

@@ -117,12 +117,22 @@ pub struct Assignment {
     pub(super) terms: Terms,
 }
 
-/// The input of [`Activities::install`] and [`Activities::apply`]: the request's file and the
-/// authority version the applier's instruction states.
+/// The input of [`Activities::install`] and [`Activities::apply`]: the request's file, the
+/// authority version the applier's instruction states, and the highest number of an attempt of the
+/// kind that an entry of the record names, which the new attempt's lies above.
 #[derive(Serialize, Deserialize)]
 pub struct Act {
     pub(super) file: RequestFile,
     pub(super) version: u64,
+    pub(super) floor: u64,
+}
+
+/// The input of [`Activities::verify`]: the request's file, and the number that an [`Act`] holds
+/// as well, here of the record's reads.
+#[derive(Serialize, Deserialize)]
+pub struct Look {
+    pub(super) file: RequestFile,
+    pub(super) floor: u64,
 }
 
 /// The input of [`Activities::reply`]: how the update ended.
@@ -199,7 +209,7 @@ impl Activities {
             run_applier(
                 &self.apply,
                 &request,
-                INSTALL,
+                (INSTALL, input.floor),
                 bound,
                 &instruction,
                 ACTIVITY_TIMEOUT,
@@ -222,7 +232,8 @@ impl Activities {
         heartbeating(&ctx, || {
             let taken = taken(&request, bound);
             let left = told(request.id(), APPLY, Attempt::Directory(None), taken)?;
-            run_applier(&self.apply, &request, APPLY, bound, &instruction, left)
+            let stage = (APPLY, input.floor);
+            run_applier(&self.apply, &request, stage, bound, &instruction, left)
         })
     }
 
@@ -232,14 +243,14 @@ impl Activities {
     pub fn verify(
         self: Arc<Self>,
         ctx: ActivityContext,
-        file: RequestFile,
+        input: Look,
     ) -> Result<Reading, ActivityError> {
-        let request = admitted(&ctx, VERIFY, file)?;
+        let request = admitted(&ctx, VERIFY, input.file)?;
         let instruction = verifier_instruction(&request);
         let gone = || ctx.is_cancelled();
         let bound = deadline(&ctx).map(|until| Bound { until, gone: &gone });
         heartbeating(&ctx, || {
-            let (command, stage) = (&self.verify, VERIFY);
+            let (command, stage) = (&self.verify, (VERIFY, input.floor));
             run_stage(
                 command,
                 &request,
@@ -666,7 +677,8 @@ fn sync_evidence(evidence: &Path, stood: &Path) -> Result<(), FormatError> {
 /// goes up for as long as the worker can make a name, whatever stood when the call began, by
 /// [`run_numbered`]: one that fails is a refused making, which
 /// starts nothing. The command runs in
-/// the worker's working directory, and the stage's directory holds the attempt's files. The
+/// the worker's working directory, and the stage's directory holds the attempt's files, whose
+/// number lies above `floor`, the highest that the record names there. The
 /// limit `limit`, which the activities give as `ACTIVITY_TIMEOUT`, less the time that [`ridden`]
 /// rode out ahead of the start, holds for the command alone: the runner counts it from behind the
 /// command's start and, where it ends, sends SIGKILL to the command's group. The syncs behind the
@@ -686,7 +698,7 @@ fn sync_evidence(evidence: &Path, stood: &Path) -> Result<(), FormatError> {
 fn run_stage<T: Serialize + Send + Sync + 'static>(
     command: &[String],
     request: &Request,
-    stage: &str,
+    (stage, floor): (&str, u64),
     bound: Option<Bound<'_>>,
     instruction: &str,
     limit: Duration,
@@ -700,7 +712,7 @@ fn run_stage<T: Serialize + Send + Sync + 'static>(
         bound,
         instruction,
         limit,
-        &mut stands,
+        (floor, &mut stands),
     )
     .and_then(|staged| stage_end(staged, read));
     told(request.id(), stage, Attempt::Directory(stands), ended)
@@ -754,7 +766,7 @@ fn of_unknown_end(ended: RunError) -> ActivityError {
 }
 
 /// `run_applier` runs the applier's `command` for the stage as [`run_stage`] does, with the same
-/// syncs of its evidence, and returns its evidence where it passed. A failure's details are the
+/// syncs of its evidence and the same `floor`, and returns its evidence where it passed. A failure's details are the
 /// run's [`Acted`]: a refusal at the target, status 3 with evidence, another failure with the
 /// evidence it wrote, or a run of unknown end: one the runner stopped at its limit or at its
 /// output's bound or lost behind its start, or, but for that refusal, an application whose signal
@@ -762,7 +774,7 @@ fn of_unknown_end(ended: RunError) -> ActivityError {
 fn run_applier(
     command: &[String],
     request: &Request,
-    stage: &str,
+    (stage, floor): (&str, u64),
     bound: Option<Bound<'_>>,
     instruction: &str,
     limit: Duration,
@@ -775,7 +787,7 @@ fn run_applier(
         bound,
         instruction,
         limit,
-        &mut stands,
+        (floor, &mut stands),
     )
     .and_then(|staged| applier_end(stage, staged));
     told(request.id(), stage, Attempt::Directory(stands), ended)
@@ -832,8 +844,8 @@ fn deadline(ctx: &ActivityContext) -> Option<Instant> {
 /// directories, a failed look being a refused making, and at the modes that the request's file
 /// gives then.
 /// A refusal of the applier whose syncs fail stays a refusal, not run again, with no evidence.
-/// It leaves in `stands` the number of the attempt's directory, as [`run_numbered`] does over the
-/// makings.
+/// It leaves in `stands` the number of the attempt's directory and numbers it above `floor`, as
+/// [`run_numbered`] does over the makings.
 fn staged(
     command: &[String],
     request: &Request,
@@ -841,7 +853,7 @@ fn staged(
     bound: Option<Bound<'_>>,
     instruction: &str,
     limit: Duration,
-    stands: &mut Option<u64>,
+    (floor, stands): (u64, &mut Option<u64>),
 ) -> Result<Result<PathBuf, RunError>, ActivityError> {
     let ended = match bound {
         Some(bound) if bound.until <= Instant::now() => Some("the attempt's deadline passed"),
@@ -859,7 +871,8 @@ fn staged(
             Ok(dir) => {
                 // Asked at each making, as the directory stands then.
                 let modes = request.modes_in(&dir);
-                run_numbered(command, instruction, &dir, left, modes, synced, stands).map(Ok)
+                let numbers = (floor, &mut *stands);
+                run_numbered(command, instruction, &dir, left, modes, synced, numbers).map(Ok)
             }
             Err(link) => Ok(Err(link)),
         }
@@ -1189,6 +1202,31 @@ mod tests {
 
     fn assigned(request: &Request, name: &str, version: u64) -> Result<(), ActivityError> {
         super::assigned(request, name, version, &terms(None))
+    }
+
+    /// The two runs of a stage for a record that names no attempt of it.
+    pub(super) fn run_stage<T: Serialize + Send + Sync + 'static>(
+        command: &[String],
+        request: &Request,
+        stage: &str,
+        bound: Option<Bound<'_>>,
+        instruction: &str,
+        limit: Duration,
+        read: impl Fn(PathBuf) -> Result<T, FormatError>,
+    ) -> Result<T, ActivityError> {
+        let stage = (stage, 0);
+        super::run_stage(command, request, stage, bound, instruction, limit, read)
+    }
+
+    pub(super) fn run_applier(
+        command: &[String],
+        request: &Request,
+        stage: &str,
+        bound: Option<Bound<'_>>,
+        instruction: &str,
+        limit: Duration,
+    ) -> Result<PathBuf, ActivityError> {
+        super::run_applier(command, request, (stage, 0), bound, instruction, limit)
     }
 
     /// [`super::lay`] of `text` as version 1's instruction, at the mode of a file for no request.
@@ -1911,7 +1949,8 @@ mod tests {
         let numbered = |command: Vec<String>, stage| {
             let mut stands = None;
             let limit = ACTIVITY_TIMEOUT;
-            let _ = staged(&command, &request, stage, None, "", limit, &mut stands);
+            let numbers = (0, &mut stands);
+            let _ = staged(&command, &request, stage, None, "", limit, numbers);
             stands
         };
         let failed = numbered(noted(&dir, 1), APPLY);
@@ -1933,12 +1972,104 @@ mod tests {
             limit,
             request.modes(),
             false,
-            &mut stands,
+            (0, &mut stands),
         );
         fs::remove_dir_all(&dir).unwrap();
         assert_eq!((failed, unstartable, unmade), (Some(5), Some(6), None));
         assert!(matches!(ended, Err(RunError::Io(_))), "{ended:?}");
         assert_eq!(stands, Some(2));
+    }
+
+    /// Group 2 of issue 189. Over a working directory that was emptied, the next install, application
+    /// and read take no path that an entry of the record names: the record names the installs 1 and
+    /// 2, the application 1 and the read 1, each path written here by hand, and the attempts are
+    /// numbered 3, 2 and 2. A copy of the earlier read's evidence, which says `present`, is then laid
+    /// at its path again, and the next read is the third and gives its own evidence and finding.
+    /// Rejects a runner that numbers from the disk alone, whose first attempt of each kind takes an
+    /// entry's path; one number for the three kinds; and a standing file read as the present
+    /// verification.
+    #[test]
+    fn an_attempt_over_an_emptied_directory_takes_no_path_that_the_record_names() {
+        use crate::update::record::{self, Event, Open, Read, Record};
+        let dir = hold_dir("emptied");
+        let request = request_in(&dir, "result.json");
+        let path = |kind: &str, n: u64| {
+            let runs = dir.join("runs/update-7");
+            runs.join(kind).join(format!("attempt-{n}/evidence.md"))
+        };
+        let at = |seconds| std::time::UNIX_EPOCH + Duration::from_secs(seconds);
+        let answer = |name: &str, authority| Event::Answer {
+            name: Ok(name.into()),
+            authority: Some(authority),
+        };
+        let reading = |n| Reading {
+            evidence: path("verify", n),
+            revision: None,
+            found: Some("absent".into()),
+        };
+        let installed = |number, ended| Event::Installed { number, ended };
+        let failed = Acted::Failed(Some(path("install", 1)));
+        let transfer = Event::Transfer {
+            to: "lin".into(),
+            expect: 1,
+        };
+        let verified = Event::Verified {
+            number: 4,
+            ended: Read::Failed(Some(reading(1))),
+        };
+        let applied = Event::Applied {
+            number: 5,
+            ended: Acted::Failed(Some(path("apply", 1))),
+        };
+        let course = [
+            (1, vec![answer("ada", 1)]),
+            (2, vec![transfer]),
+            (3, vec![installed(2, failed)]),
+            (4, vec![]),
+            (4, vec![installed(3, Acted::Completed(path("install", 2)))]),
+            (4, vec![verified]),
+            (5, vec![answer("lin", 2)]),
+            (6, vec![applied]),
+        ];
+        let accepted = Record::accept(request.clone(), at(0)).unwrap();
+        let record = (course.into_iter()).fold(accepted, |record, (seconds, events)| {
+            record::task(record, events, at(seconds))
+        });
+        let named = [("install", 1), ("install", 2), ("verify", 1), ("apply", 1)];
+        assert_eq!(record.files(), named.map(|(kind, n)| path(kind, n)));
+
+        let (number, version, closing) = (7, 2, false);
+        let install = Open::Install {
+            number,
+            version,
+            closing,
+        };
+        let apply = Open::Apply { number, version };
+        let verify = Open::Verify {
+            number,
+            version,
+            closing,
+        };
+        let (command, limit) = (noted(&dir, 0), ACTIVITY_TIMEOUT);
+        let act = |kind, action| {
+            let stage = (kind, record.floor(action));
+            super::run_applier(&command, &request, stage, None, "", limit).unwrap()
+        };
+        let look = || {
+            let stage = (VERIFY, record.floor(&verify));
+            super::run_stage(&command, &request, stage, None, "", limit, super::reading).unwrap()
+        };
+        let taken = [act(INSTALL, &install), act(APPLY, &apply), look().evidence];
+        let earlier = path("verify", 1);
+        fs::create_dir_all(earlier.parent().unwrap()).unwrap();
+        fs::write(&earlier, "# Evidence\n\n- found: present\n").unwrap();
+        let present = look();
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(
+            taken,
+            [path("install", 3), path("apply", 2), path("verify", 2)]
+        );
+        assert_eq!(present, reading(3));
     }
 
     /// Tells this test binary, run again as a child, the stage's directory of a making under a
@@ -1971,7 +2102,7 @@ mod tests {
                 limit,
                 (0o600, 0o700),
                 false,
-                &mut stands,
+                (0, &mut stands),
             );
             std::process::exit(match (made, stands) {
                 (Err(RunError::Unavailable(_)), Some(2)) => 3,
@@ -3002,7 +3133,7 @@ mod tests {
                 write_result(&request, &completed()).unwrap();
                 let result = read(request.result());
                 let (run, limit) = (noted(dir, 0), Duration::from_secs(10));
-                let ran = staged(&run, &request, APPLY, None, "", limit, &mut None).unwrap();
+                let ran = staged(&run, &request, APPLY, None, "", limit, (0, &mut None)).unwrap();
                 let attempt = ran.unwrap().with_file_name("instruction.md");
                 let under = [
                     request.instruction("ada"),
