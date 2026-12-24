@@ -101,7 +101,10 @@ holds each entry to the others, and refuses a text by the field where one does n
   open: a resolution's failed entry twice on a closed record, or on a duty still unassigned with
   its resolution open, a failed entry for the laying that `open` names, and one laying's failed
   entry twice each read in, and no history writes them (no case shows these).
-- `answers`: each counted answer is in the name of a version that stood at its moment, behind
+- `answers`: no answer is in a name of more than 200 bytes, which the record keeps with no name
+  (in `tests/transitions.rs`,
+  `an_answer_in_a_longer_name_than_a_holders_is_in_nobodys_name`); each counted answer is in the
+  name of a version that stood at its moment, behind
   the return of that version's install where it is a later one, naming that version or none
   where it is the first its name holds, and none behind the request's deadline; a later counted
   answer stands under a later version than the one before, since only a further version gives
@@ -235,6 +238,14 @@ holds an instruction, is not read in by a build with it. That build wrote each e
 (`a_checkpoint_whose_instruction_states_no_outcome_is_refused`), and `export` refuses in the same
 words a read-out that a worker of that build gives (no case shows the export). The way on is to
 export again once the command and the worker run this build. No released build wrote a checkpoint.
+
+A checkpoint written ahead of the bound of an answer's name (issue 182), whose record holds an
+answer in a name of more than 200 bytes, is not read in by a build with it: `next` refuses the
+record with one line that names `answers`, and `export` refuses so a read-out that a worker of
+that build gives (no case shows either command; the read-in's refusal is shown in
+`tests/transitions.rs`, `an_answer_in_a_longer_name_than_a_holders_is_in_nobodys_name`). The way on
+is to export again once the command and the worker run this build, where the duty's history replays
+on it and the duty stands at a safe pause. No released build wrote a checkpoint.
 
 A checkpoint directory is the one its caller names, trusted as [TRUST.md](TRUST.md) states.
 Its digests catch an accident, and no party that can write the directory; a checkpoint is not
@@ -574,10 +585,15 @@ the export asked for, and removes its staging directory, while a copy made narro
 with the reading handed in, since no host of the checks has such a mount, and
 `a_copy_whose_bits_read_wider_than_asked_is_refused_and_a_narrower_one_stands`); where it
 refuses the change, the export ends with its error (no case shows it). `record.json`
-and the manifest are created at 0666 less the caller's umask, and where the
-directory above holds a default ACL, that ACL decides in the umask's place
+and the manifest are created at the file mode, and the set's directory and `files/` at the directory
+mode, that the request file named in the record lends for the record's text, 600 and 700 less the
+umask where none does (`a_set_s_own_entries_take_the_bits_that_the_request_file_lends` in
+`src/checkpoint.rs`); a default ACL of the directory above can narrow them further
 (`a_copy_under_a_default_acl_holds_no_entry_of_it` shows `record.json` holding such an ACL's
-entries; no case shows the umask).
+entries). Where the file system grants group or others a bit beyond those modes, a file's execute
+bit apart, the export ends with a line that names the entry while it is empty, and removes its staging directory
+(`an_export_refuses_an_entry_of_its_own_read_wider_than_asked_while_it_is_empty` in
+`src/checkpoint.rs`, with the reading handed in, since no host of the checks has such a mount).
 
 The export syncs each file as it writes it, `files/` and the staging directory ahead of the
 manifest, the staging directory again ahead of the rename, and the directory of `<dir>`, which
@@ -606,7 +622,9 @@ of the open item's path escaped, as `next` shows it
 (`an_export_s_refusal_outside_a_safe_pause_is_one_line`, by the export's function). The
 export's function refuses, with the line the command prints, a staging name that stands
 (`an_export_to_a_name_that_stands_is_refused_and_leaves_it_as_it_was`), a file the record names
-that is missing or does not read, two read-outs that differ, and a second read that fails
+that is missing, does not read or is no plain file, a named pipe or a link among them
+(`an_export_refuses_an_evidence_path_that_holds_no_plain_file_at_once`), two read-outs that
+differ, and a second read that fails
 (`an_export_across_a_change_outside_a_safe_pause_or_of_a_missing_file_leaves_nothing`); the
 command ends at status 1 on each
 (no case runs the command on these). It ends at status 2 with the usage for other arguments (in

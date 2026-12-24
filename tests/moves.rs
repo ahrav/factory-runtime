@@ -114,7 +114,7 @@ fn returned(record: Record) -> Record {
 /// `record` behind the counted answer of its holder, with the application it opens.
 fn answered(record: Record) -> Record {
     let answer = Event::Answer {
-        name: record.holder().map(str::to_owned),
+        name: Ok(record.holder().expect("a holder").to_owned()),
         authority: Some(record.version()),
     };
     record::task(record, vec![answer], at(1))
@@ -146,6 +146,43 @@ fn the_count_of_moves_is_the_one_worked_by_hand() {
     }
 }
 
+/// A duty that tells weighs each move's three tells beside its inputs. A tell takes `T`, its
+/// summary as it encodes, 327 bytes and the scope's letters, and 1,024 more, with 5 events; the
+/// reserve takes three for two of its 31 inputs. So the bytes leave
+/// `(51,380,224 - 31 A - 46.5 T) / (2 A + 3 T)` moves, and the events `50,200 / (20 + 15)`.
+///
+/// - A scope of 7 letters, with the field: `A` 2,424 and `T` 1,358, so the bytes leave 5,743 and
+///   the events 1,434.3. Without it `A` is 2,398 and the updates leave 2,000.
+/// - One of 180,000, with it: `A` 182,417 and `T` 181,351, so 37,292,476 / 908,887 = 41.03.
+///   Without it `A` is 182,391, so 45,726,103 / 364,782 = 125.4.
+///
+/// Rejects a count that knows no tell, one that weighs a tell by its bytes or by its events
+/// alone, a reserve with no tells (50 moves), and tells weighed where the request asks for none.
+#[test]
+fn a_duty_that_tells_has_the_moves_that_its_tells_leave() {
+    let plain = "\"result.json\"}";
+    let tells = "\"result.json\", \"tell\": \"allocation\"}";
+    let table = [
+        (7, plain, 2_000),
+        (7, tells, 1_434),
+        (180_000, plain, 125),
+        (180_000, tells, 41),
+    ];
+    for (letters, end, count) in table {
+        let scope = format!("\"{}\"", "s".repeat(letters));
+        let text = text("x").replace("\"reports\"", &scope);
+        let request = request(&text.replace(plain, end));
+        let mut record = Record::accept(request, at(0)).expect("the acceptance reads");
+        for _ in 1..count {
+            record = moved(record);
+        }
+        assert_eq!(room(&record), Ok(()), "{letters} letters, {end}");
+        let refused = room(&moved(record));
+        let refused = refused.expect_err(&format!("{count} moves, {letters} letters, {end}"));
+        assert!(refused.contains(&format!(" {count} moves")), "{refused}");
+    }
+}
+
 /// The size that the door reads is the file's as it encodes, to the byte: its path, its text
 /// with each quote escaped, and the object around the two. By the table the bytes hold 2,000
 /// moves at 10,698 bytes and 1,999 at 10,699, so a duty of 1,999 moves has one more under a file
@@ -154,7 +191,7 @@ fn the_count_of_moves_is_the_one_worked_by_hand() {
 #[test]
 fn the_size_is_the_files_as_it_encodes_to_the_byte() {
     for (encoded, left) in [(10_698, true), (10_699, false)] {
-        let mut record = Record::accept(encoding_to(encoded), at(0));
+        let mut record = Record::accept(encoding_to(encoded), at(0)).expect("the acceptance reads");
         for _ in 0..1_999 {
             record = moved(record);
         }
@@ -175,7 +212,7 @@ fn the_size_is_the_files_as_it_encodes_to_the_byte() {
 /// to the handler a later version than the next.
 #[test]
 fn a_move_is_refused_at_the_count_at_the_door_alone() {
-    let mut record = Record::accept(quote_dense(), at(0));
+    let mut record = Record::accept(quote_dense(), at(0)).expect("the acceptance reads");
     for _ in 0..54 {
         record = moved(record);
     }
@@ -213,7 +250,7 @@ fn a_move_is_refused_at_the_count_at_the_door_alone() {
 /// handler where none can be.
 #[test]
 fn the_refusal_behind_the_handoff_names_no_deadline_that_moves_the_duty() {
-    let mut record = Record::accept(quote_dense(), at(0));
+    let mut record = Record::accept(quote_dense(), at(0)).expect("the acceptance reads");
     for _ in 0..54 {
         record = moved(record);
     }
@@ -237,7 +274,7 @@ fn the_refusal_behind_the_handoff_names_no_deadline_that_moves_the_duty() {
 /// given as reads, and a refusal that names as what remains an answer that has counted.
 #[test]
 fn at_the_count_the_answer_still_counts_and_the_deadline_still_hands_the_duty_on() {
-    let mut record = Record::accept(quote_dense(), at(0));
+    let mut record = Record::accept(quote_dense(), at(0)).expect("the acceptance reads");
     for _ in 0..55 {
         record = moved(record);
     }
@@ -262,7 +299,7 @@ fn at_the_count_the_answer_still_counts_and_the_deadline_still_hands_the_duty_on
 /// an answer the record refuses, or a verification that cannot end.
 #[test]
 fn at_the_count_a_spent_install_leaves_the_deadlines_alone() {
-    let accepted = Record::accept(quote_dense(), at(0));
+    let accepted = Record::accept(quote_dense(), at(0)).expect("the acceptance reads");
     let verifying = returned(answered(accepted.clone()));
     for mut record in [accepted, verifying] {
         for _ in 0..54 {
@@ -284,7 +321,7 @@ fn at_the_count_a_spent_install_leaves_the_deadlines_alone() {
 /// version 55. Rejects a count of the versions.
 #[test]
 fn a_further_try_of_an_install_counts_as_a_move() {
-    let mut record = Record::accept(quote_dense(), at(0));
+    let mut record = Record::accept(quote_dense(), at(0)).expect("the acceptance reads");
     for _ in 0..53 {
         record = moved(record);
     }
@@ -306,7 +343,7 @@ fn a_further_try_of_an_install_counts_as_a_move() {
 /// or read counted as a whole move.
 #[test]
 fn a_holder_that_answers_ahead_of_each_move_spends_the_count_in_half_the_moves() {
-    let mut record = Record::accept(quote_dense(), at(0));
+    let mut record = Record::accept(quote_dense(), at(0)).expect("the acceptance reads");
     for _ in 0..27 {
         record = returned(returned(moved(answered(record))));
     }
@@ -334,7 +371,7 @@ fn a_holder_that_answers_ahead_of_each_move_spends_the_count_in_half_the_moves()
 /// Rejects the reserve of 20, whose count of 55 leads to 141 inputs, above the bound.
 #[test]
 fn the_history_holds_the_reply_behind_the_last_move_on_the_longest_course() {
-    let mut record = Record::accept(dense(196_608), at(0));
+    let mut record = Record::accept(dense(196_608), at(0)).expect("the acceptance reads");
     let file = serde_json::to_string(record.request().file()).expect("two strings encode");
     let course = "mr".repeat(moves(file.len()) - 1) + "!mffrff.ffrffr!fffrfffruffrrf";
     let (mut inputs, mut seconds) = (record::open(&record), 5);
@@ -365,7 +402,8 @@ fn the_history_holds_the_reply_behind_the_last_move_on_the_longest_course() {
 /// that counts what is no update.
 #[test]
 fn the_bound_of_updates_counts_the_installs_alone() {
-    let mut record = answered(Record::accept(request(&text("x")), at(0)));
+    let mut record =
+        answered(Record::accept(request(&text("x")), at(0)).expect("the acceptance reads"));
     record = end(record, Acted::Failed(None));
     for _ in 0..1_999 {
         record = moved(record);
@@ -385,7 +423,7 @@ fn the_bound_of_updates_counts_the_installs_alone() {
 /// counts do not reach, and one that gives the moves of the events where the updates are spent.
 #[test]
 fn the_refusal_names_the_limit_that_refused_it() {
-    let accepted = || Record::accept(request(&text("x")), at(0));
+    let accepted = || Record::accept(request(&text("x")), at(0)).expect("the acceptance reads");
     let mut answering = accepted();
     for _ in 0..1_255 {
         assert_eq!(room(&answering), Ok(()));

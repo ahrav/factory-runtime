@@ -68,7 +68,7 @@ impl Hold {
 /// [`FormatError::Stands`] where another entry stands there, which stays.
 /// The directories it makes take the request's directory mode, by [`Request::make`], which
 /// refuses a mode short of owner `rwx` ahead of the first of them, and the hold its file mode, as
-/// [`Request::modes`] gives them at each call.
+/// [`Request::modes_in`] gives them at each call.
 /// Another request's id read there is that refusal ahead of every directory's making and sync.
 pub(crate) fn take(request: &Request) -> Result<bool, FormatError> {
     take_again(request, None)
@@ -80,12 +80,12 @@ pub(crate) fn take(request: &Request) -> Result<bool, FormatError> {
 pub(crate) fn take_again(request: &Request, owed: Option<&Path>) -> Result<bool, FormatError> {
     let path = request.hold();
     let line = format!("{}\n", request.id());
+    let holds = path.parent().unwrap_or(Path::new("/"));
     let read = Hold::read(&path);
     if matches!(&read, Hold::Of(id) if id != request.id()) {
         return Err(FormatError::stands(&path));
     }
     if owed.is_some() || read != Hold::Of(request.id().to_owned()) {
-        let holds = path.parent().unwrap_or(Path::new("/"));
         let beside = request.beside();
         let stood = owed.map_or_else(|| deepest_standing(beside), Path::to_path_buf);
         request.make(holds)?;
@@ -94,7 +94,7 @@ pub(crate) fn take_again(request: &Request, owed: Option<&Path>) -> Result<bool,
             upto: &stood,
         })?;
     }
-    let (file, _) = request.modes();
+    let (file, _) = request.modes_in(holds);
     publish_once(&path, &line, file, &|bytes| bytes == line.as_bytes())
 }
 
@@ -136,7 +136,8 @@ pub(crate) fn renew(request: &Request) -> Result<(), FormatError> {
         return Ok(());
     }
     let line = format!("{}\n", request.id());
-    replace_in(&path, &line, request.modes().0, || {
+    let holds = path.parent().unwrap_or(Path::new("/"));
+    replace_in(&path, &line, request.modes_in(holds).0, || {
         let went = || fail(std::io::Error::new(ErrorKind::NotFound, "the hold went"));
         own_turn(request, &path)?.ok_or_else(went)
     })
