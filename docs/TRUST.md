@@ -69,4 +69,7 @@ and bytes, and shows that a tree changed; it says nothing of who built the tree 
 fit to run. A verifier and a reader run as that account and are believed: what they report of the
 loaded release is their word. The order of a store's writers rests on file locks, so every process
 on one store runs on hosts whose file system honors them, one host in the tree's own cases. A
-release's `ready_at` is read against the host's clock, and one ahead of it is refused.
+release's `ready_at` is read against the host's clock once, where its description enters the store,
+and one ahead of the clock is refused there; the stored record is held to its form alone, so a clock
+set back later stops no job. A verifier or a reader that lies inside the store is refused, since the
+store's own trees are what they judge.

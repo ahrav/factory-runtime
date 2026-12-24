@@ -769,6 +769,11 @@ fn a_status_reads_every_subscription_and_names_the_one_that_does_not_read() {
         broken.join("desired.json"),
     )
     .unwrap();
+    c.temp.write("store/subscriptions/stray", "a file\n");
+    let seen = lines(1);
+    assert_eq!(seen.len(), 4);
+    assert_eq!(seen[2]["subscription"]["campaign"], json!("stray"));
+    fs::remove_file(c.root.join("subscriptions/stray")).unwrap();
     let seen = lines(1);
     assert_eq!(seen.len(), 3);
     assert!(seen[2]["error"].is_string());
@@ -806,4 +811,129 @@ fn many_lagging_generations_cannot_block_the_next_release() {
         c.command("reconcile", 0);
         assert_eq!(c.inspect().exercised, Some(generation));
     }
+}
+
+/// A delivery names a tree, and the store may hold the description's digest from an earlier one.
+/// Rejects a delivery that ships the held tree as a new generation and reports the named one as
+/// published.
+#[test]
+fn a_tree_that_differs_from_its_description_is_refused_under_a_held_digest() {
+    let c = Campaign::new();
+    let mut release = c.release(1, READ);
+    assert!(distribute(&c, &release));
+    c.command("reconcile", 0);
+    let source = c.root.join(release["digest"].as_str().unwrap());
+    executable(
+        &source.join("run"),
+        "#!/bin/sh\necho '[\"read\", \"repaired\"]'\n",
+    );
+    release["generation"] = json!(2);
+    assert!(!distribute(&c, &release));
+    let kept = c.inspect();
+    assert_eq!((kept.desired, kept.exercised), (1, Some(1)));
+}
+
+/// Rejects a pass that records the settled release as failed where its tree is missing for a
+/// while: the next pass would install it over itself and lose the generation before it, the time
+/// of its exercise and the receipt of its use.
+#[test]
+fn a_settled_selection_outlives_a_tree_that_is_missing_for_a_while() {
+    let c = Campaign::new();
+    c.publish(&c.release(1, READ), 0);
+    c.command("reconcile", 0);
+    let second = c.release(2, BOTH);
+    c.publish(&second, 0);
+    c.command("reconcile", 0);
+    let record = c.root.join("subscriptions/sample/editor/selection.json");
+    let before = fs::read_to_string(&record).unwrap();
+    let digest = second["digest"].as_str().unwrap();
+    let held =
+        [c.root.join("releases"), c.root.join("registry/editor")].map(|dir| dir.join(digest));
+    for tree in &held {
+        fs::set_permissions(tree, Permissions::from_mode(0o700)).unwrap();
+        fs::rename(tree, tree.with_extension("away")).unwrap();
+    }
+    c.command("reconcile", 1);
+    c.command("resolve", 1);
+    assert_eq!(fs::read_to_string(&record).unwrap(), before);
+    fs::rename(held[1].with_extension("away"), &held[1]).unwrap();
+    c.command("reconcile", 0);
+    c.command("resolve", 0);
+    assert_eq!(fs::read_to_string(&record).unwrap(), before);
+}
+
+/// Subscribers that each stopped one release later than the one before, past the bound on
+/// clocks. The first still owes the second release from its own ready time. One clock that stands
+/// for many can only be earlier. Rejects a bound that restarts that clock.
+#[test]
+fn a_bounded_record_keeps_the_earliest_clock_still_owed() {
+    use factory_runtime::deployment::{inspect, reconcile, Subscription};
+    let c = Campaign::new();
+    let first = Subscription {
+        campaign: "run1".into(),
+        kit: "editor".into(),
+    };
+    let start = SystemTime::now() - Duration::from_secs(3600);
+    let ready = |generation: u64| rfc3339(start + Duration::from_secs(generation));
+    let mut release = c.release(1, READ);
+    let policy = r#"{"contract":"v1","checks":["read"]}"#;
+    for generation in 1..=260 {
+        let sub = c.root.join(format!("subscriptions/run{generation}/editor"));
+        private(&sub);
+        fs::write(sub.join("policy.json"), policy).unwrap();
+        release["generation"] = json!(generation);
+        release["ready_at"] = json!(ready(generation));
+        distribute(&c, &release);
+        if generation == 1 {
+            let verifier = c.root.with_file_name("verify");
+            let seen = reconcile(&c.root, &verifier, &first).unwrap();
+            assert!(seen.ready());
+        }
+        fs::write(sub.join("policy.json"), "incomplete").unwrap();
+    }
+    for generation in [261, 262] {
+        release["generation"] = json!(generation);
+        release["ready_at"] = json!(ready(generation));
+        distribute(&c, &release);
+    }
+    let sub = c.root.join("subscriptions/run1/editor");
+    fs::write(sub.join("policy.json"), policy).unwrap();
+    let seen = inspect(&c.root, &first).unwrap();
+    assert_eq!(seen.desired, 262);
+    assert!(seen.overdue && seen.oldest <= ready(2), "{}", seen.oldest);
+}
+
+/// A store's host whose clock ran ahead when it took a release, and was then set right, holds
+/// records whose ready time lies ahead of the clock. The selection passed its exercise, so the
+/// commands that read the store must go on, and a release with a right ready time must be taken.
+#[test]
+fn a_clock_set_back_behind_a_delivery_leaves_the_store_usable() {
+    let c = Campaign::new();
+    let first = c.release(1, READ);
+    c.publish(&first, 0);
+    c.command("reconcile", 0);
+    let pin = c.command("resolve", 0);
+
+    // Each record as a clock one hour ahead would have left it: the description's ready time
+    // is the publisher's own reading of that clock.
+    let ready = first["ready_at"].as_str().unwrap();
+    let ahead = rfc3339(SystemTime::now() + Duration::from_secs(3600));
+    let dir = c.root.join("subscriptions/sample/editor");
+    for record in [
+        dir.join("desired.json"),
+        dir.join("selection.json"),
+        c.root.join("publication-editor.json"),
+    ] {
+        let text = fs::read_to_string(&record).unwrap();
+        assert!(text.contains(ready), "{record:?}");
+        fs::write(&record, text.replace(ready, &ahead)).unwrap();
+    }
+
+    assert_eq!(c.command("resolve", 0), pin);
+    assert!(c.inspect().ready());
+    c.command("reconcile", 0);
+    c.publish(&c.release(2, BOTH), 0);
+    c.command("reconcile", 0);
+    assert_eq!(c.inspect().exercised, Some(2));
+    assert_eq!(run_pin(&pin), json!(READ));
 }

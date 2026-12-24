@@ -64,7 +64,9 @@ factory-runtime kit deliver "$ROOT" "$TREE" "$FILE"
 Use the actual ready time in UTC with three fractional digits. Keep this file
 for retries. Deliver seals one copy under `registry/KIT/DIGEST`, records the
 desired version for each subscriber, and sends notices. A nonzero exit can
-mean partial delivery. The same call again repairs a missed target or notice.
+mean partial delivery. The tree is hashed at each call
+and refused where it differs from the description's digest, also where the store
+already holds that digest. The same call again repairs a missed target or notice.
 It cannot repair a refusal: an incompatible release needs a new generation,
 and a kit with no subscriber needs one. A duplicate publication is harmless. A new generation must exceed the previous one and retain all
 previous checks. A conflicting reuse of a generation is refused throughout

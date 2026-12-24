@@ -120,8 +120,18 @@ impl Release {
                 && !self.checks.is_empty()
                 && serde_json::to_vec(self)?.len() < MAX_DOCUMENT as usize / 5
                 && self.checks.iter().all(|s| name(s))
-                && parse_rfc3339(&self.ready_at).is_some_and(|t| t <= SystemTime::now()),
-            "incomplete or future release",
+                && parse_rfc3339(&self.ready_at).is_some(),
+            "incomplete release",
+        )
+    }
+
+    // Judged where a description enters the store alone. A clock set back later must not
+    // make the records of a release that passed unreadable.
+    fn enters(&self) -> io::Result<()> {
+        self.complete()?;
+        require(
+            parse_rfc3339(&self.ready_at).is_some_and(|t| t <= SystemTime::now()),
+            "the release's ready_at is ahead of this host's clock",
         )
     }
 
@@ -477,7 +487,8 @@ fn reconcile_target(
 pub fn publish(root: &Path, key: &Subscription, file: &Path) -> io::Result<()> {
     key.validate()?;
     trusted(root, false)?;
-    let release = read(file)?;
+    let release: Release = read(file)?;
+    release.enters()?;
     let _writer = publication_lock(root, &key.kit)?;
     require(
         publish_release(root, key, release, None)?,
@@ -544,7 +555,12 @@ pub fn distribute(
 ) -> io::Result<Vec<(Subscription, io::Result<()>)>> {
     trusted(root, false)?;
     let release: Release = read(file)?;
-    release.complete()?;
+    release.enters()?;
+    // The registry can hold this digest already. The caller still means the tree it names.
+    require(
+        bundle::digest(tree)? == release.digest,
+        "bundle digest mismatch",
+    )?;
     let subscriptions = root.join("subscriptions");
     trusted(&subscriptions, false)?;
     let registry = root.join("registry").join(&release.kit);
@@ -659,7 +675,15 @@ pub fn status(root: &Path) -> io::Result<Vec<(Subscription, io::Result<Observati
     let subscriptions = root.join("subscriptions");
     let mut all = Vec::new();
     for campaign in names(&subscriptions)? {
-        for kit in names(&subscriptions.join(&campaign))? {
+        let kits = match names(&subscriptions.join(&campaign)) {
+            Ok(kits) => kits,
+            Err(error) => {
+                let kit = String::new();
+                all.push((Subscription { campaign, kit }, Err(error)));
+                continue;
+            }
+        };
+        for kit in kits {
             let key = Subscription {
                 campaign: campaign.clone(),
                 kit,
@@ -821,7 +845,7 @@ pub fn reconcile(root: &Path, verify: &Path, key: &Subscription) -> io::Result<O
     }
 
     let cache = root.join("releases");
-    let settled = local.exercised.as_ref() == Some(&release) && local.failed.is_none();
+    let settled = local.exercised.as_ref() == Some(&release);
     // An idle pass comes every scan for each subscription. Each pin hashes the tree
     // ahead of a job, so the idle pass looks only for its presence.
     if settled && cache.join(&release.digest).is_dir() {
@@ -830,6 +854,8 @@ pub fn reconcile(root: &Path, verify: &Path, key: &Subscription) -> io::Result<O
     let source = root.join("registry").join(&key.kit).join(&release.digest);
     let tree = match bundle::prepare(&source, &cache, &release.digest) {
         Ok(tree) => tree,
+        // Each pin checks the tree of a settled release itself, and its record holds.
+        Err(error) if settled => return Err(error),
         Err(error) => {
             local.failed = Some(release.generation);
             if resumed {
@@ -860,10 +886,7 @@ pub fn reconcile(root: &Path, verify: &Path, key: &Subscription) -> io::Result<O
         save(&path, &local)?;
         return Err(error);
     }
-    // A repeated exercise of one generation leaves the receipt of its earlier use.
-    if local.exercised.as_ref() != Some(&release) {
-        local.used = None;
-    }
+    local.used = None;
     local.exercised = Some(release);
     local.exercised_at = Some(rfc3339(SystemTime::now()));
     local.failed = None;
