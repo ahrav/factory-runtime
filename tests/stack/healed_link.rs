@@ -357,13 +357,15 @@ const STOPPED_REFUSED: Duration = Duration::from_secs(80);
 /// which the case reads of its namespace. The relay ends the connection of the activities' worker
 /// and refuses each call on it. Once its count shows refusals across the 60 seconds in which the
 /// client library sends a refused poll again, and one poll behind them ([`refused`]), and 5
-/// seconds on, the worker still runs, and a SIGTERM reaches it: it says that it stops,
+/// seconds on, the worker still runs and has added nothing to its standard output or its
+/// standard error since the instruction was laid, and a SIGTERM reaches it: it says that it stops,
 /// the client library hands it the error of the first refused poll that ends, and its last line
 /// is that of the failed polls, inside 80 seconds of the signal. Rejects a worker whose run
 /// fails over the refused polls ahead of any signal, which has ended inside those 5 seconds with
 /// no line of a
 /// stop; a stopped worker that keeps a refused poll for as long as the server refuses, which a
-/// stop would not end; and one that ends at status 0 with no line of polls that no server took.
+/// stop would not end; one that ends at status 0 with no line of polls that no server took; and
+/// a serving worker that says a line of the refusal, its own or the library's.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_stop_while_the_polls_for_activities_are_refused_ends_the_worker_with_their_line() {
@@ -380,12 +382,16 @@ async fn a_stop_while_the_polls_for_activities_are_refused_ends_the_worker_with_
     let until = started + Duration::from_secs(60);
     case.wait_for(&format!("assignments/ada/{id}.md"), until)
         .await;
+    let streams = || (case.out("worker"), case.log("worker"));
+    let served = streams();
     cut();
     refused(&polls, &mut worker).await;
     tokio::time::sleep(SERVED_ON).await;
     let ended = worker.child.try_wait().expect("look at the worker");
     let said = case.log("worker");
     assert_eq!(ended, None, "the worker ended over refused polls: {said}");
+    let added = "the worker's two streams ahead of the refusal and ahead of the signal";
+    assert_eq!(streams(), served, "{added}");
     worker.terminate();
     let ended = worker.wait(Instant::now() + STOPPED_REFUSED).await;
     let said = case.log("worker");
