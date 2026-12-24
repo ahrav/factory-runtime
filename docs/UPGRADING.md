@@ -372,8 +372,10 @@ From the present build to the next one:
    configuration file, as the stack of v0.1.0 starts it, is started again with one on the same
    database: `stack/temporal.yaml` of this tree names the file under `dynamicConfigClient`, and
    `stack/dynamic.yaml` holds the key; the factory reads there that an update it knows still
-   stands, by the engine's description of that update (README, "Operating a worker", item 7), or by
-   `updates` where it is open. The stack that `./check.sh stack` serves is removed at its stop with
+   stands, one inside the retention, by the engine's description of it by its id (README,
+   "Operating a worker", item 7), which shows it ended. Steps 2 and 3 ended every update, so an
+   empty list of `updates` shows nothing of the database. The stack that `./check.sh stack` serves
+   is removed at its stop with
    every history, and the stack of the next build's tree starts with an empty namespace. The
    namespace's description at the server shows the key as the capability
    `workerPollCompleteOnShutdown`, which the factory reads again behind this step, ahead of the next
