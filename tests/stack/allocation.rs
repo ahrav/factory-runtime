@@ -155,6 +155,7 @@ impl Case {
             namespace,
             client,
             applier: "true",
+            server: None,
         }
     }
 
