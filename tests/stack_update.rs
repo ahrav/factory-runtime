@@ -14,7 +14,8 @@
 //! request bounds, the 5 seconds of a read of an id that the namespace never held, the 10
 //! seconds in which the script's processes end behind it, those that the
 //! cases of the stop (`stack/signals.rs`) name, and the 30 seconds of each case of the allocation
-//! (`stack/allocation.rs`, `stack/stopped_holder.rs`, `stack/turn.rs`), which waits on no
+//! (`stack/allocation.rs`, `stack/stopped_holder.rs`, `stack/turn.rs`), twice that for the run
+//! carried back to an earlier build, which waits on no
 //! request's deadline; and the made delays are case 5's, ahead of
 //! its worker's start, the second that the applier of case 9 and of the hangup case takes, in
 //! which the signal reaches its worker, those that the cases of the stop name, and the two
