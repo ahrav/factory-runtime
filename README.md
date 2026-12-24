@@ -878,7 +878,8 @@ replaces a standing file only where its bytes are exactly this request's own ins
 holder at a lower version, and is refused by any other, one of a higher version among them; one
 that ends for good, as at such a refusal, fails the update at once at `assignment`. A workflow
 task reads, in this order, the request's deadline and a handoff that is due, both by the task's
-time, then its answers, its transfers, and last the ends of what the update waits for; an end of
+time, then its answers, its transfers, a cancel request (part 6 of the contract says what it does),
+and last the ends of what the update waits for; an end of
 something the record no longer names counts for nothing.
 
 ### The refusal at the target
