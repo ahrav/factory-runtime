@@ -72,8 +72,9 @@ Meanwhile `record` ends at status 3 and `export` at status 1, each with the one 
 (part 6 of [the contract's document](contract/v0.md)), `transfer` ends at status 3 with no outcome,
 and none of the three ends a worker of this build. Under a build ahead of this one the first
 `record` or `export` of such an update whose workflow run holds a completed task ends the worker that
-takes it, and with it that worker's service of every other update. The rule above keeps an update
-from crossing so.
+takes it, and with it that worker's service of every other update. The rule above keeps an open
+update from crossing so, and no ended one: `record` and `export` replay an ended update's history as
+well, so take the ones you need ahead of a rollback to such a build.
 
 An update that v0.1.0 moved by a transfer, at its assignment as over an open application or an
 open verification, and that then crossed against the rule, does not replay on a later build: a
