@@ -82,7 +82,9 @@ another update holds, or under a hold that an ended update left, starts nothing 
 holder or the hold's file to remove, and one whose id's instruction stands beside the result
 starts nothing. Beside the result, the files of a failed application or verification stand
 under runs/<id>/, and any instruction that a failed assignment laid under assignments/.
-answer: prints that the server took the answer; the result's answered_by names whose answer
+answer: status 0 and its line say that the server took the answer, and not that the answer
+counts. Once a worker's task has read it, factory-runtime record --request <id> --out - shows it
+under answers, counted or refused with its reason; the result's answered_by names whose answer
 counted last. With --lead it answers the ask of lead <k> in the name that lead serves under,
 and allocation shows whether that answer counted, while the record holds the lead.
 transfer: ends at 0 where the record took the next version and its holder, at 1 where the
