@@ -21,17 +21,17 @@ use temporalio_client::errors::WorkflowStartError;
 
 /// One duty of the first case: its case, its request's start and acceptance, the moment of its
 /// deadline, and the record of its checkpoint at `set`.
-struct Duty {
-    case: Case,
+pub(super) struct Duty {
+    pub(super) case: Case,
     id: &'static str,
-    accepted: SystemTime,
-    until: Instant,
+    pub(super) accepted: SystemTime,
+    pub(super) until: Instant,
     set: Value,
 }
 
 /// Runs the duty `id` on the case's server until the owner's answer is awaited, exports it to
 /// `set`, and stops its worker and its `request`.
-async fn exported(mut case: Case, id: &'static str) -> Duty {
+pub(super) async fn exported(mut case: Case, id: &'static str) -> Duty {
     case.start_worker();
     let (_, deadline) = case.deadlines();
     let (_request, started, _) = case.request();
@@ -380,7 +380,7 @@ async fn a_start_ahead_of_the_sets_last_moment_fails_the_update() {
 }
 
 /// The shipped applier, whose install under version 2 waits 7 seconds ahead of its store.
-const SLOW_INSTALL: &str = "#!/bin/sh
+pub(super) const SLOW_INSTALL: &str = "#!/bin/sh
 ! grep -q '^- authority: 2$' \"$1\" || sleep 7
 exec sh apply.sh \"$@\"
 ";
@@ -414,6 +414,9 @@ async fn a_resumes_install_outlasts_the_duty_deadline_and_the_driver_does_not_sp
     assert_eq!(handed["at"], raised["installed_at"]);
     let raises = [&raised["cause"], &handed["cause"], &handed["holder"]];
     assert_eq!(raises, ["resume", "deadline", "lin"]);
+    let former = fs::read_to_string(case.path(&format!("assignments/ada/{id}.md")));
+    let former = former.expect("the former holder's file");
+    assert!(former.contains("\n- moved to version: 3\n"), "{former}");
     let course = [
         ("apply", 1, "unknown"),
         ("install", 2, "completed"),

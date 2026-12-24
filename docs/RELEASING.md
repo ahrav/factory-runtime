@@ -37,8 +37,11 @@ words are the row's `platform`, then the cores, the first line of `rustc --versi
 `cc --version`, and the database's version); `Commands`, each command with its status and its
 counts in the form below, and the cases by name that the kind rests on; `Run it again`, the
 command from an
-anonymous clone at that commit on the README's prerequisites, and what a reader compares; and
-`What this record does not show`. It holds no output as it was printed, no name of a host, an
+anonymous clone at that commit, on the README's prerequisites at the commit the record names, and
+what a reader compares; and `What this record does not show`. A release's records name their
+database's major, which can be another than the one that `main` asks for today; how a host that
+holds another major takes it stands in `docs/VERSIONS.md` under "The PostgreSQL major". A record
+holds no output as it was printed, no name of a host, an
 account or a session, no path under a home or a temporary directory, and no measured figure. It
 holds no NUL byte, since the reader's check reads a record through the shell, which drops one. The
 table beside the records, `records.tsv`, has the columns that `docs/ADOPTION.md` states, and a
@@ -70,22 +73,73 @@ of a run that failed is a true record, and a reader takes it as the kind's failu
 A reader sums the counts of one run from that run's own log, the standard output and the standard
 error kept together, in the form of a row's cell, by:
 
-    awk 'BEGIN { s = 0 } /^check.sh: the ignored tests on/ { s = 1 }
+    awk 'BEGIN { s = 0 } /^check.sh: the (ignored tests|command .*) on / { s = 1 }
         /^check.sh: the outage.s case alone on the stack/ { s = 2 }
         /test result:/ { p[s] += $4; f[s] += $6; i[s] += $8 }
         END { printf "plain tests: %d passed, %d failed, %d ignored", p[0], f[0], i[0]
-            if (s) printf "; stack cases: %d passed, %d failed", p[1], f[1]
+            if (p[1] + f[1]) printf "; stack cases: %d passed, %d failed", p[1], f[1]
             if (s == 2) printf "; the outage\047s case alone: %d passed, %d failed", p[2], f[2]
             print "" }' <log>
 
 Its one line is the cell of a run that passed as the record's did: with that line in the place of
 `<line>`, `grep -F "| <line> |" <record>` prints each row of the record that states those counts,
 which the reader holds to the row of the command it ran, and ends above status 0 where none does.
+Where a record's line chains two runs, as that of the record of rollback of v0.1.0 does, a reader
+runs each command by itself and keeps a log for each.
 
-A reader's run again shows the kind where the lines of the cases that the record names end in
-`ok`. A run that ends above status 0 ahead of those lines, or by another case, shows nothing of
-the kind: the reader reads which case failed, and runs the command again. A run in which a named
-case fails is the kind's failure for that reader.
+A reader's run again shows the kind where it ends at status 0 and the lines of the cases that the
+record names end in `ok`. A reader runs a record's command at most 3 times. A run that ends above
+status 0 ahead of those lines, or by another case, as a whole run of `./check.sh` at a commit of
+v0.1.0's records can by a timed stack case that the record does not name, shows nothing of the kind
+and counts as one of the three: the
+reader reads which case failed, and runs the command again while one of the three is left. A run in
+which a named case fails is the kind's failure for that reader.
+
+### Each kind's command
+
+Each of the five kinds has one command, which runs in an anonymous clone at the commit the record
+names and ends by the kind's own cases:
+
+- **Local checks:** the clean checkout's line of "Behind the landing", step 1, whole, in one run.
+  The line's status decides it. The record names the whole-run case,
+  `the_whole_run_completes_behind_the_owners_one_answer`.
+- **Recovery:** the same line, from the same run. The line's status decides it with the kind's three
+  stack cases, which the record names:
+  `the_successor_completes_inside_the_deadline_where_the_lead_stopped`,
+  `a_late_worker_finds_the_duty_handed_off_and_the_deadline_from_the_start` and
+  `a_worker_stopped_over_an_open_application_ends_behind_it_and_the_update_completes`.
+- **Rollback:** the replay's case with the earlier release as its base. That case decides it, and
+  the record names it:
+
+      FACTORY_RUNTIME_REPLAY_BASE=v<earlier version> ./check.sh cargo test --locked --test stack_update -- --ignored --exact --show-output replay::an_update_ends_under_the_other_build_with_its_history_replayed
+
+- **Rollback rehearsal:** the same form with the rehearsal's case, which decides it and which the
+  record names:
+
+      FACTORY_RUNTIME_REPLAY_BASE=v<earlier version> ./check.sh cargo test --locked --test stack_update -- --ignored --exact --show-output rehearsal::an_update_moves_between_the_two_builds_each_way_and_applies_once
+
+- **Budgets:** `./bench.sh` and `./bench.sh --scenario idle`, one run each on a host of 16 cores.
+  Both statuses decide it. Neither reads a line of the budget of
+  [docs/PERFORMANCE.md](PERFORMANCE.md), so a reader decides each line against it, and the record
+  reads each by its name as within or over. It names each line that the two commands do not measure,
+  as the recovery's, as not measured.
+
+The base of a release's records of rollback and of rollback rehearsal is the release before it,
+also where a break of replay is declared between the two. Across such a break the record states its
+case's failure at the command's status and names the break, and the record of rollback holds one
+line more, outside the table that decides its status: the replay's case over the release's commit
+and that commit's first parent, each by its id, with the status of that run, in words that it
+crosses no release and that the reader's check does not count it. With no base named the same words
+run the case on the head alone, cross nothing and end at status 0, so the record's command names
+the base. The same holds at a commit whose `check.sh` stands ahead of issue 262, which passes over
+the base for a command given. So a run of either command counts for the pair, at whatever status,
+only where its output holds the stage's line `the earlier build of <commit>, beside HEAD` with the
+earlier release's commit and, behind it, the line of the named case, `ok` or `FAILED`. A record
+whose command builds an earlier commit states that stage's line with the commit's full id.
+
+With a command given, the counts of the plain tests stand ahead of the line that begins
+`check.sh: the command`, and the command's own behind it; the sum above gives the second as stack
+cases, and no such group where the command counts none, as `./bench.sh`'s does.
 
 ## The status
 
@@ -301,6 +355,11 @@ change. The test fails on a sum left behind.
 **The contract rule.** A pull request that changes what a file of `version` 0 holds, or what a
 command of the contract does, changes `docs/contract/v0.md` in the same change, and the notes of
 the release that carries it name the change.
+
+**The replay rule.** A pull request that changes a command or a message of a workflow adds its row
+to `docs/REPLAY-BREAKS.md` in the same change, with the word that `./check.sh` with no argument
+shows at its commit, and the notes of the release that carries it name each row added since the
+release before it.
 
 ## The cut
 
