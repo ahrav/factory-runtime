@@ -1413,10 +1413,11 @@ one on its way as the entry goes is not recalled.
   name that no transfer takes, ahead of any connection, where no open allocation stands and where
   the server did not take the answer.
 
-  An ask waits `ask_seconds` for an answer that counts. At the first task that many seconds behind
-  it, which the one timer brings, a lead with none retires, also where its ask could not be laid; an
-  answer that this task reads still counts. An ask that failed ends by the other causes of a
-  retirement too. While duties wait that no other asked lead's room covers, and `leads_at_most`
+  An ask waits `ask_seconds` for an answer that counts, from the task that reads its file laid, the
+  `at` of its entry in the read-out's `instructions`. At the first task that many seconds behind that
+  one, which the one timer brings, a lead with none retires; an answer that this task reads still
+  counts. An ask with no file laid does not lapse, and a laying that fails and then succeeds starts
+  the time at its success. While duties wait that no other asked lead's room covers, and `leads_at_most`
   leaves a place, a further lead is asked for under the next number: in that task where a place is
   free beside the retired lead's, and else at the next one, whatever brings it, as the end of the
   retirement's laying does. So with an adapter that answers no ask each lapse brings the next ask
@@ -1438,16 +1439,14 @@ up to 30 seconds apart, for as long as it is refused, and stands under `open` me
 that is still tried as its lead retires is given up ahead of the retirement. Another
 file at its path, or a name too long for the file system, ends it at once, and the worker says so on
 its standard error: the lead of such an
-ask stays `asked` and counts toward `leads_at_most` until its `ask_seconds` have passed, and the
+ask stays `asked` and counts toward `leads_at_most` until its answer counts, spare or a lowered
+`leads_at_most` retires it or its key's entry goes, and the
 lead of such a retirement leaves the
 record with no instruction. Both files of a lead stand under the `instructions` of its ask: until
 the lead is gone, a retirement can be laid into a directory that the standing limits no longer
-name, and while one is refused there the lead stays on record as `retired`. While that directory
-refuses writes and duties wait, each lapse adds such a lead, whose laying does not end, and a further
-ask, with no bound: the layings count toward the 1,000 items that run at once, which moves share, so in
-time no move of any key begins, and the read-out grows toward its cap of 1,048,576 bytes, above which
-`allocate` has nothing to judge by. All of it ends once the directory takes writes again, each laying
-at its next try. Two namespaces name two
+name, and while one is refused there the lead stays on record as `retired`. An ask's laying that never
+ends holds its lead's place and its waiting duties for as long as the directory refuses writes, and no
+more such leads stand than `leads_at_most` allows. Two namespaces name two
 directories, since the leads of each allocation are numbered from 1.
 
 A request with `"tell": "allocation"` says that its duty tells the allocation of its namespace.

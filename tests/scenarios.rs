@@ -17,7 +17,7 @@
 //! equal a tally of the duties' own records, each duty once under the scope, the holder and the
 //! word of the latest summary its record told that the allocation read; no target holds two
 //! writes of one change; every timer the allocation names is due behind
-//! the task's time and no later than the lapse of an ask that waits, and none for a span behind an
+//! the task's time and no later than the lapse of a laid ask that waits, and none for a span behind an
 //! ask. The record read back from its carried form
 //! reads out as the one that was never carried, and a task over either, with every later tell and
 //! change, gives one record, so a turn of the allocation's history at any task changes nothing.
@@ -186,7 +186,8 @@ struct Walk {
     left: BTreeSet<String>,
     /// For each key, whether an ask and a retirement stand since its last outside event.
     stretch: BTreeMap<String, (bool, bool)>,
-    /// The asked leads that wait, by number, each with the task at which the walk first saw it.
+    /// The asked leads that wait with their asks laid, by number, each with the task that read its
+    /// laying's end.
     asks: BTreeMap<u64, u64>,
     counts: Counts,
 }
@@ -640,6 +641,11 @@ impl Walk {
         let turned = self.alloc.carry().to_string();
         let turned = Record::carried(turned.as_bytes()).expect("the carried form reads");
         assert_eq!(turned.read_out(), self.alloc.read_out());
+        let laid = events.iter().filter_map(|event| match event {
+            Event::Laid { lead, retire, .. } => (!retire).then_some((*lead, t)),
+            _ => None,
+        });
+        self.asks.extend(laid);
         let turned = allocation::task(turned, events.clone(), at(t));
         self.alloc = allocation::task(self.alloc.clone(), events, at(t));
         assert_eq!(
@@ -682,29 +688,25 @@ impl Walk {
             self.counts.quiet += 1;
         }
 
-        // Every timer is due behind the task and no later than the first lapse of an ask that waits,
-        // and none for a span behind an ask. An ask's time counts from the task that first showed it.
+        // Every timer is due behind the task and no later than the first lapse of a laid ask that
+        // waits, and none for a span behind an ask. An ask's time counts from the task that read its
+        // laying's end.
         let waits = list(&after, "leads").filter(|l| l["state"] == "asked");
-        let since = |l: &Value| parse_rfc3339(&text(&l["since"])).map(seconds);
-        let waits: BTreeMap<u64, Option<u64>> = waits
-            .filter_map(|l| Some((l["number"].as_u64()?, since(l))))
+        let waits: BTreeSet<u64> = waits.filter_map(|l| l["number"].as_u64()).collect();
+        self.asks.retain(|number, _| waits.contains(number));
+        let read: BTreeMap<u64, u64> = list(&after, "instructions")
+            .filter_map(|i| Some((i["number"].as_u64()?, parse_rfc3339(&text(&i["at"]))?)))
+            .filter_map(|(n, at)| waits.contains(&n).then_some((n, seconds(at))))
             .collect();
-        self.asks.extend(asked.iter().map(|&number| (number, t)));
-        self.asks.retain(|number, _| waits.contains_key(number));
-        let own: BTreeMap<u64, Option<u64>> = self
-            .asks
-            .iter()
-            .map(|(&n, &asked)| (n, Some(asked)))
-            .collect();
-        assert_eq!(waits, own, "{}: the asks' moments at {t}", self.script.name);
-        let lapse = self.asks.values().min().map(|asked| at(asked + ASK));
+        let name = self.script.name;
+        assert_eq!(read, self.asks, "{name}: the asks' layings at {t}");
+        let lapse = self.asks.values().min().map(|laid| at(laid + ASK));
         let due = allocation::open(&self.alloc)
             .into_iter()
             .find_map(|item| match item {
                 Open::Timer { due } => Some(due),
                 _ => None,
             });
-        let name = self.script.name;
         assert!(
             due.is_none_or(|due| due > at(t)) && (lapse.is_none() || due <= lapse && due.is_some()),
             "{name}: a timer at {due:?} named at {t}, the first lapse at {lapse:?}"

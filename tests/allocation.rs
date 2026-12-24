@@ -2042,9 +2042,9 @@ fn asks_in(ask_seconds: u64) -> String {
 }
 
 /// Issue #143's group 4, "5 times demand" with the fourth ask never answered. `ada` takes ten duties
-/// that may move, and four leads are asked for at 1 second under 5. Leads 1 to 3 answer and take two
-/// each, and lead 4 does not, its ask laid or its laying's attempts spent: `ada` holds four and two
-/// wait.
+/// that may move, and four leads are asked for at 1 second under 5. The task at 2 seconds reads the
+/// ends of their layings; leads 1 to 3 answer and take two each, and lead 4 does not, its ask laid or
+/// its laying's attempts spent: `ada` holds four and two wait.
 fn unanswered(laid_4: bool) -> Record {
     let duties: Vec<String> = (1..=10).map(|n| format!("c-{n:02}")).collect();
     let mut events = vec![change(&asks_in(60), 0)];
@@ -2066,71 +2066,156 @@ fn unanswered(laid_4: bool) -> Record {
     record::task(served, landed.collect(), at(3))
 }
 
-/// Issue #143's group 4, task by task. The timer is due 60 seconds behind the ask, ahead of every
-/// `closes_by`. Its task, at 61, retires lead 4, asks for no lead, the five having filled the bound,
-/// and names the laying of `retire.md`; the one that reads that laying's end takes lead 4 off and asks
-/// for lead 5, whose own lapse is the timer's; and the one that reads lead 5's answer moves `ada`'s
-/// two newest duties to it. An answer of lead 4 behind its retirement is its latest refused one and
-/// changes nothing else, and behind the end of that laying it changes nothing at all. An answer that
-/// the task at 61 reads counts, and no ask lapses there; a change that lowers `ask_seconds` to 30 at
-/// 40 seconds lapses the ask in its own task, and one at 20 brings the timer to 31. Rejects an ask
-/// that keeps its place for as long as duties wait, one whose failed laying does so, a timer due at or
-/// behind the task that names it or past the lapse, a lapse ruled ahead of the task's answers, a
-/// further lead in the retired one's place or under its number, a late answer that serves, and an ask
-/// held to the `ask_seconds` that stood when it was ruled.
+/// The leads of [`unanswered`]'s world as the read-out states them, `fourth` behind leads 1 to 3.
+fn with_fourth(fourth: &[(&str, &str)]) -> Vec<(String, String)> {
+    let served = ["1", "2", "3"].map(|lead| (lead, "serving"));
+    states(&[&[("ada", "serving")], &served[..], fourth].concat())
+}
+
+/// Issue #143's group 4, task by task. The timer is due 60 seconds behind the end of the ask's laying,
+/// ahead of every `closes_by`. Its task, at 62, retires lead 4, asks for no lead, the five having filled
+/// the bound, and names the laying of `retire.md`; the one that reads that laying's end takes lead 4 off
+/// and asks for lead 5, whose own lapse is the timer's once its ask is laid; and the one that reads lead
+/// 5's answer moves `ada`'s two newest duties to it. An answer of lead 4 behind its retirement is its
+/// latest refused one and changes nothing else, and behind the end of that laying it changes nothing at
+/// all. An answer that the task at 62 reads counts, and no ask lapses there; a change that lowers
+/// `ask_seconds` to 30 at 40 seconds lapses the ask in its own task, and one at 20 brings the timer to
+/// 32. Rejects an ask that keeps its place for as long as duties wait, a time that counts from the task
+/// that asked, a timer due at or behind the task that names it or past the lapse, a lapse ruled ahead
+/// of the task's answers, a further lead in the retired one's place or under its number, a late answer
+/// that serves, and an ask held to the `ask_seconds` that stood when it was ruled.
 #[test]
 fn an_ask_that_no_one_answers_lapses_and_the_next_one_takes_its_duties() {
     let due = |record: &Record| match record::open(record)[0] {
         Open::Timer { due } => due,
         _ => panic!("no timer stands first"),
     };
-    let with = |fourth: &[(&str, &str)]| {
-        let served = ["1", "2", "3"].map(|lead| (lead, "serving"));
-        states(&[&[("ada", "serving")], &served[..], fourth].concat())
-    };
-    for laid_4 in [true, false] {
-        let world = unanswered(laid_4);
-        carried(&world);
-        assert_eq!(leads(&world), with(&[("4", "asked")]));
-        assert_eq!(read_out(&world)["actual"][0]["waiting"], 2);
-        assert_eq!(due(&world), at(61));
-        let ahead = record::task(world.clone(), vec![], at(60));
-        assert_eq!(ahead, world);
+    let world = unanswered(true);
+    carried(&world);
+    assert_eq!(leads(&world), with_fourth(&[("4", "asked")]));
+    assert_eq!(read_out(&world)["actual"][0]["waiting"], 2);
+    assert_eq!(due(&world), at(62));
+    let ahead = record::task(world.clone(), vec![], at(61));
+    assert_eq!(ahead, world);
 
-        let lapsed = record::task(world.clone(), vec![], at(61));
-        carried(&lapsed);
-        assert_eq!(leads(&lapsed), with(&[("4", "retired")]));
-        assert_eq!(read_out(&lapsed)["actual"][0]["waiting"], 2);
-        assert_eq!(record::open(&lapsed), [closing(), lay(4, true)]);
-        let late = record::transition(lapsed.clone(), &answer(4, "rue"), at(61));
-        let refused = [(1, "nia"), (2, "noor"), (3, "pim")].map(|(n, name)| (n, name, "counted"));
-        let refused = [&refused[..], &[(4, "rue", "refused")]].concat();
-        assert_eq!(answers(&late), verdicts(&refused));
-        assert_eq!(leads(&late), leads(&lapsed));
-        assert_eq!(record::open(&late), record::open(&lapsed));
+    let lapsed = record::task(world.clone(), vec![], at(62));
+    carried(&lapsed);
+    assert_eq!(leads(&lapsed), with_fourth(&[("4", "retired")]));
+    assert_eq!(read_out(&lapsed)["actual"][0]["waiting"], 2);
+    assert_eq!(record::open(&lapsed), [closing(), lay(4, true)]);
+    let late = record::transition(lapsed.clone(), &answer(4, "rue"), at(62));
+    let refused = [(1, "nia"), (2, "noor"), (3, "pim")].map(|(n, name)| (n, name, "counted"));
+    let refused = [&refused[..], &[(4, "rue", "refused")]].concat();
+    assert_eq!(answers(&late), verdicts(&refused));
+    assert_eq!(leads(&late), leads(&lapsed));
+    assert_eq!(record::open(&late), record::open(&lapsed));
 
-        let next = record::task(lapsed, vec![laid(4, true)], at(62));
-        carried(&next);
-        assert_eq!(leads(&next), with(&[("5", "asked")]));
-        let timer = Open::Timer { due: at(122) };
-        assert_eq!(record::open(&next), [timer, lay(5, false)]);
-        let later = record::transition(next.clone(), &answer(4, "rue"), at(62));
-        assert_eq!(later, next);
-        let events = vec![laid(5, false), answer(5, "rue")];
-        let served = record::task(next, events, at(63));
-        let newest = ["c-09", "c-10"].map(|d| move_of(d, "ada", "rue", 1));
-        let open = [&[closing()], &newest[..]].concat();
-        assert_eq!(record::open(&served), open);
+    let next = record::task(lapsed, vec![laid(4, true)], at(63));
+    carried(&next);
+    assert_eq!(leads(&next), with_fourth(&[("5", "asked")]));
+    assert_eq!(record::open(&next), [closing(), lay(5, false)]);
+    let later = record::transition(next.clone(), &answer(4, "rue"), at(63));
+    assert_eq!(later, next);
+    let next = record::task(next, vec![laid(5, false)], at(64));
+    assert_eq!(record::open(&next), [Open::Timer { due: at(124) }]);
+    let served = record::task(next, vec![answer(5, "rue")], at(65));
+    let newest = ["c-09", "c-10"].map(|d| move_of(d, "ada", "rue", 1));
+    let open = [&[closing()], &newest[..]].concat();
+    assert_eq!(record::open(&served), open);
 
-        let counts = record::task(world.clone(), vec![answer(4, "rue")], at(61));
-        assert_eq!(leads(&counts), with(&[("4", "serving")]));
-        assert_eq!(record::open(&counts), open);
+    let counts = record::task(world.clone(), vec![answer(4, "rue")], at(62));
+    assert_eq!(leads(&counts), with_fourth(&[("4", "serving")]));
+    assert_eq!(record::open(&counts), open);
 
-        let lowered =
-            |seconds| record::task(world.clone(), vec![change(&asks_in(30), 1)], at(seconds));
-        assert_eq!(leads(&lowered(40)), with(&[("4", "retired")]));
-        assert_eq!(leads(&lowered(20)), with(&[("4", "asked")]));
-        assert_eq!(due(&lowered(20)), at(31));
+    let lowered = |seconds| record::task(world.clone(), vec![change(&asks_in(30), 1)], at(seconds));
+    assert_eq!(leads(&lowered(40)), with_fourth(&[("4", "retired")]));
+    assert_eq!(leads(&lowered(20)), with_fourth(&[("4", "asked")]));
+    assert_eq!(due(&lowered(20)), at(32));
+}
+
+/// An ask whose laying ended with its attempts spent has no file, so no time of it began: its lead
+/// stays `asked` far past `ask_seconds`, with no timer of its own. The other causes end it: its answer
+/// counts, and a bound lowered to 4 retires it. Rejects a lapse counted from the ask, or from the end
+/// of a laying that laid nothing.
+#[test]
+fn a_spent_ask_has_no_time_to_lapse() {
+    let spent = unanswered(false);
+    assert_eq!(leads(&spent), with_fourth(&[("4", "asked")]));
+    assert_eq!(record::open(&spent), [closing()]);
+    assert_eq!(record::task(spent.clone(), vec![], at(599)), spent);
+    let counts = record::task(spent.clone(), vec![answer(4, "rue")], at(599));
+    assert_eq!(leads(&counts), with_fourth(&[("4", "serving")]));
+    let four = asks_in(60).replace("\"leads_at_most\": 5", "\"leads_at_most\": 4");
+    let lowered = record::task(spent, vec![change(&four, 1)], at(599));
+    assert_eq!(leads(&lowered), with_fourth(&[("4", "retired")]));
+}
+
+/// Ten duties that may move at `ada`, under 5 leads of 2 duties each and `ask_seconds`: 8 wait, and the
+/// task at 1 second asks for the 4 leads that the bound leaves beside `ada`.
+fn four_asked(ask_seconds: u64) -> Record {
+    let mut events = vec![change(&asks_in(ask_seconds), 0)];
+    events.extend((1..=10).map(|n| tell(&free(&format!("c-{n:02}"), 1, 1, "ada"))));
+    record::task(Record::default(), events, at(1))
+}
+
+/// The directory of the instructions refuses every write for 400 seconds, over which `ask_seconds`, 1,
+/// passes 399 times: no laying ends. At every task the record holds `ada` and the 4 leads asked for,
+/// each `asked` and none retired, 4 open layings and no more, 8 waiting duties, and a read-out of one
+/// size. Rejects an ask that lapses while its file was never laid, whose lead's retirement is one more
+/// laying that does not end and frees a place for one more ask, with no bound.
+#[test]
+fn a_directory_that_refuses_every_write_holds_the_leads_inside_the_bound() {
+    let asked = ["1", "2", "3", "4"].map(|lead| (lead, "asked"));
+    let asked = states(&[&[("ada", "serving")], &asked[..]].concat());
+    let layings = [1, 2, 3, 4].map(|lead| lay(lead, false));
+    let open = [&[closing()], &layings[..]].concat();
+    let mut record = four_asked(1);
+    let size = record.read_out().len();
+    for seconds in 2..=400 {
+        record = record::task(record, vec![], at(seconds));
+        assert_eq!(leads(&record), asked, "at {seconds}");
+        assert_eq!(record::open(&record), open, "at {seconds}");
+        assert_eq!(read_out(&record)["actual"][0]["waiting"], 8);
+        assert_eq!(record.read_out().len(), size, "at {seconds}");
+    }
+}
+
+/// A laying whose tries fail for 128 seconds and then succeed: the record reads nothing of it until the
+/// task at 130, and the lead has its whole 60 seconds from there. Rejects a time that counts from the
+/// ask, under which the lead retires at 61, or in the task that reads its file laid.
+#[test]
+fn a_laying_that_fails_and_then_succeeds_starts_the_time_at_its_success() {
+    let fails = record::task(four_asked(60), vec![], at(129));
+    assert_eq!(fails, four_asked(60));
+    let stands = record::task(fails, vec![laid(1, false)], at(130));
+    carried(&stands);
+    assert_eq!(record::open(&stands)[0], Open::Timer { due: at(190) });
+    assert_eq!(record::task(stands.clone(), vec![], at(189)), stands);
+    let lapsed = record::task(stands, vec![], at(190));
+    let state = [("ada", "serving"), ("1", "retired"), ("2", "asked")];
+    let state = [&state[..], &[("3", "asked"), ("4", "asked")]].concat();
+    assert_eq!(leads(&lapsed), states(&state));
+}
+
+/// Two unanswered asks of one key, laid 10 seconds apart, in either order of their numbers. The timer
+/// is due at the first lapse, also while the other ask is not laid; there that lead alone retires, and
+/// the timer is due at the other's. Rejects a lapse that retires every unanswered ask of the key, and a
+/// timer that reads the first waiting lead alone.
+#[test]
+fn each_of_two_unanswered_asks_lapses_at_its_own_time() {
+    let limits = file(&[("reports", "board", 3, 1, 0)]).replace("3600", "60");
+    let timer = |seconds| Open::Timer { due: at(seconds) };
+    for (first, second) in [(1, 2), (2, 1)] {
+        let events = vec![change(&limits, 1), laid(first, false)];
+        let one = record::task(two_asked(), events, at(2));
+        assert_eq!(record::open(&one), [timer(62), lay(second, false)]);
+        let both = record::task(one, vec![laid(second, false)], at(12));
+        assert_eq!(record::open(&both), [timer(62)]);
+        let lapsed = record::task(both, vec![], at(62));
+        assert_eq!(record::open(&lapsed), [timer(72), lay(first, true)]);
+        let state = |lead| if lead == first { "retired" } else { "asked" };
+        let by_hand = [("ada", "serving"), ("1", state(1)), ("2", state(2))];
+        assert_eq!(leads(&lapsed), states(&by_hand));
     }
 }
 

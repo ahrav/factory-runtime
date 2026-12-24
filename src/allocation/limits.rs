@@ -17,15 +17,16 @@ pub struct Limit {
     /// The span that spare lasts ahead of a retirement, in whole seconds: 0 or more, and at most
     /// 100 years.
     pub spare_seconds: u64,
-    /// How long an asked lead has to answer, in whole seconds: 1 or more, and at most 100 years.
+    /// How long an asked lead has to answer once its ask is laid, in whole seconds: 1 or more, and
+    /// at most 100 years.
     pub ask_seconds: u64,
 }
 
 impl Limit {
-    /// The moment at which an ask ruled at `asked` lapses where no answer of it has counted; none
+    /// The moment at which an ask laid at `laid` lapses where no answer of it has counted; none
     /// where it passes what a moment holds, which no task reaches.
-    pub(super) fn lapse(&self, asked: SystemTime) -> Option<SystemTime> {
-        asked.checked_add(Duration::from_secs(self.ask_seconds))
+    pub(super) fn lapse(&self, laid: SystemTime) -> Option<SystemTime> {
+        laid.checked_add(Duration::from_secs(self.ask_seconds))
     }
 }
 

@@ -416,9 +416,8 @@ done
 exec sh \"$(dirname \"$0\")/apply.sh\" \"$@\"
 ";
 
-/// The kind of the event that scheduled the workflow task which named the laying of `file`, the last
-/// one ahead of that task in the history `events`; the task can have read later ones as well.
-fn brought(events: &[HistoryEvent], file: &str) -> EventType {
+/// The place in the history `events` of the event that scheduled the laying of `file`.
+fn laying(events: &[HistoryEvent], file: &str) -> usize {
     let lays = |event: &HistoryEvent| match &event.attributes {
         Some(Attributes::ActivityTaskScheduledEventAttributes(scheduled)) => {
             let payloads = scheduled.input.iter().flat_map(|input| &input.payloads);
@@ -427,23 +426,31 @@ fn brought(events: &[HistoryEvent], file: &str) -> EventType {
         }
         _ => false,
     };
-    let laid = events.iter().position(lays).expect("the laying");
+    events.iter().position(lays).expect("the laying")
+}
+
+/// The event that scheduled the workflow task which named the laying of `file`, the last one ahead of
+/// that task in the history `events`; the task can have read later ones as well.
+fn brought<'a>(events: &'a [HistoryEvent], file: &str) -> &'a HistoryEvent {
+    let laid = laying(events, file);
     let task = |e: &HistoryEvent| e.event_type() == EventType::WorkflowTaskScheduled;
     let task = events[..laid].iter().rposition(task).expect("its task");
-    events[task - 1].event_type()
+    &events[task - 1]
 }
 
 /// Issue #143. An ask that no one answers, on the local stack. The one lead that the requests name,
 /// `ada`, takes three duties under a bound of one a lead. `duty-2` waits, lead 1 is asked for, and the
 /// adapter answers as `noor` and takes it. `duty-3` waits, lead 2 is asked for, and nobody answers. In
-/// a task that a fired timer scheduled `leads/2/retire.md` is laid 6 seconds behind, and that
-/// laying's end brings the ask
+/// a task that a fired timer scheduled `leads/2/retire.md` is laid 6 seconds behind the end of the
+/// laying of `leads/2/ask.md`, by a timer that started behind that end, and the retirement's laying's
+/// end brings the ask
 /// of lead 3, which the adapter answers as `pim`; the waiting duty moves to it. `pim` answers `duty-3`,
 /// whose application the made applier holds open, and `duty-2` completes at `noor`: behind the span
 /// `leads/1/retire.md` stands and `leads/3/retire.md` does not, though lead 3 was asked last. Once
 /// `duty-3` completes, that one stands too, and the read-out shows `ada` alone.
 ///
-/// Rejects an ask that holds its place for as long as its duty waits, a lapse that no timer brings, a
+/// Rejects an ask that holds its place for as long as its duty waits, a lapse that no timer brings, one
+/// whose time began ahead of the ask's laid file, a
 /// further ask ahead of the retirement's laying where the bound was full, a number used twice, a lead
 /// that answered retired by its ask's age, and an empty lead kept behind the last asked one.
 #[tokio::test]
@@ -499,12 +506,27 @@ async fn an_unanswered_ask_is_retired_by_the_timer_and_the_next_lead_takes_its_d
     for lead in 1..=3 {
         let by = brought(&events, &format!("leads/{lead}/retire.md"));
         assert_eq!(
-            by,
+            by.event_type(),
             EventType::TimerFired,
             "what scheduled the task that retires lead {lead}"
         );
     }
-    let by = brought(&events, "leads/3/ask.md");
+    let ask = events[laying(&events, "leads/2/ask.md")].event_id;
+    let ended = |event: &&HistoryEvent| match &event.attributes {
+        Some(Attributes::ActivityTaskCompletedEventAttributes(end)) => {
+            end.scheduled_event_id == ask
+        }
+        _ => false,
+    };
+    let ended = events.iter().find(ended).expect("the ask's end").event_id;
+    match &brought(&events, "leads/2/retire.md").attributes {
+        Some(Attributes::TimerFiredEventAttributes(fired)) => assert!(
+            ended < fired.started_event_id,
+            "the timer of lead 2's lapse started ahead of its ask's laid file"
+        ),
+        other => panic!("no timer's end: {other:?}"),
+    }
+    let by = brought(&events, "leads/3/ask.md").event_type();
     assert_eq!(by, EventType::ActivityTaskCompleted, "the ask of lead 3");
     assert_eq!(count(&events, EventType::WorkflowTaskFailed), 0);
     println!("the unanswered ask's case ended in {:?}", started.elapsed());

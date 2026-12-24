@@ -180,7 +180,8 @@ struct Lead {
     retired_at: Option<SystemTime>,
 }
 
-/// An ask's laying: owed, standing since its end, or ended with its attempts spent.
+/// An ask's laying: owed, standing since its end, from which its lead's time to answer counts, or
+/// ended with its attempts spent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Laying {
@@ -276,6 +277,14 @@ impl Lead {
     fn order(&self) -> (&str, &str, Option<u64>, SystemTime, Option<&str>) {
         let key = (self.scope.as_str(), self.responsibility.as_str());
         (key.0, key.1, self.number, self.since, self.name.as_deref())
+    }
+
+    /// The moment of the task that read the lead's ask laid; none while its laying is owed or spent.
+    fn laid_at(&self) -> Option<SystemTime> {
+        match self.ask {
+            Some(Laying::Stands(at)) => Some(at),
+            _ => None,
+        }
     }
 
     fn key(&self) -> Key {
@@ -426,13 +435,12 @@ impl Record {
                 })
                 .collect(),
             instructions: (leads.iter())
-                .filter_map(|lead| match (lead.number, lead.ask, lead.file(false)) {
-                    (Some(number), Some(Laying::Stands(at)), Some(file)) => Some(Instruction {
-                        number,
-                        file,
-                        at: rfc3339(at),
-                    }),
-                    _ => None,
+                .filter_map(|lead| {
+                    Some(Instruction {
+                        number: lead.number?,
+                        file: lead.file(false)?,
+                        at: rfc3339(lead.laid_at()?),
+                    })
                 })
                 .collect(),
             answers: (leads.iter())
@@ -612,7 +620,7 @@ impl Record {
             .map(|l| match l.number {
                 Some(number) => Ranked::Asked {
                     number,
-                    since: l.since,
+                    laid: l.laid_at(),
                     name: l.name.clone(),
                 },
                 None => Ranked::Named {
@@ -819,8 +827,8 @@ pub fn task(record: Record, events: Vec<Event>, at: SystemTime) -> Record {
 
 /// What `record` names for a driver to start, each once: one timer, due at the earliest of the end
 /// of the earliest spare span that is later than the task that kept it, the earliest `closes_by` of
-/// the record's summaries and the earliest lapse of an ask that waits, which is later than the last
-/// [`task`], since that one retired each lead whose ask had lapsed; the laying of each owed ask
+/// the record's summaries and the earliest lapse of a laid ask that waits, which is later than the
+/// last [`task`], since that one retired each lead whose ask had lapsed; the laying of each owed ask
 /// instruction of a lead that
 /// is not retired, and of the retire instruction of each retired lead, under the directory that
 /// stood at its ask, by the lead's number; and each unsettled move whose end is unread or unknown,
@@ -851,7 +859,7 @@ pub fn open(record: &Record) -> Vec<Open> {
     let waits = |l: &&Lead| l.number.is_some() && l.name.is_none() && l.retired_at.is_none();
     let lapses = (record.leads.iter().filter(waits)).filter_map(|l| {
         let limit = record.requested()?.limit(&l.scope, &l.responsibility)?;
-        limit.lapse(l.since)
+        limit.lapse(l.laid_at()?)
     });
     let due = spans.chain(closes).chain(lapses).min();
     let timer = due.map(|due| Open::Timer { due });

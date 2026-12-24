@@ -31,9 +31,9 @@
 //! away left out of placement or of the ask's credit.
 //!
 //! The worlds of issue #143 state an ask that no answer meets in `ask_seconds`. They reject a lead
-//! that has answered retired by its ask's age, an ask that lapses a second early or never, a lapsed
-//! lead's room still credited, its place given to an ask of the ruling that retires it, and a
-//! lapsed lead taken for spare's own.
+//! that has answered retired by its ask's age, an ask that lapses a second early, never or while it
+//! is not laid, a lapsed lead's room still credited, its place given to an ask of the ruling that
+//! retires it, and a lapsed lead taken for spare's own.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -99,11 +99,11 @@ fn named(name: &str, since: u64) -> Lead {
     }
 }
 
-/// A lead asked for at 40 seconds, 60 behind a world's present unless the world moves it.
+/// A lead whose ask was laid at 40 seconds, 60 behind a world's present unless the world moves it.
 fn asked(number: u64, name: Option<&str>) -> Lead {
     Lead::Asked {
         number,
-        since: at(40),
+        laid: Some(at(40)),
         name: name.map(str::to_owned),
     }
 }
@@ -1869,9 +1869,10 @@ fn an_ask_that_no_answer_meets_in_its_time_retires_and_one_more_follows_where_a_
     let two = |(k, name)| [k, k + 4].map(|n| duty(&format!("e{n}"), n, name, 2));
     duties.extend(served.into_iter().flat_map(two));
     let mut world = World::new(sixty(5), leads, duties);
-    // ada counts 4 against 2, its d3 and d4 wait, and leads 1 to 3 are full. Lead 4 was asked for 60
+    // ada counts 4 against 2, its d3 and d4 wait, and leads 1 to 3 are full. Lead 4's ask was laid 60
     // seconds back: its two places are credited no more, and it retires. The five leads handed in
-    // fill 5, so nothing is asked for here. Leads 1 to 3, asked at that moment too, have answered.
+    // fill 5, so nothing is asked for here. Leads 1 to 3, whose asks were laid at that moment too,
+    // have answered.
     let lapsed = Ruling {
         transfers: vec![],
         ask: 0,
@@ -1903,10 +1904,17 @@ fn an_ask_that_no_answer_meets_in_its_time_retires_and_one_more_follows_where_a_
     assert_eq!(world.rule(), waits);
     // An ask whose 60 seconds pass the greatest moment that the clock holds lapses at no task.
     world.now = i64::MAX.unsigned_abs() - 1_800_000_000;
-    let Lead::Asked { since, .. } = &mut world.leads[4] else {
+    let Lead::Asked { laid, .. } = &mut world.leads[4] else {
         panic!("lead 4 is an asked one");
     };
-    *since = at(world.now);
+    *laid = Some(at(world.now));
+    assert_eq!(world.rule(), waits);
+    // An ask that is not laid lapses at no task, however late: its lead's room still holds both.
+    world.leads[4] = Lead::Asked {
+        number: 4,
+        laid: None,
+        name: None,
+    };
     assert_eq!(world.rule(), waits);
 }
 
@@ -1915,7 +1923,7 @@ fn a_lead_whose_ask_lapsed_is_no_candidate_of_spare() {
     let leads = vec![named("ada", 1), asked(1, Some("nia")), asked(2, None)];
     let mut world = World::new(sixty(3), leads, vec![duty("d1", 1, "ada", 1)]);
     world.kept.spare_since = Some(at(40));
-    // Spare has lasted 60 seconds, and lead 2 was asked for 60 back. Lead 2 retires by its lapse,
+    // Spare has lasted 60 seconds, and lead 2's ask was laid 60 back. Lead 2 retires by its lapse,
     // and spare names the last asked of the others that the gate lets go, nia: both go, the last
     // asked first. ada alone remains, so spare stands for none.
     let both = Ruling {

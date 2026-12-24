@@ -29,11 +29,12 @@ pub enum Lead {
     /// A lead the factory named: a holder that a duty's summary named, from the moment the record
     /// first read it. It is never retired.
     Named { name: String, since: SystemTime },
-    /// A lead the runtime asked for, by its number, with the time of the task that ruled the ask
-    /// and the name its counted answer gave; none while no answer of it has counted.
+    /// A lead the runtime asked for, by its number, with the time of the task that read its ask's
+    /// file laid, from which its time to answer counts, none while no such end is read; and the
+    /// name its counted answer gave, none while no answer of it has counted.
     Asked {
         number: u64,
-        since: SystemTime,
+        laid: Option<SystemTime>,
         name: Option<String>,
     },
 }
@@ -131,7 +132,8 @@ pub struct Ruling {
 /// the bound a lead the factory named counts only where it holds an open duty that no unsettled
 /// move takes off it, a move toward it counting nothing, and P6's "above a lowered `leads_at_most`"
 /// is read by this count, while the ask's budget counts every lead of the key. An asked lead with
-/// no name whose ask stands `ask_seconds` or more behind `at` is leaving too: its ask has lapsed.
+/// no name whose ask was laid `ask_seconds` or more behind `at` is leaving too: its ask has lapsed,
+/// and one whose ask is not laid lapses at no task.
 /// Spare holds where the key has an asked lead, each lead ahead of the last asked one counts at most
 /// `held_at_most` duties or counts only work that stays where it stands (held, `may_move` false and
 /// no move), and the last asked lead's duties fit the room of the serving leads ahead, where a lead
@@ -233,9 +235,9 @@ pub fn rule(
     let lapsed = order.iter().filter_map(|l| match l {
         Lead::Asked {
             number,
-            since,
+            laid: Some(laid),
             name: None,
-        } => (limit.lapse(*since).is_some_and(|due| at >= due)).then_some(*number),
+        } => (limit.lapse(*laid).is_some_and(|due| at >= due)).then_some(*number),
         _ => None,
     });
     let mut leaving: BTreeSet<u64> = marked.iter().copied().chain(lapsed).collect();

@@ -47,8 +47,9 @@
 //!
 //! Group 4 (issue #143), the lapse of an ask: a walk of its own of one key, from `leads_at_most` 3,
 //! `held_at_most` 1, `spare_seconds` 2 and `ask_seconds` 2, over four duties, a change that gives
-//! `held_at_most` 3 and 7 events, with group 2's stretch from every world it reaches. Each world
-//! keeps the moment of each ask, the task that ruled it, from which the checker reads the lapse. P1,
+//! `held_at_most` 3 and 7 events, with group 2's stretch from every world it reaches. The end of an
+//! ask's laying is an event of its own there, and each world keeps its moment, from which the checker
+//! reads the lapse; an ask with no such end lapses never. P1,
 //! P8 and P9 hold as the parent's comments reword them: a lapse brings a retirement with no spare
 //! and ends P9's stretch ahead of its ruling, and the next one begins behind it. The walk fails
 //! where it counts no retirement by a lapse, no ask in a lapse's own evaluation, none in the
@@ -59,7 +60,7 @@
 //! move or is moving, a target taken past its limit or leaving, a lead that leaves on the rule's
 //! own move, a retirement at the first spare task, one ahead of the gate, the last asked lead named
 //! for spare while an empty one asked earlier could go, an ask that stands on past its time or is
-//! retired ahead of it, a lapsed lead's room credited or its own place asked for beside it, a ruling
+//! retired ahead of it or of its laying, a lapsed lead's room credited or its own place asked for beside it, a ruling
 //! that takes an
 //! order from its inputs' listing, a moment of spare kept for the leads that remain behind a
 //! retirement where spare does not hold for them, and a record that keeps a moment of spare past a
@@ -159,8 +160,8 @@ struct Sent {
 struct Asked {
     key: u8,
     number: u32,
-    /// The moment of the task that ruled the ask.
-    since: u64,
+    /// The moment of the task that read the ask's file laid, where one did.
+    laid: Option<u64>,
     joined: bool,
     /// A ruling moved a duty off it while it was leaving for spare.
     emptied: bool,
@@ -280,7 +281,7 @@ impl World {
             .filter(|a| a.key == key)
             .map(|a| Lead::Asked {
                 number: u64::from(a.number),
-                since: at(a.since),
+                laid: a.laid.map(at),
                 name: a.joined.then(|| Who::Asked(a.number).name()),
             });
         let factory = self.factory[key as usize].map(|since| Lead::Named {
@@ -323,7 +324,7 @@ struct Reading {
     key: u8,
     limits: Option<(u64, u64, u64)>,
     factory: Option<u64>,
-    asked: Vec<(u32, u64, bool)>,
+    asked: Vec<(u32, Option<u64>, bool)>,
     duties: Vec<(u8, u64, Hold)>,
     moves: Vec<(u8, Who, Who, u64)>,
     record: Memory,
@@ -347,7 +348,7 @@ impl World {
             key,
             limits: self.limits[k],
             factory: self.factory[k],
-            asked: asked.map(|a| (a.number, a.since, a.joined)).collect(),
+            asked: asked.map(|a| (a.number, a.laid, a.joined)).collect(),
             duties: duties.map(|d| (d.id, d.accepted, d.told.clone())).collect(),
             moves: (self.sent.iter().filter(mine))
                 .map(|s| (s.duty, s.from, s.to, s.expect))
@@ -579,7 +580,8 @@ fn checker(w: &World, key: u8) -> Expected {
         && memory
             .since
             .map_or(span == 0, |since| w.now - since >= span);
-    let waits = |a: &&Asked| a.key == key && !a.joined && w.now - a.since >= w.ask_seconds;
+    let late = |a: &Asked| a.laid.is_some_and(|laid| w.now - laid >= w.ask_seconds);
+    let waits = |a: &&Asked| a.key == key && !a.joined && late(a);
     let lapsed: BTreeSet<u32> = w.asked.iter().filter(waits).map(|a| a.number).collect();
     let mut leaving: BTreeSet<u32> = marks.union(&lapsed).copied().collect();
     // Behind a span of spare one more lead leaves: of the asked leads that do not leave already, by a
@@ -814,6 +816,8 @@ enum Event {
     /// nothing of the world.
     Withhold,
     Join(u32),
+    /// The end of an ask's laying is read, its file laid.
+    Lay(u32),
     /// A change sets one of a key's three limits, by its place in the entry, to a value.
     Change(u8, usize, u64),
     Remove(u8),
@@ -854,7 +858,10 @@ impl World {
             events.push(Event::Withhold);
         }
         let unjoined = self.asked.iter().filter(|a| !a.joined);
-        events.extend(unjoined.map(|a| Event::Join(a.number)));
+        events.extend(unjoined.clone().map(|a| Event::Join(a.number)));
+        // Where no ask lapses, the end of its laying rules nothing.
+        let owed = unjoined.filter(|a| a.laid.is_none() && self.ask_seconds < NEVER);
+        events.extend(owed.map(|a| Event::Lay(a.number)));
         for key in 0..2u8 {
             let Some(entry) = self.limits[key as usize].filter(|_| self.changes < bounds.changes)
             else {
@@ -951,6 +958,11 @@ impl World {
                 lead.expect("an asked lead").joined = true;
                 // A lead's joining answers an ask from within: P10's stretch holds it, so it ends
                 // no stretch of P9 either.
+                return None;
+            }
+            Event::Lay(number) => {
+                let lead = self.asked.iter_mut().find(|a| a.number == number);
+                lead.expect("an asked lead").laid = Some(self.now);
                 return None;
             }
             Event::Change(key, place, value) => {
@@ -1077,11 +1089,11 @@ impl World {
         for _ in 0..ruling.ask {
             let numbers = self.asked.iter().filter(|a| a.key == key).map(|a| a.number);
             let number = numbers.max().unwrap_or(10 * u32::from(key)) + 1;
-            let (joined, emptied, since) = (false, false, self.now);
+            let (joined, emptied, laid) = (false, false, None);
             self.asked.push(Asked {
                 key,
                 number,
-                since,
+                laid,
                 joined,
                 emptied,
             });
@@ -1151,11 +1163,9 @@ impl World {
         };
         for a in &mut self.asked {
             a.number = renumber(a.number).expect("a lead on record");
-            // An answered ask's age rules nothing, nor does one that no path of the walk takes to its
-            // lapse; else an age past `ask_seconds` rules as that one.
-            let rules = !a.joined && self.ask_seconds < NEVER;
-            let age = if rules { self.now - a.since } else { 0 };
-            a.since = NOW - age.min(self.ask_seconds);
+            // An answered ask's age rules nothing; else an age past `ask_seconds` rules as that one.
+            let laid = a.laid.filter(|_| !a.joined);
+            a.laid = laid.map(|laid| NOW - (self.now - laid).min(self.ask_seconds));
         }
         for d in &mut self.duties {
             (d.own.holder, d.told.holder) = (rename(d.own.holder), rename(d.told.holder));
@@ -1419,7 +1429,7 @@ fn seeds(held_at_most: u64) -> Vec<World> {
         w.asked = Vec::from([1, 2].map(|number| Asked {
             key: 0,
             number,
-            since: NOW,
+            laid: None,
             joined: true,
             emptied: false,
         }));
