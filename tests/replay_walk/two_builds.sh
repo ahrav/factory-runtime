@@ -11,7 +11,8 @@
 # and none of its tests'; builds that program and keeps a copy of it; has each write its
 # trace; and replays each trace under the other build. It ends at 0 where both replays are
 # equal, at 1 where one differs, with that replay's report and, for a difference of the record's
-# read-out, the two read-outs behind the same task compared; at 2 on any other failure.
+# read-out, the two read-outs behind the same task compared; at 2 on any other failure, a laid
+# tree whose paths are not its commit's among them. The bytes of a laid file are not compared.
 #
 # Both builds share one target directory, WALK_TARGET or one in the scratch directory, so the
 # second builds the package alone. Each tree is laid with the time of its laying, since cargo
@@ -23,11 +24,14 @@
 set -euo pipefail
 # A command that fails outside a condition is a failure of the script's own, not a difference.
 trap 'exit 2' ERR
-# The tree laid is the printed commit's: the git variables that check.sh clears, replacement refs
-# off, as its stage has them, and no option of tar from the caller.
+# The tree laid has the printed commit's paths: the git variables that check.sh clears, replacement
+# refs off, as its stage has them, no option of tar from the caller, and no attributes file of the
+# system's or, at the archive, of the caller's. The clone's own info/attributes stays in force: a
+# path that it leaves out ends the script at 2, and the bytes of a file that it rewrites (an
+# export-subst, line ends, which core.autocrlf converts as well) are not compared.
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_COMMON_DIR GIT_SHALLOW_FILE \
     GIT_GRAFT_FILE TAR_OPTIONS
-export GIT_NO_REPLACE_OBJECTS=1
+export GIT_NO_REPLACE_OBJECTS=1 GIT_ATTR_NOSYSTEM=1
 
 [ $# -eq 2 ] || { echo "usage: $0 <earlier commit> <later commit>" >&2; exit 2; }
 repo=$(cd "$(dirname "$0")/../.." && pwd)
@@ -56,7 +60,14 @@ for at in 0 1; do
         { echo "no commit: ${@:$((at + 1)):1}" >&2; exit 2; }
     echo "== the $build build: $commit"
     mkdir -- "$scratch/$build"
-    git -C "$repo" archive "$commit" | tar -x -m -C "$scratch/$build"
+    git -C "$repo" -c core.attributesFile=/dev/null archive "$commit" |
+        tar -x -m -C "$scratch/$build"
+    # A path of both the commit and the laid tree stands twice in the sorted list.
+    differs=$({ git -C "$repo" ls-tree -r -z --name-only "$commit" &&
+        find "$scratch/$build" ! -type d -printf '%P\0'; } |
+        LC_ALL=C sort -z | LC_ALL=C uniq -z -u | tr '\0' '\n')
+    [ -z "$differs" ] ||
+        { echo "the $build tree is not the commit's at the path ${differs%%$'\n'*}" >&2; exit 2; }
     mkdir -p -- "$scratch/$build/src/bin"
     cp -- "$scratch/replay_walk.rs" "$scratch/$build/src/bin/replay_walk.rs"
     program=$(cd "$scratch/$build" && CARGO_TARGET_DIR="$target" CARGO_BUILD_BUILD_DIR="$target" \
