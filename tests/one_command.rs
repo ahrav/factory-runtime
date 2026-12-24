@@ -2911,6 +2911,14 @@ fn the_teardown_reads_a_list_of_mounts_as_naming_one_at_the_directory_or_below_i
     }
     let (at, list) = (format!("/{}", lists[1].0), &lists[1].1);
     assert_eq!(named_as(&at, list), Some(1), "{at} in\n{list}");
+    // A mount at a directory of two leading slashes, and at one whose name ends in a line's end,
+    // which the list writes \012: by hand, status 1 each. Rejects a name read less its last byte.
+    let ended = lists[0].1.replace("/d rw", "/d\\012 rw");
+    let [slashes, end] = [format!("/{}", lists[0].0), format!("{}\n", lists[0].0)];
+    for (at, list) in [(slashes, &lists[0].1), (end, &ended)] {
+        fs::create_dir_all(&at).expect("the directory");
+        assert_eq!(named_as(&at, list), Some(1), "{at:?} in\n{list}");
+    }
     // A list with no line names no mount and clears no directory: by hand, status 1. Rejects a
     // reading that takes a list it could not read as one with no mount.
     assert_eq!(named_as(&lists[0].0, ""), Some(1), "an empty list");

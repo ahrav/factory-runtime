@@ -287,10 +287,12 @@ postmaster_running() {
 # process's mounts, names no mount point at the directory $1 or below it and holds a line: an
 # empty list, as of a file that gave no line, clears no directory. The list writes a blank,
 # a tab, a line's end and a backslash as a backslash and three octal digits. The directory is
-# compared as the kernel spells it: one leading slash.
+# compared as the kernel spells it: one leading slash. A mark behind the name keeps a line's end at
+# the name's own end, which a command substitution drops.
 unmounted() {
     local root
-    root=$(cd -P -- "$1" && pwd) || return 1
+    root=$(cd -P -- "$1" && pwd && echo .) || return 1
+    root=${root%$'\n'.}
     while [ "${root#//}" != "$root" ]; do root=${root#/}; done
     root=$root LC_ALL=C awk 'BEGIN {
         r = ENVIRON["root"]
