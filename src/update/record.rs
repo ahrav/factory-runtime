@@ -1,4 +1,4 @@
-//! The record of one dashboard update, and the two functions over it: [`transition`] gives the
+//! The record of one update of a target, and the two functions over it: [`transition`] gives the
 //! record behind one event at the task's time, and [`open`] names what a record keeps open.
 //! Neither reads a clock, a file or an engine: the task's time is an argument. [`task`] applies
 //! the events of one workflow task in their one written order, [`Record::read_out`] writes a
@@ -2261,24 +2261,29 @@ fn member(line: &str) -> Option<&str> {
     name.split_once('"').map(|(name, _)| name)
 }
 
-/// The refusal of `text`, which reads out as `out` once read in: the line of the first byte
-/// where the two differ, with the member of `text` that holds that line where one does. A
-/// difference at the end of either text, or ahead of the first member, names no member.
-fn differ(out: &str, text: &str) -> FormatError {
-    let first = out.bytes().zip(text.bytes()).position(|(a, b)| a != b);
-    let at = first.unwrap_or(out.len().min(text.len()));
+/// The first place where `text` differs from `other`: its line, and the member of `text` that
+/// holds that line where one does. A difference at the end of either text, or ahead of the first
+/// member, names no member.
+pub(crate) fn place<'a>(text: &'a str, other: &str) -> (usize, Option<&'a str>) {
+    let first = other.bytes().zip(text.bytes()).position(|(a, b)| a != b);
+    let at = first.unwrap_or(other.len().min(text.len()));
     let line = text.as_bytes()[..at]
         .iter()
         .filter(|b| **b == b'\n')
         .count()
         + 1;
     let named = text.lines().take(line).filter_map(member).last();
-    match named.filter(|_| first.is_some()) {
-        Some(name) => refuse(
+    (line, named.filter(|_| first.is_some()))
+}
+
+/// The refusal of `text`, which reads out as `out` once read in, by the [`place`] where they differ.
+fn differ(out: &str, text: &str) -> FormatError {
+    match place(text, out) {
+        (line, Some(name)) => refuse(
             name,
             format!("the record read in reads out otherwise at line {line}"),
         ),
-        None => FormatError::ReadOut { line },
+        (line, None) => FormatError::ReadOut { line },
     }
 }
 
@@ -2546,9 +2551,10 @@ pub fn open(record: &Record) -> Vec<Open> {
 
 /// Whether `record` stands at a safe pause (the parent's D4): it is not closing, what it keeps
 /// open names its deadlines' timers and the awaited answer and nothing else, no action reads
-/// `open`, and each action that reads `unknown` owes nothing by the writer's own test,
-/// `Record::owed`, by which a duty that ends over it does not close: a read behind it stated the
-/// change present or absent, and a later version's install fences it where it is an application.
+/// `open`, and, while the duty is open, each action that reads `unknown` owes nothing by the
+/// writer's own test, `Record::owed`, by which a duty that ends over it does not close: a read
+/// behind it stated the change present or absent, and a later version's install fences it where it
+/// is an application. A closed duty whose reply has ended owes nothing on an earlier attempt.
 /// A safe pause's timers are the request's deadline and the duty's deadline alone. The timer of
 /// a next attempt on the target is no deadline's: a record that keeps it open stands at no safe
 /// pause, and the refusal names that timer, the attempt's kind and its due moment (issue 135).
@@ -2558,7 +2564,8 @@ pub fn safe_pause(record: &Record) -> Result<(), String> {
     if let Some(Opened::Closing(stage)) = &record.opened {
         let stage = stage.name();
         return Err(format!(
-            "the duty closes at the {stage}: its close's read fixes the result"
+            "the duty closes at the {stage}: its close's read fixes the result, or its close's \
+             install ends without returning, which fixes `unread` with no read"
         ));
     }
     let open = open(record);
@@ -2576,10 +2583,15 @@ pub fn safe_pause(record: &Record) -> Result<(), String> {
             record.describe(item)
         ));
     }
-    let unsettled = |a: &&Action| a.outcome == "open" || record.owed(a);
+    let unsettled = |a: &&Action| a.outcome == "open" || record.opened.is_some() && record.owed(a);
     if let Some(action) = record.actions.iter().find(unsettled) {
         let (number, kind, outcome) = (action.number, action.kind, action.outcome);
-        return Err(format!("action {number} ({kind}) reads {outcome}"));
+        let owes = match kind {
+            _ if outcome == "open" => "",
+            "apply" if !record.fenced(action) => ": no later version's install fences it",
+            _ => ": no read behind it stated the change present or absent",
+        };
+        return Err(format!("action {number} ({kind}) reads {outcome}{owes}"));
     }
     Ok(())
 }

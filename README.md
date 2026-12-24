@@ -1,7 +1,7 @@
 # factory-runtime
 
 factory-runtime is a portable runtime for a software factory. Its aim is the orchestration,
-scaling and durability that the factory's work runs on; the tree holds today one dashboard update
+scaling and durability that the factory's work runs on; the tree holds today one update of a target
 on a local stack and no scaling, and "What stands today" names what the tree holds.
 The project is under construction: its crate holds
 the parts of the runtime built so far, and each release is cut as
@@ -9,7 +9,7 @@ the parts of the runtime built so far, and each release is cut as
 
 ## What stands today
 
-The tree holds these parts of the runtime: the seven commands of one dashboard update with its
+The tree holds these parts of the runtime: the seven commands of one update of a target with its
 record, its transfer, and its checkpoint's export and reader, the two commands of a namespace's
 allocation, the read of a namespace's open updates, the request, result, record, holders and
 limits' files, the checkpoint's layout, the
@@ -20,7 +20,7 @@ checkpoint yet. The sections
 
 ## First outcome
 
-The runtime delivers one dashboard update from request through assignment, application, independent
+The runtime delivers one update of a target from request through assignment, application, independent
 verification and a reply to the requester. The update ends with a result also where the duty's
 owner, the lead of this update, loses context or stops responding: the duty's deadline hands the
 duty to the successor, and the request's deadline fails the update, each in a task of a running
@@ -901,10 +901,15 @@ reading a record changes nothing in the record and grants no use of the runtime.
 file beside `--out`. Where no file stands at `--out` it links the new file there, and looks up
 again where an entry came to stand there meanwhile, 3 lookups at most. Where a file stands there
 it renames the new file over it and keeps that file's access bits and, where the caller may give
-it, its group; a group it cannot give has no more access than others, as has its group where that
-file carries an extended ACL, whose mask its group bits are; neither set-ID bits, nor the sticky
+it, its group; a group it cannot give has no more access than others; where that file carries an
+extended ACL, the new file has its owner's bits alone, so a file of mode 644 comes back 600, and no
+one the ACL denied reads it as one of the others; neither set-ID bits, nor the sticky
 bit, nor an ACL are carried, and where the directory holds a default ACL, the new file holds none
-of its entries. It ends at status 0
+of its entries. The command sees an ACL only where the file system shows it as the attribute
+`system.posix_acl_access`: on a mount whose server keeps a list of another kind, name an output path
+that no such list guards. Where no `/proc` is mounted it cannot ask for one, and every replaced file
+comes back with its owner's bits alone, 600 for 644, with an ACL or none: set the group's or others'
+bits on the file behind the command where they are wanted, or mount `/proc`. It ends at status 0
 once the file stands. A link at `--out` to a file is replaced by a file with its target's bits; a
 link that points to nothing is not replaced, since the writer's link meets its name on each of
 three tries, and `record` ends at status 1 with nothing written; an entry
@@ -968,6 +973,9 @@ An `--out` whose final name begins with `.result-staging-`, in any ASCII case an
 directory, is a name the runtime reserves for its staging files: `record` ends at status 1 ahead
 of any staging with `<out>: a name the runtime reserves for its staging files; no record was
 written; choose a separate output file` and creates nothing.
+Ahead of any connection `record` and `allocation` refuse with that line an `--out` whose final
+name ends in `.<digits>-<digits>.tmp`, in any ASCII case, the form under which either stages its
+file beside `--out`; one that a command that died left there is the operator's to remove.
 Where `--out` ends in the result's name, or in one equal
 to it without regard to case, and it cannot compare the two, as where a parent of either path is
 no directory or its lookup fails, it ends at status 1 with `<out>: not compared with the result:
@@ -1098,15 +1106,21 @@ statuses stand in part 7 of [docs/contract/v0.md](docs/contract/v0.md).
 `export` writes the update's checkpoint at the directory `--to` names, which must not stand, in
 a directory that stands already,
 while the update is at a safe pause: its instruction stands and its answer is awaited, it moves
-to a version whose install spent its attempts, or it is closed with its reply ended and no action
-open. An update that waits for its next attempt behind
+to a version whose installs are spent and each ended `failed`, or it is closed with its reply
+ended, whatever an earlier attempt read. An open update is at none while an attempt that ended
+`unknown` still owes a read that states the change present or absent or, for an application, a
+later version's install that fences it ("A safe pause" in [docs/MIGRATION.md](docs/MIGRATION.md)).
+An update that waits for its next attempt behind
 a failed install, application or read is at none, and the refusal names that wait and its due
 moment, 1 or 2 seconds behind that failure. It takes the record by the query that `record`
-uses, twice, and writes `record.json`, a copy of each instruction and evidence file the record
+uses, twice, so a worker of the namespace runs while the export does, also for a closed update.
+It writes `record.json`, a copy of each instruction and evidence file the record
 names and the manifest in a new directory beside `--to`, which one rename puts in place. It
 ends at status 0 with one line that names `--to`. Outside a safe pause,
-where `--to` stands or the directory above it does not, where a file the record names does not
-read, or where the record changed between its two reads,
+where `--to` stands or the directory above it does not, where `--to` is the request's result or
+lies in `assignments`, `runs` or `holds` beside it, told by their resolved paths as for `record`,
+where a file the record names does not
+read, or where the two read-outs differ, with the first place where they do named,
 it ends at status 1 with one line and leaves nothing new at `--to`. It changes nothing in the
 update and neither waits for a pause nor holds the update at one.
 
@@ -1124,8 +1138,8 @@ or that none was read, and each item the record keeps open. For a duty that move
 whose install spent its attempts it names the holder, the version and the failed installs, and
 what moves the duty on: a transfer to another name, below the count of the duty's moves, or the deadline that moves it with its due
 moment. It refuses a set with a file missing or
-changed with that file named, and a record outside a safe pause with the open item named, a
-closing duty, an action of unknown end that no read behind
+changed with that file named, and a record outside a safe pause with the open item and the way on
+named, a closing duty, an open duty's action of unknown end that no read behind
 it settled and the wait for a next attempt behind a failed one among them. It
 starts nothing and changes no file. [docs/MIGRATION.md](docs/MIGRATION.md) gives the layout,
 what a checkpoint carries, each line, and what a safe pause is.
@@ -1179,8 +1193,8 @@ what a checkpoint carries, each line, and what a safe pause is.
    ends at status 3 unless a result of its own id stands at its path. A cancel request is taken as
    the request's deadline: the open stage fails, and the update ends with its reply. Neither stops a
    script that runs, so the target can still change behind it.
-7. **The engine's own view.** An update is the workflow of type `DashboardUpdate` whose id is the
-   request's, on the task queue `factory-runtime-dashboard-update`; a worker's identity there is
+7. **The engine's own view.** An update is the workflow of type `TargetUpdate` whose id is the
+   request's, on the task queue `factory-runtime-target-update`; a worker's identity there is
    `<process id>@<host name>`, and its build id is the one above. The engine ends an update with
    no reply in four ways: terminated, cancelled, which only a worker of an earlier build does behind
    a cancel request, timed out, and failed, where its reply's attempts
@@ -1200,11 +1214,10 @@ build that holds no allocation, as the release v0.1.0's, takes no task of it and
 on, so with such workers alone `allocate` ends at 3 and `allocation` at 1. Where a worker's part
 for the allocation alone fails, the worker says so on its standard error and serves its duties on.
 Where its part for the duties fails, it stops the other and ends at status 1 with one line.
-An allocation that an unreleased build started on the duties' queue is served there by a worker of
-this build, and a read of it that reaches a worker of a build that holds none stops that worker for
-good. It moves to its own queue once each caller of an earlier build's `allocate` has stopped, with
-its retries, the run is then deleted, which loses its record, and the next first change of this build
-or a later one follows; an earlier build's starts it on the duties' queue, also behind a rollback.
+An allocation that an unreleased build started on the duties' queue of the earlier name is served by
+no worker of this build. It moves to its own queue once each caller of an earlier build's `allocate`
+has stopped, with its retries, the run is then deleted, which loses its record, and the next first
+change of this build or a later one follows.
 The limits' file is the one part 10 of [docs/contract/v0.md](docs/contract/v0.md) states.
 
 `allocate` reads the file by the limits' reader ahead of any call, as a request is read, and a
@@ -1490,7 +1503,7 @@ with the change once. It shows one outage of the database at one moment, on one 
 server and the worker alive, and no other outage.
 
 One stack case checks what a loss of power leaves of an update: it records the file system calls
-of one dashboard update under `strace`, builds the states that the least `fsync(2)` promises
+of one update under `strace`, builds the states that the least `fsync(2)` promises
 allow behind each op on the update's directory, and judges each by the runtime's own readers.
 [docs/VERIFICATION.md](docs/VERIFICATION.md) states its model, its rules, its bounds and what it
 does not establish.
@@ -1510,7 +1523,7 @@ The prerequisites of `./check.sh`:
   for `git` once more ahead of the build, a second guard behind the prerequisites.
 - The PostgreSQL server programs `initdb`, `pg_ctl` and `postgres` of the pinned major on the
   `PATH`, with the contributed module `btree_gin` (on Amazon Linux 2023, the packages
-  `postgresql17-server` and `postgresql17-contrib`).
+  `postgresql19-server` and `postgresql19-contrib`).
 - `git`, for the test that the tree holds no Python, the test of a release's status, the test of
   the commit hook and the
   two-build runs.
@@ -1581,7 +1594,8 @@ remove. The request and
 result files carry `version` 0, which [docs/contract/v0.md](docs/contract/v0.md) states and which
 promises nothing from one release to the next, so a party pins a release. Of the binary's
 commands that contract holds five, `worker`, `request`, `answer`, `transfer` and `record`;
-`export`, `next`, the checkpoint's layout and the worker's holders file stand in this release,
+the worker's holders file stands in this release, and `export`, `next` and the checkpoint's
+layout stand on `main` behind the tag `v0.1.0` and come with the release after it,
 and a caller relies on none of their forms,
 statuses or fields until a release of the duty contract states them (part 7 of the contract);
 the read-out that `record` writes is stated in part 11.

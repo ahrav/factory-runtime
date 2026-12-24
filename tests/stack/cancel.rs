@@ -21,7 +21,7 @@ exec sh apply.sh \"$@\"
 impl Case {
     async fn cancel(&self, id: &str) {
         self.client
-            .get_workflow_handle::<DashboardUpdate>(id)
+            .get_workflow_handle::<TargetUpdate>(id)
             .cancel(WorkflowCancelOptions::default())
             .await
             .expect("the server takes the cancel request");
