@@ -2761,7 +2761,11 @@ mod tests {
     /// group, it lends that mask there all the same, 640 and 750: the widening that docs/TRUST.md
     /// states. An instruction, a hold and an attempt under trees that hold no default ACL take 600
     /// and 700, though the result's directory holds one and its result takes 640, and an instruction
-    /// takes 640 where its holder's directory alone does. A look that fails at a standing `runs`
+    /// takes 640 where its holder's directory alone does. A notice in that instruction's place
+    /// takes 640 as well: the request file, whose entries `rw-` and `mask::r--` read 640, is lent as
+    /// it reads there, and the instruction, made at 640 under a default mask of `r-x`, reads 640 too.
+    /// The result's directory holds no default ACL, and asked in the place of the holder's it would
+    /// lend the owner's 600 alone. A look that fails at a standing `runs`
     /// with none, below a directory that holds one, lends 600 and 700 of a listed file and of a
     /// plain one of 644. Rejects the owner's bits for each listed
     /// file, a look at the request file's own directory or at the result's for an entry made
@@ -2831,6 +2835,10 @@ mod tests {
                 let request = request_in(dir, "plain/result.json");
                 lay_instruction(&request, "ada", 1).unwrap();
                 let shared = read(&request.instruction("ada"));
+                super::assigned(&request, "lin", 2, &terms(Some("ada"))).unwrap();
+                let given = fs::read_to_string(request.instruction("ada")).unwrap();
+                assert_eq!(given, moved_notice(&request, "ada", 2, &terms(None)));
+                let notice = read(&request.instruction("ada"));
                 let request = request_in(dir, "trees/result.json");
                 lay_instruction(&request, "ada", 1).unwrap();
                 hold::take(&request).unwrap();
@@ -2857,7 +2865,7 @@ mod tests {
                 set(&file, 0o644);
                 let unlooked = format!("{listed} {}", unlooked());
                 set(&dir.join("trees"), 0o700);
-                format!("{made}, {plain}, {laid:o}, {unasked}, {denied}, {shared:o}, {result:o} {under}, {unlooked}")
+                format!("{made}, {plain}, {laid:o}, {unasked}, {denied}, {shared:o} {notice:o}, {result:o} {under}, {unlooked}")
             };
             return fs::write(dir.join("found"), found).unwrap();
         }
@@ -2879,7 +2887,7 @@ mod tests {
         let unlooked = ["600 700 600 700", "600 700 644 755"][root as usize];
         assert_eq!(
             found,
-            format!("{first}, 640, 640 600 600 700 600, {unlooked}")
+            format!("{first}, 640 640, 640 600 600 700 600, {unlooked}")
         );
     }
 
