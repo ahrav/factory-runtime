@@ -1878,11 +1878,12 @@ const APART: &str = "the clocks' readings on either side of the kill stand ";
 
 /// A worker that ended on its own runs no more, and its kill is the fault that names its status,
 /// which is no kill's; one that runs, killed, ended by the kill, whose later reading stands behind
-/// its earlier one; and a kill under a bound of 0, which no two readings meet, is the fault of the
-/// readings. Rejects a kill that goes unasked whether the worker runs, under which a worker that
-/// had crashed makes the kill a no-op and its recovery times count from a kill behind the worker's
-/// end, one that holds its readings to no bound, and one that gives the reading ahead of the
-/// signal as the kill's moment.
+/// its earlier one; one that a TERM ended did not end by the kill; and a kill under a bound of 0,
+/// which no two readings meet, is the fault of the readings. Rejects a kill that goes unasked
+/// whether the worker runs, under which a worker that had crashed makes the kill a no-op and its
+/// recovery times count from a kill behind the worker's end, one that holds its readings to no
+/// bound, one that gives the reading ahead of the signal as the kill's moment, and an end by any
+/// signal read as the kill's.
 #[test]
 fn a_worker_that_ended_ahead_of_its_kill_is_told_from_a_killed_one() {
     use std::process::Command;
@@ -1911,6 +1912,13 @@ fn a_worker_that_ended_ahead_of_its_kill_is_told_from_a_killed_one() {
     let status = alive.reap().expect("its status");
     assert!(drive::ended_by_kill(status), "{status}");
     assert!(!alive.running(), "a killed worker runs");
+    let mut stopped = drive::Worker::spawn(Command::new("sleep").arg("30"));
+    let stopped = stopped.as_mut().expect("a worker that runs");
+    let pid = stopped.id().to_string();
+    let term = Command::new("kill").args(["-TERM", &pid]).status();
+    assert!(term.expect("kill runs").success(), "no TERM went");
+    let status = stopped.reap().expect("its status");
+    assert!(!drive::ended_by_kill(status), "{status}");
     let mut unheld = drive::Worker::spawn(Command::new("sleep").arg("30"));
     let unheld = unheld.as_mut().expect("a worker that runs");
     let fault = unheld.kill(Duration::ZERO).expect_err("readings apart");
@@ -3482,9 +3490,12 @@ fn a_figure_that_the_table_of_names_does_not_hold_reads_so() {
 /// medians of the updates open at the kill differ, and judges them as any figure where they are
 /// equal. Against a base of 8 open in each run and last results of 0.188 to 0.192 s, a head of
 /// 10 to 12 open reads both times `inconclusive`, its cause named, at equal times and at last
-/// results of 0.255 to 0.259 s; a head of 8, 8, 8, 9 and 9 open, median 8, reads those last
-/// results `slower` and equal times `inconclusive` with no cause. Rejects a comparison that
-/// judges the times whatever the counts, and one that holds them to any run's count.
+/// results of 0.255 to 0.259 s, and so does one of 8, 8, 9, 9 and 9 open, whose least is the
+/// base's and whose median is 9; a head of 8, 8, 8, 9 and 9 open, median 8, reads those last
+/// results `slower` and equal times `inconclusive` with no cause. The verified completions a
+/// second, equal in every run, read `inconclusive` with no cause whatever the counts. Rejects a
+/// comparison that judges the times whatever the counts, one that holds them to any run's count or
+/// to another rank than the median, and one that holds every judged figure to the counts.
 #[test]
 fn a_comparison_holds_the_recovery_times_to_the_count_open_at_kill() {
     let lines = |open: [u32; 5], last: f64| {
@@ -3493,7 +3504,7 @@ fn a_comparison_holds_the_recovery_times_to_the_count_open_at_kill() {
                 "workload": rules::WORKLOAD, "scenario": "recovery", "parameters": {"rate": 8.0},
                 "counts": {"started": 80, "completed": 80, "failed": 0, "timed_out": 0,
                     "open_at_kill": open},
-                "figures": {"recovery_first_task_s": 0.006,
+                "figures": {"recovery_first_task_s": 0.006, "verified_per_second": 7.2,
                     "recovery_last_result_s": last + f64::from(n) / 1000.0},
             }))
         };
@@ -3521,7 +3532,10 @@ fn a_comparison_holds_the_recovery_times_to_the_count_open_at_kill() {
         assert_eq!(reading(&report, "recovery_first_task_s"), differ);
         assert_eq!(reading(&report, "recovery_last_result_s"), differ);
         assert_eq!(reading(&report, "open_at_kill"), "not judged");
+        assert_eq!(reading(&report, "verified_per_second"), "inconclusive");
     }
+    let report = compared([8, 8, 9, 9, 9], 0.255);
+    assert_eq!(reading(&report, "recovery_last_result_s"), differ);
     let report = compared([8, 8, 8, 9, 9], 0.255);
     assert_eq!(reading(&report, "recovery_last_result_s"), "slower");
     assert_eq!(reading(&report, "recovery_first_task_s"), "inconclusive");
