@@ -302,6 +302,10 @@ case "$name $*" in
     # path's; git peels an id of a commit's line, and of no tree's, to a commit. A line link names
     # a commit and the symbolic link its tree tracks.
     [ -f "$STAND_IN_WORLD/commits" ] || exit 0
+    # A setting ahead of git's command is passed over, and a listing by -z names the two files
+    # of a commit's archive.
+    [ "$1" != -c ] || shift 2
+    [ "$1 $3" != "ls-tree -z" ] || { printf 'commit\0of-%s\0' "$5"; exit; }
     case "$1 $2" in
     "ls-tree -r") awk -v c="$3" '$1 == "link" && $2 == c { print "120000 blob 0\t" $3 }' "$STAND_IN_WORLD/commits" ;;
     "rev-parse --show-toplevel") pwd ;;

@@ -120,7 +120,14 @@ if [ "${1:-}" = --against ]; then
     tree=$CACHE/bench/$commit
     archive=$(mktemp) partial=
     trap 'rm -rf -- "$archive" ${partial:+"$partial"}' EXIT
-    git archive "$commit" >"$archive"
+    # No attributes file of the system's or of the caller's configuration filters the archive,
+    # and the clone's own, which git still reads, leaves no path out unseen: a path of both the
+    # commit and the archive stands twice in the sorted list.
+    GIT_ATTR_NOSYSTEM=1 git -c core.attributesFile=/dev/null archive "$commit" >"$archive"
+    differs=$({ git ls-tree -r -z --name-only "$commit" | tr '\0' '\n' &&
+        tar --quoting-style=literal -tf "$archive" | sed -n 's|^\./||; /[^/]$/p'; } |
+        LC_ALL=C sort | LC_ALL=C uniq -u) && [ -z "$differs" ] ||
+        fail "the archive of $commit is not the commit's at the path ${differs%%$'\n'*}"
     # A tree that does not stand as its commit holds it goes with its build, and is laid again.
     if ! as_committed "$commit" "$archive"; then
         remove_tree "$commit" ||

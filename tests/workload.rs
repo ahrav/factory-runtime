@@ -3132,10 +3132,13 @@ struct Bench {
 }
 
 /// The arms of a stand-in of `git` that resolves the revision `v<digit>` to the commit of 40 times
-/// its digit, finds the workload in it, and archives the directory `source` beside the script.
+/// its digit, finds the workload in it, archives the directory `source` beside the script, lists
+/// its files as the commit's paths, and reads past the one setting that the script gives it.
 const ARCHIVING: &str = "\"rev-parse --verify\") rev=${4%%^*}; \
     printf '%040d\\n' 0 | tr 0 \"${rev#v}\" ;;\n\
     \"cat-file -e\") exit 0 ;;\n\
+    \"-c core.attributesFile=/dev/null\") shift 2; exec \"$0\" \"$@\" ;;\n\
+    \"ls-tree -r\") cd \"$STAND_IN/source\" && find . ! -type d -printf '%P\\0' ;;\n\
     \"archive \"*) tar -c -C \"$STAND_IN/source\" . ;;";
 
 impl Bench {

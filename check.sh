@@ -729,9 +729,17 @@ if [ -n "$earlier" ]; then
         # predate the target's artifacts.
         tree=$scratch/earlier-tree
         mkdir -- "$tree"
-        run "${tied[@]}" git archive --format=tar --output="$tree.tar" "$earlier" {lock}>&-
+        # No attributes file of the system's or of the caller's configuration filters the archive,
+        # and the clone's own, which git still reads, leaves no path out unseen: a path of both
+        # the commit and the laid tree stands twice in the sorted list.
+        GIT_ATTR_NOSYSTEM=1 run "${tied[@]}" git -c core.attributesFile=/dev/null archive \
+            --format=tar --output="$tree.tar" "$earlier" {lock}>&-
         run "${tied[@]}" tar -xmf "$tree.tar" -C "$tree" {lock}>&-
         rm -f -- "$tree.tar"
+        differs=$({ git ls-tree -r -z --name-only "$earlier" {lock}>&- &&
+            find "$tree" ! -type d -printf '%P\0'; } | LC_ALL=C sort -z | LC_ALL=C uniq -z -u |
+            tr '\0' '\n') && [ -z "$differs" ] ||
+            fail "the earlier tree is not the commit's at the path ${differs%%$'\n'*}"
         # The variable names the build's commit to it; the head's builds keep the caller's value.
         FACTORY_RUNTIME_COMMIT=$earlier \
             CARGO_BUILD_BUILD_DIR=$replay/target run "${tied[@]}" cargo build --locked --manifest-path \
