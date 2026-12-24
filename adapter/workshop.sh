@@ -286,8 +286,11 @@ lay() { # <instruction> <file>
 
 deliver() { # <profile> <id>
     open_request "$1" "$2"
-    pair=$(jq -r '@sh "owner=\(.owner) successor=\(.successor)"' "$home/request.json") ||
-        refuse "$home/request.json cannot be read"
+    # jq quotes a text for the shell as one word and a list as one word each member, so the two
+    # are held to texts ahead of the eval, and no word of a request's file runs.
+    pair=$(jq -r 'select([.owner, .successor] | all(type == "string"))
+        | @sh "owner=\(.owner) successor=\(.successor)"' "$home/request.json") && [ -n "$pair" ] ||
+        refuse "$home/request.json cannot be read, or names no owner and successor as texts"
     eval "$pair"
     # The copies come ahead of the listing, so a copy that a later version overtook is not carried.
     for holder in "$owner" "$successor"; do
