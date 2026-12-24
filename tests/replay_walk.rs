@@ -84,7 +84,8 @@ const DEADLINE_SECONDS: u64 = 4;
 /// The bounds of a course: its transfers that the record takes and its tasks; and of the
 /// walk, its states. A message that changes nothing but its own entry or outcome, an answer
 /// that does not count or a transfer its handler refuses, ends its course: the walk writes its
-/// task and goes no further from it.
+/// task and goes no further from it, but for such an answer in the task that reads a deadline at
+/// its due moment, which goes on, since the deadline's own change stands in it.
 const TRANSFERS: u8 = 1;
 const TASKS: usize = 40;
 const STATES: usize = 400_000;
