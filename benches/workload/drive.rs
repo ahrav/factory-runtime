@@ -39,7 +39,7 @@ use crate::rules::{
 };
 
 /// How often the owner, the waits and the reading of a history look again.
-const POLL: Duration = Duration::from_millis(10);
+pub const POLL: Duration = Duration::from_millis(10);
 
 /// How long a script that outlived its worker has to end behind its kill.
 const STOP: Duration = Duration::from_secs(5);
@@ -541,7 +541,7 @@ impl Drop for Owner {
 }
 
 /// How often the watch of the clocks reads them.
-const CLOCK_LOOK: Duration = Duration::from_millis(100);
+pub const CLOCK_LOOK: Duration = Duration::from_millis(100);
 
 /// The host's two clocks read as a pair: the wall clock read between two readings of the
 /// monotonic clock no more than a millisecond apart, so the pair stands for one moment.
