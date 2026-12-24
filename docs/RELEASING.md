@@ -110,7 +110,8 @@ names and ends by the kind's own cases:
 - **Budgets:** `./bench.sh` and `./bench.sh --scenario idle`, one run each on a host of 16 cores.
   Both statuses decide it. Neither reads a line of the budget of
   [docs/PERFORMANCE.md](PERFORMANCE.md), so a reader decides each line against it, and the record
-  reads each by its name as within or over.
+  reads each by its name as within or over. It names each line that the two commands do not measure,
+  as the recovery's, as not measured.
 
 The base of a release's records of rollback and of rollback rehearsal is the release before it,
 also where a break of replay is declared between the two. Across such a break the record states its
