@@ -23,13 +23,23 @@ a hold or an open file at that call: the commands' work is a future that
 has not run, `kit worker` and `kit notify` have checked their arguments,
 and `kit deliver` has returned from its distribution, which let its lock go.
 
-A worker stopped where its host refuses it a thread ends at 0. The library's
-stop asks the runtime's pool for one thread, behind the end of the worker's
-polls and of its activities, and panics where it gets none. That order holds for
-`kit worker` as well, whose one worker of the library runs both. The worker catches
-that panic, told by tokio's own words for it, around each run of a worker
-of the library, says it once and in one line, and leaves its text out. Any
-other panic of a run fails that run, at status 1, with the other runs drained.
+A worker stopped where its host refuses it a thread ends at 0. A run of the
+library that serves workflow tasks asks the runtime's pool for one thread in
+the last step of its stop, behind the end of that run's own polls and tasks,
+and panics where it gets none. In `kit worker` one run serves workflow tasks
+and activities, so there the thread is asked for behind the activities' end.
+In the update's worker each room is such a run and the activities have a run
+of their own, which asks for no thread: a room can be refused its thread
+while a command still runs, the line is said then, and the process ends
+behind that command's report, at 0. The worker catches that panic, told by
+tokio's own words for it, around each run of a worker of the library, says it
+once and in one line, and leaves its text out. Any other panic of a room's
+run or of the activities' fails that run, at status 1, with the other runs
+drained. One of the allocation's run is taken as a failed run of the
+allocation's worker is, by `both`: the worker says that it serves the
+allocation no longer, its duties go on, and its status is theirs; ahead of
+this change such a panic left the worker's run and ended the process at
+status 101.
 
 The binary holds a handler of SIGXFSZ that does nothing, from the first
 statement of `main`, set by one declared call of the C library's `signal` in
