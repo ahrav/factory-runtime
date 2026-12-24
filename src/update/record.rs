@@ -2464,8 +2464,12 @@ fn step(mut record: Record, event: &Event, at: SystemTime) -> Record {
         (_, Event::Applied { number, ended }) => record.applied(*number, ended, at),
         (_, Event::Verified { number, ended }) => record.verified(*number, ended, at),
         (_, Event::Cancelled) => {
-            // What this task's messages opened, no driver started: the target has seen none of it.
-            record.actions.truncate(record.driven);
+            // What this task's messages opened for a stage that runs, no driver started: the
+            // target has seen none of it. A duty that closes keeps its close's install, also
+            // where a message of this task read the request's deadline and so opened it.
+            if record.running() {
+                record.actions.truncate(record.driven);
+            }
             let laying = record.laying();
             record.fail(at);
             if let Some((name, version, _)) = laying {
