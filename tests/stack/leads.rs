@@ -409,7 +409,8 @@ async fn duties_move_ahead_of_an_ask_and_a_lead_retires_behind_its_duties_instal
 /// deadline has passed the one timer has woken a task, with no signal, that counts it no longer.
 ///
 /// The case tells by the history whether the first build left the item open. None does where no
-/// earlier program is handed, where that build started no allocation, as v0.1.0, nor where it has
+/// earlier program is handed, where that build started no allocation, as v0.1.0, or reads no tell,
+/// as `main` at `2c316bbdd73d1a7ce9db05788886c29b60fdab47`, nor where it has
 /// the driver: the case says so in one line,
 /// and holds that the head carries out nothing a second time.
 ///
@@ -444,6 +445,13 @@ async fn a_run_that_an_earlier_build_wrote_has_its_open_item_carried_out_at_its_
 
     for (number, holder) in [(1, "ada"), (2, "ada"), (3, "kai"), (4, "ada")] {
         case.tell(number, holder, 1, 3600, until).await;
+    }
+    case.quiet(until).await;
+    let (_, read) = case.read_until(until, |_| true).await;
+    if read.get("actual").is_none() {
+        println!("the earlier build reads no tell, so it names no item");
+        drop(worker);
+        worker = case.serve(head);
     }
     case.read_until(until, |out| opened(out, "move").len() == 1)
         .await;
