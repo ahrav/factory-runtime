@@ -272,9 +272,12 @@ fn a_line_that_holds_the_updates_line_as_a_part_is_not_its_line() {
 }
 
 /// The oracle asks nothing of a failed update's target: a failed update with no line, or with
-/// two, is counted and no fault.
+/// two, is counted and no fault, and so is one with a directory at its target's name. Rejects an
+/// oracle that asks the type of every update's target, which leaves a run with no figure where an
+/// update that failed is counted `failed`.
 #[test]
 fn a_failed_updates_target_is_asked_nothing() {
+    let ended = |failed: Update| record::oracle(&[failed]).expect("no fault");
     for held in [0, 2] {
         let dir = TempDir::new();
         let failed = update(
@@ -283,9 +286,13 @@ fn a_failed_updates_target_is_asked_nothing() {
             Some(Outcome::Failed(Stage::Verification)),
             held,
         );
-        let ended = record::oracle(&[failed]).expect("no fault");
-        assert_eq!(ended[0], Outcome::Failed(Stage::Verification));
+        assert_eq!(ended(failed)[0], Outcome::Failed(Stage::Verification));
     }
+    let dir = TempDir::new();
+    let failed = update(&dir, "u-1", Some(Outcome::Failed(Stage::Verification)), 1);
+    fs::remove_file(&failed.target).expect("remove the target");
+    fs::create_dir(&failed.target).expect("a directory at its name");
+    assert_eq!(ended(failed)[0], Outcome::Failed(Stage::Verification));
 }
 
 /// Lays a pipe at `path`.
@@ -1194,17 +1201,21 @@ fn the_kth_send_stands_k_intervals_behind_the_start() {
 /// 7, where the send behind the last stands at or behind the window's end and the last ahead of it.
 /// At a rate a hair above 0.01 a second the eleventh moment, 40 ns ahead of the end of 1000 s, is an
 /// arrival. At a rate a hair above 3, whose 1/rate stands under a billionth of a nanosecond above
-/// 333333333 ns, the interval is 333333334 ns and the arrivals of 1 s are 3. The values of the
+/// 333333333 ns, the interval is 333333334 ns and the arrivals of 1 s are 3. At 3.000000006 a
+/// second, whose 1/rate stands between 333333332 and 333333333 ns, the interval is 333333333 ns,
+/// and the fourth moment, 999999999 ns behind the start, is an arrival of 1 s. The values of the
 /// definitions keep their counts and their intervals. Rejects an interval rounded to the nearest
 /// nanosecond, whose thirty-first moment at 3 a second stands inside the window, the ceiling of a
-/// quotient already rounded down to a whole number, which gives 4 arrivals there, and a count with a
-/// margin, which drops the eleventh.
+/// quotient already rounded down to a whole number, which gives 4 arrivals there, a count with a
+/// margin, which drops the eleventh, and a count that takes the window's last nanosecond for its
+/// end, which drops that fourth.
 #[test]
 fn a_windows_arrivals_are_the_moments_of_its_schedule_ahead_of_its_end() {
     let window = Duration::from_secs(10);
     assert_eq!(rules::arrivals(0.0100000000005, 1_000), 11);
     let rounded = [
         (3.000000003, 333_333_334),
+        (3.000000006, 333_333_333),
         (0.0100000000005, 99_999_999_996),
         (3.0, 333_333_334),
         (0.3, 3_333_333_334),
@@ -1217,6 +1228,7 @@ fn a_windows_arrivals_are_the_moments_of_its_schedule_ahead_of_its_end() {
         assert_eq!(interval, Duration::from_nanos(nanos), "{rate} a second");
     }
     assert_eq!(rules::arrivals(3.000000003, 1), 3);
+    assert_eq!(rules::arrivals(3.000000006, 1), 4);
     for (rate, count) in [(3.0, 30), (0.3, 3), (7.0, 70)] {
         assert_eq!(rules::arrivals(rate, 10), count, "{rate} a second");
         let interval = rules::interval(rate);
@@ -1229,20 +1241,28 @@ fn a_windows_arrivals_are_the_moments_of_its_schedule_ahead_of_its_end() {
     assert_eq!(rules::arrivals(8.0, 10), 80);
 }
 
-/// A run has one pair of deadlines, read from each of its updates: the pair 20 and 120 s twice is
-/// that pair, and a second update with another deadline of either kind is the fault that names it.
-/// Rejects parameters read from the first update alone.
+/// A run has one pair of deadlines, read from each of its updates: the pair 20 and 120 s three
+/// times is that pair, and another deadline of either kind in the second update or in the third
+/// alone is the fault that names that update. A run with no update is a fault as well. Rejects
+/// parameters read from the first update alone, a pair held to the first's in the second update
+/// alone or in the last alone, and a run of no update read as the pair 0 and 0.
 #[test]
 fn a_run_whose_updates_differ_in_a_deadline_is_a_fault_that_names_the_second() {
-    let read = |second| drive::one_pair(&[("u-1", (20, 120)), ("u-2", second)]);
-    assert_eq!(read((20, 120)), Ok((20, 120)));
+    let first = (20, 120);
+    let read = |second, third| drive::one_pair(&[("u-1", first), ("u-2", second), ("u-3", third)]);
+    assert_eq!(read(first, first), Ok(first));
     for (duty, deadline) in [(20, 300), (30, 120)] {
-        let fault = format!(
-            "update u-2: its deadlines of {duty} and {deadline} s are not the 20 and 120 s of \
-             the run's first"
-        );
-        assert_eq!(read((duty, deadline)), Err(Fault(fault)));
+        let fault = |id: &str| {
+            Err(Fault(format!(
+                "update {id}: its deadlines of {duty} and {deadline} s are not the 20 and 120 s \
+                 of the run's first"
+            )))
+        };
+        assert_eq!(read((duty, deadline), first), fault("u-2"));
+        assert_eq!(read(first, (duty, deadline)), fault("u-3"));
     }
+    let none = Err(Fault("the run has no update".into()));
+    assert_eq!(drive::one_pair(&[]), none);
 }
 
 /// The owner holds its answers from the arrival window's end on, whether its flag is set or not:
@@ -2343,12 +2363,15 @@ fn a_workflow_closes_at_its_close_and_an_idle_window_holds_no_timer_or_activity(
 }
 
 /// An event with no time is passed by at no reading: a timer fired or an activity scheduled with
-/// none, the owner's assignment among them, leaves an idle window not quiet; an activity scheduled
+/// none, the owner's assignment among them, leaves an idle window not quiet, where an event of
+/// another kind with none, which the audit does not read, leaves it quiet; an activity scheduled
 /// with none stands open, and so does
-/// one whose completion has none; a first workflow task or a reply's completion with none leaves
-/// its update with no times, and the run that holds it with no line. Rejects a reading that skips
+/// one whose completion has none; an acceptance, a workflow task, the first or a later one, or a
+/// reply's completion with none leaves its update with no times, and the run that holds it with no
+/// line and no check of its starts. Rejects a reading that skips
 /// such an event, under which the window reads quiet, the kill's audit passes the activity, and the
-/// queue delay ends at the second task.
+/// queue delay ends at the second task; one that takes every event with no time for a timer; and a
+/// check of late starts that leaves such an update out.
 #[test]
 fn an_event_with_no_time_is_not_quiet_ends_nothing_and_gives_no_times() {
     use made::{completed, event, scheduled, HistoryEvent};
@@ -2371,6 +2394,8 @@ fn an_event_with_no_time_is_not_quiet_ends_nothing_and_gives_no_times() {
     };
     assert!(quiet(None), "a quiet window");
     assert!(!quiet(Some(untimed(bare(9, 0, TimerFired)))), "a timer");
+    let task = untimed(bare(9, 0, WorkflowTaskStarted));
+    assert!(quiet(Some(task)), "an event of another kind");
     let successors = untimed(event(9, 0, assign()));
     assert!(!quiet(Some(successors.clone())), "an activity");
     let mut owners = waits.clone();
@@ -2391,10 +2416,16 @@ fn an_event_with_no_time_is_not_quiet_ends_nothing_and_gives_no_times() {
     ];
     let times = drive::times(&history).expect("the times of a whole history");
     assert_eq!(times.tasks, [6, 29].map(made::at));
-    for (at, what) in [(1, "first task"), (4, "reply's completion")] {
+    let events = [
+        (0, "an acceptance"),
+        (1, "a first task"),
+        (2, "a second task"),
+        (4, "a reply's completion"),
+    ];
+    for (at, what) in events {
         let mut history = history.clone();
         history[at] = untimed(history[at].clone());
-        assert_eq!(drive::times(&history), None, "a {what} with no time");
+        assert_eq!(drive::times(&history), None, "{what} with no time");
     }
     let dir = TempDir::new();
     let updates = vec![update(&dir, "u-1", Some(Outcome::Completed), 1)];
@@ -2402,6 +2433,8 @@ fn an_event_with_no_time_is_not_quiet_ends_nothing_and_gives_no_times() {
     let fault = "update u-1: its history gives no times: its acceptance, a workflow task or its \
                  reply's completion has none";
     assert_eq!(line(&run), Err(Fault(fault.into())));
+    let late = record::accepted_late(&run.updates, made::at(0), Duration::from_secs(1));
+    assert_eq!(late, Err(Fault(fault.into())));
 }
 
 /// An activity stands open at a moment where the history schedules it by then and completes it
@@ -4539,11 +4572,24 @@ fn the_drop_reads_a_list_of_mounts_as_naming_one_at_the_directory_or_below_it() 
     }
 }
 
-/// The end of a recovery by `run`, which takes the run's namespace, and that namespace. A run
-/// refused since its kill's two readings stand past their bound, as on a busy host, is no verdict
-/// of a case and runs again in a namespace of its own, three runs at the most; the third's end,
-/// and any other, is the case's to judge.
+/// The end of a recovery by `run`, by [`judged`]: a run refused since its kill's two readings stand
+/// past their bound, as on a busy host, is no verdict of a case.
 async fn recovered<F>(tag: &str, run: impl Fn(String) -> F) -> (Result<String, Fault>, String)
+where
+    F: std::future::Future<Output = Result<String, Fault>>,
+{
+    judged(tag, |fault| fault.starts_with(APART), run).await
+}
+
+/// The end of a run by `run`, which takes the run's namespace, and that namespace. A run with a
+/// fault that `no_verdict` holds, one that a busy host gives, is no verdict of a case and runs again
+/// in a namespace of its own, three runs at the most; the third's end, and any other, is the case's
+/// to judge.
+async fn judged<F>(
+    tag: &str,
+    no_verdict: fn(&str) -> bool,
+    run: impl Fn(String) -> F,
+) -> (Result<String, Fault>, String)
 where
     F: std::future::Future<Output = Result<String, Fault>>,
 {
@@ -4558,7 +4604,7 @@ where
         let namespace = format!("{base}-{nanos}");
         let ran = run(namespace.clone()).await;
         match &ran {
-            Err(fault) if nth < 3 && fault.0.starts_with(APART) => {
+            Err(fault) if nth < 3 && no_verdict(&fault.0) => {
                 eprintln!("{tag}: run {nth} is no verdict: {fault}");
                 nth += 1;
             }
@@ -4786,4 +4832,60 @@ async fn a_recovery_whose_completed_activity_left_an_ended_child_has_its_line() 
     let line: Value = serde_json::from_str(&line).expect("the line is JSON");
     assert_eq!(line["counts"]["completed"], 2, "{line}");
     assert_eq!(line["counts"]["open_at_kill"], 2, "{line}");
+}
+
+/// A run of `load` or of `idle` whose readings end over a process that a script left has no line,
+/// and the fault names each such process: on the stack, an applier that leaves a `sleep 33` in its
+/// own group, which the worker's runner kills at the applier's end, leaves an ended child of the
+/// run's process for each application, the warm update's ahead of an idle window and the warm
+/// update's and the one arrival's by the end of a load of one arrival. The shipped example, whose
+/// scripts leave none, has its line with its readings in both. A run that a busy host makes invalid
+/// is no verdict and runs again. Rejects a scenario that reads its window with no look at the run's
+/// children, which gives the first two runs their lines.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_load_or_an_idle_run_over_a_process_that_a_script_left_has_no_line() {
+    let _one_at_a_time = ON_THE_STACK.lock().await;
+    let stack = &meter::Stack::from_env().unwrap_or_else(|fault| panic!("{fault}"));
+    let dir = TempDir::new();
+    let leaves = example_whose_applier_runs(&dir, LEAVES);
+    let shipped = common::example("");
+    let one = &drive::Arrivals {
+        count: 1,
+        interval: Duration::from_secs(1),
+        window: Duration::from_secs(1),
+        answer: Duration::from_millis(rules::LOAD_ANSWER_MS),
+    };
+    let invalid = |fault: &str| fault.ends_with("the run is invalid");
+    for (tag, example, left) in [("left", &leaves, true), ("whole", &shipped, false)] {
+        let load = |namespace: String| async move {
+            drive::load(&namespace, example, one, Some(stack), json!({})).await
+        };
+        let idle = |namespace: String| async move {
+            drive::idle(&namespace, example, 1, stack, json!({})).await
+        };
+        let (loaded, _) = judged(&format!("load-{tag}"), invalid, load).await;
+        let (idled, _) = judged(&format!("idle-{tag}"), invalid, idle).await;
+        // The run's end, the processes its fault is to name, and a figure its line is to hold.
+        let runs = [
+            (loaded, 2, "worker_cpu_ms"),
+            (idled, 1, "worker_idle_cpu_s"),
+        ];
+        for (ran, processes, figure) in runs {
+            if !left {
+                let line = ran.unwrap_or_else(|fault| panic!("{fault}"));
+                let line: Value = serde_json::from_str(&line).expect("the line is JSON");
+                assert_eq!(line["counts"]["completed"], 1, "{line}");
+                assert!(line["figures"][figure].is_number(), "{line}");
+                continue;
+            }
+            let fault = ran.expect_err("a run over a process left behind").0;
+            let what = "processes that no worker of the run holds stand at the window's end, left \
+                        by a script or by a command stopped at its limit: processes [";
+            let named = fault.strip_prefix(what);
+            let named = named.and_then(|ids| ids.strip_suffix(']'));
+            let named = named.unwrap_or_else(|| panic!("{fault}"));
+            assert_eq!(named.split(", ").count(), processes, "{fault}");
+        }
+    }
 }
