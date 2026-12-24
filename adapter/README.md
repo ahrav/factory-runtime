@@ -26,10 +26,12 @@ It is pinned to the release `v0.1.0`, whose contract has the version 0, and its 
 
 ## 2. The pin and its check
 
-A factory builds the binary from the release's tag and writes the release's name and the binary's
-sum into its profile, as `runtime.release` and `runtime.sha256`:
+A factory builds the binary from the release's tag and writes the release's name into its profile as
+`runtime.release`, and the binary's sum, the 64 hex digits alone, as `runtime.sha256`. The tag's
+tree holds no `adapter/`, so the build has a worktree and a target directory of its own:
 
-    git checkout --detach v0.1.0 && cargo build --locked && sha256sum target/debug/factory-runtime
+    git worktree add --detach ../runtime-v0.1.0 v0.1.0 && cd ../runtime-v0.1.0 &&
+        cargo build --locked --target-dir target && sha256sum target/debug/factory-runtime
 
 Ahead of every file it makes, each command but `version` refuses at status 3:
 
@@ -58,9 +60,9 @@ relative one is read against the profile's directory.
 | Field | Kind | What a factory puts there |
 |---|---|---|
 | `profile` | number | 0, the version of this form |
-| `runtime.binary` | path | the runtime's binary |
+| `runtime.binary` | path | the runtime's binary, the file whose sum was taken |
 | `runtime.release` | text | the release it was built from, the adapter's pin |
-| `runtime.sha256` | text | the binary's sum, as `sha256sum` prints it |
+| `runtime.sha256` | text | the binary's sum, the 64 hex digits that `sha256sum` prints ahead of the file's name |
 | `table.file` | path | the table of duties |
 | `table.responsibility` | text | the column of what is owed, a column of names (below) |
 | `table.role`, `table.successor` | text | the columns of the holder's role and of the successor's role |
