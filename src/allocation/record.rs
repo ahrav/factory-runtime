@@ -741,10 +741,12 @@ impl Record {
         let moves: Vec<Move> = moves.map(|m| m.change.clone()).collect();
         // The view counts a name over every key: more than the key's own duties and moves hold is
         // another key's.
+        let mut own: BTreeMap<&String, u64> = place.held.iter().map(|(n, &c)| (n, c)).collect();
+        for name in moves.iter().flat_map(|m| [&m.from, &m.to]) {
+            *own.entry(name).or_default() += 1;
+        }
         let elsewhere = |name: &&String| {
-            let held = place.held.get(*name).copied().unwrap_or(0);
-            let named = moves.iter().flat_map(|m| [&m.from, &m.to]);
-            let own = held + named.filter(|n| n == name).count() as u64;
+            let own = own.get(name).copied().unwrap_or(0);
             self.view.names.get(*name).is_some_and(|&all| all > own)
         };
         let others: Vec<String> = (leads.iter())
