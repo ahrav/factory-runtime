@@ -554,10 +554,12 @@ fn lay_instruction(
 /// `former` under a lower version. Every other entry stays and gets no notice: another's file, the
 /// request's own of this version or a later one, which a late laying meets where the duty came
 /// back, a notice, a link, and a name that was laid nothing, one whose path the file system can
-/// hold no file at among them. So the look at the file comes ahead of the turn, which a directory
-/// that cannot be opened would refuse. The replacement is made in the turn
-/// of `former`'s layings, at the bits a replaced instruction takes. A notice of this version that
-/// stands, as behind a try whose last sync failed, has its directory synced again.
+/// hold no file at among them. So the file is judged ahead of the turn, which a directory that
+/// cannot be opened would refuse, and where it is none to replace or to sync, no turn is taken. It
+/// is judged again in the turn of `former`'s layings, one of which can have run between the two;
+/// the replacement is made there, at the bits a replaced instruction takes. A notice of this
+/// version that stands, as behind a try whose last sync failed, has its directory synced again. A
+/// file that cannot be read is an error in both places.
 fn give_notice(
     request: &Request,
     former: &str,
@@ -579,20 +581,33 @@ fn give_notice(
     if entry.is_symlink() {
         return Ok(());
     }
+    // The request's own file that stands, where it is one to replace or to sync.
+    let due = || {
+        let found = Cell::new(None);
+        let judged = standing(&path, &|bytes| {
+            found.set(own_file(request, former, terms, bytes));
+            found.get().is_some()
+        });
+        match judged {
+            Err(error @ FormatError::Io { .. }) => Err(error),
+            Ok(Some(_)) => Ok(found.get().filter(|own| match own {
+                Own::Instruction(n) => *n < version,
+                Own::Notice(n) => *n == version,
+            })),
+            _ => Ok(None),
+        }
+    };
+    if due()?.is_none() {
+        return Ok(());
+    }
     let _turn = turn(owner)?;
-    let found = Cell::new(None);
-    let judged = standing(&path, &|bytes| {
-        found.set(own_file(request, former, terms, bytes));
-        found.get().is_some()
-    });
-    match (judged, found.get()) {
-        (Err(error @ FormatError::Io { .. }), _) => Err(error),
-        (Ok(Some(_)), Some(Own::Instruction(n))) if n < version => {
+    match due()? {
+        Some(Own::Instruction(_)) => {
             let notice = moved_notice(request, former, version, terms);
             replace(&path, &notice, request.modes_in(owner).0)
         }
-        (Ok(Some(_)), Some(Own::Notice(n))) if n == version => sync_directory(&path),
-        _ => Ok(()),
+        Some(Own::Notice(_)) => sync_directory(&path),
+        None => Ok(()),
     }
 }
 
@@ -2645,6 +2660,37 @@ mod tests {
             !made,
             "a directory was made for a name that was laid nothing"
         );
+    }
+
+    /// A former holder's directory that can be searched and not opened, at mode 311, with another's
+    /// readable file at the name: the new holder's laying returns with its instruction laid, and
+    /// the other file stands byte for byte with no notice. Rejects a judgment of the standing file
+    /// that waits for the turn, whose open of the directory fails and has the laying tried again to
+    /// its bound. Where the directory opens at that mode, as for root, that part is passed over.
+    #[test]
+    fn anothers_file_in_a_directory_that_cannot_be_opened_gets_no_notice_and_fails_nothing() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = hold_dir("notice-closed");
+        let request = request_in(&dir, "result.json");
+        let (path, other) = (request.instruction("ada"), "ada's own notes\n");
+        let owner = path.parent().unwrap();
+        fs::create_dir_all(owner).unwrap();
+        fs::write(&path, other).unwrap();
+        fs::set_permissions(owner, fs::Permissions::from_mode(0o311)).unwrap();
+        let opens = fs::File::open(owner).is_ok();
+        let laid = super::assigned(&request, "lin", 2, &terms(Some("ada")));
+        let laid = laid.map_err(|e| format!("{e:?}"));
+        fs::set_permissions(owner, fs::Permissions::from_mode(0o755)).unwrap();
+        let instruction = fs::read_to_string(request.instruction("lin"));
+        let stands = fs::read_to_string(&path).unwrap();
+        let first = super::assignment_instruction(&request, "lin", 2, &terms(Some("ada")));
+        fs::remove_dir_all(&dir).unwrap();
+        if opens {
+            eprintln!("the directory opens under mode 311 here: its refusal is passed over");
+        }
+        assert_eq!(laid, Ok(()));
+        assert_eq!(instruction.unwrap(), first);
+        assert_eq!(stands, other);
     }
 
     /// A notice whose last sync fails ends its laying as a system error, tried again, with the new
