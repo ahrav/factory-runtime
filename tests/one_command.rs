@@ -1454,7 +1454,7 @@ fn the_tests_get_a_copy_of_the_program_built_from_the_named_commit() {
     assert_eq!(handed(&calls), None, "{calls}");
 
     let commits = format!("HEAD^1 {FIRST_PARENT}\nother {OTHER}\nno-worker {NO_WORKER}\n");
-    let commits = format!("{commits}older {OLDER}\n");
+    let commits = format!("{commits}older {OLDER}\nHEAD {}\n", "6".repeat(40));
     // A revision behind a colon that names a tree.
     let commits = format!("{commits}HEAD:sample 3333333333333333333333333333333333333333 tree\n");
     let linked = "4".repeat(40);
@@ -1466,6 +1466,7 @@ fn the_tests_get_a_copy_of_the_program_built_from_the_named_commit() {
     let steps = [
         ("built", 0, format!("the earlier build of {FIRST_PARENT} took "), Some(FIRST_PARENT), Some(FIRST_PARENT)),
         ("built", 0, format!("the earlier build of {FIRST_PARENT} is kept"), Some(FIRST_PARENT), Some(FIRST_PARENT)),
+        ("old-git", 0, format!("the earlier build of {FIRST_PARENT} is kept"), Some(FIRST_PARENT), Some(FIRST_PARENT)),
         ("base-other", 0, format!("the earlier build of {OTHER} took "), Some(OTHER), Some(OTHER)),
         ("base-older", 0, format!("the earlier build of {OLDER} took "), Some(OLDER), Some(OLDER)),
         ("base-no-worker", 1, format!("the earlier build of {NO_WORKER} failed: its program factory-runtime was not built"), None, None),
@@ -1504,7 +1505,10 @@ fn the_tests_get_a_copy_of_the_program_built_from_the_named_commit() {
         assert_eq!(untold, case == "base-older", "{case}: {output}");
         // The stage's first line names the rule that gave the commit.
         let variable = ", the commit that FACTORY_RUNTIME_REPLAY_BASE names, beside HEAD";
-        let (parent, set) = (", the first parent of HEAD, beside HEAD", case != "built");
+        let (parent, set) = (
+            ", the first parent of HEAD, beside HEAD",
+            case.starts_with("base-"),
+        );
         let rules = [parent, variable].map(|rule| output.contains(rule));
         assert!(code != 0 || rules == [!set, set], "{case}: {output}");
         // The program holds the names of the files of the tree it was built from.
