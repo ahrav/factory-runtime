@@ -1057,7 +1057,13 @@ fn a_notice_that_names_no_one_version_refuses_the_delivery() {
 /// Each entry of a holder's place that is no answer of its own is passed over with a line that
 /// names it and the cause, and brings nothing. Rejects an adapter that reads through a link, that
 /// waits at a FIFO, that cuts a longer file to its bound, that takes another holder's line, and
-/// one that takes the delivered instruction for an answer.
+/// one that takes the delivered instruction for an answer. The line for a file that does not hold
+/// the answer line ends with the line that is wanted, held whole for the line with no line feed
+/// and for other words. Rejects an adapter whose line names no line that is wanted, and one whose
+/// line holds the bytes of the holder's file. An answer under a lower version than one that stands
+/// laid is sent, and its line says that it counts for nothing. Rejects an adapter whose line for
+/// it reads as the line of an answer that can count, and one that says so of the answer under the
+/// highest version.
 #[test]
 fn only_the_holders_own_plain_answer_line_is_brought() {
     under_each_shell(|shop| {
@@ -1078,18 +1084,13 @@ fn only_the_holders_own_plain_answer_line_is_brought() {
         let long = format!("{LINE}{}", "\n".repeat(257 - LINE.len()));
         let named = LINE.replace("ada", "lin");
         let stale = LINE.replace("--authority 1", "--authority 2");
-        let entries: [(&str, &str, &str); 8] = [
+        let entries: [(&str, &str, &str); 7] = [
             ("ln -s ../../outside \"$0\"", "", "link"),
             ("mkfifo \"$0\"", "", "no regular file"),
             ("mkdir \"$0\"", "", "no regular file"),
             ("printf %s \"$1\" >\"$0\"", &long, "more than 256 bytes"),
             ("printf %s \"$1\" >\"$0\"", &named, "the answer line"),
             ("printf %s \"$1\" >\"$0\"", &stale, "the answer line"),
-            (
-                "printf %s \"$1\" >\"$0\"",
-                LINE.trim_end(),
-                "the answer line",
-            ),
             ("cp report-7.1.md \"$0\"", "", "report-7.1.answer"),
         ];
         for (lay, text, cause) in entries {
@@ -1104,23 +1105,77 @@ fn only_the_holders_own_plain_answer_line_is_brought() {
             let gone = Command::new("rm").arg("-r").arg(shop.path(answer)).status();
             assert!(gone.expect("rm runs").success());
         }
+        // The answer line with no line feed.
+        shop.write(answer, LINE.trim_end());
+        let wants = format!(
+            "workshop.sh: {} does not hold the answer line of the delivered instruction; it is \
+             passed over; it wants {} and one line feed\n",
+            shop.path(answer).display(),
+            LINE.trim_end()
+        );
+        assert_eq!(shop.bring(), (4, String::new(), wants.clone()));
+        assert_eq!(shop.calls(), "");
 
-        // The owner's entry is passed over, and the successor's answer is brought by the same run.
+        // The owner's entry is passed over, with the same line for its other words, and the
+        // successor's answer is brought by the same run.
         shop.lay("lin", 2);
         assert_eq!(shop.deliver().0, 0);
         shop.write(answer, "yes\n");
         let line = "factory-runtime answer --request report-7 --as lin --authority 2\n";
         shop.write("places/lin/report-7.2.answer", line);
-        assert_eq!(shop.bring().0, 4);
+        let brought =
+            "workshop.sh: brought the answer of lin to the request report-7 under authority 2\n";
+        assert_eq!(shop.bring(), (4, brought.to_owned(), wants));
         assert_eq!(
             shop.calls(),
             "answer --request report-7 --as lin --authority 2\n"
         );
         assert_eq!(shop.receipts("brought"), ["lin.2"]);
+        // The owner's answer to the instruction that the successor's overtook.
         shop.write(answer, LINE);
-        assert_eq!(shop.bring().0, 0);
+        let overtaken = "workshop.sh: brought the answer of ada to the request report-7 under \
+                         authority 1; it counts for nothing, since authority 2 is laid for the \
+                         request\n";
+        assert_eq!(shop.bring(), (0, overtaken.to_owned(), String::new()));
         assert_eq!(shop.calls(), CALL);
         assert_eq!(shop.receipts("brought"), ["ada.1", "lin.2"]);
+    });
+}
+
+/// A notice in the former holder's file counts for `bring` by the version it names, as it does for
+/// `deliver`: with no instruction of that version laid, the owner's answer to the instruction that
+/// the notice replaced is sent, and its line says that it counts for nothing. A laid file that
+/// states no one authority stops no answer, and the line then reads as any other's, also with a
+/// higher version laid beside it. Rejects an adapter whose `bring` passes over a notice or stops
+/// its count at one, so that the owner's line reads as the line of an answer that can count; one
+/// that refuses to bring where `deliver` refuses to deliver; and one whose line then depends on
+/// the order of the laid files.
+#[test]
+fn an_answer_behind_the_notice_of_a_former_holder_is_brought_as_one_that_counts_for_nothing() {
+    under_each_shell(|shop| {
+        shop.started();
+        assert_eq!(shop.deliver().0, 0);
+        shop.write("work/report-7/run/assignments/ada/report-7.md", NOTICE);
+        shop.write("places/ada/report-7.1.answer", LINE);
+        let overtaken = "workshop.sh: brought the answer of ada to the request report-7 under \
+                         authority 1; it counts for nothing, since authority 2 is laid for the \
+                         request\n";
+        assert_eq!(shop.bring(), (0, overtaken.to_owned(), String::new()));
+        assert_eq!(shop.calls(), CALL);
+        assert_eq!(shop.receipts("brought"), ["ada.1"]);
+
+        shop.lay("lin", 3);
+        assert_eq!(shop.deliver().0, 0);
+        // A higher version stands laid ahead of a file that states none.
+        shop.lay("kai", 10);
+        let none = NOTICE.replacen("- moved to version: 2\n", "", 1);
+        shop.write("work/report-7/run/assignments/lin/report-7.md", &none);
+        let line = "factory-runtime answer --request report-7 --as lin --authority 3\n";
+        shop.write("places/lin/report-7.3.answer", line);
+        let brought =
+            "workshop.sh: brought the answer of lin to the request report-7 under authority 3\n";
+        assert_eq!(shop.bring(), (0, brought.to_owned(), String::new()));
+        assert_eq!(shop.receipts("brought"), ["ada.1", "lin.3"]);
     });
 }
 

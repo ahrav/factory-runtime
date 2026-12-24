@@ -224,6 +224,20 @@ is_notice() { # <file>
     [ -n "$(sed -n '1s/^# Assignment moved on$/&/p' "$1")" ]
 }
 
+# Sets `highest` to the highest authority version that stands laid for the request, whoever's file
+# states it, a notice's by the version it names, and to 0 where none stands. At a file that states
+# no one authority it ends at 1 and leaves that file's path in `instruction`.
+highest_laid() {
+    highest=0
+    for instruction in "$home/run/assignments/"*"/$id.md"; do
+        [ -f "$instruction" ] || continue
+        n=$(version_of "$instruction") || n=''
+        [ -n "$n" ] || ! is_notice "$instruction" || n=$(moved_to "$instruction") || n=''
+        case $n in '' | *[!0-9]*) return 1 ;; esac
+        [ "$n" -le $highest ] || highest=$n
+    done
+}
+
 # The answer line of an instruction.
 answer_line() { # <id> <holder> <n>
     printf 'factory-runtime answer --request %s --as %s --authority %s\n' "$1" "$2" "$3"
@@ -312,17 +326,10 @@ deliver() { # <profile> <id>
             cp -- "$home/run/assignments/$holder/$id.md" "$own_files/$holder" ||
             refuse "the instruction of $holder cannot be copied"
     done
-    highest=0
     # A notice, whose form part 4 of the contract states, counts by the version it names: a copy of
     # a former holder's instruction taken a moment ahead of the notice that replaces it is below
     # that version and is not carried, also while the next holder's instruction is not laid yet.
-    for instruction in "$home/run/assignments/"*"/$id.md"; do
-        [ -f "$instruction" ] || continue
-        n=$(version_of "$instruction") || n=''
-        [ -n "$n" ] || ! is_notice "$instruction" || n=$(moved_to "$instruction") || n=''
-        case $n in '' | *[!0-9]*) refuse "$instruction states no one authority; nothing of $id is delivered" ;; esac
-        [ "$n" -le $highest ] || highest=$n
-    done
+    highest_laid || refuse "$instruction states no one authority; nothing of $id is delivered"
     mkdir -p -- "$home/delivered" || refuse "$home/delivered cannot be written"
     for holder in "$owner" "$successor"; do
         [ -f "$own_files/$holder" ] && n=$(version_of "$own_files/$holder") || continue
@@ -345,13 +352,17 @@ deliver() { # <profile> <id>
 bring() { # <profile> <id>
     open_request "$1" "$2"
     mkdir -p -- "$home/brought" || refuse "$home/brought cannot be written"
+    # Read once, ahead of every call: the runtime counts no answer under a lower version than one
+    # that stood laid when the answer was sent, and the line of such an answer says so. A laid file
+    # that states no one authority stops no answer, and each line then reads as any other's.
+    highest_laid || highest=0
     for receipt in "$home/delivered/"*; do
         [ -e "$receipt" ] || continue
         receipt=${receipt##*/}
         holder=${receipt%.*} n=${receipt##*.} file=$id.${receipt##*.}.answer
         [ ! -e "$home/brought/$receipt" ] && enter "$holder" && stands "$file" || continue
         answer_line "$id" "$holder" "$n" >"$own_files/line" || refuse "$own_files cannot be written"
-        cause=''
+        cause='' wants=''
         if ! is_plain "$file"; then
             cause='is a link or no regular file'
         elif ! dd if="$file" of="$own_files/answer" bs=$((ANSWER_BYTES + 1)) count=1 \
@@ -361,9 +372,11 @@ bring() { # <profile> <id>
             cause="holds more than $ANSWER_BYTES bytes"
         elif ! cmp -s -- "$own_files/line" "$own_files/answer"; then
             cause='does not hold the answer line of the delivered instruction'
+            # The line that is wanted is the adapter's own text, and no byte of the holder's file.
+            wants="; it wants $(answer_line "$id" "$holder" "$n") and one line feed"
         fi
         [ -z "$cause" ] || {
-            say "$places/$holder/$file $cause; it is passed over" >&2
+            say "$places/$holder/$file $cause; it is passed over$wants" >&2
             end=4
             continue
         }
@@ -384,7 +397,10 @@ bring() { # <profile> <id>
             ;;
         esac
         printf '' >"$home/brought/$receipt" || refuse "the receipt of $holder's answer cannot be written"
-        say "brought the answer of $holder to the request $id under authority $n"
+        stale=''
+        ! [ "$n" -lt "$highest" ] 2>/dev/null ||
+            stale="; it counts for nothing, since authority $highest is laid for the request"
+        say "brought the answer of $holder to the request $id under authority $n$stale"
     done
     exit $end
 }

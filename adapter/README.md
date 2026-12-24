@@ -184,7 +184,9 @@ seconds and KILL 5 seconds behind it`.
 A file at a former holder's name under `run/assignments/` can be the notice that this tree's runtime,
 and not the pinned release, leaves there behind a move of the duty. `deliver` carries it to no place
 and counts the version that it names, so a copy of that holder's earlier instruction is not carried.
-With a notice that names no one version `deliver` refuses the `<id>` at status 3.
+With a notice that names no one version `deliver` refuses the `<id>` at status 3. `bring` counts a
+notice the same way for its line of an answer (below). A laid file that states no one authority
+stops no answer, and each line of that run then reads as any other answer's.
 
 A `change` is too long where it passes the system's own bound on one argument, on Linux 32 pages of
 memory with the byte that ends it, 131,072 bytes where a page is 4,096. The adapter's call of `jq`
@@ -195,7 +197,10 @@ it at status 1.
 **The streams.** Each line of the adapter's but the usage begins `workshop.sh: `, and this document
 quotes them without that head. On the standard output the adapter prints the lines of what was done:
 `delivered <path>`, with the copy's absolute path, `brought the answer of <holder> to the request
-<id> under authority <n>`, `the update <id> has ended; nothing is left to do`, and the version. Its
+<id> under authority <n>`, `the update <id> has ended; nothing is left to do`, and the version. The
+line of an answer under a lower version than one that stood laid for the request when the run of
+`bring` began goes on `; it counts for nothing, since authority <m> is laid for the request`, with
+the highest laid version as `<m>`. The adapter's
 other lines go to the standard error. The runtime's lines stay on the streams the runtime gave them,
 ahead of the adapter's, so a log that keeps one stream loses the other's lines. The line of an
 update's end is the runtime's, on the standard output of `start`, with no such head: `request <id>:
@@ -309,10 +314,16 @@ call, at status 4 by the table of part 4, with a line that names the file and th
 - `cannot be read`;
 - `holds more than 256 bytes` (`ANSWER_BYTES` at the script's head);
 - `does not hold the answer line of the delivered instruction`: another holder's, id's or version's
-  line, a part of it, the line with its four blanks or with no line feed, or any other text.
+  line, a part of it, the line with its four blanks or with no line feed, or any other text. The
+  line for this cause ends `; it wants <the answer line> and one line feed`, with the answer line
+  as the adapter writes it from the request's id, the holder's name and the version, and with no
+  byte of the file.
 
 An answer to an instruction that went stale is brought where its instruction was delivered: while
-the update is open the server takes it at status 0, and it counts for nothing.
+the update is open the server takes it at status 0, and it counts for nothing. The line of `bring`
+says so where a higher version stood laid for the request when the run began (part 4). In every
+other case the line reads as any other answer's, as where the duty had moved and nothing of the new
+version was laid yet, and the update's record tells that the answer was refused (part 7).
 
 **What the holder does not learn.** Nothing but instructions comes to a place. That an answer was
 passed over, or was taken and counted for nothing, reaches a holder only by a way of the factory's
