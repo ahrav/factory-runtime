@@ -69,7 +69,7 @@ relative one is read against the profile's directory.
 | `holders.file` | path | the holders' file |
 | `holders.role`, `holders.holder` | text | its columns of the role and of the name that holds it |
 | `scope` | text | the scope of each request's address, a name as below; it resolves nothing here, since each request names its owner and successor |
-| `target` | path | what the worker's two commands receive as the target; for the reference client's two scripts, a directory that holds `dashboard.md` |
+| `target` | path | what the worker's two commands receive as the target; for the reference client's two scripts, a directory in which the factory has made `dashboard.md` (part 9) |
 | `duty_deadline_seconds`, `deadline_seconds` | number | the two deadlines of every duty (below) |
 | `deadlines` | object | for a responsibility, by its name, a pair of its own: `{"build-report": {"duty_deadline_seconds": 60, "deadline_seconds": 120}}` |
 | `places` | path | the directory that holds each holder's place |
@@ -375,15 +375,20 @@ commands it runs have ended. This tree's worker says on its standard error that 
 it stops.
 
 A factory writes the two for its own targets, by parts 4 and 5 of the contract, or keeps a target in
-the form of the reference client's two scripts, `examples/dashboard-update` at the release's tag: a
-directory that holds `dashboard.md`, into which they write the cell under `change`, as it stands, as
-the line `- <change> (request <id>)`, and where they read it.
+the form of the reference client's two scripts, `apply.sh` and `verify.sh` of
+`examples/dashboard-update` at the release's tag; the adapter's directory holds neither. That form
+is a directory in which the factory has made `dashboard.md`, into which the applier writes the cell
+under `change`, as it stands, as the line `- <change> (request <id>)`, and where the verifier reads
+it. An update over a target with no `dashboard.md` fails at `application`, or behind a handoff at
+`assignment`, as above.
 
 An applier receives the cell under `change` verbatim, one line, and makes that change once. For each
-authority version that a handoff takes it also runs as an install. It stores the version at the
-target for each request's id and refuses a lower one for that id at status 3 with evidence. Each of
-the two commands writes its evidence at the path it is given. Parts 4 and 5 of the contract state
-the rest.
+authority version that a handoff takes it also runs as an install. At every application, as at an
+install, it stores the version at the target for the request's id, and it refuses a lower one for
+that id at status 3 with evidence. The reference client's applier keeps two files for this in the
+target beside `dashboard.md`: `<id>.authority`, one for each request's id, and `dashboard.lock`.
+Each of the two commands writes its evidence at the path it is given. Parts 4 and 5 of the contract
+state the rest.
 
 The worker lays the instructions and writes the result under `<work>/<id>/run/`. So it runs as the
 adapter's user, on a host where `<work>` and the target stand at the same paths.
