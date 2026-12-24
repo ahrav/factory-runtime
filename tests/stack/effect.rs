@@ -11,15 +11,17 @@ use factory_runtime::update::rfc3339;
 use serde_json::{json, Value};
 
 /// The part of a made applier that names its worker: `own_worker` sets `worker` to the id in
-/// `worker.pid` where that is the id of the process that started this applier and still runs at the
+/// `worker.pid` where that id and the start beside it, as [`Case::record_worker`] writes them, are
+/// those of the process that started this applier and still runs at the
 /// read; no shell closes the moment from that read to the signal. Where it is another, it
 /// says so in `unsent`, on which [`Case::signalled`] fails, and ends the applier. The worker starts
 /// an applier with no process between, and `/proc` names the parent that runs now, where a shell
 /// keeps `$PPID` behind its parent's end.
 pub(super) const OWN_WORKER: &str = r#"own_worker() {
-    worker=$(cat worker.pid) parent=$(sed -n 's/^PPid:[[:space:]]*//p' "/proc/$$/status")
-    [ "$worker" = "$parent" ] || {
-        echo "no signal: worker.pid names $worker, and the applier's parent is $parent" >unsent
+    read -r worker began <worker.pid
+    started=$(cut -d' ' -f22 "/proc/$worker/stat") parent=$(sed -n 's/^PPid:[[:space:]]*//p' "/proc/$$/status")
+    [ "$worker $began" = "$parent $started" ] || {
+        echo "no signal: worker.pid names $worker of start $began, not $started, and the applier's parent is $parent" >unsent
         exit 1
     }
 }
@@ -76,10 +78,11 @@ printf '# Done\\n\\nUnder version %s.\\n' \"$authority\" >\"$2\"
 const RESUME_AFTER: Duration = Duration::from_secs(33);
 
 impl Case {
-    /// Writes the worker's process id where the made appliers read it.
+    /// Writes the worker's process id and its start where the made appliers read them, by
+    /// [`OWN_WORKER`].
     pub(super) fn record_worker(&self) {
         let worker = self.worker.as_ref().expect("a worker runs");
-        self.dir.write("worker.pid", &worker.child.id().to_string());
+        self.dir.write("worker.pid", &worker.recorded());
     }
 
     /// Waits for `mark`, which a made applier makes ahead of its worker's signal, and fails the
