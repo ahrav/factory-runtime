@@ -1,0 +1,16 @@
+{
+  "profile": 0,
+  "runtime": {
+    "binary": "factory-runtime",
+    "release": "v0.1.0",
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "table": {"file": "duties.tsv", "responsibility": "owed", "role": "holder role", "successor": "successor role", "change": "outcome"},
+  "holders": {"file": "holders.tsv", "role": "role", "holder": "holder"},
+  "scope": "dashboards",
+  "target": "board",
+  "duty_deadline_seconds": 60,
+  "deadline_seconds": 120,
+  "places": "places",
+  "work": "work"
+}

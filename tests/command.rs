@@ -36,6 +36,7 @@ const USAGE: &str = "usage:
   factory-runtime allocate --file <f> --expect <n>
   factory-runtime allocation --out <file>
   factory-runtime updates [--prefix <text>]
+  factory-runtime kit --help
   factory-runtime --help
   factory-runtime --version
 The server is the one TEMPORAL_ADDRESS names, in the namespace TEMPORAL_NAMESPACE names; the
@@ -600,12 +601,12 @@ fn a_misuse_is_named_on_the_last_line_behind_the_usage() {
         (
             vec![OsStr::new("deliver")],
             "`deliver` is none of the commands worker, request, answer, transfer, record, export, \
-             next, allocate, allocation and updates",
+             next, allocate, allocation, updates and kit",
         ),
         (
             vec![OsStr::new("de\nliver")],
             "`de\\nliver` is none of the commands worker, request, answer, transfer, record, \
-             export, next, allocate, allocation and updates",
+             export, next, allocate, allocation, updates and kit",
         ),
         (vec![not_utf8], "an argument is not UTF-8 text"),
         (unquoted.map(OsStr::new).to_vec(), worker),
@@ -901,6 +902,7 @@ fn an_unknown_subcommand_prints_the_usage_and_ends_at_status_2() {
         "allocate",
         "allocation",
         "updates",
+        "kit",
         "--help",
         "--version",
     ];
@@ -1002,16 +1004,46 @@ fn a_line_that_cannot_be_written_leaves_the_status_as_it_is() {
     assert_eq!(helped.code(), Some(0));
 }
 
+/// `answer` in a name of 201 bytes ends at status 1 with the bound named, ahead of the missing
+/// server variables and so of any connection; in one of 200 bytes it goes on to them, whatever
+/// characters the name holds. Rejects a name that reaches the update, where the record would
+/// refuse it, and a bound counted in characters.
+#[test]
+fn answer_refuses_a_name_longer_than_a_holders_ahead_of_its_connection() {
+    let said = |name: &str| {
+        let output = run(&["answer", "--request", "an-id", "--as", name]);
+        assert_eq!(output.status.code(), Some(1), "{name}");
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    };
+    let refused = "factory-runtime: --as: a name of 201 bytes: expected at most 200\n";
+    assert_eq!(said(&"k".repeat(201)), refused);
+    assert_eq!(said(&format!("{}k", "é".repeat(100))), refused);
+    for name in ["k".repeat(200), "é".repeat(100)] {
+        let told = said(&name);
+        assert!(told.contains("TEMPORAL_ADDRESS"), "{told}");
+    }
+}
+
 /// The worker reads its holders file at its start, ahead of its connection: a file of another
-/// version, and a file that is not there, each end it at status 1 with the refusal named, ahead
-/// of the missing server variables. Rejects a worker that reads the file at a resolution, or
-/// takes no account of it.
+/// version, one of a byte above the bound, a source with no end, `/dev/zero`, and a file that is
+/// not there, each end it at status 1 with the file and the refusal named, ahead of the missing
+/// server variables. Rejects a worker that reads the file at a resolution, or takes no account
+/// of it, and a read of the whole file ahead of the bound, which does not end.
 #[test]
 fn worker_refuses_a_holders_file_it_cannot_read_at_its_start() {
     let dir = TempDir::new();
     let later = dir.write("holders.json", r#"{"version": 1, "holders": []}"#);
     let missing = dir.path().join("missing.json");
-    for (file, named) in [(&later, "field `version`"), (&missing, "missing.json")] {
+    let empty = r#"{"version": 0, "holders": []}"#;
+    let blank = " ".repeat(1_048_577 - empty.len());
+    let long = dir.write("long.json", &format!("{empty}{blank}"));
+    let endless = std::path::PathBuf::from("/dev/zero");
+    for (file, named) in [
+        (&later, "field `version`"),
+        (&long, "field `text`: expected at most 1048576 bytes"),
+        (&endless, "field `text`: expected at most 1048576 bytes"),
+        (&missing, "missing.json"),
+    ] {
         let file = file.to_str().expect("a UTF-8 path");
         let args = [
             "worker",
@@ -1267,14 +1299,22 @@ fn an_answer_a_transfer_and_a_record_of_the_allocation_s_id_are_refused_by_id() 
 }
 
 /// `record` and `allocation` refuse an `--out` of a staging name's form ahead of any connection,
-/// and go on to it with another `.tmp` name. Rejects a refusal of every `.tmp` name.
+/// and go on to it with another `.tmp` name; `allocation` refuses there as well a name that begins
+/// as the result's staging files do, in any case, which `record` refuses behind its read. Rejects
+/// a refusal of every `.tmp` name, and an `allocation` that goes on with the result's prefix.
 #[test]
 fn an_out_that_spells_a_staging_name_is_refused_ahead_of_any_connection() {
     let (dir, address) = (TempDir::new(), nothing_listens().to_string());
     let reserved = "a name the runtime reserves for its staging files; no record was written; ";
-    for (name, line) in [("r.71-0.tmp", reserved), ("r.71.tmp", "no connection")] {
+    let none = "no connection";
+    for (name, lines) in [
+        ("r.71-0.tmp", [reserved; 2]),
+        ("r.71.tmp", [none; 2]),
+        (".Result-staging-r", [none, reserved]),
+    ] {
         let out = dir.path().join(name).display().to_string();
-        for form in ["record --request an-id --out", "allocation --out"] {
+        let forms = ["record --request an-id --out", "allocation --out"];
+        for (form, line) in forms.into_iter().zip(lines) {
             let args = form.split(' ').chain([&*out]).collect::<Vec<_>>();
             let output = run_at(&address, &args);
             let stderr = String::from_utf8_lossy(&output.stderr);

@@ -1,13 +1,15 @@
-//! The two-build case (docs/VERIFICATION.md, "Replay across two builds", which states the
-//! schedule): one schedule, run side by side, each run in its own namespace and directory.
-//! `./check.sh` hands the case a copy of the earlier build's program in
-//! `FACTORY_RUNTIME_REPLAY_PROGRAM`; with it the runs are each build alone and the two
-//! crossings, in which the first worker, `request` and the first answer are one build's and the
-//! second worker and answer the other's. With none the head runs alone.
+//! The two two-build cases (docs/VERIFICATION.md, "Replay across two builds", which states their
+//! schedules): one schedule each, run side by side, each run in its own namespace and directory.
+//! `./check.sh` hands the cases a copy of the earlier build's program in
+//! `FACTORY_RUNTIME_REPLAY_PROGRAM`; with it the runs of a case are each build alone and the two
+//! crossings, in which the first worker, `request` and each command ahead of the stop are one
+//! build's and the second worker and its answer the other's. With none the head runs alone.
 
 use super::*;
 use driver::history;
+use futures::FutureExt;
 use list::{Entry, Row};
+use std::panic::AssertUnwindSafe;
 use temporalio_client::grpc::WorkflowService;
 use temporalio_client::tonic;
 use temporalio_common::protos::temporal::api::common::v1::WorkflowExecution;
@@ -40,8 +42,9 @@ struct Ran {
     list: Vec<Entry>,
 }
 
-/// The first failed or timed-out workflow task of `events`, with a failed task's cause and
-/// message, or a timed-out task's kind of timeout.
+/// The first failed or timed-out workflow task of `events`, by its attributes or by its event's
+/// kind: with a failed task's cause and message or a timed-out task's kind of timeout, or, where
+/// the event holds no such attributes, its kind alone.
 pub(super) fn failed_task(events: &[HistoryEvent]) -> Option<String> {
     events.iter().find_map(|event| {
         let at = event.event_id;
@@ -57,9 +60,47 @@ pub(super) fn failed_task(events: &[HistoryEvent]) -> Option<String> {
                 let kind = timed_out.timeout_type().as_str_name();
                 Some(format!("the workflow task of event {at} timed out, {kind}"))
             }
-            _ => None,
+            _ => match event.event_type() {
+                kind @ (EventType::WorkflowTaskFailed | EventType::WorkflowTaskTimedOut) => {
+                    let kind = kind.as_str_name();
+                    Some(format!(
+                        "the workflow task of event {at} ended as {kind} with no such attributes"
+                    ))
+                }
+                _ => None,
+            },
         }
     })
+}
+
+/// Rejects a gate that reads a failed or a timed-out workflow task by its attributes alone,
+/// under which such an event with none, or with another event's, reads as no failure.
+#[test]
+fn a_failed_workflow_task_is_counted_by_its_events_kind() {
+    for kind in [
+        EventType::WorkflowTaskFailed,
+        EventType::WorkflowTaskTimedOut,
+    ] {
+        let other = Attributes::WorkflowTaskCompletedEventAttributes(Default::default());
+        for attributes in [None, Some(other)] {
+            let started = HistoryEvent {
+                event_id: 3,
+                event_type: EventType::WorkflowTaskStarted as i32,
+                ..Default::default()
+            };
+            let ended = HistoryEvent {
+                event_id: 4,
+                event_type: kind as i32,
+                attributes,
+                ..Default::default()
+            };
+            let read = failed_task(&[started, ended]).unwrap_or_default();
+            assert!(
+                read.contains("the workflow task of event 4"),
+                "{kind:?}: {read:?}"
+            );
+        }
+    }
 }
 
 /// Reads the update's history once, and fails the run at its first failed or timed-out workflow
@@ -197,7 +238,7 @@ async fn run(id: &'static str, first: &Path, second: &Path) -> Ran {
     let first_worker = start(first, "worker-1", &WORKER);
     let first_id = first_worker.child.id().to_string();
     let started = Instant::now();
-    let mut request = start(first, "request", &["request", file]);
+    let request = start(first, "request", &["request", file]);
     let until = started + duty;
     case.wait_for(&format!("assignments/{OWNER}/{id}.md"), until)
         .await;
@@ -211,8 +252,24 @@ async fn run(id: &'static str, first: &Path, second: &Path) -> Ran {
     let second_worker = start(second, "worker-2", &WORKER);
     let second_id = second_worker.child.id().to_string();
     answer(&case, second, id, OWNER, until).await;
+    let ids = [first_id, second_id];
+    ended(&case, id, request, stopped, ids, OWNER, until).await
+}
+
+/// Waits for the end of `request`, which started the update `id`, behind the counted answer in
+/// the name `name`, and holds what each run of a case shows: the history held `stopped` events at
+/// the stop, and the two ids are the process ids of the first worker and of the second.
+async fn ended(
+    case: &Case,
+    id: &'static str,
+    mut request: Process,
+    stopped: usize,
+    [first_id, second_id]: [String; 2],
+    name: &str,
+    until: Instant,
+) -> Ran {
     let status = loop {
-        let events = checked(&case, id).await;
+        let events = checked(case, id).await;
         if let Some(status) = request.child.try_wait().expect("look at request") {
             break status;
         }
@@ -224,7 +281,7 @@ async fn run(id: &'static str, first: &Path, second: &Path) -> Ran {
         tokio::time::sleep(POLL).await;
     };
 
-    let events = checked(&case, id).await;
+    let events = checked(case, id).await;
     let rows = list::rows(&events);
     assert!(
         status.success(),
@@ -259,7 +316,7 @@ async fn run(id: &'static str, first: &Path, second: &Path) -> Ran {
     assert_eq!(case.dashboard(), format!("{DASHBOARD}{}\n", line(id)));
     let result = case.result(id);
     assert_eq!(result.outcome, Outcome::Completed, "{id}");
-    assert_eq!(result.answered_by.as_deref(), Some(OWNER), "{id}");
+    assert_eq!(result.answered_by.as_deref(), Some(name), "{id}");
     // The evidence stands in the run's own directory, held ahead of the replacement below.
     let own = case.path(&format!("runs/{id}"));
     let evidence = result.evidence.as_deref();
@@ -280,6 +337,46 @@ async fn run(id: &'static str, first: &Path, second: &Path) -> Ran {
     }
 }
 
+/// The runs of a two-build case, each as its id, the program of its first worker, of `request`
+/// and of each command ahead of the stop, and the program of its second worker and answer: the
+/// head alone and, with an earlier build's program, that build alone and the two crossings, under
+/// `ids` in this order, by which [`settled`] reads the two builds' own runs.
+fn pairs<'a>(
+    ids: [&'static str; 4],
+    head: &'a Path,
+    earlier: Option<&'a Path>,
+) -> Vec<(&'static str, &'a Path, &'a Path)> {
+    let [alone, other, forward, back] = ids;
+    let mut pairs = vec![(alone, head, head)];
+    if let Some(earlier) = earlier {
+        pairs.extend([
+            (other, earlier, earlier),
+            (forward, earlier, head),
+            (back, head, earlier),
+        ]);
+    }
+    pairs
+}
+
+/// Rejects a case whose crossing runs one build on both sides of the stop, under which no
+/// history crosses, and one that lays the two builds' own runs in another order than the
+/// pass-over reads them in.
+#[test]
+fn the_runs_are_each_build_alone_and_the_two_crossings() {
+    let (head, earlier) = (Path::new("head"), Path::new("earlier"));
+    let ids = ["alone", "other", "forward", "back"];
+    assert_eq!(pairs(ids, head, None), [("alone", head, head)]);
+    assert_eq!(
+        pairs(ids, head, Some(earlier)),
+        [
+            ("alone", head, head),
+            ("other", earlier, earlier),
+            ("forward", earlier, head),
+            ("back", head, earlier),
+        ]
+    );
+}
+
 /// V1 and V2: each run carries its update to a completed result in the owner's name, with the
 /// request's line once in the target, 0 failed and 0 timed-out workflow tasks, its first task
 /// behind the stop on the workflow's own queue, and each workflow task completed by the worker of
@@ -293,14 +390,13 @@ async fn run(id: &'static str, first: &Path, second: &Path) -> Ran {
 async fn an_update_ends_under_the_other_build_with_its_history_replayed() {
     let head = Path::new(env!("CARGO_BIN_EXE_factory-runtime"));
     let earlier = std::env::var_os(EARLIER).map(PathBuf::from);
-    let mut pairs = vec![("head-alone", head, head)];
-    if let Some(earlier) = earlier.as_deref() {
-        pairs.extend([
-            ("earlier-alone", earlier, earlier),
-            ("earlier-to-head", earlier, head),
-            ("head-to-earlier", head, earlier),
-        ]);
-    }
+    let ids = [
+        "head-alone",
+        "earlier-alone",
+        "earlier-to-head",
+        "head-to-earlier",
+    ];
+    let pairs = pairs(ids, head, earlier.as_deref());
     for (id, first, second) in &pairs {
         let (first, second) = (first.display(), second.display());
         println!(
@@ -311,8 +407,11 @@ async fn an_update_ends_under_the_other_build_with_its_history_replayed() {
     let runs = pairs
         .iter()
         .map(|(id, first, second)| run(id, first, second));
-    let ran = futures::future::join_all(runs).await;
+    equal(&futures::future::join_all(runs).await);
+}
 
+/// Holds the results of `ran` equal but for id and directory, and their lists equal.
+fn equal(ran: &[Ran]) {
     let (one, others) = ran.split_first().expect("a run");
     for other in others {
         assert_eq!(
@@ -339,4 +438,280 @@ fn the_command_hands_the_program_on_in_the_variable_the_case_reads() {
         command.contains(&handed),
         "check.sh holds no line {handed:?}"
     );
+}
+
+/// The worker of the case below: a script in front of the example's applier and of its verifier,
+/// which ends the first run of each at status 1 with no evidence.
+const WORKER_ONCE: [&str; 5] = [
+    "worker",
+    "--apply",
+    "sh failed-once.sh apply.sh",
+    "--verify",
+    "sh failed-once.sh verify.sh",
+];
+
+/// The script in front of the example's script that its first word names: its first run for that
+/// script in the case's directory leaves a mark and ends at status 1 with no evidence, and each
+/// later run is the example's script.
+const FAILED_ONCE: &str = "#!/bin/sh\n\
+    if mkdir \"failed-once-$1\" 2>/dev/null; then\n    exit 1\nfi\n\
+    exec sh \"$@\"\n";
+
+/// Whether the history holds a failed activity and three completed ones, the owner's laying, the
+/// install that passed and the third name's laying, and ends in a completed workflow task, so
+/// the worker holds no task.
+fn moved(events: &[HistoryEvent]) -> bool {
+    let count = |kind| events.iter().filter(|e| e.event_type() == kind).count();
+    let ends =
+        events.last().map(HistoryEvent::event_type) == Some(EventType::WorkflowTaskCompleted);
+    ends && count(EventType::ActivityTaskFailed) == 1
+        && count(EventType::ActivityTaskCompleted) == 3
+}
+
+/// One run of the schedule with a failed attempt ahead of the stop, for the update `id`: under
+/// `first` the duty moves to the third name by one transfer, whose install ends `failed` once
+/// and passes on its next attempt, and the third name's instruction is laid; `second` carries
+/// the update to its result behind that name's answer, over a read that ends `failed` once with
+/// no finding and passes on its next attempt.
+async fn run_behind_a_failed_install(id: &'static str, first: &Path, second: &Path) -> Ran {
+    let shipped = fs::read_to_string(example("request.json")).expect("read the shipped request");
+    let text = shipped.replace("\"dashboard-update-1\"", &format!("\"{id}\""));
+    assert_ne!(text, shipped, "the shipped request has another id");
+    let case = Case::without_worker(Some(&text), None).await;
+    case.dir.write("failed-once.sh", FAILED_ONCE);
+    let start = |program: &Path, name: &str, args: &[&str]| {
+        Process::start(program, name, case.dir.path(), &case.namespace, args)
+    };
+    let file = case.path("request.json");
+    let file = file.to_str().expect("a UTF-8 path");
+    let (duty, _) = case.deadlines();
+
+    let first_worker = start(first, "worker-1", &WORKER_ONCE);
+    let first_id = first_worker.child.id().to_string();
+    let started = Instant::now();
+    let request = start(first, "request", &["request", file]);
+    let until = started + duty;
+    case.wait_for(&format!("assignments/{OWNER}/{id}.md"), until)
+        .await;
+    watch(&case, id, "the task behind the laying's end", until, laid).await;
+    let args = [
+        "transfer",
+        "--request",
+        id,
+        "--to",
+        STRANGER,
+        "--expect",
+        "1",
+    ];
+    let mut transfer = start(first, "transfer", &args);
+    let status = transfer.wait(until).await;
+    assert!(status.success(), "{id}: the transfer ended with {status}");
+    case.wait_for(&format!("assignments/{STRANGER}/{id}.md"), until)
+        .await;
+    let what = "a completed task behind the third name's laying, with one failed install";
+    let stopped = watch(&case, id, what, until, moved).await.len();
+    // The drop kills the worker by SIGKILL and reaps it.
+    drop(first_worker);
+    reset(&case, id).await;
+    let second_worker = start(second, "worker-2", &WORKER_ONCE);
+    let second_id = second_worker.child.id().to_string();
+    answer(&case, second, id, STRANGER, until).await;
+    let ids = [first_id, second_id];
+    let ran = ended(&case, id, request, stopped, ids, STRANGER, until).await;
+    let parts: Vec<&str> = attempts(&ran.list).iter().map(|part| part.0).collect();
+    let rows = &ran.rows;
+    assert_eq!(
+        parts,
+        ["Activities::assign", "Activities::install", "Activities::verify"],
+        "{id}: the update's first activity and the next behind each failed end, an install's ahead \
+         of the stop and a read's behind it; the rows:\n{rows:#?}"
+    );
+    ran
+}
+
+/// The parts of `list` that its failed ends divide, each as the type of its first activity, which
+/// behind a failed end is the next attempt, and the count of its timers of an attempt.
+fn attempts(list: &[Entry]) -> Vec<(&str, usize)> {
+    let parts = list.split(|entry| *entry == Entry::Event(EventType::ActivityTaskFailed));
+    let part = parts.map(|part| {
+        let activity = part.iter().find_map(|entry| match entry {
+            Entry::Activity(name) => Some(name.as_str()),
+            _ => None,
+        });
+        let timers = part.iter().filter(|e| matches!(e, Entry::Attempt(_)));
+        (activity.unwrap_or_default(), timers.count())
+    });
+    part.collect()
+}
+
+/// Whether the lists of two builds' own runs of the schedule above tell that the earlier build
+/// stands ahead of the wait between two attempts (issue 135) and the head behind it: the earlier
+/// build's holds no timer of an attempt, and the head's one behind the failed install and one
+/// behind the failed read.
+fn parted_by_the_wait(earlier: &[Entry], head: &[Entry]) -> bool {
+    let timers = |list| -> Vec<usize> { attempts(list).iter().map(|part| part.1).collect() };
+    timers(earlier) == [0, 0, 0] && timers(head) == [0, 1, 1]
+}
+
+/// A list written by hand, as far as the pass-over and the comparison read one: the two
+/// deadlines' timers that the update's first task starts, and `timers` timers of an attempt
+/// ahead of the first failed end and behind each.
+fn parts(timers: [usize; 3]) -> Vec<Entry> {
+    let mut parts = timers.map(|count| vec![Entry::Attempt(1); count]);
+    parts[0].splice(0..0, [Entry::Timer(120), Entry::Timer(20)]);
+    parts.join(&Entry::Event(EventType::ActivityTaskFailed))
+}
+
+/// Rejects a pass-over of an earlier build that holds the wait, in whole or at either of the two
+/// attempts, one for a head that has taken the wait out at either or that starts a further timer
+/// of a wait, ahead of the first failed end or behind one, and one that counts the timers
+/// wherever they stand or a deadline's timer among them: a new break between such two builds
+/// would land unseen.
+#[test]
+fn the_wait_parts_two_builds_where_the_head_alone_holds_it() {
+    let (none, both) = (parts([0, 0, 0]), parts([0, 1, 1]));
+    assert!(parted_by_the_wait(&none, &both));
+    for (earlier, head) in [
+        (&both, &both),
+        (&parts([0, 1, 0]), &both),
+        (&parts([0, 0, 1]), &both),
+        (&none, &none),
+        (&none, &parts([0, 1, 0])),
+        (&none, &parts([0, 0, 1])),
+        (&none, &parts([0, 2, 0])),
+        (&none, &parts([0, 0, 2])),
+        (&none, &parts([0, 2, 1])),
+        (&none, &parts([0, 1, 2])),
+        (&none, &parts([2, 0, 0])),
+        (&none, &parts([1, 1, 1])),
+        (&both, &none),
+    ] {
+        assert!(!parted_by_the_wait(earlier, head), "{earlier:?} {head:?}");
+    }
+}
+
+/// How the second case ends over its runs, each its id and the run where it ended well, in the
+/// order of [`pairs`]. Where [`parted_by_the_wait`] holds of the two builds' own runs, which both
+/// ended well, it passes over the crossings, whose ends it drops, and the comparison, and returns
+/// true. Else it fails where a run did not end well, and holds the runs equal as [`equal`] does.
+fn settled(ended: Vec<(&'static str, Option<Ran>)>) -> bool {
+    if let [(_, Some(head)), (_, Some(earlier)), ..] = &ended[..] {
+        if parted_by_the_wait(&earlier.list, &head.list) {
+            return true;
+        }
+    }
+    let failed: Vec<&str> = (ended.iter())
+        .filter(|(_, ran)| ran.is_none())
+        .map(|(id, _)| *id)
+        .collect();
+    assert!(
+        failed.is_empty(),
+        "the runs that did not end with a completed result and 0 failed workflow tasks: \
+         {failed:?}"
+    );
+    let ran: Vec<Ran> = ended.into_iter().filter_map(|(_, ran)| ran).collect();
+    equal(&ran);
+    false
+}
+
+/// The second case's end over four runs written by hand, each none where it did not end well,
+/// else its result and its timers as [`parts`] takes them. Rejects a pass-over where the earlier
+/// build's own run did not end well, one wherever the two builds' lists differ, and one that
+/// reads the two builds in the other order; a case that drops a run that did not end well and
+/// compares the rest; and a comparison of the results alone, of the lists alone, or of every run
+/// but the last.
+#[test]
+fn the_second_case_ends_by_its_four_runs() {
+    let ids = ["head-alone", "earlier-alone", "forward", "back"];
+    let ends = |runs: [Option<(&str, [usize; 3])>; 4]| {
+        let ran = |id, (result, timers): (&str, _)| Ran {
+            id,
+            result: result.to_owned(),
+            rows: Vec::new(),
+            list: parts(timers),
+        };
+        let ended = ids.into_iter().zip(runs);
+        let ended = ended.map(|(id, run)| (id, run.map(|run| ran(id, run))));
+        let ended: Vec<_> = ended.collect();
+        std::panic::catch_unwind(|| settled(ended))
+            .map_err(|panic| panic.downcast_ref::<String>().cloned().unwrap_or_default())
+    };
+    let (none, both, install) = ([0, 0, 0], [0, 1, 1], [0, 1, 0]);
+    let well = |timers| Some(("completed", timers));
+    assert_eq!(ends([well(both), well(none), None, None]), Ok(true));
+    assert_eq!(ends([well(both); 4]), Ok(false));
+    for (runs, fails) in [
+        (
+            [well(both), None, None, None],
+            r#"0 failed workflow tasks: ["earlier-alone", "forward", "back"]"#,
+        ),
+        (
+            [well(both), well(both), None, well(both)],
+            r#"0 failed workflow tasks: ["forward"]"#,
+        ),
+        (
+            [well(install), well(both), well(install), well(both)],
+            "the lists of head-alone and earlier-alone",
+        ),
+        (
+            [well(none), well(both), well(both), well(none)],
+            "the lists of head-alone and earlier-alone",
+        ),
+        (
+            [well(both), well(both), well(both), well(install)],
+            "the lists of head-alone and back",
+        ),
+        (
+            [well(both), well(both), well(both), Some(("failed", both))],
+            "the results of head-alone and back",
+        ),
+    ] {
+        let failed = ends(runs).expect_err(fails);
+        assert!(failed.contains(fails), "{failed}");
+    }
+}
+
+/// V1 and V2 over a history that holds a failed attempt and the one behind it (issue 135): each
+/// build's worker carries to a completed result an update that the other build's worker moved
+/// to a third name, whose install ended `failed` once ahead of the stop, and whose read ends
+/// `failed` once behind it; each run shows what a run of the first case does, with that name's
+/// answer the counted one, and the results and the lists are equal. Rejects a pair of builds that
+/// give other commands behind a failed end, an activity's schedule in the one and a timer's start
+/// in the other: behind the install the second worker fails its first task behind the stop, and
+/// the update then stands with no task completed, also none of its deadlines', while that worker
+/// serves it; behind the read the lists part. Where [`parted_by_the_wait`] holds of the two
+/// builds' own runs, the case says so in one line and passes over the crossings and the
+/// comparison.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn an_update_behind_a_failed_install_ends_under_the_other_build() {
+    let head = Path::new(env!("CARGO_BIN_EXE_factory-runtime"));
+    let earlier = std::env::var_os(EARLIER).map(PathBuf::from);
+    let ids = [
+        "failed-head-alone",
+        "failed-earlier-alone",
+        "failed-earlier-to-head",
+        "failed-head-to-earlier",
+    ];
+    let pairs = pairs(ids, head, earlier.as_deref());
+    for (id, first, second) in &pairs {
+        let (first, second) = (first.display(), second.display());
+        println!(
+            "{id}: the first worker, request and transfer of {first}; the second worker and \
+             answer of {second}"
+        );
+    }
+    // Each run ends by itself, so a crossing that fails names itself beside the other's end.
+    let runs = pairs.iter().map(|(id, first, second)| {
+        AssertUnwindSafe(run_behind_a_failed_install(id, first, second)).catch_unwind()
+    });
+    let ended = futures::future::join_all(runs).await;
+    let ended = (pairs.iter().zip(ended)).map(|((id, ..), ended)| (*id, ended.ok()));
+    if settled(ended.collect()) {
+        println!(
+            "passed over: the two crossings and the comparison of the two builds, since \
+             the earlier build stands ahead of the wait between two attempts, a break of \
+             replay that docs/VERIFICATION.md states under \"The wait between two attempts\""
+        );
+    }
 }

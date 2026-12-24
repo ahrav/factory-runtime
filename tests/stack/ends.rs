@@ -493,7 +493,7 @@ async fn a_refusal_ahead_of_its_version_is_sent_again_beside_a_record_above_the_
     let (_request, started, _) = case.request();
     let until = started + deadline;
     case.instruction(id, "ada", until).await;
-    super::load::kept_answers(&case, id, 3, 100_000, until).await;
+    super::load::kept_answers(&case, id, 1_250, until).await;
     let args = ["record", "--request", id, "--out", "-"];
     let read = case.start("record", &args).wait(until).await;
     assert_eq!(read.code(), Some(1), "the read-out above the cap");

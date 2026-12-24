@@ -9,6 +9,11 @@ the parts of the runtime built so far, and each release is cut as
 
 ## What stands today
 
+The `kit` commands publish complete releases, reconcile each campaign's selection on
+a separate Temporal queue, and read back the version used by an ordinary job. A
+campaign opts in with a compatibility policy and a trusted adapter. This feature
+has no live campaign configured in the repository.
+
 The tree holds these parts of the runtime: the seven commands of one update of a target with its
 record, its transfer, and its checkpoint's export and reader, the two commands of a namespace's
 allocation, the read of a namespace's open updates, the request, result, record, holders and
@@ -522,7 +527,10 @@ tried to within one second of it. A refusal that names the path itself, as a dir
 name, is tried until its holder's deadline and no further. A reply's system error that time does
 not cure keeps the update open until it is ended from outside. While a result waits for its
 disk the duty is outside a safe pause. An update that v0.1.0 resolved from a holders file to a
-name of over 200 bytes replays on this build, as one run between the two showed; this build's
+name of over 200 bytes does not replay on this build: the record holds a resolved pair to the
+holders' rules, and fails the assignment where v0.1.0 laid an instruction or installed the
+successor's version, so a worker of v0.1.0
+carries that update on; this build's
 worker refuses such a holders file at its start. An update that v0.1.0 moved by a transfer, at its
 assignment as over an open application or an open verification, does not replay on this build:
 [docs/UPGRADING.md](docs/UPGRADING.md) gives its signs and the way back. Read in the code
@@ -612,7 +620,24 @@ version's takes only the bits that both the mode it would take as a new file and
 that stood there hold, and the group that the file system gives it at its creation, a set-group-id
 parent's included; the standing instruction's group is not copied. A default ACL of the
 parent, under which the kernel applies no umask, can narrow an entry further, and equal bits carry
-neither the request file's group nor its ACL. A mode to be handed that lacks owner `rwx` for a
+neither the request file's group nor its ACL. A request file that carries an ACL, or whose ACL
+cannot be asked for, lends its owner's bits alone, so a reader whom the owner named by an ACL on it
+does not read what the runtime creates, and on a host where no ACL can be asked for every entry of a
+request is its owner's alone; an instruction laid in the place of one with such an ACL takes only
+the bits that its mode as a new file and that one's owner bits both hold. Where the directory in
+which the entry is made, or the deepest above it that stands, holds a default ACL, the file's mode is
+lent as it reads, and that ACL names who else reads the entry: so a request file whose own ACL
+denies its group, inside a directory whose default ACL admits that group, lends its mask; and a
+`runs`, `assignments` or `holds` that stood ahead of the result directory's default ACL did not take
+it; where such a directory holds no default ACL of its own, a request file that carries an ACL, or
+whose ACL cannot be asked for, lends its owner's bits alone there. Where the directory that is asked
+cannot be looked at, the owner's bits alone are lent. To share the entries, the owner gives
+the request file the mode bits to lend, with no ACL on it or with a default ACL on the directory in
+which they are made, or sets the entries' modes afterwards.
+The ACLs meant are the POSIX ones that the file system shows as the attributes
+`system.posix_acl_access` and `system.posix_acl_default`. One of another kind is not seen, and
+[The record](#the-record) says what an operator does there. A
+mode to be handed that lacks owner `rwx` for a
 directory the worker creates in, or owner read for a file it reads back, as the umask 0200, 0100
 or 0400 of its thread leaves it, fails the operation ahead of that entry, with the path, the mode
 and the mask in the failure that the worker reports to the engine at the end of each attempt. An
@@ -754,6 +779,12 @@ says nothing of the target. The duty's
 deadline hands the duty to the successor by the same step, once, at the first workflow task at or
 behind that deadline, where the assignment is open, no answer has counted under the present
 version and the successor does not hold it already;
+that one task reads the deadline, so where it finds an application or a verification open, it hands
+nothing on, then or later: a holder that a later transfer over the open application names holds
+the duty until a further transfer, below the count of the duty's moves, moves it or the duty ends,
+at the request's deadline at the
+latest. A duty with no holder yet leaves the deadline to the task of its
+resolution's return;
 both deadlines stay as the acceptance set them through every transfer. A transfer that expects
 the version the handoff would take, in a task ahead of the duty's deadline, passes the door, below the count of the duty's moves, and is
 refused by value, and that refusal stays its update id's outcome. Once that version stands, by the
@@ -776,11 +807,15 @@ target holds the present version, in the holder's name, under the present versio
 version; an answer with no `--authority`
 counts only while the present version is the first its name holds, so a holder that returns
 under a later version answers with it. Any other answer, a message that is no answer of this
-form among them, changes nothing but its own entry in the record, which states the reason; the
+form, that gives its name or its version twice or whose name holds more than 200 bytes among them,
+changes nothing but its own entry in
+the record, which states the reason; the
 one input that still fails a workflow task is a payload the SDK takes as a reference to
 external storage, which it refuses ahead of every handler. A
-delivered answer or transfer, or a laid instruction, completes nothing by itself. `answer` checks
-the name and the version alone and holds no credential of a holder: whoever reaches the namespace
+delivered answer or transfer, or a laid instruction, completes nothing by itself. `answer` refuses
+a name of more than 200 bytes, the bound of a holder's name, ahead of its connection. It judges
+neither the name against the duty's holder nor the version, which the record does, and it holds no
+credential of a holder: whoever reaches the namespace
 and types the holder's name answers for the holder. Who may call it is the adopting factory's to
 decide, as part 8 of the contract has it for the server. An
 instruction is laid for whoever holds the duty, also a name the request does not hold, save a
@@ -880,6 +915,8 @@ field's name, an entry's field by its place, `holders[<n>].<field>`:
     }
 
 Each name is an id, the successor differs from the owner, and an address stands at most once.
+The file holds at most 1,048,576 bytes, a working value: the worker reads no further than one byte
+above it, and refuses a longer file with the file and that bound named.
 The worker reads the file once, at its start: a change of the file takes effect at each worker's
 next start, and a file it cannot read by these rules ends the worker above status 0 at its
 start, ahead of its first task. The resolution runs on whichever worker of the namespace takes
@@ -986,6 +1023,8 @@ written; choose a separate output file` and creates nothing.
 Ahead of any connection `record` and `allocation` refuse with that line an `--out` whose final
 name ends in `.<digits>-<digits>.tmp`, in any ASCII case, the form under which either stages its
 file beside `--out`; one that a command that died left there is the operator's to remove.
+The staging name is cut where it would pass the 255 bytes of a file name. `allocation` refuses a
+name that begins with `.result-staging-` as well, with that line and ahead of any connection.
 Where `--out` ends in the result's name, or in one equal
 to it without regard to case, and it cannot compare the two, as where a parent of either path is
 no directory or its lookup fails, it ends at status 1 with `<out>: not compared with the result:
@@ -1030,7 +1069,8 @@ but `open` the order of its table in part 11:
   result's file.
 - `instructions`: each laying that ended, and a resolution that found no holder: to whom, its
   version, its file, when it ended, `laid` or `failed`, and a failed one's `reason`, the last
-  error cut to 1,024 bytes, a working value; a resolution's entry names no holder and no file.
+  error cut to 1,024 bytes, a working value, or the refusal of the pair that a resolution
+  returned; a resolution's entry names no holder and no file.
   Two entries of one name share its one file, which holds at least the name's last `laid`
   version. A `failed` entry says that the record saw no file laid by the task that listed it;
   such a laying, left to run, can still write its file. A laying that ends behind the task
@@ -1041,8 +1081,8 @@ but `open` the order of its table in part 11:
   that bounds the laying's tries, it lists the laying as `failed`, as it does a laying whose
   tries the engine ended ahead of that task, with the last try's error. The record tells
   a task by its time, so it reads two tasks at one moment as one (part 11 of the contract).
-- `answers`: each answer the update read: the name and the version it named where it named
-  them, when, and `counted`, or `refused` with the reason.
+- `answers`: each answer the update read: for one in a name, that name, of at most 200 bytes, and
+  the version where it named one; when; and `counted`, or `refused` with the reason.
 - `actions`: each install, application and read of the verifier the workflow starts, each one
   attempt: its number, `install`, `apply` or `verify`, its holder and version, its start and
   end, `open`, `completed`, `failed`, `refused`, or `unknown` with the `reason` no report of its
@@ -1056,6 +1096,8 @@ that the request file named in the record has on the command's host when `record
 owner read, no execute bit and less the umask's bits, while that file holds the record's request
 text; where no regular file stands at that path, or `record` cannot read it or reads other bytes
 there, it takes 600 less them.
+An ACL on the request file leaves the read-out its owner's bits alone, unless the directory of
+`--out` holds a default ACL, as above.
 
 ### Every open update in one read
 
@@ -1133,6 +1175,8 @@ where a file the record names does not
 read, or where the two read-outs differ, with the first place where they do named,
 it ends at status 1 with one line and leaves nothing new at `--to`. It changes nothing in the
 update and neither waits for a pause nor holds the update at one.
+The set's two directories, its `record.json` and its manifest take the request file's bits, as a
+new read-out does.
 
 ## The next safe action of a checkpoint
 
@@ -1212,17 +1256,24 @@ what a checkpoint carries, each line, and what a safe pause is.
    no reply in four ways: terminated, cancelled, timed out, and failed, where its reply's attempts
    failed or the workflow refused the request's file. These names stand outside the contract (its
    part 7).
-8. **An update that stopped.** An update that began under a build ahead of the change of issue 236,
-   v0.1.0 among them, can stop for good: each later workflow task of it fails, and the engine tries
-   it again without end. An update that began under this build does not stop so under its workers
-   ([docs/UPGRADING.md](docs/UPGRADING.md)). It stays running past both of its deadlines.
+8. **An update that stopped.** An update that began under a build ahead of the change of issue 236
+   can stop for good: each later workflow task of it fails, the engine tries it again without end,
+   and the update stays running past both of its deadlines. A worker of this build meets such an
+   update only where a build with the present names (item 7) started it: a build of `main` behind the
+   change of the engine's names and ahead of that of issue 236. An update that a build with the
+   earlier names started, v0.1.0 among them, can stop the same way under its own build's workers, and
+   no command of this build lists it or reads its record, since `updates` and this build's workers
+   look under the present names alone. An update that began under this build does not stop so under
+   its workers ([docs/UPGRADING.md](docs/UPGRADING.md)).
    - **How it shows.** `updates` lists it with a `task` whose `taken` is true and whose `at` moves on
      at each of the engine's tries, so it reads as a task in a worker's hands. `request` ends at
      status 3, and a `transfer` may have ended at status 0 with its line that the duty moves.
      `record` ends at status 3 with the engine's words `Workflow Task in failed state`, or at some
      tries with the line that no worker gave the record in 15 seconds; the end of either line, which
      names a running worker, does not help here, since a worker runs. The worker's log can hold lines
-     of the update's last commands; it holds no line of the stop.
+     of the update's last commands; it holds no line of the stop. For an update of the earlier names
+     the same signs are read with that build's own commands and at the engine; v0.1.0 has no
+     `updates`, its `request` waits with no limit, and its `record` ends at status 1.
    - **Where to read it.** The update's history at the engine holds the failed workflow tasks, each
      with `[TMPRL1100] Nondeterminism error`. The engine's own command-line tool reads it, which the
      local stack does not bring, and so does the engine's HTTP interface, which that stack serves two
@@ -1455,6 +1506,7 @@ states no value.
   the time between two of one kind, and the seconds and the spacing of the tries of a laying, a
   reply and a resolution, which have no count: part 5, "The time and the attempts".
 - The bound of the close's install and read: part 5, "The close".
+- The bytes of a holders file: "The address and the holders file" above.
 - How many activities a worker runs at once: part 5, "How many at once".
 - How many runs a worker serves at once: "The worker and its stop" above.
 - The seconds of one dial of the server: part 6, "The two environment variables".
