@@ -145,6 +145,10 @@ if [ "${1:-}" = --against ]; then
             fail "the tree of $commit does not stand as its commit holds it, and another comparison runs"
         remove_tree "$commit" || [ ! -e "$tree" ] ||
             fail "the tree of $commit does not stand as its commit holds it and was not removed"
+        # A HUP or a TERM waits for the program that lays the tree, so the removal of the part on exit
+        # meets no file that comes behind it.
+        trap 'exit 129' HUP
+        trap 'exit 143' TERM
         partial=$(mktemp -d "$tree.XXXXXX")
         tar -x -f "$archive" -C "$partial"
         # A path of the revision's own where the mark goes would be overwritten, or followed.
@@ -159,7 +163,7 @@ if [ "${1:-}" = --against ]; then
             fail "the tree of $commit does not stand as its commit holds it"
     fi
     rm -rf -- "$archive" ${partial:+"$partial"}
-    trap - EXIT
+    trap - EXIT HUP TERM
     keep_trees "$commit"
     # Shared from here to the end of the runs; it waits for none, since $lay is held.
     flock -s "$use"
