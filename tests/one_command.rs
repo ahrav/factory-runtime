@@ -1920,7 +1920,10 @@ fn ignored(signal: i32) -> bool {
 /// behind a signal, one that ignores one of the three while it serves, a README whose script names
 /// another server than the line, a run that asks for the nine ports of the tests, the first of
 /// which is held here, and a line whose port is not the frontend's at the command's
-/// default port base.
+/// default port base. The TERM's run comes once more as a caller's with `TAR_OPTIONS=-v` and a
+/// `CDPATH` at the directory it calls `tree/check.sh` from: tar would name the archive's two
+/// programs on the standard output, and cd the tree. Rejects a command under which the caller's
+/// options reach the archive's tar, and one whose cd into its tree reads the caller's CDPATH.
 #[test]
 fn the_word_stack_serves_the_stack_alone_until_a_signal_and_leaves_nothing() {
     let readme = fs::read_to_string(common::tree().join("README.md")).expect("read the README");
@@ -1939,12 +1942,20 @@ fn the_word_stack_serves_the_stack_alone_until_a_signal_and_leaves_nothing() {
         .and_then(|base| base.strip_suffix('}')?.parse::<u16>().ok())
         .expect("check.sh has a default port base");
     let frontend = (default + 1).to_string();
-    for (signal, number) in [("HUP", 1), ("INT", 2), ("TERM", 15)] {
+    let signals = [("HUP", 1), ("INT", 2), ("TERM", 15), ("TERM", 15)];
+    for (nth, (signal, number)) in signals.into_iter().enumerate() {
         if ignored(number) {
             println!("this process ignores {signal}, and so would the command: left out");
             continue;
         }
-        let world = world(&format!("stack-{signal}"));
+        let mut world = world(&format!("stack-{signal}"));
+        if nth == 3 {
+            // The last run's caller holds options of tar and a CDPATH at the directory it is in.
+            world.vars.push(("TAR_OPTIONS", "-v".into()));
+            world.vars.push(("CDPATH", world.dir.clone().into()));
+            world.from = Some(world.dir.clone());
+            world.script = "tree/check.sh".into();
+        }
         let _held = TcpListener::bind(("127.0.0.1", world.base + 10)).expect("a free port");
         // A repository with an earlier commit, which the word builds no program of.
         let commits = format!("HEAD^1 {FIRST_PARENT}\n");
