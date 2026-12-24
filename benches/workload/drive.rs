@@ -36,7 +36,7 @@ use crate::rules::{
 };
 
 /// How often the owner, the waits and the reading of a history look again.
-const POLL: Duration = Duration::from_millis(10);
+pub const POLL: Duration = Duration::from_millis(10);
 
 /// How long a script that outlived its worker has to end behind its kill.
 const STOP: Duration = Duration::from_secs(5);
@@ -545,7 +545,7 @@ impl Drop for Owner {
 }
 
 /// How often the watch of the clocks reads them.
-const CLOCK_LOOK: Duration = Duration::from_millis(100);
+pub const CLOCK_LOOK: Duration = Duration::from_millis(100);
 
 /// The host's two clocks read as a pair: the wall clock read between two readings of the
 /// monotonic clock no more than a millisecond apart, so the pair stands for one moment.
@@ -1357,9 +1357,9 @@ pub struct Arrivals {
     pub answer: Duration,
 }
 
-/// The lead from the start of the readings to the first send, and the most the readings of the
-/// idle window may start behind its instruction's appearance.
-const LEAD: Duration = Duration::from_millis(50);
+/// The lead from the end of the meter's first reading to the first send, and the most that the
+/// meter's first reading of the idle window may end behind its instruction's appearance.
+pub const LEAD: Duration = Duration::from_millis(50);
 
 /// The bound of a meter's readings at each end of its window.
 const METER: Duration = Duration::from_millis(METER_MS);

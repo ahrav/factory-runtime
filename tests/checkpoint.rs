@@ -5398,6 +5398,8 @@ async fn an_export_to_a_path_the_duty_needs_is_refused_ahead_of_any_staging() {
         // A tree's own name, which does not stand yet: the set would become the tree.
         ("runs", tree),
         ("holds", tree),
+        // A tree's name in another letter case, whose directory does not stand yet.
+        ("RUNS/set", tree),
     ] {
         let work = TempDir::new();
         let text = lay(&work, &awaiting(), &[ADA_MD]);
