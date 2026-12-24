@@ -774,14 +774,15 @@ impl Arg0 for Command {
 fn a_pass_killed_at_any_moment_leaves_a_store_that_starts_and_goes_on() {
     let host = Host::new();
     host.config(0, 0);
-    host.ship("echo release 0 \"$@\"");
+    // Each ship is the store's next release, and its program says that number.
+    let mut newest = 1;
+    host.ship("echo release 1 \"$@\"");
     host.pass();
-    let mut newest = 0;
     // The kills spread over the whole of a pass.
     for n in 1..60u32 {
         if n % 3 == 0 {
-            newest = n;
-            host.ship(&format!("echo release {n} \"$@\""));
+            newest += 1;
+            host.ship(&format!("echo release {newest} \"$@\""));
         }
         let mut pass = host
             .command()
@@ -798,12 +799,39 @@ fn a_pass_killed_at_any_moment_leaves_a_store_that_starts_and_goes_on() {
             .args(["-f", &host.path("store/store/made.tool/releases")])
             .status();
     }
-    let said = host.pass();
+    // A try that a kill cut counts for its release, which can then wait like a failed one. Its
+    // successor is tried at once, and this one ships behind the last kill.
+    newest += 1;
+    host.ship(&format!("echo release {newest} \"$@\""));
+    // A pass has one duty ahead of a newer release: it runs the checks again that a kill cut. The
+    // record names such a release as active and not yet exercised.
+    let data = host.ok(&["status", "--json", &host.path("store")]);
+    let data: Value = serde_json::from_str(&data).unwrap();
+    let seen = &data["campaigns"][0];
+    let cut = seen["active"].as_u64().unwrap() / 1000;
+    let mut said = host.pass();
+    if cut != seen["exercised"].as_u64().unwrap() / 1000 {
+        assert_eq!(host.start(), format!("release {cut} x"), "{said}");
+        said = host.pass();
+    }
     assert_eq!(host.start(), format!("release {newest} x"), "{said}");
     assert!(
         !said.contains("fault") && !said.contains("does not read"),
         "{said}"
     );
+    // A kill inside the copy of a release leaves that copy unfinished beside the releases, and the
+    // cleanup removes it a day later. Each one gets that day here.
+    for entry in fs::read_dir(host.dir.join("store/store/made.tool/releases")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.file_name().unwrap().len() != 64 {
+            let status = Command::new("touch")
+                .args(["-d", "25 hours ago"])
+                .arg(&path)
+                .status();
+            assert!(status.unwrap().success());
+        }
+    }
+    let said = host.pass();
     assert!(host.releases() <= 3, "{said}");
 }
 
