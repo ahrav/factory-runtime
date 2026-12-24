@@ -9,6 +9,8 @@ set -u
 LC_ALL=C
 export LC_ALL
 export GIT_NO_REPLACE_OBJECTS=1
+# In a partial clone git would fetch a promised table and write it into the store.
+export GIT_NO_LAZY_FETCH=1
 # The check reads no history, and git waits at a FIFO in the place of the clone's grafts.
 export GIT_GRAFT_FILE=/dev/null
 # The caller's own of these would change how git matches the path, or hand each program a table, as
