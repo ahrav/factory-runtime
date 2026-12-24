@@ -24,6 +24,21 @@ build starts only once no update that a worker of the present build started stan
 rollback starts a worker of the earlier build only once every update that the next build's
 workers started has ended.
 
+A build behind the change of the engine's names (`docs/decisions/general-update-name.md`) names an
+update's workflow `TargetUpdate` and its task queue `factory-runtime-target-update`. v0.1.0 and
+each build of `main` ahead of that change name them `DashboardUpdate` and
+`factory-runtime-dashboard-update`. This is a declared break of replay between the two groups of
+builds, in both directions, and the rule above is the whole way across it. A worker of either
+group polls its own queue alone, so an update that is left open across the move waits, with no
+failed task and past its deadlines, until a worker of its own group runs again and ends it. A
+command that reads or changes an update through a worker (`record`, `export`, `transfer`) gets no
+answer for an update of the other group, open or closed, and `updates` lists the open updates of
+its own group alone. So across this change the factory takes each read-out that it needs of any
+closed duty, and reads that no update stands open, by the present build ahead of step 3's stop.
+An allocation that an unreleased build of `main` started on the duties' queue is deleted ahead of
+that stop as well, as the README's "The allocation" states, and a first change of the next build
+starts it anew.
+
 An update that v0.1.0 moved by a transfer, at its assignment as over an open application or an
 open verification, and that then crossed against the rule, does not replay on a later build: a
 later build reads the token of the call in a transfer's input, which v0.1.0's `transfer` does not
@@ -238,7 +253,8 @@ From the present build to the next one:
    worker of the present build polls it: steps 1 and 2 cover the requests the factory sent, and
    an update that another client of the namespace started stands open beside them. On the pinned
    server these are the list of the namespace's executions that run and the description of the
-   workflow's task queue, which this release names `factory-runtime-dashboard-update`; the
+   workflow's task queue, which this release names `factory-runtime-target-update` and v0.1.0
+   names `factory-runtime-dashboard-update`; the read takes the name of the present build. The
    contract does not hold that name (part 7), so it is read anew at each release. The list of
    executions lags behind a start, so an empty one alone does not show that none is open: each
    client names the ids it sent, a start with no answer among them, and the factory reads each by
