@@ -1315,6 +1315,27 @@ fn an_examples_digest_is_the_one_of_its_entries_records() {
     }
 }
 
+/// `hand` comes from `sha256sum` over `f 3 big 268435456 `, 256 MiB of zero bytes and a newline.
+#[test]
+fn an_examples_digest_streams_a_large_file() {
+    const LENGTH: u64 = 256 << 20;
+    let peak = || -> u64 {
+        let status = fs::read_to_string("/proc/self/status").expect("its status");
+        let line = status.lines().find_map(|line| line.strip_prefix("VmHWM:"));
+        let kib = line.and_then(|line| line.trim().strip_suffix(" kB"));
+        kib.expect("a peak").parse().expect("a peak in KiB")
+    };
+    let dir = TempDir::new();
+    let file = fs::File::create(dir.path().join("big")).expect("a file");
+    file.set_len(LENGTH).expect("its length");
+    let before = peak();
+    let digest = drive::example_digest(dir.path()).expect("a digest");
+    let rose = (peak() - before) * 1024;
+    let hand = "97020f1cd66833eef43d63d5f0714966336eb8215333cf15802968d4121bb849";
+    assert_eq!(digest, hand);
+    assert!(rose < LENGTH / 4, "the peak rose by {rose} bytes");
+}
+
 /// Cargo sets `LD_LIBRARY_PATH` for the test process. A stand-in worker receives the run's
 /// namespace with `LD_LIBRARY_PATH` unset. The stand-in writes fixed markers because environment
 /// values can contain credentials.

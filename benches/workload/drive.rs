@@ -982,6 +982,8 @@ fn copy_entries(from: &Path, to: &Path, depth: usize) -> std::io::Result<()> {
 /// followed, or empty for a directory. The lengths keep a name or a body that holds a blank or a
 /// line's end from reading as another record. Times, owners and the other bits of a mode stay out.
 pub fn example_digest(dir: &Path) -> std::io::Result<String> {
+    use std::ffi::OsString;
+    use std::io::Write;
     use std::os::unix::ffi::OsStringExt;
     use std::os::unix::fs::PermissionsExt;
     let mut entries = BTreeMap::new();
@@ -991,30 +993,46 @@ pub fn example_digest(dir: &Path) -> std::io::Result<String> {
             let entry = entry?;
             let (at, path) = (entry.path(), within.join(entry.file_name()));
             let metadata = entry.metadata()?;
-            let (kind, body) = if metadata.is_dir() {
+            let (kind, length, target) = if metadata.is_dir() {
                 dirs.push(path.clone());
-                ('d', Vec::new())
+                ('d', 0, Vec::new())
             } else if metadata.is_symlink() {
-                ('l', fs::read_link(&at)?.into_os_string().into_vec())
+                let target = fs::read_link(&at)?.into_os_string().into_vec();
+                ('l', target.len() as u64, target)
             } else if metadata.is_file() {
                 let runs = metadata.permissions().mode() & 0o111 != 0;
-                (if runs { 'x' } else { 'f' }, fs::read(&at)?)
+                (if runs { 'x' } else { 'f' }, metadata.len(), Vec::new())
             } else {
                 let what = format!("{} is no file, directory or link", at.display());
                 return Err(std::io::Error::other(what));
             };
-            entries.insert(path.into_os_string().into_vec(), (kind, body));
+            entries.insert(path.into_os_string().into_vec(), (kind, length, target));
         }
     }
-    let mut records = Vec::new();
-    for (path, (kind, body)) in &entries {
-        records.extend(format!("{kind} {} ", path.len()).bytes());
-        records.extend(path);
-        records.extend(format!(" {} ", body.len()).bytes());
-        records.extend(body);
-        records.push(b'\n');
-    }
-    sha256(&records[..]).map(|(_, digest)| digest)
+    let (records, mut into) = std::io::pipe()?;
+    let write = move || {
+        for (path, (kind, length, target)) in entries {
+            write!(into, "{kind} {} ", path.len())?;
+            into.write_all(&path)?;
+            write!(into, " {length} ")?;
+            into.write_all(&target)?;
+            if matches!(kind, 'f' | 'x') {
+                let mut file = fs::File::open(dir.join(OsString::from_vec(path)))?;
+                if std::io::copy(&mut file, &mut into)? != length {
+                    return Err(std::io::Error::other("a file changed under its digest"));
+                }
+            }
+            into.write_all(b"\n")?;
+        }
+        Ok(())
+    };
+    std::thread::scope(|threads| {
+        let written = threads.spawn(write);
+        let digest = sha256(records);
+        let ended = |_| std::io::Error::other("the records' writer ended");
+        written.join().map_err(ended)??;
+        digest.map(|(_, digest)| digest)
+    })
 }
 
 /// `climbs` returns true if any prefix of the relative link target `leads` crosses above the
