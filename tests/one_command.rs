@@ -12,7 +12,7 @@
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{Read, Write};
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{symlink, DirBuilderExt, PermissionsExt};
@@ -422,8 +422,10 @@ esac
 /// ports are unset and it returns at once. The registration is the one POST: the case
 /// `namespace` refuses it, `redirect` redirects it, and in `ended` the server ends behind it. In
 /// `late` it opens its ports 0.6 s late and answers each request 1.6 s late. In `second` it holds
-/// the frontend's port alone and starts this test once more as `second-http`: a process of its
-/// own that holds the HTTP port and answers each request until the server's end closes its input.
+/// the frontend's port alone, and in `handoff` it lets the HTTP port go at the registration and
+/// answers it once another process holds the port. That process is this test as `second-http`,
+/// which the case's test starts: it takes the HTTP port once the port is free and answers each
+/// request until its input closes. In `ended` the server ends once the command's line stands.
 #[test]
 fn stand_in_server() {
     let port = |name| std::env::var(name).ok().and_then(|port| port.parse().ok());
@@ -440,25 +442,24 @@ fn stand_in_server() {
         }
     };
     late(600);
-    let listen = |port: u16| TcpListener::bind(("127.0.0.1", port)).expect("a free port");
-    let _frontend = (case != "second-http").then(|| listen(grpc));
+    let listen = |port: u16| TcpListener::bind(("127.0.0.1", port));
+    let _frontend = (case != "second-http").then(|| listen(grpc).expect("a free port"));
     if case == "second" {
-        let mut second = Command::new(std::env::current_exe().expect("this binary"));
-        second.args(["--exact", "stand_in_server"]);
-        second.env("STAND_IN_CASE", "second-http");
-        second.stdin(Stdio::piped());
-        let mut second = second.spawn().expect("a second process");
-        let _input = second.stdin.take();
-        let _ = second.wait();
-        return;
+        return std::thread::sleep(Duration::from_secs(600));
     } else if case == "second-http" {
         std::thread::spawn(|| {
             let _ = std::io::stdin().read(&mut [0]);
             std::process::exit(0)
         });
     }
-    for stream in listen(http).incoming() {
-        let mut stream = stream.expect("a connection");
+    let held = loop {
+        match listen(http) {
+            Ok(held) => break held,
+            Err(_) if case == "second-http" => std::thread::sleep(Duration::from_millis(10)),
+            Err(taken) => panic!("a free port: {taken}"),
+        }
+    };
+    while let Ok((mut stream, _)) = held.accept() {
         let mut request = [0; 1024];
         let _ = stream.read(&mut request);
         late(1600);
@@ -470,8 +471,20 @@ fn stand_in_server() {
         } else {
             b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}"
         };
+        if registration && case == "handoff" {
+            drop(held);
+            while TcpStream::connect(("127.0.0.1", http)).is_err() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let _ = stream.write_all(answer);
+            return std::thread::sleep(Duration::from_secs(600));
+        }
         let _ = stream.write_all(answer);
         if registration && case == "ended" {
+            let world = PathBuf::from(std::env::var_os("STAND_IN_WORLD").expect("the world"));
+            while fs::metadata(world.join("stdout")).is_ok_and(|line| line.len() == 0) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
             return;
         }
     }
@@ -2045,26 +2058,47 @@ fn the_word_stack_ends_above_0_where_a_step_fails_and_leaves_nothing() {
     }
 }
 
-/// The command holds the frontend's HTTP port to its own server, as it holds the frontend's port.
-/// The server's stand-in holds the frontend's port alone, and a second process holds the HTTP
-/// port and answers each request with 200. By hand: the command ends at 1 on the line that names
-/// the port, at the world's base plus 3, with 0 bytes on its standard output and 0 registrations.
-/// Rejects a wait that asks the HTTP port by curl alone, under which the command registers the
-/// namespace at the other process and prints the line for another shell, and one that waits
-/// out its deadline behind such an answer.
+/// The command holds the frontend's HTTP port to its own server, as it holds the frontend's port,
+/// behind the wait and once more behind the registration's answer. A second process, which the
+/// test starts behind the case's mark in the calls, takes the HTTP port and answers each request
+/// with 200: in `second` the server never holds the port, and in `handoff` it lets the port go at
+/// the registration and answers once the second process holds it. By hand: the command ends at 1
+/// on the line that names the port, the world's base plus 3, with 0 bytes on its standard output,
+/// 0 registrations in `second` and the 1 in `handoff`, and the second process runs on. Rejects a
+/// wait that asks the HTTP port by curl alone, which registers at the other process and prints
+/// the line for another shell, one that waits out its deadline behind such an answer, and a
+/// command that prints the line where the port changed hands over the registration.
 #[test]
-fn the_word_stack_ends_at_once_where_another_process_answers_on_the_http_port() {
-    let world = world("second");
-    let command = world.start("second", false, &["stack"]);
-    let run = world.end(command);
-    assert_eq!(run.status.code(), Some(1), "{}", run.output);
-    let port = run.base + 3;
-    let line = format!("the port {port} answers, and the server holds no listener on it");
-    ends_with_line("second", &run, &line);
-    assert_eq!(run.stdout, "", "{}", run.output);
-    let registered = run.calls.contains("/api/v1/namespaces");
-    assert!(!registered, "{}", run.calls);
-    left_nothing("second", &run, 1);
+fn the_word_stack_ends_at_once_where_another_process_holds_the_http_port() {
+    for (case, mark, registrations) in [
+        ("second", "temporal-server ", 0),
+        ("handoff", "/api/v1/namespaces", 1),
+    ] {
+        let mut world = world(case);
+        let mut command = world.start(case, false, &["stack"]);
+        let marked = || fs::read_to_string(world.dir.join("calls")).is_ok_and(|c| c.contains(mark));
+        while !marked() && command.try_wait().expect("the command's state").is_none() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let mut second = Command::new(std::env::current_exe().expect("this binary"));
+        second.args(["--exact", "stand_in_server"]);
+        second.env("STAND_IN_CASE", "second-http");
+        second.env("STACK_FRONTEND_PORT", (world.base + 1).to_string());
+        second.env("STACK_FRONTEND_HTTP_PORT", (world.base + 3).to_string());
+        second.stdin(Stdio::piped()).stdout(Stdio::null());
+        world
+            .bystanders
+            .push(second.spawn().expect("a second process"));
+        let run = world.end(command);
+        assert_eq!(run.status.code(), Some(1), "{case}: {}", run.output);
+        let port = run.base + 3;
+        let line = format!("the port {port} answers, and the server holds no listener on it");
+        ends_with_line(case, &run, &line);
+        assert_eq!(run.stdout, "", "{case}: {}", run.output);
+        let registered = run.calls.matches("/api/v1/namespaces").count();
+        assert_eq!(registered, registrations, "{case}: {}", run.calls);
+        left_nothing(case, &run, 1);
+    }
 }
 
 // The cases of the repairs of issue 24's rows. Each expects the observable failure that its
@@ -2407,7 +2441,10 @@ holding=1
 fn a_missing_program_of_the_probe_or_the_cleanup_is_named_at_the_prerequisites() {
     for missing in ["find", "head", "readlink"] {
         let case = format!("no-{missing}");
-        let run = run(&case, false);
+        // The README's case runs the same cases beside this one, so the worlds here have other names.
+        let world = world(&format!("probe-{missing}"));
+        let command = world.start(&case, false, &[]);
+        let run = world.end(command);
         let line =
             format!("the program {missing} is not on the PATH; the README lists the prerequisites");
         ends_on(&case, &run, 1, &line, false, 1);

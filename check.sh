@@ -848,9 +848,10 @@ server_ended() {
     server_pid=
     fail_log $((server_status ? server_status : 1)) "$scratch/server.log" "the server ended"
 }
-# http_held holds an answer on the HTTP port to the server's own process, as server_listens holds
-# the frontend's port: where the server runs and holds no listener there, the answer was another
-# process's, which the registration of step 10 would reach, and the command ends at once.
+# http_held ends the command at once where the HTTP port answered and the server, which runs,
+# holds no listener on it, as server_listens holds the frontend's port: the registration of step
+# 10 would reach another process there. It is asked behind the wait, and behind the
+# registration's answer, so that no line is printed where the port changed hands in between.
 http_held() {
     server_listens "$STACK_FRONTEND_HTTP_PORT" && return
     running "$server_pid" "$server_pid_start" || server_ended
@@ -859,13 +860,14 @@ http_held() {
 }
 # A probe that succeeds behind the deadline ends as a frontend that did not serve.
 deadline=$(($(now_hundredths) + FRONTEND_WAIT_SECONDS * 100))
-until server_listens "$STACK_FRONTEND_PORT" && frontend_serves && http_held &&
+until server_listens "$STACK_FRONTEND_PORT" && frontend_serves &&
     [ "$(now_hundredths)" -lt "$deadline" ]; do
     running "$server_pid" "$server_pid_start" || server_ended
     [ "$(now_hundredths)" -lt "$deadline" ] ||
         fail_log 1 "$scratch/server.log" "the frontend did not serve in ${FRONTEND_WAIT_SECONDS}s"
     sleep 0.5
 done
+http_held
 
 # 10. With the word `stack`: the namespace of the README's example, registered by one call on the
 # frontend's HTTP port, since no command of the runtime registers one; then the line for another
@@ -883,6 +885,7 @@ if [ -n "$serve" ]; then
     answered=$(<"$scratch/registered")
     [[ $answered == 2[0-9][0-9] ]] || fail_log 1 "$scratch/server.log" \
         "the namespace $SERVE_NAMESPACE was not registered: the frontend answered $answered"
+    http_held
     step "the stack serves until an interrupt, which stops and removes it; in another shell:"
     echo "export TEMPORAL_ADDRESS=127.0.0.1:$STACK_FRONTEND_PORT TEMPORAL_NAMESPACE=$SERVE_NAMESPACE"
     server_ended
