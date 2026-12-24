@@ -45,6 +45,7 @@ use temporalio_client::{
     WorkflowExecutionDescription, WorkflowExecutionStatus, WorkflowGetResultOptions,
     WorkflowHandle, WorkflowQueryOptions,
 };
+use temporalio_common::data_converters::RawValue;
 use temporalio_common::error::IncomingError;
 use temporalio_common::protos::temporal::api::common::v1::WorkflowExecution;
 use temporalio_common::protos::temporal::api::enums::v1::{
@@ -1234,20 +1235,21 @@ async fn both_by<A, B>(
 /// run holds the request's file or, for a duty that a resume took up, the record that carries it.
 /// `None` where the server gives no such input.
 async fn named(client: &Client, target: &Target, id: &str) -> Option<PathBuf> {
-    started_from(&input_of(client, target, id).await?, id)
+    let input = input_of(client, target, id).await?;
+    started_from(&input.payloads.first()?.data, id)
 }
 
 /// Whether the workflow run of the update of `id` started from a carried record, by the server's
-/// word ahead of `by`; with no word of it, it did not.
+/// word ahead of `by`, read as the worker reads a start; with no word of it, it did not.
 async fn carried(client: &Client, target: &Target, id: &str, by: tokio::time::Instant) -> bool {
     let input = tokio::time::timeout_at(by, input_of(client, target, id)).await;
-    let input = input.ok().flatten().map(|input| Input::read(&input));
+    let input = input.ok().flatten().map(|input| Input::of(&input));
     matches!(input, Some(Ok(Input::Carried)))
 }
 
-/// The data of what the workflow run of the update of `id` started from, which the first event of
-/// its history holds. `None` where the server gives no such event.
-async fn input_of(client: &Client, target: &Target, id: &str) -> Option<Vec<u8>> {
+/// What the workflow run of the update of `id` started from, which the first event of its history
+/// holds. `None` where the server gives no such event.
+async fn input_of(client: &Client, target: &Target, id: &str) -> Option<RawValue> {
     let asked = GetWorkflowExecutionHistoryRequest {
         namespace: target.namespace.clone(),
         execution: Some(WorkflowExecution {
@@ -1265,7 +1267,7 @@ async fn input_of(client: &Client, target: &Target, id: &str) -> Option<Vec<u8>>
     let first = answered.into_inner().history?.events.into_iter().next()?;
     match first.attributes? {
         Attributes::WorkflowExecutionStartedEventAttributes(started) => {
-            Some(started.input?.payloads.into_iter().next()?.data)
+            Some(RawValue::new(started.input?.payloads))
         }
         _ => None,
     }

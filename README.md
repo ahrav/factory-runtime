@@ -1534,7 +1534,10 @@ the new version fences and what a result says.
    input whole for a worker of the build
    that started it. For a carried record, from which a later build may start one, each ends with the
    line that says so, `record` at status 3 and `export` at status 1
-   ([docs/UPGRADING.md](docs/UPGRADING.md), "Two builds serve one queue").
+   ([docs/UPGRADING.md](docs/UPGRADING.md), "Two builds serve one queue"). A start that is not one JSON
+   payload is no carried record, whatever its first payload holds: `record` and `export` of it end
+   with the line of an input that does not read, by the worker's refusal, which says so, or by the
+   engine's of the query, and never with a carried record's.
 6. **Ending an update.** An update ends by its reply, and no command withdraws it. A deadline settles
    the result, and the update stays open while its reply cannot be written.
    A termination that a client of the server sends ends it at once with no reply. A cancel request is

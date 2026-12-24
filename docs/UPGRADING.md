@@ -76,7 +76,9 @@ external storage, which fails ahead of the workflow's own code. Under a build ah
 first `record` or `export` of such an update whose workflow run holds a completed task ends the
 worker that takes it, and with it that worker's service of every other update. The rule above keeps
 an open update from crossing so, and no ended one: `record` and `export` replay an ended update's
-history as well, so take the ones you need ahead of a rollback to such a build.
+history as well, so take the ones you need ahead of a rollback to such a build. A start that is not
+one JSON payload is no carried record, whatever its first payload holds: `record` and `export` of it
+end with the line of an input that does not read, never with a carried record's.
 
 An update that v0.1.0 moved by a transfer, at its assignment as over an open application or an
 open verification, and that then crossed against the rule, does not replay on a later build: a

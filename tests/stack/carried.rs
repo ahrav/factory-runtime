@@ -78,12 +78,34 @@ async fn refuses_the_read(case: &Case, name: &str, id: &str, mut read: Process, 
     assert!(case.out(name).is_empty() && !case.path("record.json").exists());
 }
 
-/// Runs `export` of `id`, and holds that it ends at 1 with the refusal's line and lays nothing.
-async fn refuses_the_export(case: &Case, id: &str, until: Instant) {
-    let (status, line) = export(case, id, "checkpoint", until).await;
+/// Runs `export` of `id` to `to`, and holds that it ends at 1 with the refusal's line and lays
+/// nothing.
+async fn refuses_the_export(case: &Case, id: &str, to: &str, until: Instant) {
+    let (status, line) = export(case, id, to, until).await;
     let refused = format!("factory-runtime: request {id}: {REFUSAL}\n");
     assert_eq!((status.code(), line), (Some(1), refused));
-    assert!(!case.path("checkpoint").exists());
+    assert!(!case.path(to).exists());
+}
+
+/// Runs `record` and `export` of `id`, whose workflow run started from no one JSON payload, and
+/// holds that `record` ends at `status` with the line `read`, that `export` ends at 1 with the line
+/// `exported`, and that neither writes.
+async fn reads_no_input(
+    case: &Case,
+    id: &str,
+    (status, read): (i32, String),
+    exported: String,
+    until: Instant,
+) {
+    let (name, to) = (format!("record-{id}"), format!("checkpoint-{id}"));
+    let ended = record(case, &name, id).wait(until).await;
+    let read = format!("factory-runtime: {read}\n");
+    assert_eq!((ended.code(), case.log(&name)), (Some(status), read));
+    assert!(case.out(&name).is_empty() && !case.path("record.json").exists());
+    let (ended, line) = export(case, id, &to, until).await;
+    let exported = format!("factory-runtime: {exported}\n");
+    assert_eq!((ended.code(), line), (Some(1), exported));
+    assert!(!case.path(&to).exists());
 }
 
 /// Has the case's worker, which still runs, carry the case's own request to its result, and holds
@@ -120,8 +142,11 @@ async fn serves_on(case: &mut Case, id: &str, until: Instant) {
 /// once each with the refusal's line, at 3 and at 1, and `transfer` ends at 3 with its line of the
 /// server's word. A workflow run of an object with one of a request's two fields, one of two
 /// payloads, and one of a request's whole object under another encoding than a JSON text's, fail
-/// their tasks by the reader's own words and stand open as well. The worker that
-/// failed the tasks then carries another update to its result. Rejects a build that fails the
+/// their tasks by the reader's own words and stand open as well. So do one of the carried object
+/// given as two payloads and one of it under that other encoding: `record` of each ends at 3 and
+/// `export` at 1, by the engine's refusal of the query, as they do for each input of no form there.
+/// The worker that failed the tasks then carries another update to its result. Rejects a command
+/// that tells a start as a carried record by its first payload's bytes alone, a build that fails the
 /// workflow, one that takes the bytes for a request or for a resume's record, whose member the
 /// input holds as well, a `record` that keeps its line of no worker, a reader that takes each
 /// input it does not know for a carried record, a construction that reads a payload's data
@@ -144,11 +169,16 @@ async fn a_run_from_a_carried_record_waits_whole_beside_updates_that_go_on() {
     let two = RawValue::new(vec![no_form.payloads[0].clone(); 2]);
     let mut bare = payload(r#"{"path":"/updates/request.json","text":"{}"}"#.to_owned());
     let binary = ("encoding".to_owned(), b"binary/plain".to_vec());
-    bare.payloads[0].metadata = [binary].into();
+    bare.payloads[0].metadata = [binary.clone()].into();
+    let carried_twice = RawValue::new(vec![input.payloads[0].clone(); 2]);
+    let mut carried_bare = input;
+    carried_bare.payloads[0].metadata = [binary].into();
     for (id, input, why) in [
         ("one-field", no_form, "field `text`: missing"),
         ("two-payloads", two, "it is not one JSON payload"),
         ("other-encoding", bare, "it is not one JSON payload"),
+        ("carried-twice", carried_twice, "it is not one JSON payload"),
+        ("carried-bare", carried_bare, "it is not one JSON payload"),
     ] {
         start(&case, id, input.clone(), until).await;
         let words = failed(&case, id, &input, until).await;
@@ -157,11 +187,28 @@ async fn a_run_from_a_carried_record_waits_whole_beside_updates_that_go_on() {
         assert!(words.ends_with(&refusal), "{words}");
     }
 
-    while case.pending(id, until).await.attempt < 3 {
-        tokio::time::sleep(POLL).await;
+    for id in [id, "carried-twice", "carried-bare"] {
+        while case.pending(id, until).await.attempt < 3 {
+            tokio::time::sleep(POLL).await;
+        }
     }
     refuses_the_read(&case, "record", id, record(&case, "record", id), until).await;
-    refuses_the_export(&case, id, until).await;
+    refuses_the_export(&case, id, "checkpoint", until).await;
+    for id in ["carried-twice", "carried-bare"] {
+        let read = format!(
+            "request {id}: no record came: Server error: code: \\'The system is not in a state \
+             required for the operation\\'s execution\\', message: \\\"Unable to query workflow due \
+             to Workflow Task in failed state.\\\"; a running worker of the namespace {} returns \
+             the record, of an ended update as well",
+            case.namespace
+        );
+        let exported = format!(
+            "no record of request {id}: Server error: code: 'The system is not in a state required \
+             for the operation's execution', message: \"Unable to query workflow due to Workflow \
+             Task in failed state.\""
+        );
+        reads_no_input(&case, id, (3, read), exported, until).await;
+    }
     let status = case.transfer(id, "kai", 1).wait(until).await;
     let line = format!(
         "factory-runtime: request {id}: the transfer has no outcome: the server at {} answered: \
@@ -176,14 +223,18 @@ async fn a_run_from_a_carried_record_waits_whole_beside_updates_that_go_on() {
 
 /// A workflow run whose first task a worker of the later build has completed, for which the case's
 /// own client stands: from there on the engine hands a query to this build's worker. `record` ends
-/// twice with the refusal's line at 3, the workflow run stands open, and the worker goes on and
-/// carries another update to its result. Behind that worker's end no answer comes in the 15
+/// twice with the refusal's line at 3. The worker
+/// refuses the carried object given as two payloads, whose first task that client completed as
+/// well, as an input that does not read, and `record` and `export` of it each end at 1 with its
+/// words. The carried workflow run stands open, and the worker goes on and carries another update to
+/// its result. Behind that worker's end no answer comes in the 15
 /// seconds of a query: `record` and `export`, started at once, each take the workflow run's first
 /// event behind that time and end with the refusal's line, at 3 and at 1, and a `record` of a
 /// workflow run of no form beside them ends at 3 with its line of no worker. Rejects a build whose
-/// construction of the workflow fails,
-/// whose worker the first such query ends, a `record` that ends at 1 as behind each other
-/// refusal of the update's, a `record` or an `export` that asks for the first event only behind a
+/// construction of the workflow fails, whose worker the first such query ends, a `record` that ends
+/// at 1 as behind each other refusal of the update's, a command that tells a start as a carried
+/// record by its
+/// first payload's bytes alone, a `record` or an `export` that asks for the first event only behind a
 /// refused query or leaves it nothing of its bound behind a query that took its whole time, and a
 /// command that tells each input it does not read as a carried record.
 #[tokio::test]
@@ -193,12 +244,26 @@ async fn a_read_of_a_run_from_a_carried_record_ends_no_worker() {
     let mut case = Case::without_worker(Some(&request(own, 40, 60)), None).await;
     let until = Instant::now() + BOUND;
     let id = "carried-run-read";
-    start(&case, id, payload(CARRIED.to_owned()), until).await;
-    within(until, complete_first_task(&case, TASK_QUEUE)).await;
+    let input = payload(CARRIED.to_owned());
+    let twice = RawValue::new(vec![input.payloads[0].clone(); 2]);
+    for (id, input) in [(id, input), ("carried-twice-read", twice)] {
+        start(&case, id, input, until).await;
+        within(until, complete_first_task(&case, TASK_QUEUE)).await;
+    }
     case.start_worker();
     for name in ["record-first", "record-second"] {
         refuses_the_read(&case, name, id, record(&case, name, id), until).await;
     }
+    let twice = "carried-twice-read";
+    let read = format!(
+        "no record of request {twice}: the input of the update\\'s run does not read: it is not one \
+         JSON payload; the same command again is refused alike"
+    );
+    let exported = format!(
+        "no record of request {twice}: the input of the update's run does not read: it is not one \
+         JSON payload"
+    );
+    reads_no_input(&case, twice, (1, read), exported, until).await;
     let status = within(until, case.status(id)).await;
     assert_eq!(status, WorkflowExecutionStatus::Running);
     serves_on(&mut case, own, until).await;
@@ -210,7 +275,7 @@ async fn a_read_of_a_run_from_a_carried_record_ends_no_worker() {
     let unserved = record(&case, "record-unserved", id);
     let args = ["record", "--request", no_form, "--out", "no-form.json"];
     let mut other = case.start("record-no-form", &args);
-    refuses_the_export(&case, id, until).await;
+    refuses_the_export(&case, id, "checkpoint", until).await;
     refuses_the_read(&case, "record-unserved", id, unserved, until).await;
     let status = other.wait(until).await;
     let line = format!(

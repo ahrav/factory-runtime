@@ -224,6 +224,13 @@ pub enum Input {
 }
 
 impl Input {
+    /// What the start's `input` holds, else why it does not read: one JSON payload, read by
+    /// [`Input::read`]. The worker takes a start by it, and the commands tell a carried record by it.
+    pub fn of(input: &RawValue) -> Result<Input, String> {
+        let data = json_data(input).ok_or("it is not one JSON payload")?;
+        Input::read(&data).map_err(|e| e.to_string())
+    }
+
     /// The input that the JSON text `bytes` holds, else a refusal by the field's name.
     pub fn read(bytes: &[u8]) -> Result<Input, FormatError> {
         let mut fields = Fields::unversioned(bytes)?;
@@ -436,17 +443,13 @@ impl TargetUpdate {
             true => Ok(()),
             false => Err("field `id`: expected the id the update was started under".to_owned()),
         };
-        let input = match json_data(&input) {
-            Some(data) => Input::read(&data).map_err(|e| e.to_string()),
-            None => Err("it is not one JSON payload".to_owned()),
-        };
         let unread = |refused: String| TargetUpdate {
             record: Err(refused),
             unread: true,
             accepted: None,
             told: None,
         };
-        match input {
+        match Input::of(&input) {
             Err(e) => unread(format!("the input of the update's run does not read: {e}")),
             Ok(Input::Carried) => unread(CARRIED.to_owned()),
             Ok(Input::Request(file)) => {

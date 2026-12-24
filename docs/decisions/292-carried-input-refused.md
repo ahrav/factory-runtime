@@ -25,7 +25,10 @@ asks behind a refused start, and for a carried record it ends with the line
 which this build does not read; a worker of that build carries it on`: `record`
 at status 3, also where the update refused its query, and `export` at status 1.
 Behind that line `record` says how the engine ended the update, where it did, as
-behind each other line at 3. `transfer` keeps its lines and its status 3.
+behind each other line at 3. A start that is not one JSON payload, whatever its
+first payload holds, is told as an input that does not read and never as a
+carried record: the commands ask the worker's own test of a start, by which a
+carried record is one JSON payload. `transfer` keeps its lines and its status 3.
 
 This adds to three landed entries, which stay as written. The entry of the resume
 (`52-resume.md`) names two forms of the input. The entry on the ends of `record`
