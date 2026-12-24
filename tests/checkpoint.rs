@@ -2548,7 +2548,8 @@ fn a_history_inside_the_deadlines_millisecond_reads_back_in() {
     let request = Record::read_in(&awaiting()).expect("the awaited answer reads in");
     let base = moment("2026-01-01T00:00:00.000Z");
     let micros = |n: u64| base + std::time::Duration::from_micros(n);
-    let start = Record::accept(request.request().clone(), micros(500));
+    let start =
+        Record::accept(request.request().clone(), micros(500)).expect("the acceptance reads");
     let installed = |number| Event::Installed {
         number,
         ended: Acted::Completed("/updates/runs/form-1/install/attempt-1/evidence.md".into()),
@@ -4199,7 +4200,8 @@ fn an_answer_and_its_reset_inside_the_duty_deadlines_millisecond_read_in() {
     let request = Record::read_in(&awaiting()).expect("the awaited answer reads in");
     let base = moment("2026-01-01T00:00:00.000Z");
     let micros = |n: u64| base + std::time::Duration::from_micros(n);
-    let start = Record::accept(request.request().clone(), micros(900));
+    let start =
+        Record::accept(request.request().clone(), micros(900)).expect("the acceptance reads");
     let laid = Event::Laid {
         name: "ada".to_owned(),
         version: 1,
@@ -4372,7 +4374,8 @@ fn a_claimed_handoff_stands_behind_no_transfer_behind_the_duty_deadlines_millise
     let request = Record::read_in(&awaiting()).expect("the awaited answer reads in");
     let base = moment("2026-01-01T00:00:00.000Z");
     let micros = |n: u64| base + std::time::Duration::from_micros(n);
-    let start = Record::accept(request.request().clone(), micros(900));
+    let start =
+        Record::accept(request.request().clone(), micros(900)).expect("the acceptance reads");
     let transfer = |to: &str, expect| Event::Transfer {
         to: to.to_owned(),
         expect,
@@ -4418,7 +4421,7 @@ fn a_duty_of_zero_seconds_holds_no_count_ahead_of_its_handoff() {
     let request = Record::read_in(&awaiting()).expect("the awaited answer reads in");
     let base = moment("2026-01-01T00:00:00.000Z");
     let micros = |n: u64| base + std::time::Duration::from_micros(n);
-    let start = Record::accept(request.request().clone(), base);
+    let start = Record::accept(request.request().clone(), base).expect("the acceptance reads");
     let transfer = |to: &str, expect| Event::Transfer {
         to: to.to_owned(),
         expect,
