@@ -268,7 +268,10 @@ From the present build to the next one:
    would send, and each other client that starts updates on the workflow's queue in the
    namespace holds back its own, until step 5 has passed. Ahead of step 3's stop, while the workers
    still run, the factory reads in the namespace's description at the server whether the server
-   holds the key that step 4 names, so that it knows whether step 4 starts the server again.
+   holds the key that step 4 names, so that it knows whether step 4 starts the server again. Callers
+   of an earlier build's `allocate` stop here as well, also where no allocation stands: by a build
+   that holds the allocation and gives it no queue of its own, a first change starts one on the
+   duties' queue of the earlier name, which no worker of this build serves.
 2. Each open update ends under the present build, by its answers or by its request's deadline.
    For each request the factory sent, wait for `request` to end with its result, which it reads
    once the update's workflow has closed. A record whose `state` reads `closed` shows no such
