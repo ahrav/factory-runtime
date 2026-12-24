@@ -38,7 +38,8 @@ attempt that nothing runs, where the server takes polls again before the process
 two sentences on the cases there stands: the fourth case of `tests/stack/failed_room.rs` holds
 the worker that serves on and runs what waits, and the cases of `tests/stack/healed_link.rs`
 hold the same over waiting applications, an open application and a transfer, and the stop while
-the polls are refused; the first of them,
+the polls are refused, as the fifth of `tests/stack/failed_room.rs` holds a room that fails
+then; the first of them,
 `a_failed_worker_of_the_activities_takes_no_attempt_once_its_polls_are_taken_again`, passes by
 the repaired worker and no longer by the loss.
 

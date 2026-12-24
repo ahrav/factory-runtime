@@ -1,7 +1,9 @@
 //! A failed run in a worker process that has commands open: of a room, which takes workflow tasks
 //! alone, in the first three cases. The fourth holds what the activities' worker does in its
-//! place: the server refuses its polls, and its run does not fail. A room's
-//! run fails by the query of `allocation::unheld`. Each case holds layings open by construction,
+//! place: the server refuses its polls, and its run does not fail; in the fifth a room fails
+//! while they are refused. A room's
+//! run fails by the query of `allocation::unheld`. Each case but the fifth holds layings open by
+//! construction,
 //! as `killed_writes.rs` does: each waits for the lock of its holder's directory of instructions,
 //! which the case holds.
 //!
@@ -584,4 +586,40 @@ async fn a_worker_whose_polls_for_activities_are_refused_serves_on_and_runs_what
     worker.terminate();
     let ended = worker.wait(Instant::now() + Duration::from_secs(30)).await;
     assert_eq!(ended.code(), Some(0), "{}", case.log("worker"));
+}
+
+/// A room that fails while the polls for activities are refused ends the process with the room's
+/// line. The worker reaches the server by a relay, which refuses each call of the activities'
+/// connection; once it has refused a poll for activities, a query of a workflow that no worker
+/// holds fails a room's run, which stops the other rooms and the activities' worker. The run of
+/// the activities ends by the error of its first refused poll that the client library hands on,
+/// 70 seconds behind that poll's first refusal at the latest, and the process ends at status 1
+/// inside 80 seconds of the query, its last line the room's: the first error of its workers'
+/// runs. Rejects a process that reports the last error of those runs, or that of the refused
+/// polls wherever one came.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_room_that_fails_while_the_polls_for_activities_are_refused_ends_with_its_own_line() {
+    let id = "refused-room";
+    let case = Case::without_worker(Some(&request(id, 100, 200)), None).await;
+    let read = unheld(&case, TASK_QUEUE).await;
+    let (address, cut, _, polls) = relay();
+    let mut worker = relayed(&case, "worker", address);
+    let until = Instant::now() + Duration::from_secs(20);
+    while !case.log("worker").contains("the worker serves") {
+        assert!(Instant::now() < until, "no worker in time");
+        tokio::time::sleep(POLL).await;
+    }
+    cut();
+    while polls.lock().expect("the refused polls").is_empty() {
+        assert!(Instant::now() < until, "the relay refused no poll in time");
+        tokio::time::sleep(POLL).await;
+    }
+    let until = Instant::now() + Duration::from_secs(80);
+    fail_each_room(read).await;
+    let ended = worker.wait(until).await;
+    let said = case.log("worker");
+    assert_eq!(ended.code(), Some(1), "{said}");
+    let line = format!("factory-runtime: the worker stopped: {ROOM}\n");
+    assert!(said.ends_with(&line), "{said}");
 }
