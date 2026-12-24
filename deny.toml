@@ -1,0 +1,11 @@
+# `cargo deny check advisories sources` reads this. .github/workflows/dependencies.yml runs it.
+
+[advisories]
+# An unmaintained crate counts where this workspace names it; another crate's choice of one is
+# not this workspace's to change.
+unmaintained = "workspace"
+yanked = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

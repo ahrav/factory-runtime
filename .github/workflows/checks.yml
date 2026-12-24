@@ -88,10 +88,25 @@ jobs:
     timeout-minutes: 60
     steps: *stack
 
+  # The first parent is main ahead of this change, both for a pull request's
+  # merge and on main.
+  crates:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - run: .github/crate-age.sh HEAD^1
+      - run: |
+          git diff --quiet HEAD^1 HEAD -- Cargo.lock deny.toml .github ||
+            .github/advisories.sh
+
   # The one name to look for: it passes only where every part passed.
   checks:
     if: always()
-    needs: [lint, tests, walks, stack-arm64, stack-amd64]
+    needs: [lint, tests, walks, stack-arm64, stack-amd64, crates]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
