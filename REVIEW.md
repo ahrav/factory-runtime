@@ -13,7 +13,7 @@ sibling of what it fixes, including one you rate low or cannot settle. Each give
 - `blocker` for wrong results, lost data, a bypassed check or a crash that ordinary
   use, a tolerated fault or hostile input reaches, and `suggestion` for the rest;
 - `confirmed` by lines you read or a command you ran, or `unsettled` with the
-  evidence that would settle it;
+  evidence that would settle it; an unsettled defect is a `suggestion`;
 - the smallest fix, after you read the callers of what it changes.
 
 ## How to look
