@@ -1,5 +1,6 @@
 //! The read-back: each activity reads the request that its update was started with back from the
-//! engine, as the one payload of the input of the first event of its own run. The history holds
+//! engine, from the one payload of the input of the first event of its own run: the request's
+//! file or, for a duty that a resume took up, the record that carries it. The history holds
 //! the request's text there once and in no activity's input, so what an activity acts on is what
 //! the workflow's reader accepted, on every worker of the namespace, whatever the file at the
 //! request's path holds by now.
@@ -19,6 +20,7 @@ use temporalio_sdk::activities::{ActivityContext, ActivityError};
 use temporalio_sdk::ApplicationFailure;
 
 use crate::update::RequestFile;
+use crate::workflow::{json_of, Input};
 
 /// A working value: the longest that one call for the first event may take, so that a lost
 /// connection leaves a long attempt time for a further call.
@@ -29,7 +31,7 @@ const PAUSE: Duration = Duration::from_millis(200);
 /// The request file of the update whose activity runs in `ctx`, read back by `client` up to
 /// `until`, the attempt's latest start. An attempt whose calls have no answer by then fails as
 /// one whose command did not start, with nothing made, and so does one that the engine refuses,
-/// at once. A first event that holds no request file is the same at every attempt, so it ends the
+/// at once. A first event that carries no request file is the same at every attempt, so it ends the
 /// activity.
 pub(super) fn request_file(
     client: &Client,
@@ -116,7 +118,7 @@ fn first_event(
 }
 
 /// The request file that `first`, the first event of a run, carries: its input's one payload,
-/// plain JSON of the file's form.
+/// plain JSON in either form of a start, read by [`Input::file`].
 fn carried(first: Option<HistoryEvent>) -> Result<RequestFile, String> {
     let Some(Attributes::WorkflowExecutionStartedEventAttributes(started)) =
         first.and_then(|event| event.attributes)
@@ -127,19 +129,19 @@ fn carried(first: Option<HistoryEvent>) -> Result<RequestFile, String> {
     let [payload] = payloads.as_slice() else {
         return Err(format!("the start holds {} payloads", payloads.len()));
     };
-    let encoding = payload.metadata.get("encoding").map(Vec::as_slice);
-    if encoding != Some(b"json/plain") {
-        return Err("the start's payload is no plain JSON".to_owned());
-    }
-    serde_json::from_slice(&payload.data).map_err(|e| format!("the start's payload: {e}"))
+    let json = json_of(payload).ok_or("the start's payload is no plain JSON")?;
+    Input::file(json).map_err(|e| format!("the start's payload: {e}"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::update::record::Record;
+    use crate::update::Request as UpdateRequest;
     use futures::future::BoxFuture;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
+    use std::time::UNIX_EPOCH;
     use temporalio_client::callback_based::{
         CallbackBasedGrpcService, GrpcRequest, GrpcSuccessResponse,
     };
@@ -188,12 +190,33 @@ mod tests {
             ),
             (
                 start(&[("json/plain", r#"{"path":"/updates/request.json"}"#)]),
-                "the start's payload: missing field `text`",
+                "the start's payload: field `text`: missing",
             ),
         ] {
             let refused = carried(event).expect_err(lacks);
             assert!(refused.starts_with(lacks), "{refused}");
         }
+    }
+
+    /// The first event of a resumed duty's run, the object with the one field `record`, gives the
+    /// file of the request that the record carries, byte for byte the file written here by hand,
+    /// and a record that does not read in is refused by what it lacks. Rejects a read-back that
+    /// takes a start from a request's file alone, under which every activity of a resumed duty
+    /// fails.
+    #[test]
+    fn a_resumed_dutys_first_event_gives_the_file_that_its_record_carries() {
+        let text = r#"{\"version\": 0, \"id\": \"an-id\", \"scope\": \"reports\", \"responsibility\": \"board\", \"target\": \"board\", \"change\": \"Add a row\", \"owner\": \"ada\", \"successor\": \"lin\", \"duty_deadline_seconds\": 5, \"deadline_seconds\": 30, \"result\": \"result.json\"}\n"#;
+        let file = format!(r#"{{"path":"/updates/request.json","text":"{text}"}}"#);
+        let request = UpdateRequest::parse(serde_json::from_str(&file).expect("the file decodes"));
+        let accepted = Record::accept(request.expect("the request reads"), UNIX_EPOCH);
+        let record = accepted.expect("the acceptance reads").read_out();
+        let resumed = serde_json::json!({ "record": record }).to_string();
+        let read = carried(start(&[("json/plain", &resumed)])).expect("the record reads in");
+        let written = serde_json::to_string(&read).expect("the file encodes");
+        assert_eq!(written, file);
+        let refused = carried(start(&[("json/plain", r#"{"record":"{}"}"#)]));
+        let lacks = "the start's payload: field `version`: missing";
+        assert_eq!(refused.expect_err("no record"), lacks);
     }
 
     /// Two calls with no answer are followed by a third, whose answer stands; a refusal of the

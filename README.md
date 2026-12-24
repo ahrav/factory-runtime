@@ -98,7 +98,8 @@ others wait on the server for a free room, where no start-to-close timeout of th
 of one update no longer hold the other updates' tasks in the worker's hands. A task or a read
 costs the update's whole history, which its room replays for each, and the history grows with
 each move of the duty and holds the request's text once, in its first event, which each step reads
-back from the engine. One task's time grows faster than the history's events do; inside the
+back from the engine; that event of a duty that a resume took up holds its whole record. One task's
+time grows faster than the history's events do; inside the
 engine's bound of 2,000
 transfers of one duty an update still completes and no task is handed out twice. An answer's task
 waits for a free room inside the duty's deadline, so on a worker whose rooms long updates fill an

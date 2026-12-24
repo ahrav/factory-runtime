@@ -9,6 +9,14 @@ form back from the engine at its start, as the one payload of the input of the f
 own run, and reads it by the one reader as before, so the version and every rule still travel with
 the request.
 
+A duty that a resume took up starts from its record's read-out (`52-resume.md`), so the first event
+of its run holds that record, and the request's text once inside it. Each activity takes the request
+from there by the readers that the workflow's start is read by, one for each of the two forms, and
+the read-back has none of its own. An input is as small there as elsewhere, and the first event can
+be far larger than a request's file: the read-out of a set that `export` wrote holds up to 1,048,576
+bytes as one JSON string, and the field's name and the braces are 11 more. Each activity's start
+reads that event back whole.
+
 A call that has no answer, by an error of the transport or by its time, is made again inside the
 attempt while the attempt's latest start stands; any other refusal fails the attempt at once, and
 the client library's own tries are off for this call, since they would ask a refusal again. The
@@ -57,6 +65,19 @@ An install's output is its evidence path, once a move, and no input. Under a dee
 holds more than 2,048 bytes, up to the 4,096 of a path; beside a move's two inputs that leaves
 51,316,736 / 8,192 = 6,264 moves by the bytes, above the 2,000 still.
 
+For a duty that a resume took up the count stands as it is, though its first event can take the
+whole 1,048,576 bytes of the reserve, where the answers' room is:
+
+- one that tells nothing is refused at 5,020 inputs at the latest, so with the reserve's 31 its
+  inputs take at most 5,051 x 2,048 = 10,344,448 bytes; beside them and the first event's 1,048,587
+  the engine's bound leaves 41,035,765 for the answers;
+- one that tells can have as many moves as leave those 1,048,576 bytes alone. But the record counts
+  entries that the resumed run's history does not hold: the application that the resume entered, one
+  input with half a move's tells, 2,048 + 1.5 T bytes, and each install read in, 4,096 + 3 T. The
+  first alone is 17,724 bytes at the scope where the bytes take over, with `T` 10,451, above the 11
+  by which the first event can pass the reserve. So the reply keeps its room, and the answers of
+  such a duty have those entries' room in the place of the reserve's.
+
 It leaves the bound of "A request's text holds at most 192 KiB" as it stands: the text still stands
 in the workflow's input and, escaped twice, in the read-out, and no longer in a reply's input, whose
 payload that entry's reason names. The cap of the read-out stays as well.
@@ -75,4 +96,5 @@ could start a command behind an end that the engine had already recorded, so the
 there. The price is one call to the engine at each activity's start.
 
 **What would change it:** an activity's host that cannot reach the engine's frontend; a first page
-whose time grows with the history; or a start whose input is not the request's file.
+whose time grows with the history; or a start whose input is neither the request's file nor a
+record that carries it.

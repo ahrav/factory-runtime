@@ -33,8 +33,8 @@ const MOVE_EVENTS: usize = 20;
 /// of the last version with the reads behind each; the close's install and read and the reply;
 /// and the start's, the resolution's and the first laying's, which no move counts, less the one
 /// by which the last move stands below the count. The bytes, for the answers that the update
-/// takes and the request's own text, which the start's input alone holds, and the events are
-/// working values.
+/// takes and what the start's input holds, the request's own text or a resumed duty's record, and
+/// the events are working values.
 const REST_INPUTS: usize =
     2 * (ATTEMPTS + 1) + 2 * ATTEMPTS + ATTEMPTS * (1 + ATTEMPTS) + 3 + 3 - 1;
 const REST_BYTES: usize = 1_048_576;

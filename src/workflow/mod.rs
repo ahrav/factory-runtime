@@ -229,14 +229,20 @@ impl Input {
         fields.finish().map(|()| input)
     }
 
-    /// The request of the update that started from the JSON text `bytes`, by the one reader of
-    /// each form: the request of a request's file, or the one that a record's read-out carries,
-    /// where the read-out reads in. `None` for bytes that a start does not read.
-    pub fn request(bytes: &[u8]) -> Option<Request> {
-        match Input::read(bytes).ok()? {
-            Input::Request(file) => Request::parse(file).ok(),
-            Input::Record(text) => Some(Record::read_in(&text).ok()?.request().clone()),
+    /// The file of the request of the update that started from the JSON text `bytes`, by the one
+    /// reader of each form: a request's file as the start holds it, whose text no reader has read
+    /// yet, or that of the request that a record's read-out carries, where the read-out reads in.
+    fn file(bytes: &[u8]) -> Result<RequestFile, FormatError> {
+        match Input::read(bytes)? {
+            Input::Request(file) => Ok(file),
+            Input::Record(text) => Ok(Record::read_in(&text)?.request().file().clone()),
         }
+    }
+
+    /// The request of the update that started from the JSON text `bytes`: that file's,
+    /// by the request's one reader. `None` for bytes that a start does not read.
+    pub fn request(bytes: &[u8]) -> Option<Request> {
+        Request::parse(Input::file(bytes).ok()?).ok()
     }
 }
 
