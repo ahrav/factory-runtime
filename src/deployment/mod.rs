@@ -886,8 +886,8 @@ pub fn observe(root: &Path, reader: &Path, key: &Subscription) -> io::Result<Obs
     let _writer = lock(&dir.join("installation.lock"))?;
     let mut local = selection(&dir)?;
     require(
+        // Jobs load this release also while a newer one is under its exercise.
         local.exercised == snapshot.exercised
-            && local.active == local.exercised
             && usage.subscription == *key
             && usage.generation == release.generation
             && usage.loaded == release.digest

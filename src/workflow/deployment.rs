@@ -60,8 +60,18 @@ fn follow_up(seen: &Observation) -> bool {
         && seen.incompatible.is_none()
 }
 
+// A notice starts the count anew, also one that came during the attempt that failed: the
+// next attempt may be of another release.
+fn failed_since(failures: u32, passed: bool, noticed: bool) -> u32 {
+    if passed || noticed {
+        0
+    } else {
+        failures + 1
+    }
+}
+
 // A release that keeps failing takes the worker from the other subscriptions, so its
-// tries move apart: 30 seconds, then up to 8 minutes. A notice starts the count anew.
+// tries move apart: 30 seconds, then up to 8 minutes.
 fn pause(failures: u32) -> Duration {
     SCAN * 2u32.pow(failures.saturating_sub(1).min(4))
 }
@@ -104,8 +114,9 @@ impl ReconcileDeployment {
             let seen = ctx
                 .execute_activity(DeploymentActivities::inspect, key.clone(), options)
                 .await;
-            failures = if seen.is_ok() { 0 } else { failures + 1 };
-            let again = ctx.state(|state| state.dirty) || seen.as_ref().is_ok_and(follow_up);
+            let noticed = ctx.state(|state| state.dirty);
+            failures = failed_since(failures, seen.is_ok(), noticed);
+            let again = noticed || seen.as_ref().is_ok_and(follow_up);
             if !again {
                 let timer = TimerOptions::builder(pause(failures))
                     .cancellation_token(token.clone())
@@ -192,6 +203,10 @@ mod tests {
     fn repeated_failures_move_the_scans_apart_up_to_a_bound() {
         let seconds = [0, 1, 2, 3, 4, 5, 6, u32::MAX].map(|n| pause(n).as_secs());
         assert_eq!(seconds, [30, 30, 60, 120, 240, 480, 480, 480]);
+        assert_eq!(failed_since(4, false, false), 5);
+        for (passed, noticed) in [(true, false), (false, true), (true, true)] {
+            assert_eq!(failed_since(4, passed, noticed), 0);
+        }
     }
 
     #[test]

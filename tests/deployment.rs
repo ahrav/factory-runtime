@@ -25,6 +25,14 @@ jq --argjson passed "$passed" '
   | FILTER' "$1" > "$2"
 "#;
 
+/// The reader of a caller that consults its own old job record. Neither the selection
+/// request nor its generation is sufficient to generate a record.
+const READER: &str = r#"#!/bin/sh
+set -eu
+jq -e '.purpose == "observe"' "$1" >/dev/null
+cat "$(dirname "$0")/last-operation" > "$2"
+"#;
+
 /// Creates `dir` with modes of its own, since the store refuses a directory that the caller's
 /// umask leaves writable by its group.
 fn private(dir: &Path) {
@@ -244,14 +252,7 @@ fn an_exercise_and_a_path_do_not_prove_ordinary_use() {
     let pin = c.command("resolve", 0);
     assert!(c.inspect().used.is_none());
 
-    // This caller consults its own old job record. Neither the selection
-    // request nor its generation is sufficient to generate a record.
-    let reader = r#"#!/bin/sh
-set -eu
-jq -e '.purpose == "observe"' "$1" >/dev/null
-cat "$(dirname "$0")/last-operation" > "$2"
-"#;
-    executable(&c.root.with_file_name("verify"), reader);
+    executable(&c.root.with_file_name("verify"), READER);
     c.command("observe", 1);
     assert_eq!(run_pin(&pin), json!(READ));
     let receipt = json!({"subscription":{"campaign":"sample","kit":"editor"},
@@ -289,13 +290,13 @@ cat "$(dirname "$0")/last-operation" > "$2"
         after,
         json!({"tree":pin,"generation":2,"digest":first["digest"]})
     );
-    executable(&c.root.with_file_name("verify"), reader);
+    executable(&c.root.with_file_name("verify"), READER);
     c.command("observe", 1);
     assert!(c.inspect().used.is_none());
     c.verifier(".");
     c.publish(&c.release(3, BOTH), 0);
     c.command("reconcile", 0);
-    executable(&c.root.with_file_name("verify"), reader);
+    executable(&c.root.with_file_name("verify"), READER);
     c.command("observe", 1);
     assert!(c.inspect().used.is_none());
 }
@@ -569,6 +570,15 @@ exit 1
         assert_eq!(interrupted.exercised, Some(1));
         assert!(!interrupted.paused && !interrupted.ready());
         assert_eq!(c.command("resolve", 0), pin);
+        // A job that took that pin meanwhile can still show its use.
+        let receipt = json!({"subscription":{"campaign":"sample","kit":"editor"},
+            "generation":1,"loaded":release["digest"],"capability":"read",
+            "operation":"task-1","observed_at":rfc3339(SystemTime::now())});
+        c.temp.write("last-operation", &receipt.to_string());
+        executable(&c.root.with_file_name("verify"), READER);
+        c.command("observe", 0);
+        assert_eq!(c.inspect().used.unwrap().generation, 1);
+        c.verifier(".");
 
         if tighten {
             fs::write(
