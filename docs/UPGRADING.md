@@ -117,10 +117,11 @@ since a task goes to whichever polls first. Where the update crossed already, ea
 other build stops, by the way back above, and a worker of the build whose task read the failed end
 carries it on, also where step 3 below names the present build. The two-build stage below crosses no
 such update over that merge. The schedule of the replay's first case holds no failed attempt. That
-of its second case holds a failed install and a failed read, each with the next attempt behind it,
-and over a pair with this break that case prints one line that names the break and passes over its
-two crossings; over v0.1.0 it fails ahead of that, as "What the replay's stage shows for a pair" has
-it.
+of its second case holds a failed install and a failed read, each with the next attempt behind it.
+Over a pair with this break whose two builds poll one queue, that case prints one line that names
+the break and passes over its two crossings. No such pair stands at this tree: each build ahead of
+that merge, v0.1.0 among them, stands ahead of the change of the engine's names as well, so the case
+fails there first, as "What the replay's stage shows for a pair" has it for v0.1.0.
 
 Two further updates of an earlier build do not replay on this one. One whose address v0.1.0
 resolved from a holders file to a name of over 200 bytes: this build holds the resolved pair to
