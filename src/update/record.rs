@@ -88,7 +88,7 @@ use super::format::{
     check_id, parse_rfc3339, refuse, rfc3339, Distinct, Fields, FormatError, MOMENT_FORM, VERSION,
 };
 use super::request::{APPLY, INSTALL, MAX_NAME_BYTES, VERIFY};
-use super::{Effect, Holding, Request, RequestFile, Stage, UpdateResult};
+use super::{Effect, Holding, Request, RequestFile, Stage, Terms, UpdateResult};
 
 /// How an update ended: the evidence of the verifier's read that completed it, or the failed
 /// stage with what the result states of the target, which a failed assignment leaves out.
@@ -1942,6 +1942,21 @@ impl Record {
             | Open::Timer { .. }
             | Open::Answer
             | Open::Reply { .. } => None,
+        }
+    }
+
+    /// What the laying of the present holder's instruction takes from the record beside the name
+    /// and the version. While the duty is unassigned, when the record names no laying, the
+    /// successor is empty. A resume's version keeps the holder of the one ahead of it, and nobody
+    /// is former there.
+    pub fn terms(&self) -> Terms {
+        let ahead = self.versions.iter().rev().nth(1);
+        let former = ahead.and_then(|v| v.holder.clone());
+        Terms {
+            accepted_at: self.accepted_at,
+            successor: self.successor.clone().unwrap_or_default(),
+            answer_by: self.handoff_due(),
+            former: former.filter(|name| self.holder.as_ref() != Some(name)),
         }
     }
 

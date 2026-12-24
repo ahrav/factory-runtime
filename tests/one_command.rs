@@ -47,6 +47,11 @@ const FIRST_PARENT: &str = "1111111111111111111111111111111111111111";
 const OTHER: &str = "2222222222222222222222222222222222222222";
 const NO_WORKER: &str = "0000000000000000000000000000000000000000";
 
+/// The stage's line that names its build, behind `check.sh: `, with `<commit>` in the place of
+/// the commit's id: the line that `docs/RELEASING.md` and `docs/UPGRADING.md` have a reader find
+/// in a run that crossed a pair of releases.
+const STAGE_LINE: &str = "the earlier build of <commit>, beside HEAD";
+
 /// The worlds' copies of check.sh wait this long for a stopped job ahead of its KILL, under the
 /// 30 s of the command itself, so that a `./check.sh` that runs these tests and is interrupted
 /// sees each world's cleanup end ahead of its own KILL.
@@ -240,7 +245,19 @@ case "$name $*" in
         pg_ctl -D "$STACK_CLUSTER" -l "$STACK_CLUSTER_LOG" -w -t 60 start
     [ "$STAND_IN_CASE" != outage ] || exit 101
     ;;
-"cargo "*--ignored*) on_the_stack ;;
+"cargo "*--ignored*)
+    # In the case binary the first of two test binaries fails. Cargo's rule (cargo-test(1),
+    # --no-fail-fast): it runs every test executable regardless of failure, and without the flag it
+    # ends behind the first that fails; what stands behind -- is the test binaries' own.
+    if [ "$STAND_IN_CASE" = binary ]; then
+        echo "the first test binary failed" >>"$STAND_IN_WORLD/calls"
+        words=$*
+        [[ " ${words%% -- *} " != *" --no-fail-fast "* ]] ||
+            echo "the test binary behind it ran" >>"$STAND_IN_WORLD/calls"
+        exit 101
+    fi
+    on_the_stack
+    ;;
 "cargo bench"*)
     # A command in the place of the ignored tests records what the script handed it, and leaves
     # a file of its own in its temporary directory.
@@ -1256,7 +1273,7 @@ fn a_passing_run_ends_at_0_with_the_ignored_tests_run_and_leaves_nothing() {
     assert_eq!(run.status.code(), Some(0), "{}", run.output);
     assert!(run.output.contains("check.sh: passed"), "{}", run.output);
     let tests = format!(
-        "cargo test --workspace --all-features --locked -- --ignored --show-output\n\
+        "cargo test --workspace --all-features --locked --no-fail-fast -- --ignored --show-output\n\
          on 127.0.0.1:{} factory-runtime-check\n",
         run.base + 1
     );
@@ -1345,6 +1362,96 @@ fn the_outage_stage_runs_its_one_case_behind_the_ignored_tests_on_the_commands_c
     assert_eq!((starts.len(), stops.len()), (2, 2), "{}", run.calls);
     assert_eq!(starts[0], starts[1], "the case starts another cluster");
     left_nothing("stage", &run, 1);
+}
+
+/// The two commands that `docs/RELEASING.md` and `docs/UPGRADING.md` give for a pair of releases,
+/// each a line of its own: the form that issue 262 states, with the base named, and behind it the
+/// case that the design note's D2 names for the kind, the replay's and then the rehearsal's; and
+/// each name is an ignored case of the stack's sources. Each document also quotes the stage's line
+/// that a run of either command must hold to count for the pair, as the command prints it. Rejects
+/// a tree whose stack case bears
+/// another name than the documents, a command with no `--ignored` or of another test binary, either
+/// of which runs no case and ends at status 0, one that names no base and so runs the head alone,
+/// a document that gives one case twice, and one that quotes another line than the stage's, by
+/// which a reader would count a run that crossed the pair as one that compares nothing.
+#[test]
+fn the_documented_commands_of_a_pair_name_cases_of_the_stack() {
+    let form = "FACTORY_RUNTIME_REPLAY_BASE=v<earlier version> ./check.sh cargo test --locked \
+                --test stack_update -- --ignored --exact --show-output";
+    let cases = [
+        "replay::an_update_ends_under_the_other_build_with_its_history_replayed",
+        "rehearsal::an_update_moves_between_the_two_builds_each_way_and_applies_once",
+    ];
+    for document in ["docs/RELEASING.md", "docs/UPGRADING.md"] {
+        let text = fs::read_to_string(common::tree().join(document)).expect("the document");
+        let lines = text.lines().map(str::trim_start);
+        let commands: Vec<&str> = lines.filter(|line| line.contains(" --exact ")).collect();
+        assert_eq!(
+            commands,
+            cases.map(|case| format!("{form} {case}")),
+            "{document}"
+        );
+        // The quote, whichever of its spaces ends a line of the document.
+        let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let quote = format!("`{STAGE_LINE}`");
+        assert!(words.contains(&quote), "{document}: no {quote}");
+    }
+    for name in cases {
+        let (module, case) = name.split_once("::").expect("a module and its case");
+        let source = common::tree().join(format!("tests/stack/{module}.rs"));
+        let source = fs::read_to_string(source).expect("the module's source");
+        let case =
+            format!("#[ignore = \"needs the stack that ./check.sh starts\"]\nasync fn {case}(");
+        assert!(source.contains(&case), "no ignored case {name}");
+    }
+}
+
+/// The reader's sum of one run's counts, as `docs/RELEASING.md` gives it under "The records", on
+/// four logs made up by hand in the lines that the command prints ahead of its steps, each behind
+/// two binaries of plain tests: the whole command's that passed, the whole command's with a failed
+/// test binary and one behind it, a test's given as a command, and the workload's. By hand, from
+/// that section: a cell names the plain tests' counts, then as stack cases the counts behind the
+/// line of the ignored tests or of a command given, where there are any, then those behind the
+/// outage's line. Rejects a sum that reads the line of the ignored tests alone, which adds a given
+/// command's counts to the plain tests', and one that names stack cases for a command that counts
+/// none.
+#[test]
+fn the_documented_sum_tells_a_commands_counts_from_the_plain_tests() {
+    let text = fs::read_to_string(common::tree().join("docs/RELEASING.md")).expect("the document");
+    let program = text.split_once("\n    awk '");
+    let program = program.and_then(|(_, rest)| rest.split_once("' <log>\n"));
+    let program = program.expect("the document's sum").0;
+    // A test binary's last line, as the harness prints it.
+    let result = |passed: u32, failed: u32, ignored: u32| {
+        let word = if failed == 0 { "ok" } else { "FAILED" };
+        format!(
+            "test result: {word}. {passed} passed; {failed} failed; {ignored} ignored; 0 measured; \
+             0 filtered out; finished in 0.00s\n"
+        )
+    };
+    let plain = format!(
+        "check.sh: the three checks\n{}{}",
+        result(3, 0, 1),
+        result(2, 0, 2)
+    );
+    let on = "on 127.0.0.1:17231, namespace factory-runtime-check\n";
+    let outage = "check.sh: the outage's case alone on the stack\n";
+    #[rustfmt::skip]
+    let logs = [
+        (format!("{plain}check.sh: the ignored tests {on}{}{}{outage}{}check.sh: passed\n", result(1, 0, 0), result(2, 0, 0), result(1, 0, 3)),
+            "plain tests: 5 passed, 0 failed, 3 ignored; stack cases: 3 passed, 0 failed; the outage's case alone: 1 passed, 0 failed\n"),
+        (format!("{plain}check.sh: the ignored tests {on}{}{}check.sh: the ignored tests failed\n", result(1, 2, 0), result(4, 0, 0)),
+            "plain tests: 5 passed, 0 failed, 3 ignored; stack cases: 5 passed, 2 failed\n"),
+        (format!("{plain}check.sh: the command cargo test {on}{}check.sh: passed\n", result(1, 0, 169)),
+            "plain tests: 5 passed, 0 failed, 3 ignored; stack cases: 1 passed, 0 failed\n"),
+        (format!("{plain}check.sh: the command cargo bench {on}check.sh: passed\n"),
+            "plain tests: 5 passed, 0 failed, 3 ignored\n"),
+    ];
+    let dir = common::TempDir::new();
+    for (log, cell) in logs {
+        let log = dir.write("log", &log);
+        assert_eq!(output(Command::new("awk").arg(program).arg(log)), cell);
+    }
 }
 
 #[test]
@@ -1634,11 +1741,19 @@ fn the_earlier_build_stands_under_a_caller_s_build_target() {
     }
 }
 
-/// D1: the stage works in the cache's directory under a lock. The test holds that lock by
+/// D1: the stage works in the cache's directory under a lock, for the ignored tests and for a
+/// command given where the variable names the commit. The test holds that lock by
 /// flock(2), as the stand-in of `flock` takes it. Rejects a stage that takes no lock, which lays
-/// and builds beside the holder.
+/// and builds beside the holder, and one that takes it for the ignored tests alone.
 #[test]
 fn the_earlier_build_waits_for_the_lock_of_the_caches_directory() {
+    waits_for_the_lock("locked", &[]);
+    waits_for_the_lock("base-HEAD^1", &GIVEN);
+}
+
+/// Starts the command with the words `given` in a world whose lock the test holds, where `case`
+/// names the variable's commit, and holds it to its wait for the lock.
+fn waits_for_the_lock(case: &str, given: &[&str]) {
     let world = world("locked");
     fs::write(
         world.dir.join("commits"),
@@ -1647,7 +1762,7 @@ fn the_earlier_build_waits_for_the_lock_of_the_caches_directory() {
     .expect("the commits");
     let lock = File::create(world.dir.join("cache/replay.lock")).expect("the lock's file");
     lock.lock().expect("the lock");
-    let mut command = world.start("locked", false, &[]);
+    let mut command = world.start(case, false, given);
     let read = |name| fs::read_to_string(world.dir.join(name)).unwrap_or_default();
     // The command ends, or is killed, where it does not wait: the world's end follows either way.
     let deadline = Instant::now() + Duration::from_secs(60);
@@ -1671,7 +1786,7 @@ fn the_earlier_build_waits_for_the_lock_of_the_caches_directory() {
     assert!(!built && !made, "the stage worked while the lock was held");
     assert_eq!(run.status.code(), Some(0), "{}", run.output);
     assert!(run.calls.contains("cargo build"), "{}", run.calls);
-    left_nothing("locked", &run, 3);
+    left_nothing(case, &run, 3);
 }
 
 /// C2: the kernel ends a child of the stage with the command's shell. The test kills the shell
@@ -1826,6 +1941,40 @@ fn each_failing_step_ends_above_0_with_its_line_last_and_leaves_nothing() {
         if matches!(case, "major" | "extension" | "port") {
             assert!(!run.calls.contains("cargo "), "{case}: {}", run.calls);
         }
+    }
+}
+
+/// S1 of issue 261. The first of two binaries of ignored tests fails: the one behind it runs all
+/// the same, by cargo's `--no-fail-fast`, and the command ends at cargo's status, 101, on the line of
+/// its failed step, with the outage's step not started and nothing left. It holds with no earlier
+/// build and beside one, as the whole command over a pair of releases makes it. Rejects a step that
+/// hands cargo no such flag, one that hands it to the test binaries, behind `--`, and one that
+/// hands it to cargo only where no earlier build was made.
+#[test]
+fn a_failed_test_binary_hides_no_binary_behind_it_and_fails_its_step() {
+    // No repository, and one with an earlier commit: the stage's directory and its lock stay.
+    for (commits, cached) in [(None, 1), (Some(format!("HEAD^1 {FIRST_PARENT}\n")), 3)] {
+        let world = world("binary");
+        if let Some(commits) = commits {
+            fs::write(world.dir.join("commits"), commits).expect("the commits");
+        }
+        let command = world.start("binary", false, &[]);
+        let run = world.end(command);
+        ends_on(
+            "binary",
+            &run,
+            101,
+            "the ignored tests failed",
+            true,
+            cached,
+        );
+        let ran = [
+            "the first test binary failed",
+            "the test binary behind it ran",
+        ];
+        let ran = ran.map(|mark| run.calls.lines().any(|line| line == mark));
+        assert_eq!(ran, [true; 2], "{}", run.calls);
+        assert!(!run.calls.contains("the outage's"), "{}", run.calls);
     }
 }
 
@@ -1986,7 +2135,10 @@ fn ignored(signal: i32) -> bool {
 /// HUP, an INT or a TERM ends it by the signal with nothing left. The line is the one that the
 /// README shows and that the README's script holds. Rejects a command that ends behind the
 /// line, one that prints anything else on the standard output, one that runs the checks or the
-/// tests, one that skips the prerequisites or registers no namespace, one that leaves the stack
+/// tests, one that builds the earlier commit that the caller's variable names, which the TERM's
+/// world sets, one that reads the variable and refuses a value that names no commit, which the
+/// INT's world sets, one that skips the prerequisites or registers no namespace, one that leaves
+/// the stack
 /// behind a signal, one that ignores one of the three while it serves, a README whose script names
 /// another server than the line, a run that asks for the nine ports of the tests, the first of
 /// which is held here, and a line whose port is not the frontend's at the command's
@@ -2009,16 +2161,29 @@ fn the_word_stack_serves_the_stack_alone_until_a_signal_and_leaves_nothing() {
         .and_then(|base| base.strip_suffix('}')?.parse::<u16>().ok())
         .expect("check.sh has a default port base");
     let frontend = (default + 1).to_string();
-    for (signal, number) in [("HUP", 1), ("INT", 2), ("TERM", 15)] {
+    // Each signal's world, with what its caller's variable names for an earlier build.
+    let worlds = [
+        ("HUP", 1, None),
+        ("INT", 2, Some("missing")),
+        ("TERM", 15, Some("HEAD^1")),
+    ];
+    for (signal, number, base) in worlds {
         if ignored(number) {
             println!("this process ignores {signal}, and so would the command: left out");
             continue;
         }
-        let world = world(&format!("stack-{signal}"));
+        let mut world = world(&format!("stack-{signal}"));
         let _held = taken(world.base + 10).expect("a free port");
-        // A repository with an earlier commit, which the word builds no program of.
+        // A repository with an earlier commit, which the word builds no program of, also where the
+        // variable names it, as in the last of the three; the second's names no commit, and the
+        // word reads none.
         let commits = format!("HEAD^1 {FIRST_PARENT}\n");
         fs::write(world.dir.join("commits"), commits).expect("the commits");
+        if let Some(base) = base {
+            world
+                .vars
+                .push(("FACTORY_RUNTIME_REPLAY_BASE", base.into()));
+        }
         // The README's line, at the world's port base for the command's default.
         let port = (world.base + 1).to_string();
         let line = format!(
@@ -2664,11 +2829,10 @@ fn last_line(run: &Run) -> &str {
 /// status is the script's. Rejects a
 /// seam that runs the ignored tests as well, one that hands the command another process id or
 /// directory, one that leaves the command the caller's temporary directory, where the file
-/// it leaves would stay, and one that builds the earlier commit, which the ignored tests alone
-/// read.
+/// it leaves would stay, and one that builds an earlier commit where the variable names none.
 #[test]
 fn a_command_given_runs_on_the_stack_in_the_place_of_the_ignored_tests_and_leaves_nothing() {
-    // A repository with an earlier commit, of which a command given builds no program.
+    // A repository with an earlier commit, which no variable names.
     let world = world("given-pass");
     let commits = format!("HEAD^1 {FIRST_PARENT}\n");
     fs::write(world.dir.join("commits"), commits).expect("the commits");
@@ -2701,6 +2865,79 @@ fn a_command_given_runs_on_the_stack_in_the_place_of_the_ignored_tests_and_leave
     );
     assert_eq!(line("for a server "), own);
     left_nothing("a command given", &run, 1);
+}
+
+/// S2 of issue 261. Given a command where the variable names an earlier commit, the script builds
+/// that commit in the stage's one directory of the cache and hands the command a copy of its
+/// program, in the scratch directory, and runs no ignored test; where the tree is no repository, or
+/// its repository holds no commit of that name, it refuses the variable, as with no command given.
+/// Rejects a stage that passes over the variable for a command, one that builds `HEAD^1` in its
+/// place, one whose program the command does not get, one that builds for a command in a second
+/// directory of the cache, one that names its build by another line than the documents quote, and
+/// one that runs the command with no earlier build where the variable
+/// is refused.
+#[test]
+fn a_command_given_gets_the_program_of_the_earlier_commit_that_the_variable_names() {
+    let world = world("given-base");
+    let commits = format!("HEAD^1 {FIRST_PARENT}\nother {OTHER}\n");
+    fs::write(world.dir.join("commits"), commits).expect("the commits");
+    let tmp = world.tmp.clone();
+    let mut command = world.start("base-other", false, &GIVEN);
+    // The stage's record of its build, read behind the command's end and ahead of the world's.
+    let _ = ends_within(&mut command, RUN_WAIT);
+    let recorded = fs::read_to_string(world.dir.join("cache/replay/id")).ok();
+    let record = record(&world, OTHER);
+    let run = world.end(command);
+    assert_eq!(run.status.code(), Some(0), "{}", run.output);
+    assert_eq!(last_line(&run), "check.sh: passed");
+    assert_eq!(recorded, Some(record), "{}", run.output);
+    // The line by which a reader tells that the run crossed the pair.
+    let stage = format!("check.sh: {}", STAGE_LINE.replace("<commit>", OTHER));
+    let crossed = run.output.lines().any(|line| line == stage);
+    assert!(crossed, "no line {stage}: {}", run.output);
+    let built = format!("check.sh: the earlier build of {OTHER} took ");
+    let named = run.output.lines().any(|line| line.starts_with(&built));
+    assert!(named, "{}", run.output);
+    // The program holds the names of the files of the tree it was built from.
+    let handed = run.calls.lines().find_map(|l| l.strip_prefix("earlier "));
+    let (program, words) = handed.and_then(|l| l.split_once(": ")).expect(&run.calls);
+    assert_eq!(words, format!("commit of-{OTHER}"), "{}", run.calls);
+    assert!(Path::new(program).starts_with(&tmp), "{program}");
+    assert!(!run.calls.contains("not executable"), "{}", run.calls);
+    assert!(
+        !run.calls.contains("--ignored --show-output"),
+        "{}",
+        run.calls
+    );
+    // The archive, the stage's directory and its lock.
+    left_nothing("a command given with the base named", &run, 3);
+
+    // The variable's two refusals: in a tree that is no repository, and in one whose commits hold
+    // none of its name.
+    let refusals = [
+        (
+            "replay-base",
+            None,
+            "is set, and the tree is the top level of no repository",
+        ),
+        (
+            "base-missing",
+            Some(format!("HEAD^1 {FIRST_PARENT}\n")),
+            "names no commit: missing",
+        ),
+    ];
+    for (case, commits, refusal) in refusals {
+        let world = crate::world(&format!("given-{case}"));
+        if let Some(commits) = commits {
+            fs::write(world.dir.join("commits"), commits).expect("the commits");
+        }
+        let command = world.start(case, false, &GIVEN);
+        let refused = world.end(command);
+        assert_eq!(refused.status.code(), Some(1), "{}", refused.output);
+        let line = format!("check.sh: FACTORY_RUNTIME_REPLAY_BASE {refusal}");
+        assert_eq!(last_line(&refused), line);
+        assert!(!refused.calls.contains("cargo bench"), "{}", refused.calls);
+    }
 }
 
 /// Given a command, the script runs it in the place of the outage's case as well: no call of the
