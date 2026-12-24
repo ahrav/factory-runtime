@@ -1361,7 +1361,8 @@ const METER: Duration = Duration::from_millis(METER_MS);
 /// its arrival window on the host's wall clock; a fault where the window ends past the range of
 /// either clock.
 pub fn schedule(arrivals: &Arrivals) -> Result<(Instant, Instant, Window), Fault> {
-    let (start, at) = (Instant::now() + LEAD, SystemTime::now() + LEAD);
+    let (now, wall) = clocks();
+    let (start, at) = (now + LEAD, wall + LEAD);
     let ends = start.checked_add(arrivals.window);
     let (ends, end) = (ends.zip(at.checked_add(arrivals.window))).ok_or_else(|| {
         let seconds = arrivals.window.as_secs();
