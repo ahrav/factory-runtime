@@ -4384,6 +4384,33 @@ fn an_argument_that_is_no_utf8_is_refused() {
     assert_eq!(words("\u{e9}".as_bytes()), Ok(given.to_vec()));
 }
 
+/// Every plan that the command takes starts an update, since the send at the run's start stands
+/// ahead of the end of every window of a second or more. Near the least rate that the schedule
+/// holds, 1.2e-7 a second, some 96 days apart, a window of 1 s and one of 60 s hold one arrival, and
+/// the moment behind it stands at or behind the window's end. At the greatest, a billion a second,
+/// the interval is 1 ns, and a window of 1 s holds a billion arrivals. Rejects a plan that refuses a
+/// window shorter than its interval as one with no arrival.
+#[test]
+fn every_window_that_the_command_takes_starts_an_update() {
+    let planned = |rate: &str, seconds: &str| {
+        let args = ["--rate", rate, "--seconds", seconds].map(String::from);
+        let options = program::parse(&args).expect("options");
+        let (arrivals, _, _) = program::plan(&options).expect("a plan");
+        let arrivals = arrivals.expect("a load's arrivals");
+        (arrivals.count, arrivals.interval, arrivals.window)
+    };
+    for (rate, seconds) in [("0.00000012", "1"), ("0.00000012", "60")] {
+        let (count, interval, window) = planned(rate, seconds);
+        assert_eq!(count, 1, "{rate} a second over {seconds} s");
+        assert!(
+            interval >= window,
+            "{rate} a second: a moment at {interval:?}"
+        );
+    }
+    let (count, interval, _) = planned("1000000000", "1");
+    assert_eq!((count, interval), (1_000_000_000, Duration::from_nanos(1)));
+}
+
 /// `cargo bench` hands the program the word `--bench` behind the caller's words. An option that
 /// stands last with no value is refused as one that takes a value, with that word behind it as
 /// without; behind an option with its value, and alone, the word changes nothing. Rejects a

@@ -3,7 +3,10 @@
 **Decision:** the harness reads what a run did from what the run itself laid
 and started. The interval between two arrivals is 1/rate seconds rounded up
 to the whole nanosecond, and the count of arrivals is the count of the
-schedule's moments ahead of the window's end, with no margin. Two arms of a
+schedule's moments ahead of the window's end, with no margin. The send at
+the run's start is such a moment in every window that the command takes,
+which is a second or more, so the command's refusal of a window with no
+arrival goes. Two arms of a
 comparison that started another count of updates are not compared. The run's
 parameters are read from every update's request, which comes from the run's
 own copy of the example, which holds the request's text also where the
@@ -34,4 +37,5 @@ count does move, the count that each line holds tells the two arms apart.
 
 **What would change it:** a worker that lays an instruction or a result as
 anything but a regular file; an example whose scripts leave a process
-running by design; or a server that records an event with no time.
+running by design; a server that records an event with no time; or a command
+that takes a window of no length, which holds no arrival.
