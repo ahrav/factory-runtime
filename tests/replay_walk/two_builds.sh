@@ -72,7 +72,8 @@ for at in 0 1; do
     cp -- "$scratch/replay_walk.rs" "$scratch/$build/src/bin/replay_walk.rs"
     program=$(cd "$scratch/$build" && CARGO_TARGET_DIR="$target" CARGO_BUILD_BUILD_DIR="$target" \
         cargo build --locked \
-        --bin replay_walk --message-format=json 2>"$scratch/$build.build.log" {lock}>&- |
+        --bin replay_walk --message-format=json-render-diagnostics \
+        2>"$scratch/$build.build.log" {lock}>&- |
         jq -r 'select(.reason == "compiler-artifact" and .target.name == "replay_walk")
             | .executable // empty' | tail -n 1) && [ -n "$program" ] ||
         { tail -n 20 "$scratch/$build.build.log" >&2; echo "the $build build failed" >&2; exit 2; }
