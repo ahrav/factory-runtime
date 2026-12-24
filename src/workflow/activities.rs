@@ -2958,6 +2958,75 @@ mod tests {
         );
     }
 
+    /// A notice takes the bits that both the request, as it lends them at the notice's making, and
+    /// the file that it replaces hold, at umask 022 in a child, each row by hand. A request read at
+    /// `/dev/stdin` lends no bits: over a former holder's instruction at 640 the new holder's
+    /// instruction stands at 600 and the notice at 600. A request's file at 600 that is narrowed to
+    /// 400 behind the instruction's laying, while the notice waits for its turn, leaves the
+    /// instruction at 600 and the notice at 400. Rejects a notice made at the replaced file's bits
+    /// alone, 640 and 600, and one made at the instruction's mode, 600 in the second row.
+    #[test]
+    fn a_notice_takes_the_bits_that_the_request_lends_at_its_making_and_its_file_both_hold() {
+        use std::os::unix::fs::PermissionsExt;
+        let name =
+            "a_notice_takes_the_bits_that_the_request_lends_at_its_making_and_its_file_both_hold";
+        let Some(dir) = child::body(module_path!(), name) else {
+            return;
+        };
+        let set = |path: &Path, bits| {
+            fs::set_permissions(path, fs::Permissions::from_mode(bits)).unwrap();
+        };
+        let laying = |request: &Request| {
+            let laid = super::assigned(request, "lin", 2, &terms(Some("ada")));
+            laid.map_err(|e| format!("{e:?}"))
+        };
+        let stand = |request: &Request| {
+            let [lin, ada] = ["lin", "ada"].map(|name| request.instruction(name));
+            let notice = fs::read_to_string(&ada).unwrap();
+            assert_eq!(notice, moved_notice(request, "ada", 2, &terms(None)));
+            [lin, ada].map(|path| {
+                let bits = fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+                format!("{bits:o}")
+            })
+        };
+
+        let [piped, narrowed] = ["piped", "narrowed"].map(|row| dir.join(row));
+        fs::create_dir(&piped).unwrap();
+        fs::create_dir(&narrowed).unwrap();
+        // The child's standard input is the file `stdin`.
+        request_in(&dir, piped.join("result.json").to_str().unwrap());
+        fs::copy(dir.join("request.json"), dir.join("stdin")).unwrap();
+        let request = Request::read(Path::new("/dev/stdin")).unwrap();
+        let former = request.instruction("ada");
+        fs::create_dir_all(former.parent().unwrap()).unwrap();
+        fs::write(&former, assignment_instruction(&request, "ada", 1)).unwrap();
+        set(&former, 0o640);
+        assert_eq!(laying(&request), Ok(()));
+        assert_eq!(stand(&request), ["600", "600"], "read at /dev/stdin");
+
+        let request = request_in(&narrowed, "result.json");
+        set(&narrowed.join("request.json"), 0o600);
+        assigned(&request, "ada", 1).unwrap();
+        let turn = fs::File::open(request.instruction("ada").parent().unwrap()).unwrap();
+        turn.lock().unwrap();
+        let laid = std::thread::scope(|scope| {
+            let laying = scope.spawn(|| laying(&request));
+            let lin = request.instruction("lin");
+            // Bounded, so that the lock goes also where no instruction comes.
+            for _ in 0..1000 {
+                if lin.exists() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            set(&narrowed.join("request.json"), 0o400);
+            turn.unlock().unwrap();
+            laying.join().unwrap()
+        });
+        assert_eq!(laid, Ok(()));
+        assert_eq!(stand(&request), ["600", "400"], "narrowed from 600 to 400");
+    }
+
     /// Under umasks 0200, 0100 and 0400, each in a child, the reply, the laying and a stage each
     /// refuse the directory mode that the request at 600 gives, 500, 600 and 300, ahead of their
     /// first directory: the diagnostic names the directory, the mode, the owner bit it lacks and
