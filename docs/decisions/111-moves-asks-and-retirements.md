@@ -53,6 +53,11 @@ not fail such a replay; it holds the commands of those tasks back and sends them
 a move that has settled since among them, also one of a key whose limits were taken away. The way
 back is a declared break: a build with no driver fails the tasks of a run in which this one started
 something, until a build with it serves the run again. The carried form stays at version 0.
+The record checks one pair of a tell's summary, its state against its work state, ahead of dropping a duty: a
+tell whose pair disagrees is passed over and fails no task. "A duty tells the allocation where its request says
+so, and the allocation's history turns with its record whole" has no field checked against another; this is an
+exception, as a build at another commit can send a tell. It tells contradictory fields apart, not who sent them.
+The carried record's reader has no such check, since each build keeps a tell's summary only with a work state.
 
 `answer --lead <k> --as <name>` sends the adapter's answer as a signal, `answer`, and ends at 0 once
 the server took it. It refuses a name that no transfer takes ahead of any connection, so no name of
