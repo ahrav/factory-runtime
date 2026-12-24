@@ -464,10 +464,10 @@ fn widen(path: &Path) -> Res<Option<u32>> {
 /// one has arrived since: it stays, and nothing is made below it.
 fn refill(dir: &Path, cleared: &[(String, u32)]) -> Res<()> {
     let mut stand: Vec<(PathBuf, u32)> = Vec::new();
-    for (path, mode) in cleared {
+    let mut first: Res<()> = cleared.iter().try_for_each(|(path, mode)| {
         let full = dir.join(path);
         match real(dir, path)? {
-            Some(false) => continue,
+            Some(false) => return Ok(()),
             Some(true) => {}
             None => {
                 // The one above it, where that gave way as well, can be closed to its owner's own
@@ -480,16 +480,21 @@ fn refill(dir: &Path, cleared: &[(String, u32)]) -> Res<()> {
             }
         }
         stand.push((full, *mode));
-    }
+        Ok(())
+    });
     // The inner ones first, so that no permission of an outer one is in the way. One that has its
-    // permissions is not touched.
+    // permissions is not touched. A failed look or a failed making comes through here as well, and
+    // a failed permission ends nothing, so that no directory stays as `widen` left it.
     for (full, mode) in stand.iter().rev() {
-        let kind = full.symlink_metadata().at(full.display())?;
-        if kind.is_dir() && kind.permissions().mode() & 0o7777 != *mode {
-            fs::set_permissions(full, Permissions::from_mode(*mode)).at(full.display())?;
-        }
+        let set = full.symlink_metadata().and_then(|kind| {
+            if kind.is_dir() && kind.permissions().mode() & 0o7777 != *mode {
+                fs::set_permissions(full, Permissions::from_mode(*mode))?;
+            }
+            Ok(())
+        });
+        first = first.and(set.at(full.display()));
     }
-    Ok(())
+    first
 }
 
 /// Removes a vacant directory. A file or a link that has arrived in it since stays, and is the error.

@@ -2799,6 +2799,34 @@ fn the_way_back_makes_a_directory_below_one_that_its_owner_cannot_write() {
     assert_eq!(went_back(&[("config", 0o500)], saved), saved);
 }
 
+#[test]
+fn a_way_back_that_cannot_make_a_directory_leaves_none_wider_than_it_was() {
+    let whole = Whole::new();
+    whole.ship(&[("LEAD.md", "read this\n"), ("ops/tick", TICK)]);
+    whole.host.pass();
+    fs::create_dir(whole.at("config")).unwrap();
+    fs::set_permissions(whole.at("config"), Permissions::from_mode(0o500)).unwrap();
+    // `config` is opened for the making of `config/deep`. The third has no directory to stand in.
+    let cleared = json!([
+        ["config", 0o500],
+        ["config/deep", 0o700],
+        ["config/lost/deep", 0o700]
+    ]);
+    let step = json!({"path": "config", "from": null, "to": null, "cleared": cleared});
+    let journal = whole.host.dir.join("store/lays/whole.camp.journal");
+    let cut = json!({"digest": "cut", "steps": [step]});
+    fs::write(&journal, cut.to_string()).unwrap();
+    whole.ship(&[("LEAD.md", "read two\n"), ("ops/tick", TICK)]);
+    let said = whole.host.pass();
+    assert!(said.contains("config/lost/deep: No such file"), "{said}");
+    let modes = ["config", "config/deep"].map(|path| {
+        let kind = whole.at(path).symlink_metadata().unwrap();
+        kind.permissions().mode() & 0o7777
+    });
+    assert_eq!(modes, [0o500, 0o700], "{said}");
+    assert!(journal.exists(), "{said}");
+}
+
 /// A made `aws` over a directory. With MADE_HOLD the write of the newest release waits for the gate.
 /// An object's version holds its two quote characters, as a real answer does.
 const AWS: &str = r#"root=$MADE_S3; if_match=; none=; at=; form=text
