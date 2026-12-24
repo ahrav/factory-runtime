@@ -335,6 +335,8 @@ case "$name $*" in
     case "$1 $2" in
     "ls-tree -r") awk -v c="$3" '$1 == "link" && $2 == c { print "120000 blob 0\t" $3 }' "$STAND_IN_WORLD/commits" ;;
     "rev-parse --show-toplevel") pwd ;;
+    # The clone's attributes file is the world's file attributes, which the case of that name lays.
+    "rev-parse --git-path") echo "$STAND_IN_WORLD/attributes" ;;
     # The source of a commit that a line older names holds no word of the variable.
     "grep -q") ! grep -qx "older $5" "$STAND_IN_WORLD/commits" ;;
     "show-ref --exists")
@@ -1143,9 +1145,12 @@ fn lay(world: &mut World, case: &str) {
             fs::create_dir(&world.archive).expect("a directory at the cache's entry");
         }
         "dot-git" => fs::create_dir(world.dir.join("tree/.git")).expect("a .git"),
-        "hostless" | "two-lines" | "built-other" | "link-built" | "lookup" => {
+        "hostless" | "two-lines" | "built-other" | "link-built" | "lookup" | "attributes" => {
             let commits = format!("HEAD^1 {FIRST_PARENT}\nHEAD {OTHER}\n");
             fs::write(world.dir.join("commits"), commits).expect("the commits");
+            if case == "attributes" {
+                fs::write(world.dir.join(case), "* -text\n").expect("the clone's attributes");
+            }
         }
         "unmarked" => {
             let caller = world.dir.join("cache/replay/tree");
@@ -1798,6 +1803,7 @@ fn each_failing_step_ends_above_0_with_its_line_last_and_leaves_nothing() {
         ("built-other", 1, "failed: its program does not name that commit", false, 3),
         ("link-built", 1, "failed: its program factory-runtime was not built", false, 3),
         ("lookup", 1, "git show-ref failed: error: a failed lookup", false, 1),
+        ("attributes", 1, "/attributes holds lines that git archive obeys; the earlier tree is not laid under them", false, 3),
     ];
     for (case, status, line, started, cached) in cases {
         let run = run(case, false);
@@ -2325,9 +2331,12 @@ fn the_earlier_tree_is_laid_by_no_option_of_tar_in_the_callers_environment() {
 /// sets `core.autocrlf`. By hand: the laid tree holds `kept`, so the program that the tests get,
 /// which holds the names of its tree's files, holds `commit kept`, and `kept` holds the seven
 /// bytes of `a line` and its line feed. Then, with no build kept, the clone's own attributes file
-/// leaves the path of the line feed out. By hand: the command ends at 1 by that path, written
+/// names the path of the line feed. By hand: the command ends at 1 on the line that names that
+/// file, ahead of the archive. Then that file is a commit's own `.gitattributes`, with a head
+/// behind it. By hand: the command ends at 1 by the path it leaves out, written
 /// `?`, ahead of the earlier build. Rejects a command whose `git archive` reads the caller's
-/// attributes file or converts line ends, and one that builds a tree which lacks a path, also
+/// attributes file or converts line ends, one that archives under the clone's own attributes
+/// file, and one that builds a tree which lacks a path, also
 /// where it reads the paths by lines, in which that name is none.
 #[test]
 fn the_earlier_tree_is_laid_by_nothing_of_the_callers_git_configuration() {
@@ -2369,6 +2378,15 @@ fn the_earlier_tree_is_laid_by_nothing_of_the_callers_git_configuration() {
     fs::remove_dir_all(home.join("cache/replay")).expect("the kept build goes");
     fs::create_dir_all(tree.join(".git/info")).expect("the clone's directory");
     fs::write(tree.join(".git/info/attributes"), "\"\\n\" export-ignore\n").expect("its file");
+    let (status, output, calls) = world.next("configuration");
+    let named = " .git/info/attributes holds lines that git archive obeys";
+    assert!(status == Some(1) && output.contains(named), "{output}");
+    assert!(!calls.contains("cargo clean "), "{calls}");
+    let own = tree.join(".git/info/attributes");
+    fs::rename(own, tree.join(".gitattributes")).expect("the commit's own file");
+    git(&["add", ".gitattributes"]);
+    git(&["commit", "--quiet", "-m", "its own attributes"]);
+    git(&["commit", "--quiet", "--allow-empty", "-m", "the head"]);
     let command = world.start("configuration", false, &[]);
     let run = world.end(command);
     let line = "the earlier tree is not the commit's at the path ?";

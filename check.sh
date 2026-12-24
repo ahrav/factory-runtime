@@ -746,6 +746,13 @@ if [ -n "$earlier" ]; then
         [ -x "$kept" ] && names; then
         step "the earlier build of $earlier is kept"
     else
+        # git archive obeys the clone's own attributes file, which can leave a path out of the tree
+        # and rewrite a file in it under the commit's id, so a file that holds a byte there ends
+        # the command ahead of every removal. git names the file, a linked work tree's as well.
+        attributes=$(git rev-parse --git-path info/attributes {lock}>&-) ||
+            fail "git names no attributes file of the clone"
+        [ ! -s "$attributes" ] || fail "the clone's attributes file $attributes holds lines that" \
+            "git archive obeys; the earlier tree is not laid under them"
         # The list of mounts is read for the whole of $replay ahead of any removal, so a file
         # system mounted at it or below it, at its target directory as well, loses no entry.
         unmounted "$replay" </proc/self/mountinfo ||
@@ -767,10 +774,10 @@ if [ -n "$earlier" ]; then
         tree=$scratch/earlier-tree
         mkdir -- "$tree"
         # No attributes file of the system's or of the caller's configuration filters the archive,
-        # no setting of the caller's converts a line's end in it, and the attributes files of the
-        # clone and of the commit, which git still reads, leave no path out unseen: a path of both
+        # no setting of the caller's converts a line's end in it, the clone's own holds no byte, and
+        # the commit's attributes files, which git still reads, leave no path out unseen: a path of both
         # the commit and the laid tree stands twice in the sorted list, by its whole name, with ?
-        # for a line feed in it. What those files rewrite in a file is not compared. No program
+        # for a line feed in it. What the commit's files rewrite in a file is not compared. No program
         # of the compare holds the lock's descriptor.
         GIT_ATTR_NOSYSTEM=1 run "${tied[@]}" git -c core.attributesFile=/dev/null \
             -c core.autocrlf=false -c core.eol=lf archive --format=tar --output="$tree.tar" \
