@@ -10,17 +10,55 @@ own run, and reads it by the one reader as before, so the version and every rule
 the request.
 
 A call that has no answer, by an error of the transport or by its time, is made again inside the
-attempt while the attempt's latest start stands; any other refusal fails the attempt at once. The
+attempt while the attempt's latest start stands; any other refusal fails the attempt at once, and
+the client library's own tries are off for this call, since they would ask a refusal again. The
 latest start is the lesser of the attempt's heartbeat timeout and what is left of its bound, on the
 worker's monotonic clock from the hand-over of its work; the engine's zero means no heartbeat
 timeout. It bounds the read-back and the check on entering a stage, and no command's start: the
 riding-out of a refused making goes on to the attempt's own bound while its heartbeats reach the
-engine. Behind the latest start the attempt fails with nothing made.
+engine. An application enters its stage at its take of the hold, so the check stands ahead of that
+take, and a take that was ridden out past the latest start still starts its command. Behind the
+latest start the attempt fails with nothing made.
 
 This entry also changes "A duty's moves are counted, so that its update keeps room for its reply":
-an input is taken at 2,048 bytes whatever the request, so a duty has 2,000 moves. It leaves the
-bound of "A request's text holds at most 192 KiB" as it stands: the text still stands in the
-workflow's input and, escaped twice, in the read-out, and no longer in a reply's input, whose
+an input is taken at 2,048 bytes whatever the request, so the request's size no longer weighs. The
+engine's bounds and that entry's reserve stand. The count, worked by hand:
+
+- the bytes left beside the reserve's: 52,428,800 - 1,048,576 = 51,380,224; the 31 inputs of the
+  reserve take 31 x 2,048 = 63,488 of them, and leave 51,316,736;
+- a move takes two inputs, 4,096 bytes, so the bytes hold 51,316,736 / 4,096 = 12,528.5, that is
+  12,528 moves;
+- a move takes 20 events, so the events hold (51,200 - 1,000) / 20 = 2,510 moves;
+- the engine takes 2,000 updates, the least of the three: a duty has 2,000 moves, and one whose
+  holder answers ahead of each move is refused by the 2,510, where twice its installs with its
+  applications and its reads reach 5,020.
+
+A duty that tells the allocation writes three tells a move, each `T` bytes, its summary as it
+encodes and 1,024 more, with 5 events; the reserve holds 1.5 of them for each of its 31 inputs. So
+the bytes hold (51,316,736 - 46.5 T) / (4,096 + 3 T) moves and the events
+50,200 / (20 + 15) = 1,434.3. A summary is 325 bytes, the scope's letters and the version's digits
+under the request of the cases. So a scope of 7 letters gives `T` 1,360, by which the bytes hold
+6,268, and the duty 1,434; the bytes take over from the events at a scope of 9,098 letters, with
+`T` 10,451 and 50,830,765 / 35,449 = 1,433.9; and a scope of 180,000 gives `T` 181,351 and
+42,883,915 / 548,149 = 78.2 moves.
+
+That entry's table, with an input of the request's bytes and 2,048 more, and with one of 2,048:
+
+| Request | Moves by its size | Moves from here on |
+|---|---|---|
+| its file encodes to 16,384 bytes | 1,378 | 2,000 |
+| to 65,536 | 364 | 2,000 |
+| to 196,608 | 113 | 2,000 |
+| to 393,216, a text of quotes at the reader's bound | 49 | 2,000 |
+| tells, with a scope of 7 letters | 1,434 | 1,434 |
+| tells, with a scope of 180,000 letters | 41 | 78 |
+
+An install's output is its evidence path, once a move, and no input. Under a deep directory it
+holds more than 2,048 bytes, up to the 4,096 of a path; beside a move's two inputs that leaves
+51,316,736 / 8,192 = 6,264 moves by the bytes, above the 2,000 still.
+
+It leaves the bound of "A request's text holds at most 192 KiB" as it stands: the text still stands
+in the workflow's input and, escaped twice, in the read-out, and no longer in a reply's input, whose
 payload that entry's reason names. The cap of the read-out stays as well.
 
 **Reason:** each install, laying, application, read and reply wrote the text into the history
