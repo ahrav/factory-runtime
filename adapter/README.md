@@ -61,7 +61,7 @@ relative one is read against the profile's directory.
 | `profile` | number | 0, the version of this form |
 | `runtime.binary` | path | the runtime's binary, the file whose sum was taken |
 | `runtime.release` | text | the release it was built from, the adapter's pin |
-| `runtime.sha256` | text | the binary's sum, the 64 hex digits that `sha256sum` prints ahead of the file's name |
+| `runtime.sha256` | text | the binary's sum, the 64 hex digits that `sha256sum` prints ahead of the file's name, in lower case as it prints them; the script refuses them in upper case |
 | `table.file` | path | the table of duties |
 | `table.responsibility` | text | the column of what is owed, a column of names (below) |
 | `table.role`, `table.successor` | text | the columns of the holder's role and of the successor's role |
