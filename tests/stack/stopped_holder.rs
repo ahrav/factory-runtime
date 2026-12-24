@@ -73,11 +73,11 @@ pub(super) fn counted(read_out: &str) -> Counts {
         let holder = held["holder"].as_str().expect("a holder").to_owned();
         for word in ["active", "queued", "idle", "blocked"] {
             let count = held[word].as_u64().expect("a count");
-            if count > 0 {
-                counts.insert((holder.clone(), word), count);
-            }
+            let twice = counts.insert((holder.clone(), word), count);
+            assert_eq!(twice, None, "{holder} stands twice: {out}");
         }
     }
+    counts.retain(|_, count| *count > 0);
     counts
 }
 
@@ -196,6 +196,7 @@ impl Case {
         loop {
             let events = within(until, self.history(id)).await;
             let sent = tells(&events);
+            assert!(sent.iter().all(|told| told.request == id), "{id}: {sent:?}");
             let delivered = count(&events, EventType::ExternalWorkflowExecutionSignaled);
             if delivered == sent.len() && sent.last().is_some_and(&done) {
                 return;

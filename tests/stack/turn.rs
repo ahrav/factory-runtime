@@ -384,12 +384,13 @@ async fn a_run_whose_carried_record_does_not_read_stays_open_with_its_input() {
     // With the worker gone in the second, no attempt runs in which the engine would hold a signal
     // back from the history.
     let mut attempt = 0;
-    while attempt < 3 {
+    while attempt < 3 || case.worker.is_some() {
         tokio::time::sleep(POLL).await;
         let task = case.pending(until).await;
         attempt = task.attempt;
-        if attempt == 2 && task.started_time.is_some() {
+        if attempt > 1 && task.started_time.is_some() {
             drop(case.worker.take());
+            attempt = 0; // Look on until this attempt has ended, also where it is a later one.
         }
     }
     for expect in [0, 1] {
