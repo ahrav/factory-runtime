@@ -23,10 +23,13 @@ use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
+use self::view::{Place, View};
 use super::rule::{rule, Kept, Lead as Ranked, Move, Ruling};
 use super::Limits;
 use crate::update::record::{unnameable, Summary, WorkState};
 use crate::update::rfc3339;
+
+mod view;
 
 /// The version of the read-out's form.
 const VERSION: u64 = 0;
@@ -114,7 +117,7 @@ pub enum Open {
 /// lead and no move ([`Record::default`]), and changes by [`transition`], [`settle`] and [`task`]
 /// alone. Each moment in
 /// it is the time of the task that took it.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Record {
     /// Each version the record took, with the moment of its task, in order; the last one
@@ -124,16 +127,46 @@ pub struct Record {
     requested: Option<Requested>,
     /// Each open duty's summary, by its request's id.
     duties: BTreeMap<String, Summary>,
-    /// The leads on record, in the order they entered it.
-    leads: Vec<Lead>,
+    /// The leads on record, in the order they entered it: each under the count of its entering,
+    /// which the carried form leaves out.
+    #[serde(with = "entered")]
+    leads: BTreeMap<u64, Lead>,
     /// The number the last ask took; the next ask takes the one above it.
     numbered: u64,
-    /// The unsettled moves, in the order of their rulings.
-    moves: Vec<Moving>,
+    /// The unsettled moves, in the order of their rulings, each under the count of its entering.
+    #[serde(with = "entered")]
+    moves: BTreeMap<u64, Moving>,
     /// What the record keeps of each key's last evaluation, where it keeps anything.
     #[serde(with = "pairs")]
     keys: BTreeMap<Key, Ruled>,
+    /// The members by key, which the carried form leaves out.
+    #[serde(skip)]
+    view: View,
 }
+
+/// Two records are equal where the members that the carried form holds are, the leads and the
+/// moves each as a list.
+impl PartialEq for Record {
+    fn eq(&self, other: &Record) -> bool {
+        // Naming each member here refuses a new one until this function places it.
+        let Record {
+            versions,
+            requested,
+            duties,
+            leads,
+            numbered,
+            moves,
+            keys,
+            view: _,
+        } = self;
+        (*versions == other.versions && *requested == other.requested)
+            && (*duties == other.duties && leads.values().eq(other.leads.values()))
+            && (*numbered == other.numbered && moves.values().eq(other.moves.values()))
+            && *keys == other.keys
+    }
+}
+
+impl Eq for Record {}
 
 /// The limits that stand, with the file's path and text that the carried form holds.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -250,46 +283,31 @@ impl Ruled {
     }
 }
 
-/// The record's members by key, read in one pass for one task's evaluation.
-#[derive(Default)]
-struct Index<'a> {
-    /// Each key with an open duty, a lead or an unsettled move.
-    places: BTreeMap<(&'a str, &'a str), Place<'a>>,
-    /// The keys whose open duties name each holder or whose unsettled moves name each lead.
-    names: BTreeMap<&'a str, BTreeSet<(&'a str, &'a str)>>,
-}
+/// Members under the counts of their entering, carried as the list of them in that order; read
+/// back, each takes its place in the list as its count.
+mod entered {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use std::collections::BTreeMap;
 
-/// One key's open duties, leads and unsettled moves, each in the record's order.
-#[derive(Default)]
-struct Place<'a> {
-    duties: Vec<&'a Summary>,
-    leads: Vec<&'a Lead>,
-    moves: Vec<&'a Moving>,
-}
-
-impl<'a> Index<'a> {
-    fn of(record: &'a Record) -> Index<'a> {
-        let mut index = Index::default();
-        for duty in record.duties.values() {
-            let key = (duty.scope.as_str(), duty.responsibility.as_str());
-            index.places.entry(key).or_default().duties.push(duty);
-            if let Some(holder) = &duty.holder {
-                index.names.entry(holder).or_default().insert(key);
-            }
-        }
-        for lead in &record.leads {
-            let key = (lead.scope.as_str(), lead.responsibility.as_str());
-            index.places.entry(key).or_default().leads.push(lead);
-        }
-        for moving in &record.moves {
-            let key = (moving.scope.as_str(), moving.responsibility.as_str());
-            index.places.entry(key).or_default().moves.push(moving);
-            for name in [&moving.change.from, &moving.change.to] {
-                index.names.entry(name).or_default().insert(key);
-            }
-        }
-        index
+    pub fn serialize<S: Serializer, V: Serialize>(
+        members: &BTreeMap<u64, V>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(members.values())
     }
+
+    pub fn deserialize<'de, D, V>(deserializer: D) -> Result<BTreeMap<u64, V>, D::Error>
+    where
+        D: Deserializer<'de>,
+        V: Deserialize<'de>,
+    {
+        Ok((0..).zip(Vec::deserialize(deserializer)?).collect())
+    }
+}
+
+/// The count under which the next member enters `members`: one above the last one's.
+fn next<V>(members: &BTreeMap<u64, V>) -> u64 {
+    members.last_key_value().map_or(0, |(last, _)| last + 1)
 }
 
 /// A map carried as the list of its pairs, since a key of two strings is no JSON object's key.
@@ -428,7 +446,7 @@ impl Record {
                 None => {}
             }
         }
-        let mut leads: Vec<&Lead> = self.leads.iter().collect();
+        let mut leads: Vec<&Lead> = self.leads.values().collect();
         leads.sort_by(|a, b| a.order().cmp(&b.order()));
         for lead in &leads {
             let key = (lead.scope.as_str(), lead.responsibility.as_str());
@@ -446,7 +464,7 @@ impl Record {
             Open::Lay { number, file, .. } => Some(Opening::Lay { number, file }),
             Open::Move(_) => None,
         });
-        let moves = self.moves.iter().map(|m| Opening::Move {
+        let moves = self.moves.values().map(|m| Opening::Move {
             request: &m.change.request,
             from: &m.change.from,
             to: &m.change.to,
@@ -549,12 +567,14 @@ impl Record {
     /// serves under it; any other answer of a lead on record is kept as its latest refused one,
     /// with the reason, and the answer of a number that no lead on record holds changes nothing.
     fn answer(&mut self, number: u64, name: &str, at: SystemTime) {
-        let Some(place) = self.leads.iter().position(|l| l.number == Some(number)) else {
+        let Some(&entry) = self.view.asked.get(&number) else {
             return;
         };
-        let named = |(k, l): (usize, &Lead)| k != place && l.name.as_deref() == Some(name);
-        let other = self.leads.iter().enumerate().any(named);
-        let lead = &mut self.leads[place];
+        let named = |(k, l): (&u64, &Lead)| *k != entry && l.name.as_deref() == Some(name);
+        let other = self.leads.iter().any(named);
+        let Some(lead) = self.leads.get_mut(&entry) else {
+            return;
+        };
         let refused = match &lead.name {
             _ if lead.retired_at.is_some() => Some(format!("lead {number} is retired")),
             Some(serving) => Some(format!("lead {number} serves as {serving}")),
@@ -563,7 +583,11 @@ impl Record {
             }
         };
         match refused {
-            None => (lead.name, lead.answered_at) = (Some(name.to_owned()), Some(at)),
+            None => {
+                self.view.lead(entry, lead, false);
+                (lead.name, lead.answered_at) = (Some(name.to_owned()), Some(at));
+                self.view.lead(entry, lead, true);
+            }
             Some(reason) => lead.refused = Some((name.to_owned(), reason)),
         }
     }
@@ -572,13 +596,16 @@ impl Record {
     /// laying takes a retired lead off the record, and the end of an owed ask's laying leaves the
     /// ask standing or spent; any other end changes nothing.
     fn laid(&mut self, number: u64, retire: bool, ok: bool, at: SystemTime) {
-        let Some(place) = self.leads.iter().position(|l| l.number == Some(number)) else {
+        let Some(&entry) = self.view.asked.get(&number) else {
             return;
         };
-        let lead = &mut self.leads[place];
+        let Some(lead) = self.leads.get_mut(&entry) else {
+            return;
+        };
         match (retire, lead.retired_at, lead.ask) {
             (true, Some(_), _) => {
-                self.leads.remove(place);
+                self.view.lead(entry, lead, false);
+                self.leads.remove(&entry);
             }
             (false, None, Some(Laying::Owed)) => {
                 lead.ask = Some(if ok {
@@ -597,46 +624,70 @@ impl Record {
     /// named that no open duty of its key names and no move of its key names as its target; and
     /// enters, at `at`, each holder of an open duty that no lead of its key, not retired, serves
     /// under.
+    ///
+    /// It reads what changed since the record was last read, as the view holds it. A move settles
+    /// by its duty's summary alone, so the moves of the stirred duties are the ones to read. A lead
+    /// the factory named leaves only behind a duty or a move that let its name go. And only a
+    /// stirred duty can name a holder with no lead: at the last reading every holder had one, and a
+    /// lead goes only where no open duty of its key names it.
     fn reckon(&mut self, at: SystemTime) {
-        self.duties.retain(|_, duty| duty.closes_by > at);
-        let duties = &self.duties;
-        self.moves.retain(|m| {
-            duties.get(&m.change.request).is_some_and(|d| {
-                let named = |name: &str| d.holder.as_deref() == Some(name);
-                d.authority_version <= m.change.expect || (d.state != "held" && named(&m.change.to))
-            })
-        });
-        let mine = |scope: &str, responsibility: &str, lead: &Lead| {
-            (scope, responsibility) == (lead.scope.as_str(), lead.responsibility.as_str())
-        };
-        let moves = &self.moves;
-        self.leads.retain(|lead| {
-            let Some(name) = lead.name.as_deref().filter(|_| lead.number.is_none()) else {
-                return true;
-            };
-            let holds = |d: &Summary| d.holder.as_deref() == Some(name);
-            let toward = |m: &Moving| m.change.to == name;
-            duties
-                .values()
-                .any(|d| mine(&d.scope, &d.responsibility, lead) && holds(d))
-                || moves
-                    .iter()
-                    .any(|m| mine(&m.scope, &m.responsibility, lead) && toward(m))
-        });
-        for duty in duties.values() {
-            let Some(holder) = &duty.holder else { continue };
-            let serves = |l: &Lead| {
-                mine(&duty.scope, &duty.responsibility, l)
-                    && l.name == duty.holder
-                    && l.retired_at.is_none()
-            };
-            if !self.leads.iter().any(serves) {
-                self.leads.push(Lead {
-                    name: Some(holder.clone()),
-                    ..Lead::entering(&duty.scope, &duty.responsibility, at)
-                });
+        while (self.view.closing.first()).is_some_and(|(closes_by, _)| *closes_by <= at) {
+            let closed = self.view.closing.pop_first();
+            if let Some(duty) = closed.and_then(|(_, request)| self.duties.remove(&request)) {
+                self.view.duty(&duty, false);
             }
         }
+        let stirred = std::mem::take(&mut self.view.stirred);
+        for request in &stirred {
+            let duty = self.duties.get(request);
+            let settles = |m: &Moving| {
+                duty.is_none_or(|d| {
+                    d.authority_version > m.change.expect
+                        && (d.state == "held" || d.holder.as_ref() != Some(&m.change.to))
+                })
+            };
+            for entry in self.view.flights.get(request).cloned().unwrap_or_default() {
+                if self.moves.get(&entry).is_some_and(settles) {
+                    if let Some(moving) = self.moves.remove(&entry) {
+                        self.view.moving(entry, &moving, false);
+                    }
+                }
+            }
+        }
+        for (key, name) in std::mem::take(&mut self.view.left) {
+            let Some(place) = self.view.places.get(&key) else {
+                continue;
+            };
+            if place.held.contains_key(&name) || place.toward.contains_key(&name) {
+                continue;
+            }
+            let named = |l: &Lead| l.number.is_none() && l.name.as_ref() == Some(&name);
+            let goes = |entry: &&u64| self.leads.get(entry).is_some_and(named);
+            if let Some(entry) = place.leads.iter().find(goes).copied() {
+                if let Some(lead) = self.leads.remove(&entry) {
+                    self.view.lead(entry, &lead, false);
+                }
+            }
+        }
+        for request in &stirred {
+            let Some(duty) = self.duties.get(request) else {
+                continue;
+            };
+            let Some(holder) = &duty.holder else { continue };
+            let place = self.view.places.get(&view::key_of(duty));
+            if !place.is_some_and(|place| place.served.contains_key(holder)) {
+                let lead = Lead::entering(&duty.scope, &duty.responsibility, at);
+                let name = Some(holder.clone());
+                self.enter(Lead { name, ..lead });
+            }
+        }
+    }
+
+    /// `lead` enters the record behind its last lead.
+    fn enter(&mut self, lead: Lead) {
+        let entry = next(&self.leads);
+        self.view.lead(entry, &lead, true);
+        self.leads.insert(entry, lead);
     }
 
     /// Evaluates the rule once at `at`, for each key with limits, an open duty, a lead or a kept
@@ -645,9 +696,8 @@ impl Record {
     /// record keeps of it exactly [`Ruled::at_rest`]: evaluating it again changes nothing. A key
     /// with an unsettled move has a lead, the move's target.
     fn evaluate(&mut self, at: SystemTime) {
-        let index = Index::of(self);
         let owned = |(s, r): (&str, &str)| -> Key { (s.to_owned(), r.to_owned()) };
-        let mut keys: BTreeSet<Key> = index.places.keys().copied().map(owned).collect();
+        let mut keys: BTreeSet<Key> = self.view.places.keys().cloned().collect();
         // The limits and the kept evaluations stand in one order of keys, so one pass over both
         // finds what the record keeps of each limited key.
         let mut kept = self.keys.iter().peekable();
@@ -663,7 +713,7 @@ impl Record {
         keys.extend(kept.map(|(unlimited, _)| unlimited.clone()));
         let rulings: Vec<(Key, Ruling)> = (keys.into_iter())
             .map(|key| {
-                let ruling = self.rule(&key, &index, at);
+                let ruling = self.rule(&key, at);
                 (key, ruling)
             })
             .collect();
@@ -676,24 +726,34 @@ impl Record {
     /// retired, its open duties' summaries, its unsettled moves, what the record kept of its last
     /// evaluation, and, of the names that the other keys' open duties and unsettled moves hold,
     /// those that an asked lead of the key serves under, the only ones [`rule`] looks for.
-    fn rule(&self, key: &Key, index: &Index, at: SystemTime) -> Ruling {
+    fn rule(&self, key: &Key, at: SystemTime) -> Ruling {
         let limit = self
             .requested()
             .and_then(|limits| limits.limit(&key.0, &key.1));
         let nothing = Place::default();
-        let place = index.places.get(&spelled(key)).unwrap_or(&nothing);
-        let leads = || place.leads.iter().filter(|l| l.retired_at.is_none());
+        let place = self.view.places.get(key).unwrap_or(&nothing);
+        let entered = |entry| self.leads.get(entry);
+        let leads = place.leads.iter().filter_map(entered);
+        let leads: Vec<&Lead> = leads.filter(|l| l.retired_at.is_none()).collect();
+        let duties = place.duties.iter().filter_map(|d| self.duties.get(d));
+        let duties: Vec<Summary> = duties.cloned().collect();
+        let moves = place.moves.iter().filter_map(|m| self.moves.get(m));
+        let moves: Vec<Move> = moves.map(|m| m.change.clone()).collect();
+        // The view counts a name over every key: more than the key's own duties and moves hold is
+        // another key's.
         let elsewhere = |name: &&String| {
-            let keys = index.names.get(name.as_str());
-            keys.is_some_and(|keys| keys.iter().any(|&other| other != spelled(key)))
+            let held = place.held.get(*name).copied().unwrap_or(0);
+            let named = moves.iter().flat_map(|m| [&m.from, &m.to]);
+            let own = held + named.filter(|n| n == name).count() as u64;
+            self.view.names.get(*name).is_some_and(|&all| all > own)
         };
-        let others: Vec<String> = leads()
+        let others: Vec<String> = (leads.iter())
             .filter(|l| l.number.is_some())
             .filter_map(|l| l.name.as_ref())
             .filter(elsewhere)
             .cloned()
             .collect();
-        let leads: Vec<Ranked> = leads()
+        let leads: Vec<Ranked> = (leads.iter())
             .map(|l| match l.number {
                 Some(number) => Ranked::Asked {
                     number,
@@ -705,8 +765,6 @@ impl Record {
                 },
             })
             .collect();
-        let duties: Vec<Summary> = place.duties.iter().copied().cloned().collect();
-        let moves: Vec<Move> = place.moves.iter().map(|m| m.change.clone()).collect();
         let kept = self
             .keys
             .get(key)
@@ -726,12 +784,15 @@ impl Record {
         for change in ruling.transfers {
             let (scope, responsibility) = (scope.clone(), responsibility.clone());
             let outcome = Outcome::Open;
-            (self.moves).push(Moving {
+            let moving = Moving {
                 scope,
                 responsibility,
                 change,
                 outcome,
-            });
+            };
+            let entry = next(&self.moves);
+            self.view.moving(entry, &moving, true);
+            self.moves.insert(entry, moving);
         }
         let instructions = self.requested().map(|l| l.instructions().to_owned());
         for _ in 0..ruling.ask {
@@ -740,16 +801,20 @@ impl Record {
                 break;
             };
             self.numbered = number;
-            self.leads.push(Lead {
+            self.enter(Lead {
                 number: Some(number),
                 instructions: instructions.clone(),
                 ask: Some(Laying::Owed),
                 ..Lead::entering(&scope, &responsibility, at)
             });
         }
-        for lead in &mut self.leads {
-            if lead.number.is_some_and(|n| ruling.retirements.contains(&n)) {
+        for number in &ruling.retirements {
+            let entry = self.view.asked.get(number).copied();
+            let lead = entry.and_then(|entry| Some((entry, self.leads.get_mut(&entry)?)));
+            if let Some((entry, lead)) = lead {
+                self.view.lead(entry, lead, false);
                 lead.retired_at = Some(at);
+                self.view.lead(entry, lead, true);
             }
         }
         let stood = self.keys.get(&key).and_then(|ruled| ruled.kept.spare_since);
@@ -823,15 +888,19 @@ impl Record {
             }
             Event::Change { .. } => {}
             Event::Tell(summary) if summary.work_state.is_none() => {
-                record.duties.remove(&summary.request);
+                if let Some(duty) = record.duties.remove(&summary.request) {
+                    record.view.duty(&duty, false);
+                }
             }
             Event::Tell(summary) => {
                 let order = |s: &Summary| (s.authority_version, s.number);
                 let held = record.duties.get(&summary.request);
                 if held.is_none_or(|held| order(held) < order(summary)) {
-                    record
-                        .duties
-                        .insert(summary.request.clone(), summary.clone());
+                    let request = summary.request.clone();
+                    if let Some(earlier) = record.duties.insert(request, summary.clone()) {
+                        record.view.duty(&earlier, false);
+                    }
+                    record.view.duty(summary, true);
                 }
             }
             Event::Answer { lead, name } => record.answer(*lead, name, at),
@@ -841,11 +910,13 @@ impl Record {
                 expect,
                 ended,
             } => {
-                let unread = |m: &&mut Moving| {
-                    (m.change.request == *request && m.change.expect == *expect)
+                let unread = |m: &Moving| {
+                    m.change.expect == *expect
                         && matches!(m.outcome, Outcome::Open | Outcome::Unknown)
                 };
-                if let Some(moving) = record.moves.iter_mut().find(unread) {
+                let flights = record.view.flights.get(request).into_iter().flatten();
+                let first = { flights }.find(|m| record.moves.get(m).is_some_and(unread));
+                if let Some(moving) = first.and_then(|entry| record.moves.get_mut(entry)) {
                     moving.outcome = match ended {
                         Ended::Taken => Outcome::Accepted,
                         Ended::Refused => Outcome::Refused,
@@ -865,6 +936,9 @@ impl Record {
 /// close is a duty's last tell, so every open tell of that duty in the same task is an earlier
 /// one, and the task ends with no summary of that duty whatever the order of its list.
 pub fn settle(mut record: Record, mut events: Vec<Event>, at: SystemTime) -> Record {
+    if !record.view.made {
+        record.view = View::of(&record);
+    }
     events.sort_by_key(Event::place);
     let (tells, rest): (Vec<Event>, Vec<Event>) = events.into_iter().partition(|e| e.place() < 3);
     for events in [tells, rest] {
@@ -898,7 +972,7 @@ pub fn task(record: Record, events: Vec<Event>, at: SystemTime) -> Record {
 /// stood at its ask, by the lead's number; and each unsettled move whose end is unread or unknown,
 /// of a key the standing limits name.
 pub fn open(record: &Record) -> Vec<Open> {
-    let layings = record.leads.iter().filter_map(|lead| {
+    let layings = record.leads.values().filter_map(|lead| {
         let retire = lead.retired_at.is_some();
         if !retire && lead.ask != Some(Laying::Owed) {
             return None;
@@ -915,7 +989,7 @@ pub fn open(record: &Record) -> Vec<Open> {
         let limits = record.requested();
         limits.is_some_and(|l| l.limit(&m.scope, &m.responsibility).is_some())
     };
-    let moves = (record.moves.iter())
+    let moves = (record.moves.values())
         .filter(|m| matches!(m.outcome, Outcome::Open | Outcome::Unknown) && limited(m))
         .map(|m| Open::Move(m.change.clone()));
     let spans = record.keys.values().filter_map(|ruled| ruled.due);
@@ -1107,18 +1181,82 @@ mod tests {
     //! since it reads what no caller sees: what the record keeps of a key's evaluation.
 
     use super::*;
+    use crate::allocation::Limit;
 
     /// The whole task: the functions behind [`task`] as they stood before a task passed over any
-    /// key, under names of their own. A later change of those functions changes these too. They
-    /// share with [`task`] the events' steps and the reading of the record in [`settle`], and
-    /// [`Record::take`].
+    /// key and before the record kept a view, under names of their own, over the members alone. A
+    /// later change of those functions changes these too. They share with [`task`] each event's
+    /// step, for which the view is made anew.
     impl Record {
-        fn task_whole(self, events: Vec<Event>, at: SystemTime) -> Record {
-            let mut record = settle(self, events, at);
-            record.evaluate_whole(at);
-            record
+        /// The leads, and below the moves, in the order in which the carried form lists them.
+        fn leads(&self) -> impl Iterator<Item = &Lead> {
+            self.leads.values()
         }
 
+        fn moves(&self) -> impl Iterator<Item = &Moving> {
+            self.moves.values()
+        }
+
+        fn task_whole(mut self, mut events: Vec<Event>, at: SystemTime) -> Record {
+            events.sort_by_key(Event::place);
+            let (tells, rest): (Vec<Event>, Vec<Event>) =
+                events.into_iter().partition(|e| e.place() < 3);
+            for events in [tells, rest] {
+                for event in &events {
+                    self.view = View::of(&self);
+                    self.apply(event, at);
+                }
+                self.reckon_whole(at);
+            }
+            self.evaluate_whole(at);
+            self
+        }
+
+        fn reckon_whole(&mut self, at: SystemTime) {
+            self.duties.retain(|_, duty| duty.closes_by > at);
+            let duties = &self.duties;
+            self.moves.retain(|_, m| {
+                duties.get(&m.change.request).is_some_and(|d| {
+                    let named = |name: &str| d.holder.as_deref() == Some(name);
+                    d.authority_version <= m.change.expect
+                        || (d.state != "held" && named(&m.change.to))
+                })
+            });
+            let mine = |scope: &str, responsibility: &str, lead: &Lead| {
+                (scope, responsibility) == (lead.scope.as_str(), lead.responsibility.as_str())
+            };
+            let moves: Vec<&Moving> = self.moves.values().collect();
+            self.leads.retain(|_, lead| {
+                let Some(name) = lead.name.as_deref().filter(|_| lead.number.is_none()) else {
+                    return true;
+                };
+                let holds = |d: &Summary| d.holder.as_deref() == Some(name);
+                let toward = |m: &Moving| m.change.to == name;
+                duties
+                    .values()
+                    .any(|d| mine(&d.scope, &d.responsibility, lead) && holds(d))
+                    || moves
+                        .iter()
+                        .any(|m| mine(&m.scope, &m.responsibility, lead) && toward(m))
+            });
+            for duty in duties.values() {
+                let Some(holder) = &duty.holder else { continue };
+                let serves = |l: &Lead| {
+                    mine(&duty.scope, &duty.responsibility, l)
+                        && l.name == duty.holder
+                        && l.retired_at.is_none()
+                };
+                if !self.leads().any(serves) {
+                    self.leads.insert(
+                        above(&self.leads),
+                        Lead {
+                            name: Some(holder.clone()),
+                            ..Lead::entering(&duty.scope, &duty.responsibility, at)
+                        },
+                    );
+                }
+            }
+        }
         /// Rules every key with limits, an open duty, a lead or a kept evaluation.
         fn evaluate_whole(&mut self, at: SystemTime) {
             let mut keys: BTreeSet<Key> = self.keys.keys().cloned().collect();
@@ -1129,7 +1267,7 @@ mod tests {
                     .values()
                     .map(|d| (d.scope.clone(), d.responsibility.clone())),
             );
-            keys.extend(self.leads.iter().map(Lead::key));
+            keys.extend(self.leads().map(Lead::key));
             let rulings: Vec<(Key, Ruling)> = (keys.into_iter())
                 .map(|key| {
                     let ruling = self.rule_whole(&key, at);
@@ -1137,10 +1275,76 @@ mod tests {
                 })
                 .collect();
             for (key, ruling) in rulings {
-                self.take(key, ruling, at);
+                self.take_whole(key, ruling, at);
             }
         }
 
+        fn take_whole(&mut self, key: Key, ruling: Ruling, at: SystemTime) {
+            let (scope, responsibility) = key.clone();
+            for change in ruling.transfers {
+                let (scope, responsibility) = (scope.clone(), responsibility.clone());
+                let outcome = Outcome::Open;
+                self.moves.insert(
+                    above(&self.moves),
+                    Moving {
+                        scope,
+                        responsibility,
+                        change,
+                        outcome,
+                    },
+                );
+            }
+            let instructions = self.requested().map(|l| l.instructions().to_owned());
+            for _ in 0..ruling.ask {
+                let Some(number) = self.numbered.checked_add(1) else {
+                    break;
+                };
+                self.numbered = number;
+                self.leads.insert(
+                    above(&self.leads),
+                    Lead {
+                        number: Some(number),
+                        instructions: instructions.clone(),
+                        ask: Some(Laying::Owed),
+                        ..Lead::entering(&scope, &responsibility, at)
+                    },
+                );
+            }
+            for lead in self.leads.values_mut() {
+                if lead.number.is_some_and(|n| ruling.retirements.contains(&n)) {
+                    lead.retired_at = Some(at);
+                }
+            }
+            let stood = self.keys.get(&key).and_then(|ruled| ruled.kept.spare_since);
+            let restarts = ruling.ask > 0 || !ruling.retirements.is_empty();
+            let spare_since = match (ruling.spare_stands, restarts) {
+                (false, _) => None,
+                (true, true) => Some(at),
+                (true, false) => stood.or(Some(at)),
+            };
+            let limit = self
+                .requested()
+                .and_then(|limits| limits.limit(&scope, &responsibility));
+            let span = |l: &Limit| Duration::from_secs(l.spare_seconds);
+            let due = (limit.zip(spare_since))
+                .and_then(|(limit, since)| since.checked_add(span(limit)))
+                .filter(|due| *due > at);
+            let kept = Kept {
+                spare_since,
+                bound: ruling.bound,
+                marked: ruling.marked,
+            };
+            let (leaving, waiting) = (ruling.leaving, ruling.waiting);
+            match (Ruled {
+                kept,
+                leaving,
+                waiting,
+                due,
+            }) {
+                ruled if ruled == Ruled::default() => self.keys.remove(&key),
+                ruled => self.keys.insert(key, ruled),
+            };
+        }
         /// The rule for `key` with every name that the other keys' duties and moves hold.
         fn rule_whole(&self, key: &Key, at: SystemTime) -> Ruling {
             let mine = |scope: &String, responsibility: &String| {
@@ -1149,7 +1353,7 @@ mod tests {
             let limit = self
                 .requested()
                 .and_then(|limits| limits.limit(&key.0, &key.1));
-            let leads: Vec<Ranked> = (self.leads.iter())
+            let leads: Vec<Ranked> = (self.leads())
                 .filter(|l| mine(&l.scope, &l.responsibility) && l.retired_at.is_none())
                 .map(|l| match l.number {
                     Some(number) => Ranked::Asked {
@@ -1165,7 +1369,7 @@ mod tests {
             let (duties, others): (Vec<&Summary>, Vec<&Summary>) =
                 (self.duties.values()).partition(|d| mine(&d.scope, &d.responsibility));
             let (moves, apart): (Vec<&Moving>, Vec<&Moving>) =
-                (self.moves.iter()).partition(|m| mine(&m.scope, &m.responsibility));
+                (self.moves()).partition(|m| mine(&m.scope, &m.responsibility));
             let names = (others.iter().filter_map(|d| d.holder.clone())).chain(
                 apart
                     .iter()
@@ -1180,6 +1384,20 @@ mod tests {
                 .unwrap_or_default();
             let others: Vec<String> = names.collect();
             rule(limit, &leads, &duties, &moves, &kept, &others, at)
+        }
+    }
+
+    /// The count behind every member's in `members`.
+    fn above<V>(members: &BTreeMap<u64, V>) -> u64 {
+        members.keys().max().map_or(0, |last| last + 1)
+    }
+
+    /// The view made anew from the members of `record`, with nothing left to read.
+    fn anew(record: &Record) -> View {
+        View {
+            stirred: BTreeSet::new(),
+            left: BTreeSet::new(),
+            ..View::of(record)
         }
     }
 
@@ -1307,13 +1525,13 @@ mod tests {
     /// What the walk must meet, and whether `record` holds it behind a task, which `fell` says
     /// stood earlier than the task ahead of it.
     fn met(record: &Record, fell: bool) -> [(&'static str, bool); 7] {
-        let asked = || record.leads.iter().filter(|l| l.number.is_some());
-        let rests = |((scope, responsibility), limit): ((&str, &str), &super::super::Limit)| {
+        let asked = || record.leads().filter(|l| l.number.is_some());
+        let rests = |((scope, responsibility), limit): ((&str, &str), &Limit)| {
             let key = (scope.to_owned(), responsibility.to_owned());
             let told = |d: &Summary| (&d.scope, &d.responsibility) == (&key.0, &key.1);
             record.keys.get(&key) == Some(&Ruled::at_rest(limit))
                 && !record.duties.values().any(told)
-                && !record.leads.iter().any(|l| l.key() == key)
+                && !record.leads().any(|l| l.key() == key)
         };
         let mut limited = record.requested().into_iter().flat_map(Limits::entries);
         let rests = limited.any(rests);
@@ -1326,7 +1544,7 @@ mod tests {
             let moved = |m: &Moving| {
                 other(&m.scope, &m.responsibility) && (is(&m.change.from) || is(&m.change.to))
             };
-            record.duties.values().any(told) || record.moves.iter().any(moved)
+            record.duties.values().any(told) || record.moves().any(moved)
         };
         [
             ("an asked lead", asked().next().is_some()),
@@ -1347,11 +1565,14 @@ mod tests {
 
     /// [`task`] leaves the record that a whole task leaves. Forty walks of four hundred tasks, over
     /// four keys, twelve duties and five names: each task brings none to three events and is read
-    /// both ways, each on its own record, and behind every task the two records are equal. The
+    /// both ways, each on its own record, and behind every task the two records are equal and the
+    /// view that [`task`] kept equals one made anew. Every 37th task the record goes on from its
+    /// carried form, which holds no view. The
     /// walk fails where it meets nothing of one of the kinds that [`met`] names.
     ///
-    /// Rejects a key passed over while the record keeps of it something other than rest, and a
-    /// rule handed no name of the other keys' duties. The walk does not reach a lead that a move of
+    /// Rejects a key passed over while the record keeps of it something other than rest, a
+    /// rule handed no name of the other keys' duties, and a view that keeps a settled move or
+    /// misses a dropped duty's holder. The walk does not reach a lead that a move of
     /// another key alone keeps from retiring: `a_lead_retires_by_the_names_of_every_key` of
     /// `tests/allocation.rs` states that one. The steps that both sides share are held by the
     /// stated cases of that file.
@@ -1373,6 +1594,12 @@ mod tests {
                 record = task(record, events.clone(), at);
                 whole = whole.task_whole(events, at);
                 assert_eq!(record, whole, "walk {walk}, task {step}");
+                assert_eq!(record.view, anew(&record), "walk {walk}, task {step}");
+                if step % 37 == 36 {
+                    let text = record.carry().to_string();
+                    record = Record::carried(text.as_bytes()).expect("the carried form reads");
+                    assert_eq!(record, whole, "walk {walk}, task {step}, read back");
+                }
                 for (what, met) in met(&whole, at < last) {
                     *tasks.entry(what).or_default() += u64::from(met);
                 }

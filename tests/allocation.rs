@@ -33,7 +33,8 @@
 //! that binds
 //! the next ask and move; the one timer; the read-out of leads and what stands open against a
 //! text written by hand; M1, the carried form read back equal with a move, a laying and the
-//! timer open; and a key at rest behind its duties' close.
+//! timer open; the record's equality, member by member; and a key at rest behind its duties'
+//! close.
 //!
 //! Group 5, what stands, is the duty's own tests, which this file leaves as they are.
 
@@ -1661,6 +1662,25 @@ fn the_carried_form_of_version_0_is_the_file_of_the_tree() {
             refusal.contains("unknown field `more`"),
             "{place}: {refusal}"
         );
+    }
+}
+
+/// Group 4: two records that differ in one member alone are unequal, for each member that the
+/// carried form names: the world of the read-out against the same with that member as the empty
+/// record has it. A member that the form gains later fails the case until the world holds it.
+/// Rejects an equality, written by hand, that leaves a member out.
+#[test]
+fn records_that_differ_in_one_member_are_unequal() {
+    let (world, empty) = (read_world(), Record::default().carry());
+    let form = world.carry();
+    let members = form["record"].as_object().expect("the members by name");
+    for (member, value) in members {
+        let other = &empty["record"][member];
+        assert_ne!(value, other, "the world holds nothing under {member}");
+        let mut changed = form.clone();
+        changed["record"][member] = other.clone();
+        let changed = Record::carried(changed.to_string().as_bytes()).expect("the form reads");
+        assert_ne!(changed, world, "{member}");
     }
 }
 
