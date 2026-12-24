@@ -337,6 +337,11 @@ change. The test fails on a sum left behind.
 command of the contract does, changes `docs/contract/v0.md` in the same change, and the notes of
 the release that carries it name the change.
 
+**The replay rule.** A pull request that changes a command or a message of a workflow adds its row
+to `docs/REPLAY-BREAKS.md` in the same change, with the word that `./check.sh` with no argument
+shows at its commit, and the notes of the release that carries it name each row added since the
+release before it.
+
 ## The cut
 
 One pull request cuts a release, on `main`. It holds no record and no row of `release/status.tsv`,

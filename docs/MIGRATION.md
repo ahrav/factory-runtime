@@ -132,7 +132,8 @@ holds each entry to the others, and refuses a text by the field where one does n
 - `actions`: each entry's `number` is its place, and one entry is open at a time, so each opens
   at or behind the end of the one before (`each_counted_answer_has_an_application_of_its_own`);
   each action stands under a version that stood at its start, in that version's holder's name,
-  in none under the close's. Each later version has its install at its step, and a retry at
+  in none under the close's. Each later version has its install at its step, but for one that the
+  task which took it ended or closed by a cancel request, and a retry at
   the end of an install of unknown end, or, behind a failed one, in the first task at or behind
   its due moment, 1 second behind the first failed end of an install under the version and 2
   seconds behind the second (issue 135), so that no entry of a later millisecond than the due
@@ -777,6 +778,12 @@ shows a break of it). In order:
 3. See that the target, the version stored beside it, the result's path and the files that the
    record names stand where they stood: a resume lays and restores none. Both installations
    address one target, one store of versions and one result path.
+   See as well that the new installation's worker can open each directory it can make a name in,
+   from the result's up to the first in which it can make none: one that it cannot open there
+   refuses each start of an install or an application, each take of the hold and each laying below
+   it (`a_directory_that_takes_a_name_and_cannot_be_opened_refuses_the_start` in
+   `src/workflow/activities/order.rs`), as the README's section "What a killed process and a loss of
+   power leave" states.
 4. Resume on an installation that knows no update of the duty's id, with a worker there.
 
 Where the duty's request holds `tell`, the limits are sent by `allocate` on the new installation
@@ -949,9 +956,15 @@ What stays open (no case shows these):
 - A raise that no activity had acted on stands on no disk, so neither the command nor the check by
   hand shows it, and an empty list does not say that nothing happened. Nor does an empty list on a
   host whose trees were not carried over.
-- A raise whose install reached the target can be missing from the trees after a loss of power: the
-  runtime starts the install with its instruction not yet synced, so that file can be empty or gone
-  while the target stores the version. Neither the command nor the check by hand shows such a raise.
+- A raise whose install reached the target can be missing from the trees after a loss of power
+  where an earlier build started that install: a build without the syncs ahead of a start left the
+  instruction unsynced, so that file can be empty or gone while the target stores the version. This
+  build starts an install and an application behind the syncs of the instruction and of each
+  directory above it for as long as the worker can make a name in the next one
+  (`an_acting_command_starts_behind_the_syncs_of_its_instruction` in
+  `src/workflow/activities/order.rs`, for the order of the calls); a name of the path above that
+  walk's end is its maker's to have synced, and no case cuts power. Neither the command nor the
+  check by hand shows a raise that such a loss took.
 - A close has no holder and lays nothing under `assignments/`: only its install shows it.
 - The window between the export and the stop of the workers stays open.
 
@@ -997,6 +1010,15 @@ behind that deadline, whose close has one install, ends so at that install's end
 installation then wrote no result file and sent no reply, and `record` says why. Once one install
 has returned, a refusal closes the
 duty as it closes any other.
+
+A cancel request that a client of the server sends is taken on a resumed duty as the request's
+deadline is ([contract](contract/v0.md), part 6): it waits for the end of an install that is open,
+ends the duty with a closed record and no result where none has returned and none is open, and in the
+first task has the close take the version that the resume would have raised
+(`a_cancel_request_over_a_resumes_open_install_closes_the_duty_at_its_return` of
+`tests/stack/cancel.rs`; `a_resume_from_every_safe_pause_installs_then_reads_ahead_of_all_else`).
+The record names no cancel request there, so the line that `resume` and `next` print for a duty that
+ended with no install returned names the request's deadline for it too.
 
 Two ways are not fenced, since a target admits a version equal to the one it stores: a raise that
 the installation that was left makes itself behind the export, by its handoff, a transfer or a

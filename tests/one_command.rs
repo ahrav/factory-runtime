@@ -113,6 +113,12 @@ on_the_stack() {
         rm "$TMPDIR/server.log" && mkfifo "$TMPDIR/server.log"
         exit 101
         ;;
+    loglink)
+        # A link to a file with a line of its own stands at the server's log behind this command.
+        rm "$TMPDIR/server.log" && echo "a line behind the link" >"$TMPDIR/server.kept" &&
+            ln -s server.kept "$TMPDIR/server.log"
+        exit 101
+        ;;
     server)
         pid=$(cat "$STAND_IN_WORLD/server.pid") && kill "$pid"
         while kill -0 "$pid" 2>/dev/null; do sleep 0.05; done
@@ -2645,20 +2651,23 @@ fn run_given(case: &str) -> Run {
     world.end(command)
 }
 
-/// A first word that starts with `-` is refused as no command's name, ahead of every step and of
-/// `setsid`, which would take it as an option of its own: the script ends at status 1 on its one
-/// line, which holds none of the caller's words, and starts no program of its steps. Rejects a
-/// seam that hands `setsid` the word, whose `--version` ends the script at status 0 with no
-/// command run, and one that refuses it behind the checks, the builds and the stack's start.
+/// A first word that starts with `-`, by one dash or by two, is refused as no command's name,
+/// ahead of every step and of `setsid`, which would take it as an option of its own: the script
+/// ends at status 1 on its one line, which holds none of the caller's words, and starts no program
+/// of its steps. Rejects a seam that hands `setsid` the word, whose `--version` and `-V` end the
+/// script at status 0 with no command run, and one that refuses it behind the checks, the builds
+/// and the stack's start.
 #[test]
 fn a_command_given_whose_first_word_starts_with_a_dash_is_refused() {
-    let world = world("given-option");
-    let command = world.start("pass", false, &["--version"]);
-    let run = world.end(command);
-    assert_eq!(run.status.code(), Some(1), "{}", run.output);
-    let refusal = "check.sh: the command given starts with -, which no command's name does\n";
-    assert_eq!((run.output.as_str(), run.calls.as_str()), (refusal, ""));
-    left_nothing("an option given", &run, 1);
+    for (name, word) in [("given-option", "--version"), ("given-letter", "-V")] {
+        let world = world(name);
+        let command = world.start("pass", false, &[word]);
+        let run = world.end(command);
+        assert_eq!(run.status.code(), Some(1), "{word}: {}", run.output);
+        let refusal = "check.sh: the command given starts with -, which no command's name does\n";
+        assert_eq!((run.output.as_str(), run.calls.as_str()), (refusal, ""));
+        left_nothing("an option given", &run, 1);
+    }
 }
 
 /// The script names a command given by one label and by none of its words: with
@@ -2688,17 +2697,21 @@ fn a_command_given_stands_in_no_line_of_the_scripts_own() {
 }
 
 /// Behind a command that failed, a server's log that is no regular file is named and not read: the
-/// command lays a pipe with no writer at the log's name and fails, and the script ends at the
-/// command's status with its line last and nothing left. Rejects a script that reads whatever
-/// stands at the name, which waits on the pipe for good, its stack with it.
+/// command lays a pipe with no writer at the log's name, or a link to a file, and fails, and the
+/// script ends at the command's status with its line last, no line of the linked file and nothing
+/// left. Rejects a script that reads whatever stands at the name, which waits on the pipe for
+/// good, its stack with it, and one that follows a link there to a file that is no log of its own.
 #[test]
 fn a_log_that_is_no_regular_file_is_not_read_behind_a_command_that_failed() {
-    let run = run_given("logpipe");
-    assert_eq!(run.status.code(), Some(101), "{}", run.output);
-    let unread = "check.sh: server.log is no regular file; its lines are not printed\n\
-                  check.sh: the command given failed\n";
-    assert!(run.output.ends_with(unread), "{}", run.output);
-    left_nothing("logpipe", &run, 1);
+    for case in ["logpipe", "loglink"] {
+        let run = run_given(case);
+        assert_eq!(run.status.code(), Some(101), "{case}: {}", run.output);
+        let unread = "check.sh: server.log is no regular file; its lines are not printed\n\
+                      check.sh: the command given failed\n";
+        assert!(run.output.ends_with(unread), "{case}: {}", run.output);
+        assert!(!run.output.contains("behind the link"), "{}", run.output);
+        left_nothing(case, &run, 1);
+    }
 }
 
 /// The last line of the script's own in the output of `run`.
