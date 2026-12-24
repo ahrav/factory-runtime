@@ -182,11 +182,16 @@ impl Asked {
                     file.display()
                 ));
             }
-            let real = fs::canonicalize(dir).at(dir.display())?;
-            if real != *dir || !dir.is_dir() {
+            // The join makes the directory of a new kit where the one above it stands.
+            let there = match dir.symlink_metadata() {
+                Err(_) => dir.parent().unwrap_or(dir),
+                Ok(_) => dir,
+            };
+            let real = fs::canonicalize(there).at(there.display())?;
+            if real != *there || !there.is_dir() {
                 return Err(format!(
                     "{}: expected a directory without links",
-                    dir.display()
+                    there.display()
                 ));
             }
         } else if join.after.is_some()
@@ -464,7 +469,11 @@ pub fn join(top: &Top, file: &Path) -> Res<Join> {
     laid.join = Some(join.clone());
     let done = files::save(&record, &laid)
         .and_then(|()| attach::attach(top, &config, join, &mut laid))
-        .and_then(|()| subscribe(top, &asked));
+        .and_then(|()| subscribe(top, &asked))
+        .and_then(|()| match join.tree.as_ref().filter(|dir| !dir.exists()) {
+            Some(dir) => fs::create_dir(dir).at(dir.display()),
+            None => Ok(()),
+        });
     let Err(why) = done else {
         return Ok(asked.join);
     };

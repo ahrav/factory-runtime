@@ -3244,3 +3244,43 @@ fn a_campaigns_file_in_the_place_of_a_directory_enters_the_next_release_or_stops
     assert!(said.contains("and both changed config\n"), "{said}");
     assert_eq!(whole.read("config"), "mine");
 }
+
+#[test]
+fn one_command_puts_a_new_kit_beside_a_campaign_in_a_directory_of_its_own() {
+    let host = Host::new();
+    let tree = host.dir.join("small");
+    script(&tree.join("bin/look"), "echo look");
+    let words = [
+        "ship",
+        &host.path("channel.json"),
+        &host.path("key"),
+        "small",
+        "v1",
+    ];
+    host.ok(&[&words[..], &[tree.to_str().unwrap(), "stands"]].concat());
+    script(&host.dir.join("stands"), "test -x \"$TREE/bin/look\"");
+    let join = |place: &str| {
+        let join = json!({"campaign": "made", "kit": "small", "contract": "v1",
+            "checks": {"stands": "stands"}, "tree": host.path(place)});
+        fs::write(host.dir.join("small.json"), join.to_string()).unwrap();
+        [
+            "setup".to_owned(),
+            host.path("channel.json"),
+            host.path("small.json"),
+        ]
+    };
+    let setup =
+        |place: &str, status: i32| host.top(&join(place).each_ref().map(String::as_str), status);
+    // The directory above it has to stand, and no link leads to it.
+    assert!(setup("work/none/tools", 1).contains("work/none: No such file"));
+    std::os::unix::fs::symlink(host.dir.join("work"), host.dir.join("way")).unwrap();
+    assert!(setup("way/tools", 1).contains("way: expected a directory without links"));
+    // A place that takes no directory leaves no join.
+    fs::create_dir(host.dir.join("closed")).unwrap();
+    fs::set_permissions(host.dir.join("closed"), Permissions::from_mode(0o500)).unwrap();
+    assert!(setup("closed/tools", 1).contains("nothing of this campaign changed"));
+    assert!(!host.dir.join("store/joins/made.small.json").exists());
+    let said = setup("work/tools", 0);
+    assert!(said.contains("work/tools holds release 1"), "{said}");
+    assert!(host.dir.join("work/tools/bin/look").exists());
+}
