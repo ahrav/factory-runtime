@@ -451,7 +451,8 @@ number:
 
 1. `first`'s worker starts on the case's applier, and `first`'s `request` starts the update,
    with the owner `ada` and the successor `lin`.
-2. `first`'s `answer` in the owner's name under version 1 ends at status 0.
+2. Once the history shows the task that took the end of the owner's laying, `first`'s `answer` in
+   the owner's name under version 1 ends at status 0.
 3. The applier changes the target and kills the worker: the worker ends with no status 0, the
    request's line stands once in the target, and the history holds one application with no end.
 4. The update's sticky task queue is reset, and `second`'s `transfer` to the successor,
