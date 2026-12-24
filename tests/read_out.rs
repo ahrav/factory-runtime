@@ -41,7 +41,8 @@
 //! acceptance as a query's encoded answer. Rejects a format that grows either.
 //!
 //! Group 5, what a record keeps of the answers it reads: each one that counted, and of the refused
-//! ones a count and the last three for each name that held the duty and for all others together;
+//! ones a count and the last three for each name that held the duty and for all others together,
+//! in each stage of a duty;
 //! 7,000 refused answers, in one name or in 7,000, leave a record that reads out under the cap,
 //! and so does the record of a duty moved 50 times in one stated shape, whose bytes are worked by
 //! hand.
@@ -1644,6 +1645,105 @@ fn an_owners_answers_in_the_acceptances_millisecond_are_its_own() {
         serde_json::json!({ "held": [{ "name": "ada", "count": 4 }] })
     );
     assert_eq!(Record::read_in(&record.read_out()).ok(), Some(record));
+}
+
+/// Group 5: a duty in each stage it passes: unassigned, awaiting its holder's laying, moving, its
+/// application open, its verification open, closing, its reply open and closed. Five answers
+/// reach it, a millisecond apart from a whole second on and each in a task of its own: in a
+/// stranger's name, and, apart from them, in the owner's, naming version 9. Behind the fifth the
+/// record lists the last three with the stage's reason and counts all five: the stranger's among
+/// the others, beside the one that the courses behind [`held`] hold already, which they push
+/// out; the owner's in its own group, which leaves that one listed, and among the others where
+/// the request names no pair. Every other member of the read-out, each counted answer and what
+/// the record keeps open are as they stood, and the record's last moment is the fifth's. Rejects
+/// a record that keeps every refused answer it reads in one of its stages, of the others or of a
+/// name's own, as an answer delivered again and again behind the counted one is, and a refused
+/// answer that changes more than its group's count and its group's three.
+#[test]
+fn five_refused_answers_in_each_stage_of_a_duty_leave_three_a_count_and_nothing_else() {
+    let applied = Event::Applied {
+        number: 1,
+        ended: Acted::Completed(evidence("apply", 1)),
+    };
+    let verifying = run(held(), &[(applied, 3000)]);
+    let unassigned = "the duty is unassigned";
+    let stale = "the answer names version 9, and the duty stands at version 1";
+    let counted = "an answer counted already";
+    let closed_duty = "the duty is closed";
+    let others = |count: u64| serde_json::json!({ "others": count });
+    let own = || serde_json::json!({ "held": [{ "name": "ada", "count": 5 }] });
+    // Each stage's record and the second in which its answers come, as the read-out prints it.
+    let stages = [
+        (accept(UNPAIRED), 1, "00:00:01"),
+        (accept(TEXT), 1, "00:00:01"),
+        (moving(), 4, "00:00:04"),
+        (held(), 3, "00:00:03"),
+        (verifying, 4, "00:00:04"),
+        (closing(), 122, "00:02:02"),
+        (replying(), 5, "00:00:05"),
+        (closed(), 6, "00:00:06"),
+    ];
+    // For each stage, the counts behind the stranger's five and behind the owner's, and the
+    // reason of each of the two.
+    let expected = [
+        (others(5), others(5), [unassigned; 2]),
+        (others(5), own(), ["the duty is ada's", stale]),
+        (others(5), own(), ["the duty is lin's"; 2]),
+        (others(6), own(), [counted; 2]),
+        (others(6), own(), [counted; 2]),
+        (others(6), own(), [closed_duty; 2]),
+        (others(6), own(), [closed_duty; 2]),
+        (others(6), own(), [closed_duty; 2]),
+    ];
+    let answers = |out: &Value, verdict: &str| -> Vec<Value> {
+        let answers = out["answers"].as_array().cloned().unwrap_or_default();
+        let of = |answer: &Value| answer["verdict"] == verdict;
+        answers.into_iter().filter(of).collect()
+    };
+    let rest = |out: &Value| {
+        let mut out = out.clone();
+        let members = out.as_object_mut().expect("a read-out is an object");
+        members.retain(|name, _| name != "answers" && name != "refused");
+        out
+    };
+    for ((record, second, clock), counts) in stages.into_iter().zip(expected) {
+        let (strangers, owners, [strange, owned]) = counts;
+        let (stage, before) = (record.read_out(), value(&record));
+        let floods = [
+            ("noor", None, strangers, strange),
+            ("ada", Some(9), owners, owned),
+        ];
+        for (name, version, counts, reason) in floods {
+            let course = [0, 1, 2, 3, 4].map(|n| (answer(name, version), second * 1000 + n));
+            let read = run(record.clone(), &course);
+            let after = value(&read);
+            let last = [2, 3, 4].map(|n| {
+                let at = format!("2027-01-01T{clock}.00{n}Z");
+                let mut entry = serde_json::json!({ "name": name, "at": at });
+                entry["verdict"] = "refused".into();
+                entry["reason"] = reason.into();
+                if let Some(version) = version {
+                    entry["version"] = version.into();
+                }
+                entry
+            });
+            // The stranger's five push out the refused answer that stood, one of the others'.
+            let stood = match name {
+                "noor" => Vec::new(),
+                _ => answers(&before, "refused"),
+            };
+            let listed = [stood, Vec::from(last)].concat();
+            assert_eq!(answers(&after, "refused"), listed, "{name} behind {stage}");
+            assert_eq!(after["refused"], counts, "{name} behind {stage}");
+            assert_eq!(rest(&after), rest(&before), "{name} behind {stage}");
+            let (kept, counted) = (answers(&after, "counted"), answers(&before, "counted"));
+            assert_eq!(kept, counted, "{name} behind {stage}");
+            let open = record::open(&record);
+            assert_eq!(record::open(&read), open, "{name} behind {stage}");
+            let fifth = at(second * 1000 + 4);
+            assert_eq!(read.last_moment(), fifth, "{name} behind {stage}");
+        }
+    }
 }
 
 /// Group 5: the record of the stated count of 50 moves. The request is a text at the reader's
