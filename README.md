@@ -1383,7 +1383,9 @@ the millisecond, the time of the task that took it:
 
 **What the allocation carries out.** The allocation's worker starts each item that stands open and
 hands its end back to the record; it starts and stops no session. At most 1,000 moves and layings,
-a working value, run at once; a further one starts as one of them ends. By supplying limits a factory
+a working value, run at once; a further one starts as one of them ends. One task starts at most 1 MiB
+of their names and paths, a working value too, moves ahead of layings and its first item whatever its
+size, and its next task starts more. By supplying limits a factory
 delegates the moves of the keys that they name: with no entry for a key no move of it is started, and
 one on its way as the entry goes is not recalled.
 

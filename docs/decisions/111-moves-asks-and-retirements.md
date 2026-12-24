@@ -27,7 +27,9 @@ tried as its lead retires is cancelled, and the retirement is laid once the ask 
 ask appears behind it.
 
 At most 1,000 items run at once, half of the 2,000 pending activities past which the pinned server
-fails a workflow task at every try; the record names the others again at each end. A run's first
+fails a workflow task at every try; the record names the others again at each end. One task begins at
+most 1 MiB of their names and paths, moves ahead of layings, since the server takes no message above
+4 MiB and ends a run whose completion it refuses for its size; the next task begins more. A run's first
 task reads the record at its own time, with its events, ahead of any start, so a carried move whose
 limits or whose duty has gone since the turn is not sent.
 
