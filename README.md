@@ -50,8 +50,9 @@ from the repository's root,
 starts the stack of the checks, registers the namespace `default` and serves until a TERM, a HUP
 or an interrupt of its terminal, which stops and removes the stack however it was started; a
 command started with `&` from a script takes no INT, as `request` in the script below takes none,
-so such a script stops it with a TERM. Its one line on the standard output names the server and the
-namespace to a second shell; with `FACTORY_RUNTIME_PORT_BASE` unset it reads
+so such a script stops it with a TERM. A further namespace of that stack is registered by the call
+that "Operating a worker" gives in its item 7. Its one line on the standard output names the server
+and the namespace to a second shell; with `FACTORY_RUNTIME_PORT_BASE` unset it reads
 
     export TEMPORAL_ADDRESS=127.0.0.1:17231 TEMPORAL_NAMESPACE=default
 
@@ -62,6 +63,7 @@ them:
 
     set -e
     id=dashboard-update-1
+    export FACTORY_RUNTIME_COMMIT="$(git rev-parse --verify HEAD)"
     cargo build
     export PATH="$PWD/target/debug:$PATH"
     demo=$(mktemp -d)
@@ -1448,12 +1450,18 @@ the new version fences and what a result says.
    effect in that worker's first task on it. A worker that is killed loses the outcome of the
    scripts it ran, which run on with no bound: the open application ends `unknown`, and no
    application starts behind it ahead of a read of the target. The worker started again runs in
-   the directory and with the commands of the worker it takes the place of.
+   the directory and with the commands of the worker it takes the place of. Commands that do not start
+   in that directory fail each update whose answer counts, inside seconds and for good.
 3. **The server's restart.** A worker that waits polls again by itself and needs no restart. An
    application that ends while the server is away is lost to it, as at a kill, where its report comes
    behind the engine's end of the attempt, and a `request` that waits can end at status 3 with the
    outcome not known. `record`, which that line names, ends at status 3 as well until the server
-   listens again.
+   listens again. A worker stopped while the server is away does not end: its drain waits for the
+   server to end its polls, and behind the server's return for as long as a poll stands. A kill ends
+   it, and loses the outcome of a script that runs, which `ps --ppid <the worker's process id>` shows,
+   and of one that ended while the server was away, whose report the worker sends again for about ten
+   seconds, its client library's default, and that list does not show; an open laying or reply loses
+   that attempt alone, which the engine tries again, a laying inside the deadline that bounds it.
 4. **Several workers of one namespace.** Any of them takes any task of any update, so each is
    started with the same two commands, in a directory where they name the same scripts, and with the
    same holders file, and reaches the requests'
@@ -1464,11 +1472,36 @@ the new version fences and what a result says.
    there for the two paths that the worker adds to each.
 5. **Another build.** `factory-runtime --version`, the worker's line at its start and the build id
    at the engine name the build: the version, and behind a `+` the commit where the build was
-   given one. The runtime promises to replay an update's history only on the build that wrote it,
+   given one.
+   The commit is given by the variable `FACTORY_RUNTIME_COMMIT` in the environment of its
+   `cargo build`, as the script of "The example's run" sets it. A build made with the variable unset
+   or empty reads as the version alone in all three places; v0.1.0 has no `--version` and writes no
+   line at its start. Nothing that the engine shows tells two builds that read alike apart, so give
+   each build that is to run beside another its commit.
+   The runtime promises to replay an update's history only on the build that wrote it,
    and the build id keeps no update to one build: the engine hands a task to whichever worker
-   polls. So start no request, wait until the engine shows no open update (item 7), stop every worker
-   of the namespace, and then start the other build's. `record` and `export` of an ended update
+   polls. So start no request from any client of the namespace, and wait until `updates` lists none
+   and the engine shows no open update (item 7). Both lists trail a start, so an empty one is no
+   proof: look up each id that was sent, also one whose start the server did not confirm, and go on
+   once each has ended. Then stop every worker of the namespace, keep each from being started again,
+   and start the other build's once the process of each has ended (item 2); "The order of a move" in
+   [docs/UPGRADING.md](docs/UPGRADING.md) gives each step. The namespace's
+   allocation stays open across the change, and the other build's workers serve it where that build
+   holds one ("The allocation"), but for the two cases that "Two builds serve one queue" there names:
+   a run on a queue that they do not poll, as the duties' queue of the earlier name, and a run that a
+   turn carried, where that build has no turn. `record` and `export` of an ended update
    replay its history as well: take the ones you need ahead of that stop.
+
+   A worker ends at the first read, by `record` or `export`, of a workflow run that its build cannot
+   create, on a queue it polls, once that workflow run's first task has completed: a workflow of a
+   type that the build does not hold. On the updates' queue it ends at status 1 with the line
+   `the worker stopped: workflow activation processing failed`, and a supervisor that starts it again
+   meets the next such read; on the allocation's queue it says that it serves the allocation no
+   longer, and serves its duties on. A `transfer` to such a workflow run does not end the worker: by
+   its pinned client library the worker fails that workflow task and polls on, and where no outcome
+   comes in 15 seconds the command ends at status 3 with its line that says so. In a run against the
+   pinned server it ended with that line, and the server's history held the failed task and its next
+   try.
 6. **Ending an update.** An update ends by its reply, and no command withdraws it. A deadline settles
    the result, and the update stays open while its reply cannot be written.
    A termination that a client of the server sends ends it at once with no reply. A cancel request is
@@ -1478,11 +1511,36 @@ the new version fences and what a result says.
    status 3, also beside a result of its own id, where its wait sees an end with no reply.
 7. **The engine's own view.** An update is the workflow of type `TargetUpdate` whose id is the
    request's, on the task queue `factory-runtime-target-update`; a worker's identity there is
-   `<process id>@<host name>`, and its build id is the one above. The engine ends an update with
-   no reply in four ways: terminated, cancelled, which only a worker of an earlier build does behind
-   a cancel request, timed out, and failed, where its reply's attempts
+   `<process id>@<host name>`, and its build id is the one above. A namespace's allocation is one more
+   workflow, of type `Allocation` under the id `factory-runtime.allocation`, on the queue
+   `factory-runtime-allocation`, which the same worker polls; it never ends by itself and is no
+   update, so `updates` does not list it. The engine ends an update with
+   no reply in four ways: terminated; cancelled, which only a worker of an earlier build does behind
+   a cancel request; timed out, the end of an update whose start set a timeout, which `request` sets
+   for none; and failed, where its reply's attempts
    failed or the workflow refused the request's file. These names stand outside the contract (its
    part 7).
+
+   The engine alone holds an update's waits, its retries and its recovery. The runtime's one
+   command that asks the engine alone is `updates`; for the rest an installation uses its server's own
+   tools. On the stack of `./check.sh stack` the engine answers over HTTP two ports above the server's
+   address, under `/api/v1/namespaces/<namespace>`, which `...` stands for here:
+   - one update with its `status`: `GET .../workflows/<id>`;
+   - its history, in pages: `GET .../workflows/<id>/history`, and where an answer holds a
+     `nextPageToken`, the same call with that parameter gives the next page;
+   - the workflows that run, the allocation among them: `GET .../workflows` with the `query`
+     `ExecutionStatus="Running"`; this list trails a start, so look up one update by its id, with the
+     first call here;
+   - the workers that polled one part of the updates' queue, each with its identity, its last poll and
+     its build id: `GET .../task-queues/factory-runtime-target-update`;
+   - a termination and a cancel request, which end an update as item 6 has it and each answer `{}`:
+     `POST .../workflows/<id>/terminate` and `POST .../workflows/<id>/cancel`;
+   - a further namespace, by its name and a retention, as `check.sh` registers `default`:
+     `POST /api/v1/namespaces` with
+     `{"namespace":"<name>","workflowExecutionRetentionPeriod":"86400s"}`.
+
+   An update that ended by its reply reads `WORKFLOW_EXECUTION_STATUS_COMPLETED` whatever its result
+   says, and an open one `WORKFLOW_EXECUTION_STATUS_RUNNING`.
 8. **An update that stopped.** An update that began under a build ahead of the change of issue 236
    can stop for good: each later workflow task of it fails, the engine tries it again without end,
    and the update stays running past both of its deadlines. A worker of this build meets such an
@@ -1840,7 +1898,9 @@ needs the programs of the last two of the prerequisites below, `mkfifo` and `set
 - holds that an ended update or an unknown id left;
 - a checkpoint exported at each safe pause and refused over the running application;
 - fifty open updates and six closed ones read by `updates`, beside the namespace's allocation,
-  with a worker and with every worker killed.
+  with a worker and with every worker killed;
+- the engine's own view by each call that item 7 of "Operating a worker" names; a plain test holds
+  that item's calls, and each word of it that the case sends or reads, to the ones this case runs.
 
 The cases of the authority version:
 
@@ -1901,7 +1961,12 @@ script's line `id=` completes and leaves the tree's example as shipped, a run wh
 case ends behind the assignment ends above status 0, a run that the case sends a TERM behind the
 assignment ends at status 1, and a
 run whose worker ends ahead of the assignment ends above status 0; behind each run the worker
-and `request` have ended. One case more runs alone behind them, since it stops the stack's
+and `request` have ended. That case's tree is no repository: there the script's `git` prints its
+refusal on the standard error, `FACTORY_RUNTIME_COMMIT` is empty, and the script goes on, since the
+line that sets the variable does not end it. The case holds that the script's `cargo build` is given
+the variable exported and empty. The case's `cargo` builds nothing; by the code, the
+function `version` of `src/main.rs`, a build made with that variable empty names its version alone.
+One case more runs alone behind them, since it stops the stack's
 database once a made applier has started and starts it again 18 seconds later, a working value,
 while the applier changes the target and ends: the target is read, and the update completes
 with the change once. It shows one outage of the database at one moment, on one host, with the
@@ -1983,7 +2048,9 @@ uses:
   did); one of the same commit, machine and compiler is kept.
 - `FACTORY_RUNTIME_REPLAY_BASE`: the commit of the earlier build, default HEAD's merge base with
   `refs/remotes/origin/main` where it is not HEAD, else `HEAD^1`; empty reads as unset. A value
-  that names no commit fails the command.
+  that names no commit fails the command. With a command given in the place of the ignored tests
+  there is no default: the earlier build is made where the variable names its commit, and the
+  command gets its program. The word `stack` and `./bench.sh` make none.
 
 The platforms: Linux on arm64 or amd64; no run of the checks stands on amd64, as the notes and
 [docs/VERSIONS.md](docs/VERSIONS.md) have it.
