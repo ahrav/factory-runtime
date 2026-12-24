@@ -138,7 +138,7 @@ round can leave ended updates out.
 | 0 | `start` | the update completed |
 | 0 | `deliver` | each instruction that was due was delivered, or none was due, or the update has ended |
 | 0 | `bring` | the server took each answer that was found, or none was found, or the update has ended |
-| 1 | `start` | the runtime's `request` ended above 0: it refused the request or did not start it, or the update failed |
+| 1 | `start` | the runtime's `request` ended above 0: it refused the request or did not start it; the update failed or ended with no result; or the word of the start or of the end was lost while the update runs on |
 | 1 | `bring` | the runtime's `answer` ended above 0, or the bound ended it, TERM at 30 seconds and KILL 5 seconds behind it (`ANSWER_SECONDS` and `KILL_SECONDS` at the script's head) |
 | 2 | all | the words are not those of a command above |
 | 3 | all but `version` | the adapter refused: the `PATH` (part 5), the profile, the binary (part 2), the paths (part 7), an `<id>` that is no name, or a file of its own that it could not write |
@@ -173,11 +173,17 @@ keeps one stream loses the other's lines.
 
 **A start that started nothing.** Equal bytes of `request.json` count as written, so `start` with
 the same words over the same files calls the runtime again, which starts the update where none was
-started, as where no server answered, and refuses it at status 1 where one was. A request that the
+started and refuses it at status 1 where one was. A request that the
 runtime's reader refused started nothing, but `request.json` stays, so a corrected `start` under
 that `<id>` ends at status 3. The factory takes another id, or first removes `<work>/<id>/` where
-the runtime's line at status 1 named the request file and a field. A directory under `<work>` with a
-request and no result is thus an open update or a start that started nothing, so a factory takes the
+the runtime's line at status 1 named the request file and a field. Any other status 1 of `start` is
+no proof that the server took nothing, so the factory keeps that id in its rounds and starts the
+duty under no other id until the end of that update is known.
+
+A directory under `<work>` with a request and no result is thus an open update, a start that started
+nothing, or an update that ended with no result, as by a termination at the engine. The adapter
+takes the last for open, so a `bring` with an answer to send ends at status 1 at each call; the
+factory reads such an id at the engine and retires it. So a factory takes the
 ids of a round from its own record of each `start`, with its status and its lines.
 
 **The factory's schedule.** An instruction waits for the next `deliver`, and an answer for the next
