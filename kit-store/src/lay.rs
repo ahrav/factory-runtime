@@ -392,6 +392,20 @@ fn changes(dir: &Path, files: &BTreeMap<String, Entry>) -> BTreeMap<String, Opti
         .collect()
 }
 
+/// Whether PATH is a directory that holds no file at any depth.
+fn vacant(path: &Path) -> bool {
+    path.symlink_metadata().is_ok_and(|kind| kind.is_dir())
+        && fs::read_dir(path).is_ok_and(|mut all| all.all(|e| e.is_ok_and(|e| vacant(&e.path()))))
+}
+
+/// Removes a vacant directory. A file that has arrived in it since stays, and is the error.
+fn clear(path: &Path) -> Res<()> {
+    for entry in fs::read_dir(path).at(path.display())? {
+        clear(&entry.at(path.display())?.path())?;
+    }
+    fs::remove_dir(path).at(path.display())
+}
+
 // Whether TO is the file as it was BEFORE the campaign's change that NOW holds.
 fn back(before: Option<&Entry>, to: Option<&Entry>, now: Option<&Entry>) -> bool {
     let text = |entry: Option<&Entry>| entry.map(|e| e.0.clone());
@@ -433,6 +447,8 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
         real_parent(dir, path, false)?;
         let now = seen(dir, path);
         let stands = dir.join(path).symlink_metadata().is_ok();
+        // A directory without a file is what an earlier release left, and a file can take its place.
+        let stands = stands && !(to.is_some() && vacant(&dir.join(path)));
         if now.as_ref() == to && (to.is_some() || !stands) {
             continue;
         }
@@ -531,6 +547,9 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
             }
             match step.to {
                 Some(_) => {
+                    if vacant(&full) {
+                        clear(&full)?;
+                    }
                     fs::rename(stage_of(dir, &step.path, digest), &full).at(full.display())?
                 }
                 None => files::remove(&full)?,

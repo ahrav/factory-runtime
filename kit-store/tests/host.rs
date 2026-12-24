@@ -2370,3 +2370,27 @@ fn the_self_test_takes_no_directory_that_stands() {
     assert!(test("fresh").status.success());
     assert!(!host.dir.join("fresh").exists());
 }
+
+#[test]
+fn a_file_takes_the_place_of_a_directory_that_an_earlier_release_left_empty() {
+    let whole = Whole::new();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.ship(&[
+        lead,
+        tick,
+        ("config/deep/default", "1"),
+        ("mine/default", "1"),
+    ]);
+    whole.host.pass();
+    whole.ship(&[lead, tick]);
+    whole.host.pass();
+    fs::write(whole.at("mine/notes"), "the campaign's").unwrap();
+    whole.ship(&[lead, tick, ("mine", "2")]);
+    let said = whole.host.pass();
+    assert!(said.contains("both changed mine"), "{said}");
+    assert_eq!(whole.read("mine/notes"), "the campaign's");
+    whole.ship(&[lead, tick, ("config", "2")]);
+    let said = whole.host.pass();
+    assert!(said.contains("camp holds release 4"), "{said}");
+    assert_eq!(whole.read("config"), "2");
+}
