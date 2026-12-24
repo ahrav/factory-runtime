@@ -295,6 +295,13 @@ From the present build to the next one:
    and for one update that `updates` no longer lists, the read is the engine's own view (README,
    "Operating a worker", item 7).
 
+   `updates` finds work and proves no drain. A run of it with no last line is no whole look, and a
+   count of 0 says that the engine's list showed no open update of that build's type; the list can
+   miss a start of the last moments. So ahead of step 3's stop the factory accounts for each start
+   that any client sent, one with no answer among them, by its id at the engine, and keeps the
+   workers of the present build while one is open or unaccounted for. Step 3 looks once more behind
+   the stop.
+
 3. Ahead of this stop the factory takes each read-out of a closed duty that it needs under the
    present build, by `record`, which writes the record of each update that a worker of that build
    replays. `export`, where that build has it, which v0.1.0 has not, writes the same record with its
