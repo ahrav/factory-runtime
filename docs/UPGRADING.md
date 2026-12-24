@@ -269,22 +269,35 @@ queue's name: the first task behind the stop went to v0.1.0's queue,
 `factory-runtime-dashboard-update`, where the case looks for the head's. So neither crossing is
 judged there. The rehearsal ends each way at its step 5, where the transfer of one build, sent for an
 update of the other, has no outcome in 15 seconds; and at its step 12 the head's `record` of the duty
-that v0.1.0 closed gets no answer in as long. The whole of `./check.sh` over that pair ends at
-status 101 as well, and at this tree three further cases fail there, two of them by the same break. The
-case that crosses a replay
-rule (`tests/stack/joined_tasks.rs`) fails there ahead of its transfer, from the head to v0.1.0 at
-its wait for the application behind the owner's answer, since the worker of v0.1.0 polls another
-queue and takes no task of the update. The case of two duties that the earlier build closed at the
-assignment
-(`rehearsal::a_duty_closed_behind_a_failed_laying_or_resolution_reads_out_with_that_end_under_the_head`)
-fails at the head's `record` of the first of them, which gets no answer from a worker of the head.
-The third, the replay's second case
-(`replay::an_update_behind_a_failed_install_ends_under_the_other_build`), fails by two causes. The
-three runs that hold v0.1.0 end with no result in time. The two that v0.1.0 starts end ahead of the
-stop, where the case waits for one failed install in the history: v0.1.0 gives an install to the
-engine with three attempts (`ACTIVITY_ATTEMPTS` of its `src/workflow/mod.rs`), so an install that
-fails once and then passes leaves no failed end there. That is no break of the names. The one that
-the head starts ends behind the stop, where v0.1.0's worker polls the other queue, by the names.
+that v0.1.0 closed gets no answer in as long.
+
+The whole of `./check.sh` over that pair ends at status 101 as well. A case of its stack that has
+one of the two builds take up what the other started or closed fails by the same break of the names.
+A case that needs an allocation of the earlier build ends at its bound, ahead of any crossing, since
+v0.1.0 holds no allocation. Beside the replay's case and the rehearsal's, these failed where the
+command was run, at c03865d02758a719405e4e2dd115df2e661ed267, and a later tree can hold others:
+
+- `joined_tasks::limit_an_update_keeps_the_replay_rule_of_the_build_that_began_it`, which crosses a
+  replay rule, by the names. It runs both ways at once and ends by whichever wait fails first, each
+  ahead of its transfer. From the head to v0.1.0 that is its wait for the application behind the
+  owner's answer, since the worker of v0.1.0 polls another queue and takes no task of the update.
+  From v0.1.0 to the head it is its wait for the owner's instruction, since the head's `request`
+  starts the update on a queue that the worker of v0.1.0 does not poll.
+- `rehearsal::a_duty_closed_behind_a_failed_laying_or_resolution_reads_out_with_that_end_under_the_head`,
+  the case of two duties that the earlier build closed at the assignment, by the names: at the head's
+  `record` of the first of them, which gets no answer from a worker of the head.
+- `replay::an_update_behind_a_failed_install_ends_under_the_other_build`, the replay's second case,
+  by two causes. The three runs that hold v0.1.0 end with no result in time. The two that v0.1.0
+  starts end ahead of the stop, where the case waits for one failed install in the history: v0.1.0
+  gives an install to the engine with three attempts (`ACTIVITY_ATTEMPTS` of its
+  `src/workflow/mod.rs`), so an install that fails once and then passes leaves no failed end there.
+  That is no break of the names. The one that the head starts ends behind the stop, where v0.1.0's
+  worker polls the other queue, by the names.
+- `turn::a_run_carried_back_waits_whole_and_is_served_again`, the case of an allocation carried back,
+  by the want of an allocation: at its bound in its control run, which a worker of the earlier build
+  serves alone, ahead of any crossing. The worker of v0.1.0 polls no queue of an allocation and takes
+  no task of that run. That is no break of the names, and it is read from the two builds' code and
+  from where the case stopped.
 
 The stage as it stands does not run one kind of crossing: an update that one
 of the two builds moved over an open application or an open verification and that the other then
