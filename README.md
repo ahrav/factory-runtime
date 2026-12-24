@@ -719,7 +719,8 @@ activity's end acknowledged it to the worker; that the engine's history holds th
 the file is reachable behind a loss of power under that model. Each end an activity reports stands
 behind the syncs of what it asserts, ahead of the activity's return: a stage's evidence, then each
 directory from its attempt's up to the result's; each directory from `assignments` up, by the walk
-below, then the laid instruction and its directory; the result and its directory. The command
+below, then the laid instruction and its directory, and behind them, where the laying writes one, the
+former holder's notice and its directory; the result and its directory. The command
 of an install or of an application starts behind syncs as well: its attempt's `instruction.md`, then
 each directory from the attempt's up, by the same walk; a verification's command starts behind
 none. Each take of the hold on the result's path, by a laying, an application and a reply, makes
@@ -760,11 +761,14 @@ other that fails fails its attempt with an error that names the path, but
 for one in an application's take, which is ridden out as above while the attempt allows it; that
 failure names no file as its end; it can leave its file visible, with its durability
 unconfirmed, and a later sync of the same file or directory that returns 0, by an equal retry, a
-stage's next making or attempt or, for a directory, a further try of that take, is taken as kept by
-the model, though Linux does not promise it; that further try relies on it for no line of its own. A
+stage's next making or attempt or, for a directory, a further try of that take or of a notice, is
+taken as kept by the model, though Linux does not promise it; that further try relies on it for no
+line of its own. A
 further attempt comes by the rules above: a stage's is a new entry of the record in a new
 attempt's directory, and an instruction's or the result's is a further try of the same write,
-the equal retry where the file stands and a fresh one where it does not. A reply is tried
+the equal retry where the file stands and a fresh one where it does not; a notice's is a further
+try of its whole laying, which syncs the notice's directory again where the notice stands. A reply
+is tried
 again while a sync of its result fails, so a result that stands with its sync unconfirmed leaves
 the update open until a try settles it; a reply that ends at once, at an entry other than its
 own equal result at the path, ends the update with no result of its own, and `request` says what

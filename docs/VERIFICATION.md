@@ -125,6 +125,8 @@ cannot pass for one that holds. The case fails on the tree ahead of the ordered 
 - No rule reads an attempt's `instruction.md`. That it stands with its bytes ahead of a change of
   the target is held by the order of the calls alone, in the unit tests of
   `src/workflow/activities/order.rs`.
+- No rule reads a former holder's notice, and the case moves no duty: `published` asks for an
+  instruction's bytes to the record's end, which a notice in its place would break.
 - At most one chosen change, with the changes that made the directories on its path, is turned
   away from an end, the two changes of a rename inside one directory counting as one; a state
   that needs two such choices is not built.
