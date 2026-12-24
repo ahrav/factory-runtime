@@ -7,11 +7,28 @@ The workflow uses the deployment queue. The workers of updates keep their own qu
 
 ## What a campaign provides once
 
-Use one store per Temporal namespace. Every deployment worker polling that queue
-must see the same store, including the same locks and absolute paths, and run
-the same trusted verifier. A host with its own cache and subscriptions uses its
-own namespace. This version relies on the publisher to transfer the artifact to
-each store and retry a failed delivery. There is no cross-host file service here.
+Each deployment queue serves one physical store. Every worker polling it must
+see the same files, locks and absolute paths and run the same trusted verifier.
+The publisher transfers the release to each store and retries a failed delivery.
+A queue carries notices only.
+
+With one store, omit the optional final argument as in the examples below.
+This preserves the original queue and workflow IDs. For multiple stores in one
+namespace, give each additional store a distinct, stable name. It takes the
+same characters and length as a campaign name. Pass that name to all three
+commands. For example, the worker runs separately from the two publisher calls.
+
+```sh
+factory-runtime kit worker "$ROOT" "$VERIFY" east
+factory-runtime kit notify sample editor east
+factory-runtime kit deliver "$ROOT" "$TREE" "$FILE" east
+```
+
+Each name has its own queue and workflow IDs, even for identical campaign and
+kit names. The name identifies the worker's store and cannot check that the
+publisher used the same directory. Never point a name at a different store
+while its subscriptions exist. Changing a name starts a separate workflow.
+Keep an existing unnamed store on the default queue.
 
 Give the service account a real private directory on a filesystem with atomic
 rename, file locks and directory sync. The account and adapters are trusted.
@@ -99,7 +116,7 @@ it. If a campaign requires additional checks, its prior
 generation must still be well formed. Only the replacement must pass the
 new policy before new jobs start.
 
-`kit notify CAMPAIGN KIT` starts or wakes a subscriber's workflow. Every
+`kit notify CAMPAIGN KIT [STORE]` starts or wakes a subscriber's workflow. Every
 started workflow checks again after 30 seconds even without a notice. A check
 that fails moves the next one apart, up to 8 minutes, and a notice starts it at
 once. A check with nothing to do reads the records and hashes no tree. Workflow

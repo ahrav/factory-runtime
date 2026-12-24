@@ -1,4 +1,4 @@
-//! One workflow per campaign and kit. A notice asks for another inspection. The
+//! One workflow per store, campaign and kit. A notice asks for another inspection. The
 //! adapter reads the latest desired generation and the actual selection on each pass.
 
 use std::path::PathBuf;
@@ -19,37 +19,89 @@ use temporalio_sdk::{
 
 use super::{activities::tokio, ACTIVITY_TIMEOUT};
 use crate::deployment::{reconcile, Observation, Subscription};
+use crate::update::check_id;
 
-/// Only workers configured with a deployment adapter poll this queue.
+/// The original queue for a namespace with a single store.
 pub const DEPLOYMENT_QUEUE: &str = "factory-runtime-deployment";
 const SCAN: Duration = Duration::from_secs(30);
 // The worker replays the history on every task. Continue between attempts.
 const HISTORY_LIMIT: u32 = 512;
 
-fn workflow_id(key: &Subscription) -> String {
-    // Subscription::validate excludes dots from both names.
-    format!("factory-runtime.deployment.{}.{}", key.campaign, key.kit)
+/// A stable name for one physical store in a namespace. The default preserves
+/// the original queue, workflow IDs and worker build ID.
+#[derive(Debug, Default, Eq, PartialEq)]
+pub struct DeploymentStore(Option<String>);
+
+impl DeploymentStore {
+    pub fn named(id: &str) -> Result<Self, &'static str> {
+        if id.len() > 96 || check_id("store", id).is_err() {
+            return Err(
+                "expected a store ID of 1 to 96 ASCII letters, digits, underscores or hyphens",
+            );
+        }
+        Ok(Self(Some(id.to_owned())))
+    }
+
+    pub fn task_queue(&self) -> String {
+        match &self.0 {
+            Some(id) => format!("{DEPLOYMENT_QUEUE}-{id}"),
+            None => DEPLOYMENT_QUEUE.to_owned(),
+        }
+    }
+
+    pub fn build_id(&self, version: String) -> String {
+        match &self.0 {
+            Some(_) => format!("{}.{version}", self.task_queue()),
+            None => version,
+        }
+    }
+
+    fn workflow_id(&self, key: &Subscription) -> String {
+        // Dots are forbidden in all three names.
+        let prefix = self
+            .0
+            .as_ref()
+            .map_or_else(String::new, |id| format!("{id}."));
+        format!(
+            "factory-runtime.deployment.{prefix}{}.{}",
+            key.campaign, key.kit
+        )
+    }
+
+    // Validate every run, including a continuation, against its inherited queue.
+    fn for_task(queue: &str, workflow_id: &str, key: &Subscription) -> Option<Self> {
+        let store = match queue.strip_prefix(DEPLOYMENT_QUEUE)? {
+            "" => Self::default(),
+            suffix => Self::named(suffix.strip_prefix('-')?).ok()?,
+        };
+        (key.validate().is_ok() && workflow_id == store.workflow_id(key)).then_some(store)
+    }
+
+    /// Start this store's subscription or wake its current run.
+    pub async fn notify(&self, client: &Client, key: Subscription) -> Result<(), &'static str> {
+        key.validate()
+            .map_err(|_| "invalid deployment subscription")?;
+        let options = WorkflowStartOptions::new(self.task_queue(), self.workflow_id(&key)).build();
+        client
+            .signal_with_start_workflow(
+                ReconcileDeployment::run,
+                key,
+                ReconcileDeployment::wake,
+                (),
+                options,
+            )
+            .await
+            .map(|_| ())
+            .map_err(|error| match error {
+                WorkflowStartError::Rpc(status) => status.code().description(),
+                _ => "could not notify the deployment workflow",
+            })
+    }
 }
 
-/// Start the subscription or wake its current run. Success means Temporal took the notice.
+/// Start the default subscription or wake its current run. Success means Temporal took the notice.
 pub async fn notify(client: &Client, key: Subscription) -> Result<(), &'static str> {
-    key.validate()
-        .map_err(|_| "invalid deployment subscription")?;
-    let options = WorkflowStartOptions::new(DEPLOYMENT_QUEUE, workflow_id(&key)).build();
-    client
-        .signal_with_start_workflow(
-            ReconcileDeployment::run,
-            key,
-            ReconcileDeployment::wake,
-            (),
-            options,
-        )
-        .await
-        .map(|_| ())
-        .map_err(|error| match error {
-            WorkflowStartError::Rpc(status) => status.code().description(),
-            _ => "could not notify the deployment workflow",
-        })
+    DeploymentStore::default().notify(client, key).await
 }
 
 // An interrupted exercise that passed on this pass can leave a newer release waiting.
@@ -92,7 +144,7 @@ impl ReconcileDeployment {
 
     #[run]
     pub async fn run(ctx: &mut WorkflowContext<Self>, key: Subscription) -> WorkflowResult<()> {
-        if key.validate().is_err() || ctx.workflow_id() != workflow_id(&key) {
+        if DeploymentStore::for_task(ctx.task_queue(), ctx.workflow_id(), &key).is_none() {
             return Err(
                 ApplicationFailure::non_retryable("invalid deployment subscription").into(),
             );
@@ -107,6 +159,7 @@ impl ReconcileDeployment {
             // notice received while the adapter was inspecting or changing the selection.
             ctx.state_mut(|state| state.dirty = false);
             let close = ActivityCloseTimeouts::ScheduleToClose(ACTIVITY_TIMEOUT);
+            // Both the activity and continue-as-new inherit this run's task queue.
             let options = ActivityOptions::with_close_timeouts(close)
                 .retry_policy(RetryPolicy::builder().maximum_attempts(1).build())
                 .cancellation_token(token.clone())
@@ -146,11 +199,20 @@ impl ReconcileDeployment {
 pub struct DeploymentActivities {
     root: PathBuf,
     verify: PathBuf,
+    store: DeploymentStore,
 }
 
 impl DeploymentActivities {
     pub fn new(root: PathBuf, verify: PathBuf) -> Self {
-        Self { root, verify }
+        Self::for_store(root, verify, DeploymentStore::default())
+    }
+
+    pub fn for_store(root: PathBuf, verify: PathBuf, store: DeploymentStore) -> Self {
+        Self {
+            root,
+            verify,
+            store,
+        }
     }
 }
 
@@ -159,9 +221,16 @@ impl DeploymentActivities {
     #[activity]
     pub fn inspect(
         self: Arc<Self>,
-        _ctx: ActivityContext,
+        ctx: ActivityContext,
         key: Subscription,
     ) -> Result<Observation, ActivityError> {
+        let task = ctx.info();
+        let id = task.workflow_id.as_deref().unwrap_or_default();
+        if DeploymentStore::for_task(&task.task_queue, id, &key).as_ref() != Some(&self.store) {
+            return Err(ActivityError::application(
+                ApplicationFailure::non_retryable("invalid deployment route"),
+            ));
+        }
         reconcile(&self.root, &self.verify, &key).map_err(|error| {
             let message = format!("deployment inspection failed ({})", error.kind());
             ActivityError::application(ApplicationFailure::new(message))
@@ -217,9 +286,45 @@ mod tests {
                 kit: kit.into(),
             };
             key.validate().unwrap();
-            workflow_id(&key)
+            DeploymentStore::default().workflow_id(&key)
         };
         assert_eq!(id("a-b", "c"), "factory-runtime.deployment.a-b.c");
         assert_ne!(id("a-b", "c"), id("a", "b-c"));
+    }
+
+    #[test]
+    fn only_the_matching_store_accepts_a_subscription() {
+        let default = DeploymentStore::default();
+        let east = DeploymentStore::named("a-b").unwrap();
+        let west = DeploymentStore::named("a").unwrap();
+        let key = Subscription {
+            campaign: "sample".into(),
+            kit: "editor".into(),
+        };
+        assert_eq!(default.task_queue(), "factory-runtime-deployment");
+        assert_eq!(default.build_id("v1".into()), "v1");
+        assert_eq!(east.task_queue(), "factory-runtime-deployment-a-b");
+        assert_eq!(
+            east.workflow_id(&key),
+            "factory-runtime.deployment.a-b.sample.editor"
+        );
+        let stores = [&default, &east, &west];
+        for worker in stores {
+            for target in stores {
+                let route = DeploymentStore::for_task(
+                    &worker.task_queue(),
+                    &target.workflow_id(&key),
+                    &key,
+                );
+                assert_eq!(route.as_ref(), (worker == target).then_some(worker));
+                if worker != target {
+                    assert_ne!(worker.build_id("v1".into()), target.build_id("v1".into()));
+                }
+            }
+        }
+        for id in ["", "a.b", "a/b", "ä", &"x".repeat(97)] {
+            assert!(DeploymentStore::named(id).is_err());
+        }
+        assert!(DeploymentStore::named(&"x".repeat(96)).is_ok());
     }
 }

@@ -6,9 +6,7 @@ use super::{
 use factory_runtime::deployment::{self, Observation, Subscription};
 use factory_runtime::lines;
 use factory_runtime::update::shown;
-use factory_runtime::workflow::{
-    self, DeploymentActivities, ReconcileDeployment, DEPLOYMENT_QUEUE,
-};
+use factory_runtime::workflow::{DeploymentActivities, DeploymentStore, ReconcileDeployment};
 use futures::{stream, StreamExt};
 use std::io;
 use std::path::Path;
@@ -17,10 +15,10 @@ use temporalio_common::worker::WorkerDeploymentOptions;
 use temporalio_sdk::{Runtime, Worker, WorkerOptions};
 
 const USAGE: &str = "usage:
-  factory-runtime kit worker ROOT VERIFY
-  factory-runtime kit notify CAMPAIGN KIT
+  factory-runtime kit worker ROOT VERIFY [STORE]
+  factory-runtime kit notify CAMPAIGN KIT [STORE]
   factory-runtime kit digest TREE
-  factory-runtime kit deliver ROOT TREE FILE
+  factory-runtime kit deliver ROOT TREE FILE [STORE]
   factory-runtime kit publish ROOT CAMPAIGN KIT FILE
   factory-runtime kit reconcile ROOT VERIFY CAMPAIGN KIT
   factory-runtime kit inspect ROOT CAMPAIGN KIT
@@ -29,6 +27,8 @@ const USAGE: &str = "usage:
   factory-runtime kit pin ROOT CAMPAIGN KIT
   factory-runtime kit resolve ROOT CAMPAIGN KIT
 Use absolute paths for the trusted directory ROOT and verifier VERIFY.
+For multiple stores in one namespace use a distinct, stable STORE for each.
+Use the same STORE on worker, notify and deliver. Omit it for the original shared queue.
 Deliver seals TREE, publishes FILE to every local subscriber and notifies their workers.
 Publish records the approved description in FILE for one subscriber. Notify wakes its worker.
 Reconcile and inspect print a JSON observation. Reconcile exits nonzero until the observation is ready.
@@ -56,19 +56,27 @@ fn observation(result: io::Result<Observation>, require_ready: bool) -> Result<E
 }
 
 pub(super) fn run(args: &[&str]) -> Result<ExitCode, String> {
+    // Validate before deliver seals a tree or writes any desired records.
+    let (args, store) = match args {
+        ["worker" | "notify", _, _, id] | ["deliver", _, _, _, id] => {
+            (&args[..args.len() - 1], DeploymentStore::named(id)?)
+        }
+        _ => (args, DeploymentStore::default()),
+    };
     match args {
         ["--help" | "-h" | "help"] => say(io::stdout(), USAGE),
         ["worker", root, verify] => {
             let (root, verify) = (Path::new(root), Path::new(verify));
             deployment::validate_worker(root, verify).map_err(fault)?;
-            return serve(worker(root, verify));
+            return serve(worker(root, verify, store));
         }
         ["notify", campaign, kit] => {
             let key = subscription(campaign, kit);
             key.validate().map_err(fault)?;
             return serve(async {
                 let (_, client) = connect().await?;
-                workflow::notify(&client, key)
+                store
+                    .notify(&client, key)
                     .await
                     .map_err(|e| format!("kit notify: {e}"))?;
                 Ok(ExitCode::SUCCESS)
@@ -81,7 +89,7 @@ pub(super) fn run(args: &[&str]) -> Result<ExitCode, String> {
         ["deliver", root, tree, file] => {
             let results = deployment::distribute(Path::new(root), Path::new(tree), Path::new(file))
                 .map_err(fault)?;
-            return serve(wake_subscribers(results));
+            return serve(wake_subscribers(results, store));
         }
         ["publish", root, campaign, kit, file] => {
             deployment::publish(
@@ -147,6 +155,7 @@ fn status(root: &Path) -> Result<ExitCode, String> {
 
 async fn wake_subscribers(
     results: Vec<(Subscription, io::Result<()>)>,
+    store: DeploymentStore,
 ) -> Result<ExitCode, String> {
     // The desired files are durable before any signal. Retrying the same
     // publication also repairs a lost first signal to a new subscription.
@@ -167,7 +176,7 @@ async fn wake_subscribers(
     let (_, client) = connect().await?;
     let mut notices = stream::iter(published)
         .map(|key| async {
-            let result = workflow::notify(&client, key.clone()).await;
+            let result = store.notify(&client, key.clone()).await;
             (key, result)
         })
         .buffer_unordered(24);
@@ -179,24 +188,27 @@ async fn wake_subscribers(
     Ok(ExitCode::from(u8::from(failed)))
 }
 
-async fn worker(root: &Path, verify: &Path) -> Result<ExitCode, String> {
+async fn worker(root: &Path, verify: &Path, store: DeploymentStore) -> Result<ExitCode, String> {
     let (target, client, stop) = worker_connection().await?;
     let runtime = Runtime::from_current_tokio(Default::default())
         .map_err(|e| format!("no worker runtime: {e}"))?;
-    let options = WorkerOptions::new(DEPLOYMENT_QUEUE)
+    let queue = store.task_queue();
+    let build_id = store.build_id(version(COMMIT));
+    let options = WorkerOptions::new(queue.clone())
         .register_workflow::<ReconcileDeployment>()
         .map_err(|e| format!("the deployment workflow did not register: {e}"))?
-        .register_activities(DeploymentActivities::new(
+        .register_activities(DeploymentActivities::for_store(
             root.to_owned(),
             verify.to_owned(),
+            store,
         ))
-        .deployment_options(WorkerDeploymentOptions::from_build_id(version(COMMIT)))
+        .deployment_options(WorkerDeploymentOptions::from_build_id(build_id))
         .max_cached_workflows(0_usize)
         .build();
     let worker =
         Worker::new(&runtime, client, options).map_err(|e| format!("no kit worker: {e}"))?;
     lines::say(&format!(
-        "the kit worker serves {DEPLOYMENT_QUEUE} in namespace {} at {}",
+        "the kit worker serves {queue} in namespace {} at {}",
         target.namespace, target.address
     ));
     lines::written(LINE_WAIT);

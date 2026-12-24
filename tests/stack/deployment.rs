@@ -1,13 +1,14 @@
 //! Kit adoption on the server: the subscription's workflow, its worker and the commands that
-//! deliver and read back. Each case has a store and a namespace of its own. The verifier notes
+//! deliver and read back. Each case has a namespace of its own. The verifier notes
 //! the generation of each exercise in `calls` and waits while `hold-<generation>` stands beside
 //! it, so a case decides what happens during an exercise.
 
 use super::*;
 use factory_runtime::deployment::{bundle, pin, status, Observation, Subscription};
 use factory_runtime::update::rfc3339;
-use factory_runtime::workflow::notify;
+use factory_runtime::workflow::{notify, DeploymentStore};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::rc::Rc;
 
 const VERIFY: &str = r#"#!/bin/sh
 set -eu
@@ -19,7 +20,8 @@ jq '{subscription, generation, loaded: (.tree | split("/") | last), passed: .che
 "#;
 
 struct Store {
-    case: Case,
+    case: Rc<Case>,
+    name: Option<&'static str>,
     root: PathBuf,
     key: Subscription,
 }
@@ -27,11 +29,18 @@ struct Store {
 impl Store {
     async fn new(id: &str) -> Store {
         let case = Case::without_worker(Some(&request(id, 300, 600)), None).await;
-        let home = case
+        Self::open(Rc::new(case), None)
+    }
+
+    fn open(case: Rc<Case>, name: Option<&'static str>) -> Store {
+        let mut home = case
             .dir
             .path()
             .canonicalize()
             .expect("the case's directory");
+        if let Some(name) = name {
+            home.push(name);
+        }
         let root = home.join("store");
         let subscription = root.join("subscriptions/sample/editor");
         fs::DirBuilder::new()
@@ -48,14 +57,24 @@ impl Store {
             campaign: "sample".into(),
             kit: "editor".into(),
         };
-        Store { case, root, key }
+        Store {
+            case,
+            name,
+            root,
+            key,
+        }
+    }
+
+    fn start(&self, label: &str, args: &[&str]) -> Process {
+        let mut args = args.to_vec();
+        args.extend(self.name);
+        self.case.start(label, &args)
     }
 
     fn worker(&self, name: &str) -> Process {
         let verify = self.root.with_file_name("verify");
         let paths = [&self.root, &verify].map(|path| path.to_str().expect("a UTF-8 path"));
-        self.case
-            .start(name, &["kit", "worker", paths[0], paths[1]])
+        self.start(name, &["kit", "worker", paths[0], paths[1]])
     }
 
     async fn deliver(&self, generation: u64, until: Instant) {
@@ -73,7 +92,7 @@ impl Store {
         fs::write(&file, release.to_string()).expect("write the release");
         let paths = [&self.root, &tree, &file].map(|path| path.to_str().expect("a UTF-8 path"));
         let args = ["kit", "deliver", paths[0], paths[1], paths[2]];
-        let ended = self.case.start("deliver", &args).wait(until).await;
+        let ended = self.start("deliver", &args).wait(until).await;
         assert!(ended.success(), "deliver: {}", self.case.log("deliver"));
     }
 
@@ -82,7 +101,7 @@ impl Store {
     }
 
     fn calls(&self) -> Vec<String> {
-        let calls = fs::read_to_string(self.case.path("calls")).unwrap_or_default();
+        let calls = fs::read_to_string(self.root.with_file_name("calls")).unwrap_or_default();
         calls.lines().map(str::to_owned).collect()
     }
 
@@ -191,20 +210,72 @@ async fn a_worker_killed_inside_an_exercise_leaves_the_update_to_the_next_one() 
 async fn a_long_subscription_turns_its_history_and_takes_the_next_release() {
     let store = Store::new("kit-turn").await;
     let _worker = store.worker("kit-worker");
+    turn(
+        &store,
+        "factory-runtime.deployment.sample.editor",
+        "factory-runtime-deployment",
+    )
+    .await;
+}
+
+/// Two stores can serve the same campaign and kit alongside an existing unscoped
+/// subscription. A shared workflow ID loses one wake. A shared queue lets a worker
+/// inspect the wrong store, including after a history turns.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn independent_stores_keep_their_subscription_in_one_namespace() {
+    let original = Store::new("kit-stores").await;
+    let east = Store::open(Rc::clone(&original.case), Some("east"));
+    let west = Store::open(Rc::clone(&original.case), Some("west"));
+    let _original = original.worker("original-worker");
+    let _west = west.worker("west-worker");
+    let mut sent = east.start("notify", &["kit", "notify", "sample", "editor"]);
+    assert!(sent.wait(seconds(15)).await.success());
+    let east_id = "factory-runtime.deployment.east.sample.editor";
+    let east_queue = "factory-runtime-deployment-east";
+    let handle = east
+        .case
+        .client
+        .get_workflow_handle::<TargetUpdate>(east_id);
+    let route = handle
+        .describe(WorkflowDescribeOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(route.task_queue(), east_queue);
+    original.deliver(3, seconds(20)).await;
+    west.deliver(4, seconds(20)).await;
+    original.exercised(3, seconds(20)).await;
+    west.exercised(4, seconds(20)).await;
+    let _east = east.worker("kit-worker");
+    turn(&east, east_id, east_queue).await;
+    assert_eq!(original.calls(), ["3"]);
+    assert_eq!(west.calls(), ["4"]);
+}
+
+async fn turn(store: &Store, id: &str, queue: &str) {
     store.deliver(1, seconds(20)).await;
     store.exercised(1, seconds(20)).await;
     let client = &store.case.client;
-    let id = "factory-runtime.deployment.sample.editor";
     let handle = client.get_workflow_handle::<TargetUpdate>(id);
     let run = || async {
         let told = handle.describe(WorkflowDescribeOptions::default()).await;
-        told.expect("describe the subscription").run_id().to_owned()
+        let told = told.expect("describe the subscription");
+        assert_eq!(told.task_queue(), queue);
+        told.run_id().to_owned()
     };
     let first = run().await;
     let until = seconds(90);
     while run().await == first {
         assert!(Instant::now() < until, "the history did not turn in time");
-        let sent = notify(client, store.key.clone()).await;
+        let sent = match store.name {
+            Some(id) => {
+                DeploymentStore::named(id)
+                    .unwrap()
+                    .notify(client, store.key.clone())
+                    .await
+            }
+            None => notify(client, store.key.clone()).await,
+        };
         sent.expect("notify the subscription");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }

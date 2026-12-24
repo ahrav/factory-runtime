@@ -78,7 +78,9 @@ pub use allocation::{
     read_allocation, send_change, Allocation, Change, Standing, Unsent, ALLOCATION_ID,
     ALLOCATION_QUEUE,
 };
-pub use deployment::{notify, DeploymentActivities, ReconcileDeployment, DEPLOYMENT_QUEUE};
+pub use deployment::{
+    notify, DeploymentActivities, DeploymentStore, ReconcileDeployment, DEPLOYMENT_QUEUE,
+};
 pub use room::{door, moves, room};
 
 use std::error::Error;

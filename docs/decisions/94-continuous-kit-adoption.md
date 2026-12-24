@@ -29,3 +29,12 @@ the kit at once, though each still holds a release that passed.
 or a handoff of a resident service needs its own tested adapter before it
 can adopt that kind of change. Measurements that show the shared store or
 queue misses the deployment budget would require revisiting that boundary.
+
+## 2026-12-24. Keep each store's work on its own queue
+
+A store may share a namespace with other stores. Its stable name identifies
+the queue and scopes the workflow ID. A common queue lets a worker without
+the release take the task. A common workflow ID lets a notification wake
+another store's subscription. The default route keeps both identifiers for
+existing histories. Local installation and the update workflow do not depend
+on the name.
