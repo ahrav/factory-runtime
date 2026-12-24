@@ -136,7 +136,7 @@ fn carried(first: Option<HistoryEvent>) -> Result<RequestFile, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::update::record::Record;
+    use crate::update::record::{self, Event, Record};
     use crate::update::Request as UpdateRequest;
     use futures::future::BoxFuture;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -200,11 +200,13 @@ mod tests {
 
     /// The first event of a resumed duty's run, the object with the one field `record`, gives the
     /// file of the request that the record carries, byte for byte the file written here by hand,
+    /// also where the record counts four refused answers beside the last three;
     /// and a record that does not read in is refused by what it lacks, a read-out that leaves its
     /// oldest entries out among them, as the start refuses it. Rejects a read-back that
     /// takes a start from a request's file alone, under which every activity of a resumed duty
-    /// fails, and one that reads a record's `version` and `request` alone, which gives the request of
-    /// a record that the start refuses.
+    /// fails, one whose reader of a record knows no counts, under which those of a duty with such
+    /// answers fail, and one that reads a record's `version` and `request` alone, which gives the
+    /// request of a record that the start refuses.
     #[test]
     fn a_resumed_dutys_first_event_gives_the_file_that_its_record_carries() {
         let text = r#"{\"version\": 0, \"id\": \"an-id\", \"scope\": \"reports\", \"responsibility\": \"board\", \"target\": \"board\", \"change\": \"Add a row\", \"owner\": \"ada\", \"successor\": \"lin\", \"duty_deadline_seconds\": 5, \"deadline_seconds\": 30, \"result\": \"result.json\"}\n"#;
@@ -213,10 +215,18 @@ mod tests {
         let accepted = Record::accept(request.expect("the request reads"), UNIX_EPOCH);
         let accepted = accepted.expect("the acceptance reads");
         let resumed = |record: String| serde_json::json!({ "record": record }).to_string();
-        let whole = resumed(accepted.read_out());
-        let read = carried(start(&[("json/plain", &whole)])).expect("the record reads in");
-        let written = serde_json::to_string(&read).expect("the file encodes");
-        assert_eq!(written, file);
+        let stranger = Event::Answer {
+            name: Ok("noor".to_owned()),
+            authority: None,
+        };
+        let at = UNIX_EPOCH + Duration::from_secs(1);
+        let counted = record::task(accepted.clone(), vec![stranger; 4], at).read_out();
+        assert!(counted.contains(r#""others": 4"#), "{counted}");
+        for whole in [accepted.read_out(), counted].map(resumed) {
+            let read = carried(start(&[("json/plain", &whole)])).expect("the record reads in");
+            let written = serde_json::to_string(&read).expect("the file encodes");
+            assert_eq!(written, file);
+        }
         let refused = carried(start(&[("json/plain", r#"{"record":"{}"}"#)]));
         let lacks = "the start's payload: field `version`: missing";
         assert_eq!(refused.expect_err("no record"), lacks);
