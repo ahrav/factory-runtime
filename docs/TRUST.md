@@ -55,8 +55,9 @@ need. What a command prints stays in the attempt's directory.
 
 The clock of the host that serves the engine is slewed and never stepped while an update is open.
 A request's and a duty's deadlines count by the engine's time, read at a workflow task, so a step
-of that clock moves them, and it moves the heartbeat's timeout of an install, an application or a
-read: a forward step of a few seconds can end an attempt whose command heartbeats each second. A
+of that clock moves them, and it moves the heartbeat's timeout of an install, an application, a
+read, a reply or the laying of an instruction: a forward step of a few seconds can end an attempt
+whose command heartbeats each second. A
 step of it moves neither an attempt's latest start, which the worker counts on its monotonic
 clock from the hand-over of the attempt's work to its thread, over the lesser of two lengths, the
 attempt's heartbeat timeout, where it has one, and the time that the engine allowed the attempt,
