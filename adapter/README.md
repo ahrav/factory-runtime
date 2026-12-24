@@ -122,7 +122,8 @@ that `start` sends outside the range, or with a fraction, at status 1, and `requ
 
 **What stands ahead of a command.** The profile and the binary stand ahead of every command but
 `version`, and the table and the holders' file ahead of `start`, which alone reads them; `deliver`
-and `bring` read the request and the receipts. The target stands too, though no command of the
+and `bring` read the request and the receipts, and the files that stand laid under
+`<work>/<id>/run/assignments/`. The target stands too, though no command of the
 adapter asks whether it does: an update over a missing one is started, delivered and answered ahead
 of its failure (part 9).
 `start` makes `work` and what lies under it. The factory makes `places` and in it each holder's
@@ -293,12 +294,14 @@ for a third holder is not delivered.
 Once a higher number stands, an answer to a lower one for the same id counts no more.
 
 **The time.** The release's instruction names no deadline, and nothing else that comes to a place
-does. The owner's answer counts only where the worker reads it ahead of the duty's deadline, which
+does. The owner's answer to its first instruction counts only where the worker reads it ahead of the
+duty's deadline, which
 the factory's profile sets in seconds from the moment the server accepts the request (part 3); the
 waits of the factory's schedule come off that time (part 4). Behind that deadline a duty with no
 answer that counted goes to the successor, whose answer counts only where the worker reads it ahead
 of the request's deadline, and at that deadline an update that nobody answered fails. A delivered
-instruction stays in its place as it came, and nothing else comes there, so a place shows the same
+instruction stays in its place as it came, and nothing but a further instruction comes there, so a
+place shows the same
 files for a duty that waits for its answer, for one that went on and for an update that has ended.
 
 **The answer** is a file `<id>.<n>.answer` beside it. It holds, as text, the line that ends the
@@ -311,10 +314,14 @@ instruction by its words, less the four blanks, so the holder types the names of
 For the instruction `week-7.1.md`, in the holder's place:
 
     sed -n 's/^    \(factory-runtime answer .*\)/\1/p' ./week-7.1.md >./week-7.1.tmp &&
-        mv -T ./week-7.1.tmp ./week-7.1.answer
+        [ "$(wc -l <./week-7.1.tmp)" -eq 1 ] && chmod a+r ./week-7.1.tmp &&
+        mv -T ./week-7.1.tmp ./week-7.1.answer || { echo 'no answer file was written' >&2; false; }
 
-Each name stands behind `./`, since an id can begin with `-` (part 3), and a program takes a name
-that begins so for an option.
+The command writes the answer file only where the instruction gave one such line, and ends above
+status 0 with its line where it gave none or several: an answer that stands is then left as it is.
+It does not tell whether that line is this holder's, which `bring` does. The file is made readable
+to every user, as the instruction is. Each name stands behind `./`, since an id can begin with `-`
+(part 3), and a program takes a name that begins so for an option.
 
 The holder makes no change. A brought answer means that the server took it; it takes the duty only
 where the runtime counts it while its holder holds the duty, and the worker's applier makes the
@@ -322,7 +329,7 @@ change behind an answer that counted.
 
 **What is passed over.** `bring` reads the one name `<id>.<n>.answer`, only for a version whose
 receipt of delivery stands and none of an answer brought. A file under another name, as
-`week-7.answer`, `week-7.1.md.answer`, `Week-7.1.Answer` or `week-7.1.tmp`, and a line written into
+`week-7.answer`, `week-7.1.md.answer` or `week-7.1.tmp`, and a line written into
 the instruction itself are not read and get no line: for `bring` no answer stands then, and a run
 with nothing else to do ends at status 0. It passes over an entry at the one name at every
 call, at status 4 by the table of part 4, with a line that names the file and the cause:
@@ -340,7 +347,9 @@ An answer to an instruction that went stale is brought where its instruction was
 the update is open the server takes it at status 0, and it counts for nothing. The line of `bring`
 says so where a higher version stood laid for the request when the run began (part 4). In every
 other case the line reads as any other answer's, as where the duty had moved and nothing of the new
-version was laid yet, and the update's record tells that the answer was refused (part 7).
+version was laid yet. That the server took an answer is no verdict on it: the update's record tells
+whether an answer was refused, read with the care that part 7 names, and the result of an update
+that has ended names whose answer counted and no answer that was refused.
 
 **What the holder does not learn.** Nothing but instructions comes to a place. That an answer was
 passed over, or was taken and counted for nothing, reaches a holder only by a way of the factory's
@@ -406,7 +415,12 @@ instruction nobody answers goes to the successor at its deadline, and the update
 The two commands that it does not call stand at the release outside its contract (part 7 there).
 `transfer` hands a duty to the name that its caller gives, under the next authority version.
 `record`, as `factory-runtime record --request <id> --out <file>`, writes an update's record as a
-worker of the namespace returns it, with each answer the update read and whether it counted. A
+worker of the namespace returns it, with each answer the update read and whether it counted. At
+the release `v0.1.0` a read of the record that waits for a worker, as where none serves, and is
+under way when an answer or a deadline's timer reaches the update makes the next worker judge them
+at an earlier task's time (the release's notes, item 122). So a factory reads the record of an
+open update only once a serving worker has taken a task of that update since the worker's start; a
+read of the record of an update that has ended needs no such care. A
 factory that asks only how an update ended needs neither: it reads the result, or the engine where
 an update ended with none (part 4).
 
@@ -490,12 +504,14 @@ until it prints `brought the answer`. `start` then prints the runtime's line of 
 status 0 where the update completed, and `<work>/<id>/run/result.json` holds the outcome.
 
 The made-up factory's profile gives the owner's answer 60 seconds from the moment the server accepts
-the request, and the update 120 (part 3), so a reader at a keyboard first writes a larger pair into
-its copy of the profile. Behind the 60 seconds the duty has gone to `lin`. `bring` still brings the
-answer of `ada` at status 0, with the line that says that it counts for nothing once the
-instruction of `lin` stands laid; the next `deliver` carries that instruction to the place of
-`lin`; and with no answer of hers `start` prints `request <id>: failed at assignment`, with the
-result's path, at the 120 seconds and ends at status 1.
+the request, and the update 120 (`duty_deadline_seconds` and `deadline_seconds`, part 3). `start`
+writes the pair into the request once, so a reader at a keyboard writes a larger pair into its copy
+of the profile ahead of `start`. With the pair as it stands, a worker's task behind the 60 seconds
+hands the duty to `lin`. `bring` still brings an answer of `ada` at status 0, with the line that
+says that it counts for nothing once the instruction of `lin` stands laid; the next `deliver`
+carries that instruction to the place of `lin`; and with no answer of hers the update fails behind
+the 120 seconds, and `start` prints `request <id>: failed at assignment`, with the result's path,
+and ends at status 1.
 
 ## 11. The limits
 

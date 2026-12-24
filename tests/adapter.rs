@@ -794,7 +794,6 @@ fn two_deliveries_at_once_leave_one_whole_copy() {
         whole();
         assert_eq!(shop.names("places/ada"), ["report-7.1.md"]);
 
-        fs::remove_file(shop.path("places/ada/report-7.1.md")).expect("the copy goes");
         fs::remove_file(shop.path("work/report-7/delivered/ada.1")).expect("it stood");
         let killed = format!(
             "PATH='{}' setsid -w {deliver} >\"$at/second\" 2>&1",
@@ -1175,7 +1174,63 @@ fn an_answer_behind_the_notice_of_a_former_holder_is_brought_as_one_that_counts_
         let brought =
             "workshop.sh: brought the answer of lin to the request report-7 under authority 3\n";
         assert_eq!(shop.bring(), (0, brought.to_owned(), String::new()));
+        assert_eq!(shop.calls(), line.replacen("factory-runtime ", "", 1));
         assert_eq!(shop.receipts("brought"), ["ada.1", "lin.3"]);
+    });
+}
+
+/// The command that part 6 of the adapter's document gives a holder, as the document holds it, for
+/// the shop's instruction.
+fn documented_command() -> String {
+    let text = fs::read_to_string(tree().join("adapter/README.md")).expect("the document");
+    let from = text
+        .find("    sed -n 's/^    ")
+        .expect("the command of part 6");
+    let command = text[from..]
+        .split("\n\n")
+        .next()
+        .expect("the command's lines");
+    command.replace("week-7.1", "report-7.1")
+}
+
+/// The document's command, run in the holder's place, writes from the delivered instruction the
+/// answer file that `bring` takes, readable to every user under a closed umask. From a copy that
+/// gives no answer line, or two, it ends above 0 with a line and leaves the answer that stands as
+/// it is. By hand: the file is the answer line and one line feed. Rejects a command that renames
+/// whatever `sed` printed over a standing answer at status 0, and one whose answer file a closed
+/// umask keeps from the adapter's user.
+#[test]
+fn the_documents_command_writes_the_holders_answer_or_leaves_the_one_that_stands() {
+    under_each_shell(|shop| {
+        shop.started();
+        assert_eq!(shop.deliver().0, 0);
+        let run = || {
+            let command = format!("umask 077\n{}", documented_command());
+            let mut holder = Command::new(shop.shell.0);
+            holder.args(shop.shell.1).args(["-c", &command]);
+            holder.current_dir(shop.path("places/ada"));
+            holder.output().expect("the holder's shell runs")
+        };
+        let done = run();
+        assert!(done.status.success(), "{done:?}");
+        let answer = "places/ada/report-7.1.answer";
+        assert_eq!(shop.read(answer), LINE);
+        let mode = fs::metadata(shop.path(answer)).expect("the answer").mode();
+        assert_eq!(mode & 0o444, 0o444);
+        let none = instruction("ada", 1).replace("    factory-runtime", "factory-runtime");
+        let two = format!(
+            "{}    factory-runtime answer --as lin\n",
+            instruction("ada", 1)
+        );
+        for copy in [none, two] {
+            shop.write("places/ada/report-7.1.md", &copy);
+            let failed = run();
+            assert!(!failed.status.success(), "{copy}");
+            assert_eq!(failed.stderr, b"no answer file was written\n", "{copy}");
+            assert_eq!(shop.read(answer), LINE, "{copy}");
+        }
+        assert_eq!(shop.bring().0, 0);
+        assert_eq!(shop.calls(), CALL);
     });
 }
 

@@ -352,9 +352,10 @@ deliver() { # <profile> <id>
 bring() { # <profile> <id>
     open_request "$1" "$2"
     mkdir -p -- "$home/brought" || refuse "$home/brought cannot be written"
-    # Read once, ahead of every call: the runtime counts no answer under a lower version than one
-    # that stood laid when the answer was sent, and the line of such an answer says so. A laid file
-    # that states no one authority stops no answer, and each line then reads as any other's.
+    # Read once, ahead of every call of `answer`: the laid versions only rise, so the runtime counts
+    # no answer under a lower version than one that stood laid at this read, and the line of such
+    # an answer says so. A laid file that states no one authority stops no answer, since the
+    # answer can still count, and each line of the run then reads as any other's.
     highest_laid || highest=0
     for receipt in "$home/delivered/"*; do
         [ -e "$receipt" ] || continue
