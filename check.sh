@@ -848,9 +848,18 @@ server_ended() {
     server_pid=
     fail_log $((server_status ? server_status : 1)) "$scratch/server.log" "the server ended"
 }
+# http_held holds an answer on the HTTP port to the server's own process, as server_listens holds
+# the frontend's port: where the server runs and holds no listener there, the answer was another
+# process's, which the registration of step 10 would reach, and the command ends at once.
+http_held() {
+    server_listens "$STACK_FRONTEND_HTTP_PORT" && return
+    running "$server_pid" "$server_pid_start" || server_ended
+    fail_log 1 "$scratch/server.log" \
+        "the port $STACK_FRONTEND_HTTP_PORT answers, and the server holds no listener on it"
+}
 # A probe that succeeds behind the deadline ends as a frontend that did not serve.
 deadline=$(($(now_hundredths) + FRONTEND_WAIT_SECONDS * 100))
-until server_listens "$STACK_FRONTEND_PORT" && frontend_serves &&
+until server_listens "$STACK_FRONTEND_PORT" && frontend_serves && http_held &&
     [ "$(now_hundredths)" -lt "$deadline" ]; do
     running "$server_pid" "$server_pid_start" || server_ended
     [ "$(now_hundredths)" -lt "$deadline" ] ||

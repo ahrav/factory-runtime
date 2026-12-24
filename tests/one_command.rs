@@ -415,7 +415,9 @@ esac
 /// listens on the frontend's two ports and answers each HTTP request. Under `cargo test` the
 /// ports are unset and it returns at once. The registration is the one POST: the case
 /// `namespace` refuses it, `redirect` redirects it, and in `ended` the server ends behind it. In
-/// `late` it opens its ports 0.6 s late and answers each request 1.6 s late.
+/// `late` it opens its ports 0.6 s late and answers each request 1.6 s late. In `second` it holds
+/// the frontend's port alone and starts this test once more as `second-http`: a process of its
+/// own that holds the HTTP port and answers each request until the server's end closes its input.
 #[test]
 fn stand_in_server() {
     let port = |name| std::env::var(name).ok().and_then(|port| port.parse().ok());
@@ -433,7 +435,20 @@ fn stand_in_server() {
     };
     late(600);
     let listen = |port: u16| TcpListener::bind(("127.0.0.1", port)).expect("a free port");
-    let _frontend = listen(grpc);
+    let _frontend = (case != "second-http").then(|| listen(grpc));
+    if case == "second" {
+        let mut second = Command::new(std::env::current_exe().expect("this binary"));
+        second.args(["--exact", "stand_in_server"]);
+        second.env("STAND_IN_CASE", "second-http");
+        second.stdin(Stdio::piped());
+        let _input = second.spawn().expect("a second process");
+        return std::thread::sleep(Duration::from_secs(600));
+    } else if case == "second-http" {
+        std::thread::spawn(|| {
+            let _ = std::io::stdin().read(&mut [0]);
+            std::process::exit(0)
+        });
+    }
     for stream in listen(http).incoming() {
         let mut stream = stream.expect("a connection");
         let mut request = [0; 1024];
@@ -2023,6 +2038,28 @@ fn the_word_stack_ends_above_0_where_a_step_fails_and_leaves_nothing() {
         assert!(!run.calls.contains("cargo "), "{case}: {}", run.calls);
         left_nothing(case, &run, 1);
     }
+}
+
+/// The command holds the frontend's HTTP port to its own server, as it holds the frontend's port.
+/// The server's stand-in holds the frontend's port alone, and a second process holds the HTTP
+/// port and answers each request with 200. By hand: the command ends at 1 on the line that names
+/// the port, at the world's base plus 3, with 0 bytes on its standard output and 0 registrations.
+/// Rejects a wait that asks the HTTP port by curl alone, under which the command registers the
+/// namespace at the other process and prints the line for another shell, and one that waits
+/// out its deadline behind such an answer.
+#[test]
+fn the_word_stack_ends_at_once_where_another_process_answers_on_the_http_port() {
+    let world = world("second");
+    let command = world.start("second", false, &["stack"]);
+    let run = world.end(command);
+    assert_eq!(run.status.code(), Some(1), "{}", run.output);
+    let port = run.base + 3;
+    let line = format!("the port {port} answers, and the server holds no listener on it");
+    ends_with_line("second", &run, &line);
+    assert_eq!(run.stdout, "", "{}", run.output);
+    let registered = run.calls.contains("/api/v1/namespaces");
+    assert!(!registered, "{}", run.calls);
+    left_nothing("second", &run, 1);
 }
 
 // The cases of the repairs of issue 24's rows. Each expects the observable failure that its
