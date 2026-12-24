@@ -260,7 +260,8 @@ the one compared against and the 2 compared against last before it; an older one
 build once no other comparison runs, and a later comparison against it lays and builds it again.
 The path of the cache directory holds no quote, no backslash and no control character, or the
 comparison is refused. A revision with no workload
-is refused by name. The two arms run by turns on one stack, and the arm that goes first changes
+is refused by name, and so is one that tracks a path at `target`, where the base arm's build
+stands. The two arms run by turns on one stack, and the arm that goes first changes
 from pair to pair. Each arm runs on its own revision's harness, and one line of JSON for each
 run is all that passes between them: the workload's identifier, the scenario with its
 parameters, the counts and each figure by name. Arms are compared only where the identifier,

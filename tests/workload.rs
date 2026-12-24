@@ -4292,6 +4292,43 @@ fn bench_sh_refuses_a_revision_that_holds_the_path_of_the_mark() {
     );
 }
 
+/// `./bench.sh --against` refuses a revision whose tree holds the path `target`, as a directory
+/// with a file or as a link: the base arm's build stands at that path, so the comparison of the
+/// tree with its commit leaves the path out, and a link there would lead the build out of the
+/// tree. By hand: each refusal names the revision and the path, nothing is built, nothing
+/// stands under `bench/` of the cache, and the link's target holds no entry. Rejects a script
+/// that lays such a tree and then says that it does not stand as its commit holds it, which it
+/// does.
+#[test]
+fn bench_sh_refuses_a_revision_that_holds_the_path_of_its_build() {
+    let bench = Bench::new(ARCHIVING);
+    let (at, trees) = (&bench.at, bench.at.join("cache/bench"));
+    let build = at.join("source/target");
+    fs::create_dir_all(&build).expect("the commits' tree");
+    fs::write(at.join("source/Cargo.toml"), "").expect("a file of the tree");
+    fs::write(build.join("keep"), "a file of the commit\n").expect("a file at the build's path");
+    fs::create_dir(at.join("outside")).expect("a directory outside the tree");
+    for digit in [1u32, 2] {
+        if digit == 2 {
+            fs::remove_dir_all(&build).expect("the directory at the build's path goes");
+            std::os::unix::fs::symlink(at.join("outside"), &build).expect("a link out");
+        }
+        let commit = digit.to_string().repeat(40);
+        let (status, errors, calls) =
+            bench.run(&["--against", &format!("v{digit}"), "--runs", "1"]);
+        let refusal = format!(
+            "bench.sh: the revision v{digit} ({commit}) holds the path target, where its build \
+             stands\n"
+        );
+        assert_eq!((status, errors), (Some(1), refusal), "against v{digit}");
+        assert!(!calls.contains("built in"), "against v{digit}: {calls}");
+        let standing: Vec<_> = fs::read_dir(&trees).expect("the trees").collect();
+        assert!(standing.is_empty(), "against v{digit}: {standing:?}");
+    }
+    let through = fs::read_dir(at.join("outside")).expect("the link's target");
+    assert_eq!(through.count(), 0, "an entry was made through the link");
+}
+
 /// `./bench.sh --against` reads the listing of `bench/` by whole names. A directory there whose
 /// name holds a line break ahead of `0 ` and the 40 hex digits of v1's commit, as a listing by
 /// lines reads a tree of v1 used at the epoch's start, is no commit's and stays, and the trees of

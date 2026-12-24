@@ -3,7 +3,8 @@
 # stack that ./check.sh starts, by `cargo bench --locked --bench workload` with the arguments,
 # and prints its report. With --against it lays the commit REVISION resolves to under
 # bench/<commit>/ of the cache directory of ./check.sh, once, builds that tree's own workload
-# there, and the program runs the two arms by turns. A revision with no workload is refused.
+# there, and the program runs the two arms by turns. A revision with no workload is refused, and
+# one that tracks a path at target, where that build stands.
 # The trees of TREES_KEPT base arms stay there with their builds, the ones used last. A tree
 # stands under its commit's name only whole and as its commit holds it: it is laid aside, marked
 # and moved into place, and it goes by a move aside ahead of its removal; one with no mark, or one
@@ -154,6 +155,10 @@ if [ "${1:-}" = --against ]; then
         # A path of the revision's own where the mark goes would be overwritten, or followed.
         [ ! -e "$partial/$MARK" ] && [ ! -L "$partial/$MARK" ] ||
             fail "the revision $revision ($commit) holds the path $MARK"
+        # A path of the revision's own where the base arm's build goes is left out of the tree's
+        # names in the comparison, as the build is, and a link there would lead the build elsewhere.
+        [ ! -e "$partial/target" ] && [ ! -L "$partial/target" ] ||
+            fail "the revision $revision ($commit) holds the path target, where its build stands"
         printf '%s\n' "$commit" >"$partial/$MARK"
         # An earlier revision's run, which takes no lock, may have laid the tree first; its tree
         # stands, where it is one.
