@@ -2087,13 +2087,27 @@ async fn in_turn<Q: Future, S: Future>(
 }
 
 /// The read-out `text` that a worker returned, held to the workflow's `READ_OUT_CAP` by its size,
-/// as a worker of an earlier build does not hold it, with the request it carries.
+/// as a worker of an earlier build does not hold it, with the request it carries, which is that of
+/// `id` by [`of_id`].
 fn checked(id: &str, text: String) -> Result<(String, Request), String> {
     let text = workflow::capped(text)
         .map_err(|refused| format!("no record of request {id}: {refused}; {REFUSED_ALIKE}"))?;
     let request = factory_runtime::update::record::request_of(&text)
         .map_err(|e| format!("the record of request {id} carries no request that reads: {e}"))?;
+    of_id(id, &request, "record")?;
     Ok((text, request))
+}
+
+/// Refuses a record that came for the request `id` and carries `request` of another id, with the
+/// line that no `kind` of file or set was written.
+fn of_id(id: &str, request: &Request, kind: &str) -> Result<(), String> {
+    if request.id() == id {
+        return Ok(());
+    }
+    Err(format!(
+        "the record that came for request {id} is that of request {}; no {kind} was written",
+        request.id()
+    ))
 }
 
 /// Says `line`, where there is one, behind `factory-runtime: ` on standard error, and ends at
@@ -2334,14 +2348,12 @@ async fn record_text(client: &Client, id: &str) -> Result<String, String> {
 }
 
 /// The read-out `text` that a worker returned for the request `id`, refused where the request it
-/// carries is of another id. A text that carries none that reads is the export's to refuse.
+/// carries is of another id by [`of_id`]. A text that carries none that reads is the export's to
+/// refuse.
 fn asked(id: &str, text: String) -> Result<String, String> {
     match factory_runtime::update::record::request_of(&text) {
-        Ok(request) if request.id() != id => Err(format!(
-            "the record that came for request {id} is that of request {}; no set was written",
-            request.id()
-        )),
-        _ => Ok(text),
+        Ok(request) => of_id(id, &request, "set").map(|()| text),
+        Err(_) => Ok(text),
     }
 }
 
@@ -5282,6 +5294,24 @@ mod tests {
         let line = "the record that came for request a is that of request b; no set was written";
         assert_eq!(refused, (Err(line.to_owned()), 2));
         assert_eq!(exported, (Ok(()), 3));
+    }
+
+    /// The read-out that came for request `a` and carries request `b` is refused by `record`'s look
+    /// at it, which stands ahead of each write to `--out` or standard output, with both ids; asked
+    /// for `b`, the same bytes are handed on. Rejects a read that hands on any record that carries
+    /// a request, and a file judged by the paths of `b` at status 0.
+    #[test]
+    fn a_record_refuses_the_record_of_another_request() {
+        let text = r#"{"version": 0, "id": "b", "scope": "s", "responsibility": "b", "target": "t",
+            "change": "c", "owner": "ada", "successor": "lin", "duty_deadline_seconds": 5,
+            "deadline_seconds": 30, "result": "r.json"}"#;
+        let request = serde_json::json!({ "path": "/updates/b.json", "text": text });
+        let read_out = serde_json::json!({ "request": request }).to_string();
+        let [refused, handed] =
+            ["a", "b"].map(|id| checked(id, read_out.clone()).map(|(text, _)| text));
+        let line = "the record that came for request a is that of request b; no record was written";
+        assert_eq!(refused, Err(line.to_owned()));
+        assert_eq!(handed, Ok(read_out));
     }
 
     /// A writer that refuses its writes, or its flush alone, as a pipe whose reader has closed.

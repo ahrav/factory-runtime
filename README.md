@@ -1018,6 +1018,8 @@ status 3 behind the engine's question below, and says that a running worker retu
 where the update refused its request's file, as an update started under another id than the
 request's does, it ends at status 1 behind that question with the line `no record of request
 <id>: <the refusal>; the same command again is refused alike`; in each case it writes nothing.
+Where the record that came is of another request than `--request`, it ends at status 1 with both ids
+named, and writes nothing.
 Behind the query, whatever it gave, it asks the engine once, within
 a bound of 15 seconds of its own, how the update stands, so that a word of an open update holds
 for the record that came, and the command waits up to 30 seconds in all: where the engine ended it with no reply, terminated, cancelled, timed out
