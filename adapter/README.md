@@ -299,7 +299,9 @@ name, `deliver` and `bring` do nothing for the id and need none of them.
 The profile, the binary, the table, the holders' file and the work directory are the factory's own,
 trusted as [docs/TRUST.md](../docs/TRUST.md) states for the directories a request names. A holder's
 place is another party's directory, of which the adapter trusts a plain file's bytes alone: it
-follows no link there and replaces nothing that stands. The shell cannot read the kind of a file it
+opens nothing there through a link, for a read or for a write, and replaces nothing that stands. Its
+tests of a name's kind and its change into a place look up what a link names before they refuse it,
+and such a lookup waits as long as its file system does. The shell cannot read the kind of a file it
 has opened, so an entry swapped behind its test is read as bytes, through no link and with no wait.
 
 **The refused paths.** A profile is refused, at status 3 and ahead of every file a command makes, if
