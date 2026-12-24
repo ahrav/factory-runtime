@@ -245,9 +245,17 @@ another reads the target and verifies it, and
 at status 1 where it reads `failed` with the failed stage; a failed result says what
 the target holds in its `effect` alone, which a failed application or verification states,
 below. It ends at status 3, no outcome of its run, where the update ended with no result of its
-own at that path, and then it says what stands there, where it saw no end of it inside its wait
-or the server gave no answer to the wait, and then it says where the result stands or will
-stand, and where it started no update or its start got no answer. The same
+own at that path or the engine ended it with no reply, whatever result stands there, and then it
+says what stands there; where its wait saw no end of the update, and where the wait got no word of
+the update from the server: with no result of its `id` at the path, it then says where the result
+will stand; and where it started no update or its start got no answer. Where one of its `id` stands
+there in either case, `request` reads its own update's history at the engine once, for 12 seconds at
+the most: where the reply has completed there, it ends at the status that the result states, 0 or 1,
+and says on standard error that the engine had not closed the update inside the wait, or gave the
+wait no word of its end; where it has not, or the read gives no word in that time, it ends at status
+3 and says that the result is not taken as this run's, since the same file started in another
+namespace writes at the same path. A termination behind that wait changes nothing of the status that
+a result gave: a script that must know the engine's own end reads it at the engine. The same
 file asks again: a later `request` of it starts nothing, ends at status 3, and says whether the
 update of its id is open or how it ended, behind a failed assignment or an `effect` of `absent`
 also what a further update of the change takes once this one has ended, a new `id` among it,
@@ -531,7 +539,10 @@ tried to within one second of it. A refusal that names the path itself, as a dir
 name, is tried until its holder's deadline and no further. A reply's system error that time does
 not cure keeps the update open until it is ended from outside. While a result waits for its
 disk the duty is outside a safe pause. An update that v0.1.0 resolved from a holders file to a
-name of over 200 bytes replays on this build, as one run between the two showed; this build's
+name of over 200 bytes does not replay on this build: the record holds a resolved pair to the
+holders' rules, and fails the assignment where v0.1.0 laid an instruction or installed the
+successor's version, so a worker of v0.1.0
+carries that update on; this build's
 worker refuses such a holders file at its start. An update that v0.1.0 moved by a transfer, at its
 assignment as over an open application or an open verification, does not replay on this build:
 [docs/UPGRADING.md](docs/UPGRADING.md) gives its signs and the way back. Read in the code
@@ -780,6 +791,12 @@ says nothing of the target. The duty's
 deadline hands the duty to the successor by the same step, once, at the first workflow task at or
 behind that deadline, where the assignment is open, no answer has counted under the present
 version and the successor does not hold it already;
+that one task reads the deadline, so where it finds an application or a verification open, it hands
+nothing on, then or later: a holder that a later transfer over the open application names holds
+the duty until a further transfer, below the count of the duty's moves, moves it or the duty ends,
+at the request's deadline at the
+latest. A duty with no holder yet leaves the deadline to the task of its
+resolution's return;
 both deadlines stay as the acceptance set them through every transfer. A transfer that expects
 the version the handoff would take, in a task ahead of the duty's deadline, passes the door, below the count of the duty's moves, and is
 refused by value, and that refusal stays its update id's outcome. Once that version stands, by the
@@ -802,11 +819,15 @@ target holds the present version, in the holder's name, under the present versio
 version; an answer with no `--authority`
 counts only while the present version is the first its name holds, so a holder that returns
 under a later version answers with it. Any other answer, a message that is no answer of this
-form among them, changes nothing but its own entry in the record, which states the reason; the
+form, that gives its name or its version twice or whose name holds more than 200 bytes among them,
+changes nothing but its own entry in
+the record, which states the reason; the
 one input that still fails a workflow task is a payload the SDK takes as a reference to
 external storage, which it refuses ahead of every handler. A
-delivered answer or transfer, or a laid instruction, completes nothing by itself. `answer` checks
-the name and the version alone and holds no credential of a holder: whoever reaches the namespace
+delivered answer or transfer, or a laid instruction, completes nothing by itself. `answer` refuses
+a name of more than 200 bytes, the bound of a holder's name, ahead of its connection. It judges
+neither the name against the duty's holder nor the version, which the record does, and it holds no
+credential of a holder: whoever reaches the namespace
 and types the holder's name answers for the holder. Who may call it is the adopting factory's to
 decide, as part 8 of the contract has it for the server. An
 instruction is laid for whoever holds the duty, also a name the request does not hold, save a
@@ -906,6 +927,8 @@ field's name, an entry's field by its place, `holders[<n>].<field>`:
     }
 
 Each name is an id, the successor differs from the owner, and an address stands at most once.
+The file holds at most 1,048,576 bytes, a working value: the worker reads no further than one byte
+above it, and refuses a longer file with the file and that bound named.
 The worker reads the file once, at its start: a change of the file takes effect at each worker's
 next start, and a file it cannot read by these rules ends the worker above status 0 at its
 start, ahead of its first task. The resolution runs on whichever worker of the namespace takes
@@ -951,7 +974,9 @@ link that points to nothing is not replaced, since the writer's link meets its n
 three tries, and `record` ends at status 1 with nothing written; an entry
 that is no regular file is refused. `--out -` writes the record to standard output and no file,
 with the same lines and statuses. Where the namespace holds no update of that id it ends at status
-1 at once; where no worker answers the query within its call timeout of 15 seconds it ends at
+1 at once; where no connection to the server was made, or the server answered the question for the
+namespace by another status than `NotFound`, it ends at status 3 with that failure's
+line; where no worker answers the query within its call timeout of 15 seconds it ends at
 status 3 behind the engine's question below, and says that a running worker returns the record, of an ended update as well;
 where the update refused its request's file, as an update started under another id than the
 request's does, it ends at status 1 behind that question with the line `no record of request
@@ -1058,7 +1083,8 @@ but `open` the order of its table in part 11:
   result's file.
 - `instructions`: each laying that ended, and a resolution that found no holder: to whom, its
   version, its file, when it ended, `laid` or `failed`, and a failed one's `reason`, the last
-  error cut to 1,024 bytes, a working value; a resolution's entry names no holder and no file.
+  error cut to 1,024 bytes, a working value, or the refusal of the pair that a resolution
+  returned; a resolution's entry names no holder and no file.
   Two entries of one name share its one file, which holds at least the name's last `laid`
   version. A `failed` entry says that the record saw no file laid by the task that listed it;
   such a laying, left to run, can still write its file. A laying that ends behind the task
@@ -1069,8 +1095,8 @@ but `open` the order of its table in part 11:
   that bounds the laying's tries, it lists the laying as `failed`, as it does a laying whose
   tries the engine ended ahead of that task, with the last try's error. The record tells
   a task by its time, so it reads two tasks at one moment as one (part 11 of the contract).
-- `answers`: each answer the update read: the name and the version it named where it named
-  them, when, and `counted`, or `refused` with the reason.
+- `answers`: each answer the update read: for one in a name, that name, of at most 200 bytes, and
+  the version where it named one; when; and `counted`, or `refused` with the reason.
 - `actions`: each install, application and read of the verifier the workflow starts, each one
   attempt: its number, `install`, `apply` or `verify`, its holder and version, its start and
   end, `open`, `completed`, `failed`, `refused`, or `unknown` with the `reason` no report of its
@@ -1213,7 +1239,8 @@ what a checkpoint carries, each line, and what a safe pause is.
 3. **The server's restart.** A worker that waits polls again by itself and needs no restart. An
    application that ends while the server is away is lost to it, as at a kill, where its report comes
    behind the engine's end of the attempt, and a `request` that waits can end at status 3 with the
-   outcome not known.
+   outcome not known. `record`, which that line names, ends at status 3 as well until the server
+   listens again.
 4. **Several workers of one namespace.** Any of them takes any task of any update, so each is
    started with the same two commands, in a directory where they name the same scripts, and with the
    same holders file, and reaches the requests'
@@ -1237,7 +1264,7 @@ what a checkpoint carries, each line, and what a safe pause is.
    while an answer or an install is awaited, the update ends once an answer counts and else at the
    request's deadline, since no action runs behind that request. Neither
    stops a script that runs, so the target can still change behind it, and `request` ends at
-   status 3 unless a result of its own id stands at its path.
+   status 3, also beside a result of its own id, where its wait sees that end.
 7. **The engine's own view.** An update is the workflow of type `TargetUpdate` whose id is the
    request's, on the task queue `factory-runtime-target-update`; a worker's identity there is
    `<process id>@<host name>`, and its build id is the one above. The engine ends an update with
@@ -1454,7 +1481,8 @@ or a change from another party. Who may call `allocate` is the factory's.
 ## What the factory owns
 
 The factory owns plans, priorities, budgets, permissions, staffing policy and success criteria. A
-small adapter, pinned to a runtime release, connects a factory to the runtime.
+small adapter, pinned to a runtime release, connects a factory to the runtime. It stands under
+`adapter/`, and [adapter/README.md](adapter/README.md) states it.
 
 ## Design
 
@@ -1494,6 +1522,7 @@ states no value.
   the time between two of one kind, and the seconds and the spacing of the tries of a laying, a
   reply and a resolution, which have no count: part 5, "The time and the attempts".
 - The bound of the close's install and read: part 5, "The close".
+- The bytes of a holders file: "The address and the holders file" above.
 - How many activities a worker runs at once: part 5, "How many at once".
 - How many runs a worker serves at once: "The worker and its stop" above.
 - The seconds of one dial of the server: part 6, "The two environment variables".

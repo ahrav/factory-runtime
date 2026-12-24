@@ -1,6 +1,6 @@
 //! These tests exercise the commands with no server: their validation before the connection,
-//! their statuses, the lines they print, and a transfer, an allocation's change and its read-out
-//! that make no connection. Every expected word is written here by hand.
+//! their statuses, the lines they print, and a transfer, a read of the record, an allocation's
+//! change and its read-out that make no connection. Every expected word is written here by hand.
 
 mod common;
 
@@ -70,8 +70,9 @@ umask its thread reports, fails the operation ahead of the entry.
 request: waits for the update's end up to the request's deadline and 12 seconds more and prints
 its outcome with the result's path: it ends at 0 where the result reads completed, at 1 where it
 reads failed, and at 3, no outcome of this run, where it started nothing, its start got no
-answer, its end was not seen inside its wait or the server gave no word of it to the wait, or
-the update ended with no result of its own; the update goes on behind it. A later request of the
+answer, its end was not seen inside its wait or the server gave no word of it to the wait, save
+beside its own result once the engine holds its reply as completed, or the update ended with no
+result of its own or with no reply; the update goes on behind it. A later request of the
 same file starts nothing and says how the update stands. A request on a result's path that
 another update holds, or under a hold that an ended update left, starts nothing and names the
 holder or the hold's file to remove, and one whose id's instruction stands beside the result
@@ -84,8 +85,8 @@ update or the server refused it or no open update of the id stands, and at 3 whe
 came in 15 seconds, which the same command again returns.
 record: writes the update's record as a worker returns it, to standard output where --out is -,
 and waits up to 15 seconds for one and then up to 15 for the engine's word of the update; it
-ends at 1 where the engine ended the update with no reply, and at 3 where no record or no such
-word came.
+ends at 1 where the engine ended the update with no reply, and at 3 where no connection, no
+answer for the namespace, no record or no such word came.
 export: writes the checkpoint directory --to names, which must not stand, at a safe pause of
 the update, and refuses outside one, as while the update waits for its next run behind one that
 failed.
@@ -1004,16 +1005,46 @@ fn a_line_that_cannot_be_written_leaves_the_status_as_it_is() {
     assert_eq!(helped.code(), Some(0));
 }
 
+/// `answer` in a name of 201 bytes ends at status 1 with the bound named, ahead of the missing
+/// server variables and so of any connection; in one of 200 bytes it goes on to them, whatever
+/// characters the name holds. Rejects a name that reaches the update, where the record would
+/// refuse it, and a bound counted in characters.
+#[test]
+fn answer_refuses_a_name_longer_than_a_holders_ahead_of_its_connection() {
+    let said = |name: &str| {
+        let output = run(&["answer", "--request", "an-id", "--as", name]);
+        assert_eq!(output.status.code(), Some(1), "{name}");
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    };
+    let refused = "factory-runtime: --as: a name of 201 bytes: expected at most 200\n";
+    assert_eq!(said(&"k".repeat(201)), refused);
+    assert_eq!(said(&format!("{}k", "é".repeat(100))), refused);
+    for name in ["k".repeat(200), "é".repeat(100)] {
+        let told = said(&name);
+        assert!(told.contains("TEMPORAL_ADDRESS"), "{told}");
+    }
+}
+
 /// The worker reads its holders file at its start, ahead of its connection: a file of another
-/// version, and a file that is not there, each end it at status 1 with the refusal named, ahead
-/// of the missing server variables. Rejects a worker that reads the file at a resolution, or
-/// takes no account of it.
+/// version, one of a byte above the bound, a source with no end, `/dev/zero`, and a file that is
+/// not there, each end it at status 1 with the file and the refusal named, ahead of the missing
+/// server variables. Rejects a worker that reads the file at a resolution, or takes no account
+/// of it, and a read of the whole file ahead of the bound, which does not end.
 #[test]
 fn worker_refuses_a_holders_file_it_cannot_read_at_its_start() {
     let dir = TempDir::new();
     let later = dir.write("holders.json", r#"{"version": 1, "holders": []}"#);
     let missing = dir.path().join("missing.json");
-    for (file, named) in [(&later, "field `version`"), (&missing, "missing.json")] {
+    let empty = r#"{"version": 0, "holders": []}"#;
+    let blank = " ".repeat(1_048_577 - empty.len());
+    let long = dir.write("long.json", &format!("{empty}{blank}"));
+    let endless = std::path::PathBuf::from("/dev/zero");
+    for (file, named) in [
+        (&later, "field `version`"),
+        (&long, "field `text`: expected at most 1048576 bytes"),
+        (&endless, "field `text`: expected at most 1048576 bytes"),
+        (&missing, "missing.json"),
+    ] {
         let file = file.to_str().expect("a UTF-8 path");
         let args = [
             "worker",
@@ -1127,6 +1158,35 @@ fn a_transfer_with_no_connection_ends_at_3_with_no_outcome() {
     let full = fs::File::options().write(true).open("/dev/full");
     let unwritten = transfer.stderr(full.expect("the full device")).status();
     assert_eq!(unwritten.expect("run the binary").code(), Some(3));
+}
+
+/// `record` at a local port where nothing listens ends at 3 with the connection's line and writes
+/// nothing at `--out` or on standard output, and at an address that is no `host:port` it ends at 1
+/// with the address's refusal. Rejects a failed connection reported at 1, which a script reads as
+/// the engine's end of the update or as no update of the id, and a malformed address read at 3,
+/// which the same command again never settles.
+#[test]
+fn a_record_with_no_connection_ends_at_3_and_writes_nothing() {
+    let dir = TempDir::new();
+    let out = dir.path().join("record.json");
+    let address = nothing_listens().to_string();
+    let line = format!(
+        "factory-runtime: no connection to the Temporal server at {address}: Connection refused \
+         (os error 111); the commands need a server that listens at the address \
+         TEMPORAL_ADDRESS names\n"
+    );
+    let refused = "factory-runtime: TEMPORAL_ADDRESS is not an address of the form host:port\n";
+    for to in [out.to_str().expect("a UTF-8 path"), "-"] {
+        let args = ["record", "--request", "an-id", "--out", to];
+        for (at, status, told) in [(&*address, 3, &*line), ("127.0.0.1", 1, refused)] {
+            let output = run_at(at, &args);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!((output.status.code(), &*stderr), (Some(status), told));
+            assert!(output.stdout.is_empty());
+        }
+    }
+    let left = fs::read_dir(dir.path()).expect("read the directory");
+    assert_eq!(left.count(), 0, "an entry stands beside --out");
 }
 
 /// A limits' file that the reader refuses, for a bound of 0, ends `allocate` at 1 with the file and
@@ -1277,18 +1337,18 @@ fn an_out_that_spells_a_staging_name_is_refused_ahead_of_any_connection() {
     let (dir, address) = (TempDir::new(), nothing_listens().to_string());
     let reserved = "a name the runtime reserves for its staging files; no record was written; ";
     let none = "no connection";
-    for (name, lines) in [
-        ("r.71-0.tmp", [reserved; 2]),
-        ("r.71.tmp", [none; 2]),
-        (".Result-staging-r", [none, reserved]),
+    for (name, lines, ends) in [
+        ("r.71-0.tmp", [reserved; 2], [1, 1]),
+        ("r.71.tmp", [none; 2], [3, 1]),
+        (".Result-staging-r", [none, reserved], [3, 1]),
     ] {
         let out = dir.path().join(name).display().to_string();
         let forms = ["record --request an-id --out", "allocation --out"];
-        for (form, line) in forms.into_iter().zip(lines) {
+        for ((form, line), status) in forms.into_iter().zip(lines).zip(ends) {
             let args = form.split(' ').chain([&*out]).collect::<Vec<_>>();
             let output = run_at(&address, &args);
             let stderr = String::from_utf8_lossy(&output.stderr);
-            assert_eq!(output.status.code(), Some(1), "{form}: {stderr}");
+            assert_eq!(output.status.code(), Some(status), "{form}: {stderr}");
             assert!(stderr.contains(line), "{form}: {stderr}");
             assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0, "{form}");
         }
