@@ -180,6 +180,18 @@ its letter case that the earlier build takes. A worker of the earlier build carr
 to its reply, so such an update ends on the earlier build first. This is as the code reads, and no
 case runs it across two builds.
 
+An update whose `target` an earlier build took though it leads into one of those three once the
+directories missing on it are made replays on a later build that judges a path by that place: a
+`target` through a link to a directory that did not stand yet, one that is itself a link to a name
+that did not stand yet, and one that names a link inside one of the three. So does one whose
+`target` or result's directory has links that do not end. Each activity that the later build runs for
+it, save the resolution of an address, is refused, its reply among them, so the update ends failed
+with no result, and what the earlier build laid, its hold and what an application changed stay.
+An update whose `target` lies behind a directory that the worker cannot search replays as well; on
+the later build its actions fail and its reply is tried until the look passes or the update is ended
+from outside. Let each of these end on the earlier build first. This is as the code reads, and no
+case runs it across two builds.
+
 A worker of a build ahead of the heartbeat of a laying and a reply, v0.1.0 among them, sends none
 over either, so where it takes one that a build with that heartbeat scheduled, the engine ends each
 attempt that takes longer than the heartbeat timeout of 3 seconds and tries it again, inside the

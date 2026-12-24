@@ -474,13 +474,14 @@ beside the result, under any name, as one whose runs stand, since an earlier upd
 of that id would else have an owner answer for another change, and, as for `assignments` and
 `runs`, a result named `holds` or a target under `holds/`, and a result in a directory named
 `holds`, whose path is the hold of a result in the directory above, each name in any ASCII letter
-case; the contract's part 2 says which spellings that check does not tell. The worker checks the
-target once more ahead of each start of the applier or the verifier, behind the making of that
-attempt's directory, which can turn a link in the target into a way into `runs`: a target refused
-there starts no script and the attempt fails with its directory left empty, and while the target
-still leads there the reply is refused as well, so the update ends with no result. A more distant
-directory named `holds` does not itself cause refusal; if it is a runtime hold tree, a deeper
-result's directory can block another result's hold. Of two requests that pass these
+case; the contract's part 2 says which spellings that check does not tell. A target is judged by the
+place it reaches once each directory missing on it is made, so one through a link to `runs`, or
+itself a link to a name there, is refused while `runs` does not stand yet; one whose links do not end
+is refused as well, and one on whose path a look fails ends `request` with the system's error. The
+worker makes the same looks, so it needs search on each directory of the target's path that stands:
+without it each action fails, and the reply is tried until the look passes. A more distant directory
+named `holds` does not itself cause refusal; if it is a runtime hold tree, a deeper result's
+directory can block another result's hold. Of two requests that pass these
 looks at one moment the link decides: the other's activities end at once, its update fails, and
 its `request` says that the update ended with no result and who holds the path, read from the
 hold's file where it still stands. Losing a take does not bar a later activity of the same request
@@ -998,7 +999,8 @@ of its entries. The command sees an ACL only where the file system shows it as t
 that no such list guards. Where no `/proc` is mounted it cannot ask for one, and every replaced file
 comes back with its owner's bits alone, 600 for 644, with an ACL or none: set the group's or others'
 bits on the file behind the command where they are wanted, or mount `/proc`. It ends at status 0
-once the file stands. A link at `--out` to a file is replaced by a file with its target's bits; a
+once the file stands. A link at `--out` to a file outside the directories that the runtime writes
+beside the result (below) is replaced by a file with its target's bits; a
 link that points to nothing is not replaced, since the writer's link meets its name on each of
 three tries, and `record` ends at status 1 with nothing written; an entry
 that is no regular file is refused. `--out -` writes the record to standard output and no file,
@@ -1054,8 +1056,9 @@ lies in those directories, as where its directory has no absolute path, or lies 
 does not resolve whole, through a link that points to nothing or a directory that does not stand,
 it ends at status 1 ahead of any staging with `<out>: not compared with the directories the runtime
 writes beside the result of request <id>: <error>; no record was written` and creates nothing.
-Those directories are told by `--out`'s directory resolved, so that neither a link in it nor a `..`
-passes, its last name as given, and the names alone where the directories do not stand yet; as in
+Those directories are told by `--out` resolved whole and by its directory resolved with its last name
+as given, so that neither a link in it, a link at `--out` itself nor a `..`
+passes, and by the names alone where the directories do not stand yet; as in
 `request`'s check, each of the three names in any ASCII letter case.
 The result's directory is told by its identity, so also under another spelling of it, as on a
 directory that folds case, and through a second mount of it that shows the same device; the names

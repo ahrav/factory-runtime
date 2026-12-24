@@ -748,12 +748,6 @@ fn deadline(ctx: &ActivityContext) -> Option<Instant> {
 /// A refusal of the applier whose syncs fail stays a refusal, not run again, with no evidence.
 /// It leaves in `stands` the number of the attempt's directory, as [`run_numbered`] does over the
 /// makings.
-///
-/// Every stage's command starts here, and behind the making of its attempt's directory
-/// [`Request::check_paths`] judges the request once more: that making can bring a part of the
-/// `target` that did not stand at [`admit`]'s check, behind which the path resolves into the
-/// runtime's own trees. A refusal starts no command and ends the attempt by [`classified`], with its
-/// directory left empty.
 fn staged(
     command: &[String],
     request: &Request,
@@ -778,9 +772,7 @@ fn staged(
             Ok(dir) => {
                 // Asked at each making, as the directory stands then.
                 let modes = request.modes_in(&dir);
-                let check = || request.check_paths();
-                run_numbered(command, instruction, &dir, left, modes, stands, check)
-                    .map(|ran| ran.map_err(classified))
+                run_numbered(command, instruction, &dir, left, modes, stands).map(Ok)
             }
             Err(link) => Ok(Err(link)),
         }
@@ -832,9 +824,8 @@ struct Bound<'a> {
 }
 
 /// The run of an action on the target that `run` makes, within `bound`, its attempt's.
-/// Where no command started for a system error that time can cure, on the attempt's directory, its
-/// files or the check of the request's paths between them, or for want of a resource, the run is
-/// made again `MAKING_AGAIN` later, while the
+/// Where no command started for a system error that time can cure, on the attempt's directory or
+/// its files, or for want of a resource, the run is made again `MAKING_AGAIN` later, while the
 /// making behind that one would still stand ahead of the allowance's `until` and the engine holds
 /// the attempt, asked ahead of each further making and behind each sleep, so the last refusal
 /// reaches the engine a second ahead of the allowance's end: no command
@@ -1801,181 +1792,11 @@ mod tests {
             limit,
             request.modes(),
             &mut stands,
-            || Ok(()),
         );
         fs::remove_dir_all(&dir).unwrap();
         assert_eq!((failed, unstartable, unmade), (Some(5), Some(6), None));
         assert!(matches!(ended, Err(RunError::Io(_))), "{ended:?}");
         assert_eq!(stands, Some(2));
-    }
-
-    /// In the fresh directory `dir`, a request whose result is `out/result.json`, with `out` not
-    /// standing, and whose target is `target`, beside a link `link` to `out/runs`, which points to
-    /// nothing until a stage makes its attempt's directory; and a command that writes `a row` at
-    /// the target as the request spells it, then its evidence. The paths pass the check here.
-    fn aimed(dir: &Path, target: &str) -> (Request, [String; 4]) {
-        fs::create_dir(dir).unwrap();
-        std::os::unix::fs::symlink(dir.join("out/runs"), dir.join("link")).unwrap();
-        request_in(dir, "out/result.json");
-        let file = dir.join("request.json");
-        let text = fs::read_to_string(&file).unwrap();
-        let aim = format!(r#""target": "{target}""#);
-        fs::write(&file, text.replace(r#""target": "board""#, &aim)).unwrap();
-        let request = Request::read(&file).unwrap();
-        let checked = request.check_paths();
-        checked.expect("the paths pass ahead of the making");
-        let at = request.target().display();
-        let script = format!(r#"echo 'a row' >'{at}'; echo done >"$2""#);
-        (request, ["sh", "-c", &script, "stage"].map(str::to_owned))
-    }
-
-    /// A refusal's message, and whether it is final.
-    type Refused = (String, bool);
-
-    /// How an application's stage on what [`aimed`] gives for `target` ended, a refusal by its
-    /// message and whether it is final; the number that `stands` held behind it; and each entry
-    /// then under `out/runs`, in order.
-    fn aimed_stage(dir: &Path, target: &str) -> (Result<(), Refused>, Option<u64>, Vec<String>) {
-        fn below(at: &Path, all: &mut Vec<PathBuf>) {
-            for entry in fs::read_dir(at).into_iter().flatten() {
-                let path = entry.unwrap().path();
-                below(&path, all);
-                all.push(path);
-            }
-        }
-        let (request, command) = aimed(dir, target);
-        let (mut stands, limit) = (None, ACTIVITY_TIMEOUT);
-        let ended = match staged(&command, &request, APPLY, None, "", limit, &mut stands) {
-            Ok(ran) => ran.map(drop).map_err(|failed| (failed.to_string(), false)),
-            Err(ActivityError::Application(refused)) => {
-                Err((refused.to_string(), refused.is_non_retryable()))
-            }
-            Err(other) => panic!("expected an application failure, found {other:?}"),
-        };
-        let (runs, mut all) = (dir.join("out/runs"), Vec::new());
-        below(&runs, &mut all);
-        all.sort();
-        let name = |path: &PathBuf| path.strip_prefix(&runs).unwrap().display().to_string();
-        (ended, stands, all.iter().map(name).collect())
-    }
-
-    /// A stage on what [`aimed`] gives for `target` refuses it with the check's own line, by hand, as a
-    /// final failure, behind the making of attempt 1's directory, which stands and is the last
-    /// entry under `out/runs`: so the command, which writes its file and its evidence there, did
-    /// not start.
-    fn refused_ahead_of_its_command(name: &str, target: &str) {
-        let base = std::env::temp_dir().canonicalize().unwrap();
-        let dir = base.join(format!("factory-runtime-{name}-{}", std::process::id()));
-        let (ended, stands, entries) = aimed_stage(&dir, target);
-        fs::remove_dir_all(&dir).unwrap();
-        let runs = dir.join("out/runs");
-        let line = format!(
-            "field `target`: expected a path outside {} in any letter case",
-            runs.display()
-        );
-        let made = ["update-7", "update-7/apply", "update-7/apply/attempt-1"].map(str::to_owned);
-        assert_eq!(
-            (ended, stands, entries),
-            (Err((line, true)), Some(1), made.to_vec())
-        );
-    }
-
-    /// A target `link/x`, whose link points to nothing at the check of an activity's start and to
-    /// the runtime's `runs` once the stage made its attempt's directory, starts no command
-    /// (issue #286). Rejects a check ahead of the making alone, which reads the target as
-    /// `link/x` and lets the command write `out/runs/x`; a check behind the command's start,
-    /// which leaves that file; and a rule on a `..` of the target alone, which this one lacks.
-    #[test]
-    fn a_target_through_a_link_that_the_making_resolves_into_runs_starts_no_command() {
-        refused_ahead_of_its_command("link", "link/x");
-    }
-
-    /// A target `link/../runs/x`, which the check of an activity's start folds as text to `runs/x`
-    /// beside the request, and which the kernel reads as `out/runs/x` once the making gave `link` a
-    /// directory to lead to, starts no command (issue #286). Rejects a check ahead of the making
-    /// alone and a check behind the command's start, as the case above does.
-    #[test]
-    fn a_target_whose_parent_step_the_making_turns_into_runs_starts_no_command() {
-        refused_ahead_of_its_command("parent", "link/../runs/x");
-    }
-
-    /// A target outside the runtime's trees gets its command, whose file stands there: `board`
-    /// beside the request, and `link/../board`, which the making moves from there to `out/board`,
-    /// beside the trees and in none. Rejects a second check that refuses each target that the
-    /// making reads otherwise, and a rule that refuses each `..` behind a part that does not stand.
-    #[test]
-    fn a_target_that_stays_outside_the_trees_behind_the_making_gets_its_command() {
-        let base = std::env::temp_dir().canonicalize().unwrap();
-        for (name, target, written) in [
-            ("plain", "board", "board"),
-            ("moved", "link/../board", "out/board"),
-        ] {
-            let dir = base.join(format!("factory-runtime-{name}-{}", std::process::id()));
-            let (ended, stands, _) = aimed_stage(&dir, target);
-            let text = fs::read_to_string(dir.join(written)).ok();
-            fs::remove_dir_all(&dir).unwrap();
-            assert_eq!((ended, stands), (Ok(()), Some(1)), "{target}");
-            assert_eq!(text.as_deref(), Some("a row\n"), "{target}");
-        }
-    }
-
-    /// The record's entry of an application whose stage refused its target behind the making, each
-    /// value by hand: `failed`, with no evidence and no reason, as an attempt that ended ahead of
-    /// its command, and the read of the target opens behind it. Rejects an entry `refused`, which
-    /// is the target's own refusal and fails the stage with no read, and one `unknown`, behind
-    /// which the record holds back a further application.
-    #[test]
-    fn an_application_refused_at_its_commands_start_reads_failed_in_the_record() {
-        use crate::update::record::{self, Event, Open, Record};
-        let base = std::env::temp_dir().canonicalize().unwrap();
-        let dir = base.join(format!("factory-runtime-entry-{}", std::process::id()));
-        let (request, command) = aimed(&dir, "link/x");
-        let applied = run_applier(&command, &request, APPLY, None, "", ACTIVITY_TIMEOUT);
-        fs::remove_dir_all(&dir).unwrap();
-        let ended = applied.map_err(super::ends::reported_by);
-        let ended = crate::workflow::acted(ended);
-        let at = |seconds| std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(seconds);
-        let answer = Event::Answer {
-            name: Ok("ada".to_owned()),
-            authority: None,
-        };
-        let applying = record::task(Record::accept(request, at(0)).unwrap(), vec![answer], at(0));
-        let read = record::transition(applying, &Event::Applied { number: 1, ended }, at(1));
-        let out: serde_json::Value = serde_json::from_str(&read.read_out()).unwrap();
-        let entry = serde_json::json!({
-            "number": 1, "kind": "apply", "holder": "ada", "version": 1,
-            "started_at": "1970-01-01T00:00:00.000Z", "ended_at": "1970-01-01T00:00:01.000Z",
-            "outcome": "failed",
-        });
-        assert_eq!(out["actions"][0], entry);
-        let opened = record::open(&read);
-        let verify = |open: &Open| matches!(open, Open::Verify { .. });
-        assert!(opened.iter().any(verify), "{opened:?}");
-    }
-
-    /// A look of the check behind the making that the system refuses is a making refused: the
-    /// attempt's directory goes, the number stays that of the earlier making whose directory
-    /// stands, 2 by hand, and the error, which names its path, is one that [`ridden`] makes the run
-    /// again behind. Rejects a runner that ends the attempt there as at a refusal, so that an
-    /// application is spent on an error that time cures.
-    #[test]
-    fn a_failed_look_of_the_check_behind_the_making_is_a_making_refused() {
-        let base = std::path::absolute(std::env::temp_dir()).unwrap();
-        let dir = base.join(format!("factory-runtime-look-{}", std::process::id()));
-        let mut stands = Some(2);
-        let stale = || {
-            let error = std::io::Error::from(std::io::ErrorKind::StaleNetworkFileHandle);
-            Err(FormatError::io(Path::new("/results"), error))
-        };
-        let modes = (0o600, 0o700);
-        let limit = ACTIVITY_TIMEOUT;
-        let ended = run_numbered(&["true"], "", &dir, limit, modes, &mut stands, stale);
-        let left = fs::read_dir(&dir).unwrap().count();
-        fs::remove_dir_all(&dir).unwrap();
-        let error = ended.expect_err("the look failed");
-        assert!(error.curable(), "{error:?}");
-        assert!(error.to_string().contains("/results: "), "{error}");
-        assert_eq!((left, stands), (0, Some(2)));
     }
 
     /// Tells this test binary, run again as a child, the stage's directory of a making under a
@@ -2008,7 +1829,6 @@ mod tests {
                 limit,
                 (0o600, 0o700),
                 &mut stands,
-                || Ok(()),
             );
             std::process::exit(match (made, stands) {
                 (Err(RunError::Unavailable(_)), Some(2)) => 3,
