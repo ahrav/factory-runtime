@@ -61,7 +61,8 @@ pub enum RunError {
     /// `EMFILE`, `ENFILE`, or `EPERM` from the C library's start of a process at its start). The
     /// runner removed the attempt's output log, its instruction and its directory, so nothing of
     /// the attempt reads as a start, and a run made again leaves no directory for each refusal; a
-    /// log that could not go stays, with one line of the program and the reason behind its first.
+    /// log that could not go stays, with one line of the program and the reason behind the runner's
+    /// own first lines.
     Unavailable(io::Error),
     /// The command cannot start: it holds no word, or its start failed for another reason, as
     /// a program that does not stand or may not be run. Where the attempt's output log stands, it
