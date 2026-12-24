@@ -315,8 +315,8 @@ What fails the case, the first or the second by its own schedule:
   it: the marker lets the later build replay the earlier build's histories, the upgrade, while
   the earlier build, which has no `patched` call at the marker's place, fails the task where it
   meets the marker in the later build's history, the rollback; and in any case the later build's
-  list holds the marker and the new commands, which the earlier build's lacks. Until a pull
-  request can declare a break of replay (see What waits in the parent specification, issue 37),
+  list holds the marker and the new commands, which the earlier build's lacks. The kept line of
+  the next section declares a break and excuses no refusal of this case, so
   such a change comes to the maintainer.
 - A change of a command's attribute that changes a result, by the results, which the case
   compares as well as the lists.
@@ -335,6 +335,64 @@ the wait, and on one whose head does not. Two plain tests of the case's module h
 written by hand: that the runs of a case are each build alone and the two crossings, and that the
 second case passes over by the two builds' own runs alone, fails where a run did not end well, and
 else compares the result and the list of every run.
+
+### The walks of the two builds, and the kept line
+
+The replay walk (`tests/replay_walk.rs`) gives, with no stack, every course of one update's tasks
+inside the bounds that its head comment states: for each task the inputs, the commands and a digest
+of the record's read-out. Plain `cargo test` holds the head's walk to the digest in
+`tests/replay_walk/kept`, one line, which also names the kinds of difference from the build just
+ahead that the change declares: `command`, `timer`, `handler`, `record`, `end`, or `none`.
+
+Behind the earlier build and under its lock, the stage calls
+`tests/replay_walk/two_builds.sh <earlier commit> HEAD`. The script lays both commits in the
+command's scratch directory, builds the walk for each in the earlier build's own target directory,
+and replays each build's trace under the other: the earlier one's under the head is the upgrade,
+and the head's under the earlier build the rollback, on every course inside the bounds. It prints
+for each replay the count of each kind of difference, the shortest course to the first of each and,
+ahead of the compare, the counts of the lines that it does not compare. Then it holds the kept lines
+of the two commits to the kinds that both replays together found:
+
+- Two equal lines with any difference are refused.
+- Two lines that differ are refused unless the kinds found are exactly those that the head's line
+  declares. The refusal names each kind found and not declared, with its shortest course, and each
+  kind declared and not found. The counts are printed and not held.
+- Where `FACTORY_RUNTIME_REPLAY_BASE` names another commit than the default's, or the earlier commit
+  holds no kept line, two lines that differ are reported, and one line says that the declaration
+  was not held against this base.
+- A trace that is short of the count that its writer states, and a line that starts from a state
+  that no line ahead of it reaches, are refused under any base. A line behind a difference of
+  commands is neither: its kind of difference is what the rule holds.
+- A line whose inputs the replaying walk does not take, one whose end the replaying build does not
+  know, and the lines behind either are counted and pass.
+
+A refusal ends the command above 0, and so does a failure of the script, with its cause on the
+command's last line. Where the head's walk does not compile against the earlier commit, that
+commit's own walk plays it, and a line says so; where that commit holds none, the line reads
+`the walk of two builds did not run: <the reason>` and the command goes on. A command given to
+`./check.sh` runs that command, with the earlier build where the base's rule builds one, and the
+walks of the two builds belong to the whole check, with no argument.
+
+What a contributor keeps: a change of a command, of a timer's length or of a text that the record
+keeps writes the new digest into `tests/replay_walk/kept` in the same commit and declares there the
+kinds that the two builds differ by; a change of the walk alone writes the digest and declares
+`none`. The file is never merged by hand: the later of two changes takes the digest from its own run
+on the merged tree and keeps its own kinds. The declaration names a break and permits none. Neither
+it nor the walks' report excuses a refusal by the stack's two cases above, and whether a declared
+break is acceptable stays with the reviewer and the pull request's body.
+
+What the walks do not establish:
+
+- What lies outside the walk's bounds, and what its model of the driver leaves open: the head comment
+  of `tests/replay_walk.rs` and the entry "The kept line of the replay walk is how a pull request
+  declares a break of replay" list both.
+- An unmeant change of a kind that the line declares already: it passes with the meant one.
+- A course behind a line that is not compared. Where the two commits' walks take other inputs, most
+  lines can stand behind such a one, so a report is read with these counts.
+- A pair whose earlier commit holds no walk that compiles, or whose base was named by hand.
+- The bytes of a kept earlier program. A clone's own `info/attributes` can leave a path out of a
+  laid tree or rewrite a file in it. The script ends the command on either, ahead of every test, but
+  for a program that an earlier run built under such a file, since removed, and kept.
 
 ### The wait between two attempts
 
