@@ -1,7 +1,8 @@
 # factory-runtime
 
-factory-runtime coordinates durable work for a software factory. The local stack runs
-dashboard updates and [continuous kit adoption](docs/KIT-ADOPTION.md).
+factory-runtime is a portable runtime for a software factory. Its aim is the orchestration,
+scaling and durability that the factory's work runs on; the tree holds today one update of a target
+on a local stack and no scaling, and "What stands today" names what the tree holds.
 The project is under construction: its crate holds
 the parts of the runtime built so far, and each release is cut as
 [docs/RELEASING.md](docs/RELEASING.md) says and recorded under [release/notes/](release/notes/).
@@ -13,7 +14,7 @@ a separate Temporal queue, and read back the version used by an ordinary job. A
 campaign opts in with a compatibility policy and a trusted adapter. This feature
 has no live campaign configured in the repository.
 
-The tree holds these parts of the runtime: the seven commands of one dashboard update with its
+The tree holds these parts of the runtime: the seven commands of one update of a target with its
 record, its transfer, and its checkpoint's export and reader, the two commands of a namespace's
 allocation, the read of a namespace's open updates, the request, result, record, holders and
 limits' files, the checkpoint's layout, the
@@ -24,7 +25,7 @@ checkpoint yet. The sections
 
 ## First outcome
 
-The runtime delivers one dashboard update from request through assignment, application, independent
+The runtime delivers one update of a target from request through assignment, application, independent
 verification and a reply to the requester. The update ends with a result also where the duty's
 owner, the lead of this update, loses context or stops responding: the duty's deadline hands the
 duty to the successor, and the request's deadline fails the update, each in a task of a running
@@ -1198,8 +1199,8 @@ what a checkpoint carries, each line, and what a safe pause is.
    request's deadline, since no action runs behind that request. Neither
    stops a script that runs, so the target can still change behind it, and `request` ends at
    status 3 unless a result of its own id stands at its path.
-7. **The engine's own view.** An update is the workflow of type `DashboardUpdate` whose id is the
-   request's, on the task queue `factory-runtime-dashboard-update`; a worker's identity there is
+7. **The engine's own view.** An update is the workflow of type `TargetUpdate` whose id is the
+   request's, on the task queue `factory-runtime-target-update`; a worker's identity there is
    `<process id>@<host name>`, and its build id is the one above. The engine ends an update with
    no reply in four ways: terminated, cancelled, timed out, and failed, where its reply's attempts
    failed or the workflow refused the request's file. These names stand outside the contract (its
@@ -1218,11 +1219,10 @@ build that holds no allocation, as the release v0.1.0's, takes no task of it and
 on, so with such workers alone `allocate` ends at 3 and `allocation` at 1. Where a worker's part
 for the allocation alone fails, the worker says so on its standard error and serves its duties on.
 Where its part for the duties fails, it stops the other and ends at status 1 with one line.
-An allocation that an unreleased build started on the duties' queue is served there by a worker of
-this build, and a read of it that reaches a worker of a build that holds none stops that worker for
-good. It moves to its own queue once each caller of an earlier build's `allocate` has stopped, with
-its retries, the run is then deleted, which loses its record, and the next first change of this build
-or a later one follows; an earlier build's starts it on the duties' queue, also behind a rollback.
+An allocation that an unreleased build started on the duties' queue of the earlier name is served by
+no worker of this build. It moves to its own queue once each caller of an earlier build's `allocate`
+has stopped, with its retries, the run is then deleted, which loses its record, and the next first
+change of this build or a later one follows.
 The limits' file is the one part 10 of [docs/contract/v0.md](docs/contract/v0.md) states.
 
 `allocate` reads the file by the limits' reader ahead of any call, as a request is read, and a
@@ -1501,7 +1501,7 @@ with the change once. It shows one outage of the database at one moment, on one 
 server and the worker alive, and no other outage.
 
 One stack case checks what a loss of power leaves of an update: it records the file system calls
-of one dashboard update under `strace`, builds the states that the least `fsync(2)` promises
+of one update under `strace`, builds the states that the least `fsync(2)` promises
 allow behind each op on the update's directory, and judges each by the runtime's own readers.
 [docs/VERIFICATION.md](docs/VERIFICATION.md) states its model, its rules, its bounds and what it
 does not establish.
@@ -1521,7 +1521,7 @@ The prerequisites of `./check.sh`:
   for `git` once more ahead of the build, a second guard behind the prerequisites.
 - The PostgreSQL server programs `initdb`, `pg_ctl` and `postgres` of the pinned major on the
   `PATH`, with the contributed module `btree_gin` (on Amazon Linux 2023, the packages
-  `postgresql17-server` and `postgresql17-contrib`).
+  `postgresql19-server` and `postgresql19-contrib`).
 - `git`, for the test that the tree holds no Python, the test of a release's status, the test of
   the commit hook and the
   two-build runs.

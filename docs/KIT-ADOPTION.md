@@ -3,7 +3,7 @@
 A publisher releases a complete tree. Each subscribed campaign has one desired
 generation. A Temporal workflow starts an attempt on notification, finishes an
 attempt already underway and then takes the latest compatible generation.
-The workflow uses the deployment queue. Dashboard workers keep their own queue.
+The workflow uses the deployment queue. The workers of updates keep their own queue.
 
 ## What a campaign provides once
 
@@ -26,7 +26,7 @@ A campaign chooses a contract and mandatory checks before subscribing. Names
 contain only ASCII letters, digits, underscores and hyphens, up to 96 bytes.
 Use one physical absolute path for the root and each adapter, without symlinks.
 Use the existing local stack or a configured namespace. Export
-`TEMPORAL_ADDRESS` and `TEMPORAL_NAMESPACE` as for the dashboard worker.
+`TEMPORAL_ADDRESS` and `TEMPORAL_NAMESPACE` as for the worker of updates.
 For a new subscription named `sample/editor` run the following once.
 
 ```sh
