@@ -45,7 +45,7 @@ struct Ran {
 /// The first failed or timed-out workflow task of `events`, by its attributes or by its event's
 /// kind: with a failed task's cause and message or a timed-out task's kind of timeout, or, where
 /// the event holds no such attributes, its kind alone.
-fn failed_task(events: &[HistoryEvent]) -> Option<String> {
+pub(super) fn failed_task(events: &[HistoryEvent]) -> Option<String> {
     events.iter().find_map(|event| {
         let at = event.event_id;
         match &event.attributes {
