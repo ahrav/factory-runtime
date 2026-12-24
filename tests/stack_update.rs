@@ -1453,15 +1453,16 @@ async fn an_application_whose_request_is_refused_is_told_and_completes_once_repa
 }
 
 /// Case 4, neither the owner nor the successor answers: the update fails at its assignment,
-/// with its result written no earlier than the request's deadline and earlier than the duty's
-/// deadline added to it. Rejects a handoff that sets the request's deadline again.
+/// with the reply that writes its result asked for no earlier than the request's deadline and
+/// earlier than the duty's deadline added to it. Rejects a handoff that sets the request's deadline
+/// again.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn no_answer_fails_the_assignment_at_the_original_deadline() {
     let id = "nobody-answers";
     let case = Case::new(Some(&request(id, 4, 6)), None).await;
     let (duty, deadline) = case.deadlines();
-    let (mut request, started, started_at) = case.request();
+    let (mut request, started, _) = case.request();
 
     // The instruction is due inside the deadline, and the result no later than a deadline set
     // again would bring it.
@@ -1479,14 +1480,15 @@ async fn no_answer_fails_the_assignment_at_the_original_deadline() {
     assert_eq!(result.outcome, Outcome::Failed(Stage::Assignment));
     assert_eq!(result.answered_by, None);
     assert_eq!(result.evidence, None);
-    let written = case.written();
+    let accepted = case.accepted(id, started + deadline + duty).await;
+    let replied = case.replied(id).await;
     assert!(
-        written >= started_at + deadline,
-        "written ahead of the deadline"
+        replied >= accepted + deadline,
+        "replied ahead of the deadline"
     );
     assert!(
-        written < started_at + deadline + duty,
-        "written as late as a deadline set again"
+        replied < accepted + deadline + duty,
+        "replied as late as a deadline set again"
     );
     assert_eq!(
         case.assignments(),
@@ -1526,10 +1528,10 @@ async fn a_late_worker_finds_the_duty_handed_off_and_the_deadline_from_the_start
     let id = "late-worker";
     let mut case = Case::without_worker(Some(&request(id, 2, 6)), None).await;
     let (duty, deadline) = case.deadlines();
-    let (mut request, started, started_at) = case.request();
+    let (mut request, started, _) = case.request();
     let until = started + deadline;
 
-    case.accepted(id, until).await;
+    let accepted = case.accepted(id, until).await;
     assert!(case.answer(id, "ada", until).await.success());
     assert!(
         started.elapsed() < duty,
@@ -1549,14 +1551,14 @@ async fn a_late_worker_finds_the_duty_handed_off_and_the_deadline_from_the_start
     let result = case.result(id);
     assert_eq!(result.outcome, Outcome::Failed(Stage::Assignment));
     assert_eq!(result.answered_by, None);
-    let written = case.written();
+    let replied = case.replied(id).await;
     assert!(
-        written >= started_at + deadline,
-        "written ahead of the deadline"
+        replied >= accepted + deadline,
+        "replied ahead of the deadline"
     );
     assert!(
-        written < started_at + deadline + duty,
-        "written as late as a deadline counted from the first workflow task"
+        replied < accepted + deadline + duty,
+        "replied as late as a deadline counted from the first workflow task"
     );
     assert_eq!(case.assignments(), ["lin/late-worker.md"]);
     assert_eq!(case.status(id).await, WorkflowExecutionStatus::Completed);
