@@ -46,6 +46,12 @@ pub struct Join {
     /// A path that leads to the whole tree of the last release that passed.
     #[serde(default)]
     pub links: Vec<PathBuf>,
+    /// A directory of the campaign that holds the release's files as its own, between its state.
+    #[serde(default)]
+    pub tree: Option<PathBuf>,
+    /// The campaign's test behind each lay in `tree`. Where it fails, the lay goes back.
+    #[serde(default)]
+    pub after: Option<PathBuf>,
 }
 
 /// What a join changed outside the store, so leaving can undo it.
@@ -87,8 +93,10 @@ impl Top {
     pub fn at(&self, name: &str) -> PathBuf {
         self.0.join(name)
     }
-    pub fn store(&self) -> PathBuf {
-        self.at("store")
+    /// The records and trees of one join. Each join has a store of its own, so a damaged record or
+    /// a revision of one campaign reaches no other.
+    pub fn store(&self, campaign: &str, kit: &str) -> PathBuf {
+        self.at("store").join(format!("{campaign}.{kit}"))
     }
     pub fn program(&self) -> PathBuf {
         self.at("program")
@@ -106,7 +114,10 @@ impl Top {
         self.checks(campaign, kit).join("verify")
     }
     pub fn subscription(&self, campaign: &str, kit: &str) -> PathBuf {
-        self.store().join("subscriptions").join(campaign).join(kit)
+        self.store(campaign, kit)
+            .join("subscriptions")
+            .join(campaign)
+            .join(kit)
     }
     pub fn laid(&self, campaign: &str, kit: &str) -> PathBuf {
         self.at("joins").join(format!("{campaign}.{kit}.json"))
@@ -354,6 +365,11 @@ fn subscribe(top: &Top, join: &Join, base: &Path) -> Res<()> {
             files::write(&checks.join("own").join(name), &text, 0o700)?;
         }
     }
+    if let Some(test) = &join.after {
+        let from = base.join(test);
+        let text = fs::read(&from).at(from.display())?;
+        files::write(&checks.join("after"), &text, 0o700)?;
+    }
     let verify = format!(
         "#!/bin/sh\nexec {} check {} \"$@\"\n",
         top.program().display(),
@@ -362,6 +378,7 @@ fn subscribe(top: &Top, join: &Join, base: &Path) -> Res<()> {
     files::write(&checks.join("verify"), verify.as_bytes(), 0o700)?;
     let subscription = top.subscription(&join.campaign, &join.kit);
     files::directory(&subscription)?;
+    files::directory(&top.store(&join.campaign, &join.kit).join("registry"))?;
     let names: BTreeSet<_> = join.checks.keys().collect();
     let policy = serde_json::json!({"contract": join.contract, "checks": names});
     files::write(
@@ -378,6 +395,17 @@ pub fn join(top: &Top, file: &Path) -> Res<Join> {
     for (value, what) in [(&join.campaign, "campaign"), (&join.kit, "kit")] {
         factory_runtime::update::check_id(what, value).at(file.display())?;
     }
+    if let Some(dir) = &join.tree {
+        let real = fs::canonicalize(dir).at(dir.display())?;
+        if real != *dir || !dir.is_dir() {
+            return Err(format!(
+                "{}: expected a directory without links",
+                dir.display()
+            ));
+        }
+    } else if join.after.is_some() {
+        return Err("`after` tests a lay, and this join names no `tree`".into());
+    }
     let record = top.laid(&join.campaign, &join.kit);
     let earlier: Option<Laid> = files::optional(&record)?;
     let again = earlier.is_some();
@@ -388,7 +416,8 @@ pub fn join(top: &Top, file: &Path) -> Res<Join> {
                 .programs
                 .keys()
                 .any(|p| !join.programs.contains_key(p))
-            || before.links.iter().any(|l| !join.links.contains(l));
+            || before.links.iter().any(|l| !join.links.contains(l))
+            || (before.tree.is_some() && before.tree != join.tree);
         let moved = before
             .units
             .iter()
@@ -435,6 +464,9 @@ pub fn leave(top: &Top, campaign: &str, kit: &str) -> Res<Vec<String>> {
     let record = top.laid(campaign, kit);
     let laid: Laid = files::read(&record)?;
     let left = detach(&config, &laid)?;
+    if let Some(join) = &laid.join {
+        crate::lay::forget(top, join)?;
+    }
     let subscription = top.subscription(campaign, kit);
     let stamp = factory_runtime::update::rfc3339(std::time::SystemTime::now());
     let kept = archive(top)?.join(format!("{campaign}.{kit}.{}", stamp.replace(':', "")));
@@ -446,11 +478,51 @@ pub fn leave(top: &Top, campaign: &str, kit: &str) -> Res<Vec<String>> {
         }
     }
     files::remove(&subscription)?;
-    let _ = fs::remove_dir(subscription.parent().unwrap());
+    retire(top, campaign, kit)?;
     files::remove(&top.checks(campaign, kit))?;
     let _ = fs::remove_dir(top.at("checks").join(campaign));
     files::remove(&record)?;
     Ok(left)
+}
+
+// The trees go once no job runs from them. A store that keeps one waits for the next cleanup.
+fn retire(top: &Top, campaign: &str, kit: &str) -> Res<BTreeMap<String, String>> {
+    let store = top.store(campaign, kit);
+    if !store.exists() {
+        return Ok(BTreeMap::new());
+    }
+    for entry in fs::read_dir(&store).at(store.display())?.flatten() {
+        if entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with("publication-")
+        {
+            files::remove(&entry.path())?;
+        }
+    }
+    files::directory(&store.join("subscriptions"))?;
+    let zero = std::time::Duration::ZERO;
+    let cleaned =
+        factory_runtime::deployment::clean(&store, &BTreeSet::new(), zero, 0).at(store.display())?;
+    if cleaned.kept.is_empty() {
+        files::remove(&store)?;
+    }
+    Ok(cleaned.kept)
+}
+
+/// The stores that a join left behind while a job ran from them, with what keeps each release.
+pub fn retired(top: &Top) -> Res<BTreeMap<String, String>> {
+    let mut kept = BTreeMap::new();
+    for entry in fs::read_dir(top.at("store")).at("store")?.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Some((campaign, kit)) = name.split_once('.') else {
+            continue;
+        };
+        if !top.laid(campaign, kit).exists() {
+            kept.extend(retire(top, campaign, kit)?);
+        }
+    }
+    Ok(kept)
 }
 
 fn units(top: &Top) -> Vec<(String, String)> {
@@ -487,19 +559,11 @@ fn units(top: &Top) -> Vec<(String, String)> {
 /// Lays the store of this host, or renews one that stands. It ends with its timer running.
 pub fn setup(top: &Top, config: &Config) -> Res<()> {
     config.channel.check()?;
-    for dir in [
-        "store/subscriptions",
-        "store/registry",
-        "store/releases",
-        "joins",
-        "tmp",
-        "bin",
-        "checks",
-    ] {
+    for dir in ["store", "joins", "tmp", "bin", "checks"] {
         files::directory(&top.at(dir))?;
     }
     // An agent of a campaign may not change what other jobs start.
-    for dir in ["", "store", "store/subscriptions", "store/registry"] {
+    for dir in ["", "store"] {
         let path = top.at(dir);
         fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).at(path.display())?;
     }
@@ -526,6 +590,8 @@ pub fn setup(top: &Top, config: &Config) -> Res<()> {
         units: BTreeMap::new(),
         programs: BTreeMap::new(),
         links: Vec::new(),
+        tree: None,
+        after: None,
     };
     let staged = top.scratch().join("own");
     files::directory(&staged)?;
@@ -585,28 +651,9 @@ pub fn remove(top: &Top) -> Res<Vec<String>> {
         }
         systemctl(&["daemon-reload"])?;
     }
-    for name in fs::read_dir(top.store()).at("store")?.flatten() {
-        if name
-            .file_name()
-            .to_string_lossy()
-            .starts_with("publication-")
-        {
-            files::remove(&name.path())?;
-        }
-    }
-    let cleaned = factory_runtime::deployment::clean(
-        &top.store(),
-        &BTreeSet::new(),
-        std::time::Duration::ZERO,
-        0,
-    )
-    .at("cleanup")?;
-    if !cleaned.kept.is_empty() {
-        let kept: Vec<_> = cleaned
-            .kept
-            .iter()
-            .map(|(r, why)| format!("{r}: {why}"))
-            .collect();
+    let kept = retired(top)?;
+    if !kept.is_empty() {
+        let kept: Vec<_> = kept.iter().map(|(r, why)| format!("{r}: {why}")).collect();
         return Err(format!(
             "every campaign starts its own programs again, and the directory stays for now: {}. \
              Run remove again when those jobs have ended",

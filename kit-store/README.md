@@ -5,7 +5,8 @@ last release that passed its checks, and starts its own copy of a program where 
 give one. No person and no agent takes part in an ordinary update.
 
 One store serves one host. It runs as a timer of the login's service manager and needs no server.
-The Temporal worker of [kit adoption](../docs/KIT-ADOPTION.md) works on the same records.
+Each join's store has the form of [kit adoption](../docs/KIT-ADOPTION.md), so the Temporal worker of that
+document can serve it as well. The host needs `aws` for an S3 channel, `tar` and `zstd`.
 
 ## Set up a host
 
@@ -42,6 +43,8 @@ still runs from a release keeps the directory; the same call behind that job's e
 | `units` | A unit starts the named program of the release in place of its own. Its other words stay. |
 | `programs` | A launcher takes the program's place, and the campaign's own program moves to `PATH.own`. |
 | `links` | A link that leads to the whole tree in use. It moves in one step. |
+| `tree` | A directory that holds the release's files as its own, between the campaign's state. |
+| `after` | The campaign's test behind each lay in `tree`. Its failure takes the lay back. |
 
 A test runs in an empty directory with `TREE`, `CAMPAIGN` and `GENERATION` set, and the kit's checks
 have 45 seconds together.
@@ -60,6 +63,28 @@ ships nothing. A later release keeps every check of the earlier ones.
 
 To take a release back, ship the earlier tree again. It becomes the next generation.
 
+## A kit whose programs work inside the campaign's directory
+
+Many kits find their campaign by the place they stand in, so their files have to lie there. `tree`
+names that directory. A lay writes every file of the release or none, never touches a file that the
+release does not hold, and is undone whole where it is interrupted or where `after` fails.
+
+A file that the campaign has changed stays as it is, and `status` names it. Where a release changes the
+same file, no file of that release is laid. `kit-store changed` copies such files out for the publisher.
+
+The first release of such a kit holds the campaign's files as they stand, so that nothing moves and the
+store knows from what each later change starts.
+
+## A campaign's own changes
+
+`kit-store revise CAMPAIGN KIT` makes the campaign's changes a revision of the release it runs. With a tree
+behind these words, that tree becomes the revision. A revision passes the same checks as a release, and
+the campaign stays on the last good one where it fails them.
+
+No release takes a revision away. The store sends each revision to `revisions/` in the channel. The
+publisher joins it into the next release and names its digest behind the words of `ship`. Until a release
+names it, that release waits, and `status` says so.
+
 ## See what runs, and why
 
 `kit-store status` prints one sentence for each campaign, and `kit-store fleet CHANNEL.json` prints
@@ -72,7 +97,7 @@ fault since 2026-12-24T04:31:00Z in channel: editor: aws ended with exit status:
 ```
 
 A failed release is tried again after 1, 2, 4 minutes and so on up to an hour. Its successor is tried
-at once. `subscriptions/CAMPAIGN/KIT/uses.jsonl` below the store holds one line for each start: the time,
+at once. `uses.jsonl` in the join's store holds one line for each start: the time,
 the process, the release and, where the campaign's own program started, the reason.
 
 ## Cleanup
@@ -84,7 +109,8 @@ Each pass removes the releases that nothing needs. A release stays while one of 
 - a process of the login refers to its path, by its program, an open file, its words or its environment;
 - it became unneeded less than seven days ago, or is one of the last two that did.
 
-Where one record does not read, the cleanup removes nothing and says which.
+Each join has a store of its own. Where a record of one does not read, the cleanup removes nothing there
+and says which.
 
 ## The store's own updates
 

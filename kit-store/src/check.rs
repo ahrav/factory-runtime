@@ -133,6 +133,7 @@ pub fn self_test(dir: &Path) -> Res<()> {
             checks: BTreeSet::from(["says".to_owned()]),
             tree: &tree,
             from: "self-test",
+            holds: BTreeSet::new(),
         };
         channel.ship(&key, wanted, &scratch).map(|_| ())
     };
@@ -149,7 +150,7 @@ pub fn self_test(dir: &Path) -> Res<()> {
         campaign: "made".into(),
         kit: "tool".into(),
     };
-    let seen = deployment::inspect(&top.store(), &key_made).at("inspect")?;
+    let seen = deployment::inspect(&top.store("made", "tool"), &key_made).at("inspect")?;
     let why = seen.failure.map(|f| f.why).unwrap_or_default();
     expect(
         why.contains("broken on purpose"),
@@ -162,7 +163,7 @@ pub fn self_test(dir: &Path) -> Res<()> {
     pass(&top)?;
     pass(&top)?;
     expect(started()? == "release 4 x", "one more release starts")?;
-    let kept = fs::read_dir(top.store().join("releases"))
+    let kept = fs::read_dir(top.store("made", "tool").join("releases"))
         .at("releases")?
         .count();
     expect(

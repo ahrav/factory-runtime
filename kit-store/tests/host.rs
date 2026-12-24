@@ -144,7 +144,7 @@ impl Host {
     }
 
     fn releases(&self) -> usize {
-        fs::read_dir(self.dir.join("store/store/releases"))
+        fs::read_dir(self.dir.join("store/store/made.tool/releases"))
             .unwrap()
             .count()
     }
@@ -160,7 +160,7 @@ impl Host {
     fn uses(&self) -> Vec<Value> {
         let path = self
             .dir
-            .join("store/store/subscriptions/made/tool/uses.jsonl");
+            .join("store/store/made.tool/subscriptions/made/tool/uses.jsonl");
         let text = fs::read_to_string(path).unwrap_or_default();
         text.lines()
             .map(|l| serde_json::from_str(l).unwrap())
@@ -195,7 +195,7 @@ fn a_release_reaches_the_campaign_and_each_start_is_recorded() {
         uses[0]["fallback"].as_str().unwrap().contains("no release"),
         "{uses:?}"
     );
-    assert_eq!(uses[1]["generation"], 1);
+    assert_eq!(uses[1]["generation"], 1000);
     assert_eq!(uses[1]["digest"].as_str().unwrap().len(), 64);
     // The link leads to the tree in use, whole and read-only.
     let tool = host.dir.join("work/kit/bin/tool");
@@ -327,10 +327,10 @@ fn a_lost_channel_is_named_with_its_time_and_stops_no_job() {
     host.pass();
     fs::rename(host.dir.join("channel"), host.dir.join("away")).unwrap();
     let said = host.pass();
-    assert!(said.contains("in channel: tool:"), "{said}");
+    assert!(said.contains("in channel for made/tool:"), "{said}");
     let since = said
         .lines()
-        .find(|l| l.contains("in channel: tool:"))
+        .find(|l| l.contains("in channel for made/tool:"))
         .unwrap()
         .to_owned();
     assert!(
@@ -348,7 +348,7 @@ fn a_start_falls_back_on_every_damage_of_the_store() {
     host.ship("echo release one \"$@\"");
     host.pass();
     let store = host.dir.join("store");
-    let selection = store.join("store/subscriptions/made/tool/selection.json");
+    let selection = store.join("store/made.tool/subscriptions/made/tool/selection.json");
     let whole = fs::read(&selection).unwrap();
     fs::write(&selection, "{").unwrap();
     assert_eq!(host.start(), "own x");
@@ -370,7 +370,7 @@ fn a_start_falls_back_on_every_damage_of_the_store() {
     assert_eq!(fs::read(&tool).unwrap(), body);
     assert_eq!(host.start(), "release one x");
     // A record that cannot be written.
-    let uses = store.join("store/subscriptions/made/tool/uses.jsonl");
+    let uses = store.join("store/made.tool/subscriptions/made/tool/uses.jsonl");
     fs::remove_file(&uses).unwrap();
     fs::create_dir(&uses).unwrap();
     assert_eq!(host.start(), "release one x");
@@ -467,7 +467,7 @@ fn a_process_that_only_refers_to_a_release_keeps_it_and_one_unread_record_keeps_
     reader.wait().unwrap();
     let desired = host
         .dir
-        .join("store/store/subscriptions/made/tool/desired.json");
+        .join("store/store/made.tool/subscriptions/made/tool/desired.json");
     let whole = fs::read(&desired).unwrap();
     fs::write(&desired, "{").unwrap();
     let said = host.pass();
@@ -491,7 +491,7 @@ fn an_unneeded_release_stays_for_its_time_and_the_newest_stay_beyond_it() {
         host.pass();
     }
     assert_eq!(host.releases(), 4);
-    let leases = host.dir.join("store/store/leases");
+    let leases = host.dir.join("store/store/made.tool/leases");
     for entry in fs::read_dir(&leases).unwrap() {
         let path = entry.unwrap().path();
         if path.extension().is_some_and(|e| e == "left") {
@@ -597,7 +597,10 @@ fn a_join_that_fails_changes_nothing_of_the_campaign() {
         );
         assert!(!host.dir.join("work/tool.own").exists(), "{field}");
         assert!(
-            !host.dir.join("store/store/subscriptions/made").exists(),
+            !host
+                .dir
+                .join("store/store/made.tool/subscriptions/made")
+                .exists(),
             "{field}"
         );
     }
@@ -765,7 +768,7 @@ fn a_pass_killed_at_any_moment_leaves_a_store_that_starts_and_goes_on() {
         let said = host.start();
         assert!(said.starts_with("release "), "behind kill {n}: {said}");
         let _ = Command::new("pkill")
-            .args(["-f", &host.path("store/store/releases")])
+            .args(["-f", &host.path("store/store/made.tool/releases")])
             .status();
     }
     let said = host.pass();
@@ -790,4 +793,325 @@ fn the_fleet_shows_what_every_host_last_said() {
         ),
         "{said}"
     );
+}
+
+/// A campaign whose directory holds the kit's files between its own state.
+struct Whole {
+    host: Host,
+}
+
+impl Whole {
+    fn new() -> Whole {
+        let host = Host::new();
+        host.top(&["leave", "made", "tool"], 0);
+        let work = host.dir.join("camp");
+        fs::create_dir_all(work.join("ops/state")).unwrap();
+        fs::write(work.join("ops/state/rows"), "1\n2\n").unwrap();
+        fs::write(work.join("LEAD.md"), "read this\n").unwrap();
+        script(&work.join("ops/tick"), "echo own tick");
+        script(&host.dir.join("after"), "ops/tick >/dev/null && ! grep -q poison LEAD.md || { echo the lead text is poisoned; exit 3; }");
+        let join = json!({"campaign": "whole", "kit": "camp", "contract": "v1",
+            "checks": {"reads": null}, "tree": host.path("camp"), "after": "after"});
+        fs::write(host.dir.join("whole.json"), join.to_string()).unwrap();
+        host.top(&["join", &host.path("whole.json")], 0);
+        Whole { host }
+    }
+
+    fn at(&self, path: &str) -> PathBuf {
+        self.host.dir.join("camp").join(path)
+    }
+
+    fn read(&self, path: &str) -> String {
+        fs::read_to_string(self.at(path)).unwrap_or_else(|_| "absent".into())
+    }
+
+    fn tree(&self) -> Vec<(String, String)> {
+        let out = Command::new("find")
+            .args([".", "-type", "f", "-printf", "%P %m\n"])
+            .current_dir(self.host.dir.join("camp"))
+            .output()
+            .unwrap();
+        let mut all: Vec<_> = text(&out.stdout)
+            .lines()
+            .map(|line| (line.to_owned(), self.read(line.split(' ').next().unwrap())))
+            .collect();
+        all.sort();
+        all
+    }
+
+    fn ship(&self, files: &[(&str, &str)]) {
+        let tree = self
+            .host
+            .dir
+            .join(format!("tree-{}", NEXT.fetch_add(1, Ordering::Relaxed)));
+        script(&tree.join(".kit/checks/reads"), "test -s \"$TREE/LEAD.md\"");
+        for (path, body) in files {
+            if path.ends_with("tick") {
+                script(&tree.join(path), body);
+            } else {
+                fs::create_dir_all(tree.join(path).parent().unwrap()).unwrap();
+                fs::write(tree.join(path), body).unwrap();
+            }
+        }
+        let words = [
+            "ship",
+            &self.host.path("channel.json"),
+            &self.host.path("key"),
+            "camp",
+            "v1",
+            tree.to_str().unwrap(),
+            "reads",
+        ];
+        self.host.ok(&words);
+    }
+}
+
+const TICK: &str = "echo own tick";
+
+#[test]
+fn a_whole_campaign_takes_each_release_and_its_state_stays() {
+    let whole = Whole::new();
+    // The first release equals what stands, so nothing moves and the store knows the files.
+    whole.ship(&[("LEAD.md", "read this\n"), ("ops/tick", TICK)]);
+    let before = whole.tree();
+    let said = whole.host.pass();
+    assert!(said.contains("camp holds release 1"), "{said}");
+    assert_eq!(whole.tree(), before);
+    whole.ship(&[
+        ("LEAD.md", "read that\n"),
+        ("ops/tick", "echo tick two"),
+        ("new/deep/note", "n"),
+    ]);
+    let said = whole.host.pass();
+    assert!(
+        said.contains("camp holds release 2") && !said.contains("changed by"),
+        "{said}"
+    );
+    assert_eq!(whole.read("LEAD.md"), "read that\n");
+    assert_eq!(whole.read("new/deep/note"), "n");
+    assert_eq!(whole.read("ops/state/rows"), "1\n2\n");
+    assert_eq!(
+        whole
+            .at("ops/tick")
+            .metadata()
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o755
+    );
+    assert!(!whole.at(".kit").exists());
+    // A file that a later release leaves out goes, and no staged copy stays.
+    whole.ship(&[("LEAD.md", "read that\n"), ("ops/tick", "echo tick two")]);
+    whole.host.pass();
+    assert!(!whole.at("new/deep/note").exists());
+    assert!(!whole
+        .tree()
+        .iter()
+        .any(|(path, _)| path.contains("kit-store")));
+    whole.host.top(&["leave", "whole", "camp"], 0);
+    assert_eq!(whole.read("LEAD.md"), "read that\n");
+}
+
+#[test]
+fn a_campaigns_own_change_stays_and_a_release_that_changes_the_same_file_waits_whole() {
+    let whole = Whole::new();
+    whole.ship(&[("LEAD.md", "read this\n"), ("ops/tick", TICK), ("a", "1")]);
+    whole.host.pass();
+    fs::write(whole.at("LEAD.md"), "repaired here\n").unwrap();
+    whole.ship(&[("LEAD.md", "read this\n"), ("ops/tick", TICK), ("a", "2")]);
+    let said = whole.host.pass();
+    assert!(
+        said.contains("holds release 2, with 1 changed by the campaign: LEAD.md"),
+        "{said}"
+    );
+    assert_eq!(whole.read("a"), "2");
+    assert_eq!(whole.read("LEAD.md"), "repaired here\n");
+    let out = whole
+        .host
+        .top(&["changed", "whole", "camp", &whole.host.path("back")], 0);
+    assert_eq!(out, "LEAD.md");
+    let back = whole.host.dir.join("back/LEAD.md");
+    assert_eq!(fs::read_to_string(back).unwrap(), "repaired here\n");
+    let before = whole.tree();
+    whole.ship(&[("LEAD.md", "read more\n"), ("ops/tick", TICK), ("a", "3")]);
+    let said = whole.host.pass();
+    assert!(
+        said.contains("The files of release 3 were not laid"),
+        "{said}"
+    );
+    assert!(said.contains("both changed LEAD.md"), "{said}");
+    assert_eq!(whole.tree(), before, "no file of the release moved");
+    // The change has reached the kit, so the next release fits.
+    whole.ship(&[
+        ("LEAD.md", "repaired here\n"),
+        ("ops/tick", TICK),
+        ("a", "4"),
+    ]);
+    let said = whole.host.pass();
+    assert!(
+        said.contains("holds release 4") && !said.contains("changed by"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_lay_that_fails_the_campaigns_own_test_goes_back_whole() {
+    let whole = Whole::new();
+    whole.ship(&[("LEAD.md", "read this\n"), ("ops/tick", TICK)]);
+    whole.host.pass();
+    let before = whole.tree();
+    whole.ship(&[
+        ("LEAD.md", "poison\n"),
+        ("ops/tick", "echo tick two"),
+        ("new/file", "n"),
+    ]);
+    let said = whole.host.pass();
+    assert!(said.contains("the lead text is poisoned"), "{said}");
+    assert_eq!(whole.tree(), before);
+}
+
+#[test]
+fn a_link_in_the_campaigns_directory_leads_no_file_out_of_it() {
+    let whole = Whole::new();
+    let outside = whole.host.dir.join("outside");
+    fs::create_dir(&outside).unwrap();
+    std::os::unix::fs::symlink(&outside, whole.at("away")).unwrap();
+    whole.ship(&[
+        ("LEAD.md", "read this\n"),
+        ("ops/tick", TICK),
+        ("away/file", "n"),
+    ]);
+    let said = whole.host.pass();
+    assert!(said.contains("away: expected a directory"), "{said}");
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+}
+
+#[test]
+fn a_lay_killed_at_any_moment_ends_at_one_whole_release() {
+    let whole = Whole::new();
+    let names: Vec<_> = (0..40).map(|n| format!("part/{n}")).collect();
+    let ship = |word: &str| {
+        let mut files = vec![("LEAD.md", word), ("ops/tick", TICK)];
+        files.extend(names.iter().map(|name| (name.as_str(), word)));
+        whole.ship(&files);
+    };
+    // The first release holds what stands.
+    fs::write(whole.at("LEAD.md"), "0").unwrap();
+    ship("0");
+    whole.host.pass();
+    for n in 1..40u32 {
+        let word = n.to_string();
+        ship(&word);
+        let mut pass = whole
+            .host
+            .command()
+            .args(["pass", &whole.host.path("store")])
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_micros(u64::from(n) * 700));
+        let _ = pass.kill();
+        pass.wait().unwrap();
+        let said = whole.host.pass();
+        let said = said + &whole.host.pass();
+        assert!(
+            !said.contains("not laid") && !said.contains("changed by"),
+            "kill {n}: {said}"
+        );
+        for name in &names {
+            assert_eq!(whole.read(name), word, "kill {n}, {name}");
+        }
+    }
+}
+
+#[test]
+fn a_campaigns_own_revision_passes_the_checks_and_no_release_takes_it_away() {
+    let host = Host::new();
+    host.ship("echo release one \"$@\"");
+    host.pass();
+    let tree = |body: &str| {
+        let tree = host
+            .dir
+            .join(format!("own-{}", NEXT.fetch_add(1, Ordering::Relaxed)));
+        script(&tree.join("bin/tool"), body);
+        tree.to_str().unwrap().to_owned()
+    };
+    // A revision that fails the campaign's test changes no start.
+    let said = host.top(&["revise", "made", "tool", &tree("exit 6")], 0);
+    assert!(said.contains("own revision 1 failed once"), "{said}");
+    assert_eq!(host.start(), "release one x");
+    let said = host.top(
+        &[
+            "revise",
+            "made",
+            "tool",
+            &tree("echo release one repaired \"$@\""),
+        ],
+        0,
+    );
+    assert!(
+        said.contains("runs release 1 in this campaign's own revision 2, the newest"),
+        "{said}"
+    );
+    assert_eq!(host.start(), "release one repaired x");
+    // The publisher finds it, and a release that does not name it waits.
+    let sent = fs::read_dir(host.dir.join("channel/revisions/made-host.made.tool")).unwrap();
+    let digest = host.uses().last().unwrap()["digest"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let names: Vec<_> = sent
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(names, [format!("{digest}.tar.zst")]);
+    host.ship("echo release two \"$@\"");
+    let said = host.pass();
+    assert!(
+        said.contains("Release 2 waits: it does not state that it holds"),
+        "{said}"
+    );
+    assert_eq!(host.start(), "release one repaired x");
+    let words = [
+        "ship",
+        &host.path("channel.json"),
+        &host.path("key"),
+        "tool",
+        "v1",
+        &tree("echo release three with the repair \"$@\""),
+        "says",
+        "a joined build",
+        &digest,
+    ];
+    host.ok(&words);
+    let said = host.pass();
+    assert!(
+        said.contains("runs release 3, the newest") && !said.contains("waits"),
+        "{said}"
+    );
+    assert_eq!(host.start(), "release three with the repair x");
+}
+
+#[test]
+fn a_campaign_turns_its_edits_into_a_revision_and_holds_a_release_again() {
+    let whole = Whole::new();
+    whole.ship(&[
+        ("LEAD.md", "read this\n"),
+        ("ops/tick", TICK),
+        ("a", "1"),
+        ("b", "1"),
+    ]);
+    whole.host.pass();
+    fs::write(whole.at("LEAD.md"), "repaired here\n").unwrap();
+    fs::remove_file(whole.at("b")).unwrap();
+    let said = whole.host.top(&["revise", "whole", "camp"], 0);
+    assert!(
+        said.contains("camp holds release 1 in this campaign's own revision 1"),
+        "{said}"
+    );
+    assert!(!said.contains("changed by the campaign"), "{said}");
+    assert_eq!(whole.read("LEAD.md"), "repaired here\n");
+    assert_eq!(whole.read("b"), "absent");
+    let said = whole.host.top(&["revise", "whole", "camp"], 1);
+    assert!(said.contains("has changed no file"), "{said}");
 }

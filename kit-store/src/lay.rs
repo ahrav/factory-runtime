@@ -1,0 +1,481 @@
+//! Lays a release's files in a campaign's own directory, for a kit whose programs find their
+//! campaign by the place they stand in. The campaign's state lies between those files and is never
+//! touched. A file that the campaign has changed stays as it is; a release that changes the same
+//! file waits, and the campaign keeps every file of the last one.
+
+use crate::files::{self, At, Res};
+use crate::host::{Join, Top};
+use crate::pass::named;
+use factory_runtime::checkpoint::sha256;
+use factory_runtime::update::rfc3339;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::fs::{self, File, Permissions};
+use std::io::ErrorKind;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Component, Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant, SystemTime};
+
+/// What the release brings for the store itself. It is not laid.
+const META: &str = ".kit/";
+/// The words a status gives of a list of files.
+const NAMED: usize = 5;
+/// A campaign's own test behind a lay has this long.
+const AFTER: Duration = Duration::from_secs(120);
+
+/// A file's SHA-256 and whether it is a program.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+pub struct Entry(String, bool);
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Refusal {
+    pub generation: u64,
+    pub since: String,
+    pub at: String,
+    pub attempts: u32,
+    pub why: String,
+}
+
+/// The release that a directory holds, and what the campaign changed in it.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub struct Record {
+    pub generation: u64,
+    pub digest: String,
+    files: BTreeMap<String, Entry>,
+    /// Each file of the release that reads otherwise now. None: the file is gone or closed.
+    #[serde(default)]
+    pub changed: BTreeMap<String, Option<Entry>>,
+    #[serde(default)]
+    pub refusal: Option<Refusal>,
+}
+
+/// The acts of one lay, written ahead of the first of them. An interrupted one is undone whole.
+#[derive(Deserialize, Serialize)]
+struct Journal {
+    generation: u64,
+    steps: Vec<Step>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+struct Step {
+    path: String,
+    from: Option<Entry>,
+    to: Option<Entry>,
+}
+
+struct Places {
+    record: PathBuf,
+    journal: PathBuf,
+    back: PathBuf,
+}
+
+fn places(top: &Top, join: &Join) -> Places {
+    let base = top
+        .at("lays")
+        .join(format!("{}.{}", join.campaign, join.kit));
+    let with = |end: &str| PathBuf::from(format!("{}{end}", base.display()));
+    Places {
+        record: with(".json"),
+        journal: with(".journal"),
+        back: with(".back"),
+    }
+}
+
+pub fn record(top: &Top, join: &Join) -> Res<Option<Record>> {
+    files::optional(&places(top, join).record)
+}
+
+/// The file at PATH below DIR. None: absent, closed to this login, or no regular file.
+fn seen(dir: &Path, path: &str) -> Option<Entry> {
+    let full = dir.join(path);
+    let kind = full.symlink_metadata().ok()?;
+    if !kind.is_file() {
+        return None;
+    }
+    let (_, sum) = sha256(File::open(&full).ok()?).ok()?;
+    Some(Entry(sum, kind.permissions().mode() & 0o100 != 0))
+}
+
+fn walk(root: &Path, below: &str, found: &mut BTreeMap<String, Entry>) -> Res<()> {
+    let dir = root.join(below);
+    for entry in fs::read_dir(&dir).at(dir.display())? {
+        let entry = entry.at(dir.display())?;
+        let name = entry
+            .file_name()
+            .into_string()
+            .map_err(|_| "a name is not UTF-8")?;
+        let path = if below.is_empty() {
+            name
+        } else {
+            format!("{below}/{name}")
+        };
+        if entry.file_type().at(&path)?.is_dir() {
+            if format!("{path}/") != META {
+                walk(root, &path, found)?;
+            }
+        } else {
+            let file = seen(root, &path).ok_or_else(|| format!("{path}: it does not read"))?;
+            found.insert(path, file);
+        }
+    }
+    Ok(())
+}
+
+// A link on the way would lead a write out of the campaign's directory.
+fn real_parent(dir: &Path, path: &str, create: bool) -> Res<()> {
+    let mut at = dir.to_owned();
+    let parts: Vec<_> = Path::new(path).components().collect();
+    for part in &parts[..parts.len() - 1] {
+        let Component::Normal(name) = part else {
+            return Err(format!("{path}: unexpected path"));
+        };
+        at.push(name);
+        match at.symlink_metadata() {
+            Ok(kind) if kind.is_dir() => {}
+            Ok(_) => return Err(format!("{}: expected a directory", at.display())),
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                if create {
+                    fs::create_dir(&at).at(at.display())?;
+                }
+            }
+            Err(error) => return Err(format!("{}: {error}", at.display())),
+        }
+    }
+    Ok(())
+}
+
+fn stage_of(dir: &Path, path: &str) -> PathBuf {
+    let full = dir.join(path);
+    let name = full.file_name().unwrap_or_default().to_string_lossy();
+    full.with_file_name(format!(".{name}.kit-store"))
+}
+
+// The new file keeps the mode of the one it replaces, but for the bits that make it a program.
+fn stage(from: &Path, dir: &Path, path: &str, program: bool) -> Res<PathBuf> {
+    real_parent(dir, path, true)?;
+    let standing = dir
+        .join(path)
+        .symlink_metadata()
+        .map(|m| m.permissions().mode() & 0o777);
+    let mode = match standing {
+        Ok(mode) if (mode & 0o100 != 0) == program => mode,
+        _ if program => 0o755,
+        _ => 0o644,
+    };
+    let to = stage_of(dir, path);
+    let mut out = File::create(&to).at(to.display())?;
+    let mut read = File::open(from).at(from.display())?;
+    std::io::copy(&mut read, &mut out).at(to.display())?;
+    out.set_permissions(Permissions::from_mode(mode))
+        .at(to.display())?;
+    out.sync_all().at(to.display())?;
+    Ok(to)
+}
+
+fn undo(dir: &Path, places: &Places) -> Res<()> {
+    let Some(journal) = files::optional::<Journal>(&places.journal)? else {
+        return Ok(());
+    };
+    let mut lost = Vec::new();
+    for step in journal.steps.iter().rev() {
+        let _ = fs::remove_file(stage_of(dir, &step.path));
+        let now = seen(dir, &step.path);
+        if now == step.from {
+            continue;
+        }
+        let full = dir.join(&step.path);
+        if now != step.to && now.is_some() {
+            // Someone changed the file behind the lay. Their file stays.
+            continue;
+        }
+        match &step.from {
+            None => files::remove(&full)?,
+            Some(Entry(_, program)) => {
+                let kept = places.back.join(&step.path);
+                if !kept.is_file() {
+                    lost.push(step.path.clone());
+                    continue;
+                }
+                let staged = stage(&kept, dir, &step.path, *program)?;
+                fs::rename(&staged, &full).at(full.display())?;
+            }
+        }
+    }
+    if !lost.is_empty() {
+        return Err(format!("the way back lacks {}", list(&lost)));
+    }
+    files::remove(&places.journal)?;
+    files::remove(&places.back)
+}
+
+fn list(paths: &[String]) -> String {
+    let named = paths
+        .iter()
+        .take(NAMED)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    match paths.len().saturating_sub(NAMED) {
+        0 => named,
+        more => format!("{named} and {more} more"),
+    }
+}
+
+fn after(script: &Path, dir: &Path, generation: u64, scratch: &Path) -> Res<()> {
+    let log = scratch.join("after.log");
+    let out = File::create(&log).at(log.display())?;
+    let mut child = Command::new(script)
+        .current_dir(dir)
+        .env("GENERATION", generation.to_string())
+        .stdin(Stdio::null())
+        .stdout(out.try_clone().at("log")?)
+        .stderr(out)
+        .spawn()
+        .at(script.display())?;
+    let until = Instant::now() + AFTER;
+    let status = loop {
+        if let Some(status) = child.try_wait().at(script.display())? {
+            break status.to_string();
+        }
+        if Instant::now() > until {
+            let _ = child.kill();
+            let _ = child.wait();
+            break format!("no end within {} s", AFTER.as_secs());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    if status == "exit status: 0" {
+        return Ok(());
+    }
+    let said = String::from_utf8_lossy(&fs::read(&log).unwrap_or_default()).into_owned();
+    let last: Vec<_> = said.lines().collect();
+    let last = last[last.len().saturating_sub(10)..].join("\n");
+    Err(format!(
+        "the campaign's test behind the lay ended with {status}: {last}"
+    ))
+}
+
+/// Reads the laid files again and notes what the campaign has changed. The answer says whether
+/// that differs from the last look.
+pub fn look(top: &Top, join: &Join) -> Res<bool> {
+    let Some(dir) = &join.tree else {
+        return Ok(false);
+    };
+    let places = places(top, join);
+    undo(dir, &places)?;
+    let Some(mut held) = files::optional::<Record>(&places.record)? else {
+        return Ok(false);
+    };
+    let changed = changes(dir, &held.files);
+    if changed == held.changed {
+        return Ok(false);
+    }
+    held.changed = changed;
+    files::save(&places.record, &held)?;
+    Ok(true)
+}
+
+fn changes(dir: &Path, files: &BTreeMap<String, Entry>) -> BTreeMap<String, Option<Entry>> {
+    files
+        .iter()
+        .filter_map(|(path, entry)| {
+            let now = seen(dir, path);
+            (now.as_ref() != Some(entry)).then(|| (path.clone(), now))
+        })
+        .collect()
+}
+
+/// Brings the campaign's directory to the release in TREE. It lays every file of the release or
+/// none. The campaign's own test, where the join names one, runs behind the lay, and its failure
+/// takes the lay back.
+pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -> Res<()> {
+    let Some(dir) = &join.tree else {
+        return Ok(());
+    };
+    let places = places(top, join);
+    files::directory(&top.at("lays"))?;
+    undo(dir, &places)?;
+    let held: Record = files::optional(&places.record)?.unwrap_or_default();
+    if held.digest == digest {
+        if held.generation != generation || held.refusal.is_some() {
+            let held = Record {
+                generation,
+                refusal: None,
+                ..held
+            };
+            files::save(&places.record, &held)?;
+        }
+        return Ok(());
+    }
+    let mut new = BTreeMap::new();
+    walk(tree, "", &mut new)?;
+    let mut steps = Vec::new();
+    let mut kept = BTreeMap::new();
+    let mut both = Vec::new();
+    let paths: std::collections::BTreeSet<_> = held.files.keys().chain(new.keys()).collect();
+    for path in paths {
+        let (old, to) = (held.files.get(path), new.get(path));
+        real_parent(dir, path, false)?;
+        let now = seen(dir, path);
+        let stands = dir.join(path).symlink_metadata().is_ok();
+        if now.as_ref() == to && (to.is_some() || !stands) {
+            continue;
+        }
+        if now.as_ref() == old && (old.is_some() || !stands) {
+            steps.push(Step {
+                path: path.clone(),
+                from: now,
+                to: to.cloned(),
+            });
+        } else if to == old {
+            // The campaign changed it and this release does not.
+            kept.insert(path.clone(), now);
+        } else {
+            both.push(path.clone());
+        }
+    }
+    if !both.is_empty() {
+        return Err(format!(
+            "the campaign and this release both changed {}",
+            list(&both)
+        ));
+    }
+    files::remove(&places.back)?;
+    for step in steps.iter().filter(|s| s.from.is_some()) {
+        let to = places.back.join(&step.path);
+        files::directory(to.parent().unwrap_or(&places.back))?;
+        let bytes = fs::read(dir.join(&step.path)).at(&step.path)?;
+        files::write(&to, &bytes, 0o600)?;
+    }
+    let journal = Journal {
+        generation,
+        steps: steps.clone(),
+    };
+    files::save(&places.journal, &journal)?;
+    let laid = (|| {
+        for step in &steps {
+            if let Some(Entry(_, program)) = &step.to {
+                stage(&tree.join(&step.path), dir, &step.path, *program)?;
+            }
+        }
+        // Every copy stands beside its place now, so the change itself is one run of renames. The
+        // programs come last.
+        let mut order: Vec<_> = steps.iter().collect();
+        order.sort_by_key(|s| s.to.as_ref().is_some_and(|e| e.1));
+        for step in order {
+            let full = dir.join(&step.path);
+            // An edit that arrived since the first look is the campaign's, and the lay goes back.
+            if seen(dir, &step.path) != step.from {
+                return Err(format!("{} changed during the lay", step.path));
+            }
+            match step.to {
+                Some(_) => fs::rename(stage_of(dir, &step.path), &full).at(full.display())?,
+                None => files::remove(&full)?,
+            }
+        }
+        match &join.after {
+            Some(_) => after(
+                &top.checks(&join.campaign, &join.kit).join("after"),
+                dir,
+                generation,
+                &top.scratch(),
+            ),
+            None => Ok(()),
+        }
+    })();
+    if let Err(why) = laid {
+        undo(dir, &places)?;
+        return Err(why);
+    }
+    let record = Record {
+        generation,
+        digest: digest.to_owned(),
+        files: new,
+        changed: kept,
+        refusal: None,
+    };
+    files::save(&places.record, &record)?;
+    files::remove(&places.journal)?;
+    files::remove(&places.back)
+}
+
+/// Notes a lay that did not happen, with its first time and its count.
+pub fn refuse(top: &Top, join: &Join, generation: u64, why: &str) -> Res<()> {
+    let places = places(top, join);
+    let mut held: Record = files::optional(&places.record)?.unwrap_or_default();
+    let now = rfc3339(SystemTime::now());
+    let earlier = held.refusal.take().filter(|r| r.generation == generation);
+    let (since, attempts) = earlier.map_or((now.clone(), 0), |r| (r.since, r.attempts));
+    held.refusal = Some(Refusal {
+        generation,
+        since,
+        at: now,
+        attempts: attempts.saturating_add(1),
+        why: why.chars().take(2000).collect(),
+    });
+    files::save(&places.record, &held)
+}
+
+/// Copies each file that the campaign has changed to TO, for the publisher's next release, and
+/// returns the paths. A file that the campaign removed is in the answer alone.
+pub fn changed(top: &Top, join: &Join, to: &Path) -> Res<Vec<String>> {
+    let dir = join.tree.as_ref().ok_or("this kit lays no files")?;
+    look(top, join)?;
+    let held = record(top, join)?.unwrap_or_default();
+    for (path, now) in &held.changed {
+        if let Some(Entry(_, program)) = now {
+            let target = to.join(path);
+            fs::create_dir_all(target.parent().unwrap_or(to)).at(to.display())?;
+            let bytes = fs::read(dir.join(path)).at(path)?;
+            files::write(&target, &bytes, if *program { 0o755 } else { 0o644 })?;
+        }
+    }
+    Ok(held.changed.into_keys().collect())
+}
+
+/// The files of the release that the campaign has removed.
+pub fn gone(top: &Top, join: &Join) -> Res<Vec<String>> {
+    let held = record(top, join)?.unwrap_or_default();
+    let gone = held.changed.into_iter().filter(|(_, now)| now.is_none());
+    Ok(gone.map(|(path, _)| path).collect())
+}
+
+/// Forgets the lay. The files stay as they are and are the campaign's own from then on.
+pub fn forget(top: &Top, join: &Join) -> Res<()> {
+    let places = places(top, join);
+    if let Some(dir) = &join.tree {
+        undo(dir, &places)?;
+    }
+    files::remove(&places.record)
+}
+
+/// One sentence on what the directory holds, or nothing where the kit lays no files.
+pub fn sentence(top: &Top, join: &Join) -> Option<String> {
+    let dir = join.tree.as_ref()?;
+    let held = match record(top, join) {
+        Ok(held) => held.unwrap_or_default(),
+        Err(why) => return Some(format!("the record of its files does not read: {why}")),
+    };
+    let mut said = match held.generation {
+        0 => format!("{} holds the campaign's own files", dir.display()),
+        generation => format!("{} holds {}", dir.display(), named(generation)),
+    };
+    let changed: Vec<_> = held.changed.keys().cloned().collect();
+    if !changed.is_empty() {
+        said += &format!(
+            ", with {} changed by the campaign: {}",
+            changed.len(),
+            list(&changed)
+        );
+    }
+    if let Some(refusal) = held.refusal {
+        said += &format!(
+            ". The files of {} were not laid since {}: {}",
+            named(refusal.generation),
+            refusal.since,
+            refusal.why.replace('\n', " | ")
+        );
+    }
+    Some(said)
+}

@@ -4,6 +4,7 @@ mod channel;
 mod check;
 mod files;
 mod host;
+mod lay;
 mod pass;
 
 use channel::{Channel, Shipment};
@@ -25,11 +26,14 @@ On a campaign host:
   kit-store leave CAMPAIGN KIT                   give a campaign its own programs back
   kit-store remove                               give every campaign its own programs back and remove the store
   kit-store status [TOP] [--json]                what each campaign runs, and why where it is not the newest
+  kit-store changed CAMPAIGN KIT DIRECTORY       copy the kit files that the campaign has changed
+  kit-store revise CAMPAIGN KIT [TREE]           make them, or TREE, the campaign's own revision
   kit-store pass [TOP]                           one pass now
   kit-store run TOP CAMPAIGN KIT [--else OWN] PROGRAM [ARG ...]
 At the publisher:
   kit-store key FILE                             make the private key FILE and print the public half
-  kit-store ship CHANNEL.json KEY KIT CONTRACT TREE CHECK[,CHECK ...] [FROM]
+  kit-store ship CHANNEL.json KEY KIT CONTRACT TREE CHECK[,CHECK ...] [FROM [REVISION ...]]
+                                                 sign TREE and lay it in the channel; it holds each REVISION
   kit-store fleet CHANNEL.json                   the last report of every host
 The words --top DIR and --host NAME ahead of a command set another store and this host's name. The
 word --no-units ahead of both lays a store that changes no unit, so its passes are yours to start.
@@ -146,6 +150,26 @@ fn run(args: &[&str]) -> Res<ExitCode> {
                 "{campaign} starts its own programs of {kit} again"
             ));
         }
+        ["changed", campaign, kit, to] => {
+            let top = given(top)?;
+            let _turn = top.turn()?;
+            let laid: host::Laid = files::read(&top.laid(campaign, kit))?;
+            let join = laid.join.ok_or("the join did not finish")?;
+            for path in lay::changed(&top, &join, Path::new(to))? {
+                say(&path);
+            }
+        }
+        ["revise", campaign, kit, tree @ ..] if tree.len() < 2 => {
+            let top = given(top)?;
+            {
+                let _turn = top.turn()?;
+                let laid: host::Laid = files::read(&top.laid(campaign, kit))?;
+                let join = laid.join.ok_or("the join did not finish")?;
+                say(&pass::revise(&top, &join, tree.first().map(Path::new))?);
+            }
+            pass::pass(&top)?;
+            return status(&top, false);
+        }
         ["remove"] => {
             let top = given(top)?;
             for line in host::remove(&top)? {
@@ -169,7 +193,7 @@ fn run(args: &[&str]) -> Res<ExitCode> {
         )?,
         ["self-test", dir] => check::self_test(Path::new(dir))?,
         ["key", file] => say(&channel::make_key(Path::new(file))?),
-        ["ship", channel, key, kit, contract, tree, checks, from @ ..] if from.len() < 2 => {
+        ["ship", channel, key, kit, contract, tree, checks, from @ ..] => {
             let channel: Channel = files::read(Path::new(channel))?;
             channel.check()?;
             let scratch = std::env::temp_dir().join(format!("kit-store-{}", std::process::id()));
@@ -183,6 +207,7 @@ fn run(args: &[&str]) -> Res<ExitCode> {
                     .collect::<BTreeSet<_>>(),
                 tree: Path::new(tree),
                 from: from.first().copied().unwrap_or(""),
+                holds: from.iter().skip(1).map(|d| (*d).to_owned()).collect(),
             };
             let shipped = channel.ship(Path::new(key), wanted, &scratch);
             files::remove(&scratch)?;
@@ -218,7 +243,9 @@ fn start(words: &[OsString]) -> Res<ExitCode> {
         campaign: campaign.to_owned(),
         kit: kit.to_owned(),
     };
-    let store = Path::new(top).join("store");
+    let store = Path::new(top)
+        .join("store")
+        .join(format!("{campaign}.{kit}"));
     let why = deployment::start(&store, &key, own, program, &words[at + 1..]);
     let _ = writeln!(io::stderr(), "{}", shown(&format!("kit-store: {why}")));
     Ok(ExitCode::from(127))

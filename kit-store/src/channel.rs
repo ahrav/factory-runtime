@@ -47,6 +47,9 @@ pub struct Parcel {
     /// Where the tree was built from, in the publisher's words.
     #[serde(default)]
     pub from: String,
+    /// The digests of the campaigns' own revisions whose changes this release holds.
+    #[serde(default)]
+    pub holds: BTreeSet<String>,
 }
 
 /// The signature covers `body` byte for byte, so its text is kept as it was signed.
@@ -104,6 +107,18 @@ fn run(command: &mut Command) -> Res<Vec<u8>> {
         out.status,
         last.trim()
     ))
+}
+
+// The same tree gives the same archive.
+fn pack(tree: &Path, archive: &Path) -> Res<()> {
+    run(Command::new("tar")
+        .args(["--zstd", "--sort=name", "--owner=0", "--group=0"])
+        .args(["--numeric-owner", "--mode=u+w", "--mtime=@0", "-cf"])
+        .arg(archive)
+        .arg("-C")
+        .arg(tree)
+        .arg("."))
+    .map(|_| ())
 }
 
 impl Channel {
@@ -254,6 +269,7 @@ impl Channel {
             checks,
             tree,
             from,
+            holds,
         } = wanted;
         // One publisher ships at a time, on whichever host holds the key.
         let turn = File::open(key).at(key.display())?;
@@ -272,19 +288,7 @@ impl Channel {
             }
         }
         let archive = scratch.join(format!("{kit}.archive"));
-        run(Command::new("tar")
-            .args([
-                "--zstd",
-                "--sort=name",
-                "--owner=0",
-                "--group=0",
-                "--numeric-owner",
-            ])
-            .args(["--mtime=@0", "-cf"])
-            .arg(&archive)
-            .arg("-C")
-            .arg(tree)
-            .arg("."))?;
+        pack(tree, &archive)?;
         let (_, sum) = sha256(File::open(&archive).at("archive")?).at("archive")?;
         self.put(&archive, &format!("{kit}/archives/{sum}.tar.zst"), false)?;
         fs::remove_file(&archive).at("archive")?;
@@ -302,6 +306,7 @@ impl Channel {
                 release: release.clone(),
                 archive: sum.clone(),
                 from: from.to_owned(),
+                holds: holds.clone(),
             };
             files::write(&file, &sealed(key, &parcel)?, 0o600)?;
             // A numbered object is made once and stays as the history. A number that an
@@ -320,6 +325,26 @@ impl Channel {
                 "{kit}: the channel does not show this release as its newest"
             )),
         }
+    }
+
+    /// Lays a campaign's own revision for the publisher. No host takes it from there.
+    pub fn send_revision(
+        &self,
+        host: &str,
+        name: &str,
+        digest: &str,
+        tree: &Path,
+        scratch: &Path,
+    ) -> Res<()> {
+        let archive = scratch.join("revision.archive");
+        pack(tree, &archive)?;
+        let sent = self.put(
+            &archive,
+            &format!("revisions/{host}.{name}/{digest}.tar.zst"),
+            false,
+        );
+        fs::remove_file(&archive).at("archive")?;
+        sent.map(|_| ())
     }
 
     /// Lays a host's own report, which is read by people and starts nothing.
@@ -367,4 +392,5 @@ pub struct Shipment<'a> {
     pub checks: BTreeSet<String>,
     pub tree: &'a Path,
     pub from: &'a str,
+    pub holds: BTreeSet<String>,
 }
