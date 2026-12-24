@@ -23,8 +23,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::update::record::{self, shown, Event, Open, Record};
 use crate::update::{
-    refuse, rfc3339, stated_authority, sync, Durable, Fields, FormatError, Request, APPLY, INSTALL,
-    INSTRUCTION, VERSION,
+    check_id, refuse, rfc3339, stated_authority, sync, Durable, Fields, FormatError, Request,
+    APPLY, INSTALL, INSTRUCTION, VERSION,
 };
 
 /// The size of the pieces in which [`sha256`] reads.
@@ -456,9 +456,10 @@ pub fn resumable(dir: &Path) -> Result<Record, String> {
 /// `assignments/`, and the attempts' of the installs and the applications under `runs/<id>/`. A
 /// line gives the file, both versions, the file's last writing beside the record's acceptance
 /// and, for a holder's, the name. It says what the files hold, and not who holds the duty or that
-/// a transfer completed: a file can be an earlier duty's of the same id, or a resume's own. A
-/// tree or a file that does not stand is passed over, and one that [`instruction`] does not read
-/// is the error.
+/// a transfer completed: a file can be an earlier duty's of the same id, or a resume's own. It can
+/// be another id's where the directory folds case: its item `- request: ` tells it, and it is
+/// passed over. A tree or a file that does not stand is passed over, and one that [`instruction`]
+/// does not read is the error.
 /// Other requests can share the holders' tree, so the scan reads the whole listing and keeps
 /// nothing of it but these lines.
 pub fn behind(record: &Record) -> Result<Vec<String>, String> {
@@ -484,10 +485,16 @@ pub fn behind(record: &Record) -> Result<Vec<String>, String> {
                 Err(e) if matches!(e.kind(), NotFound | NotADirectory) => continue,
                 Err(e) => return Err(fault(&file, e)),
             };
-            let stated = stated_authority(&String::from_utf8_lossy(&text));
-            let Some(stated) = stated.filter(|stated| *stated > stands) else {
+            let text = String::from_utf8_lossy(&text);
+            let Some(stated) = stated_authority(&text).filter(|stated| *stated > stands) else {
                 continue;
             };
+            let item = text
+                .lines()
+                .find_map(|line| line.strip_prefix("- request: "));
+            if item.is_some_and(|id| id != request.id() && check_id("request", id).is_ok()) {
+                continue;
+            }
             let (written, accepted) = (rfc3339(written), rfc3339(record.accepted_at()));
             let holder = match holders {
                 true => format!(", for the holder {}", entry.file_name().display()),

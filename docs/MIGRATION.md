@@ -938,6 +938,9 @@ A second resume of one set is refused so once the first one's install reached th
 An instruction there that is a link, no plain file or longer than 262,144 bytes is refused at once
 with that file named, by `next --from <dir> --trees` as well
 (`an_instruction_of_the_trees_that_is_a_pipe_or_too_long_is_refused_at_once`, by `next`).
+An instruction whose `- request:` item names another id is passed over, since on a directory that
+folds case it can be that id's; the check by hand below lists it all the same
+(`resume::a_file_of_the_trees_that_names_another_request_is_no_sign_of_the_duty`).
 
 The lines state what the files hold. They do not say who holds the duty or that a transfer
 completed: a file can be an earlier duty's of the same id, or a resume's own install behind a
