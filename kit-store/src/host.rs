@@ -375,7 +375,12 @@ pub fn leave(top: &Top, campaign: &str, kit: &str) -> Res<Vec<String>> {
         crate::lay::forget(top, join)?;
     }
     let subscription = top.subscription(campaign, kit);
-    for name in ["uses.jsonl", "uses.1.jsonl", "selection.json"] {
+    for name in [
+        "uses.jsonl",
+        "uses.1.jsonl",
+        "selection.json",
+        "failure.json",
+    ] {
         let from = subscription.join(name);
         if let (Some(kept), true) = (&kept, from.is_file()) {
             files::directory(kept)?;
@@ -487,18 +492,30 @@ fn starts(program: &Path) -> bool {
 /// ends with the timer running.
 pub fn setup(top: &Top, config: &Config, joins: &[&str]) -> Res<()> {
     config.channel.check()?;
-    // A directory with other contents is someone's own.
-    let strange = fs::read_dir(top.path()).ok().and_then(|mut all| {
-        all.find_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
-    });
-    let standing: Option<Config> = files::optional(&top.at("config.json"))?;
-    if let (None, Some(name)) = (&standing, strange) {
-        if name != "pass.lock" {
-            return Err(format!(
-                "{}: it is no store and holds {name}; name another place",
-                top.path().display()
-            ));
+    files::directory(top.path())?;
+    let empty = || {
+        for entry in fs::read_dir(top.path()).at(top.path().display())? {
+            let name = entry.at(top.path().display())?.file_name();
+            if name != "pass.lock" {
+                return Err(format!(
+                    "{}: it is no store and holds {}; name another place",
+                    top.path().display(),
+                    name.to_string_lossy()
+                ));
+            }
         }
+        Ok(())
+    };
+    // Leave no lock in an unrelated directory. A concurrent setup creates
+    // pass.lock before its other files, so look for that lock last.
+    let before = empty();
+    if !top.at("config.json").exists() && !top.at("pass.lock").exists() {
+        before?;
+    }
+    let _turn = top.turn()?;
+    let standing: Option<Config> = files::optional(&top.at("config.json"))?;
+    if standing.is_none() {
+        empty()?;
     }
     if standing.is_some_and(|c| c.units != config.units) {
         return Err("the store that stands has the other choice on units; remove it first".into());
@@ -512,8 +529,6 @@ pub fn setup(top: &Top, config: &Config, joins: &[&str]) -> Res<()> {
             ));
         }
     }
-    files::directory(top.path())?;
-    let _turn = top.turn()?;
     for name in ["store", "joins", "tmp", "bin", "checks", "lays"] {
         files::directory(&top.at(name))?;
     }

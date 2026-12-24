@@ -48,7 +48,24 @@ still runs from a release keeps the directory; the same call behind that job's e
 | `revise_after_minutes` | The campaign's changes in `tree` become its own revision once they have rested this long. |
 
 A test runs in an empty directory with `TREE`, `CAMPAIGN` and `GENERATION` set, and the kit's checks
-have 45 seconds together.
+have 45 seconds together. On Linux a verifier ends if its installer dies.
+A surviving child that keeps the check's lock prevents an overlapping check
+for that subscription. Reading the last good release remains available.
+
+During a pass the host fetches and unpacks each needed kit archive once.
+The host then checks up to four independent copies at once, across kits.
+Each campaign can reject the release independently. The host still fetches
+kits, changes campaign directories and updates links one at a time.
+
+A dispatcher that reads instructions at each start can use the same lookup
+as Factory Runtime. Pass the individual store directory as `ROOT`. The
+command prints the verified path of the last release that passed or exits
+nonzero if no selection is usable. Read the file there once per job. A lookup
+starts no job and records no use.
+
+```sh
+kit-store kit resolve "$TOP/store/sample.editor" sample editor
+```
 
 ## Ship a release
 
@@ -83,6 +100,10 @@ behind these words, that tree becomes the revision. With `revise_after_minutes` 
 this by itself. A revision passes the same checks as a release, and
 the campaign stays on the last good one where it fails them.
 
+When a new release arrives while the campaign checks its own revision, the
+store lets the revision finish. An interrupted check can resume. A failed
+revision does not block the next release.
+
 No release takes a revision away. The store sends each revision to `revisions/` in the channel. The
 publisher joins it into the next release and names its digest behind the words of `ship`. Until a release
 names it, that release waits, and `status` says so.
@@ -101,6 +122,13 @@ fault since 2026-12-24T04:31:00Z in channel: editor: aws ended with exit status:
 A failed release is tried again after 1, 2, 4 minutes and so on up to an hour. Its successor is tried
 at once. `uses.jsonl` in the join's store holds one line for each start: the time,
 the process, the release and, where the campaign's own program started, the reason.
+
+A failed check leaves the generation in `selection.json`. Its explanation
+and retry times live in `failure.json` for that subscription. These new
+selection records also work with the previous Runtime. An existing inline
+explanation moves on the next selection write. If the explanation cannot
+be saved, the check can run again on the next pass. Jobs keep the last
+release that passed.
 
 ## Cleanup
 

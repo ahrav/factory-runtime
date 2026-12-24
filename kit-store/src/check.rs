@@ -64,7 +64,10 @@ pub fn check(top: &Top, instruction: &Path, evidence: &Path) -> Res<()> {
             println!("check {name}: {} begins", test.display());
             files::remove(&scratch)?;
             files::directory(&scratch)?;
-            let status = Command::new(&test)
+            let mut check = Command::new(&test);
+            #[cfg(target_os = "linux")]
+            factory_runtime::update::end_with_parent(&mut check);
+            let status = check
                 .env_clear()
                 .env("HOME", &home)
                 .env("PATH", "/usr/local/bin:/usr/bin:/bin")

@@ -265,8 +265,60 @@ pub(crate) fn run_numbered<S: AsRef<OsStr>>(
     instruction: &str,
     dir: &Path,
     limit: Duration,
+    modes: (u32, u32),
+    stands: &mut Option<u64>,
+) -> Result<PathBuf, RunError> {
+    attempt(command, instruction, dir, limit, modes, stands, None)
+}
+
+/// A kit adapter and any descendants that retain its descriptor keep the lock
+/// through exec. Drop the file to release the caller's copy. An explicit unlock
+/// would release the children's lock as well.
+pub(crate) fn run_guarded<S: AsRef<OsStr>>(
+    command: &[S],
+    instruction: &str,
+    dir: &Path,
+    limit: Duration,
+    modes: (u32, u32),
+    lease: &File,
+) -> Result<PathBuf, RunError> {
+    attempt(
+        command,
+        instruction,
+        dir,
+        limit,
+        modes,
+        &mut None,
+        Some(lease),
+    )
+}
+
+/// End this command if the spawning thread dies. Each direct child must
+/// opt in. The kernel clears the setting in children created by fork.
+#[cfg(target_os = "linux")]
+pub fn end_with_parent(command: &mut Command) {
+    let parent = rustix::process::getpid();
+    // SAFETY: The child makes only system calls between fork and exec.
+    unsafe {
+        command.pre_exec(move || {
+            rustix::process::set_parent_process_death_signal(Some(Signal::KILL))?;
+            // The parent could have exited before the child set the signal.
+            if rustix::process::getppid() != Some(parent) {
+                return Err(Errno::SRCH.into());
+            }
+            Ok(())
+        });
+    }
+}
+
+fn attempt<S: AsRef<OsStr>>(
+    command: &[S],
+    instruction: &str,
+    dir: &Path,
+    limit: Duration,
     (files, dirs): (u32, u32),
     stands: &mut Option<u64>,
+    lease: Option<&File>,
 ) -> Result<PathBuf, RunError> {
     let (program, words) = command.split_first().ok_or_else(|| {
         RunError::Unstartable(io::Error::new(
@@ -318,7 +370,8 @@ pub(crate) fn run_numbered<S: AsRef<OsStr>>(
         .write_all(own.as_bytes())
         .map_err(|error| refused(&[INSTRUCTION, OUTPUT], error))?;
     let spawned = output.try_clone().and_then(|stdout| {
-        Command::new(program)
+        let mut process = Command::new(program);
+        process
             .args(words)
             .arg(&instruction_path)
             .arg(&evidence)
@@ -327,8 +380,21 @@ pub(crate) fn run_numbered<S: AsRef<OsStr>>(
             .stdin(Stdio::null())
             .stdout(stdout)
             .stderr(output.try_clone()?)
-            .process_group(0)
-            .spawn()
+            .process_group(0);
+        if let Some(lease) = lease {
+            #[cfg(target_os = "linux")]
+            end_with_parent(&mut process);
+            // Keep the copy out of the standard streams and out of concurrent spawns.
+            let copy = rustix::io::fcntl_dupfd_cloexec(lease, 3)?;
+            // SAFETY: The closure owns the descriptor and calls only fcntl.
+            unsafe {
+                process.pre_exec(move || {
+                    rustix::io::fcntl_setfd(&copy, rustix::io::FdFlags::empty())?;
+                    Ok(())
+                });
+            }
+        }
+        process.spawn()
     });
     let mut child = match spawned {
         Ok(child) => child,

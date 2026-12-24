@@ -29,5 +29,7 @@ pub(crate) use request::{usable, APPLY, INSTALL, MAX_DEADLINE_SECONDS, VERIFY};
 pub use result::staging_name;
 pub(crate) use result::{publish_once, replace, standing, sync_directory};
 pub use result::{Effect, Outcome, Stage, UpdateResult, RESULT_BYTES};
+#[cfg(target_os = "linux")]
+pub use runner::end_with_parent;
 pub use runner::{run, Failure, RunError};
-pub(crate) use runner::{run_numbered, ADDRESS_VAR, NAMESPACE_VAR};
+pub(crate) use runner::{run_guarded, run_numbered, ADDRESS_VAR, NAMESPACE_VAR};

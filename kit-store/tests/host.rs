@@ -208,6 +208,14 @@ fn a_failed_release_says_why_and_the_campaign_stays_on_the_last_good_one() {
     let host = Host::new();
     host.ship("echo release one \"$@\"");
     host.pass();
+    // The dispatcher asks the host binary for a path the same way it asks Runtime.
+    let root = host.path("store/store/made.tool");
+    let resolve = || host.ok(&["kit", "resolve", &root, "made", "tool"]);
+    let first = resolve();
+    assert_eq!(
+        Path::new(&first),
+        fs::read_link(host.dir.join("work/kit")).unwrap()
+    );
     for (body, contract, checks, why) in [
         (
             "echo cannot open the cost table >&2; exit 4",
@@ -238,6 +246,11 @@ fn a_failed_release_says_why_and_the_campaign_stays_on_the_last_good_one() {
         );
         assert!(said.contains(why), "{why}: {said}");
         assert_eq!(host.start(), "release one x");
+        assert_eq!(
+            resolve(),
+            first,
+            "a failed update changed the dispatcher's tree"
+        );
         assert!(fs::read_link(host.dir.join("work/kit"))
             .unwrap()
             .join("bin/tool")
@@ -254,10 +267,130 @@ fn a_failing_release_is_tried_again_only_after_a_wait_and_its_successor_at_once(
     let host = Host::new();
     host.ship("exit 9");
     assert!(host.pass().contains("failed once"));
+    // The preceding Runtime rejects unknown fields in the selection. It
+    // still needs the generation, but cannot read the new diagnostic.
+    let dir = host
+        .dir
+        .join("store/store/made.tool/subscriptions/made/tool");
+    let selected: Value =
+        serde_json::from_slice(&fs::read(dir.join("selection.json")).unwrap()).unwrap();
+    assert_eq!(selected["failed"], 1000);
+    assert!(selected.get("failure").is_none());
     assert!(host.pass().contains("failed once"), "the second pass waits");
     host.ship("echo release two \"$@\"");
     assert!(host.pass().contains("runs release 2, the newest"));
     assert_eq!(host.start(), "release two x");
+}
+
+#[test]
+fn a_diagnostic_write_cannot_block_the_next_release() {
+    let host = Host::new();
+    host.ship("echo release one");
+    host.pass();
+    let diagnostic = host
+        .dir
+        .join("store/store/made.tool/subscriptions/made/tool/failure.json");
+    // The selection is writable but the diagnostic cannot be replaced.
+    if diagnostic.is_file() {
+        fs::remove_file(&diagnostic).unwrap();
+    }
+    fs::create_dir(&diagnostic).unwrap();
+    host.ship("exit 9");
+    host.pass();
+    assert_eq!(host.start(), "release one");
+    host.ship("echo release three");
+    let said = host.pass();
+    assert_eq!(host.start(), "release three", "{said}");
+}
+
+#[test]
+fn one_slow_check_does_not_block_another_campaign() {
+    for kit in ["tool", "another"] {
+        let host = Host::new();
+        let peer = json!({"campaign":"peer", "kit":kit, "contract":"v1", "checks":{"says":"says"}});
+        fs::write(host.dir.join("peer.json"), peer.to_string()).unwrap();
+        host.top(&["join", &host.path("peer.json")], 0);
+        // Each probe waits for the other one to begin. Either serial order
+        // would make the first probe fail. Bound the wait even on failure.
+        let program = r#"
+if [ "$1" = probe ]; then
+    here=${TREE%/store/store/*}
+    case "$CAMPAIGN" in made) other=peer;; peer) other=made;; *) exit 2;; esac
+    touch "$here/$CAMPAIGN.ready"
+    n=0
+    while [ ! -f "$here/$other.ready" ]; do
+        n=$((n+1))
+        [ "$n" -lt 100 ] || exit 1
+        sleep .05
+    done
+fi
+echo release one"#;
+        host.ship(program);
+        if kit != "tool" {
+            script(&host.dir.join("other/bin/tool"), program);
+            host.ok(&[
+                "ship",
+                &host.path("channel.json"),
+                &host.path("key"),
+                kit,
+                "v1",
+                &host.path("other"),
+                "says",
+            ]);
+        }
+        let said = host.pass();
+        assert_eq!(host.start(), "release one", "{said}");
+        assert_eq!(
+            host.ok(&["run", &host.path("store"), "peer", kit, "bin/tool"]),
+            "release one"
+        );
+    }
+}
+
+#[test]
+fn one_archive_serves_separate_checks_and_selections() {
+    let host = Host::new();
+    let peer =
+        json!({"campaign":"peer", "kit":"tool", "contract":"v1", "checks":{"says":"only-one"}});
+    script(
+        &host.dir.join("only-one"),
+        r#"test "$("$TREE/bin/tool")" = "release one""#,
+    );
+    fs::write(host.dir.join("peer.json"), peer.to_string()).unwrap();
+    host.top(&["join", &host.path("peer.json")], 0);
+    // Count the actual extractions on this host, including an idle pass.
+    script(
+        &host.dir.join("bin/tar"),
+        r#"echo unpack >> "$READS"
+PATH=${PATH#*:} exec tar "$@""#,
+    );
+    let reads = host.dir.join("reads");
+    let pass = || {
+        let out = host
+            .command()
+            .env(
+                "PATH",
+                format!("{}:{}", host.path("bin"), std::env::var("PATH").unwrap()),
+            )
+            .env("READS", &reads)
+            .args(["pass", &host.path("store")])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        for dir in fs::read_dir(host.dir.join("store/tmp")).unwrap() {
+            assert!(!dir.unwrap().path().join("tool.tree").exists());
+        }
+        fs::read_to_string(&reads).unwrap()
+    };
+    let other = || host.ok(&["run", &host.path("store"), "peer", "tool", "bin/tool"]);
+    host.ship("echo release one");
+    assert_eq!(pass(), "unpack\n");
+    assert_eq!(other(), "release one");
+    assert_eq!(pass(), "unpack\n");
+    host.ship("echo release two");
+    assert_eq!(pass(), "unpack\nunpack\n");
+    assert_eq!(host.start(), "release two");
+    assert_eq!(other(), "release one");
 }
 
 #[test]
@@ -744,6 +877,51 @@ impl Arg0 for Command {
 }
 
 #[test]
+fn a_pass_finishes_an_interrupted_exercise_and_takes_the_newest_release() {
+    for (interrupted, damaged) in [
+        ("echo release two", false),
+        ("exit 1", false),
+        ("echo release two", true),
+    ] {
+        let host = Host::new();
+        let file = host
+            .dir
+            .join("store/store/made.tool/subscriptions/made/tool/selection.json");
+        let selection = || serde_json::from_slice::<Value>(&fs::read(&file).unwrap()).unwrap();
+        host.ship("echo release one");
+        host.pass();
+        let mut before = selection();
+        host.ship(interrupted);
+        host.pass();
+        // Restore the exact boundary after activation and before the exercise
+        // records either outcome. The first release is still the one for jobs.
+        let second = selection()["installed"].clone();
+        before["previous"] = before["active"].clone();
+        before["installed"] = second.clone();
+        before["activated_at"] = second["ready_at"].clone();
+        if damaged {
+            let store = host.dir.join("store/store/made.tool");
+            let tree = store
+                .join("releases")
+                .join(second["digest"].as_str().unwrap());
+            fs::set_permissions(tree, fs::Permissions::from_mode(0o700)).unwrap();
+            let trash = store.join("trash");
+            if trash.is_dir() {
+                fs::rename(&trash, host.dir.join("kept-trash")).unwrap();
+            }
+            fs::write(trash, "cannot set this tree aside").unwrap();
+        }
+        before["active"] = second;
+        fs::write(&file, before.to_string()).unwrap();
+        assert_eq!(host.start(), "release one");
+        host.ship("echo release three");
+        let said = host.pass();
+        assert_eq!(host.start(), "release three", "{interrupted}: {said}");
+        assert_eq!(host.uses().last().unwrap()["generation"], 3000);
+    }
+}
+
+#[test]
 fn a_pass_killed_at_any_moment_leaves_a_store_that_starts_and_goes_on() {
     let host = Host::new();
     host.config(0, 0);
@@ -1026,6 +1204,36 @@ fn a_lay_killed_at_any_moment_ends_at_one_whole_release() {
 }
 
 #[test]
+fn a_local_revision_awaiting_its_check_reaches_the_publisher_before_replacement() {
+    let host = Host::new();
+    let peer = json!({"campaign":"peer", "kit":"tool", "contract":"v1", "checks":{"says":"says"}});
+    fs::write(host.dir.join("peer.json"), peer.to_string()).unwrap();
+    host.top(&["join", &host.path("peer.json")], 0);
+    host.ship("echo release one");
+    host.pass();
+    // Both the local revision and the new channel release arrive before
+    // the next pass. Only the peer can take the channel release yet.
+    host.ship("echo release two");
+    script(&host.dir.join("local/bin/tool"), "echo release repaired");
+    let said = host.top(&["revise", "made", "tool", &host.path("local")], 0);
+    assert_eq!(host.start(), "release repaired", "{said}");
+    assert!(said.contains("Release 2 waits"), "{said}");
+    let job = host.uses().pop().unwrap();
+    let digest = job["digest"].as_str().unwrap();
+    assert_eq!(job["generation"], 1001);
+    assert!(host
+        .dir
+        .join(format!(
+            "channel/revisions/made-host.made.tool/{digest}.tar.zst"
+        ))
+        .is_file());
+    assert_eq!(
+        host.ok(&["run", &host.path("store"), "peer", "tool", "bin/tool"]),
+        "release two"
+    );
+}
+
+#[test]
 fn a_campaigns_own_revision_passes_the_checks_and_no_release_takes_it_away() {
     let host = Host::new();
     host.ship("echo release one \"$@\"");
@@ -1178,14 +1386,18 @@ fn setups_at_one_moment_keep_the_campaigns_program() {
                 host.command()
                     .args(["--no-units", "--top", &host.path("store"), "setup"])
                     .args([host.path("channel.json"), host.path("made.json")])
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
                     .spawn()
                     .unwrap()
             })
             .collect();
-        for mut setup in setups {
-            assert!(setup.wait().unwrap().success());
+        let results: Vec<_> = setups
+            .into_iter()
+            .map(|p| p.wait_with_output().unwrap())
+            .collect();
+        for out in results {
+            assert!(out.status.success(), "{out:?}");
         }
         host.top(&["remove"], 0);
         assert_eq!(fs::read(host.dir.join("work/tool")).unwrap(), before);
@@ -1240,6 +1452,16 @@ fn a_directory_that_is_no_store_is_neither_taken_nor_emptied() {
         !out.status.success() && text(&out.stderr).contains("holds rows"),
         "{out:?}"
     );
+    let lock = host.dir.join("ledger/pass.lock");
+    assert!(!lock.exists());
+    fs::write(&lock, "").unwrap();
+    let out = host.command().args(words).output().unwrap();
+    assert!(
+        !out.status.success() && text(&out.stderr).contains("holds rows"),
+        "{out:?}"
+    );
+    assert_eq!(fs::read(host.dir.join("ledger/rows")).unwrap(), b"1");
+    assert!(!host.dir.join("ledger/config.json").exists());
     fs::write(host.dir.join("store/notes"), "mine").unwrap();
     let said = host.top(&["remove"], 0);
     assert!(said.contains("holds other files, which stay"), "{said}");

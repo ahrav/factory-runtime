@@ -4,7 +4,9 @@ pub mod bundle;
 mod clean;
 mod start;
 
-use crate::update::{check_id, parse_rfc3339, replace, rfc3339, run, sync, Durable, RunError};
+use crate::update::{
+    check_id, parse_rfc3339, replace, rfc3339, run_guarded, sync, Durable, RunError,
+};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
@@ -212,7 +214,8 @@ struct Selection {
     previous: Option<Release>,
     exercised: Option<Release>,
     failed: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    // Accept the original inline reason. Older dispatchers reject it on disk.
+    #[serde(default, skip_serializing)]
     failure: Option<Failure>,
     #[serde(default)]
     used: Option<Usage>,
@@ -238,6 +241,15 @@ fn end_of(text: &str) -> String {
 }
 
 impl Selection {
+    fn store(&self, dir: &Path) -> io::Result<()> {
+        save(&dir.join("selection.json"), self)?;
+        if let Some(failure) = &self.failure {
+            // A diagnostic write cannot prevent rollback or the next exercise.
+            let _ = save(&dir.join("failure.json"), failure);
+        }
+        Ok(())
+    }
+
     fn fail(&mut self, generation: u64, why: &str) {
         let now = rfc3339(SystemTime::now());
         let earlier = self.failure.take().filter(|f| f.generation == generation);
@@ -358,7 +370,15 @@ fn policy(dir: &Path) -> io::Result<Policy> {
 }
 
 fn selection(dir: &Path) -> io::Result<Selection> {
-    Ok(optional(&dir.join("selection.json"))?.unwrap_or_default())
+    let mut local = optional::<Selection>(&dir.join("selection.json"))?.unwrap_or_default();
+    if local.failure.is_none() {
+        local.failure = local.failed.and_then(|generation| {
+            read::<Failure>(&dir.join("failure.json"))
+                .ok()
+                .filter(|failure| failure.generation == generation)
+        });
+    }
+    Ok(local)
 }
 
 impl Desired {
@@ -734,6 +754,11 @@ pub fn inspect(root: &Path, key: &Subscription) -> io::Result<Observation> {
     Ok(observation)
 }
 
+/// Read one subscription from its records alone, without hashing its tree.
+pub fn subscription_status(root: &Path, key: &Subscription) -> io::Result<Observation> {
+    survey(root, key).map(|(_, _, observation)| observation)
+}
+
 /// Every subscription of the store by its records, in the order of their names. A
 /// subscription that does not read keeps its own error beside the others.
 pub fn status(root: &Path) -> io::Result<Vec<(Subscription, io::Result<Observation>)>> {
@@ -761,7 +786,7 @@ pub fn status(root: &Path) -> io::Result<Vec<(Subscription, io::Result<Observati
                 campaign: campaign.clone(),
                 kit,
             };
-            let seen = survey(root, &key).map(|(_, _, observation)| observation);
+            let seen = subscription_status(root, &key);
             all.push((key, seen));
         }
     }
@@ -895,12 +920,29 @@ fn run_adapter<T: DeserializeOwned>(
         "checks": release.checks,
         "purpose": purpose,
     });
-    let evidence = run(
+    // A lost installer drops its installation lock. A surviving check can
+    // still hold this separate lock. An observer has its own so it cannot
+    // delay an exercise. Never wait on a descendant that may have escaped.
+    let lease = File::options()
+        .append(true)
+        .create(true)
+        .mode(0o600)
+        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+        .open(dir.join(format!("{purpose}.lock")))?;
+    require(lease.metadata()?.is_file(), "invalid adapter lock")?;
+    lease.try_lock().map_err(|error| match error {
+        fs::TryLockError::WouldBlock => {
+            Error::other(format!("earlier kit {purpose} still running"))
+        }
+        fs::TryLockError::Error(error) => error,
+    })?;
+    let evidence = run_guarded(
         &[verify],
         &request.to_string(),
         &dir.join("checks"),
         PROBE,
         (0o600, 0o700),
+        &lease,
     )
     .map_err(|error| {
         // A command that was stopped at its limit gives no output of its own.
@@ -950,7 +992,6 @@ pub fn reconcile(root: &Path, verify: &Path, key: &Subscription) -> io::Result<O
     validate_worker(root, verify)?;
     let dir = key.dir(root)?;
     let _writer = lock(&dir.join("installation.lock"))?;
-    let path = dir.join("selection.json");
     let mut local = selection(&dir)?;
     let target = reconcile_target(root, &dir, key, &local)?;
     let mut resumed = local.active != local.exercised;
@@ -978,7 +1019,7 @@ pub fn reconcile(root: &Path, verify: &Path, key: &Subscription) -> io::Result<O
         local.fail(release.generation, "the policy changed during its exercise");
         local.active.clone_from(&local.exercised);
         local.activated_at = None;
-        save(&path, &local)?;
+        local.store(&dir)?;
         resumed = false;
         release.clone_from(&target.release);
     }
@@ -997,11 +1038,14 @@ pub fn reconcile(root: &Path, verify: &Path, key: &Subscription) -> io::Result<O
         return report(key, &policy, &target, &local);
     }
     let source = root.join("registry").join(&key.kit).join(&release.digest);
-    if !settled {
-        discard_damaged(root, &cache, &release.digest)?;
-    }
-    let prepared = bundle::prepare(&source, &cache, &release.digest)
-        .and_then(|tree| start::lease(root, &release.digest).map(|_| tree));
+    let prepared = (|| {
+        if !settled {
+            discard_damaged(root, &cache, &release.digest)?;
+        }
+        let tree = bundle::prepare(&source, &cache, &release.digest)?;
+        start::lease(root, &release.digest)?;
+        Ok::<_, io::Error>(tree)
+    })();
     let tree = match prepared {
         Ok(tree) => tree,
         // Each pin checks the tree of a settled release itself, and its record holds.
@@ -1012,7 +1056,7 @@ pub fn reconcile(root: &Path, verify: &Path, key: &Subscription) -> io::Result<O
                 local.active.clone_from(&local.exercised);
                 local.activated_at = None;
             }
-            save(&path, &local)?;
+            local.store(&dir)?;
             return Err(error);
         }
     };
@@ -1021,10 +1065,10 @@ pub fn reconcile(root: &Path, verify: &Path, key: &Subscription) -> io::Result<O
     }
     if !resumed {
         local.installed = Some(release.clone());
-        save(&path, &local)?;
+        local.store(&dir)?;
         local.active = Some(release.clone());
         local.activated_at = Some(rfc3339(SystemTime::now()));
-        save(&path, &local)?;
+        local.store(&dir)?;
     }
     // A crash while the probe runs leaves an unconfirmed selection. The
     // next pass retries it first if policy still permits it. The record counts the attempt ahead
@@ -1034,13 +1078,13 @@ pub fn reconcile(root: &Path, verify: &Path, key: &Subscription) -> io::Result<O
     if let Some(failure) = &mut local.failure {
         failure.interrupted = true;
     }
-    save(&path, &local)?;
+    local.store(&dir)?;
     if let Err(error) = exercise(&dir, &tree, verify, key, &release) {
         local.active.clone_from(&local.exercised);
         local.activated_at = None;
         local.failure = before;
         local.fail(release.generation, &error.to_string());
-        save(&path, &local)?;
+        local.store(&dir)?;
         return Err(error);
     }
     local.used = None;
@@ -1051,7 +1095,7 @@ pub fn reconcile(root: &Path, verify: &Path, key: &Subscription) -> io::Result<O
     local.exercised_at = Some(rfc3339(SystemTime::now()));
     local.failed = None;
     local.failure = None;
-    save(&path, &local)?;
+    local.store(&dir)?;
     inspect(root, key)
 }
 
@@ -1090,7 +1134,7 @@ pub fn observe(root: &Path, reader: &Path, key: &Subscription) -> io::Result<Obs
     )?;
     if local.used.as_ref() != Some(&usage) {
         local.used = Some(usage);
-        save(&dir.join("selection.json"), &local)?;
+        local.store(&dir)?;
     }
     let target = desired(root, &dir, key, &local)?;
     report(key, &policy(&dir)?, &target, &local)

@@ -13,6 +13,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{mpsc, Mutex};
+use std::thread;
 use std::time::{Duration, SystemTime};
 
 const FIRST_RETRY: Duration = Duration::from_secs(60);
@@ -140,7 +142,12 @@ pub fn named(generation: u64) -> String {
     }
 }
 
-type Newest = BTreeMap<String, Res<Option<Parcel>>>;
+// Keep one signed offer for this kit until the pass has visited its last
+// subscriber. Fetch its archive only when a subscription needs the release.
+struct Offer {
+    parcel: Res<Option<Parcel>>,
+    tree: Option<Res<PathBuf>>,
+}
 
 fn key_of(join: &Join) -> Subscription {
     Subscription {
@@ -155,17 +162,8 @@ fn part_of(join: &Join) -> String {
 
 // A release that leaves out a campaign's own revision would take its repairs away, so it enters only
 // where its publisher states that it holds them.
-fn take(
-    top: &Top,
-    config: &Config,
-    join: &Join,
-    newest: &mut Newest,
-    state: &mut State,
-) -> Res<()> {
-    let found = newest
-        .entry(join.kit.clone())
-        .or_insert_with(|| config.channel.newest(&join.kit, &top.scratch()))
-        .clone()?;
+fn take(top: &Top, config: &Config, join: &Join, offer: &mut Offer, state: &mut State) -> Res<()> {
+    let found = offer.parcel.as_ref().map_err(Clone::clone)?;
     let part = part_of(join);
     state.held.remove(&part);
     let Some(parcel) = found else {
@@ -186,9 +184,22 @@ fn take(
         }
     }
     if let Some(seen) = observed(top, &key_of(join))? {
-        let revised = seen.exercised.is_some_and(|g| g % STEP != 0);
-        let digest = seen.exercised_digest.unwrap_or_default();
-        if revised && !parcel.holds.contains(&digest) {
+        let running = seen
+            .exercised_digest
+            .as_ref()
+            .filter(|_| seen.exercised.is_some_and(|g| g % STEP != 0));
+        // A local edit can arrive just before a channel release or be
+        // interrupted during its check. Let it finish and reach the publisher.
+        // A rejected edit does not block a newer release.
+        let pending = (seen.desired % STEP != 0
+            && seen.misfit.is_none()
+            && (seen.failed != Some(seen.desired) || seen.active == Some(seen.desired)))
+        .then_some(&seen.desired_digest);
+        if let Some(digest) = running
+            .into_iter()
+            .chain(pending)
+            .find(|d| !parcel.holds.contains(*d))
+        {
             let short = &digest[..digest.len().min(12)];
             state.held.insert(
                 part,
@@ -200,15 +211,19 @@ fn take(
             return Ok(());
         }
     }
-    let tree = config
-        .channel
-        .unpack(&parcel, &top.scratch())
-        .at(format!("release {release} did not arrive"))?;
+    let tree = offer
+        .tree
+        .get_or_insert_with(|| {
+            config
+                .channel
+                .unpack(parcel, &top.scratch())
+                .at(format!("release {release} did not arrive"))
+        })
+        .as_ref()
+        .map_err(Clone::clone)?;
     let mut description = parcel.release.clone();
     description.generation = release * STEP;
-    let told = enter(top, join, &tree, &description);
-    files::remove(&tree)?;
-    told
+    enter(top, join, tree, &description)
 }
 
 fn enter(top: &Top, join: &Join, tree: &Path, description: &Release) -> Res<()> {
@@ -423,13 +438,10 @@ pub fn back(top: &Top) -> Res<String> {
 }
 
 fn observed(top: &Top, key: &Subscription) -> Res<Option<Observation>> {
-    let all = deployment::status(&top.store(&key.campaign, &key.kit)).at("store")?;
-    match all.into_iter().find(|(k, _)| k == key) {
-        Some((_, Ok(seen))) => Ok(Some(seen)),
-        Some((_, Err(error))) if error.kind() != std::io::ErrorKind::NotFound => {
-            Err(error.to_string())
-        }
-        _ => Ok(None),
+    match deployment::subscription_status(&top.store(&key.campaign, &key.kit), key) {
+        Ok(seen) => Ok(Some(seen)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.to_string()),
     }
 }
 
@@ -438,10 +450,10 @@ fn older(at: &str, than: Duration) -> bool {
     since.is_none_or(|since| since >= than)
 }
 
-// Brings one campaign to its target, and its links to the release that passed.
-fn advance(top: &Top, key: &Subscription, join: &Join, read: bool) -> Res<()> {
-    let Some(seen) = observed(top, key)? else {
-        return Ok(());
+// Only this subscription's records and checked release change here.
+fn advance(top: &Top, key: &Subscription, read: bool) -> Res<Option<Observation>> {
+    let Some(mut seen) = observed(top, key)? else {
+        return Ok(None);
     };
     let store = top.store(&key.campaign, &key.kit);
     let fell = deployment::last_start(&store, key)
@@ -453,22 +465,39 @@ fn advance(top: &Top, key: &Subscription, join: &Join, read: bool) -> Res<()> {
     } else {
         None
     };
-    let current = seen.exercised == Some(seen.desired);
-    if !current && !waits(&seen) && seen.misfit.is_none() {
+    // The first call may finish a prior exercise interrupted by a crash.
+    // Take its successor now, without spinning on a failing release or a
+    // publisher that keeps advancing the target.
+    for _ in 0..2 {
+        if seen.exercised == Some(seen.desired) || waits(&seen) || seen.misfit.is_some() {
+            break;
+        }
+        let interrupted =
+            seen.active != seen.exercised && seen.active.is_some_and(|n| n < seen.desired);
         let verifier = top.verifier(&key.campaign, &key.kit);
-        // The record holds the reason of a failed attempt. Any other error is the pass's to say.
-        if let Err(error) = deployment::reconcile(&store, &verifier, key) {
-            if observed(top, key)?.is_none_or(|now| now.failure == seen.failure) {
-                return Err(error.to_string());
-            }
+        seen = match deployment::reconcile(&store, &verifier, key) {
+            Ok(done) => done,
+            Err(error) => match observed(top, key)? {
+                Some(after) if after.failure.is_some() && after.failure != seen.failure => after,
+                _ => return Err(error.to_string()),
+            },
+        };
+        if !interrupted {
+            break;
         }
     }
     if let Some(why) = damaged {
         return Err(why);
     }
-    let Some(seen) = observed(top, key)? else {
+    Ok(Some(seen))
+}
+
+// Keep campaign directory edits, link changes and revision uploads on the pass thread.
+fn apply(top: &Top, join: &Join, seen: Option<Observation>, read: bool) -> Res<()> {
+    let Some(seen) = seen else {
         return Ok(());
     };
+    let store = top.store(&join.campaign, &join.kit);
     let Some(digest) = &seen.exercised_digest else {
         return Ok(());
     };
@@ -491,6 +520,49 @@ fn advance(top: &Top, key: &Subscription, join: &Join, read: bool) -> Res<()> {
         }
     }
     Ok(())
+}
+
+// Each verifier may run for 45 seconds. Limit simultaneous checks on a
+// host and apply each completed result without waiting for a slower peer.
+fn check_campaigns(
+    top: &Top,
+    group: &[Laid],
+    read: bool,
+    mut finish: impl FnMut(&Join, Res<Option<Observation>>),
+) {
+    const CHECKERS: usize = 4;
+    let pending = Mutex::new(group.iter().filter_map(|laid| laid.join.as_ref()));
+    let next = || {
+        let join = pending.lock().unwrap().next()?;
+        Some((join, advance(top, &key_of(join), read)))
+    };
+    if group.len() > 1 {
+        thread::scope(|scope| {
+            let (send, done) = mpsc::channel();
+            for _ in 0..CHECKERS.min(group.len()) {
+                let sender = send.clone();
+                let take = &next;
+                let worker = thread::Builder::new().spawn_scoped(scope, move || {
+                    while let Some(result) = take() {
+                        if sender.send(result).is_err() {
+                            break;
+                        }
+                    }
+                });
+                if worker.is_err() {
+                    break;
+                }
+            }
+            drop(send);
+            for (join, result) in done {
+                finish(join, result);
+            }
+        });
+    }
+    // One campaign, or the host could not start any check thread.
+    while let Some((join, result)) = next() {
+        finish(join, result);
+    }
 }
 
 // One store whose record does not read keeps its own trees and stops no other store's cleanup.
@@ -545,24 +617,39 @@ pub fn pass(top: &Top) -> Res<()> {
     });
     state.held.retain(|part, _| parts.contains(part));
     state.sent.retain(|part, _| parts.contains(part));
-    let mut newest = Newest::new();
+    let mut by_kit = BTreeMap::new();
+    for join in joins.iter().flat_map(|laid| &laid.join) {
+        by_kit.entry(&join.kit).or_insert_with(Vec::new).push(join);
+    }
     let read = older(&state.read_at, READ_EVERY);
     if read {
         state.read_at = rfc3339(SystemTime::now());
     }
-    for laid in &joins {
-        let Some(join) = &laid.join else { continue };
+    let mut unpack_cleanup = Ok(());
+    for (kit, group) in by_kit {
+        let mut offer = Offer {
+            parcel: config.channel.newest(kit, &top.scratch()),
+            tree: None,
+        };
+        for join in &group {
+            let part = part_of(join);
+            let took = take(top, &config, join, &mut offer, &mut state);
+            state.note(&format!("channel for {part}"), took);
+        }
+        if let Some(Ok(tree)) = offer.tree {
+            unpack_cleanup = unpack_cleanup.and(files::remove(&tree));
+        }
+    }
+    check_campaigns(top, &joins, read, |join, result| {
         let part = part_of(join);
-        let took = take(top, &config, join, &mut newest, &mut state);
-        state.note(&format!("channel for {part}"), took);
-        state.note(&part, advance(top, &key_of(join), join, read));
+        state.note(&part, result.and_then(|seen| apply(top, join, seen, read)));
         let sent = send(top, &config, join, &mut state);
         state.note(&format!("revision of {part}"), sent);
-    }
+    });
     let own = renew(top, &mut state);
     state.note("own program", own);
     let cleaned = tidy(top, &config, &joins, &mut state);
-    state.note("cleanup", cleaned);
+    state.note("cleanup", cleaned.and(unpack_cleanup));
     state.at = rfc3339(SystemTime::now());
     state.changing = false;
     // A program that cannot serve its own renewal has proved nothing.
@@ -630,7 +717,11 @@ fn line(key: &Subscription, seen: &Observation, last: Option<&str>) -> String {
     }
     let why = if let Some(misfit) = &seen.misfit {
         format!("{} does not fit: {misfit}", named(seen.desired))
-    } else if let Some(failure) = &seen.failure {
+    } else if let Some(failure) = seen
+        .failure
+        .as_ref()
+        .filter(|f| f.generation == seen.desired)
+    {
         let times = times(failure.attempts);
         format!(
             "{} failed {times} since {}: {}",
@@ -638,6 +729,8 @@ fn line(key: &Subscription, seen: &Observation, last: Option<&str>) -> String {
             failure.since,
             failure.why.replace('\n', " | ")
         )
+    } else if seen.failed == Some(seen.desired) {
+        format!("{} failed, reason unavailable", named(seen.desired))
     } else {
         format!("{} has arrived and takes its turn", named(seen.desired))
     };

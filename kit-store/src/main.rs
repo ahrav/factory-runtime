@@ -31,6 +31,7 @@ On a campaign host:
   kit-store revise CAMPAIGN KIT [TREE]           make them, or TREE, the campaign's own revision
   kit-store pass [TOP]                           one pass now
   kit-store run TOP CAMPAIGN KIT [--else OWN] PROGRAM [ARG ...]
+  kit-store kit resolve ROOT CAMPAIGN KIT        print the verified path for an instruction reader
 At the publisher:
   kit-store key FILE                             make the private key FILE and print the public half
   kit-store ship CHANNEL.json KEY KIT CONTRACT TREE CHECK[,CHECK ...] [FROM [REVISION ...]]
@@ -129,6 +130,14 @@ fn run(args: &[&str]) -> Res<ExitCode> {
         |path: Option<PathBuf>| -> Res<Top> { Top::new(&path.map_or_else(Top::default_path, Ok)?) };
     match args {
         ["version"] => say(env!("CARGO_PKG_VERSION")),
+        ["kit", "resolve", root, campaign, kit] => {
+            let key = Subscription {
+                campaign: (*campaign).to_owned(),
+                kit: (*kit).to_owned(),
+            };
+            let tree = deployment::resolve(Path::new(root), &key).map_err(|e| e.to_string())?;
+            say(tree.to_str().ok_or("kit path is not UTF-8")?);
+        }
         ["setup", channel, joins @ ..] => {
             let channel: Channel = files::read(Path::new(channel))?;
             let top = given(top)?;

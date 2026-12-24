@@ -244,6 +244,96 @@ fn only_a_matching_exercise_releases_new_calls_and_old_pins_stay_valid() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+fn losing_the_installer_ends_the_verifier_and_its_child_excludes_a_second_check() {
+    use std::time::Instant;
+
+    fn wait(mut ready: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !ready() {
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for the fixture"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    let c = Campaign::new();
+    let first = c.release(1, READ);
+    c.publish(&first, 0);
+    c.command("reconcile", 0);
+    let old = c.command("resolve", 0);
+    c.publish(&c.release(2, BOTH), 0);
+    // The adapter waits for a child that keeps its inherited descriptors
+    // even after the adapter dies. Bound the child's life if the test ends.
+    let verifier = c.temp.path().join("wait-for-child");
+    let hold = c.temp.write("hold", "");
+    executable(
+        &verifier,
+        r#"#!/bin/sh
+echo $$ > adapter.pid
+sh -c '
+    echo $$ > check.pid
+    n=0
+    while [ -f hold ] && [ "$n" -lt 400 ]; do sleep .05; n=$((n + 1)); done
+'
+exit 1
+"#,
+    );
+    let mut installer = Command::new(env!("CARGO_BIN_EXE_factory-runtime"))
+        .current_dir(c.temp.path())
+        .args(["kit", "reconcile"])
+        .arg(&c.root)
+        .arg(&verifier)
+        .args(["sample", "editor"])
+        .spawn()
+        .unwrap();
+    let pid = |name| {
+        fs::read_to_string(c.temp.path().join(name))
+            .ok()?
+            .trim()
+            .parse::<u32>()
+            .ok()
+    };
+    wait(|| pid("check.pid").is_some());
+    let running = |name| {
+        let pid = pid(name).unwrap();
+        fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+            stat.rsplit_once(')')
+                .is_some_and(|(_, s)| !s.starts_with(" Z"))
+        })
+    };
+    installer.kill().unwrap();
+    installer.wait().unwrap();
+    wait(|| !running("adapter.pid"));
+    assert!(running("check.pid"));
+    assert_eq!(c.command("resolve", 0), old);
+    assert_eq!(run_pin(&old), json!(READ));
+    let receipt = json!({"subscription":{"campaign":"sample","kit":"editor"},
+        "generation":1,"loaded":first["digest"],"capability":"read","operation":"task-1",
+        "observed_at":rfc3339(SystemTime::now())});
+    c.temp.write("last-operation", &receipt.to_string());
+    executable(&c.root.with_file_name("verify"), READER);
+    c.command("observe", 0);
+    c.verifier(".");
+    c.command("reconcile", 1);
+    let blocked = c.inspect();
+    assert_eq!(blocked.exercised, Some(1));
+    assert_eq!(blocked.used.unwrap().operation, "task-1");
+    assert!(blocked
+        .failure
+        .unwrap()
+        .why
+        .contains("earlier kit exercise"));
+    assert!(running("check.pid"));
+    fs::remove_file(hold).unwrap();
+    wait(|| !running("check.pid"));
+    c.command("reconcile", 0);
+    assert_eq!(run_pin(&c.command("resolve", 0)), json!(BOTH));
+}
+
+#[test]
 fn an_exercise_and_a_path_do_not_prove_ordinary_use() {
     let c = Campaign::new();
     let first = c.release(1, READ);
