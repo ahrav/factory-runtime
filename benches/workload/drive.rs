@@ -1336,8 +1336,8 @@ pub struct Arrivals {
     pub answer: Duration,
 }
 
-/// The lead from the start of the readings to the first send, and the most the readings of the
-/// idle window may start behind its instruction's appearance.
+/// The lead from the end of the meter's first reading to the first send, and the most that the
+/// meter's first reading of the idle window may end behind its instruction's appearance.
 pub const LEAD: Duration = Duration::from_millis(50);
 
 /// The bound of a meter's readings at each end of its window.

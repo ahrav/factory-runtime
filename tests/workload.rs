@@ -187,7 +187,7 @@ fn the_p95_of_twenty_updates_is_the_nineteenth_smallest() {
     }
 }
 
-/// A run's delays end at the reply's completion and its rate counts a completion at its result's
+/// A run's latency ends at the reply's completion and its rate counts a completion at its result's
 /// appearance: of a run whose one result appears 1 s behind the acceptance and whose reply
 /// completes 3 s behind it, over a window of 2 s from the acceptance, the latency reads 3000 ms and
 /// the rate 0.5 a second. Rejects a latency that ends at the appearance, which reads 1000 ms, and a
@@ -369,10 +369,10 @@ fn a_result_or_a_target_that_is_no_regular_file_is_a_fault_of_its_update() {
 /// with a task a second ahead of the kill: one has its next task 0.2 seconds behind the kill and its
 /// result half a second behind, the other its next task 0.3 seconds behind and its result 1.5
 /// seconds behind. They give 0.2 s to the first task behind the kill and 1.5 s to the last result. A
-/// third update, closed ahead of the kill with its result a second ahead of it, has its closing
-/// task 0.1 seconds behind the kill, and is the one completion inside an arrival window of 10
-/// seconds that ends at the kill: 0.1 a second. Rejects a first task taken over every task, which
-/// reads 0, over every update, which reads 0.1, the latest task in place of the first, which
+/// third update, with its reply completed a second ahead of the kill and so not open at it, has its
+/// closing task 0.1 seconds behind the kill, and is the one completion inside an arrival window of
+/// 10 seconds that ends at the kill: 0.1 a second. Rejects a first task taken over every task, which
+/// is a fault, over every update, which reads 0.1, the latest task in place of the first, which
 /// reads 0.3, and the first result in place of the last, which reads 0.5. A run with none open is
 /// invalid, and an open update that failed is a fault.
 #[test]
@@ -396,7 +396,7 @@ fn a_recovery_reads_its_times_from_the_kill_and_needs_its_open_updates_completed
         replied: Some(written(&later)),
     });
     let mut failed = update(&dir, "u-3", Some(Outcome::Failed(Stage::Application)), 0);
-    failed.times = Some(times(&failed, 10, 100));
+    failed.times = Some(times(&failed, 10, 1_500));
     // An update that was not open at the kill: its closing task behind the kill is no task of
     // the recovery.
     let mut closed = update(&dir, "u-4", Some(Outcome::Completed), 1);
@@ -2285,8 +2285,8 @@ fn a_meter_whose_reading_stands_past_its_bound_gives_no_figure() {
     assert!(held.is_ok(), "{held:?}");
 }
 
-/// A meter finished ahead of its window's end gives no figure: with an end an hour ahead, far
-/// beyond its next look and its next sample, the finish is the fault that says so. Rejects a meter
+/// A meter finished ahead of its window's end gives no figure: with an end that comes in an hour,
+/// far beyond its next look and its next sample, the finish is the fault that says so. Rejects a meter
 /// that takes its end as come at the finish, whose readings are of a shorter window than the run
 /// names.
 #[test]
@@ -4199,7 +4199,7 @@ fn the_definitions_state_the_programs_defaults() {
     for sentence in [
         format!("(the shipped request's {duty} and {deadline} seconds)"),
         format!("in `load` from {lead} ms ahead of the first arrival"),
-        format!("which must come within {lead} ms of its appearance"),
+        format!("which must end within {lead} ms of the instruction's appearance"),
     ] {
         assert!(words.contains(&sentence), "no sentence states {sentence}");
     }
