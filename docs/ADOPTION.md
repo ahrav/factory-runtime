@@ -24,7 +24,9 @@ What a factory does in each, what the runtime touches, and which kinds its acts 
   that observes through the workshop adapter ([adapter/README.md](../adapter/README.md)) rests on
   local checks of the pinned runtime and of the adapter: the adapter's cases run in the same
   `cargo test` and `./check.sh` as the runtime's, so a record of local checks made at a commit that
-  holds the adapter shows both, and the record of v0.1.0 was made ahead of the adapter.
+  holds the adapter shows both, by cases that run that commit's own build or a stand-in under the
+  pin's name; the whole path on a binary built from the tag was run by hand, as pull request 237
+  shows. The record of v0.1.0 was made ahead of the adapter.
 - One live target: the runtime updates one live target that the factory authorized; its acts
   yield a live update and a steward's acceptance for wider use.
 - Wider use: the runtime updates more than one target; its acts yield no kind, since no use
