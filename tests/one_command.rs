@@ -441,8 +441,10 @@ fn stand_in_server() {
         second.args(["--exact", "stand_in_server"]);
         second.env("STAND_IN_CASE", "second-http");
         second.stdin(Stdio::piped());
-        let _input = second.spawn().expect("a second process");
-        return std::thread::sleep(Duration::from_secs(600));
+        let mut second = second.spawn().expect("a second process");
+        let _input = second.stdin.take();
+        let _ = second.wait();
+        return;
     } else if case == "second-http" {
         std::thread::spawn(|| {
             let _ = std::io::stdin().read(&mut [0]);
