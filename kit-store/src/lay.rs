@@ -192,6 +192,9 @@ fn stage(
     real_parent(dir, path, true)?;
     let mode = match mode {
         Some(mode) if (mode & 0o111 != 0) == program => mode,
+        // Who may read the file may also start it, and nobody else gains anything.
+        Some(mode) if program => mode | ((mode & 0o444) >> 2),
+        Some(mode) => mode & !0o111,
         _ if program => 0o755,
         _ => 0o644,
     };

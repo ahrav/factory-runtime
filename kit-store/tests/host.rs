@@ -942,6 +942,9 @@ fn a_whole_campaign_takes_each_release_and_its_state_stays() {
         0o755
     );
     assert!(!whole.at(".kit").exists());
+    // A private file that becomes a program stays private.
+    fs::set_permissions(whole.at("LEAD.md"), Permissions::from_mode(0o600)).unwrap();
+    whole.host.pass();
     // A file that a later release leaves out goes, and no staged copy stays.
     whole.ship(&[("LEAD.md", "read that\n"), ("ops/tick", "echo tick two")]);
     whole.host.pass();
@@ -1830,4 +1833,45 @@ fn a_lay_waits_for_a_moment_that_cuts_nothing_and_then_goes_by_itself() {
         "{said}"
     );
     assert_eq!(whole.read("LEAD.md"), "read two\n");
+}
+
+#[test]
+fn a_change_between_text_and_program_widens_no_right_to_read() {
+    let whole = Whole::new();
+    whole.ship(&[
+        ("LEAD.md", "read this\n"),
+        ("ops/tick", TICK),
+        ("x/tick", TICK),
+        ("y", TICK),
+    ]);
+    fs::create_dir(whole.at("x")).unwrap();
+    script(&whole.at("x/tick"), TICK);
+    fs::write(whole.at("y"), TICK).unwrap();
+    fs::set_permissions(whole.at("x/tick"), Permissions::from_mode(0o700)).unwrap();
+    fs::set_permissions(whole.at("y"), Permissions::from_mode(0o600)).unwrap();
+    whole.host.pass();
+    let tree = whole.host.dir.join("turned");
+    script(&tree.join(".kit/checks/reads"), "exit 0");
+    fs::write(tree.join("LEAD.md"), "read this\n").unwrap();
+    script(&tree.join("ops/tick"), TICK);
+    fs::create_dir(tree.join("x")).unwrap();
+    fs::write(tree.join("x/tick"), "text\n").unwrap();
+    script(&tree.join("y"), TICK);
+    let words = [
+        "ship",
+        &whole.host.path("channel.json"),
+        &whole.host.path("key"),
+        "camp",
+        "v1",
+    ];
+    whole
+        .host
+        .ok(&[&words[..], &[tree.to_str().unwrap(), "reads"][..]].concat());
+    let said = whole.host.pass();
+    assert!(
+        said.contains("release 2 has passed its checks, the newest"),
+        "{said}"
+    );
+    let mode = |path: &str| whole.at(path).metadata().unwrap().permissions().mode() & 0o777;
+    assert_eq!((mode("x/tick"), mode("y")), (0o600, 0o700), "{said}");
 }

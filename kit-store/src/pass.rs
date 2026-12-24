@@ -615,9 +615,13 @@ fn tell(top: &Top, config: &Config, state: &mut State) -> Res<()> {
 }
 
 /// What one campaign runs of a kit and, where that is not the newest release, why.
-fn line(key: &Subscription, seen: &Observation, last: Option<&str>) -> String {
+/// Where a kit is laid as files alone, the sentence on its directory says what the campaign runs.
+fn line(key: &Subscription, seen: &Observation, last: Option<&str>, files_alone: bool) -> String {
     let name = format!("{} {}", key.campaign, key.kit);
     let runs = match seen.exercised {
+        Some(generation) if !seen.paused && files_alone => {
+            format!("{} has passed its checks", named(generation))
+        }
         Some(generation) if !seen.paused => format!("runs {}", named(generation)),
         Some(generation) => {
             format!(
@@ -662,8 +666,15 @@ pub fn report(top: &Top, state: &State) -> Res<serde_json::Value> {
     let mut lines = Vec::new();
     let mut rows = Vec::new();
     let program = digest_of(&top.program());
-    let mut all = Vec::new();
     let (joins, _) = top.joins()?;
+    let files_alone = |key: &Subscription| {
+        let mut joins = joins.iter().flat_map(|laid| &laid.join);
+        let join = joins.find(|j| j.campaign == key.campaign && j.kit == key.kit);
+        join.is_some_and(|j| {
+            j.tree.is_some() && j.units.is_empty() && j.programs.is_empty() && j.links.is_empty()
+        })
+    };
+    let mut all = Vec::new();
     for join in joins.iter().flat_map(|laid| &laid.join) {
         let store = top.store(&join.campaign, &join.kit);
         all.extend(deployment::status(&store).at(store.display())?);
@@ -676,7 +687,7 @@ pub fn report(top: &Top, state: &State) -> Res<serde_json::Value> {
                 let store = top.store(&key.campaign, &key.kit);
                 let last = deployment::last_start(&store, &key).ok().flatten();
                 let last = last.and_then(|start| start.fallback);
-                lines.push(line(&key, &seen, last.as_deref()) + &held);
+                lines.push(line(&key, &seen, last.as_deref(), files_alone(&key)) + &held);
                 rows.push(serde_json::json!(seen));
             }
             Err(_) if key.campaign == HOST && program.is_none() => lines.push(
