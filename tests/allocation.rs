@@ -2014,8 +2014,7 @@ fn a_key_that_lost_its_entry_its_duties_and_its_leads_leaves_nothing() {
     assert_eq!(full, bare);
 }
 
-/// Group 4, D6: an ask whose laying's attempts are spent stays `asked` and counts in the budget, its
-/// time not passed:
+/// Group 4, D6: an ask whose laying's attempts are spent stays `asked` and counts in the budget:
 /// its laying is named no more, no instruction of it stands, and no further lead is asked for
 /// where a third duty waits and the two asked leads' room is one short of it, the three leads
 /// standing at `leads_at_most`. Rejects a spent ask dropped, laid again or asked for again, and a
