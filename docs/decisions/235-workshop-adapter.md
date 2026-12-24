@@ -16,12 +16,18 @@ another user can read it; the place's own mode says who else reaches it.
 `bring` runs the runtime's `answer` under coreutils' `timeout`, which sends TERM
 at 30 seconds and KILL five seconds behind it,
 and takes an answer file of at most 256 bytes, of which it reads 257 to tell a
-longer one; all three are working values. A
-profile is refused where the places lie inside the work directory, and where the
-path as given of the binary, the table, the holders' file, the work directory,
-the target or the profile itself passes through the places or resolves inside
-them (D11 of issue 234); so is
-an id with a holder's name whose answer line can pass 256 bytes. The
+longer one; all three are working values. A profile is refused, at status 3 and
+ahead of every file a command makes, if its places lie inside the work
+directory or its work directory inside the places, as the paths resolve; if the
+directory that holds the resolved profile file is at or below the places; or if
+any of the binary, the table, the holders' file, the work directory, the target
+and the profile itself lies inside the places by its resolved path, or has the
+places among the directories of its path as given, made absolute, so that a
+path which passes through the places is refused also where it resolves outside
+them (D11 of issue 234). The cost: a factory that reaches one of its own files
+through a link inside the places is refused at status 3 for every command of
+the adapter and names the file's real path instead. An id with a holder's name
+whose answer line can pass 256 bytes is refused as well. The
 adapter holds no lock.
 
 **Reason:** the shell reaches a pinned release by its commands and files alone,
