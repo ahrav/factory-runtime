@@ -485,10 +485,12 @@ async fn a_run_that_an_earlier_build_wrote_has_its_open_item_carried_out_at_its_
 /// An ask that the file system refuses, behind which its lead retires. A file stands where the
 /// limits name the directory of the instructions, so the ask of lead 1 is tried again; a change
 /// that lowers `leads_at_most` to 2 then retires the lead, which never answered. The ask is
-/// cancelled, and once the directory can be made `retire.md` stands alone. No line that the worker
-/// says of a refused try holds the allocation's id, the namespace or a task queue's name. Rejects
-/// a driver that leaves such an ask to its tries, which lays it beside or behind the retirement,
-/// and a line of a refused try that names the queue its laying ran on.
+/// cancelled, and once the directory can be made `retire.md` stands alone. The retirement's laying
+/// is begun by a task that started behind the ask's end in the allocation's history. No line that
+/// the worker says of a refused try holds the allocation's id, the namespace or a task queue's
+/// name. Rejects a driver that leaves such an ask to its tries, which lays it beside or behind the
+/// retirement, one that begins the retirement in the task that cancels the ask, ahead of the ask's
+/// end, and a line of a refused try that names the queue its laying ran on.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn an_ask_that_could_not_be_laid_does_not_follow_its_retirement() {
@@ -524,6 +526,22 @@ async fn an_ask_that_could_not_be_laid_does_not_follow_its_retirement() {
     assert_eq!(case.laid(), ["leads/1/retire.md"]);
     let events = within(until, case.history(ALLOCATION_ID)).await;
     assert_eq!(count(&events, EventType::ActivityTaskCanceled), 1);
+    let first = |kind| move |e: &HistoryEvent| e.event_type() == kind;
+    let ended = events
+        .iter()
+        .position(first(EventType::ActivityTaskCanceled));
+    let ended = ended.expect("the ask's end");
+    let read = events[ended..]
+        .iter()
+        .position(first(EventType::WorkflowTaskStarted));
+    let read = ended + read.expect("a task behind the ask's end");
+    let retirement = events
+        .iter()
+        .rposition(first(EventType::ActivityTaskScheduled));
+    assert!(
+        read < retirement.expect("the retirement's laying"),
+        "the retirement was begun ahead of the ask's end"
+    );
     let said = case.log("worker");
     let refused = |line: &&str| line.contains("a lead's instruction was not laid");
     for line in said.lines().filter(refused) {
