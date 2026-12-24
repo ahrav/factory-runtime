@@ -4703,6 +4703,33 @@ fn set_time(dir: &Path, seconds: u64) {
     dir.set_modified(at).expect("set the directory's time");
 }
 
+/// The list of rows in the section "The report" of `docs/PERFORMANCE.md` and the names that the
+/// program can print are the same. Rejects a row added to the harness, or renamed there, with no
+/// line in the list, also where another sentence of the definitions names it, and a name left in
+/// the list that the program no longer prints.
+#[test]
+fn the_definitions_name_each_row_of_a_report() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/PERFORMANCE.md");
+    let text = fs::read_to_string(path).expect("read the definitions");
+    let mut sections = text.split("\n## ");
+    let report = sections.find(|section| section.starts_with("The report\n"));
+    // An item gives its rows' names, as code, ahead of its first colon.
+    let items = report.expect("the report's section").split("\n- ").skip(1);
+    let named = items.filter_map(|item| item.split(':').next());
+    let listed: Vec<&str> = named
+        .flat_map(|names| names.split('`').skip(1).step_by(2))
+        .collect();
+    let names = rules::names();
+    let printed: Vec<&str> = names.iter().map(|(name, _)| name.as_str()).collect();
+    let lacks = |held: &[&str], due: &[&str]| -> Vec<String> {
+        let absent = due.iter().filter(|name| !held.contains(name));
+        absent.map(|name| name.to_string()).collect()
+    };
+    let none: Vec<String> = Vec::new();
+    assert_eq!(lacks(&listed, &printed), none, "rows that the list lacks");
+    assert_eq!(lacks(&printed, &listed), none, "names of the list, no rows");
+}
+
 /// Each value that `docs/PERFORMANCE.md` states stands on the line that names it, as the
 /// constant the program takes its default from, behind the colon; and the definitions' sentences
 /// state the shipped request's two deadlines, the lead of `load`'s readings, the most that the
