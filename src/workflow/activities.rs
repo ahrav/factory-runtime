@@ -206,7 +206,7 @@ impl Activities {
     }
 
     /// Lays the instruction of the holder the record names: the owner, the successor, or another
-    /// name a transfer took, by [`written`].
+    /// name a transfer took, by [`Self::written`].
     #[activity]
     pub fn assign(
         self: Arc<Self>,
@@ -288,7 +288,7 @@ impl Activities {
     }
 
     /// Retries with the same `Reply` write the same result to the same path, by [`replied`] inside
-    /// [`written`].
+    /// [`Self::written`].
     #[activity]
     pub fn reply(self: Arc<Self>, ctx: ActivityContext, reply: Reply) -> Result<(), ActivityError> {
         own_write(&ctx, "reply", || {
