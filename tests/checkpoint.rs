@@ -29,7 +29,8 @@
 //! Issue 154's entries, a failed laying's and a resolution's, read in as a history writes them,
 //! and each other form of them is refused.
 //! Issue 233's counts of refused answers read in as the record kept them, and a list that holds a
-//! fourth refused answer of one group is refused.
+//! fourth refused answer of one group is refused; a duty resumed from such a record goes on from
+//! its counts.
 //! Four known kinds of text that no history writes are
 //! read in today, and the case lists them. The walk of
 //! `tests/transitions.rs` holds the round trip at every record it reaches.
@@ -3958,6 +3959,106 @@ fn a_count_at_its_largest_value_stays_there() {
         (name.into(), at.into())
     });
     assert_eq!(listed.map(entry).collect::<Vec<_>>(), expected);
+}
+
+/// Group 1, the counts of refused answers across a resume (issue 233 with issue 52). The owner's
+/// answers under a version that never stood are refused at 2 to 5 s and a stranger's at 6 to 10 s,
+/// so the set, taken at a safe pause, states 4 of the owner's and 5 of all others' and lists each
+/// group's last three. A resume at 12 s keeps the owner's duty under version 2, and one at 25 s,
+/// behind the duty's deadline, hands it to `lin`. Behind each resume's first task the record reads
+/// out the counts and the entries that the set states. Then the owner, the stranger and `lin` each
+/// answer once over the open install: the owner's count goes on to 5; the stranger's joins the
+/// others; `lin`'s joins them too, for 7, where it holds nothing, and is its own behind the
+/// handoff, which leaves the others at 6 and `lin` with one entry and no count. Each count and
+/// each list stands here by hand, and each record reads in as itself. Rejects a resume that drops
+/// the counts, one that counts again from the listed entries, and one that files an answer by the
+/// versions of the set alone.
+#[test]
+fn a_resumed_duty_goes_on_from_the_counts_of_refused_answers_that_its_set_states() {
+    let at = |second: &str| moment(&format!("2026-01-01T00:00:{second}.000Z"));
+    let answer = |name: &str, authority| {
+        let name = Ok(name.to_owned());
+        Event::Answer { name, authority }
+    };
+    let sent = [
+        ("ada", "02"),
+        ("ada", "03"),
+        ("ada", "04"),
+        ("ada", "05"),
+        ("noor", "06"),
+        ("noor", "07"),
+        ("noor", "08"),
+        ("noor", "09"),
+        ("noor", "10"),
+    ];
+    let start = Record::read_in(&awaiting()).expect("the awaited answer reads in");
+    let paused = sent.iter().fold(start, |record, (name, second)| {
+        record::task(record, vec![answer(name, Some(7))], at(second))
+    });
+    assert_eq!(record::safe_pause(&paused), Ok(()));
+    let set = paused.read_out();
+
+    #[track_caller]
+    fn holds(record: &Record, owners: u64, others: u64, listed: &[(&str, &str)]) {
+        let text = record.read_out();
+        let out: serde_json::Value = serde_json::from_str(&text).expect("a read-out is JSON");
+        let counts = serde_json::json!({
+            "held": [{ "name": "ada", "count": owners }],
+            "others": others,
+        });
+        assert_eq!(out["refused"], counts, "{text}");
+        let entry = |(name, second): &(&str, &str)| {
+            let at = format!("2026-01-01T00:00:{second}.000Z");
+            serde_json::json!([name, at, "refused"])
+        };
+        let answers = out["answers"].as_array().expect("the answers").iter();
+        let answers = answers.map(|a| serde_json::json!([a["name"], a["at"], a["verdict"]]));
+        let expected: Vec<serde_json::Value> = listed.iter().map(entry).collect();
+        assert_eq!(answers.collect::<Vec<_>>(), expected, "{text}");
+        let read = Record::read_in(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+        assert_eq!(read.read_out(), text);
+    }
+    let stated = [
+        ("ada", "03"),
+        ("ada", "04"),
+        ("ada", "05"),
+        ("noor", "08"),
+        ("noor", "09"),
+        ("noor", "10"),
+    ];
+    holds(&paused, 4, 5, &stated);
+
+    let kept = [
+        ("ada", "04"),
+        ("ada", "05"),
+        ("noor", "10"),
+        ("ada", "14"),
+        ("noor", "14"),
+        ("lin", "14"),
+    ];
+    let handed = [
+        ("ada", "04"),
+        ("ada", "05"),
+        ("noor", "09"),
+        ("noor", "10"),
+        ("ada", "27"),
+        ("noor", "27"),
+        ("lin", "27"),
+    ];
+    let resumes = [
+        (["12", "13", "14"], "ada", 7, &kept[..]),
+        (["25", "26", "27"], "lin", 6, &handed[..]),
+    ];
+    for ([start, first, next], holder, others, listed) in resumes {
+        let read = Record::read_in(&set).expect("the set reads in");
+        let started = read.resume(at(start)).expect("the set resumes");
+        let raised = record::task(started, Vec::new(), at(first));
+        assert_eq!((raised.holder(), raised.version()), (Some(holder), 2));
+        holds(&raised, 4, 5, &stated);
+        let further = ["ada", "noor", "lin"].map(|name| answer(name, None));
+        let answered = record::task(raised, Vec::from(further), at(next));
+        holds(&answered, 5, others, listed);
+    }
 }
 
 /// Group 3, a duty whose installs are spent, by the export's function and the built binary. The
