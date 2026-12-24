@@ -804,8 +804,9 @@ shows a break of it). In order:
 1. Export the duty at a safe pause, and wait for the export's status 0.
 2. Stop every worker of the installation that is left. An action that runs at that moment ends
    first: a stopped worker waits for its commands.
-3. See that the target, the version stored beside it, the result's path and the files that the
-   record names stand where they stood: a resume lays and restores none. Both installations
+3. See that the target, the version stored beside it and the result's path stand where they stood.
+   The duty's working directory may be lost, the request's file and the instructions and attempts
+   beside the result: a resume restores none of it ("Rebuilt or restored"). Both installations
    address one target, one store of versions and one result path.
    See as well that the new installation's worker can open each directory it can make a name in,
    from the result's up to the first in which it can make none: one that it cannot open there
@@ -843,8 +844,8 @@ update. A later version of the runtime may make the export end the duty where it
 the export and the stop of the workers the duty can move on, and the set does not show it; that
 window stays open, and "A set that is behind" below says what a resume finds of it.
 
-A duty whose working directory is lost, its instructions and its evidence, is not resumed by this
-release of the command.
+A duty whose working directory is lost, its instructions and its evidence, is resumed as any other;
+"Rebuilt or restored" below says what that leaves open.
 
 ### The resume
 
@@ -1105,3 +1106,65 @@ A `record.json` that no history of the runtime writes, laid with a manifest made
 read in where none of the rules above names it, and a resume acts on what it states. That is the
 read-in's limit; the kinds of such text given above are not the whole list. The directory is
 trusted as [TRUST.md](TRUST.md) states.
+
+## Rebuilt or restored
+
+A duty whose working directory is lost with its installation, the request's file and the
+`assignments/` and `runs/` beside the result, is resumed from its checkpoint. `resume` takes the
+request from `record.json` and lays no file; the holder's instruction is laid again under the raised
+version, and each attempt takes a number above those that the record names for its kind
+(`four_duties_move_between_two_installations`, for the duty `recovered`;
+`an_attempt_over_an_emptied_directory_takes_no_path_that_the_record_names` in
+`src/workflow/activities.rs`). What a resume needs is the target, the version stored beside it and
+the result's path.
+
+Issue 189 compared four ways on from one pause, with one request, deadline and verifier. *Rebuilt*
+is the resume above. *Restored* lays each copy of the checked set at the path that the record names,
+ahead of `resume`. *Files standing* loses the installation alone. *Uninterrupted* loses nothing, once
+with an export at the pause and once with none. They ran from a commit that stands outside this tree,
+which the issue's pull request names beside the measures. A name in brackets below is the way that
+shows the sentence.
+
+### The recommendation
+
+Keep the copies for one workload: a duty that is to be exported again behind its recovery. `resume`
+itself rebuilds, and lays none of them.
+
+- Every way ended verified, with the change once in the target and no application of it run a second
+  time (all four). A resumed duty runs an install and a read more than one that was not interrupted,
+  whatever stands of its files (rebuilt, restored, files standing).
+- Restored files bring the verified end no nearer: the resume installs its version, reads the target,
+  lays the instruction and verifies anew in each case (restored beside rebuilt).
+- `export` at the first safe pause behind the resume passes where the files stand (restored, files
+  standing), and is refused with the first missing file named where they do not (rebuilt). No other
+  failure was seen that the copies prevent.
+
+So where a recovered duty is to be exported again, check the set by `next --from <dir>` and lay each
+copy at its entry's `path` of the manifest ahead of `resume` (restored). A copy of evidence laid so is
+the earlier read's and never the resumed duty's own, which verifies anew into a directory of its own
+(restored).
+
+By time alone, a kept copy pays where the seconds that a restore saves an interruption, times the
+interruptions a run, pass the seconds that an export adds a run (uninterrupted, with the export beside
+without it) and the cost of the bytes kept. Where a restore saves nothing, no rate of interruption
+pays, and here it saved nothing (restored beside rebuilt).
+
+### What remains at risk
+
+- With the working directory lost, a resume reads none of the duty's files, so nothing shows a raise
+  that was made behind the export ("A set that is behind"; rebuilt).
+- A duty resumed so can name files that stand no more, and a later `export` of it is then refused
+  (rebuilt). One whose record names the present holder's instruction and no other file has that file
+  laid again (no way shows it).
+- No checkpoint is exported while the record stands at no safe pause, so none is there to recover
+  from: while a laying or a reply is tried again behind a refused write, which the record keeps open,
+  behind a laying whose tries the engine ended at their bound, while an action on the target is open,
+  and while the timer of a next attempt on the target runs ("The predicate").
+- An attempt whose end brought no evidence is named by no entry, so behind the loss its number can come
+  back: the application that the transfer left open was the first, and so was the resumed duty's
+  (rebuilt). A command of the installation that was left which still runs then writes to the new
+  attempt's files, so the second step of "The rule" holds here as well.
+- What is laid behind the loss of the request's file is readable by the worker's user alone, by the
+  rule of [TRUST.md](TRUST.md) on a request file that cannot be read. A holder who reads as another
+  user needs the request's text back at its path, from `record.json`, ahead of the resume (no way
+  shows it).

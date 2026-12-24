@@ -1418,7 +1418,9 @@ what a checkpoint carries, each line, and what a safe pause is.
 
 `resume` starts the duty of a checkpoint directory on a server that knows no update of its id,
 under the next authority version and the original deadlines, and restores no file: the target, the
-version stored beside it, the result's path and the files the record names stand where they stood.
+version stored beside it and the result's path stand where they stood. The duty's working directory
+may be lost, the request's file and the instructions and attempts beside the result; the section
+"Rebuilt or restored" of [docs/MIGRATION.md](docs/MIGRATION.md) says what that leaves open.
 A duty paused in its verification, whose latest `apply` in `record.json` reads `completed` while
 the duty is open, is exported and read by `next` and is not resumed: leave it to the installation
 that holds it. For any other, stop every worker of the installation that the duty leaves first, and
