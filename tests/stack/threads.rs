@@ -282,3 +282,33 @@ async fn an_install_that_no_thread_started_runs_no_applier_behind_its_failure() 
          {notes}"
     );
 }
+
+/// A worker told to stop while its host has no process id left, with no update open, ends at
+/// status 0, as part 6 of the contract states its stop: "The worker then takes no new task,
+/// waits for the activities it runs and ends at status 0." The case lowers the worker's own soft
+/// `RLIMIT_NPROC` once the worker has said that it serves, and sends SIGTERM. The expected
+/// status is the contract's. Rejects a worker whose stop needs a new thread and panics where the
+/// host refuses one, which ends at 101 behind its line of the stop. Where the limit binds
+/// nothing, as for root, the worker ends at 0 and the case shows nothing.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_worker_stopped_while_its_host_has_no_process_id_left_ends_at_status_0() {
+    let request = request("stopped-with-no-thread", 20, 120);
+    let mut case = Case::new(Some(&request), None).await;
+    let until = Instant::now() + Duration::from_secs(30);
+    while case.log("worker") != serves(&case) {
+        assert!(Instant::now() < until, "{}", case.log("worker"));
+        tokio::time::sleep(POLL).await;
+    }
+    case.worker_may_start(Some(1));
+    let mut worker = case.worker.take().expect("the case's worker");
+    worker.terminate();
+    let ended = worker.wait(until).await;
+
+    let said = case.log("worker");
+    assert_eq!(
+        ended.code(),
+        Some(0),
+        "the worker ended with {ended}: {said}"
+    );
+}

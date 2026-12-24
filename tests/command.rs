@@ -1372,3 +1372,93 @@ fn an_out_that_spells_a_staging_name_is_refused_ahead_of_any_connection() {
         }
     }
 }
+
+/// A command whose runtime does not start ends at the status that part 6 of the contract gives
+/// its form: a call for help at 0, a misuse at 2, a `request` "at status 3 in every other case
+/// that is no success", and "every other failure of `worker` and `answer`" at status 1. Two
+/// worlds stop the runtime at its start: its worker threads set to 0, as
+/// `next_starts_no_runtime` of `tests/checkpoint.rs` sets them, and a limit of 4 open files, the
+/// three streams and one more, at which the runtime gets no handle for its events. Each
+/// expected status is written here from the contract. Rejects a command that is dispatched on a
+/// runtime whose start panics, which ends at 101, a status that the contract gives no command.
+#[test]
+fn a_command_whose_runtime_does_not_start_ends_at_its_forms_status() {
+    let (_dir, file) = request(r#""result.json""#, r#""result.json""#);
+    // A port where nothing listens, so a command that does start ends at its own refusal.
+    let address = std::net::TcpListener::bind("127.0.0.1:0")
+        .and_then(|listener| listener.local_addr())
+        .expect("a free port")
+        .to_string();
+    let forms: [(&[&str], i32); 5] = [
+        (&["--help"], 0),
+        (&["deliver"], 2),
+        (&["request", &file], 3),
+        (
+            &["answer", "--request", "dashboard-update-1", "--as", "ada"],
+            1,
+        ),
+        (&["worker", "--apply", "sh a", "--verify", "sh v"], 1),
+    ];
+    let binary = env!("CARGO_BIN_EXE_factory-runtime");
+    let mut found = Vec::new();
+    for (args, status) in forms {
+        let mut no_threads = Command::new(binary);
+        no_threads.args(args).env("TOKIO_WORKER_THREADS", "0");
+        let mut no_handle = Command::new("sh");
+        no_handle
+            .args(["-c", r#"ulimit -n 4 && exec "$@""#, "sh", binary])
+            .args(args);
+        for (world, mut command) in [("no worker thread", no_threads), ("4 files", no_handle)] {
+            command
+                .env("TEMPORAL_ADDRESS", &address)
+                .env("TEMPORAL_NAMESPACE", "default");
+            let output = command.output().expect("run the binary");
+            if output.status.code() != Some(status) {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                let first = stderr.lines().find(|line| !line.is_empty());
+                found.push(format!(
+                    "{args:?} with {world}: expected status {status}, found {:?}: {}",
+                    output.status.code(),
+                    first.unwrap_or_default()
+                ));
+            }
+        }
+    }
+    assert!(found.is_empty(), "{}", found.join("\n"));
+}
+
+/// A line that cannot be written changes no status also where what refuses it is the limit of
+/// a file's size (part 6 of the contract: "a line that cannot be written, the usage among them,
+/// as on a full device, changes no status, and the command ends at the status its work gives, a
+/// misuse at 2 and a call for help at 0 among them"). Each command runs under a limit of 0
+/// (`ulimit -f 0`) with the stream of its line in a regular file, as a log that has reached its
+/// limit takes it: a refusal of `request` ends at 3, a misuse at 2 and a call for help at 0,
+/// the statuses of `a_line_that_cannot_be_written_leaves_the_status_as_it_is` on the full
+/// device. Rejects a command that leaves the signal of that limit at its default, which ends
+/// the process by the signal at its first line, with no status of its own.
+#[test]
+fn a_line_past_the_limit_of_a_files_size_leaves_the_status_as_it_is() {
+    let dir = TempDir::new();
+    let limited = |args: &[&str], line_on_output: bool| {
+        let log = fs::File::create(dir.path().join("lines.log")).expect("a file for the line");
+        let (out, err) = match line_on_output {
+            true => (Stdio::from(log), Stdio::null()),
+            false => (Stdio::null(), Stdio::from(log)),
+        };
+        Command::new("sh")
+            .args(["-c", r#"ulimit -f 0 && exec "$@""#, "sh"])
+            .arg(env!("CARGO_BIN_EXE_factory-runtime"))
+            .args(args)
+            .env_remove("TEMPORAL_ADDRESS")
+            .env_remove("TEMPORAL_NAMESPACE")
+            .stdout(out)
+            .stderr(err)
+            .status()
+            .expect("run the binary")
+    };
+    let refused = limited(&["request", "/nonexistent/request.json"], false);
+    let misused = limited(&["deliver"], false);
+    let helped = limited(&["--help"], true);
+    let found = [refused, misused, helped].map(|status| status.code());
+    assert_eq!(found, [Some(3), Some(2), Some(0)]);
+}
