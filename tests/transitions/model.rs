@@ -287,15 +287,15 @@ impl<'a> Duty<'a> {
         })
     }
 
-    /// Whether an action of open or unknown end under a version below `below` stands with no
+    /// Whether an action of open or unknown end under a version up to `last` stands with no
     /// read behind it that settled it: where `writes` holds, an application, which a read of the
     /// change present or, behind a fence, absent settles; else an action of any kind, which a read
     /// of the change present alone settles (the close's guard,
     /// docs/decisions/47-two-transitions.md).
-    fn unsettled(&self, below: u64, writes: bool) -> bool {
+    fn unsettled(&self, last: u64, writes: bool) -> bool {
         (self.actions().iter().enumerate()).any(|(at, action)| {
             matches!(action["outcome"].as_str(), Some("open" | "unknown"))
-                && action["version"].as_u64() < Some(below)
+                && action["version"].as_u64() <= Some(last)
                 && (!writes || action["kind"] == "apply")
                 && !self.settled(at, writes)
         })
@@ -489,7 +489,7 @@ fn guards(b: &Duty, (event, t): (&Event, SystemTime), a: &Duty) -> Result<(), &'
                     _ => false,
                 };
                 let owed = (b.due(t, b.deadlines.1) || ends) && !taken("close");
-                to.is_none() && at + 1 == added.len() && owed && a.unsettled(next, false)
+                to.is_none() && at + 1 == added.len() && owed && a.unsettled(standing, false)
             }
             _ => false,
         };
@@ -701,7 +701,7 @@ fn may_start(b: &Duty, (event, t): (&Event, SystemTime), a: &Duty) -> Result<(),
             State::Closed => b.fixed == Some(t),
             _ => {
                 b.version == version && list(b.out, "open").iter().any(named)
-                    || a.entry(version + 1)["at"] == now
+                    || (version.checked_add(1)).is_some_and(|next| a.entry(next)["at"] == now)
                     || list(a.out, "answers")
                         .iter()
                         .any(|answer| counted(answer, to))
@@ -1204,6 +1204,13 @@ mod steps {
         out
     }
 
+    /// The read-out `out` of a duty under its first version, with the last number in its place.
+    fn at_the_last_number(out: Value) -> Value {
+        let out = put(out, "/versions/0/version", json!(u64::MAX));
+        let out = put(out, "/versions/0/installed_at", when(0));
+        put(out, "/authority_version", json!(u64::MAX))
+    }
+
     /// Read-outs that fit no state of the model, each refused by the map.
     fn against_the_map() -> Vec<Refused> {
         let fits = |label, after, why| {
@@ -1517,6 +1524,13 @@ mod steps {
                 (lay("ada", 1, false), 3),
                 answered.clone(),
                 listed("ada", 1, 3),
+            ),
+            lists(
+                "a laying under the last number that open does not name",
+                at_the_last_number(answered.clone()),
+                (lay("ada", u64::MAX, true), 3),
+                at_the_last_number(answered.clone()),
+                listed("ada", u64::MAX, 3),
             ),
             lists(
                 "another name's laying listed to the owner",
@@ -2521,6 +2535,13 @@ mod steps {
             "the close starts no install, a read with no install returned, or another action";
         let behind = "the close fixes its result other than behind its read's end or its install's";
         let may_write = "a result is fixed over an application that may still write, with no close";
+        let applies_last = |out| {
+            put(
+                at_the_last_number(out),
+                "/actions/0/version",
+                json!(u64::MAX),
+            )
+        };
         let states = "the close's result states another effect than its install and read give";
         let reply = json!([{ "kind": "reply" }]);
         let closed = |out: Value| put(put(out, "/state", json!("closed")), "/open", reply.clone());
@@ -2666,6 +2687,13 @@ mod steps {
                 unread.clone(),
                 (deadline(), 120),
                 closed(put(unread, "/actions/2/outcome", json!("unknown"))),
+                (S4, may_write),
+            ),
+            refused(
+                "a result fixed over an application of unknown end under the last number",
+                applies_last(applying()),
+                (deadline(), 120),
+                applies_last(replied()),
                 (S4, may_write),
             ),
             refused(
