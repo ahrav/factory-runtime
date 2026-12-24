@@ -232,14 +232,19 @@ impl Case {
     /// Holds that no line that the allocation's commands printed and no other file at the top of
     /// the case's directory, where those commands write, holds the allocation's id, the namespace
     /// or either task queue's name. The lines of the worker and of `request` are left out: each says
-    /// at its start which namespace it serves or waits in.
+    /// at its start which namespace it serves or waits in. So are the taken lines of `answer` and
+    /// `transfer`, on their standard output: each names the namespace that took the call.
     pub(super) fn names_none(&self) {
         let others =
             ["worker", "request"].map(|name| [format!("{name}.log"), format!("{name}.out.log")]);
         for entry in fs::read_dir(self.dir.path()).expect("list the case's directory") {
             let path = entry.expect("an entry").path();
             let name = path.file_name().and_then(|name| name.to_str());
-            if path.is_dir() || others.iter().flatten().any(|other| name == Some(other)) {
+            let taken = name.is_some_and(|name| {
+                (name.starts_with("answer-") || name.starts_with("transfer-"))
+                    && name.ends_with(".out.log")
+            });
+            if path.is_dir() || taken || others.iter().flatten().any(|other| name == Some(other)) {
                 continue;
             }
             let text = fs::read_to_string(&path).expect("read a file of the case");
