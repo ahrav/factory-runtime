@@ -90,11 +90,11 @@ the update, and refuses outside one, as while the update waits for its next run 
 failed.
 next: reads the checkpoint directory --from names with no server and prints the next safe
 action at --at, a time of the form YYYY-MM-DDTHH:MM:SS.mmmZ, the present moment by default.
-allocate: sends the limits' file <f> as a change of the namespace's allocation that expects its
+allocate: sends the limits' file <f> as a change of the namespace's allocation where it stands at
 version <n>, and ends at 0 where the allocation stands at n+1 with the file's limits, at 3
 where it still stands at n, no connection came or no value came in 15 seconds, and at 1 where
 it stands at another version, at n+1 with other limits, or has ended, and where the server holds
-no such namespace.
+no such namespace or the engine takes no further signal of the allocation.
 allocation: writes the allocation's read-out, and waits up to 15 seconds for one.
 updates: prints one JSON line for each open update of the namespace, or for each whose id begins
 with <text>, and then a last line with their count, without which the lines are a part of them. It
