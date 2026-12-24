@@ -27,6 +27,23 @@ in, or of owner read for a file it reads back, is refused ahead of that entry. A
 ACL, under which the kernel applies no umask, can narrow an entry further. Equal bits do not copy
 the request file's group, its access lists or the rights to traverse its path, and a shared `runs`
 or `assignments` directory that was created narrower can still restrict a later request.
+A request file that carries an access list, or whose list cannot be asked for, lends its owner's
+bits alone, so a reader whom the owner named by a list on the request file does not read what the
+runtime creates, and on a host where the list cannot be asked for every entry of a request is its
+owner's alone; an instruction laid in the place of one whose list stands or cannot be asked for
+takes only the bits that its mode as a new file and that one's owner bits both hold. Where the
+directory in which the entry is made, or the deepest above it that stands, holds a default list, the
+file's mode is lent as it reads, and that list names who else reads the entry: so a request file
+whose own list denies its group, inside a directory whose default list admits that group, lends its
+mask; and a `runs`, `assignments` or `holds` that stood ahead of the result directory's default list
+did not take it; where such a directory holds no default list of its own, a request file that carries
+a list, or whose list cannot be asked for, lends its owner's bits alone there. Where the directory
+that is asked cannot be looked at, the owner's bits alone are lent. To share the
+entries, the owner gives the request file the mode bits to lend, with no list on it or with a
+default list on the directory in which they are made, or sets the entries' modes afterwards.
+The lists meant are the POSIX access lists that the file system shows as the attributes
+`system.posix_acl_access` and `system.posix_acl_default`. A list of another kind, as a server of
+another protocol keeps it, is not seen, and the README's part "The record" says what an operator does.
 
 A command that the worker starts, an applier or a verifier, runs as the worker's user with the
 worker's environment but for the two connection settings, `TEMPORAL_ADDRESS` and
