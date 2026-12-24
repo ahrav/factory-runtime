@@ -11,12 +11,13 @@ mod pass;
 use channel::{Channel, Shipment};
 use factory_runtime::deployment::{self, BrokenPipe, Subscription};
 use factory_runtime::update::shown;
-use files::Res;
+use files::{At, Res};
 use host::{Config, Top};
 use pass::State;
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::io::{self, Write};
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -82,9 +83,18 @@ fn status(top: &Top, json: bool) -> Res<ExitCode> {
     Ok(ExitCode::from(u8::from(!state.faults.is_empty())))
 }
 
+/// A directory of this process alone below the shared temporary one. A name that stands is refused.
+fn work() -> Res<PathBuf> {
+    let place = std::env::temp_dir().join(format!("kit-store-{}", std::process::id()));
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&place)
+        .at(place.display())?;
+    Ok(place)
+}
+
 fn fleet(channel: &Channel) -> Res<ExitCode> {
-    let scratch = std::env::temp_dir().join(format!("kit-store-{}", std::process::id()));
-    files::directory(&scratch)?;
+    let scratch = work()?;
     let seen = channel.reports(&scratch);
     files::remove(&scratch)?;
     for report in seen? {
@@ -206,13 +216,14 @@ fn run(args: &[&str]) -> Res<ExitCode> {
             Path::new(instruction),
             Path::new(evidence),
         )?,
-        ["self-test", dir] => check::self_test(Path::new(dir))?,
+        ["self-test", dir, other @ ..] if other.len() < 2 => {
+            check::self_test(Path::new(dir), other.first().map(Path::new))?
+        }
         ["key", file] => say(&channel::make_key(Path::new(file))?),
         ["ship", channel, key, kit, contract, tree, checks, from @ ..] => {
             let channel: Channel = files::read(Path::new(channel))?;
             channel.check()?;
-            let scratch = std::env::temp_dir().join(format!("kit-store-{}", std::process::id()));
-            files::directory(&scratch)?;
+            let scratch = work()?;
             let wanted = Shipment {
                 kit,
                 contract,

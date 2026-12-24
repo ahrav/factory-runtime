@@ -21,6 +21,10 @@ same call again renews what stands. A setup or a join that fails leaves the camp
 were. Remove gives each campaign its own programs back first and then deletes the store. A job that
 still runs from a release keeps the directory; the same call behind that job's end deletes it.
 
+One job is out of the store's sight: an interpreter that a unit of the campaign starts on a path below one
+of the join's `links`. It holds no lease and names no release. `leave` keeps the trees of such a join for
+seven days. End those jobs ahead of `remove`, which keeps nothing.
+
 `CHANNEL.json` names where releases come from and whose signature a host accepts:
 
 ```json
@@ -49,7 +53,8 @@ still runs from a release keeps the directory; the same call behind that job's e
 | `revise_after_minutes` | The campaign's changes in `tree` become its own revision once they have rested this long. |
 
 A test runs in an empty directory with `TREE`, `CAMPAIGN` and `GENERATION` set, and the kit's checks
-have 45 seconds together.
+have 45 seconds together. `ready` and `after` run in the campaign's directory with `TREE` and `GENERATION`
+set, for at most 30 and 120 seconds.
 
 ## Ship a release
 
@@ -68,8 +73,15 @@ To take a release back, ship the earlier tree again. It becomes the next generat
 ## A kit whose programs work inside the campaign's directory
 
 Many kits find their campaign by the place they stand in, so their files have to lie there. `tree`
-names that directory. A lay writes every file of the release or none, never touches a file that the
-release does not hold, and is undone whole where it is interrupted or where `after` fails.
+names that directory. A lay ends with every file of the release or with none. It never touches a file that
+the release does not hold.
+
+**A lay takes a moment, and the campaign's jobs go on through it.** It renames one finished copy behind the
+other, the programs last. A job that starts between two renames can read files of both releases. Where a
+pass is killed there, the next pass takes the lay back, a minute later or behind the host's next start.
+While `after` runs, jobs start on the new files, and its failure takes them back. A campaign that cannot
+bear this names its safe moment in `ready`. A program that starts through `units` or `programs` always
+comes from one sealed release.
 
 A file that the campaign has changed stays as it is, and `status` names it. Where a release changes the
 same file, no file of that release is laid. `kit-store changed` copies such files out for the publisher.
@@ -85,9 +97,13 @@ behind these words, that tree becomes the revision. With `revise_after_minutes` 
 this by itself. A revision passes the same checks as a release, and
 the campaign stays on the last good one where it fails them.
 
-No release takes a revision away. The store sends each revision to `revisions/` in the channel. The
+No release takes a revision away unseen. The store sends each revision to `revisions/` in the channel. The
 publisher joins it into the next release and names its digest behind the words of `ship`. Until a release
-names it, that release waits, and `status` says so.
+names it, that release waits, and `status` says so. The name is the publisher's word that the release holds
+the change. For a kit that `tree` lays, the store tests the plain error: where a file of the release is as it
+was ahead of the campaign's change, no file is laid and `status` names it. It cannot judge a joined text. A
+wrong word there costs the campaign that change; the channel keeps the revision. To drop a change on purpose, the
+campaign puts the earlier file back by its own hand.
 
 ## See what runs, and why
 
@@ -95,13 +111,13 @@ names it, that release waits, and `status` says so.
 the last report of every host.
 
 ```text
-sample editor: runs release 6. release 7 failed 3 times since 2026-12-24T04:29:09Z: ... no such table
-sample editor: runs release 6. release 8 does not fit: it lacks the checks starts
-fault since 2026-12-24T04:31:00Z in channel: editor: aws ended with exit status: 254: ...
+sample editor: runs release N. release N+1 failed 3 times since TIME: ... no such table
+sample editor: runs release N. release N+2 does not fit: it lacks the checks starts
+fault since TIME in channel: editor: aws ended with exit status: 254: ...
 ```
 
 A failed release is tried again after 1, 2, 4 minutes and so on up to an hour. Its successor is tried
-at once. `uses.jsonl` in the join's store holds one line for each start: the time,
+at once. The logs of the last five tries stand in the join's store. `uses.jsonl` in the join's store holds one line for each start: the time,
 the process, the release and, where the campaign's own program started, the reason.
 
 ## Cleanup
@@ -119,7 +135,9 @@ and says which.
 ## The store's own updates
 
 The store's program is a kit of the host, under the name `kit-store`. A new build must first take a made
-campaign through the whole cycle on that host and read the host's records. It then runs the next pass. If
+campaign through the whole cycle on that host. It does so twice: by its own test, and by the test of the
+program in use, whose starts and passes then go through the new build. It must also read the host's records
+as the program in use does. It then runs the next pass. If
 that pass fails, a second unit returns to the previous program and that build is not taken again.
 
 ## Where it stands
@@ -128,5 +146,5 @@ that pass fails, a second unit returns to the previous program and that build is
 start, so a campaign's sandbox shows this place read-only or not at all. `--top DIR` sets another place,
 whose last name is also the name of its units.
 
-`kit-store/rehearse.sh PROGRAM` takes the whole life of a store through a real login of systemd in about
-five minutes.
+`kit-store/rehearse.sh PROGRAM` takes the whole life of a store through a real login of systemd.
+[The trust boundary](../docs/TRUST.md) says what a holder of the key or a writer of the channel can do.

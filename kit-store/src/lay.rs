@@ -5,7 +5,7 @@
 
 use crate::files::{self, At, Res};
 use crate::host::{Join, Top};
-use crate::pass::named;
+use crate::pass::{named, STEP};
 use factory_runtime::checkpoint::sha256;
 use factory_runtime::update::rfc3339;
 use serde::{Deserialize, Serialize};
@@ -25,7 +25,7 @@ const META: &str = ".kit/";
 const AS_STANDS: &str = ".kit/as-stands";
 /// The words a status gives of a list of files.
 const NAMED: usize = 5;
-/// A campaign's own test behind a lay has this long.
+/// The time of a campaign's own test behind a lay, and of the one ahead of it.
 const AFTER: Duration = Duration::from_secs(120);
 const READY: Duration = Duration::from_secs(30);
 
@@ -63,6 +63,10 @@ pub struct Record {
     pub changed: BTreeMap<String, Option<Entry>>,
     #[serde(default)]
     pub refusal: Option<Refusal>,
+    /// Where this is the campaign's own revision: each file that it changed in the release, as the
+    /// release had it.
+    #[serde(default)]
+    own: BTreeMap<String, Option<Entry>>,
 }
 
 /// The acts of one lay, written ahead of the first of them. An interrupted one is undone whole.
@@ -282,12 +286,19 @@ fn list(paths: &[String]) -> String {
 }
 
 /// Runs a test of the campaign in its directory. The error is how it ended, with its last words.
-fn ask(script: &Path, dir: &Path, generation: u64, scratch: &Path, limit: Duration) -> Res<()> {
+fn ask(
+    script: &Path,
+    dir: &Path,
+    (tree, generation): (&Path, u64),
+    scratch: &Path,
+    limit: Duration,
+) -> Res<()> {
     let log = scratch.join("asked.log");
     let out = File::create(&log).at(log.display())?;
     let mut child = Command::new(script)
         .current_dir(dir)
         .env("GENERATION", generation.to_string())
+        .env("TREE", tree)
         .stdin(Stdio::null())
         .stdout(out.try_clone().at("log")?)
         .stderr(out)
@@ -374,7 +385,7 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
     walk(tree, "", &mut new)?;
     let mut steps = Vec::new();
     let mut kept = BTreeMap::new();
-    let mut both = Vec::new();
+    let (mut both, mut dropped) = (Vec::new(), Vec::new());
     let as_stands = held.digest.is_empty() && tree.join(AS_STANDS).is_file();
     let paths: BTreeSet<_> = held.files.keys().chain(new.keys()).collect();
     for path in paths {
@@ -388,6 +399,13 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
         if as_stands {
             kept.insert(path.clone(), now);
         } else if now.as_ref() == old && (old.is_some() || !stands) {
+            if held
+                .own
+                .get(path)
+                .is_some_and(|before| before.as_ref() == to)
+            {
+                dropped.push(path.clone());
+            }
             let mode = dir.join(path).symlink_metadata();
             steps.push(Step {
                 path: path.clone(),
@@ -411,10 +429,28 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
             list(&both)
         ));
     }
+    // The publisher's word lets a release follow a revision. A file that is again as it was ahead of
+    // the campaign's change shows that the word is wrong.
+    if !dropped.is_empty() {
+        return Err(format!(
+            "this release states that it holds the campaign's revision, and it takes the campaign's \
+             change away from {}. A change goes only by the campaign's own hand",
+            list(&dropped)
+        ));
+    }
+    for step in &steps {
+        let stage = stage_of(dir, &step.path, digest);
+        if stage.symlink_metadata().is_ok() {
+            return Err(format!(
+                "{}: a file of the campaign has the name that the lay needs",
+                stage.display()
+            ));
+        }
+    }
     let checks = top.checks(&join.campaign, &join.kit);
     if join.ready.is_some() && !steps.is_empty() {
         let ready = checks.join("ready");
-        if let Err(why) = ask(&ready, dir, generation, &top.scratch(), READY) {
+        if let Err(why) = ask(&ready, dir, (tree, generation), &top.scratch(), READY) {
             return Ok(Lay::Waits(why));
         }
     }
@@ -466,7 +502,7 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
             Some(_) => ask(
                 &checks.join("after"),
                 dir,
-                generation,
+                (tree, generation),
                 &top.scratch(),
                 AFTER,
             )
@@ -478,12 +514,24 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
         undo(dir, &places)?;
         return Err(why);
     }
+    let mut own = BTreeMap::new();
+    if !generation.is_multiple_of(STEP) {
+        own = held.own;
+        for path in held.files.keys().chain(new.keys()) {
+            let before = held.files.get(path);
+            if before != new.get(path) {
+                own.entry(path.clone()).or_insert(before.cloned());
+            }
+        }
+        own.retain(|path, before| before.as_ref() != new.get(path));
+    }
     let record = Record {
         generation,
         digest: digest.to_owned(),
         files: new,
         changed: kept,
         refusal: None,
+        own,
     };
     files::save(&places.record, &record)?;
     files::remove(&places.journal)?;

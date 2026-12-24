@@ -273,8 +273,7 @@ pub struct Observation {
     pub activated_at: Option<String>,
     pub exercised_at: Option<String>,
     pub desired: u64,
-    #[serde(default)]
-    pub desired_digest: String,
+
     pub installed: Option<u64>,
     pub active: Option<u64>,
     pub previous: Option<u64>,
@@ -283,11 +282,12 @@ pub struct Observation {
     pub exercised_checks: BTreeSet<String>,
     pub used: Option<Usage>,
     pub failed: Option<u64>,
-    #[serde(default)]
+    /// Absent without a failure, so a build that lacks this field reads the rest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<Failure>,
     pub incompatible: Option<u64>,
     /// What the target lacks of the campaign's policy, where it does not fit.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub misfit: Option<String>,
     /// No release that passed its exercise fits the policy, so no job can start.
     pub paused: bool,
@@ -608,11 +608,22 @@ fn publish_release(
     Ok(compatible)
 }
 
-/// The generation last delivered to the whole store, with the checks that each later one keeps.
-pub fn delivered(root: &Path, kit: &str) -> io::Result<Option<(u64, BTreeSet<String>)>> {
+/// The release last delivered to the whole store. Each later one keeps its checks.
+#[derive(Clone, Debug, Default)]
+pub struct Delivered {
+    pub generation: u64,
+    pub digest: String,
+    pub checks: BTreeSet<String>,
+}
+
+pub fn delivered(root: &Path, kit: &str) -> io::Result<Option<Delivered>> {
     require(name(kit), "invalid kit name")?;
     let last = publications(root, kit)?.distributed;
-    Ok(last.map(|r| (r.generation, r.checks)))
+    Ok(last.map(|r| Delivered {
+        generation: r.generation,
+        digest: r.digest,
+        checks: r.checks,
+    }))
 }
 
 /// Seal one build and publish to each local subscriber. Return failures per
@@ -695,7 +706,7 @@ fn report(
         activated_at: local.activated_at.clone(),
         exercised_at: local.exercised_at.clone(),
         desired: target.release.generation,
-        desired_digest: target.release.digest.clone(),
+
         installed: number(&local.installed),
         active: number(&local.active),
         previous: number(&local.previous),

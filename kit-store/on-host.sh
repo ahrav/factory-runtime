@@ -11,6 +11,7 @@ set -euo pipefail
 read -r -a ssh <<< "${KIT_STORE_SSH:-ssh}"
 host=$1 word=$2
 shift 2
+case $host in -*) echo "on-host.sh: $host is no host" >&2; exit 2 ;; esac
 top=${KIT_STORE_TOP:-}
 remote() { "${ssh[@]}" "$host" bash -s; }
 place='top='$(printf %q "$top")'; [ -n "$top" ] || top=$(cd ~ && pwd -P)/.local/share/systemd/kit-store'
@@ -34,8 +35,9 @@ for join in "$@"; do
     names="$names \"\$dir/join-$n/join.json\""
 done
 {
-    printf 'set -euo pipefail; umask 077\n%s\ndir=$(mktemp -d "${TMPDIR:-/tmp}/kit-store-setup.XXXXXX"); trap '\''rm -rf "$dir"'\'' EXIT\n' "$place"
+    # The host reads the script whole ahead of its first act, so a connection that ends early does nothing.
+    printf 'main() {\nset -euo pipefail; umask 077\n%s\ndir=$(mktemp -d "${TMPDIR:-/tmp}/kit-store-setup.XXXXXX"); trap '\''rm -rf "$dir"'\'' EXIT\n' "$place"
     printf 'base64 -d <<"PACK" | tar -xzf - -C "$dir"\n'
     tar -czf - -C "$pack" . | base64
-    printf 'PACK\n"$dir/kit-store" --top "$top" setup "$dir/channel.json"%s\n' "$names"
+    printf 'PACK\n"$dir/kit-store" --top "$top" setup "$dir/channel.json"%s\n}\nmain\n' "$names"
 } | remote

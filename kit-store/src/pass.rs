@@ -5,7 +5,7 @@
 use crate::attach::{obstacles, Laid};
 use crate::channel::{Parcel, Release};
 use crate::files::{self, At, Res};
-use crate::host::{retired, Config, Join, Top, HOST, SELF};
+use crate::host::{keep, retired, Config, Join, Top, HOST, SELF};
 use crate::lay::{self, Lay};
 use factory_runtime::deployment::{self, bundle, Observation, Subscription};
 use factory_runtime::update::{parse_rfc3339, rfc3339};
@@ -179,7 +179,7 @@ fn take(
     let release = parcel.release.generation;
     let store = top.store(&join.campaign, &join.kit);
     let target = deployment::delivered(&store, &join.kit).at(&join.kit)?;
-    if let Some((target, _)) = target {
+    if let Some(target) = target.map(|t| t.generation) {
         if target / STEP > release {
             return Err(format!(
                 "the channel's newest is release {release}, behind {} here",
@@ -263,20 +263,20 @@ pub fn revise(top: &Top, join: &Join, tree: Option<&Path>) -> Res<String> {
             named(base.generation)
         ));
     }
-    if seen.desired_digest == digest {
+    let last = deployment::delivered(&store, &join.kit).at("store")?;
+    let last = last.unwrap_or_default();
+    if last.digest == digest {
         return Ok(format!(
             "{} holds this tree and has not passed",
-            named(seen.desired)
+            named(last.generation)
         ));
     }
-    let last = deployment::delivered(&store, &join.kit).at("store")?;
-    let (last, kept) = last.unwrap_or_default();
-    let generation = last.max(seen.desired).max(base.generation) + 1;
+    let generation = last.generation.max(seen.desired).max(base.generation) + 1;
     if generation % STEP == 0 {
         return Err("this release has had 999 revisions".into());
     }
     let mut checks = seen.exercised_checks;
-    checks.extend(kept);
+    checks.extend(last.checks);
     checks.extend(join.checks.keys().cloned());
     let description = Release {
         kit: join.kit.clone(),
@@ -500,7 +500,7 @@ fn advance(top: &Top, key: &Subscription, join: &Join, read: bool) -> Res<()> {
 
 // One store whose record does not read keeps its own trees and stops no other store's cleanup.
 fn tidy(top: &Top, config: &Config, joins: &[Laid], state: &mut State) -> Res<()> {
-    let after = Duration::from_secs(config.keep_hours * 3600);
+    let after = keep(config);
     let mut faults = Vec::new();
     state.kept.clear();
     for join in joins.iter().flat_map(|laid| &laid.join) {
@@ -515,7 +515,7 @@ fn tidy(top: &Top, config: &Config, joins: &[Laid], state: &mut State) -> Res<()
             Err(error) => faults.push(format!("it stopped ahead of the next removal: {error}")),
         }
     }
-    state.kept.extend(retired(top)?);
+    state.kept.extend(retired(top, after)?);
     let extra = state.removed.len().saturating_sub(20);
     state.removed.drain(..extra);
     if faults.is_empty() {

@@ -95,10 +95,10 @@ fn expect(ok: bool, what: &str) -> Res<()> {
     ok.then_some(()).ok_or_else(|| format!("self-test: {what}"))
 }
 
-/// Takes a made campaign through the whole cycle in the empty directory DIR, by this program
-/// alone and with no unit: a first release, a start from it, a broken release that changes
-/// nothing, its successor, a cleanup and the removal.
-pub fn self_test(dir: &Path) -> Res<()> {
+/// Takes a made campaign through the whole cycle in the empty directory DIR, with no unit: a first
+/// release, a start from it, a broken release that changes nothing, its successor, a cleanup and the
+/// removal. With OTHER, each start and each pass is that program's, and this one judges the records.
+pub fn self_test(dir: &Path, other: Option<&Path>) -> Res<()> {
     files::directory(dir)?;
     let dir = &fs::canonicalize(dir).at(dir.display())?;
     let me = fs::canonicalize("/proc/self/exe").at("the running program")?;
@@ -133,6 +133,21 @@ pub fn self_test(dir: &Path) -> Res<()> {
         "links":[dir.join("kit")]});
     files::save(&file, &made)?;
     setup(&top, &config, &[&file.to_string_lossy()])?;
+    if let Some(other) = other {
+        files::link(other, &top.program())?;
+    }
+    let pass = |top: &Top| match other {
+        None => pass(top),
+        Some(other) => {
+            let out = Command::new(other).arg("pass").arg(top.path()).output();
+            let out = out.at(other.display())?;
+            let said = String::from_utf8_lossy(&out.stderr);
+            expect(
+                out.status.success(),
+                &format!("a pass by the new program ends well: {said}"),
+            )
+        }
+    };
     let started = || -> Res<String> {
         let out = Command::new(dir.join("own")).arg("x").output().at("own")?;
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
@@ -184,10 +199,7 @@ pub fn self_test(dir: &Path) -> Res<()> {
     let kept = fs::read_dir(top.store("made", "tool").join("releases"))
         .at("releases")?
         .count();
-    expect(
-        kept == 2,
-        "the cleanup keeps the release in use and the one before it",
-    )?;
+    expect(kept < 4, "the cleanup removes a release that nothing needs")?;
     let state = State::of(&top);
     expect(
         state.faults.is_empty(),

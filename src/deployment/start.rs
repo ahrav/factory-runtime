@@ -18,7 +18,7 @@ use std::time::SystemTime;
 const LEASES: &str = "leases";
 const USES: &str = "uses.jsonl";
 const EARLIER_USES: &str = "uses.1.jsonl";
-/// One line takes about 250 bytes, so the two files hold the last 8,000 starts or more.
+/// The size at which the file of the starts becomes the earlier one.
 const MAX_USES: u64 = 2 * 1024 * 1024;
 
 /// One start of a program through the store. The process becomes that program, so `pid` names
@@ -106,23 +106,34 @@ pub enum BrokenPipe {
     IsAnError,
 }
 
+fn ignore_broken_pipes() {
+    extern "C" {
+        // The declaration of the C library, where an action is an address or one of two numbers.
+        fn signal(number: i32, action: usize) -> usize;
+    }
+    const IGNORE: usize = 1;
+    // SAFETY: the call is async-signal-safe, takes two numbers and touches no memory of this process.
+    unsafe { signal(rustix::process::Signal::PIPE.as_raw(), IGNORE) };
+}
+
 impl BrokenPipe {
-    fn restore(self, command: &mut Command) -> &mut Command {
-        extern "C" {
-            fn signal(number: i32, action: usize) -> usize;
-        }
-        const IGNORE: usize = 1;
+    /// Becomes COMMAND with this setting. The return is the reason why it did not start.
+    fn exec(self, command: &mut Command) -> io::Error {
         if self == BrokenPipe::IsAnError {
-            let pipe = rustix::process::Signal::PIPE.as_raw();
-            // SAFETY: the closure makes one async-signal-safe call and touches no memory.
+            // SAFETY: the closure runs in this process ahead of `exec` and makes one
+            // async-signal-safe call.
             unsafe {
-                command.pre_exec(move || {
-                    signal(pipe, IGNORE);
+                command.pre_exec(|| {
+                    ignore_broken_pipes();
                     Ok(())
                 });
             }
         }
-        command
+        let error = command.exec();
+        // `exec` leaves the default behind, by which a line to a closed standard error would end this
+        // process ahead of the campaign's own program.
+        ignore_broken_pipes();
+        error
     }
 }
 
@@ -172,9 +183,7 @@ pub fn start(
             record(Some(&release), None);
             let pinned = serde_json::to_string(&release).unwrap_or_default();
             let mut command = Command::new(&path);
-            let error = broken_pipe
-                .restore(command.args(args).env("KIT_PIN", pinned))
-                .exec();
+            let error = broken_pipe.exec(command.args(args).env("KIT_PIN", pinned));
             format!("{program} of release {}: {error}", release.generation)
         }
         Err(error) => error.to_string(),
@@ -183,9 +192,7 @@ pub fn start(
     say(&format!("kit: {why}; starting {}", own.display()));
     record(None, Some(&why));
     let mut command = Command::new(own);
-    let error = broken_pipe
-        .restore(command.args(args).env_remove("KIT_PIN"))
-        .exec();
+    let error = broken_pipe.exec(command.args(args).env_remove("KIT_PIN"));
     format!("{why}; {}: {error}", own.display())
 }
 

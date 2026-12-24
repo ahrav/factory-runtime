@@ -13,6 +13,8 @@ use std::time::Duration;
 
 /// How long a launcher that has already begun may take to reach the campaign's own program.
 const LAUNCHERS: Duration = Duration::from_secs(1);
+/// The second line of each launcher begins with these words.
+const MARK: &str = "# Laid by the kit store";
 
 /// What a join changed outside the store.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -180,11 +182,14 @@ fn launcher(top: &Top, join: &Join, path: &Path, own: &Path, program: &str) -> S
     let (path, own) = (path.display(), own.display());
     let start = call(top, join).replacen(" run ", " run $pipe ", 1);
     format!(
-        "#!/bin/sh\n# Laid by the kit store at {}. Its command `leave` puts {own} back here.\n\
+        "#!/bin/sh\n{MARK} at {}. Its command `leave` puts {own} back here.\n\
          pipe=\nwhile read -r name bits; do\n    [ \"$name\" = SigIgn: ] || continue\n    \
          case $bits in *[13579bdf]???) pipe=--ignore-pipe ;; esac\ndone </proc/$$/status\n\
          {} version >/dev/null 2>&1 && exec {start} --else {own} {program} \"$@\"\n\
-         [ -x {own} ] && exec {own} \"$@\"\nexec {path} \"$@\"\n",
+         [ -x {own} ] && exec {own} \"$@\"\n\
+         {{ read -r mark; read -r mark; }} 2>/dev/null <{path}\n\
+         case $mark in \"{MARK}\"*) echo \"{own} is lost\" >&2; exit 127 ;; esac\n\
+         exec {path} \"$@\"\n",
         top.path().display(),
         top.program().display()
     )
@@ -415,7 +420,7 @@ pub fn given_back(own: &Path) -> Option<PathBuf> {
     let path = PathBuf::from(own.to_str()?.strip_suffix(".own")?);
     let launcher = fs::read(&path)
         .ok()?
-        .starts_with(b"#!/bin/sh\n# Laid by the kit store at ");
+        .starts_with(format!("#!/bin/sh\n{MARK}").as_bytes());
     (!own.exists() && !launcher).then_some(path)
 }
 

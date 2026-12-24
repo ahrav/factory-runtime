@@ -702,7 +702,7 @@ fn the_store_renews_its_own_program_and_returns_from_a_bad_one() {
         fs::rename(p, &real).unwrap();
         fs::write(
             p,
-            "#!/bin/sh\n[ \"$1\" != pass ] || { echo fails in use >&2; exit 5; }\nexec \"$(dirname \"$(readlink -f \"$0\")\")/real\" \"$@\"\n",
+            format!("#!/bin/sh\n[ \"$1 $2\" != \"pass {}\" ] || {{ echo fails in use >&2; exit 5; }}\nexec \"$(dirname \"$(readlink -f \"$0\")\")/real\" \"$@\"\n", host.path("store")),
         )
         .unwrap();
         fs::set_permissions(p, Permissions::from_mode(0o755)).unwrap();
@@ -776,7 +776,7 @@ fn a_pass_killed_at_any_moment_leaves_a_store_that_starts_and_goes_on() {
     host.ship("echo release 0 \"$@\"");
     host.pass();
     let mut newest = 0;
-    // A pass takes some 10 ms here. The kills spread over all of it.
+    // The kills spread over the whole of a pass.
     for n in 1..60u32 {
         if n % 3 == 0 {
             newest = n;
@@ -1089,6 +1089,12 @@ fn a_lay_killed_at_any_moment_ends_at_one_whole_release() {
         std::thread::sleep(std::time::Duration::from_micros(u64::from(n) * 700));
         let _ = pass.kill();
         pass.wait().unwrap();
+        // Right behind the kill each file is whole, of this release or of the one before it.
+        let before = (n - 1).to_string();
+        for name in &names {
+            let now = whole.read(name);
+            assert!(now == before || now == word, "kill {n}, {name}: {now}");
+        }
         let said = whole.host.pass();
         let said = said + &whole.host.pass();
         assert!(
@@ -1874,4 +1880,238 @@ fn a_change_between_text_and_program_widens_no_right_to_read() {
     );
     let mode = |path: &str| whole.at(path).metadata().unwrap().permissions().mode() & 0o777;
     assert_eq!((mode("x/tick"), mode("y")), (0o600, 0o700), "{said}");
+}
+
+#[test]
+fn a_launcher_whose_store_and_whose_program_are_lost_ends() {
+    let host = Host::new();
+    fs::remove_file(host.dir.join("work/tool.own")).unwrap();
+    fs::remove_file(host.dir.join("store/program")).unwrap();
+    let mut job = Command::new(host.dir.join("work/tool"))
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    for _ in 0..500 {
+        if job.try_wait().unwrap().is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let _ = job.kill();
+    let out = job.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(127), "{out:?}");
+    assert!(text(&out.stderr).contains("tool.own is lost"), "{out:?}");
+}
+
+#[test]
+fn a_release_that_takes_a_named_revision_back_waits_and_says_which_file() {
+    let whole = Whole::new();
+    let tick = ("ops/tick", TICK);
+    whole.ship(&[("LEAD.md", "read this\n"), tick, ("a", "1"), ("b", "1")]);
+    whole.host.pass();
+    fs::write(whole.at("LEAD.md"), "repaired here\n").unwrap();
+    whole.host.top(&["revise", "whole", "camp"], 0);
+    fs::write(whole.at("a"), "2").unwrap();
+    whole.host.top(&["revise", "whole", "camp"], 0);
+    let sent = whole
+        .host
+        .dir
+        .join("channel/revisions/made-host.whole.camp");
+    let digests: Vec<_> = fs::read_dir(sent)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .map(|name| name.split('.').next().unwrap().to_owned())
+        .collect();
+    assert_eq!(digests.len(), 2);
+    let ship = |lead: &str, a: &str| {
+        let tree = whole
+            .host
+            .dir
+            .join(format!("tree-{}", NEXT.fetch_add(1, Ordering::Relaxed)));
+        script(&tree.join(".kit/checks/reads"), "test -s \"$TREE/LEAD.md\"");
+        script(&tree.join("ops/tick"), TICK);
+        for (path, body) in [("LEAD.md", lead), ("a", a), ("b", "2")] {
+            fs::write(tree.join(path), body).unwrap();
+        }
+        let tree = tree.to_str().unwrap().to_owned();
+        let (channel, key) = (whole.host.path("channel.json"), whole.host.path("key"));
+        let mut words = vec![
+            "ship", &channel, &key, "camp", "v1", &tree, "reads", "joined",
+        ];
+        words.extend(digests.iter().map(String::as_str));
+        whole.host.ok(&words);
+        whole.host.pass()
+    };
+    // The change of the first revision counts through the second one.
+    let said = ship("read this\n", "2");
+    assert!(
+        said.contains("The files of release 2 were not laid")
+            && said.contains("change away from LEAD.md."),
+        "{said}"
+    );
+    assert_eq!(
+        (whole.read("LEAD.md"), whole.read("b")),
+        ("repaired here\n".into(), "1".into())
+    );
+    // A joined text is the publisher's word.
+    let said = ship("read this, repaired\n", "2");
+    assert!(
+        said.contains("camp holds release 3") && !said.contains("not laid"),
+        "{said}"
+    );
+    assert_eq!(whole.read("LEAD.md"), "read this, repaired\n");
+}
+
+#[test]
+fn the_trees_of_a_join_with_links_outlive_a_leave_and_go_with_the_store() {
+    let host = Host::new();
+    host.ship("echo release one \"$@\"");
+    host.pass();
+    host.top(&["leave", "made", "tool"], 0);
+    let said = host.pass();
+    assert!(said.contains("unneeded for less than its time"), "{said}");
+    assert_eq!(host.releases(), 1);
+    host.top(&["remove"], 0);
+    assert!(!host.dir.join("store").exists());
+}
+
+#[test]
+fn a_place_of_another_join_and_a_name_that_no_record_takes_are_refused() {
+    let host = Host::new();
+    host.ship("echo release one \"$@\"");
+    host.pass();
+    let join = json!({"campaign": "second", "kit": "tool", "contract": "v1", "checks": {"says": "says"},
+        "links": [host.path("work/kit")]});
+    let file = host.dir.join("second.json");
+    fs::write(&file, join.to_string()).unwrap();
+    let said = host.top(&["join", &host.path("second.json")], 1);
+    assert!(
+        said.contains("work/kit belongs to the join of made/tool"),
+        "{said}"
+    );
+    let mut join = join;
+    join["links"] = json!([]);
+    join["campaign"] = "x".repeat(97).into();
+    fs::write(&file, join.to_string()).unwrap();
+    let said = host.top(&["join", &host.path("second.json")], 1);
+    assert!(said.contains("at most 96 characters"), "{said}");
+    let said = host.pass();
+    assert!(
+        !said.contains("second") && !said.contains("fault"),
+        "{said}"
+    );
+    assert_eq!(host.start(), "release one x");
+}
+
+#[test]
+fn a_release_whose_program_cannot_start_falls_back_behind_a_closed_standard_error() {
+    let host = Host::new();
+    host.ship("echo release one \"$@\"");
+    host.pass();
+    // The program passed its check, and its interpreter is gone since.
+    let tree = fs::read_dir(host.dir.join("store/store/made.tool/releases"));
+    let digest = tree.unwrap().next().unwrap().unwrap().file_name();
+    let words = "\"$0\" x 2>&1 >&3 | :";
+    let start = |program: &str| {
+        let out = Command::new("sh")
+            .args(["-c", &format!("exec 3>&1; {words}"), program])
+            .output();
+        text(&out.unwrap().stdout)
+    };
+    assert_eq!(start(&host.path("work/tool")), "release one x");
+    let store = host.dir.join("store/store/made.tool");
+    let wrapper = host.dir.join("wrapper");
+    let run = format!(
+        "exec {} run {} made tool --else {} absent \"$@\"",
+        PROGRAM,
+        host.path("store"),
+        host.path("work/tool.own")
+    );
+    script(&wrapper, &run);
+    for _ in 0..20 {
+        assert_eq!(start(wrapper.to_str().unwrap()), "own x");
+    }
+    assert!(store.join("releases").join(digest).exists());
+}
+
+#[test]
+fn a_store_below_a_link_is_laid_at_its_real_place() {
+    let host = Host::new();
+    host.top(&["remove"], 0);
+    fs::create_dir(host.dir.join("disk")).unwrap();
+    std::os::unix::fs::symlink(host.dir.join("disk"), host.dir.join("share")).unwrap();
+    let (at, channel, made) = (
+        host.path("share/store"),
+        host.path("channel.json"),
+        host.path("made.json"),
+    );
+    let run = |words: &[&str]| {
+        let mut all = vec!["--no-units", "--top", &at];
+        all.extend(words);
+        host.ok(&all)
+    };
+    host.ship("echo release one \"$@\"");
+    let said = run(&["setup", &channel, &made]);
+    assert!(said.contains(&host.path("disk/store")), "{said}");
+    assert_eq!(host.start(), "release one x");
+    run(&["remove"]);
+    assert!(!host.dir.join("disk/store").exists());
+    assert_eq!(host.start(), "own x");
+}
+
+#[test]
+fn a_call_that_waited_through_a_removal_takes_the_lock_that_stands_now() {
+    let host = Host::new();
+    // A removal takes the lock's file along at its end, and another call holds the next one.
+    let turns = "exec 8>>\"$0/pass.lock\"; flock 8; echo; sleep 0.5; rm \"$0/pass.lock\"\n\
+                 exec 9>>\"$0/pass.lock\"; flock 9; exec 8>&-; sleep 1; touch \"$0/../ended\"";
+    let mut others = Command::new("sh")
+        .args(["-c", turns, &host.path("store")])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::io::Read::read_exact(others.stdout.as_mut().unwrap(), &mut [0]).unwrap();
+    host.top(&["leave", "made", "tool"], 0);
+    assert!(host.dir.join("ended").exists());
+    others.wait().unwrap();
+}
+
+#[test]
+fn a_file_of_the_campaign_with_the_name_of_a_staged_copy_stays() {
+    let whole = Whole::new();
+    let tick = ("ops/tick", TICK);
+    whole.ship(&[("LEAD.md", "read this\n"), tick]);
+    whole.host.pass();
+    whole.ship(&[("LEAD.md", "read two\n"), tick]);
+    // The name of a copy holds the first letters of the release's digest.
+    let latest = fs::read_to_string(whole.host.dir.join("channel/camp/latest.json")).unwrap();
+    let body: Value = serde_json::from_str(&latest).unwrap();
+    let body: Value = serde_json::from_str(body["body"].as_str().unwrap()).unwrap();
+    let digest = body["release"]["digest"].as_str().unwrap();
+    let mine = whole.at(&format!(".LEAD.md.kit-store-{}", &digest[..12]));
+    fs::write(&mine, "mine").unwrap();
+    let said = whole.host.pass();
+    assert!(said.contains("has the name that the lay needs"), "{said}");
+    assert_eq!(fs::read_to_string(&mine).unwrap(), "mine");
+    assert_eq!(whole.read("LEAD.md"), "read this\n");
+}
+
+#[test]
+fn a_store_build_that_starts_no_job_is_refused_by_the_program_in_use() {
+    let host = Host::new();
+    host.ship("echo release one \"$@\"");
+    host.pass();
+    let first = program(&host);
+    ship_self(&host, |p| {
+        let real = p.with_file_name("real");
+        fs::rename(p, &real).unwrap();
+        // Its own test passes, since a program that judges itself can be blind to its fault.
+        let body = "#!/bin/sh\nr=\"$(dirname \"$(readlink -f \"$0\")\")/real\"\ncase $1 in run) exit 5 ;; self-test) exit 0 ;; esac\nexec \"$r\" \"$@\"\n";
+        fs::write(p, body).unwrap();
+        fs::set_permissions(p, Permissions::from_mode(0o755)).unwrap();
+    });
+    let said = host.pass();
+    assert!(said.contains("self-test: "), "{said}");
+    assert_eq!(program(&host), first);
+    assert_eq!(host.start(), "release one x");
 }

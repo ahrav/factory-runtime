@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The store on a real login of systemd, from setup to removal, around a made campaign whose unit
 # starts every two seconds: rehearse.sh PROGRAM [CHANNEL.json KEY]. PROGRAM is a build of
-# kit-store. The channel is a directory unless a file names another. It takes about five minutes
+# kit-store. The channel is a directory unless a file names another. It takes some minutes
 # and touches no store and no unit but its own.
 set -euo pipefail
 program=$(readlink -f "$1") name=kit-store-rehearsal-$$
@@ -15,7 +15,7 @@ end() {
     [ $status -eq 0 ] || { say FAILED; "$top/program" status "$top" 2>&1 || true
         journalctl --user -u "$name*" -n 30 --no-pager -o cat || true; }
     s stop "$tick.timer" "$name.timer" 2>/dev/null || true
-    rm -rf "$units/$name"*; s daemon-reload
+    rm -rf "$units/$name".* "$units/$name"-*; s daemon-reload
     [ ! -d "$top" ] || { chmod -R u+rwX "$top"; rm -rf "$top"; }
     chmod -R u+rwX "$dir"; rm -rf "$dir"
     exit $status
@@ -91,10 +91,12 @@ until_status "release 3 failed" 150; until_log "release 1 a b" 5; say "a check t
 rm -r "$units/$name.service.d"; s daemon-reload
 at=$(date +%s); ship 4 "$(good 4)"; until_log "release 4 a b" 90; say "release 4 is in use after $(($(date +%s) - at)) s"
 
-ship_self() { # WORD: this build as a release of the store, with a fault added where WORD is bad
+ship_self() { # WORD: this build as a release of the store. The words bad and lame add a fault: one
+    # program fails each pass of this store alone, and the other starts no job
     t=$dir/self-$1; mkdir -p "$t/bin"; p=$t/bin/kit-store-$(uname -m)
-    if [ "$1" = bad ]; then cp "$program" "$t/bin/real"
-        printf '#!/bin/sh\n[ "$1" != pass ] || { echo fails in use >&2; exit 5; }\nexec "$(dirname "$(readlink -f "$0")")/real" "$@"\n' > "$p"
+    case $1 in bad) fault="pass $top" ;; lame) fault="run " ;; *) fault= ;; esac
+    if [ -n "$fault" ]; then cp "$program" "$t/bin/real"
+        printf '#!/bin/sh\ncase "$1 $2" in "%s"*) echo fails in use >&2; exit 5 ;; esac\nexec "$(dirname "$(readlink -f "$0")")/real" "$@"\n' "$fault" > "$p"
     else cp "$program" "$p"; echo "$1" >> "$p"; fi
     chmod 755 "$p"; "$program" ship "$dir/channel.json" "$key" kit-store v1 "$t" self-test "rehearsal"
 }
@@ -103,6 +105,7 @@ was=$(own)
 if [ $# -lt 3 ]; then
     ship_self one; for _ in $(seq 100); do [ "$(own)" = "$was" ] || break; sleep 1; done; [ "$(own)" != "$was" ]
     now=$(own); say "the store runs its own new program"
+    ship_self lame; until_status "the first release starts" 200; [ "$(own)" = "$now" ]; until_log "release 4 a b" 5; say "a program of the store that starts no job is refused ahead of its use"
     ship_self bad; until_status "failed its first pass" 200; [ "$(own)" = "$now" ]; say "a bad program of the store is taken back by its unit"
 fi
 # A pass that is killed hard, and the timer goes on.
