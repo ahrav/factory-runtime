@@ -175,13 +175,13 @@ async fn a_run_from_a_carried_record_waits_whole_beside_updates_that_go_on() {
 }
 
 /// A workflow run whose first task a worker of the later build has completed, for which the case's
-/// own client stands: from there on the engine hands a query to a worker. While none serves, no
-/// answer comes in the 15 seconds of a query: `record` and `export` of it, started at once, each
-/// take the workflow run's first event behind that time and end with the refusal's line, at 3 and
-/// at 1, and a `record` of a workflow run of no form beside them ends at 3 with its line of no
-/// worker. With this build's worker `record` ends
+/// own client stands: from there on the engine hands a query to this build's worker. `record` ends
 /// twice with the refusal's line at 3, the workflow run stands open, and the worker goes on and
-/// carries another update to its result. Rejects a build whose construction of the workflow fails,
+/// carries another update to its result. Behind that worker's end no answer comes in the 15
+/// seconds of a query: `record` and `export`, started at once, each take the workflow run's first
+/// event behind that time and end with the refusal's line, at 3 and at 1, and a `record` of a
+/// workflow run of no form beside them ends at 3 with its line of no worker. Rejects a build whose
+/// construction of the workflow fails,
 /// whose worker the first such query ends, a `record` that ends at 1 as behind each other
 /// refusal of the update's, a `record` or an `export` that asks for the first event only behind a
 /// refused query or leaves it nothing of its bound behind a query that took its whole time, and a
@@ -195,6 +195,15 @@ async fn a_read_of_a_run_from_a_carried_record_ends_no_worker() {
     let id = "carried-run-read";
     start(&case, id, payload(CARRIED.to_owned()), until).await;
     within(until, complete_first_task(&case, TASK_QUEUE)).await;
+    case.start_worker();
+    for name in ["record-first", "record-second"] {
+        refuses_the_read(&case, name, id, record(&case, name, id), until).await;
+    }
+    let status = within(until, case.status(id)).await;
+    assert_eq!(status, WorkflowExecutionStatus::Running);
+    serves_on(&mut case, own, until).await;
+
+    case.worker = None;
     let no_form = "no-form-read";
     let one_field = payload(r#"{"path":"/updates/request.json"}"#.to_owned());
     start(&case, no_form, one_field, until).await;
@@ -211,13 +220,6 @@ async fn a_read_of_a_run_from_a_carried_record_ends_no_worker() {
     );
     assert_eq!((status.code(), case.log("record-no-form")), (Some(3), line));
     assert!(!case.path("no-form.json").exists());
-    case.start_worker();
-    for name in ["record-first", "record-second"] {
-        refuses_the_read(&case, name, id, record(&case, name, id), until).await;
-    }
-    let status = within(until, case.status(id)).await;
-    assert_eq!(status, WorkflowExecutionStatus::Running);
-    serves_on(&mut case, own, until).await;
 }
 
 /// A server that answers a command's connection and its question for the namespace and nothing
