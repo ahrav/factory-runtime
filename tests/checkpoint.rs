@@ -5131,13 +5131,16 @@ async fn an_export_to_a_path_the_duty_needs_is_refused_ahead_of_any_staging() {
 
 /// Group 4: an export handed a staging name of another form than `checkpoint::staging` gives is
 /// refused by that name ahead of its first read, with nothing made: a plain name, a name of the
-/// duty's own, one with no number, one of two numbers and one with a letter among them. Rejects a
+/// duty's own, one with no number, one of two numbers and one with a letter among them. The first
+/// is a directory that stands with a file in it, and both stand behind the refusal. Rejects a
 /// function that stages at whatever name it is told, and removes that directory where it fails: a
 /// second export could be let into it, since no rule knows it for a staging directory.
 #[tokio::test]
 async fn an_export_at_a_staging_name_of_another_form_is_refused_with_nothing_made() {
     let work = TempDir::new();
     lay(&work, &awaiting(), &[ADA_MD]);
+    fs::create_dir(work.path().join("staged")).expect("lay a directory");
+    fs::write(work.path().join("staged/kept.md"), "kept\n").expect("lay its file");
     let before = contents(work.path());
     for name in [
         "staged",
