@@ -320,7 +320,7 @@ completions a second fall under 0.9 of the rate or the queue delay's p95 passes 
   is read for correctness and for what the run leaves behind, and for no figure. It holds each
   revision's harness to its own runtime, which a comparison rests on. Beside it a request that
   names no pair ends its run, `idle` over 2 seconds gives its six figures, and `recovery` runs in
-  three cases: at the definitions' values, on the shipped applier and on one 0.4 s slower, which
+  three cases: at the definitions' values, on the shipped applier and on one 1.6 s slower, which
   must move the last result, and twice with two updates open, where a command that the killed
   worker left refuses the run and an ended child of a completed activity does not. All run under
   the workload's bounds on a late start, on the clocks, on the meter's readings, on the kill and on

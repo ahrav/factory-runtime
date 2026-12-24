@@ -4677,11 +4677,12 @@ fn example_whose_applier_runs(dir: &TempDir, lines: &str) -> std::path::PathBuf 
 
 /// The recovery's last result counts the recovery of the updates open at the kill, and not the
 /// scripted owner's delay: the answers to the updates open at the kill, two or more, go within 0.1 s
-/// of one another, and an applier that takes 0.4 s more for each application moves the last result
+/// of one another, and an applier that takes 1.6 s more for each application moves the last result
 /// by half of that or more. The updates open at the kill are the ones answered last, as many as
-/// the line counts. A neighbour's load only adds to a recovery's last result, so the shipped
-/// figure is the least of three recoveries at the most: another is read while the move from the
-/// least so far is short, which gives the verdict that all three give. Rejects a kill that falls
+/// the line counts. A neighbour's load only adds to a recovery's last result, so half the delay
+/// stands above what such a load adds, and the shipped figure is the least of three recoveries at
+/// the most: another is read while the move from the least so far is short, which gives the
+/// verdict that all three give. Rejects a kill that falls
 /// inside the owner's delay of the youngest open updates, whose answers then go up to that delay
 /// behind the kill, apart from one another as their arrivals are, and stand in the time: the kill
 /// moves later with a slower update by as much as the last result does, so the figure does not
@@ -4689,7 +4690,7 @@ fn example_whose_applier_runs(dir: &TempDir, lines: &str) -> std::path::PathBuf 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn the_recoverys_last_result_reads_the_recovery_and_not_the_owners_delay() {
-    const SLOWED: f64 = 0.4;
+    const SLOWED: f64 = 1.6;
     let _one_at_a_time = ON_THE_STACK.lock().await;
     let dir = TempDir::new();
     let slowed =
