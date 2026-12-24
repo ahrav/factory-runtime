@@ -1248,8 +1248,8 @@ fn a_relative_link_that_leaves_the_example_names_the_same_place_from_the_copy() 
 }
 
 /// The digest of an example's directory is the SHA-256 of its entries' records: a file `a` of the
-/// text `x`, a link `b` to it, a directory `d` with the empty file `c`, and a file `e` of the text
-/// `y` with an execute bit give the value that `sha256sum` gives of the five records as `printf`
+/// line `x`, a link `b` to it, a directory `d` with the empty file `c`, and a file `e` of the line
+/// `y` with an execute bit, each line with its end, give the value that `sha256sum` gives of the five records as `printf`
 /// writes them, in which `d.e`, added to them, stands ahead of `d/c`; and a file whose name holds a
 /// blank and a line's end gives its one record's. The directory laid again, with other times, other
 /// read and write bits and the group's execute bit alone, gives the same value. Each change of a
@@ -1892,12 +1892,12 @@ fn a_reading_of_the_cpu_time_is_the_first_census_of_the_first_pair_that_agrees()
             Ok(HashMap::from([(1, stat)]))
         };
         let read = meter::held_cpu_ms(census, [1; 3]);
-        (read.map(|cpu| cpu.groups), taken)
+        (read.map(|cpu| (cpu.groups, cpu.worker_own)), taken)
     };
     let first = read(|n| if n < 2 { 1 } else { 6 });
-    assert_eq!(first, (Ok([110.0; 3]), 2));
+    assert_eq!(first, (Ok(([110.0; 3], 100.0)), 2));
     let second = read(|n| if n < 1 { 1 } else { 6 });
-    assert_eq!(second, (Ok([260.0; 3]), 3));
+    assert_eq!(second, (Ok(([260.0; 3], 200.0)), 3));
     let (none, taken) = read(|n| n);
     let fault = "the groups' CPU time did not read whole: no census of 100 held still";
     assert_eq!((none, taken), (Err(Fault(fault.into())), 100));
@@ -2487,8 +2487,10 @@ fn a_meters_window_ends_at_its_end_and_not_at_its_finish() {
         }
         // Start the extra work only after the meter has taken its last reading.
         let returned = loop {
+            // The clock is read behind the look, so a return seen late is no return in time.
+            let finished = meter.reader_finished();
             let since = ended.elapsed();
-            if meter.reader_finished() || since >= RETURN {
+            if finished || since >= RETURN {
                 break since;
             }
             std::thread::sleep(Duration::from_millis(10));
