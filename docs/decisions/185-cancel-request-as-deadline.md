@@ -1,7 +1,8 @@
 ## 2026-12-22: A cancel request is taken as the request's deadline
 
 **Decision:** a cancel request that a client of the server sends to an update reaches its record as
-one event, once. Where a stage runs, the event fails that stage as a task at the request's deadline
+one event, which a stage that fails takes once: the driver hands it over in each task from the one it
+came in, and a duty that closes or is closed passes it over. Where a stage runs, the event fails that stage as a task at the request's deadline
 does, and it changes nothing else: an assignment with no application behind it replies at once,
 and over an action that is open or of uncertain end the update closes, by the next version's
 install, the read and the reply. Every activity takes a cancellation token that is not the run's, as the
@@ -12,7 +13,13 @@ event stands behind the answers and the transfers, which the engine hands over f
 the ends; with no message in its task it stands ahead of a handoff that is due. Where an answer of
 its own task counted and no application started, the failed stage is the assignment; where a
 transfer or a handoff of its own task took a version, the version stands and its install, which no
-driver started, is no entry of the record. A duty that a message of its own task began to close, by
+driver started, is no entry of the record. On a duty that a resume took up from a checkpoint
+(`52-resume.md`) the event does what the request's deadline does there: it leaves an open install of
+the resume to its end and is taken in the task that reads that end; with none open and none returned
+it ends the duty with no result and no reply; and in the resumed workflow's first task the close takes
+the version that the resume, or a handoff that is due, would have taken, also behind a message that
+read the deadlines first, since such a duty takes one version until an install has returned. A duty
+that a message of its own task began to close, by
 reading the request's deadline, keeps its close's install, since the event changes nothing of a duty
 that closes. In a first task that holds the request, the driver starts nothing ahead of it. The
 read-out gains no field: a cancelled duty reads as one that its deadline ended, at an earlier moment, and a laying that the

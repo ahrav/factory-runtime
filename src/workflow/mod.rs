@@ -27,9 +27,11 @@
 //! installs, the request's ends the duty with no result and no reply. An answer counts on a
 //! resumed duty only once the read behind that return has stated the change present or absent.
 //!
-//! A cancel request is taken as the request's deadline: the driver hands it to the record once,
-//! as an event behind the messages of its task, and in a first task that holds one ahead of
-//! anything it starts. Every activity, timer and wait takes a cancellation token that is not
+//! A cancel request is taken as the request's deadline: the driver hands it to the record as an
+//! event behind the messages of each task from the one it came in, and in a first task that holds
+//! one ahead of anything it starts. The record takes it once: a duty that closes or is closed
+//! passes it over, and a resumed duty whose install is open takes it, as that deadline, behind the
+//! install's end. Every activity, timer and wait takes a cancellation token that is not
 //! the run's, so the request reaches nothing but the record, and the close's install, its read and the reply
 //! run as behind that deadline.
 //!
@@ -464,11 +466,10 @@ impl TargetUpdate {
         // with it, for the process's life.
         let token = &WorkflowCancellationToken::new();
         let (mut started, mut waiting, mut events) = (Vec::new(), Vec::new(), Vec::new());
-        // The cancel request that the record has not taken.
-        let mut cancel = Some(ctx.cancellation_token());
+        let cancel = ctx.cancellation_token();
         let at = now(ctx)?;
         let accepted = ctx.state_mut(|s| s.accepted.take());
-        if let Some(accepted) = accepted.filter(|_| !ctx.cancellation_token().is_cancelled()) {
+        if let Some(accepted) = accepted.filter(|_| !cancel.is_cancelled()) {
             let file = accepted.request().file().clone();
             // An install comes from the live record alone: where a message of this task moved
             // the version on, the snapshot's install is one the record no longer names (panel
@@ -490,11 +491,7 @@ impl TargetUpdate {
             // The task's deadlines first, then a cancel request and its ends, behind what its
             // handlers judged.
             let at = now(ctx)?;
-            events.extend(
-                cancel
-                    .take_if(|token| token.is_cancelled())
-                    .map(|_| Event::Cancelled),
-            );
+            events.extend(cancel.is_cancelled().then_some(Event::Cancelled));
             update(ctx, |record| {
                 record::task(record, std::mem::take(&mut events), at)
             });
@@ -505,7 +502,9 @@ impl TargetUpdate {
             let Some(named) = start_named(ctx, token, &mut started, &mut waiting, at) else {
                 return Ok(());
             };
-            for end in next_task(ctx, &mut waiting, named, cancel.as_ref()).await {
+            // One that came already, which the record took or holds back, wakes no further task.
+            let ahead = (!cancel.is_cancelled()).then_some(&cancel);
+            for end in next_task(ctx, &mut waiting, named, ahead).await {
                 events.push(end.unwrap_or_else(|error| {
                     unreplied = Some(error);
                     Event::Replied { ok: false }
@@ -700,8 +699,8 @@ fn detached() -> WaitConditionOptions {
 /// the record names from `named`, or where the task's time reached a timer's due moment that
 /// `named` holds and that this task had not reached, so a task that holds only an end the record
 /// no longer names still reads its
-/// deadlines, or where the cancel request that the record has not taken came by `cancel`. The wait
-/// on the record takes a token of its own.
+/// deadlines, or where a cancel request came by `cancel`, which is none where one came already. The
+/// wait on the record takes a token of its own.
 async fn next_task(
     ctx: &WorkflowContext<TargetUpdate>,
     waiting: &mut Vec<(Open, Pending<'_>)>,

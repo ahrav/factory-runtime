@@ -1683,7 +1683,8 @@ The cases of a cancel request:
 - over a running application, which the target then refuses;
 - ahead of the worker's first task;
 - over the duty's deadline with no worker, with an answer or a transfer behind it;
-- over the request's deadline with no worker and an application open, with an answer behind it.
+- over the request's deadline with no worker and an application open, with an answer behind it;
+- over the open install of a resume, at whose return the duty closes.
 
 The cases of the address:
 

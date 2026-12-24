@@ -65,8 +65,8 @@
 //! handoff's or the resume's own for the same holder. The install and then a read that states
 //! the change come ahead of all else, and a refusal of that install ends the duty with no result.
 //! Until an install of that version has returned the record takes no further one: a transfer is
-//! refused, a handoff waits, and the request's deadline ends the duty with no result once no
-//! install is open.
+//! refused, a handoff waits, and the request's deadline, or a cancel request as that deadline,
+//! ends the duty with no result once no install is open.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -230,7 +230,9 @@ pub enum Event {
     /// The resolution of the request's address ended: the holding it found, or the reason it
     /// found none and is tried no more: the file names none, or the reader refused the request.
     Resolved(Result<Holding, String>),
-    /// A cancel request reached the update: the open stage fails as at the request's deadline.
+    /// A cancel request reached the update: the open stage fails as at the request's deadline,
+    /// which waits, on a resumed duty, for the end of an install that is open. The driver hands
+    /// it over in each task from the one it came in; a stage that fails takes it, once.
     Cancelled,
 }
 
@@ -1801,6 +1803,7 @@ impl Record {
         self.reached(start)?;
         self.open_action("apply", start);
         self.leave_open(LEFT, start);
+        self.driven = self.actions.len();
         Ok(self)
     }
 
@@ -1970,11 +1973,14 @@ impl Record {
     /// While no install of the version that a resume raised has returned, no deadline takes a
     /// further one: the duty's stays unread, and the request's, once no install is open, ends the
     /// duty with no result and no reply.
-    fn reckon(&mut self, at: SystemTime) {
+    ///
+    /// Where the task holds a cancel request, `asked`, the request's deadline is read as reached
+    /// at `at`, and a laying is kept as overtaken by the request.
+    fn reckon(&mut self, at: SystemTime, asked: bool) {
         let laying = self
             .laying()
-            .filter(|(.., deadline)| at >= self.due(*deadline));
-        let late = self.running() && at >= self.due(Deadline::Request);
+            .filter(|(.., deadline)| asked || at >= self.due(*deadline));
+        let late = self.running() && (asked || at >= self.due(Deadline::Request));
         if unadmitted(&self.actions) {
             if late && self.open_entry().is_none() {
                 self.fix(Err((Stage::Assignment, None)), at);
@@ -1999,21 +2005,26 @@ impl Record {
         if let (true, Some(holder)) = (owed, self.holder.clone()) {
             self.raise(holder, "resume", at);
         }
-        if let Some((name, version, deadline)) = laying {
-            let by = match deadline {
-                Deadline::Duty => "the duty's deadline",
-                _ => "the request's deadline",
-            };
-            self.overtake((&name, version), by, at);
+        if let (Some((name, version, deadline)), Some(unnamed)) = (laying, &mut self.unnamed) {
+            if (&unnamed.name, unnamed.version, unnamed.at) == (&name, version, at) {
+                unnamed.overtaken = Some(match deadline {
+                    _ if asked => "a cancel request",
+                    Deadline::Duty => "the duty's deadline",
+                    _ => "the request's deadline",
+                });
+            }
         }
     }
 
-    /// Keeps `by` as what ended the tries of `laying`, where the task at `at` stopped naming it.
-    fn overtake(&mut self, laying: (&str, u64), by: &'static str, at: SystemTime) {
-        if let Some(unnamed) = &mut self.unnamed {
-            if (unnamed.name.as_str(), unnamed.version, unnamed.at) == (laying.0, laying.1, at) {
-                unnamed.overtaken = Some(by);
-            }
+    /// Takes out what the messages of the task under way opened for a stage that runs: no driver
+    /// started it, so the target has seen none of it. Where that is the install of the version
+    /// that a resume owes, the version goes with it, since a resumed duty takes one version until
+    /// an install has returned: the one a cancel request brings is the close's.
+    fn unstart(&mut self) {
+        self.actions.truncate(self.driven);
+        if let Some(left) = self.actions.last().filter(|a| a.left()) {
+            self.versions.retain(|v| v.version <= left.version);
+            self.holder = left.holder.clone();
         }
     }
 
@@ -2073,7 +2084,7 @@ impl Record {
     /// `at` reaches: it raises the version for `to` in the same step, or refuses with the reason
     /// [`Record::refusal`] gives and changes nothing.
     pub fn transfer(&mut self, to: &str, expect: u64, at: SystemTime) -> Result<(), String> {
-        self.reckon(at);
+        self.reckon(at, false);
         match self.refusal(to, expect) {
             Some(refused) => Err(refused),
             None => {
@@ -2426,8 +2437,9 @@ impl Record {
     /// is retried while its attempts allow, and leaves a close unread.
     ///
     /// With no install behind a resume returned, a refusal, and any end but a return in a close, ends
-    /// the duty with no result.
-    fn installed(&mut self, number: usize, ended: &Acted, at: SystemTime) {
+    /// the duty with no result. A cancel request of this task, `asked`, that waited for this end is
+    /// taken behind it as the request's deadline is.
+    fn installed(&mut self, number: usize, ended: &Acted, at: SystemTime, asked: bool) {
         let Some(entry) = self.ending(number, "install", at) else {
             return;
         };
@@ -2455,7 +2467,7 @@ impl Record {
             _ => {}
         }
         // The deadlines that waited for this install, ahead of a retry.
-        self.reckon(at);
+        self.reckon(at, asked);
         self.advance(at);
     }
 
@@ -2656,7 +2668,9 @@ struct Opening {
 /// The record behind `event`, which reached it in a task at the workflow's time `at`, read behind
 /// the deadlines that `at` reaches; the end of a laying that stands is read ahead of them, which
 /// lists its instruction and changes no control, and so is a cancel request, which ends the duty
-/// as the request's deadline does, ahead of a handoff that is due. An answer is kept with its
+/// as the request's deadline does, ahead of a handoff that is due, or, while an install of a
+/// resumed duty is open that the deadline waits for, leaves the record equal. An answer is kept
+/// with its
 /// verdict; a refused one changes nothing else. A transfer that [`Record::refusal`] takes raises
 /// the version for its
 /// holder, and a refused one changes nothing. The resolution's return takes its holding under
@@ -2666,23 +2680,29 @@ struct Opening {
 /// one to lay, or one laid while the duty moves or owes a resume's settling read, the end of an
 /// entry that is not open, a timer, a second reply's end.
 pub fn transition(record: Record, event: &Event, at: SystemTime) -> Record {
-    let mut record = step(record, event, at);
-    record.reckon(at);
+    let mut record = step(record, event, at, false);
+    record.reckon(at, false);
     record
 }
 
 /// [`transition`] ahead of its last reading of the deadlines, which [`task`] makes behind all the
 /// task's events: so a cancel request in the task of a laying that stands meets no handoff between
-/// the two.
-fn step(mut record: Record, event: &Event, at: SystemTime) -> Record {
+/// the two. `asked` says that a cancel request stands ahead of `event` in the task.
+fn step(mut record: Record, event: &Event, at: SystemTime, asked: bool) -> Record {
+    let cancelled = *event == Event::Cancelled;
+    // A duty that closes keeps its close's install, also where a message of this task read the
+    // request's deadline and so opened it.
+    if cancelled && record.running() {
+        record.unstart();
+    }
     if !matches!(
         event,
         Event::Laid {
             ended: Laying::Laid,
             ..
-        } | Event::Cancelled
+        }
     ) {
-        record.reckon(at);
+        record.reckon(at, asked || cancelled);
     }
     let opened = record.opened.clone();
     match (opened, event) {
@@ -2743,7 +2763,7 @@ fn step(mut record: Record, event: &Event, at: SystemTime) -> Record {
                 Ok(holding) => {
                     record.hold(holding, at);
                     // The duty's deadline, which an unassigned duty leaves unread, is read now.
-                    record.reckon(at);
+                    record.reckon(at, asked);
                 }
                 Err(reason) => {
                     record.instructions.push(Instruction {
@@ -2758,22 +2778,9 @@ fn step(mut record: Record, event: &Event, at: SystemTime) -> Record {
                 }
             }
         }
-        (_, Event::Installed { number, ended }) => record.installed(*number, ended, at),
+        (_, Event::Installed { number, ended }) => record.installed(*number, ended, at, asked),
         (_, Event::Applied { number, ended }) => record.applied(*number, ended, at),
         (_, Event::Verified { number, ended }) => record.verified(*number, ended, at),
-        (_, Event::Cancelled) => {
-            // What this task's messages opened for a stage that runs, no driver started: the
-            // target has seen none of it. A duty that closes keeps its close's install, also
-            // where a message of this task read the request's deadline and so opened it.
-            if record.running() {
-                record.actions.truncate(record.driven);
-            }
-            let laying = record.laying();
-            record.fail(at);
-            if let Some((name, version, _)) = laying {
-                record.overtake((&name, version), "a cancel request", at);
-            }
-        }
         (None, Event::Replied { ok }) if record.result.is_some() && record.replied.is_none() => {
             record.replied = Some(*ok);
         }
@@ -2927,6 +2934,10 @@ pub fn safe_pause(record: &Record) -> Result<(), String> {
 /// The events reached the task from outside it: answers, transfers, and each end, once, of what
 /// the record named ahead of the task. An end that names an entry which an earlier event of the
 /// same batch opened is passed over, since nothing started that entry yet.
+///
+/// A cancel request is read as the request's deadline is from its place among the events on. So one
+/// that waits for an open install of a resumed duty ends the duty in the task of that install's end,
+/// ahead of the handoff, the read and the retry that the end would bring.
 pub fn task(record: Record, mut events: Vec<Event>, at: SystemTime) -> Record {
     let entries = record.actions.len();
     events.retain(|event| match event {
@@ -2936,8 +2947,12 @@ pub fn task(record: Record, mut events: Vec<Event>, at: SystemTime) -> Record {
         _ => true,
     });
     events.sort_by_key(Event::place);
-    let mut record = (events.iter()).fold(record, |record, event| step(record, event, at));
-    record.reckon(at);
+    let (mut record, mut asked) = (record, false);
+    for event in &events {
+        record = step(record, event, at, asked);
+        asked |= *event == Event::Cancelled;
+    }
+    record.reckon(at, asked);
     let ended = |u: &Unnamed| u.at == at && (u.overtaken.is_some() || u.tried.is_some());
     if let Some(unnamed) = record.unnamed.take_if(|u| ended(u)) {
         let by = unnamed.overtaken.unwrap_or("the request's deadline");

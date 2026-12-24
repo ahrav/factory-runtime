@@ -988,6 +988,15 @@ installation then wrote no result file and sent no reply, and `record` says why.
 has returned, a refusal closes the
 duty as it closes any other.
 
+A cancel request that a client of the server sends is taken on a resumed duty as the request's
+deadline is ([contract](contract/v0.md), part 6): it waits for the end of an install that is open,
+ends the duty with a closed record and no result where none has returned and none is open, and in the
+first task has the close take the version that the resume would have raised
+(`a_cancel_request_over_a_resumes_open_install_closes_the_duty_at_its_return` of
+`tests/stack/cancel.rs`; `a_resume_from_every_safe_pause_installs_then_reads_ahead_of_all_else`).
+The record names no cancel request there, so the line that `resume` and `next` print for a duty that
+ended with no install returned names the request's deadline for it too.
+
 Two ways are not fenced, since a target admits a version equal to the one it stores: a raise that
 the installation that was left makes itself behind the export, by its handoff, a transfer or a
 close; and a second resume of one checkpoint on another installation. In each the change still

@@ -72,7 +72,8 @@
 //! in a task at or behind the request's deadline, a transfer read ahead of an answer of its task,
 //! and an end read ahead of a transfer. Beside them, the ends of the effect that no stack case
 //! forces, each as a course of its own; and a cancel request over each state, and in one task with
-//! an answer, a due handoff or a message that ends the duty at the request's deadline.
+//! an answer, a due handoff or a message that ends the duty at the request's deadline; and one over
+//! each state of a duty that a resume took up.
 //!
 //! Group 3, a request with no pair (the parent's D8): the duty is unassigned until the
 //! resolution of its address returns. Rejects an answer counted while the duty is unassigned,
@@ -2434,6 +2435,33 @@ fn entries<'a>(out: &'a Value, field: &str) -> &'a [Value] {
     out[field].as_array().map_or(&[], Vec::as_slice)
 }
 
+/// The record that a task at `t` leaves of `record` with `events` and a cancel request. Holds it to
+/// what the same task leaves at the request's deadline with no such request (issue 185), but for
+/// the moments, the answers and the reasons of the layings ([`same`]), and to its read-in.
+fn cancelled(record: &Record, mut events: Vec<Event>, t: SystemTime) -> Result<Record, String> {
+    let due = record::task(record.clone(), events.clone(), at(DEADLINE_SECONDS));
+    events.push(Event::Cancelled);
+    let ended = record::task(record.clone(), events, t);
+    // The moment of an install's return counts as there or not.
+    let unmarked = |record: &Record| {
+        let mut out = read_out(record);
+        let versions = out["versions"].as_array_mut().into_iter().flatten();
+        for returned in versions.filter_map(|v| v.get_mut("installed_at")) {
+            *returned = true.into();
+        }
+        out
+    };
+    let (out, out_due) = (unmarked(&ended), unmarked(&due));
+    let whole = |r: &Record| (r.stage(), r.result().cloned(), r.replied(), record::open(r));
+    if !same(&out, &out_due, true) || whole(&ended) != whole(&due) {
+        return Err(format!(
+            "a cancel request at {t:?} leaves {out:#}\nand the deadline {out_due:#}"
+        ));
+    }
+    read_in_holds(&ended, &read_out(&ended))?;
+    Ok(ended)
+}
+
 /// The checkpoint of a safe pause of the walk as a resume starts from it: its read-out, the
 /// moment `now` the walk reached it at, which its workflow starts at, and the moment `first` of
 /// that workflow's first task.
@@ -2603,9 +2631,15 @@ impl Resumption<'_> {
             let kept = |e: String| format!("a taker at {t:?}: {e}");
             self.keeps(&held, &open(number, version, false))
                 .map_err(kept)?;
+            // A cancel request waits for the end of the install, as the request's deadline does.
+            if cancelled(&held, Vec::new(), t).map_err(kept)? != held {
+                return Err(kept("a cancel request over the open install".to_owned()));
+            }
             for ended in acts() {
                 let ended = own_act(ended, number);
-                let after = record::task(held.clone(), vec![installed(number, ended.clone())], t);
+                let end = vec![installed(number, ended.clone())];
+                let after = record::task(held.clone(), end.clone(), t);
+                cancelled(&held, end, t).map_err(kept)?;
                 let late = t >= at(DEADLINE_SECONDS);
                 match (&ended, self.further(t)) {
                     (Acted::Completed(_), Some((holder, cause))) => {
@@ -2639,6 +2673,8 @@ impl Resumption<'_> {
                         // deadline, which ends the duty where no install is open.
                         let due = t + Duration::from_secs(1);
                         self.keeps(&after, &[attempt(due)]).map_err(kept)?;
+                        self.silent(&cancelled(&after, Vec::new(), t).map_err(kept)?)
+                            .map_err(kept)?;
                         let again = record::task(after, Vec::new(), due);
                         match due >= at(DEADLINE_SECONDS) {
                             true => self.silent(&again),
@@ -2673,6 +2709,11 @@ impl Resumption<'_> {
             Some(version - 1),
         );
         let start = set.resume(self.now)?;
+        // Ahead of the raise a cancel request takes the close's version, also behind an answer
+        // whose reading of the deadlines took another one in the same task.
+        for message in [None, Some(old.clone())] {
+            cancelled(&start, message.into_iter().collect(), self.first)?;
+        }
         let first = record::task(start, Vec::new(), self.first);
         self.keeps(&first, std::slice::from_ref(&install))?;
         let met = record::task(first.clone(), vec![old], self.first);
@@ -2702,6 +2743,7 @@ impl Resumption<'_> {
             closing,
         };
         self.keeps(&reading, &[verify(number + 1)])?;
+        cancelled(&reading, Vec::new(), self.first)?;
         // A read that ended `failed` with no finding is made again a second behind its end.
         let due = self.first + Duration::from_secs(1);
         let early = answer_as(holder.as_str().unwrap_or(OWNER), Some(version));
@@ -2716,7 +2758,10 @@ impl Resumption<'_> {
                 &evidence(["present", "passed", "absent"][n.min(2)]),
                 number + 1,
             );
-            let after = end(&reading, verified(number + 1, read));
+            let after = end(&reading, verified(number + 1, read.clone()));
+            cancelled(&reading, vec![verified(number + 1, read)], self.first)?;
+            // A laying is listed by a task behind the moment that named it alone.
+            cancelled(&after, Vec::new(), due)?;
             let failed = |stated: Stated| match self.counted() {
                 Some(_) => Err((Stage::Application, Some(stated))),
                 None => Err((Stage::Assignment, None)),
@@ -2787,10 +2832,13 @@ impl Resumption<'_> {
 /// gives each result the ruling on `answered_by` gives; closes with no result behind a refused
 /// install, and behind a close's that did not return; takes no further version for a transfer or
 /// a deadline that comes while that install is open (`Resumption::waits`); and reads in as itself
-/// at each step. A closed pause starts nothing. Each raise is met, over a set with a counted
+/// at each step. A cancel request in a task of it leaves what the request's deadline leaves there
+/// (`cancelled`): ahead of the raise, over the open install, at each end of it, in the wait behind
+/// a failed one, over the read and behind each end of it. A closed pause starts nothing. Each raise is met, over a set with a counted
 /// answer and one with none, and over one whose installs are spent and one that awaits an answer.
 /// Rejects a resume that arms the deadlines anew, an application with no read, a reply behind a
-/// refused install, and a raise over spent installs that the read-in does not take.
+/// refused install, a raise over spent installs that the read-in does not take, and a cancel
+/// request that is lost over an open install or takes a version behind the resume's own.
 #[test]
 fn a_resume_from_every_safe_pause_installs_then_reads_ahead_of_all_else() {
     // The first install of the version opens at 1 s and each ends as it opens, so the second
@@ -4633,6 +4681,192 @@ fn a_cancel_request_alone_at_the_requests_deadline_closes_the_duty_itself() {
     let events = vec![Event::Cancelled];
     let closing = record::task(course(&[]), events, at(DEADLINE_SECONDS));
     closes(closing, 2, 2, Stage::Application, DEADLINE_SECONDS);
+}
+
+/// The record that a resume starts at 2 seconds from the owner's assignment, its instruction laid
+/// and no answer counted: action 1 is the application of unknown end that the resume entered.
+fn resumed() -> Record {
+    let standing = record::task(accepted(), vec![laid(OWNER, 1, true)], at(1));
+    let set = Record::read_in(&standing.read_out()).expect("the set reads in");
+    set.resume(at(2)).expect("a resume at a safe pause")
+}
+
+/// The number and the cause of each version of `record`, and the kind, the version and the outcome
+/// of each action.
+fn taken(record: &Record) -> Value {
+    let out = read_out(record);
+    let version = |v: &Value| json!([v["version"], v["cause"]]);
+    let action = |a: &Value| json!([a["kind"], a["version"], a["outcome"]]);
+    let versions: Vec<Value> = entries(&out, "versions").iter().map(version).collect();
+    let actions: Vec<Value> = entries(&out, "actions").iter().map(action).collect();
+    json!([versions, actions])
+}
+
+/// Holds that `record` ended with no result and no reply: nothing is open and nothing is awaited.
+fn ends_silent(record: &Record) {
+    assert_eq!(record::open(record), []);
+    let ended = (record.stage(), record.result(), record.replied());
+    assert_eq!(ended, (None, None, None));
+    read_in_holds(record, &read_out(record)).expect("the record reads in");
+}
+
+/// Group 2, a cancel request in the first task of a resumed duty (issues 185 and 52), ahead of the
+/// version that the resume owes: the duty closes by the close's version in the place of the
+/// resume's own, over the application that the resume entered, which stays. An answer of the same
+/// task, whose handler reads the deadlines and so takes the resume's version, or the handoff's at
+/// the duty's deadline, changes nothing of that: a resumed duty takes one version until an install
+/// has returned. With no answer counted the close's read leaves a failed assignment. Rejects a
+/// request that takes the resume's entry out, which fails the assignment with no fence over what
+/// the installation left can still write, and a close behind a version whose install never ran.
+#[test]
+fn a_cancel_request_in_a_resumed_dutys_first_task_closes_by_the_version_it_owes() {
+    let moves = "the duty moves to version 2, whose install has not returned";
+    let messages = [
+        (None, 3),
+        (Some((answer(OWNER), moves)), 3),
+        (Some((answer(OWNER), "the duty is lin's")), DUTY_SECONDS),
+    ];
+    for (message, seconds) in messages {
+        let closing = match message {
+            None => record::task(resumed(), vec![Event::Cancelled], at(seconds)),
+            Some((message, reason)) => {
+                let closing = cancelled_behind(resumed(), message, seconds);
+                assert_eq!(answers_of(&read_out(&closing))[0]["reason"], reason);
+                closing
+            }
+        };
+        let versions = json!([[1, "accepted"], [2, "close"]]);
+        let actions = json!([["apply", 1, "unknown"], ["install", 2, "open"]]);
+        assert_eq!(taken(&closing), json!([versions, actions]));
+        assert_eq!(closing.holder(), None);
+        let install = Open::Install {
+            number: 2,
+            version: 2,
+            closing: true,
+        };
+        assert_eq!(record::open(&closing), [install]);
+        read_in_holds(&closing, &read_out(&closing)).expect("the closing record reads in");
+        let end = |ended| vec![Event::Cancelled, installed(2, ended)];
+        let lost = end(Acted::Unknown(LOST.to_owned()));
+        ends_silent(&record::task(closing.clone(), lost, at(seconds + 1)));
+        let returned = end(Acted::Completed(application()));
+        let fenced = record::task(closing, returned, at(seconds + 1));
+        let present = vec![Event::Cancelled, verified(3, reads()[0].clone())];
+        let ended = record::task(fenced, present, at(seconds + 2));
+        let reply = Open::Reply {
+            answered_by: None,
+            ended: Err((Stage::Assignment, None)),
+        };
+        assert_eq!(record::open(&ended), [reply]);
+    }
+}
+
+/// Group 2, a cancel request while the install of the resumed version is open (issues 185 and 52):
+/// it changes nothing there, as the request's deadline does not, and it ends the duty in the task of
+/// that install's end. A return closes the duty by the next version, at the duty's deadline too,
+/// where the request comes ahead of the handoff; a refusal, a failure and an end with no report end
+/// it with no result and no reply, and with no further install. Rejects a request that closes over
+/// the open install, whose version the target has not admitted, one that a retry or the settling
+/// read overtakes, and one that meets the handoff.
+#[test]
+fn a_cancel_request_over_a_resumed_install_waits_for_its_end() {
+    let opened = record::task(resumed(), Vec::new(), at(3));
+    let resume = json!([[1, "accepted"], [2, "resume"]]);
+    let actions = json!([["apply", 1, "unknown"], ["install", 2, "open"]]);
+    assert_eq!(taken(&opened), json!([resume, actions]));
+    for seconds in [4, DUTY_SECONDS] {
+        let asked = record::task(opened.clone(), vec![Event::Cancelled], at(seconds));
+        assert_eq!(asked, opened, "at {seconds} s");
+        let end = |ended| vec![Event::Cancelled, installed(2, ended)];
+
+        let returned = end(Acted::Completed(application()));
+        let closing = record::task(asked.clone(), returned, at(seconds));
+        let versions = json!([[1, "accepted"], [2, "resume"], [3, "close"]]);
+        let actions = json!([
+            ["apply", 1, "unknown"],
+            ["install", 2, "completed"],
+            ["install", 3, "open"],
+        ]);
+        assert_eq!(taken(&closing), json!([versions, actions]));
+        assert_eq!(closing.result(), None);
+
+        for (ended, outcome) in [
+            (Acted::Refused(Some(application())), "refused"),
+            (Acted::Failed(None), "failed"),
+            (Acted::Unknown(LOST.to_owned()), "unknown"),
+        ] {
+            let silent = record::task(asked.clone(), end(ended), at(seconds));
+            let actions = json!([["apply", 1, "unknown"], ["install", 2, outcome]]);
+            assert_eq!(taken(&silent), json!([resume, actions]));
+            ends_silent(&silent);
+        }
+    }
+}
+
+/// Group 2, a cancel request while no install of the resumed version has returned and none is open
+/// (issues 185 and 52), in the wait behind a failed install, at that wait's due moment and behind
+/// three failed ones: the duty ends at once with no result and no reply, by no further version and
+/// no further install, as at the request's deadline. Rejects a close whose version the target could
+/// admit where it would refuse the resumed one, and an install opened behind the request.
+#[test]
+fn a_cancel_request_with_no_resumed_install_open_ends_the_duty_with_no_result() {
+    let failed = |record, number, seconds| {
+        let ended = vec![installed(number, Acted::Failed(None))];
+        record::task(record, ended, at(seconds))
+    };
+    let opened = record::task(resumed(), Vec::new(), at(3));
+    let waiting = failed(opened, 2, 4);
+    assert_eq!(record::open(&waiting).last(), Some(&attempt(at(5))));
+    let again = failed(record::task(waiting.clone(), Vec::new(), at(5)), 3, 5);
+    let spent = failed(record::task(again, Vec::new(), at(7)), 4, 7);
+    assert!(spent.install_spent());
+    for (record, seconds, installs) in [(&waiting, 4, 1), (&waiting, 5, 1), (&spent, 8, 3)] {
+        let ended = record::task(record.clone(), vec![Event::Cancelled], at(seconds));
+        let mut actions = vec![json!(["apply", 1, "unknown"])];
+        actions.extend(vec![json!(["install", 2, "failed"]); installs]);
+        let versions = json!([[1, "accepted"], [2, "resume"]]);
+        assert_eq!(taken(&ended), json!([versions, actions]), "at {seconds} s");
+        ends_silent(&ended);
+    }
+}
+
+/// Group 2, a cancel request behind the return of the resumed version's install (issues 185 and
+/// 52), by the rule of any duty: over the settling read the duty closes, since nothing stated the
+/// change yet; behind a read of absent, with no answer counted, the assignment fails at once; and
+/// where the owner's answer counts in the request's own task, the stage is the application, since
+/// the record holds one, the resume's, with what that read stated, and none is started.
+#[test]
+fn a_cancel_request_behind_a_resumed_installs_return_follows_any_dutys_rule() {
+    let opened = record::task(resumed(), Vec::new(), at(3));
+    let returned = installed(2, Acted::Completed(application()));
+    let reading = record::task(opened, vec![returned], at(4));
+    let closing = record::task(reading.clone(), vec![Event::Cancelled], at(5));
+    let versions = json!([[1, "accepted"], [2, "resume"], [3, "close"]]);
+    let actions = json!([
+        ["apply", 1, "unknown"],
+        ["install", 2, "completed"],
+        ["verify", 2, "unknown"],
+        ["install", 3, "open"],
+    ]);
+    assert_eq!(taken(&closing), json!([versions, actions]));
+
+    let absent = verified(3, reads()[2].clone());
+    let settled = record::task(reading, vec![absent], at(5));
+    let unanswered = record::task(settled.clone(), vec![Event::Cancelled], at(6));
+    assert_eq!(unanswered.result(), Some(&Err((Stage::Assignment, None))));
+    let answered = cancelled_behind(settled, answer_as(OWNER, Some(2)), 6);
+    let stated = Stated::Absent(evidence("absent"));
+    assert_eq!(
+        answered.result(),
+        Some(&Err((Stage::Application, Some(stated))))
+    );
+    assert_eq!(answered.answered_by(), Some(OWNER));
+    for ended in [unanswered, answered] {
+        assert_eq!(ended.version(), 2);
+        assert_eq!(ended.opened_actions(), [1, 1, 1]);
+        let replied = record::task(ended, vec![Event::Replied { ok: true }], at(7));
+        read_in_holds(&replied, &read_out(&replied)).expect("the record reads in");
+    }
 }
 
 /// The walk's request with its address alone, accepted at the walk's acceptance.
