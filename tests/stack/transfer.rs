@@ -130,7 +130,7 @@ pub(super) fn at_rest(out: &Value) -> bool {
 
 /// The made delay of group 2, and of a laying's end in one task with a transfer: the transfers
 /// reach the server this long ahead of the worker.
-const AHEAD: Duration = Duration::from_secs(2);
+pub(super) const AHEAD: Duration = Duration::from_secs(2);
 
 /// Group 2, competing owners: two `transfer` commands that expect version 1, to two names,
 /// stand ahead of the worker's first start. One ends at 0 and the other at 1 with the standing
