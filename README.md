@@ -145,16 +145,20 @@ as container PID 1, with the worker as its child; forward the stop to the worker
 ships no unit file. A room whose run fails stops the other rooms and the worker of the activities
 at once, as a signal does: the process waits for the scripts it runs, reports them and ends at
 status 1 with the failure's line, and an application handed out in that moment can be lost as at a
-signal (below), its update then failed with no applier run. Where the worker of the activities fails
-itself, as over polls that the server refuses, by a status such as PERMISSION_DENIED, past the 60
-seconds for which the SDK sends each again, the process ends so behind that worker's open
-activities. Until then the rooms serve on, and what they schedule waits for another worker, but for
-an attempt that a poll out at the failure still takes, which nothing runs (issue 247 tracks the
-repair of that loss, and
-`a_failed_worker_of_the_activities_takes_no_attempt_once_its_polls_are_taken_again` in
-`tests/stack/healed_link.rs` passes only while it stands: the case tries up to three times, since a
-race of the SDK's polls decides whether a try loses an attempt); and an open action hears no word of the
-engine, so one that has started no script can start it behind its update's end, inside its own 60
+signal (below), its update then failed with no applier run. The worker of the activities does not
+fail over polls that the server refuses, by a status such as PERMISSION_DENIED: the SDK sends
+each refused poll again for 60 seconds, and the worker then rides the refusal out and polls
+again behind a pause of up to 12 seconds, for as long as the server refuses. Such a worker
+neither ends by itself nor says a line of the refusal: `updates` shows what waits on it, an item
+with `taken` false whose `at` has passed ("Every open update in one read", item 6). Meanwhile its
+rooms serve on,
+what they schedule waits for a worker that polls, and once the server takes the polls again the
+worker runs what waits, with no restart (issue 247:
+`a_failed_worker_of_the_activities_takes_no_attempt_once_its_polls_are_taken_again` and its
+neighbors in `tests/stack/healed_link.rs`, and the fourth case of `tests/stack/failed_room.rs`).
+While the refusal lasts, a script that ends is reported to a server that refuses the report, and
+an open action hears no word of the engine, so one that has started no script can start it behind
+its update's end, inside its own 60
 seconds. A worker that ends by another cause than SIGTERM, SIGINT or SIGHUP starts
 nothing again by itself: until a worker of the namespace runs, the update stays open. A worker
 killed over an open

@@ -34,9 +34,11 @@
 //! The made delays of `stack/failed_room.rs` are the constants it names, its fourth case's 80
 //! seconds among them, and one second in its first case; its cases bound a wait for a laying or an
 //! application by up to 40 seconds, a failed worker's end by 30 and an update's end by up to 60.
-//! Those of `stack/healed_link.rs` are the same 80 seconds and the 12 behind them that it names; its
-//! case bounds each update's end by 120 seconds from its second worker's start, in each of its up to
-//! three tries.
+//! Those of `stack/healed_link.rs` are the same 80 seconds and the 8 seconds for which its second
+//! case holds an applier; its cases bound the updates' end by 70 seconds from the moment the
+//! server takes the polls again, a wait for an instruction or an update's end behind a transfer by
+//! 60, a command by 30 and its second case's `request` by 215 from its start, and each bounds its
+//! worker's end at a SIGTERM by 30.
 //! The export's
 //! case holds its applier until it has refused an export over the running application, and ends
 //! with one export that waits out the record's call timeout with its worker stopped, beside a
