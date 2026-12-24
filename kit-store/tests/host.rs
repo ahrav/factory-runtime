@@ -805,11 +805,18 @@ fn a_pass_killed_at_any_moment_leaves_a_store_that_starts_and_goes_on() {
     newest += 1;
     host.ship(&format!("echo release {newest} \"$@\""));
     // Where the record names a release as active and not yet exercised, a pass takes that release
-    // ahead of newer work, and the newest takes one pass more. No pass behind the kills names a fault.
-    let data = host.ok(&["status", "--json", &host.path("store")]);
-    let data: Value = serde_json::from_str(&data).unwrap();
-    let seen = &data["campaigns"][0];
-    let provisional = seen["active"].as_u64().unwrap() != seen["exercised"].as_u64().unwrap();
+    // ahead of newer work, and the newest takes one pass more. A release that three kills cut gives
+    // way to the newest at once. No pass behind the kills names a fault.
+    let status = || {
+        let data = host.ok(&["status", "--json", &host.path("store")]);
+        serde_json::from_str::<Value>(&data).unwrap()["campaigns"][0].take()
+    };
+    let seen = status();
+    let (cut, failure) = (&seen["active"], &seen["failure"]);
+    let spent = failure["interrupted"] == true
+        && failure["generation"] == *cut
+        && failure["attempts"].as_u64() >= Some(3);
+    let provisional = *cut != seen["exercised"] && !spent;
     let whole = || {
         let said = host.pass();
         assert!(
@@ -820,15 +827,25 @@ fn a_pass_killed_at_any_moment_leaves_a_store_that_starts_and_goes_on() {
     };
     let mut said = whole();
     if provisional {
+        // The pass repeated the cut exercise, and a start is on that release and not on the newest.
+        assert_eq!(status()["exercised"], *cut, "{said}");
+        let number = cut.as_u64().unwrap() / 1000;
+        assert_eq!(host.start(), format!("release {number} x"), "{said}");
         said = whole();
     }
     assert_eq!(host.start(), format!("release {newest} x"), "{said}");
-    // A kill inside the copy of a release leaves that copy unfinished beside the releases, and a
-    // cleanup removes it once it is more than a day old. Each one gets that day here.
-    let releases = host.dir.join("store/store/made.tool/releases");
+    // A kill inside the copy of a release leaves that copy unfinished beside the releases or beside
+    // the registry's copies, and a cleanup removes it once it is more than a day old. Each one gets
+    // that day here, and one more stands in each place, so that every run has such a copy.
+    let store = host.dir.join("store/store/made.tool");
+    let places = ["releases", "registry/tool"].map(|place| store.join(place));
+    for place in &places {
+        fs::create_dir(place.join(format!(".{}.export-7-8-9", "5".repeat(64)))).unwrap();
+    }
     let unfinished = || {
-        let entries = fs::read_dir(&releases).unwrap().map(|e| e.unwrap().path());
-        entries
+        let entries = places.iter().flat_map(|place| fs::read_dir(place).unwrap());
+        let paths = entries.map(|entry| entry.unwrap().path());
+        paths
             .filter(|path| path.file_name().unwrap().len() != 64)
             .collect::<Vec<_>>()
     };

@@ -266,10 +266,17 @@ pub fn clean(root: &Path, also: &BTreeSet<String>, keep: Keep) -> io::Result<Cle
         let shown = place.join(&digest).to_string_lossy().into_owned();
         let mark = shown.replace('/', ".");
         if !is_digest(&digest) {
-            // Any other name, a file and a link stay in place.
-            let seen = root.join(&place).join(&digest).symlink_metadata()?;
+            // Any other name, a file and a link stay in place. A copy that its install has finished
+            // since the listing is gone under this name, and is passed over.
+            if !is_staging(&digest) {
+                continue;
+            }
+            let seen = match root.join(&place).join(&digest).symlink_metadata() {
+                Err(error) if error.kind() == ErrorKind::NotFound => continue,
+                seen => seen?,
+            };
             let old = seen.modified()?.elapsed().unwrap_or_default() > DEBRIS_AGE;
-            if is_staging(&digest) && seen.is_dir() && old {
+            if seen.is_dir() && old {
                 remove_tree(&root.join(&place).join(&digest))?;
                 done.removed.push(shown);
             }
