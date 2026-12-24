@@ -179,12 +179,15 @@ pub(super) fn exchange(root: &Path, copy: &Path, tree: &Path) -> io::Result<()> 
 /// Moves a damaged copy out of the way. The next cleanup removes it.
 pub(super) fn set_aside(root: &Path, tree: &Path) -> io::Result<()> {
     let trash = root.join(TRASH);
+    // The name keeps the digest, by which the cleanup finds a job that still reads the tree.
+    let digest = tree.file_name().unwrap_or_default().to_string_lossy();
+    let name = format!("releases.{digest}");
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(&trash)?;
     fs::set_permissions(tree, Permissions::from_mode(0o700))?;
-    let aside = staging(&trash.join("damaged")).map_err(Error::other)?;
+    let aside = staging(&trash.join(name)).map_err(Error::other)?;
     fs::rename(tree, aside)
 }
 
@@ -216,7 +219,19 @@ pub fn clean(
     let mut done = Cleaned::default();
     let trash = root.join(TRASH);
     for name in names(&trash)? {
-        // What an interrupted cleanup left. No record and no process referred to it.
+        // What an interrupted cleanup left, or a damaged tree that a job may still read.
+        let mut digests = BTreeSet::new();
+        mentioned(name.as_bytes(), &mut digests);
+        let held = digests
+            .iter()
+            .any(|d| !matches!(free(root, d), Ok(Some(_))));
+        if held || !running()?.is_disjoint(&digests) {
+            done.kept.insert(
+                format!("trash/{name}"),
+                "a job still reads this replaced tree".into(),
+            );
+            continue;
+        }
         remove_tree(&trash.join(name))?;
     }
     let mut needed = named(root)?;

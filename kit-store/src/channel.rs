@@ -283,6 +283,14 @@ impl Channel {
             from,
             holds,
         } = wanted;
+        let pair =
+            Ed25519KeyPair::from_pkcs8(&fs::read(key).at(key.display())?).at(key.display())?;
+        if hex(pair.public_key().as_ref()) != self.key {
+            return Err(format!(
+                "{}: it is not the key whose public half the channel's file holds",
+                key.display()
+            ));
+        }
         let inside = fs::canonicalize(key).at(key.display())?;
         if inside.starts_with(fs::canonicalize(tree).at(tree.display())?) {
             return Err(format!(
@@ -294,9 +302,11 @@ impl Channel {
         let turn = File::open(key).at(key.display())?;
         turn.lock().at(key.display())?;
         let digest = bundle::digest(tree).at(tree.display())?;
-        let last = self.newest(kit, scratch)?.map(|p| p.release);
-        if let Some(last) = &last {
-            if last.digest == digest && last.contract == contract && last.checks == checks {
+        let newest = self.newest(kit, scratch)?;
+        let last = newest.as_ref().map(|p| p.release.clone());
+        if let (Some(last), Some(parcel)) = (&last, &newest) {
+            let same = last.digest == digest && last.contract == contract && last.checks == checks;
+            if same && holds.is_subset(&parcel.holds) {
                 return Ok((last.clone(), false));
             }
             if let Some(lost) = last.checks.difference(&checks).next() {

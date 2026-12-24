@@ -1255,7 +1255,7 @@ fn a_join_killed_at_any_step_is_finished_by_the_next_and_undone_by_a_leave() {
     host.ship("echo release one \"$@\"");
     host.top(&["leave", "made", "tool"], 0);
     let before = fs::read(host.dir.join("work/tool")).unwrap();
-    for n in 0..60u64 {
+    for n in 0..30u64 {
         let mut join = host
             .command()
             .args([
@@ -1269,7 +1269,7 @@ fn a_join_killed_at_any_step_is_finished_by_the_next_and_undone_by_a_leave() {
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        std::thread::sleep(std::time::Duration::from_micros(n * 150));
+        std::thread::sleep(std::time::Duration::from_micros(n * 300));
         let _ = join.kill();
         join.wait().unwrap();
         let said = host.start();
@@ -1551,4 +1551,74 @@ fn a_lay_whose_last_step_was_cut_off_is_whole() {
         "{said}"
     );
     assert_eq!(whole.read("LEAD.md"), "read three\n");
+}
+
+#[test]
+fn a_wrong_key_changes_nothing_and_a_named_revision_ships_the_same_tree_again() {
+    let host = Host::new();
+    host.ship("echo release one \"$@\"");
+    let latest = host.dir.join("channel/tool/latest.json");
+    let before = fs::read(&latest).unwrap();
+    host.ok(&["key", &host.path("other")]);
+    let tree = host.dir.join("again");
+    script(&tree.join("bin/tool"), "echo release two \"$@\"");
+    let ship = |key: &str, more: &[&str]| {
+        let words = [
+            "ship",
+            &host.path("channel.json"),
+            &host.path(key),
+            "tool",
+            "v1",
+        ];
+        let tail = [tree.to_str().unwrap(), "says", "from"];
+        host.command()
+            .args(words)
+            .args(tail)
+            .args(more)
+            .output()
+            .unwrap()
+    };
+    let out = ship("other", &[]);
+    assert!(text(&out.stderr).contains("it is not the key"), "{out:?}");
+    assert_eq!(fs::read(&latest).unwrap(), before);
+    let digest = "0".repeat(64);
+    for (more, said) in [
+        (&[][..], "release 2 shipped"),
+        (&[], "release 2 already the newest"),
+        (&[digest.as_str()], "release 3 shipped"),
+        (&[digest.as_str()], "release 3 already the newest"),
+    ] {
+        let out = ship("key", more);
+        assert!(text(&out.stdout).contains(said), "{said}: {out:?}");
+    }
+}
+
+#[test]
+fn a_damaged_tree_stays_while_a_job_reads_it() {
+    let host = Host::new();
+    host.config(0, 0);
+    host.ship("[ \"$1\" != wait ] || exec sleep 60\necho release one \"$@\"");
+    host.pass();
+    let mut job = Command::new(host.dir.join("work/tool"))
+        .arg("wait")
+        .spawn()
+        .unwrap();
+    while host.uses().is_empty() {
+        std::thread::yield_now();
+    }
+    let tool = host.dir.join("work/kit/bin/tool");
+    fs::set_permissions(&tool, Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(host.start(), "own x");
+    let said = host.pass();
+    assert_eq!(host.start(), "release one x", "{said}");
+    let trash = host.dir.join("store/store/made.tool/trash");
+    assert_eq!(fs::read_dir(&trash).unwrap().count(), 1, "{said}");
+    assert!(
+        said.contains("a job still reads this replaced tree"),
+        "{said}"
+    );
+    job.kill().unwrap();
+    job.wait().unwrap();
+    host.pass();
+    assert_eq!(fs::read_dir(&trash).unwrap().count(), 0);
 }

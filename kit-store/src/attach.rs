@@ -106,11 +106,14 @@ fn of_the_system(path: &Path) -> bool {
 /// The one command of a unit by its own files, without the store's drop-in.
 fn command_of(unit: &str, but: &Path) -> Res<String> {
     let text = systemctl(&["cat", unit])?;
+    // The manager can name the same file by a path with links.
+    let real = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    let but = real(but);
     let mut found: Vec<String> = Vec::new();
     let mut ours = false;
     for line in text.lines() {
         if let Some(file) = line.strip_prefix("# /") {
-            ours = Path::new(&format!("/{file}")) == but;
+            ours = real(Path::new(&format!("/{file}"))) == but;
         }
         let Some(("ExecStart", value)) = line.split_once('=').map(|(k, v)| (k.trim(), v.trim()))
         else {

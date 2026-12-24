@@ -77,6 +77,10 @@ done
 [ "$(ls "$units/$name-wins.service.d")" = 90-mine.conf ]; [ ! -e "$units/$name-two.service.d" ]
 "$program" --top "$top" --host "$name" setup "$dir/channel.json" "$dir/join/join.json"
 s is-active -q "$name.timer"; say "setup: one command, and the timer runs"
+laid=$(command_now)
+"$program" --top "$top" --host "$name" setup "$dir/channel.json" "$dir/join/join.json" > "$dir/said"
+if grep -E "by hand|another command|fault" "$dir/said"; then exit 1; fi
+[ "$(command_now)" = "$laid" ]; say "the same setup again changes nothing"
 at=$(date +%s); ship 1 "$(good 1)"; until_log "release 1 a b 100%" 90; say "release 1 is in use after $(($(date +%s) - at)) s"
 ship broken 'echo "no such table" >&2; exit 3'
 until_status "runs release 1. release 2 failed" 90; grep -q "no such table" "$dir/status"; until_log "release 1 a b" 5; say "a broken release changes no tick and says why"

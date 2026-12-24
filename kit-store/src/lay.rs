@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, File, Permissions};
 use std::io::ErrorKind;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime};
@@ -145,14 +146,18 @@ fn real_parent(dir: &Path, path: &str, create: bool) -> Res<()> {
     Ok(())
 }
 
-fn stage_of(dir: &Path, path: &str) -> PathBuf {
+// The name holds the release, so it meets no file of the campaign.
+fn stage_of(dir: &Path, path: &str, digest: &str) -> PathBuf {
     let full = dir.join(path);
     let name = full.file_name().unwrap_or_default().to_string_lossy();
-    full.with_file_name(format!(".{name}.kit-store"))
+    full.with_file_name(format!(
+        ".{name}.kit-store-{}",
+        &digest[..digest.len().min(12)]
+    ))
 }
 
 // The new file keeps the mode of the one it replaces, but for the bits that make it a program.
-fn stage(from: &Path, dir: &Path, path: &str, program: bool) -> Res<PathBuf> {
+fn stage(from: &Path, dir: &Path, path: &str, program: bool, digest: &str) -> Res<PathBuf> {
     real_parent(dir, path, true)?;
     let standing = dir
         .join(path)
@@ -163,8 +168,8 @@ fn stage(from: &Path, dir: &Path, path: &str, program: bool) -> Res<PathBuf> {
         _ if program => 0o755,
         _ => 0o644,
     };
-    let to = stage_of(dir, path);
-    let mut out = File::create(&to).at(to.display())?;
+    let to = stage_of(dir, path, digest);
+    let mut out = File::create_new(&to).at(to.display())?;
     let mut read = File::open(from).at(from.display())?;
     std::io::copy(&mut read, &mut out).at(to.display())?;
     out.set_permissions(Permissions::from_mode(mode))
@@ -185,7 +190,7 @@ fn undo(dir: &Path, places: &Places) -> Res<()> {
     }
     let mut lost = Vec::new();
     for step in journal.steps.iter().rev() {
-        let _ = fs::remove_file(stage_of(dir, &step.path));
+        let _ = fs::remove_file(stage_of(dir, &step.path, &journal.digest));
         let now = seen(dir, &step.path);
         if now == step.from {
             continue;
@@ -203,7 +208,7 @@ fn undo(dir: &Path, places: &Places) -> Res<()> {
                     lost.push(step.path.clone());
                     continue;
                 }
-                let staged = stage(&kept, dir, &step.path, *program)?;
+                let staged = stage(&kept, dir, &step.path, *program, &journal.digest)?;
                 fs::rename(&staged, &full).at(full.display())?;
             }
         }
@@ -237,6 +242,7 @@ fn after(script: &Path, dir: &Path, generation: u64, scratch: &Path) -> Res<()> 
         .stdin(Stdio::null())
         .stdout(out.try_clone().at("log")?)
         .stderr(out)
+        .process_group(0)
         .spawn()
         .at(script.display())?;
     let until = Instant::now() + AFTER;
@@ -245,7 +251,10 @@ fn after(script: &Path, dir: &Path, generation: u64, scratch: &Path) -> Res<()> 
             break status.to_string();
         }
         if Instant::now() > until {
-            let _ = child.kill();
+            // Nothing of the test may go on behind the way back.
+            if let Some(group) = rustix::process::Pid::from_raw(child.id() as i32) {
+                let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+            }
             let _ = child.wait();
             break format!("no end within {} s", AFTER.as_secs());
         }
@@ -362,7 +371,7 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
     let laid = (|| {
         for step in &steps {
             if let Some(Entry(_, program)) = &step.to {
-                stage(&tree.join(&step.path), dir, &step.path, *program)?;
+                stage(&tree.join(&step.path), dir, &step.path, *program, digest)?;
             }
         }
         // Every copy stands beside its place now, so the change itself is one run of renames. The
@@ -376,7 +385,9 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
                 return Err(format!("{} changed during the lay", step.path));
             }
             match step.to {
-                Some(_) => fs::rename(stage_of(dir, &step.path), &full).at(full.display())?,
+                Some(_) => {
+                    fs::rename(stage_of(dir, &step.path, digest), &full).at(full.display())?
+                }
                 None => files::remove(&full)?,
             }
         }
