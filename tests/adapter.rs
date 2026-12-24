@@ -1054,6 +1054,32 @@ fn a_notice_that_names_no_one_version_refuses_the_delivery() {
     });
 }
 
+/// A laid file is read once, and its kind and its version are of that one read. The worker lays
+/// the former holder's next instruction over the notice behind the adapter's first look at it,
+/// here by a stand-in for `sed` behind its first call: the notice counts by the version it names,
+/// and the successor's instruction is delivered. Rejects an adapter that reads the file again for
+/// its kind, takes the instruction for a notice that names no version, and refuses the id.
+#[test]
+fn a_laid_file_that_is_replaced_behind_its_read_counts_by_that_read() {
+    under_each_shell(|shop| {
+        shop.started();
+        let laid = "work/report-7/run/assignments/ada/report-7.md";
+        shop.write(laid, NOTICE);
+        shop.lay("lin", 2);
+        shop.write("next", &instruction("ada", 3));
+        let swap = format!(
+            "sed \"$@\"; end=$?\n[ -e \"$0.ran\" ] || cp '{}' '{}'\n: >\"$0.ran\"\nexit $end",
+            shop.path("next").display(),
+            shop.path(laid).display()
+        );
+        let end = shop.run_with("sed", &swap, &["deliver", "profile.json", ID]);
+        let copy = shop.path("places/lin/report-7.2.md");
+        let line = format!("workshop.sh: delivered {}\n", copy.display());
+        assert_eq!(end, (0, line, String::new()));
+        assert_eq!(shop.read(laid), instruction("ada", 3));
+    });
+}
+
 /// Each entry of a holder's place that is no answer of its own is passed over with a line that
 /// names it and the cause, and brings nothing. Rejects an adapter that reads through a link, that
 /// waits at a FIFO, that cuts a longer file to its bound, that takes another holder's line, and

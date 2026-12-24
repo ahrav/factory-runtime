@@ -229,11 +229,13 @@ is_notice() { # <file>
 # states no one authority counts for nothing and clears nothing: the function then ends at 1 behind
 # the last file, with the first such file's path in `unstated`.
 highest_laid() {
-    highest=0 unstated=''
+    highest=0 unstated='' text=$own_files/laid.read
     for instruction in "$home/run/assignments/"*"/$id.md"; do
         [ -f "$instruction" ] || continue
-        n=$(version_of "$instruction") || n=''
-        [ -n "$n" ] || ! is_notice "$instruction" || n=$(moved_to "$instruction") || n=''
+        # One read of the file, so that its kind and its version are of one edition of it.
+        cat <"$instruction" >"$text" || : >"$text"
+        n=$(version_of "$text") || n=''
+        [ -n "$n" ] || ! is_notice "$text" || n=$(moved_to "$text") || n=''
         case $n in
         '' | *[!0-9]*) [ -n "$unstated" ] || unstated=$instruction ;;
         *) [ "$n" -le $highest ] || highest=$n ;;
