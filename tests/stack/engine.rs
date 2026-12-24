@@ -134,7 +134,7 @@ fn item_7_of_the_readme_names_the_calls_and_the_words_that_the_case_runs() {
 }
 
 /// The engine's own view of one namespace, by the README's seven calls. Over an update open at its
-/// awaited answer: its
+/// awaited answer, which its history shows by the completed task behind the laying's end: its
 /// description holds its type, its queue and the running status; its history begins with its
 /// start, and a page of it names the page behind; the list of what runs holds it, beside the
 /// allocation under its own type, id and queue, and no other; the pollers of the updates' queue
@@ -172,9 +172,22 @@ async fn each_call_that_the_readme_names_reads_or_ends_an_update_at_the_engine()
     assert_eq!(open["taskQueue"], UPDATE[1], "{open}");
     assert_eq!(open["status"], OPEN);
 
+    // The update awaits its answer alone once the task behind the laying's end has completed. A
+    // cancel request that came ahead of that task would end the update with the laying, and the
+    // worker's report of the laying trails the instruction's file.
     let begins = "EVENT_TYPE_WORKFLOW_EXECUTION_STARTED";
-    let whole = ask(HISTORY, id, &[]);
-    assert_eq!(whole["history"]["events"][0]["eventType"], begins);
+    let settled = |answer: &Value| {
+        let events = answer["history"]["events"].as_array()?;
+        let kind = |event: &Value| event["eventType"].clone();
+        let laid = events
+            .iter()
+            .map(kind)
+            .any(|kind| kind == "EVENT_TYPE_ACTIVITY_TASK_COMPLETED");
+        let read = kind(events.last()?) == "EVENT_TYPE_WORKFLOW_TASK_COMPLETED";
+        (laid && read).then(|| kind(&events[0]))
+    };
+    let first_event = shown(|| ask(HISTORY, id, &[]), until, settled).await;
+    assert_eq!(first_event, begins);
     let one = ["--get", "--data-urlencode", "maximumPageSize=1"];
     let page = ask(HISTORY, id, &one);
     let token = page[NEXT].as_str().expect("a further page");
