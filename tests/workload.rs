@@ -4261,8 +4261,9 @@ fn bench_sh_refuses_an_unmarked_directory_that_a_failed_move_leaves_at_the_name(
 /// `./bench.sh --against` refuses a revision whose tree holds the path of the mark, as a file
 /// or as a link: the mark would overwrite a file of the tree, which then differs from its
 /// commit, or write through a link outside the tree. Each refusal names the revision and the
-/// path, leaves the link's target as it was, and leaves nothing under `bench/` of the cache.
-/// Rejects a script that writes the mark over what the revision holds at its path.
+/// path, the second as any tracked link's does, leaves the link's target as it was, and leaves
+/// nothing under `bench/` of the cache. Rejects a script that writes the mark over what the
+/// revision holds at its path.
 #[test]
 fn bench_sh_refuses_a_revision_that_holds_the_path_of_the_mark() {
     let bench = Bench::new(ARCHIVING);
@@ -4272,15 +4273,14 @@ fn bench_sh_refuses_a_revision_that_holds_the_path_of_the_mark() {
     fs::write(at.join("outside"), "as it was\n").expect("a file outside the tree");
     let mark = at.join("source/.bench-laid");
     fs::write(&mark, "a file of the commit\n").expect("a file at the mark's path");
-    for digit in [1u32, 2] {
+    for (digit, what) in [(1u32, "holds the path"), (2, "tracks the symbolic link")] {
         if digit == 2 {
             fs::remove_file(&mark).expect("the file at the mark's path goes");
             std::os::unix::fs::symlink(at.join("outside"), &mark).expect("a link out");
         }
         let commit = digit.to_string().repeat(40);
         let (status, errors, _) = bench.run(&["--against", &format!("v{digit}"), "--runs", "1"]);
-        let refusal =
-            format!("bench.sh: the revision v{digit} ({commit}) holds the path .bench-laid\n");
+        let refusal = format!("bench.sh: the revision v{digit} ({commit}) {what} .bench-laid\n");
         assert_eq!((status, errors), (Some(1), refusal), "against v{digit}");
         let standing: Vec<_> = fs::read_dir(&trees).expect("the trees").collect();
         assert!(standing.is_empty(), "against v{digit}: {standing:?}");
@@ -4295,10 +4295,10 @@ fn bench_sh_refuses_a_revision_that_holds_the_path_of_the_mark() {
 /// `./bench.sh --against` refuses a revision whose tree holds the path `target`, as a directory
 /// with a file or as a link: the base arm's build stands at that path, so the comparison of the
 /// tree with its commit leaves the path out, and a link there would lead the build out of the
-/// tree. By hand: each refusal names the revision and the path, nothing is built, nothing
-/// stands under `bench/` of the cache, and the link's target holds no entry. Rejects a script
-/// that lays such a tree and then says that it does not stand as its commit holds it, which it
-/// does.
+/// tree. By hand: each refusal names the revision and the path, the second as any tracked link's
+/// does, nothing is built, nothing stands under `bench/` of the cache, and the link's target holds
+/// no entry. Rejects a script that lays such a tree and then says that it does not stand as its
+/// commit holds it, which it does.
 #[test]
 fn bench_sh_refuses_a_revision_that_holds_the_path_of_its_build() {
     let bench = Bench::new(ARCHIVING);
@@ -4308,7 +4308,11 @@ fn bench_sh_refuses_a_revision_that_holds_the_path_of_its_build() {
     fs::write(at.join("source/Cargo.toml"), "").expect("a file of the tree");
     fs::write(build.join("keep"), "a file of the commit\n").expect("a file at the build's path");
     fs::create_dir(at.join("outside")).expect("a directory outside the tree");
-    for digit in [1u32, 2] {
+    let what = [
+        "holds the path target, where its build stands",
+        "tracks the symbolic link target",
+    ];
+    for (digit, what) in (1u32..).zip(what) {
         if digit == 2 {
             fs::remove_dir_all(&build).expect("the directory at the build's path goes");
             std::os::unix::fs::symlink(at.join("outside"), &build).expect("a link out");
@@ -4316,10 +4320,7 @@ fn bench_sh_refuses_a_revision_that_holds_the_path_of_its_build() {
         let commit = digit.to_string().repeat(40);
         let (status, errors, calls) =
             bench.run(&["--against", &format!("v{digit}"), "--runs", "1"]);
-        let refusal = format!(
-            "bench.sh: the revision v{digit} ({commit}) holds the path target, where its build \
-             stands\n"
-        );
+        let refusal = format!("bench.sh: the revision v{digit} ({commit}) {what}\n");
         assert_eq!((status, errors), (Some(1), refusal), "against v{digit}");
         assert!(!calls.contains("built in"), "against v{digit}: {calls}");
         let standing: Vec<_> = fs::read_dir(&trees).expect("the trees").collect();
@@ -4327,6 +4328,33 @@ fn bench_sh_refuses_a_revision_that_holds_the_path_of_its_build() {
     }
     let through = fs::read_dir(at.join("outside")).expect("the link's target");
     assert_eq!(through.count(), 0, "an entry was made through the link");
+}
+
+/// `./bench.sh --against` refuses a revision that tracks a symbolic link, since the build can read
+/// through it, out of the commit. The commit of v1 holds two links that lead out of its tree,
+/// `a link` and `b`. By hand: the refusal names the revision and the first of them alone, nothing
+/// is built, no stack is started, no tree is laid, and the script leaves no file of its own.
+/// Rejects a script that lays and builds such a tree, and one that reads a link's path up to its
+/// first blank.
+#[test]
+fn bench_sh_refuses_a_revision_that_tracks_a_symbolic_link() {
+    let bench = Bench::new(&ARCHIVING.replace("tar -c", "tar --sort=name -c"));
+    let (at, source) = (&bench.at, bench.at.join("source"));
+    fs::create_dir(&source).expect("the commit's tree");
+    fs::write(source.join("Cargo.toml"), "").expect("a file of the tree");
+    fs::write(at.join("outside"), "").expect("a file outside the tree");
+    for name in ["a link", "b"] {
+        std::os::unix::fs::symlink("../outside", source.join(name)).expect("a link out");
+    }
+    let (status, errors, calls) = bench.run(&["--against", "v1", "--runs", "1"]);
+    let commit = "1".repeat(40);
+    let refusal = format!("bench.sh: the revision v1 ({commit}) tracks the symbolic link a link\n");
+    assert_eq!((status, errors), (Some(1), refusal), "{calls}");
+    let started = calls.contains("cargo") || calls.contains("check.sh");
+    assert!(!started, "a build or a stack was started: {calls}");
+    assert!(!at.join("cache/bench").exists(), "a tree was laid");
+    let left = fs::read_dir(at.join("scratch")).expect("the scratch");
+    assert_eq!(left.count(), 0, "the refusal left a file");
 }
 
 /// `./bench.sh --against` reads the listing of `bench/` by whole names. A directory there whose
