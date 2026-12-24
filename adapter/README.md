@@ -194,7 +194,9 @@ the update runs on to its deadlines. Its result then reads as that of a duty nob
 missing receipt under `delivered/` tells that the instruction never came.
 
 **The server.** The runtime reads its two environment variables, `TEMPORAL_ADDRESS` and
-`TEMPORAL_NAMESPACE`, from the adapter's caller; the profile names no server. `start` reaches the
+`TEMPORAL_NAMESPACE`, from the adapter's caller; the profile names no server. The worker, `start`
+and every `bring` of an id run with the same two values, and the adapter records neither: a `bring`
+under others can leave a receipt that stops the right one (part 7). `start` reaches the
 server, and so does a `bring` that finds an answer. `deliver` reaches none, so a schedule with
 neither variable set runs clean until the first answer. With no worker in the namespace `start`
 prints nothing and does not end, also behind both deadlines, while `deliver` and `bring` end at
