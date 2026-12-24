@@ -1,6 +1,6 @@
 //! The request file: one update of a target, as the requester wrote it.
 
-use super::format::{check_id, holds_string, refuse, Fields, FormatError};
+use super::format::{check_id, excerpt, holds_string, refuse, Fields, FormatError};
 use super::holders::Holding;
 use super::result::{holds_result, names_a_file, STAGING};
 use serde::{Deserialize, Serialize};
@@ -26,6 +26,8 @@ pub(crate) const INSTALL: &str = "install";
 /// of 365 days each.
 pub(crate) const MAX_DEADLINE_SECONDS: u64 = 100 * 365 * 24 * 60 * 60;
 pub(crate) const MAX_NAME_BYTES: usize = 200;
+/// The one value of a request's `tell`: the duty tells the allocation of its namespace.
+const ALLOCATION: &str = "allocation";
 /// The reader refuses a request whose text holds more than 192 KiB, counted in UTF-8 bytes: the
 /// engine refuses a payload above its limit, and each carried form escapes the text again.
 /// Measured on a quote-dense request, the record's read-out as a query's encoded answer already
@@ -75,6 +77,7 @@ pub struct Request {
     duty_deadline_seconds: u64,
     deadline_seconds: u64,
     result: PathBuf,
+    tells: bool,
 }
 
 impl Request {
@@ -101,7 +104,8 @@ impl Request {
     ///
     /// The text's relative paths are read against the directory of the file's path and come out
     /// absolute. `owner` and `successor` are a pair that the request may leave out whole: one
-    /// without the other is refused by the missing one's name. The values are then held to the
+    /// without the other is refused by the missing one's name. `tell` may be left out as well,
+    /// and its one value is `allocation`. The values are then held to the
     /// rules in this order: `id`, `scope` and `responsibility` are ids; the target, so read, is
     /// one line of text, since it stands in the instructions as one line; `change` is one line
     /// of text; `owner` and `successor`, where given, are each an id and then of at most 200 bytes, since each names a directory, and
@@ -152,6 +156,14 @@ impl Request {
         let duty_deadline_seconds = fields.seconds("duty_deadline_seconds")?;
         let deadline_seconds = fields.seconds("deadline_seconds")?;
         let result = base.join(fields.string("result")?);
+        let tells = match fields.optional_string("tell")?.as_deref() {
+            None => false,
+            Some(ALLOCATION) => true,
+            Some(other) => {
+                let problem = format!("expected {ALLOCATION}, found \"{}\"", excerpt(other));
+                return Err(refuse("tell", problem));
+            }
+        };
         fields.finish()?;
         let request = Request {
             file,
@@ -164,6 +176,7 @@ impl Request {
             duty_deadline_seconds,
             deadline_seconds,
             result,
+            tells,
         };
         request.hold_to_rules()?;
         Ok(request)
@@ -222,10 +235,10 @@ impl Request {
         Ok(())
     }
 
-    /// `ASSIGNMENTS`, `RUNS` and `HOLDS` are reserved names in `result`'s directory: `result` must
-    /// have a distinct name within its resolved parent directory. The resolved `target` must lie
-    /// outside the three trees formed by joining that parent with each reserved name. These rules
-    /// resolve the paths in the file system, so they stand outside the reader, behind it.
+    /// Holds the request's paths to the three directories that the runtime makes beside the result,
+    /// `assignments`, `runs` and `holds`: `result` takes none of the three names and lies in no
+    /// directory named `holds`, and `target` lies in none of the three. Both are compared as they
+    /// resolve in the file system, so these rules stand outside the reader, behind it.
     /// They tell each name in any ASCII letter case, since a directory can fold its spellings.
     ///
     /// Where `result` holds a `..`, its path up to and including the last `..` must be a
@@ -347,6 +360,12 @@ impl Request {
     /// The path of the result file.
     pub fn result(&self) -> &Path {
         &self.result
+    }
+
+    /// Whether the duty tells the allocation of its namespace each change of its summary: the
+    /// request holds `tell`.
+    pub fn tells(&self) -> bool {
+        self.tells
     }
 
     /// Whether `path` names the result's entry: its parent directory, as a writer of `path`

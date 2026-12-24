@@ -849,6 +849,8 @@ impl Part {
                 // As the shipped worker, it keeps no run between tasks (issue #122).
                 let options = options
                     .deployment_options(build)
+                    // As the shipped worker's; the library's own hold is 2.4 seconds of a timeout of 3.
+                    .max_heartbeat_throttle_interval(factory_runtime::workflow::HEARTBEAT_INTERVAL)
                     .max_cached_workflows(0_usize);
                 let options = options.build();
                 let until = async move {

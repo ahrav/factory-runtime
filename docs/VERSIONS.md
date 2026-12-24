@@ -1,17 +1,17 @@
 # Versions and licenses
 
 The pinned versions of the components that the runtime builds and runs on, each with its license.
-`./check.sh` looks up each pin of the tree in this document as the string between backquotes,
-and ends above status 0 with the pin named where a pin of the tree is missing here. The pins
-stand in the tree in one place each: the toolchain in `rust-toolchain.toml`, the SDK's crates in
-`Cargo.lock`, and the server's version, the sums of its two Linux archives and the PostgreSQL
-major at the head of `check.sh`.
+`./check.sh` looks up each pin of the tree in this document as the string between backquotes, the
+SDK's core apart, and ends above status 0 with the pin named where such a pin is missing here. The
+pins stand in the tree in one place each: the toolchain in `rust-toolchain.toml`, the SDK's crates
+in `Cargo.lock`, the core's in `Cargo.toml` as well, and the server's version, the sums of its two
+Linux archives and the PostgreSQL major at the head of `check.sh`.
 
 | Component | Pin | License | Read from | OSI name |
 |---|---|---|---|---|
 | Rust toolchain, with rustfmt and clippy | `rust 1.99.0` | MIT or Apache 2.0, at the user's choice | https://github.com/rust-lang/rust/blob/1.99.0/COPYRIGHT | The MIT License; Apache License, Version 2.0 |
 | Temporal server, from its release archive | `temporal-server 1.32.4`; linux_arm64 `d6888a596f677a4b73bdba975a696c3f94a83d8254e5f92b0d760d5c3d9b5715`, linux_amd64 `ea538f63d02a457e00780411768fd0eedaef4077b8c232db2293c7ce6b8250d4` | MIT | https://github.com/temporalio/temporal/blob/v1.32.4/LICENSE | The MIT License |
-| Temporal Rust SDK, the crates `temporalio-sdk` and `temporalio-client` (with its feature `vendored-protox`) | `temporalio-sdk 1.4.0`, `temporalio-client 1.4.0` | MIT | https://github.com/temporalio/sdk-rust/blob/v1.4.0/LICENSE.txt | The MIT License |
+| Temporal Rust SDK, the crates `temporalio-sdk`, `temporalio-client` (with its feature `vendored-protox`) and `temporalio-sdk-core` (with its feature `disable_workflow_task_chunking`) | `temporalio-sdk 1.4.0`, `temporalio-client 1.4.0`, `temporalio-sdk-core 0.13.0` | MIT | https://github.com/temporalio/sdk-rust/blob/v1.4.0/LICENSE.txt | The MIT License |
 | PostgreSQL, the server programs of the major | `postgresql 19` | PostgreSQL License | https://www.postgresql.org/about/licence/ | The PostgreSQL License |
 
 The sums are those that the release's `checksums.txt` names. `./check.sh` ran on the Linux arm64

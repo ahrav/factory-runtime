@@ -349,17 +349,15 @@ fn table(tree: &Path, at: &str) -> Result<Vec<Vec<String>>, String> {
         .map(|line| line.split('\t').map(str::to_owned).collect())
         .collect())
 }
-/// The text under the line `## <heading>`, up to the next heading of that level, where it stands.
-/// A line inside a fenced code block is no heading: a fence opens at a line that begins, behind
-/// its indent, with three or more backquotes or tildes, a run of backquotes with no backquote
-/// behind it, and closes at a line that holds, behind its indent, the same character at least as
-/// many times and nothing behind them but spaces or tabs.
-fn section(text: &str, heading: &str) -> Option<String> {
-    let line = format!("## {heading}");
-    let (mut fence, mut found) = (None::<(char, usize)>, None::<Vec<&str>>);
-    for each in text.lines() {
-        let is_heading = fence.is_none() && each.starts_with("## ");
-        let mark = each.trim_start();
+/// Each line of `text`, with whether a fenced code block holds it: a fence opens at a line that
+/// begins, behind its indent, with three or more backquotes or tildes, a run of backquotes with no
+/// backquote behind it, and closes at a line that holds, behind its indent, the same character at
+/// least as many times and nothing behind them but spaces or tabs.
+fn fenced(text: &str) -> impl Iterator<Item = (&str, bool)> {
+    let mut fence = None::<(char, usize)>;
+    text.lines().map(move |each| {
+        let inside = fence.is_some();
+        let mark = each.trim_start_matches([' ', '\t']);
         let rest = |c: char| mark.trim_start_matches(c);
         let length = |c: char| mark.len() - rest(c).len();
         match fence {
@@ -374,6 +372,17 @@ fn section(text: &str, heading: &str) -> Option<String> {
             None if length('~') >= 3 => fence = Some(('~', length('~'))),
             _ => {}
         }
+        (each, inside)
+    })
+}
+
+/// The text under the line `## <heading>`, up to the next heading of that level, where it stands.
+/// A line inside a fenced code block is no heading.
+fn section(text: &str, heading: &str) -> Option<String> {
+    let line = format!("## {heading}");
+    let mut found = None::<Vec<&str>>;
+    for (each, inside) in fenced(text) {
+        let is_heading = !inside && each.starts_with("## ");
         match &mut found {
             Some(_) if is_heading => break,
             Some(lines) => lines.push(each),
@@ -483,7 +492,8 @@ fn url_rest(text: &str, word: &str) -> bool {
 /// that is no regular file, a link among them; one that does not read as text; those of
 /// `text_faults`:
 /// each heading it lacks, a first version under `Release` or a first commit under `Run` other
-/// than the row's, each other full commit id under `Run it again`, and each private path; and
+/// than the row's, each other full commit id under `Run it again`, each private path, and a NUL
+/// byte anywhere, which the shell drops as the reader's check reads a record; and
 /// those of `form_faults`: a platform or a table under `Commands` that is not in its form.
 fn record_faults(
     tree: &Path,
@@ -513,7 +523,7 @@ const ARCHITECTURES: [&str; 2] = ["aarch64", "x86_64"];
 
 /// `form_faults` holds a record to its row's `platform`, two words with one space between, the
 /// second one of `ARCHITECTURES`, and the first two words behind `The platform:` under `Run`; and
-/// its `Commands` to one table of the form that `docs/RELEASING.md` states.
+/// its `Commands` to one table of the form that `docs/RELEASING.md` states, in no fenced block.
 fn form_faults(text: &str, name: &str, platform: &str) -> Vec<String> {
     let mut faults = Vec::new();
     let stated = section(text, "Run").and_then(|run| {
@@ -536,6 +546,12 @@ fn form_faults(text: &str, name: &str, platform: &str) -> Vec<String> {
     let mut lines = commands.lines().skip_while(|line| !line.starts_with('|'));
     let head = [lines.next(), lines.next()];
     let rest: Vec<&str> = lines.collect();
+    let first = fenced(&commands).find(|(line, _)| line.starts_with('|'));
+    if first.is_some_and(|(_, inside)| inside) {
+        faults.push(format!(
+            "{name}: the table of Commands stands in a fenced block"
+        ));
+    }
     let (rows, after) = rest.split_at(rest.iter().take_while(|l| l.starts_with('|')).count());
     if head != [Some("| Command | Status | Counts |"), Some("|---|---|---|")] || rows.is_empty() {
         faults.push(format!("{name}: Commands holds no table of its commands"));
@@ -558,9 +574,11 @@ fn form_faults(text: &str, name: &str, platform: &str) -> Vec<String> {
             )
     };
     for row in rows {
-        match row.split('|').map(str::trim).collect::<Vec<_>>()[..] {
+        // The blanks of a cell are those that the reader's check takes off it.
+        let cells = row.split('|').map(|cell| cell.trim_matches([' ', '\t']));
+        match cells.collect::<Vec<_>>()[..] {
             ["", command, status, counts, ""]
-                if !command.is_empty()
+                if !command.trim().is_empty()
                     && digits(status)
                     && (counts.is_empty() || counts.split("; ").all(group)) => {}
             _ => faults.push(format!(
@@ -630,6 +648,9 @@ fn text_faults(text: &str, name: &str, version: &str, commit: &str) -> Vec<Strin
         faults.push(format!(
             "{name} holds {private:?}, a path under a home or a temporary directory"
         ));
+    }
+    if text.contains('\0') {
+        faults.push(format!("{name} holds a NUL byte"));
     }
     faults
 }
@@ -968,7 +989,12 @@ fn a_records_platform_and_commands_read_in_one_form() {
         assert_eq!(faults(&right, platform).len(), due, "{platform:?}");
     }
     let list = "## Run\n- The platform: Linux, aarch64.\n## Commands\n- `./check.sh`: status 0.\n";
+    // The table stands whole, with its blank line behind it, inside a fenced block.
+    let fenced = right
+        .replace("A run.\n", "```")
+        .replace("The cases.", "```");
     let mut texts = vec![list.to_owned(), format!("{right}| `cargo build` | 0 | |\n")];
+    texts.push(fenced);
     texts.extend(
         [
             "| `git checkout` and the three `export`s | 0 each | |",
@@ -981,6 +1007,9 @@ fn a_records_platform_and_commands_read_in_one_form() {
         ]
         .map(|rows| record("Linux, aarch64", rows)),
     );
+    // A cell's blanks are the check's own, a space and a tab: a no-break space behind a status is
+    // read there as a part of it.
+    texts.push(record("Linux, aarch64", "| `./check.sh` | 0\u{a0} | |"));
     for text in texts {
         assert_eq!(faults(&text, "Linux aarch64").len(), 1, "{text:?}");
     }
@@ -1113,7 +1142,12 @@ fn a_records_readers_find_its_private_paths_and_its_first_version_and_commit() {
     }
     // A fence closes only at its own character and length, with nothing behind its run: its
     // `## Run` is no heading.
-    for (fence, inner) in [("````", "```"), ("~~~", "```"), ("```", "```sh")] {
+    for (fence, inner) in [
+        ("````", "```"),
+        ("~~~", "```"),
+        ("```", "```sh"),
+        ("```", "\u{a0}```"),
+    ] {
         let example = |run: &str| {
             format!(
                 "## Release\nv0.1.0\n## Commands\n{fence}\n{inner}\n## Run\n{release}\n{inner}\n\
@@ -1124,6 +1158,10 @@ fn a_records_readers_find_its_private_paths_and_its_first_version_and_commit() {
         let other = format!("checks.md: the first commit under Run is not {row}");
         assert_eq!(faults(&example(&release)), [other]);
     }
+    // The shell drops a NUL byte as the reader's check reads a record, and this line is a fence
+    // there: a failed row behind it would read `current`.
+    let nul = record("v0.1.0", &format!("{row}\n\0```"), "");
+    assert_eq!(faults(&nul), ["checks.md holds a NUL byte"]);
     // A line that begins with a span of three backquotes, closed on it, opens no fence.
     let span = format!("```cargo``` runs it.\n{}", record("v0.1.0", &row, ""));
     assert_eq!(faults(&span), Vec::<String>::new());

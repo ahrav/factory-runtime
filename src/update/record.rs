@@ -332,6 +332,7 @@ pub enum WorkState {
 /// tells. It encodes for the engine as one JSON object, with no file, no version and no engine
 /// name; a field that holds nothing is left out.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Summary {
     /// The request's id.
     pub request: String,
