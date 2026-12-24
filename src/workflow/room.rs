@@ -37,22 +37,32 @@ const REST_INPUTS: usize =
     2 * (ATTEMPTS + 1) + 2 * ATTEMPTS + ATTEMPTS * (1 + ATTEMPTS) + 3 + 3 - 1;
 const REST_BYTES: usize = 1_048_576;
 const REST_EVENTS: usize = 1_000;
+/// Working values: what a duty that tells the allocation writes beside, at most three tells a
+/// move, at the move and at the ends of its install and of its laying, each its summary with
+/// [`BESIDE_TELL`] bytes and five events, the signal, its outcome and the task that brings; and
+/// for each input of the reserve half of a move's tells.
+const MOVE_TELLS: usize = 3;
+const TELL_EVENTS: usize = 5;
+const BESIDE_TELL: usize = 1_024;
 
-/// The count of moves that a duty has under a request whose file encodes to `encoded` bytes: the
+/// The moves of a duty that tells nothing, whose request's file encodes to `encoded` bytes: the
 /// least of the engine's bound of updates and of what its bounds of bytes and of events hold.
 pub fn moves(encoded: usize) -> usize {
-    UPDATES.min(held(encoded))
+    UPDATES.min(held(encoded, None))
 }
 
 /// The moves that a history holds beside the reserve, by its bounds of bytes and of events. An
 /// application and the read behind it, two inputs as a move's are, open 16 events with the answer
 /// ahead of them and their tasks, fewer than a move's, so where they count as a move the term of
-/// the events holds for them too.
-fn held(encoded: usize) -> usize {
+/// the events holds for them too. A duty that tells writes `told` bytes with each of its tells.
+fn held(encoded: usize, told: Option<usize>) -> usize {
     let input = encoded + BESIDE_FILE;
-    let bytes = (HISTORY_BYTES - REST_BYTES).saturating_sub(REST_INPUTS * input);
+    let tells = MOVE_TELLS * told.unwrap_or(0);
+    let rest = REST_INPUTS * input + REST_INPUTS * tells / MOVE_INPUTS;
+    let bytes = (HISTORY_BYTES - REST_BYTES).saturating_sub(rest);
     let events = HISTORY_EVENTS - REST_EVENTS;
-    (bytes / (MOVE_INPUTS * input)).min(events / MOVE_EVENTS)
+    let each = MOVE_EVENTS + told.map_or(0, |_| MOVE_TELLS * TELL_EVENTS);
+    (bytes / (MOVE_INPUTS * input + tells)).min(events / each)
 }
 
 /// The door of `transfer`, its validator's whole judgement: refuses a transfer to `to` that
@@ -79,7 +89,9 @@ pub fn door(record: &Record, to: &str, expect: u64) -> Result<(), String> {
 /// The command escapes an apostrophe, so its words hold none.
 pub fn room(record: &Record) -> Result<(), String> {
     let file = serde_json::to_string(record.request().file()).expect("two strings encode");
-    let held = held(file.len());
+    let told = || serde_json::to_string(&record.summary(0)).expect("a summary encodes");
+    let told = (record.request().tells()).then(|| told().len() + BESIDE_TELL);
+    let held = held(file.len(), told);
     let [installs, applications, reads] = record.opened_actions();
     let inputs = MOVE_INPUTS * installs + applications + reads;
     if installs < UPDATES && inputs < MOVE_INPUTS * held {
