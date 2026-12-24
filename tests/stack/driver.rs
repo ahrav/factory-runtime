@@ -10,7 +10,7 @@ use super::*;
 /// The update's history as the server holds it.
 pub(super) async fn history(case: &Case, id: &str) -> Vec<HistoryEvent> {
     case.client
-        .get_workflow_handle::<DashboardUpdate>(id)
+        .get_workflow_handle::<TargetUpdate>(id)
         .fetch_history(WorkflowFetchHistoryOptions::default())
         .into_events()
         .await
@@ -30,6 +30,8 @@ pub(super) struct Start {
     /// The seconds one attempt may run, and the whole tries where they are bound.
     pub(super) attempt: Option<Duration>,
     pub(super) bound: Option<Duration>,
+    /// The longest silence between two heartbeats, where the attempt has a heartbeat timeout.
+    pub(super) heartbeat: Option<Duration>,
     /// The retry policy: its count of attempts (0 for none), the first interval, its growth and
     /// its cap.
     pub(super) attempts: i32,
@@ -61,6 +63,7 @@ pub(super) fn starts(events: &[HistoryEvent], activity: &str) -> Vec<Start> {
                 attempt: seconds!(scheduled.start_to_close_timeout),
                 // The engine records a timeout that is not set as 0.
                 bound: seconds!(scheduled.schedule_to_close_timeout).filter(|d| !d.is_zero()),
+                heartbeat: seconds!(scheduled.heartbeat_timeout).filter(|d| !d.is_zero()),
                 attempts: policy.maximum_attempts,
                 spacing: (
                     seconds!(policy.initial_interval),
@@ -126,7 +129,8 @@ fn answer_and_timer_in_one_task(events: &[HistoryEvent]) -> bool {
 /// the update completes in the owner's name, with the owner's instruction laid in that first
 /// task; the record names two timers and four activities on the way, and the history starts each
 /// once, under deadlines that leave each attempt its time, the duty's of 70 seconds and the
-/// request's of 120: 60 seconds an attempt; one engine attempt of the application and of the
+/// request's of 120: 60 seconds an attempt, the laying's and the reply's under the heartbeat
+/// timeout of 3 seconds; one engine attempt of the application and of the
 /// read, whose attempts the record counts; no count of attempts and one spacing, 1 second
 /// doubling to 30, for the laying and the reply, the laying's tries bound to the duty's deadline,
 /// counted from the task that starts it, and none for the reply. Rejects a driver that keeps the
@@ -197,9 +201,15 @@ async fn the_owners_answer_among_three_in_the_first_task_counts_and_each_action_
         let [start] = started.as_slice() else {
             panic!("{activity} did not start once: {started:?}");
         };
-        let options = (start.attempt, start.attempts, start.spacing);
+        let options = (
+            start.attempt,
+            start.heartbeat,
+            start.attempts,
+            start.spacing,
+        );
         // Each bound is longer than its attempt, so the engine cuts no attempt's timeout to it.
-        assert_eq!(options, (attempt, 0, spacing), "{activity}: {start:?}");
+        let asked = (attempt, Some(Duration::from_secs(3)), 0, spacing);
+        assert_eq!(options, asked, "{activity}: {start:?}");
         let ends = start.bound.map(|bound| start.task_at + bound);
         assert_eq!(ends, due, "{activity}: {start:?}");
     }

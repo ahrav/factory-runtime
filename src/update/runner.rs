@@ -6,20 +6,23 @@ use std::ffi::OsStr;
 use std::fmt;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-use std::os::unix::process::CommandExt;
+use std::os::unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt};
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Mutex, PoisonError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use rustix::fs::{statx, AtFlags, StatxFlags};
 use rustix::io::Errno;
 use rustix::process::{kill_process_group, waitid, Pid, Signal, WaitId, WaitIdOptions};
 
+use super::format::shown;
 use super::usable;
 use crate::connection::{ADDRESS_VAR, NAMESPACE_VAR};
+use crate::lines::working_directory;
 
 const ATTEMPT: &str = "attempt-";
 const INSTRUCTION: &str = "instruction.md";
@@ -31,6 +34,11 @@ const OUTPUT_LINES: usize = 20;
 /// `OUTPUT_BYTES` limits how far back from the end of `output.log` the runner reads to populate
 /// [`Failure::output`].
 const OUTPUT_BYTES: u64 = 16 * 1024;
+/// A working value: the most bytes `output.log` may hold at a look of the runner's while the
+/// command runs; above it the runner stops the command.
+const LOG_BYTES: u64 = 16_777_216;
+/// A working value: how long the runner waits between two looks at the length of `output.log`.
+const LOG_LOOK: Duration = Duration::from_millis(100);
 /// How many bytes of the evidence file the runner holds at a time while it judges the file.
 const EVIDENCE_BYTES: usize = 64 * 1024;
 
@@ -50,18 +58,18 @@ pub enum RunError {
     /// The command did not start for want of a resource of the system (`EAGAIN`, `ENOMEM`,
     /// `EMFILE`, `ENFILE`, or `EPERM` from the C library's start of a process at its start). The
     /// runner removed the attempt's output log, its instruction and its directory, so nothing of
-    /// the attempt reads as a start, and a run made again leaves no directory for each refusal.
+    /// the attempt reads as a start, and a run made again leaves no directory for each refusal; a
+    /// log that could not go stays, with one line of the program and the reason behind its first.
     Unavailable(io::Error),
     /// The command cannot start: it holds no word, or its start failed for another reason, as
-    /// a program that does not stand or may not be run, or for want of a resource where the
-    /// runner could not remove the log. Where the attempt's output log stands, it holds one line
-    /// with the program and the reason.
+    /// a program that does not stand or may not be run. Where the attempt's output log stands, it
+    /// holds, behind the runner's first line, one line with the program and the reason.
     Unstartable(io::Error),
     /// The command started and the runner lost it: its look at the command's end failed, the
-    /// limit's timer did not start, the host refused its signal at the limit and the command then
-    /// ended, or its final wait for the process failed. The group can run on, so an install, an
-    /// application and a read whose run the runner lost end `unknown`, as one it stopped at its
-    /// limit does.
+    /// limit's timer did not start, the host refused its signal at the limit or at the output's
+    /// bound and the command then ended, or its final wait for the process failed. The group can
+    /// run on, so an install, an application and a read whose run the runner lost end `unknown`,
+    /// as one it stopped does.
     Lost(io::Error),
     /// The process ended without a passed run.
     Failed(Failure),
@@ -69,6 +77,10 @@ pub enum RunError {
     /// group. The attempt's files stay as the stopped processes left them, and the runner judges
     /// none.
     Stopped { limit: Duration },
+    /// The process's `output.log` held more than `bound` bytes at a look of the runner's while
+    /// the process ran, and the host took the runner's SIGKILL to its process group. The files
+    /// stay and are judged as behind [`RunError::Stopped`].
+    Overran { bound: u64 },
 }
 
 /// The runner reports `Failure` if the process exits unsuccessfully or `evidence_written` is
@@ -86,10 +98,12 @@ pub struct Failure {
     /// code point, such as a zero-width space or a byte order mark.
     pub evidence_written: bool,
     /// `output` contains up to the last 20 lines of combined standard output and standard
-    /// error in log order, from the last 16 KiB of `output.log` in the attempt's directory. The
-    /// first line can be partial, and the runner replaces invalid UTF-8 sequences with U+FFFD.
+    /// error in log order, from the last 16 KiB of `output.log` in the attempt's directory, and
+    /// no part of the runner's own first line. The first line can be partial, and the runner
+    /// replaces invalid UTF-8 sequences with U+FFFD.
     pub output: String,
-    /// The absolute path of `output.log` in the attempt's directory, which keeps the whole output.
+    /// The absolute path of `output.log` in the attempt's directory, which keeps the whole output
+    /// behind the runner's first line.
     pub log: PathBuf,
     /// The error of the runner's signal to the group at the process's own end, where the host
     /// refused it: the group can run on, and an exit at 0 then names no evidence.
@@ -138,6 +152,12 @@ impl fmt::Display for RunError {
                     "the process ran past its limit of {limit:?} and was stopped"
                 )
             }
+            RunError::Overran { bound } => {
+                write!(
+                    f,
+                    "the process's output passed its bound of {bound} bytes and it was stopped"
+                )
+            }
         }
     }
 }
@@ -158,14 +178,15 @@ impl std::error::Error for RunError {}
 /// reads `dir` for the numbers, so `dir` must be readable. It writes `instruction.md` in the
 /// attempt directory and appends two words to the command: the paths of `instruction.md` and
 /// `evidence.md`, both in the attempt directory. Standard output and standard error go to
-/// `output.log` in the attempt directory; it keeps the whole output, and the attempt
-/// directories stay after the run, but for one whose making or start failed as
-/// [`RunError::Io`] and [`RunError::Unavailable`] say: bounding and removing them are the
+/// `output.log` in the attempt directory; it keeps the whole output, up to the stop at its bound
+/// (below), behind one line of the runner's, which names the process that runs the command and its
+/// working directory, and the attempt directories stay after the run, but for one whose making or
+/// start failed as [`RunError::Io`] and [`RunError::Unavailable`] say: removing them is the
 /// caller's. The runner creates `output.log` last ahead of the start: where the start fails for
 /// want of a resource it removes the log, and where a command of at least one word does not
 /// start for any other cause, it writes there, as it can, one line of the program and the cause,
 /// with no argument, and returns [`RunError::Unstartable`], so a log that stands names an attempt
-/// whose command started or cannot start. The runner
+/// whose command started or cannot start, or one whose log could not go. The runner
 /// syncs none of the attempt's files or directories; making the evidence durable is the
 /// caller's as well, ahead of the return of the activity that reports it. The run
 /// passes where the process ends at status 0 and the evidence file holds text. The runner reads
@@ -191,6 +212,10 @@ impl std::error::Error for RunError {}
 /// [`RunError::Stopped`]: the command and each descendant that stayed in its group end there,
 /// once the signal reaches them, so a stopped run can leave its work in part. A descendant that
 /// left the group runs on. A command that ends in the moment of `limit` can read as stopped.
+/// While the command runs, the runner looks at the length of `output.log` every 100 ms; above
+/// 16,777,216 bytes it stops the command in the same way and returns [`RunError::Overran`]. The
+/// command can write past that bound until the next look, and one that ends by itself ahead of
+/// that look ends as its status says.
 /// A signal that the caller's own process group receives does not reach the command.
 ///
 /// The runner waits for the command process alone, and a command's work ends with it. Where the
@@ -224,7 +249,21 @@ pub fn run<S: AsRef<OsStr>>(
     instruction: &str,
     dir: &Path,
     limit: Duration,
+    modes: (u32, u32),
+) -> Result<PathBuf, RunError> {
+    run_numbered(command, instruction, dir, limit, modes, &mut None)
+}
+
+/// [`run`], which leaves in `stands` the number of its attempt where the attempt's directory
+/// stands behind it, and what `stands` held where the run left none: so over the makings of one
+/// caller's attempt it names the last whose directory stands.
+pub(crate) fn run_numbered<S: AsRef<OsStr>>(
+    command: &[S],
+    instruction: &str,
+    dir: &Path,
+    limit: Duration,
     (files, dirs): (u32, u32),
+    stands: &mut Option<u64>,
 ) -> Result<PathBuf, RunError> {
     let (program, words) = command.split_first().ok_or_else(|| {
         RunError::Unstartable(io::Error::new(
@@ -237,7 +276,8 @@ pub fn run<S: AsRef<OsStr>>(
     checked.map_err(|e| RunError::Io(io::Error::new(ErrorKind::PermissionDenied, e)))?;
     let made = DirBuilder::new().mode(dirs).recursive(true).create(&dir);
     made.map_err(RunError::Io)?;
-    let attempt = create_attempt(&dir, dirs).map_err(RunError::Io)?;
+    let (n, attempt) = create_attempt(&dir, dirs).map_err(RunError::Io)?;
+    let stood = stands.replace(n);
     let instruction_path = attempt.join(INSTRUCTION);
     let evidence = attempt.join(EVIDENCE);
     let output_path = attempt.join(OUTPUT);
@@ -245,26 +285,35 @@ pub fn run<S: AsRef<OsStr>>(
     // resource does below: no command started in it, and a caller may make the run again. The
     // runner removes the names it made alone, so an entry that stood at a name ahead of its
     // creation stays, and the directory with it.
-    let unmade = |made: &[&str], error| {
-        unmake(&attempt, made);
+    let mut unmade = |made: &[&str]| {
+        if unmake(&attempt, made) {
+            *stands = stood;
+        }
+    };
+    let mut refused = |made: &[&str], error| {
+        unmade(made);
         RunError::Io(error)
     };
     let mut new = File::options();
     new.write(true).create_new(true).mode(files);
     let mut written = new
         .open(&instruction_path)
-        .map_err(|error| unmade(&[], error))?;
+        .map_err(|error| refused(&[], error))?;
     written
         .write_all(instruction.as_bytes())
-        .map_err(|error| unmade(&[INSTRUCTION], error))?;
+        .map_err(|error| refused(&[INSTRUCTION], error))?;
     drop(written);
-    let output = OpenOptions::new()
+    let mut output = OpenOptions::new()
         .read(true)
         .append(true)
         .create_new(true)
         .mode(files)
         .open(&output_path)
-        .map_err(|error| unmade(&[INSTRUCTION], error))?;
+        .map_err(|error| refused(&[INSTRUCTION], error))?;
+    let own = own_line();
+    output
+        .write_all(own.as_bytes())
+        .map_err(|error| refused(&[INSTRUCTION, OUTPUT], error))?;
     let spawned = output.try_clone().and_then(|stdout| {
         Command::new(program)
             .args(words)
@@ -283,15 +332,20 @@ pub fn run<S: AsRef<OsStr>>(
         Err(error) => match unstarted(output, &output_path, program.as_ref(), error) {
             RunError::Unavailable(error) => {
                 // `unstarted` removed the output log.
-                unmake(&attempt, &[INSTRUCTION]);
+                unmade(&[INSTRUCTION]);
                 return Err(RunError::Unavailable(error));
             }
             error => return Err(error),
         },
     };
-    let (status, stopped) = wait_within(&mut child, limit).map_err(RunError::Lost)?;
-    if stopped == Ok(true) {
-        return Err(RunError::Stopped { limit });
+    let (status, stopped) = wait_within(&mut child, limit, &output).map_err(RunError::Lost)?;
+    match stopped {
+        Ok(Some(Stop::Limit)) => return Err(RunError::Stopped { limit }),
+        // A log-limit check can observe the limit after the leader has exited.
+        Ok(Some(Stop::Log)) if status.signal() == Some(Signal::KILL.as_raw()) => {
+            return Err(RunError::Overran { bound: LOG_BYTES })
+        }
+        Ok(_) | Err(_) => {}
     }
     let evidence_written = (stopped.is_ok() || !status.success()) && holds_text(&evidence);
     if status.success() && evidence_written {
@@ -301,17 +355,28 @@ pub fn run<S: AsRef<OsStr>>(
             status,
             evidence,
             evidence_written,
-            output: tail(&output),
+            output: tail(&output, &own),
             log: output_path,
             unkilled: stopped.err().map(io::Error::from),
         }))
     }
 }
 
+/// The first line of an attempt's `output.log`, the runner's own: the process that runs the
+/// command, which the worker is, and the working directory that the command starts in.
+fn own_line() -> String {
+    let line = format!(
+        "the runner: the worker's process {}, in the working directory {}",
+        std::process::id(),
+        working_directory()
+    );
+    shown(&line) + "\n"
+}
+
 /// The error of a start of `program` that failed with `error`, `output` being the attempt's
 /// output log at `path`. For want of a resource the log goes, so that nothing of the attempt
 /// reads as a start; for any other cause, and where the log cannot go, the log keeps one line
-/// with the program and the reason, and no argument.
+/// more, with the program and the reason, and no argument.
 fn unstarted(output: File, path: &Path, program: &OsStr, error: io::Error) -> RunError {
     // `EPERM` among them: glibc 2.34's `posix_spawn`, which the standard library starts the
     // command by, returns it where the kernel refused its `clone` with `EAGAIN` or `ENOMEM`, as
@@ -324,42 +389,68 @@ fn unstarted(output: File, path: &Path, program: &OsStr, error: io::Error) -> Ru
         Errno::NFILE,
         Errno::PERM,
     ];
-    if Errno::from_io_error(&error).is_some_and(|errno| wanting.contains(&errno))
-        && fs::remove_file(path).is_ok()
-    {
+    let wants = Errno::from_io_error(&error).is_some_and(|errno| wanting.contains(&errno));
+    if wants && fs::remove_file(path).is_ok() {
         return RunError::Unavailable(error);
     }
     let named = Path::new(program).display();
     let _ = writeln!(&output, "the runner did not start {named}: {error}");
+    if wants {
+        return RunError::Unavailable(error);
+    }
     RunError::Unstartable(error)
 }
 
+/// Why the timer of a run stopped its command.
+#[derive(Clone, Copy)]
+enum Stop {
+    Limit,
+    Log,
+}
+
 /// Waits for `child`, the leader of a process group of its own, to end, sends SIGKILL to what is
-/// left of its group and reads its status. Where it runs to `limit`, the timer sends SIGKILL to the
-/// group, and the second value is `Ok(true)` where the host took it; it is the error of a refused
-/// signal at the end.
+/// left of its group and reads its status. Where it runs to `limit`, or `log`, its output, holds
+/// more than `LOG_BYTES` at a look, the timer sends SIGKILL to the group, and the second value
+/// names that stop where the host took the signal; it is the error of a refused signal at the end.
 ///
 /// The main thread waits for the end with the child left unread, so where `run`'s caller leaves
 /// the child to this wait alone, the child's id names the child's group, and no later one, for
 /// as long as the timer or the main thread can signal the group: the status is read behind the
 /// timer's end and the signal at the child's end. Behind a look that found no child, neither
-/// signals; a signal that the timer sent earlier stands. The wait wakes at the child's end, and at
-/// no interval.
+/// signals; a signal that the timer sent earlier stands. The main thread wakes at the child's end,
+/// and the timer every `LOG_LOOK`.
 fn wait_within(
     child: &mut Child,
     limit: Duration,
-) -> io::Result<(ExitStatus, Result<bool, Errno>)> {
+    log: &File,
+) -> io::Result<(ExitStatus, Result<Option<Stop>, Errno>)> {
     let group = Pid::from_child(child);
+    let begun = Instant::now();
     let (ended, timer_wait) = mpsc::channel::<()>();
     let unwaitable = &Mutex::new(false);
     let waited = thread::scope(|scope| {
         let timer = thread::Builder::new().spawn_scoped(scope, move || {
-            let outlived = timer_wait.recv_timeout(limit) == Err(RecvTimeoutError::Timeout);
+            let stop = loop {
+                let look = LOG_LOOK.min(limit.saturating_sub(begun.elapsed()));
+                if timer_wait.recv_timeout(look) != Err(RecvTimeoutError::Timeout) {
+                    return Ok(None);
+                }
+                if begun.elapsed() >= limit {
+                    break Stop::Limit;
+                }
+                // The limit's kill waits behind this look, so it takes the length that the host
+                // holds and asks no server of a network file system for a newer one.
+                let unsynced = AtFlags::EMPTY_PATH | AtFlags::STATX_DONT_SYNC;
+                let entry = statx(log, "", unsynced, StatxFlags::SIZE);
+                if entry.is_ok_and(|entry| entry.stx_size > LOG_BYTES) {
+                    break Stop::Log;
+                }
+            };
             let unwaitable = unwaitable.lock().unwrap_or_else(PoisonError::into_inner);
-            if outlived && !*unwaitable {
-                return kill_process_group(group, Signal::KILL).map(|()| true);
+            if !*unwaitable {
+                kill_process_group(group, Signal::KILL)?;
             }
-            Ok(outlived)
+            Ok(Some(stop))
         });
         let timer = match timer {
             Ok(timer) => timer,
@@ -380,9 +471,12 @@ fn wait_within(
             // process.
             _ => kill_process_group(group, Signal::KILL),
         };
-        let stopped = timer.join().expect("the timer does not panic");
+        let stopped: Result<_, Errno> = timer.join().expect("the timer does not panic");
         exited?;
-        Ok(stopped?.then_some(true).ok_or(()).or(killed.and(Ok(false))))
+        Ok(match stopped? {
+            Some(stop) => Ok(Some(stop)),
+            None => killed.map(|()| None),
+        })
     });
     let status = child.wait();
     waited.and_then(|stopped| Ok((status?, stopped)))
@@ -404,15 +498,16 @@ fn exited_unread(pid: Pid) -> io::Result<()> {
 
 /// Removes `made`, the files of `attempt` that this run created and whose command did not start,
 /// and the directory where nothing else stands in it, by their names and with no handle, so that
-/// a want of handles leaves no more than it found where it can.
-fn unmake(attempt: &Path, made: &[&str]) {
+/// a want of handles leaves no more than it found where it can. Tells whether the directory went.
+fn unmake(attempt: &Path, made: &[&str]) -> bool {
     for name in made {
         let _ = fs::remove_file(attempt.join(name));
     }
-    let _ = fs::remove_dir(attempt);
+    fs::remove_dir(attempt).is_ok()
 }
 
-fn create_attempt(dir: &Path, mode: u32) -> io::Result<PathBuf> {
+/// Makes the next attempt's directory in `dir`, and returns its number with its path.
+fn create_attempt(dir: &Path, mode: u32) -> io::Result<(u64, PathBuf)> {
     let mut n = highest_attempt(dir)?;
     loop {
         n = n.checked_add(1).ok_or_else(|| {
@@ -420,7 +515,7 @@ fn create_attempt(dir: &Path, mode: u32) -> io::Result<PathBuf> {
         })?;
         let attempt = dir.join(format!("{ATTEMPT}{n}"));
         match DirBuilder::new().mode(mode).create(&attempt) {
-            Ok(()) => return Ok(attempt),
+            Ok(()) => return Ok((n, attempt)),
             Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error),
         }
@@ -532,12 +627,17 @@ fn default_ignorable(c: char) -> bool {
         .any(|&(low, high)| (low..=high).contains(&u32::from(c)))
 }
 
-fn tail(file: &File) -> String {
+/// The last lines of the command's output in the log `file`, which `own`, the runner's line,
+/// begins unless the command truncated the log, as a shell's `>/dev/stderr` does.
+fn tail(file: &File, own: &str) -> String {
     let mut bytes = Vec::new();
     let read = file.metadata().and_then(|entry| {
-        let start = entry.len().saturating_sub(OUTPUT_BYTES);
-        bytes.resize((entry.len() - start) as usize, 0);
-        std::os::unix::fs::FileExt::read_exact_at(file, &mut bytes, start)
+        let mut first = vec![0; own.len()];
+        let stands = file.read_exact_at(&mut first, 0).is_ok() && first == own.as_bytes();
+        let own = if stands { own.len() as u64 } else { 0 };
+        let start = entry.len().saturating_sub(OUTPUT_BYTES).max(own);
+        bytes.resize(entry.len().saturating_sub(start) as usize, 0);
+        file.read_exact_at(&mut bytes, start)
     });
     if read.is_err() {
         return String::new();

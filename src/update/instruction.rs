@@ -1,5 +1,7 @@
 //! The instructions rendered from a request: the holder's assignment, and the applier's and the
-//! verifier's, Markdown with one list whose items give the request, the target and the change.
+//! verifier's, Markdown with one list whose items give the request, and the change where it is
+//! asked for; an applier's and a verifier's give the target as well, and an assignment's the
+//! authority version and the result.
 
 use super::request::Request;
 
@@ -18,7 +20,7 @@ pub(crate) fn stated_authority(text: &str) -> Option<u64> {
 /// paths render two texts, and the command that answers in that name under that version.
 pub fn assignment_instruction(request: &Request, name: &str, version: u64) -> String {
     format!(
-        "# Assignment\n\nYou own the dashboard update of request {id}. Answer once you take the \
+        "# Assignment\n\nYou own the update of request {id}. Answer once you take the \
          duty; the update goes on behind your answer.\n\n- request: {id}\n- change: {change}\n\
          - authority: {version}\n- result: {result}\n\nThe answer:\n\n    factory-runtime answer \
          --request {id} --as {name} --authority {version}\n",
@@ -33,7 +35,7 @@ pub fn assignment_instruction(request: &Request, name: &str, version: u64) -> St
 /// `- change: <change>`, `- authority: <n>`, in that order, each value written verbatim from the
 /// request. A command reads each value as the text after its prefix.
 pub fn applier_instruction(request: &Request, version: u64) -> String {
-    let opening = "# Apply the change\n\nApply the change to the dashboard target once. Your own \
+    let opening = "# Apply the change\n\nApply the change to the target once. Your own \
          look for the change's line, where you make one, is a look at the side of the target you \
          write to. Write as evidence what you changed, or that the target held the change \
          already.";
@@ -57,15 +59,18 @@ pub fn install_instruction(request: &Request, version: u64) -> String {
 pub fn verifier_instruction(request: &Request) -> String {
     render(
         request,
-        "# Verify the change\n\nRead the dashboard target yourself and check that it holds the \
-         change once. Write as evidence the line you read, and end above status 0 where the \
+        "# Verify the change\n\nRead the target yourself and check that it holds the change \
+         once. Write as evidence the line you read, and end above status 0 where the \
          check fails. State in the evidence the target's revision as a list item that begins \
          `- revision: `, only where your read gave one, and whether the target holds the change \
          as a list item: `- found: present` where the check passes, or `- found: absent` only \
          on a read that would show a change which an applier of this request handed to the \
-         target, where a complete read of the target finds no line that ends with \
-         `(request <id>)`, the request's id in it; over a side of the target that can lag behind \
-         an applier's write, a read that does not show the line states no finding and ends \
+         target, where a complete read of the target finds the change of this request \
+         nowhere: in a target that marks a change's line as the example's does, no line that \
+         ends with `(request <id>)`, the request's id in it; where the target's applier marks \
+         nothing that your read can find, state no finding and end above status 0; over a side of \
+         the target that can lag behind an applier's write, a read that does not show the \
+         line states no finding and ends \
          above status 0, and passes once it shows the line; for every other reading state no \
          finding, and end above status 0. \
          Behind an application that ended `failed` or `unknown`, and in the update's close, a \

@@ -3,12 +3,14 @@
 //!
 //! The engine ends an update whose history passes a bound of bytes or of events, with no reply,
 //! and it takes a bound of updates. No activity's input carries the request's text, so the count
-//! here is one for every request; the validator of `transfer`
+//! here is one for every request but one whose duty tells the allocation, which writes its summary
+//! with each tell; the validator of `transfer`
 //! refuses a move at it, by value and with no event. The refusal stands in the validator alone,
 //! which runs on no replay: a history that holds more moves replays, and the record's own step
 //! takes a move beyond the count.
 
-use crate::update::record::Record;
+use crate::update::record::{Record, ATTEMPTS};
+use crate::update::Stage;
 
 /// The bytes at which the pinned server ends a history, its key `limit.historySize.error`.
 const HISTORY_BYTES: usize = 52_428_800;
@@ -25,30 +27,50 @@ const INPUT: usize = 2_048;
 /// and the events of the two with their tasks and the transfer's own.
 const MOVE_INPUTS: usize = 2;
 const MOVE_EVENTS: usize = 20;
-/// Working values: what stays free behind the last move, for the further installs, the
-/// applications, the reads, the close and the reply that the update can still open, and for the
-/// answers it takes and the request's own text.
-const REST_INPUTS: usize = 20;
+/// What stays free behind the last move. The inputs are those of the record's longest course:
+/// the last move's install and the handoff's, each with its tries and its laying; under each of
+/// the two versions the reads behind an application that the move left unknown; the applications
+/// of the last version with the reads behind each; the close's install and read and the reply;
+/// and the start's, the resolution's and the first laying's, which no move counts, less the one
+/// by which the last move stands below the count. The bytes, for the answers that the update
+/// takes and the request's own text, which the start's input alone holds, and the events are
+/// working values.
+const REST_INPUTS: usize =
+    2 * (ATTEMPTS + 1) + 2 * ATTEMPTS + ATTEMPTS * (1 + ATTEMPTS) + 3 + 3 - 1;
 const REST_BYTES: usize = 1_048_576;
 const REST_EVENTS: usize = 1_000;
+/// Working values: what a duty that tells the allocation writes beside, at most three tells a
+/// move, at the move and at the ends of its install and of its laying, each its summary with
+/// [`BESIDE_TELL`] bytes and five events, the signal, its outcome and the task that brings; and
+/// for each input of the reserve half of a move's tells.
+const MOVE_TELLS: usize = 3;
+const TELL_EVENTS: usize = 5;
+const BESIDE_TELL: usize = 1_024;
 
 /// The moves that a history holds beside the reserve, by its bounds of bytes and of events. An
 /// application and the read behind it, two inputs as a move's are, open 16 events with the answer
 /// ahead of them and their tasks, fewer than a move's, so where they count as a move the term of
-/// the events holds for them too.
-const HELD: usize = least(
-    (HISTORY_BYTES - REST_BYTES - REST_INPUTS * INPUT) / (MOVE_INPUTS * INPUT),
-    (HISTORY_EVENTS - REST_EVENTS) / MOVE_EVENTS,
-);
-/// The count of moves that a duty has: the least of the engine's bound of updates and of what its
-/// bounds of bytes and of events hold.
-pub const MOVES: usize = least(UPDATES, HELD);
+/// the events holds for them too. A duty that tells writes `told` bytes with each of its tells.
+fn held(told: Option<usize>) -> usize {
+    let tells = MOVE_TELLS * told.unwrap_or(0);
+    let rest = REST_INPUTS * INPUT + REST_INPUTS * tells / MOVE_INPUTS;
+    let bytes = (HISTORY_BYTES - REST_BYTES).saturating_sub(rest);
+    let events = HISTORY_EVENTS - REST_EVENTS;
+    let each = MOVE_EVENTS + told.map_or(0, |_| MOVE_TELLS * TELL_EVENTS);
+    (bytes / (MOVE_INPUTS * INPUT + tells)).min(events / each)
+}
 
-const fn least(a: usize, b: usize) -> usize {
-    if a < b {
-        a
-    } else {
-        b
+/// The door of `transfer`, its validator's whole judgement: refuses a transfer to `to` that
+/// expects `expect` as `record` refuses it, except one that expects the version a due handoff
+/// would take, and of the rest each one that [`room`] refuses, that exception's among them. So a
+/// caller with a stale version reads the version, also at the count.
+pub fn door(record: &Record, to: &str, expect: u64) -> Result<(), String> {
+    // A handoff that may be due at this task's time, which the validator cannot read, can
+    // still make the expected version stand; the handler judges such a transfer.
+    let behind_handoff = record.handoff_due() && expect == record.version() + 1;
+    match record.refusal(to, expect) {
+        Some(refused) if !behind_handoff => Err(refused),
+        _ => room(record),
     }
 }
 
@@ -58,18 +80,22 @@ const fn least(a: usize, b: usize) -> usize {
 /// the history holds: a holder that answers ahead of each move opens an application and a read
 /// beside each install. The refusal names the limit that refused it, the cap of updates where both
 /// did, with what the record opened, the version the duty stays at, what still moves it and what
-/// remains, and asks for no repeat. The command escapes an apostrophe, so its words hold none.
+/// remains, the answer, the stage it opened or the request's deadline alone, and asks for no repeat.
+/// The command escapes an apostrophe, so its words hold none.
 pub fn room(record: &Record) -> Result<(), String> {
+    let told = || serde_json::to_string(&record.summary(0)).expect("a summary encodes");
+    let told = (record.request().tells()).then(|| told().len() + BESIDE_TELL);
+    let held = held(told);
     let [installs, applications, reads] = record.opened_actions();
     let inputs = MOVE_INPUTS * installs + applications + reads;
-    if installs < UPDATES && inputs < MOVE_INPUTS * HELD {
+    if installs < UPDATES && inputs < MOVE_INPUTS * held {
         return Ok(());
     }
     let limit = if installs >= UPDATES {
         format!("a duty has {UPDATES} moves, the updates that the engine takes of it")
     } else {
         format!(
-            "a history holds {HELD} moves with room for the reply, two applications or reads \
+            "a history holds {held} moves with room for the reply, two applications or reads \
              counted as one, inside the bounds of the engine, {HISTORY_BYTES} bytes and \
              {HISTORY_EVENTS} events"
         )
@@ -78,12 +104,20 @@ pub fn room(record: &Record) -> Result<(), String> {
         true => "the deadline of the duty alone still moves it, to the successor",
         false => "no deadline moves it on",
     };
+    let remains = match record.stage() {
+        Some(stage @ (Stage::Application | Stage::Verification)) => {
+            format!("the {} that is open", stage.name())
+        }
+        _ => format!("the answer of {}", record.holder().unwrap_or_default()),
+    };
+    let remains = match record.install_spent() {
+        true => "the deadline of the request alone, as the install of that version failed".into(),
+        false => format!("{remains} or the deadline of the request"),
+    };
     Err(format!(
         "no further move: {limit}, and the record opened {installs} installs, {applications} \
          applications and {reads} reads; \
-         the duty stays at version {}, {onward}, and what remains is the answer of {} or the \
-         deadline of the request",
+         the duty stays at version {}, {onward}, and what remains is {remains}",
         record.version(),
-        record.holder().unwrap_or_default(),
     ))
 }

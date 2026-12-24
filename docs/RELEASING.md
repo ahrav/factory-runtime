@@ -37,7 +37,8 @@ counts in the form below, and the cases by name that the kind rests on; `Run it 
 command from an
 anonymous clone at that commit on the README's prerequisites, and what a reader compares; and
 `What this record does not show`. It holds no output as it was printed, no name of a host, an
-account or a session, no path under a home or a temporary directory, and no measured figure. The
+account or a session, no path under a home or a temporary directory, and no measured figure. It
+holds no NUL byte, since the reader's check reads a record through the shell, which drops one. The
 table beside the records, `records.tsv`, has the columns that `docs/ADOPTION.md` states, and a
 row's kind is one of the five kinds whose records this repository writes, each with the name of
 its record: local checks, `checks.md`; recovery, `recovery.md`; rollback, `rollback.md`; budgets,
@@ -52,14 +53,35 @@ author and the second party read each record for any other path of the run's hos
 A row's `platform` is the two words that `uname -s` and `uname -m` print on the run's host, one
 space between: `Linux aarch64` for Linux on arm64 and `Linux x86_64` for Linux on amd64, as the
 README, the notes and `docs/VERSIONS.md` name the two platforms. Under `Commands` every record
-gives the commands of its run in one table, whose first line is `| Command | Status | Counts |`
-and second `|---|---|---|`, then a row a command of three cells: the command; its status as a
-bare number; and its counts, summed over cargo's lines `test result:` of each step, on one line
-in one order, groups `<what>: <n> passed, <n> failed`, with `, <n> ignored` where the step counts
+gives the commands of its run in one table, in no fenced block, whose first line is
+`| Command | Status | Counts |` and second `|---|---|---|`, then a row a command of three cells:
+the command; its status as a bare number; and its counts, summed over cargo's lines
+`test result:` of each step, on one line in one order, groups `<what>: <n> passed, <n> failed`,
+with `, <n> ignored` where the step counts
 ignored tests, between `; `, or empty for a command that counts none. A status that is not of
 this run, as of a restated record or of a case's subject, stands outside that table, which ends
 at a blank line or the section's end, and no other line of the section begins with `|`. A record
 of a run that failed is a true record, and a reader takes it as the kind's failure.
+
+A reader sums the counts of one run from that run's own log, the standard output and the standard
+error kept together, in the form of a row's cell, by:
+
+    awk 'BEGIN { s = 0 } /^check.sh: the ignored tests on/ { s = 1 }
+        /^check.sh: the outage.s case alone on the stack/ { s = 2 }
+        /test result:/ { p[s] += $4; f[s] += $6; i[s] += $8 }
+        END { printf "plain tests: %d passed, %d failed, %d ignored", p[0], f[0], i[0]
+            if (s) printf "; stack cases: %d passed, %d failed", p[1], f[1]
+            if (s == 2) printf "; the outage\047s case alone: %d passed, %d failed", p[2], f[2]
+            print "" }' <log>
+
+Its one line is the cell of a run that passed as the record's did: with that line in the place of
+`<line>`, `grep -F "| <line> |" <record>` prints each row of the record that states those counts,
+which the reader holds to the row of the command it ran, and ends above status 0 where none does.
+
+A reader's run again shows the kind where the lines of the cases that the record names end in
+`ok`. A run that ends above status 0 ahead of those lines, or by another case, shows nothing of
+the kind: the reader reads which case failed, and runs the command again. A run in which a named
+case fails is the kind's failure for that reader.
 
 ## The status
 
@@ -85,15 +107,39 @@ release is a new release, and what repairs a withdrawn record is a new record in
 none does, as at a tag's tree. A reader's check reads `missing` where any row has not five filled
 cells, a version of digits and dots, a full commit id, a subject of this list with a state that it
 takes, and for a kind a row of its release at its commit: a withdrawal misspelled there would name
-no record. That a withdrawn row stays is the maintainers' rule for their own acts, which no test
-holds. No two releases have one commit, so two rows of `release` that name one break the form too.
+no record. A withdrawn row stays by the maintainers' act: each change of the table runs the command
+of "The withdrawal" ahead of its landing, and `cargo test --locked --test status_check` holds that
+command; a read of one view cannot see a row that came back. No two releases have one commit, so
+two rows of `release` that name one break the form too.
 
 `current` says that the project has not withdrawn the release. It names no day until which that
-stands, and how old a release's evidence may be is the reader's to judge.
+stands, and how old a release's evidence may be is the reader's to judge. A reader that holds
+evidence to an age takes the two instants of a kind's window in seconds, at the top of a full clone,
+with the commit that the check printed as `view:`, and the commit and the record that the kind's
+row of `records.tsv` names there:
+
+    git --no-replace-objects log -1 --format=%ct <the row's commit>
+    git --no-replace-objects log -1 --first-parent --format=%ct <the view> -- \
+        release/evidence/v<version>/<record>
+
+By the dates that the two commits state, the first is the instant its run is no older than, and the
+second the one it is no younger than; where the landing is dated ahead of the commit, they bound no
+run. A later change of the record's words moves the second and never the first, so an age is held
+to the first.
 
 **The withdrawal.** A change on `main` that does nothing else sets the release's row to
 `withdrawn`, or adds a kind's row, with the issue that holds the reason. The tag stays where it
-is, and the release's text on the review host names the issue.
+is, and the release's text on the review host names the issue. Ahead of the landing of each change
+of the table, this one or a release's row, this command runs at the change's head:
+
+    test "$(git remote get-url origin)" = https://github.com/ahrav/factory-runtime &&
+        git fetch origin +refs/heads/main:refs/remotes/origin/main && sh release/withdrawals.sh
+
+Its first `test` is the tag's, of "Behind the landing", step 2, which says how an `origin` spelled
+otherwise is set. It prints each row that `main` as fetched reads `withdrawn` and that the head's
+table does not hold byte for byte, as where a merge brought the row back to `current`, and ends at
+status 0 only where it compared the two and there is none. Where it prints one, the change takes
+`main` in with that row as `main` holds it and the command runs again, as where `main` moved since.
 
 **A withdrawal's day.** The table types no day. The check prints the table's landing, the commit
 on `main`'s first-parent line that last changed the table, with its committer's date: a row that
@@ -104,15 +150,34 @@ landing; a row's own day stands in the table's history and in its issue.
 
     sh release/status.sh [--ref <ref>] [--platform '<kernel> <arch>'] <version> <commit> [<kind>]...
 
-where `<version>` and `<commit>` are the reader's pin and each `<kind>` is a kind of evidence that
-its use rests on. It needs `sh`, `git`, `awk` and `sed`. It reads the clone's annotated tag and,
-at one view, the commit at `refs/remotes/origin/main` or at `--ref`, the table, the release's
-`records.tsv` and the records it names, and it reads no working tree and no clock. `--platform` is
-the reader's target, spelled as "The records" gives a row's `platform`, and is compared byte for
-byte with the `platform` of the row of each kind asked for;
-with no kind it is compared with nothing. The check reads the repository that git names for the
-reader's directory, as the reader's git is configured, and takes no replacement object. A full ref
-name, one that begins with `refs/`, is read exactly, and a short one by git's rules.
+where `<version>` and `<commit>` are the reader's pin and each `<kind>` is one of the five kinds
+whose records this repository writes, of those its use rests on. The script stands in `main`'s
+tree: in a checkout of a pin whose tree holds none, as that of v0.1.0, a reader takes its copy with
+
+    copy=$(mktemp) && git show refs/remotes/origin/main:release/status.sh >"$copy" &&
+        sh "$copy" <version> <commit> [<kind>]...
+
+which writes over no file of the reader's and runs nothing where the copy fails, since `sh` ends
+an empty file at status 0; its own read of the copy comes ahead of the `sh`. The check takes the
+five kinds alone: a factory holds the
+kinds that it supplies to its own records, a kind left out of the call is not met by that, and
+any other word, `target compatibility` among them, of which this repository writes no record yet,
+ends the call at status 2. It needs `sh`, `git`, `awk` and `sed`. It reads the clone's annotated
+tag and, at one view, the commit at `refs/remotes/origin/main` or at `--ref`, the table, the
+release's `records.tsv` and the records of the kinds asked for, and it reads no working tree and
+no clock. `--platform` is the reader's target, spelled as "The records" gives a row's `platform`,
+and is compared byte for byte with the `platform` of the row of each kind asked for; with no kind
+it is compared with no record, and a line `platform:` says so. The check reads the repository that
+git names for the reader's directory, as the reader's git is configured, and takes no replacement
+object. A full ref name, one that begins with `refs/`, is read exactly, and a short one as the
+remote-tracking branch of that name alone, `origin/main` as `refs/remotes/origin/main`. No check
+runs in a clone that git calls shallow, also where the fetched history is the whole
+history: a shallow clone's history ends at the commits that were fetched, and the commit at that
+end would read as each file's landing. The check ends at status 2, and
+`git fetch --unshallow` makes the clone full. Git older than 2.15 does not say whether a clone is
+shallow, and the check ends at status 2 there as well. So it does where the clone's grafts file, the
+one that `git rev-parse --git-path info/grafts` names, holds a line: a graft gives a commit other
+parents, and a landing would be read along them.
 The check prints, each instant as the committer's date
 in UTC with the committer:
 
@@ -120,11 +185,16 @@ in UTC with the committer:
 - `status:`, where the release's row reads `current`: the row's issues, where it has any, and the
   table's landing;
 - a line for each kind asked for: its record's path and platform, and the window of the record's
-  run, no older than the commit its row names and no younger than the record's landing;
-- `fault: <word>: <what was read>` for each fault, where the word is `missing`, `withdrawn` or
-  `mismatched`;
+  run, no older than the commit its row names and no younger than the record's landing, or, where
+  the landing is dated ahead of that commit, that the two dates bound no run;
+- `platform:`, where a target is given and no kind: that it is compared with no record;
+- `fault: <word>: <what was read>` for each fault, where the word is `missing`, `withdrawn`,
+  `mismatched` or `failed`;
 - `result:` last: `current` at status 0, or each fault's word once at status 1. At status 2 no
   check ran, and one line on the standard error says why.
+
+The instants are the dates that the commits themselves state, and they bound nothing where a
+committer's clock was wrong or a date was set by hand; no status rests on one.
 
 A record counts as made at the pinned commit where its commit is that one, or where it is an
 ancestor of it and the two trees differ by files under `release/evidence/v<version>/` alone, as
@@ -132,12 +202,18 @@ step 6 of "The cut" lays the records of a release after v0.1.0. A record of v0.1
 commit of `main` reads `mismatched`, and its own words say at which commit it was made; a release
 cut by step 6 has each of its records at its commit in this sense.
 
+A record reads `failed` where a row of its table under `Commands` states a status other than a
+bare number whose value is 0, as `0` or `00`, with one fault for each such row that names the
+command and prints the status as it stands. A row inside a fenced block reads as any other. A
+record with no such table states no status to the check.
+
 The check grants no use and changes nothing, and nothing that builds the runtime runs it or reads
 the table. `cargo test --locked --test status_check` holds its status and its last line for each
 fault, on repositories that the test makes. A reader runs a copy of the script that it has read,
 since the copy at `main`'s head changes with a landing.
 
-**What the check does not decide:** whether a record is true, whether the clone is fresh, whether
+**What the check does not decide:** whether a record is true, a status that stands outside a
+record's table, a line that a record reads as over its budget, whether the clone is fresh, whether
 a committer's name and date are honest, and any use. A reader trusts the review host's refs and
 its own record of its pin, since nothing is signed by the project: the tag's object carries no
 signature, and a merge made on the review host carries that host's own signature and date, which
@@ -147,7 +223,10 @@ is no word of the project.
 
 - The package's version, in `Cargo.toml`, names a release: `<version>`, such as `0.1.0`, the tag
   `v<version>` and the notes `release/notes/v<version>.md`. It is also the build id that a worker
-  registers, so each release changes that id.
+  registers, so each release changes that id: the version alone, or `<version>+<commit>` where the
+  build's environment held the commit in `FACTORY_RUNTIME_COMMIT`. The program reads that variable
+  at compile time, and no build calls Git: whoever builds sets it. `factory-runtime --version` and
+  the worker's line at its start name the same.
 - The contract's version names what the request and result files hold: their `version`, 0,
   which `docs/contract/v0.md` states.
 
@@ -266,6 +345,7 @@ tag and no release.
 
        git clone https://github.com/ahrav/factory-runtime <dir> && cd <dir> &&
            git checkout --detach <commit> && export CARGO_TARGET_DIR="$(mktemp -d)" &&
+           export FACTORY_RUNTIME_COMMIT="$(git rev-parse --verify HEAD)" &&
            export RUSTFLAGS="--remap-path-prefix=$PWD=/factory-runtime --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=$CARGO_TARGET_DIR=/factory-runtime/target" &&
            export CFLAGS="-ffile-prefix-map=$PWD=/factory-runtime -ffile-prefix-map=${CARGO_HOME:-$HOME/.cargo}=/cargo -ffile-prefix-map=$CARGO_TARGET_DIR=/factory-runtime/target" &&
            cargo build --locked && ./check.sh &&
@@ -275,6 +355,11 @@ tag and no release.
    The line needs `objcopy` of GNU binutils, and a path of the clone, of the cargo home and of the
    target directory with no white space, since Cargo splits `RUSTFLAGS` and the C build splits
    `CFLAGS` at it.
+
+   The variable `FACTORY_RUNTIME_COMMIT` gives the build the release's commit, by its full id, so
+   the release's sum is of a build that names it: `cargo build` and the builds of `./check.sh` in
+   the same target directory read the one value, and a build with another value or with none has
+   another sum.
 
    The binary holds the paths of its tree, of the cargo home and of the target directory, and
    `mktemp -d` names the third anew at every run: `RUSTFLAGS` maps the three to fixed names for
@@ -359,7 +444,8 @@ tag and no release.
 5. **The status.** The change on `main` that brings `docs/ADOPTION.md` to the new release's
    records also adds the release's row to `release/status.tsv`, as "The status" has it: the
    version, the commit the tag names, `release`, `current`, and the issues that state a limit of
-   the release or `-`. It also brings the issues of each other current row to what stands then.
+   the release or `-`. It also brings the issues of each other current row to what stands then, and
+   it runs the command of "The withdrawal" at its head ahead of its landing.
    The cut never adds a row, since its tree stands ahead of the tag that a row states; until the
    row stands on `main`, a reader's check reads the release as missing.
 

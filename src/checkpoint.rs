@@ -13,7 +13,7 @@ use std::fmt::Display;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -21,7 +21,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use crate::update::record::{self, shown, Event, Open, Record};
-use crate::update::{refuse, rfc3339, sync, Durable, Fields, FormatError, VERSION};
+use crate::update::{refuse, rfc3339, sync, Durable, Fields, FormatError, Request, VERSION};
 
 /// The size of the pieces in which [`sha256`] reads.
 const PIECE: usize = 64 * 1024;
@@ -256,19 +256,22 @@ pub fn check(dir: &Path) -> Result<Record, String> {
 
 /// The lines that `next` prints for the checkpoint at `dir` at the moment that `at` gives (the
 /// parent's D6). It checks the set by [`check`] and refuses a record outside a safe pause by
-/// [`record::safe_pause`]; only then does it read `at`, so a deadline that falls due during the
-/// check counts, and it refuses a moment ahead of [`Record::last_moment`], naming both. It
-/// takes each deadline that is due at `at` by the transition
-/// function, the request's first, as a driver takes a timer whose due moment its task's time has
-/// reached. Then it states the first item the record keeps open that is no timer: `answer` with
-/// the holder's name and the authority version, `lay` with the name, the instruction's file and
+/// [`record::safe_pause`], with the way on, since no moment changes that refusal; only then does
+/// it read `at`, so a deadline that falls due during the check counts, and it refuses a moment
+/// ahead of [`Record::last_moment`], naming both. It takes each deadline that is due at `at` by the
+/// transition function, the request's first, as a driver takes a timer whose due moment its task's
+/// time has reached. Then it states the first item the record keeps open that is no timer:
+/// `answer` with the holder's name and the authority version, `lay` with the name, the
+/// instruction's file and
 /// the authority version it is laid under, `install` with the holder, the install's directory and
 /// the version a due handoff took (issue 29),
 /// or `reply` with the result's path and the failed stage; `moving` with the failed installs and
 /// what moves the duty on, where an open duty keeps nothing but timers open; and `none` with how
 /// the duty ended and the result's path where nothing stays open. `none`
-/// speaks of the read-out: where the reply spent its attempts,
-/// the read-out holds no result, and the line says so and nothing of the disk. The line
+/// speaks of the read-out: where the reply ended with no result,
+/// the read-out holds none, and the line says so, with no cause and nothing of the disk. Where the
+/// duty failed with its effect unread, the line says so and that the target is read ahead of any
+/// further request. The line
 /// `revision:` gives the target's revision, or that none was read, and one line `open:` follows
 /// for each item the record keeps open, in the order of [`record::open`]. The record's texts in
 /// these lines show each control character escaped, so a revision or a path opens no line.
@@ -281,7 +284,12 @@ pub fn next(
 ) -> Result<String, String> {
     let refused = |problem: String| fault(&dir.join("record.json"), problem);
     let mut record = check(dir)?;
-    record::safe_pause(&record).map_err(refused)?;
+    record::safe_pause(&record).map_err(|problem| {
+        refused(format!(
+            "{problem}; no --at changes this, and the way on is a new record from the installation \
+             once the open item has ended"
+        ))
+    })?;
     let way = ": give --at a moment at or behind it, or set the clock";
     let (whose, way) = at.map_or(("this host's clock", way), |_| ("--at", ""));
     let at = at.unwrap_or_else(clock);
@@ -310,6 +318,13 @@ pub fn next(
     let ended = match record.result() {
         Some(Err((stage, _))) => format!("failed at {}", stage.name()),
         _ => "completed".to_owned(),
+    };
+    let unread = match record.result() {
+        Some(Err((_, Some(record::Stated::Unread)))) => {
+            "; the effect is unread, which says nothing of the target: read the target ahead of \
+             any further request"
+        }
+        _ => "",
     };
     let action = match open.iter().find(|item| !matches!(item, Open::Timer { .. })) {
         Some(item @ (Open::Answer | Open::Lay { .. })) => {
@@ -340,10 +355,10 @@ pub fn next(
         // An open duty that keeps nothing but its timers open moves to a version whose installs
         // spent their attempts, and `none` would read as closed.
         None if record.stage().is_some() => record.stalled(),
-        None if record.replied() == Some(true) => format!("none {ended} {result}"),
+        None if record.replied() == Some(true) => format!("none {ended} {result}{unread}"),
         None => format!(
-            "none {ended} {result}; the reply spent its attempts, and the record holds no \
-             result"
+            "none {ended} {result}; the record holds no result, since the reply ended without \
+             one{unread}"
         ),
     };
     let revision = shown(record.target_revision().unwrap_or("none read"));
@@ -412,31 +427,90 @@ pub fn staging(to: &Path) -> Result<PathBuf, String> {
     let nanoseconds = moment.map_or(0, |since| since.as_nanos());
     let count = EXPORTS.fetch_add(1, Ordering::Relaxed);
     let suffix = format!(".export-{}-{nanoseconds}-{count}", std::process::id());
-    let cut = name.len().min(255 - 1 - suffix.len());
     let mut staged = OsString::from(".");
-    staged.push(OsStr::from_bytes(&name.as_bytes()[..cut]));
+    staged.push(cut(name, 255 - 1 - suffix.len()));
     staged.push(suffix);
     Ok(to.with_file_name(staged))
 }
 
+/// The first bytes of `name`, `room` at most; of a UTF-8 name whole characters alone.
+pub fn cut(name: &OsStr, room: usize) -> &OsStr {
+    let text = name.to_str();
+    let end = text.map_or(name.len().min(room), |t| t.floor_char_boundary(room));
+    OsStr::from_bytes(&name.as_bytes()[..end])
+}
+
 /// `to` resolved against the working directory once, at an export's start, so every later path
-/// is derived from one place; an absolute `to` stays, and the spelling is kept (second round, C15).
+/// is derived from one place; an absolute `to` stays and asks for no working directory, and the
+/// spelling is kept (second round, C15).
 pub fn resolved(to: &Path) -> Result<PathBuf, String> {
+    if to.is_absolute() {
+        return Ok(to.to_owned());
+    }
     let here = std::env::current_dir().map_err(|e| format!("the working directory: {e}"))?;
     Ok(here.join(to))
 }
 
+/// The absolute `path` below its parent as that one resolves now, its last name joined as given and
+/// not resolved; `path` itself where no parent `stood`, for [`apart`] alone, which refuses it.
+fn bound(path: &Path, stood: bool) -> Result<PathBuf, String> {
+    let above = path.parent().unwrap_or(path);
+    match above.canonicalize() {
+        Ok(dir) => Ok(dir.join(path.file_name().unwrap_or("..".as_ref()))),
+        Err(_) if !stood => Ok(path.to_owned()),
+        Err(e) => Err(fault(above, format!("it does not resolve to a path: {e}"))),
+    }
+}
+
+/// Refuses a `path` that the duty of `request` needs: its result, by [`Request::is_result`], and a
+/// place in a tree that the runtime writes beside it, by [`Request::in_trees`], as `record --out`
+/// refuses them; so it does where either cannot tell, and names the directory above `path` where
+/// neither can since that one did not stand at the export's entry, by `stood`. It
+/// compares `at`, the path as [`bound`] there, and its lines show `path`.
+fn apart(request: &Request, at: &Path, path: &Path, stood: bool) -> Result<(), String> {
+    let id = request.id();
+    let absent = "no directory stood there at the export's entry, and the export creates none";
+    let needed = |place: &str| {
+        let way = "no set was written; choose another directory";
+        Err(fault(path, format!("it {place} of request {id}; {way}")))
+    };
+    match (request.is_result(at)).and_then(|result| Ok((result, request.in_trees(at)?))) {
+        Ok((false, false)) if stood => Ok(()),
+        Ok((false, false)) => Err(fault(path.parent().unwrap_or(path), absent)),
+        Ok((true, _)) => needed("is the result"),
+        Ok(_) => needed("lies in a directory the runtime writes beside the result"),
+        Err(e) => Err(match path.parent() {
+            Some(above) if !stood => fault(above, absent),
+            _ => fault(
+                path,
+                format!(
+                    "not compared with the paths the runtime writes for request {id}: {e}; no \
+                     set was written"
+                ),
+            ),
+        }),
+    }
+}
+
 /// Writes the checkpoint of the record that `read` gives at `to` (the parent's D5), in this
-/// order. It refuses a `to` that stands, whatever it is, and leaves it as it is. It takes the
-/// record by `read`, reads it in, and refuses it outside a safe pause by
-/// [`record::safe_pause`], with the open item or entry named. It creates `staging`, and fails
-/// where that name stands, or names the directory above `to` where that one does not stand;
+/// order. It binds the parents of `to` and `staging` once, at its entry, as they resolve then, each
+/// last name joined as given: no callback that enters another directory or changes a link moves a
+/// later step. It does not hold against a directory, or a name in it, being renamed or replaced
+/// between two steps. It refuses a `staging` that is no other name beside `to`, and a `to` that
+/// stands, whatever it
+/// is, and leaves it as it is. It takes the record by `read`, reads it in, and refuses it outside a
+/// safe pause by [`record::safe_pause`], with the open item or entry named, and a `to` or a
+/// `staging` that is the request's result or lies in a tree the runtime writes beside it. It
+/// creates `staging`, and fails where that name stands;
 /// there it writes `record.json` with the read-out's bytes and, under
 /// `files/`, a copy of each file of [`Record::files`], named by its place in that list from 1, a
 /// hyphen and the path's file name; then the manifest. It checks the set by [`check`], takes the
-/// record a second time, and refuses where the two read-outs differ byte for byte. Then it
-/// renames `staging` to `to`. Each copy takes its file's access bits and group by [`carry`].
-/// A copy whose bits, read back from it ahead of its first byte, are wider than those is refused.
+/// record a second time, and refuses where the two read-outs differ byte for byte, with the first
+/// place where they do. Then it
+/// renames `staging` to `to`. The two directories, `record.json` and the manifest are created at
+/// the modes that the request file lends in the directory above `to`, by `Request::modes_in`.
+/// Each copy takes its file's access bits and group by [`carry`].
+/// An entry whose bits, read back ahead of its content, are wider than those is refused.
 ///
 /// Each file is synced as it is written, `files/` and `staging` ahead of the manifest, `staging`
 /// again ahead of the rename, and the directory of `to`, opened ahead of the rename, behind it.
@@ -451,7 +525,15 @@ pub async fn export(
     mut read: impl AsyncFnMut() -> Result<String, String>,
     mut stop: impl FnMut(Point) -> bool,
 ) -> Result<(), String> {
-    match to.symlink_metadata() {
+    let (to, staging) = (&resolved(to)?, &resolved(staging)?);
+    let stood = to.parent().is_some_and(Path::exists);
+    let (at, staged) = (&bound(to, stood)?, &bound(staging, stood)?);
+    // One directory holds both, so the one sync behind the rename keeps both names.
+    if staged == at || staged.parent() != at.parent() || staging.file_name().is_none() {
+        let problem = "expected the staging directory under another name beside the destination";
+        return Err(fault(staging, problem));
+    }
+    match at.symlink_metadata() {
         Ok(_) => {
             return Err(fault(
                 to,
@@ -466,12 +548,12 @@ pub async fn export(
         Record::read_in(&text).map_err(|e| format!("the record as read does not read in: {e}"))?;
     // The open item's path is the request's text: its control characters show escaped.
     record::safe_pause(&record).map_err(|problem| shown(&format!("no safe pause: {problem}")))?;
-    let none = "no directory stands there, and the export creates none";
-    fs::create_dir(staging).map_err(|e| match to.parent() {
-        Some(above) if e.kind() == io::ErrorKind::NotFound && !above.exists() => fault(above, none),
-        _ => fault(staging, e),
-    })?;
-    match stage_and_rename(to, staging, &text, &record, &mut read, &mut stop).await {
+    apart(record.request(), at, to, stood)?;
+    apart(record.request(), staged, staging, stood)?;
+    let bits = record.request().modes_in(&at.with_file_name("."));
+    let made = fs::DirBuilder::new().mode(bits.1).create(staged);
+    made.map_err(|e| fault(staging, e))?;
+    match stage_and_rename((at, to), staged, &text, &record, bits, &mut read, &mut stop).await {
         Ok(()) => Ok(()),
         Err(halt) => {
             let removes = halt.removes_staging();
@@ -479,11 +561,14 @@ pub async fn export(
                 Halt::Stopped(point) => format!("stopped at {point:?}"),
                 Halt::Failed(problem) | Halt::Published(problem) => problem,
             };
-            match removes.then(|| fs::remove_dir_all(staging)) {
-                Some(Err(e)) if e.kind() != io::ErrorKind::NotFound => Err(format!(
-                    "{problem}; {}: not removed: {e}",
-                    staging.display()
-                )),
+            // The steps name what they do in `staged`; the line shows it below `staging`, as given.
+            let [by, given] = [staged, staging].map(|path| shown(&path.display().to_string()));
+            let problem = problem.replace(&by, &given);
+            match removes.then(|| fs::remove_dir_all(staged)) {
+                Some(Err(e)) if e.kind() != io::ErrorKind::NotFound => {
+                    let left = fault(staging, format!("not removed: {e}"));
+                    Err(format!("{problem}; {left}"))
+                }
                 _ => Err(problem),
             }
         }
@@ -493,10 +578,11 @@ pub async fn export(
 /// The steps of [`export`] in the staging directory it created: the copies, the manifest, the
 /// check and the second read, the rename and the sync behind it.
 async fn stage_and_rename(
-    to: &Path,
+    (at, to): (&Path, &Path),
     staging: &Path,
     text: &str,
     record: &Record,
+    (mode, dirs): (u32, u32),
     read: &mut impl AsyncFnMut() -> Result<String, String>,
     stop: &mut impl FnMut(Point) -> bool,
 ) -> Result<(), Halt> {
@@ -506,21 +592,23 @@ async fn stage_and_rename(
         }
         Ok(())
     };
-    durable(&staging.join("record.json"), text.as_bytes())?;
+    granted(staging, dirs, fs::metadata(staging))?;
+    durable(&staging.join("record.json"), text.as_bytes(), mode)?;
     let files = staging.join("files");
-    fs::create_dir(&files).map_err(|e| fault(&files, e))?;
+    let made = fs::DirBuilder::new().mode(dirs).create(&files);
+    made.map_err(|e| fault(&files, e))?;
+    granted(&files, dirs, fs::metadata(&files))?;
     let mut entries = Vec::new();
     for (place, path) in record.files().into_iter().enumerate() {
         let name = path.file_name().map(OsStr::to_string_lossy);
         let name = name.ok_or_else(|| fault(path, "the record names no file there"))?;
         let copy = format!("{}-{name}", place + 1);
         let unread = |e| fault(path, format!("the record names it, and {e}"));
-        let source = File::open(path).map_err(|e| unread(Copying::unread(e)))?;
-        let meta = source.metadata().map_err(|e| unread(Copying::unread(e)))?;
+        let source = source(path).map_err(|e| unread(Copying::unread(e)))?;
         let target = files.join(&copy);
         // The copy is created owner-only and given its file's bits and group ahead of its first byte.
         let mut file = created(&target, 0o600)?;
-        let asked = carry(&file, &meta, path).map_err(|e| fault(&target, e))?;
+        let asked = carry(&file, &source).map_err(|e| fault(&target, e))?;
         let read = file.metadata().map_err(|e| fault(&target, e))?.mode();
         #[cfg(test)]
         let read = tests::reading(&file).unwrap_or(read);
@@ -552,18 +640,29 @@ async fn stage_and_rename(
         files: entries,
     };
     let written = serde_json::to_string_pretty(&manifest).expect("a manifest serializes") + "\n";
-    durable(&staging.join("manifest.json"), written.as_bytes())?;
+    durable(&staging.join("manifest.json"), written.as_bytes(), mode)?;
     check(staging)?;
-    if read().await? != text {
-        let problem = "the record changed between the export's two reads; the set is refused";
-        return Err(Halt::Failed(problem.to_owned()));
+    let again = read().await?;
+    if again != text {
+        let (line, first) = record::place(text, &again);
+        // A field that one read-out lacks is named by the other's member at that line.
+        let place = match (first, record::place(&again, text).1) {
+            (Some(first), Some(second)) if first != second => {
+                format!(", `{first}` in the first and `{second}` in the second")
+            }
+            (Some(member), _) | (_, Some(member)) => format!(", in `{member}`"),
+            _ => String::new(),
+        };
+        let problem = "the record changed between the export's two reads; the set is refused; the \
+                       read-outs first differ at line";
+        return Err(Halt::Failed(shown(&format!("{problem} {line}{place}"))));
     }
     synced(staging)?;
-    let parent = to.parent().filter(|parent| !parent.as_os_str().is_empty());
-    let parent = parent.unwrap_or(Path::new("."));
-    let opened = File::open(parent).map_err(|e| fault(parent, e))?;
+    // `to` is absolute, and its name does not stand, so it is no root.
+    let parent = to.parent().unwrap_or(Path::new("/"));
+    let opened = File::open(at.parent().unwrap_or(parent)).map_err(|e| fault(parent, e))?;
     stop_at(Point::Renaming)?;
-    publish(staging, to)?;
+    publish(staging, at, to)?;
     stop_at(Point::Renamed)?;
     let (path, handle) = (parent, Some(&opened));
     sync(Durable::File { path, handle }).map_err(|e| unsynced(to, e))
@@ -604,15 +703,17 @@ impl Read for Copying<'_> {
 
 /// Gives `file` the access bits of `kept`, and its group where the caller may give it; where the
 /// group stays another, that group has no more access than others have. Set-ID and sticky bits
-/// are left off, and an ACL is not carried; the group is held so too where `from` carries one.
+/// are left off, as is an ACL; where [`extended`] tells one, `file` takes the owner's bits alone.
+/// All three are read from the one file that `kept` holds open, whatever has replaced its name.
 /// An ACL that `file` took from its directory's default ACL is taken off ahead of the bits, which
 /// would be its mask and open its named entries. Returns the access bits it gave `file`.
-pub fn carry(file: &File, kept: &fs::Metadata, from: &Path) -> io::Result<u32> {
+pub fn carry(file: &File, kept: &File) -> io::Result<u32> {
+    let (list, kept) = (extended(kept)?, kept.metadata()?);
     if file.metadata()?.gid() != kept.gid() {
         let _ = std::os::unix::fs::fchown(file, None, Some(kept.gid()));
     }
     let carried = file.metadata()?.gid() == kept.gid();
-    let bits = access(kept.mode(), carried, extended(from)?);
+    let bits = access(kept.mode(), carried, list);
     match rustix::fs::fremovexattr(file, "system.posix_acl_access") {
         Ok(()) | Err(rustix::io::Errno::NODATA | rustix::io::Errno::NOTSUP) => {}
         Err(e) => return Err(e.into()),
@@ -630,22 +731,81 @@ fn within(target: &Path, asked: u32, read: u32) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether `from` carries an extended access ACL; a file system that keeps none gives `false`.
-fn extended(from: &Path) -> io::Result<bool> {
-    match rustix::fs::getxattr_query(from, "system.posix_acl_access") {
+/// Refuses the new entry `path`, whose `meta` is read back ahead of its content, where group or
+/// others hold a read or write bit outside `mode`, or a directory's search bit, as a file system
+/// that keeps no access bits can grant it. A search bit opens each entry of a known name, whose own
+/// bits can admit the reader; a file's execute bit opens no content.
+fn granted(path: &Path, mode: u32, meta: io::Result<fs::Metadata>) -> Result<(), String> {
+    let meta = meta.map_err(|e| fault(path, e))?;
+    let read = meta.mode();
+    #[cfg(test)]
+    let read = read
+        | if tests::wider(path, &meta) {
+            tests::BIT.get()
+        } else {
+            0
+        };
+    let wider = "the file system gave the entry wider access bits than the export asked for";
+    let held = if meta.is_dir() { 0o077 } else { 0o066 };
+    if read & held & !mode != 0 {
+        return Err(fault(path, wider));
+    }
+    Ok(())
+}
+
+/// Whether the open `file` carries an extended access ACL; a file system that keeps none gives
+/// `false`. `/proc` answers for a handle opened with no right to read as well; where it does not
+/// stand no ACL can be asked for, and this gives `true`, since one can have denied a reader.
+fn extended(file: &File) -> io::Result<bool> {
+    #[cfg(not(test))]
+    let proc = "/proc";
+    #[cfg(test)]
+    let proc = tests::PROC.get();
+    let open = format!("{proc}/self/fd/{}", std::os::fd::AsRawFd::as_raw_fd(file));
+    match rustix::fs::getxattr_query(open, "system.posix_acl_access") {
         Err(rustix::io::Errno::NODATA | rustix::io::Errno::NOTSUP) => Ok(false),
+        Err(rustix::io::Errno::NOENT) => Ok(true),
         held => held.map(|_| true).map_err(io::Error::from),
     }
 }
 
-/// The access bits of `mode`, its group's held to its others' unless `carried` and not `extended`.
+/// The access bits that `file` lends an entry made in the directory `dir`: its mode's where `dir`
+/// holds a default ACL, whose mask the kernel makes of the bits a create call hands; elsewhere its
+/// owner's alone where [`extended`] tells an ACL or fails. A failed look at `dir` lends those as
+/// well; a file system that keeps no ACL is no failure.
+pub(crate) fn lent(file: &File, dir: &Path) -> io::Result<u32> {
+    let listed = match rustix::fs::getxattr_query(dir, "system.posix_acl_default") {
+        Ok(_) => false,
+        Err(rustix::io::Errno::NODATA | rustix::io::Errno::NOTSUP) => {
+            extended(file).unwrap_or(true)
+        }
+        Err(_) => true,
+    };
+    Ok(access(file.metadata()?.mode(), true, listed))
+}
+
+/// The bits of `mode`: the owner's if `extended`, else the group held to others' unless `carried`.
 pub fn access(mode: u32, carried: bool, extended: bool) -> u32 {
     let bits = mode & 0o777;
-    if carried && !extended {
+    if extended {
+        bits & 0o700
+    } else if carried {
         bits
     } else {
         bits & (!0o070 | bits << 3)
     }
+}
+
+/// Opens the file `path` that a record names, with no wait on a writer and no link followed, and
+/// refuses what the handle shows to be no plain file.
+fn source(path: &Path) -> io::Result<File> {
+    use rustix::fs::{Mode, OFlags};
+    let look = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let file = File::from(rustix::fs::open(path, look, Mode::empty())?);
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("expected a plain file"));
+    }
+    Ok(file)
 }
 
 /// Creates the file `path` for writing with the access bits `mode` less the umask, or as a
@@ -660,9 +820,10 @@ fn created(path: &Path, mode: u32) -> Result<File, String> {
         .map_err(|e| fault(path, e))
 }
 
-/// Creates the file `path` with `bytes` and syncs it, refusing a name that stands.
-fn durable(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let mut file = created(path, 0o666)?;
+/// Creates the file `path` at `mode` with `bytes` and syncs it, refusing a name that stands.
+fn durable(path: &Path, bytes: &[u8], mode: u32) -> Result<(), String> {
+    let mut file = created(path, mode)?;
+    granted(path, mode, file.metadata())?;
     file.write_all(bytes).map_err(|e| fault(path, e))?;
     kept(path, &file)
 }
@@ -670,22 +831,22 @@ fn durable(path: &Path, bytes: &[u8]) -> Result<(), String> {
 /// Syncs the file `path` through `file`, the handle that wrote it.
 fn kept(path: &Path, file: &File) -> Result<(), String> {
     let handle = Some(file);
-    sync(Durable::File { path, handle }).map_err(|e| e.to_string())
+    sync(Durable::File { path, handle }).map_err(|e| shown(&e.to_string()))
 }
 
-/// Renames `staging` to `to` by a rename that replaces nothing: an entry that stands at `to`, an
+/// Renames `staging` to `at`, the bound `to`, and replaces nothing: an entry that stands there, an
 /// empty directory among them, ends it with `to` named, and both stay as they were. Where the file
 /// system refuses the flag, the error is named, and no rename that replaces follows.
-fn publish(staging: &Path, to: &Path) -> Result<(), String> {
+fn publish(staging: &Path, at: &Path, to: &Path) -> Result<(), String> {
     use rustix::fs::{renameat_with, RenameFlags, CWD};
-    renameat_with(CWD, staging, CWD, to, RenameFlags::NOREPLACE)
+    renameat_with(CWD, staging, CWD, at, RenameFlags::NOREPLACE)
         .map_err(|e| fault(to, io::Error::from(e)))
 }
 
 /// Syncs the directory `dir`, so the names in it stand behind a crash.
 fn synced(dir: &Path) -> Result<(), String> {
     let (from, upto) = (dir, dir);
-    sync(Durable::Directories { from, upto }).map_err(|e| e.to_string())
+    sync(Durable::Directories { from, upto }).map_err(|e| shown(&e.to_string()))
 }
 
 #[cfg(test)]
@@ -703,6 +864,12 @@ mod tests {
         static READING: Cell<Option<u32>> = const { Cell::new(None) };
         /// A handle of the copy whose mode was read in [`READING`]'s place.
         static HELD: RefCell<Option<File>> = const { RefCell::new(None) };
+        /// The last name of an entry of the set's own that reads as others' on this thread.
+        static WIDER: Cell<Option<&str>> = const { Cell::new(None) };
+        /// The bit of others' that such an entry reads.
+        pub(super) static BIT: Cell<u32> = const { Cell::new(0o004) };
+        /// Where the lookup of an ACL on this thread finds `/proc`.
+        pub(super) static PROC: Cell<&str> = const { Cell::new("/proc") };
     }
 
     /// The mode a test laid for this thread in place of the mode read from `copy`, which is held.
@@ -711,6 +878,14 @@ mod tests {
         HELD.set(Some(copy.try_clone().unwrap()));
         Some(mode)
     }
+    /// Whether a test has the file system grant others the entry `path`, which is empty by then.
+    pub(super) fn wider(path: &Path, meta: &fs::Metadata) -> bool {
+        let wider = WIDER.get().is_some_and(|name| path.ends_with(name));
+        let empty = || fs::read_dir(path).map_or(meta.len() == 0, |mut held| held.next().is_none());
+        assert!(!wider || empty(), "{} holds content", path.display());
+        wider
+    }
+
     /// The read-out of a record at a safe pause that names three files, laid in `work`: `ada`'s
     /// instruction, `lin`'s behind the duty's deadline, and the evidence of the install of the
     /// version the handoff took.
@@ -763,6 +938,7 @@ mod tests {
         let id = std::process::id();
         let work = std::env::temp_dir().join(format!("factory-runtime-syncs-{id}-{tag}"));
         fs::create_dir(&work).unwrap();
+        let work = work.canonicalize().unwrap();
         let (to, staging) = (work.join("set"), work.join(".set.export"));
         let (text, watched) = (laid(&work), work.join(watched));
         let ran = std::thread::spawn(move || {
@@ -820,6 +996,32 @@ mod tests {
         fs::remove_dir_all(&work).unwrap();
         assert_eq!(ended, Err(format!("{}{EIO}", staging.display())));
         assert_eq!((calls.len(), left), (8, [false, false]));
+    }
+
+    /// A failed sync of a file, of a directory and behind the rename each end the export with one line
+    /// that shows the line feed in the paths escaped, below the link they were given through. Rejects
+    /// a line that prints the staging path as it stands and one that shows the path as bound.
+    #[test]
+    fn a_failed_sync_s_line_shows_the_staging_path_escaped() {
+        let id = std::process::id();
+        let work = std::env::temp_dir().join(format!("factory-runtime-feed-{id}"));
+        fs::create_dir(&work).unwrap();
+        let link = work.join("link");
+        std::os::unix::fs::symlink(&work, &link).unwrap();
+        let (to, staging) = (link.join("a\nset"), link.join(".a\nset.export"));
+        let text = laid(&work);
+        let failed = [0, 4, 8].map(|fail| {
+            recorder::start(Some(fail), None);
+            let read = async || Ok::<_, String>(text.clone());
+            let ended = futures::executor::block_on(export(&to, &staging, read, |_| false));
+            recorder::take();
+            ended
+        });
+        fs::remove_dir_all(&work).unwrap();
+        let line = |name| Err(format!("{}/.a\\nset.export/{name}{EIO}", link.display()));
+        let behind = "the set stands whole, and the sync of its name failed";
+        let behind = Err(format!("{0}/a\\nset: {behind}: {0}{EIO}", link.display()));
+        assert_eq!(failed, [line("record.json"), line("files"), behind]);
     }
 
     /// A failed sync of the directory of `<dir>` behind the rename ends the export with the line
@@ -880,6 +1082,39 @@ mod tests {
         assert_eq!((written, left), (Some(0), [false, false]));
     }
 
+    /// Where the file system grants the staging directory, `files/`, `record.json` or the manifest
+    /// others' read bit that the export did not ask for, or a directory of the two others' search bit
+    /// alone, each stood in for in turn, the
+    /// export refuses that entry by its path while it is empty, and leaves no set and no staging
+    /// directory. Rejects an entry whose bits are not read back, or only behind its content.
+    #[test]
+    fn an_export_refuses_an_entry_of_its_own_read_wider_than_asked_while_it_is_empty() {
+        let id = std::process::id();
+        let work = std::env::temp_dir().join(format!("factory-runtime-granted-{id}"));
+        fs::create_dir(&work).unwrap();
+        let (to, staging, text) = (work.join("set"), work.join(".set.export"), laid(&work));
+        let end = |name| {
+            WIDER.set(Some(name));
+            let read = async || Ok::<_, String>(text.clone());
+            let ended = futures::executor::block_on(export(&to, &staging, read, |_| false));
+            WIDER.set(None);
+            (ended.unwrap_err(), to.exists() || staging.exists())
+        };
+        let ends = [".set.export", "files", "record.json", "manifest.json"].map(end);
+        BIT.set(0o001);
+        let search = [".set.export", "files"].map(end);
+        fs::remove_dir_all(&work).unwrap();
+        let line = "the file system gave the entry wider access bits than the export asked for";
+        let refused = |entry: PathBuf| (fault(&entry, line), false);
+        let of = |name| refused(staging.join(name));
+        let own = [of("files"), of("record.json"), of("manifest.json")];
+        assert_eq!(
+            (&ends[0], &ends[1..]),
+            (&refused(staging.clone()), &own[..])
+        );
+        assert_eq!(search, [refused(staging.clone()), of("files")]);
+    }
+
     /// A copy of a file of 0640 gets 0600 where its group stays another, and 0640 carried, by hand
     /// (second round, C1); no run here makes a directory of a second group.
     #[test]
@@ -894,6 +1129,119 @@ mod tests {
     fn an_acl_s_mask_gives_the_copy_s_group_no_more_than_others() {
         assert_eq!(access(0o660, true, true), 0o600);
         assert_eq!(access(0o660, true, false), 0o660);
+    }
+
+    /// A file of 0644 whose ACL denies a user it names gives its copy 0600, by hand: ahead of the
+    /// copy's first byte, where a mode read back as 0644 ends the export, and in the set of a next
+    /// export. Rejects a copy that keeps the others' bits, by which that user would read it.
+    #[test]
+    fn a_copy_of_a_file_with_an_acl_takes_its_owner_s_bits_alone() {
+        let work = std::env::temp_dir().join(format!("factory-runtime-acl-{}", std::process::id()));
+        fs::create_dir(&work).unwrap();
+        let (to, staging, text) = (work.join("set"), work.join(".set.export"), laid(&work));
+        // The attribute of `user::rw-, user:<the caller>:---, group::r--, mask::r--, other::r--`.
+        let (user, r) = (rustix::process::getuid().as_raw(), 0x4_0000);
+        let words = [2, 0x6_0001, !0, 2, user, r | 4, !0, r | 16, !0, r | 32, !0];
+        let acl: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let file = work.join("assignments/ada/form-1.md");
+        let none = rustix::fs::XattrFlags::empty();
+        if let Err(e) = rustix::fs::setxattr(&file, "system.posix_acl_access", &acl, none) {
+            fs::remove_dir_all(&work).unwrap();
+            return writeln!(io::stderr(), "acl: skipped: no ACL here: {e}").unwrap();
+        }
+        let read = async || Ok::<_, String>(text.clone());
+        let run = || futures::executor::block_on(export(&to, &staging, read, |_| false));
+        READING.set(Some(0o100644));
+        let refused = run().is_err();
+        READING.set(None);
+        let staged = HELD.take().unwrap().metadata().unwrap();
+        let (exported, copy) = (run(), fs::metadata(to.join("files/1-form-1.md")).unwrap());
+        let modes = [fs::metadata(&file).unwrap(), staged.clone(), copy].map(|m| m.mode() & 0o777);
+        fs::remove_dir_all(&work).unwrap();
+        assert_eq!(modes.map(|mode| format!("{mode:o}")), ["644", "600", "600"]);
+        assert_eq!((staged.len(), refused, exported), (0, true, Ok(())));
+    }
+
+    /// Where no `/proc` is mounted, which the lookup's path stands in for, a file's ACL cannot be
+    /// asked for, and the file lends its owner's bits alone: 0600 of 0644 and 0700 of 0755, by hand,
+    /// though it carries none. Rejects the others' bits kept, which an ACL could have denied.
+    #[test]
+    fn a_file_whose_acl_cannot_be_asked_for_lends_its_owner_s_bits_alone() {
+        let id = std::process::id();
+        let work = std::env::temp_dir().join(format!("factory-runtime-unasked-{id}"));
+        fs::create_dir(&work).unwrap();
+        let [kept, file] = ["kept", "file"].map(|name| File::create(work.join(name)).unwrap());
+        PROC.set("/no-proc");
+        let lent = [0o644, 0o755].map(|bits| {
+            kept.set_permissions(fs::Permissions::from_mode(bits))
+                .unwrap();
+            let asked = carry(&file, &kept).unwrap();
+            format!("{asked:o} {:o}", file.metadata().unwrap().mode())
+        });
+        PROC.set("/proc");
+        fs::remove_dir_all(&work).unwrap();
+        assert_eq!(lent, ["600 100600", "700 100700"]);
+    }
+
+    /// A request file of 644 whose ACL cannot be asked for, as with no `/proc` or an error of the
+    /// lookup, lends 600 and 700, and a replacement of an instruction of 644, handed 644, takes
+    /// 600, by hand. Rejects either lending the group's and others' bits that an ACL could deny.
+    #[test]
+    fn a_request_and_an_instruction_whose_acl_cannot_be_asked_for_lend_their_owner_s_bits() {
+        let base = std::path::absolute(std::env::temp_dir()).unwrap();
+        let work = base.join(format!("factory-runtime-unlisted-{}", std::process::id()));
+        fs::create_dir(&work).unwrap();
+        let file = work.join("file");
+        let lent = ["/no-proc", "/dev/null"].map(|proc| {
+            fs::write(&file, "{}\n").unwrap();
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+            PROC.set(proc);
+            let (files, dirs) = crate::update::modes(&file, Some("{}\n"), &work);
+            crate::update::replace(&file, "new\n", 0o644).unwrap();
+            PROC.set("/proc");
+            let mode = fs::metadata(&file).unwrap().mode();
+            format!("{files:o} {dirs:o} {mode:o}")
+        });
+        fs::remove_dir_all(&work).unwrap();
+        assert_eq!(lent, ["600 700 100600"; 2]);
+    }
+
+    /// The set's directory, its `files/`, `record.json` and the manifest take what the request
+    /// file lends, at umask 022 in a child, by hand: 700 and 600 where none stands at its path or
+    /// one of 600 does, 750 and 640 for one of 640. Rejects entries at the umask's 755 and 644,
+    /// and ones that are the owner's alone whatever the request file's bits.
+    #[test]
+    fn a_set_s_own_entries_take_the_bits_that_the_request_file_lends() {
+        const CHILD: &str = "FACTORY_RUNTIME_SET_MODES";
+        let Some(work) = std::env::var_os(CHILD).map(PathBuf::from) else {
+            let id = std::process::id();
+            let work = std::env::temp_dir().join(format!("factory-runtime-lent-{id}"));
+            fs::create_dir(&work).unwrap();
+            let child = std::process::Command::new("sh")
+                .args(["-c", r#"umask 022 && exec "$@""#, "sh"])
+                .arg(std::env::current_exe().unwrap())
+                .args(["--exact", "checkpoint::tests::a_set_s_own_entries_take_the_bits_that_the_request_file_lends"])
+                .env(CHILD, &work)
+                .output();
+            fs::remove_dir_all(&work).unwrap();
+            let printed = String::from_utf8(child.unwrap().stdout).unwrap();
+            return assert!(printed.contains("1 passed"), "{printed}");
+        };
+        let (text, request) = (laid(&work), work.join("request.json"));
+        let record: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let lent = [0, 0o600, 0o640].map(|bits| {
+            if bits != 0 {
+                fs::write(&request, record["request"]["text"].as_str().unwrap()).unwrap();
+                fs::set_permissions(&request, fs::Permissions::from_mode(bits)).unwrap();
+            }
+            let (to, staging) = (work.join(format!("set-{bits:o}")), work.join(".set.export"));
+            let read = async || Ok::<_, String>(text.clone());
+            futures::executor::block_on(export(&to, &staging, read, |_| false)).unwrap();
+            ["", "files", "record.json", "manifest.json"]
+                .map(|name| format!("{:o}", fs::metadata(to.join(name)).unwrap().mode() & 0o777))
+        });
+        let alone = ["700", "700", "600", "600"];
+        assert_eq!(lent, [alone, alone, ["750", "750", "640", "640"]]);
     }
 
     /// A relative destination is the working directory's, spelled as given, and an absolute one
@@ -935,13 +1283,13 @@ mod tests {
         fs::create_dir(&staging).unwrap();
         fs::write(staging.join("record.json"), "{}\n").unwrap();
         fs::create_dir(&to).unwrap();
-        let refused = publish(&staging, &to);
+        let refused = publish(&staging, &to, &to);
         let kept = (
             fs::read_dir(&to).unwrap().count(),
             fs::read_to_string(staging.join("record.json")).ok(),
         );
         fs::remove_dir(&to).unwrap();
-        let published = publish(&staging, &to);
+        let published = publish(&staging, &to, &to);
         let placed = fs::read_to_string(to.join("record.json")).ok();
         let left = staging.exists();
         fs::remove_dir_all(&dir).unwrap();

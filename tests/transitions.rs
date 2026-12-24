@@ -27,7 +27,8 @@
 //! its actions hold E1, an application behind one of failed or unknown end only behind
 //! a read that found the change absent, and E2, a close that installs its version ahead of its
 //! read, and a result over an application of unknown end with no read behind it only behind a
-//! close. Rejects a handoff that raises no version, a judgement of an answer by name alone, a
+//! close. Behind a message that ends the duty at the request's deadline, a cancel request of the
+//! same task leaves the record equal. Rejects a handoff that raises no version, a judgement of an answer by name alone, a
 //! transfer taken with no compare, a transition that takes any answer, one that sets the
 //! request's deadline again at a handoff or a transfer, a stage left open at or behind the
 //! request's deadline, a holder that stays the owner's behind the handoff, a read-out that states
@@ -58,10 +59,12 @@
 //! and holds the same holder, version and due handoff, and the same counted answer, result and
 //! reply, and [`record::safe_pause`] passes it exactly where the rule read from the read-out's
 //! own JSON does, where `open` holds the deadlines' timers and the answer alone, no timer of a
-//! next attempt, and no `outcome` reads `open`.
+//! next attempt, no `outcome` reads `open`, and, while the duty is open, no entry of unknown end
+//! owes a read or a fence.
 //! This relation is between two outputs of the code under test. Rejects a read-in that drops an
 //! entry or takes a derived field on trust, one that refuses a record a transfer or a handoff
-//! made, and a predicate that passes a closed duty with an entry that reads `open`. Group 3
+//! made, a predicate that passes a closed duty with an entry that reads `open`, and one that
+//! refuses a closed duty for an earlier attempt of unknown end. Group 3
 //! holds the same relation at each record of its course, the unassigned and the resolved ones.
 //!
 //! Group 2, one task's events: the deadlines first by the task's time, then the answers, the
@@ -69,7 +72,7 @@
 //! in a task at or behind the request's deadline, a transfer read ahead of an answer of its task,
 //! and an end read ahead of a transfer. Beside them, the ends of the effect that no stack case
 //! forces, each as a course of its own; and a cancel request over each state, and in one task with
-//! an answer or a due handoff.
+//! an answer, a due handoff or a message that ends the duty at the request's deadline.
 //!
 //! Group 3, a request with no pair (the parent's D8): the duty is unassigned until the
 //! resolution of its address returns. Rejects an answer counted while the duty is unassigned,
@@ -1211,8 +1214,10 @@ impl Rules {
         if *event == Event::Cancelled {
             let before = self.running();
             self.due = false;
-            // No driver started what the messages of this task opened.
-            self.actions.truncate(self.driven);
+            // No driver started what the messages of this task opened for a stage that runs.
+            if before.is_some() {
+                self.actions.truncate(self.driven);
+            }
             self.cancelled = before.is_some();
             self.fail();
             self.ended_at(before, t);
@@ -1337,6 +1342,9 @@ impl Rules {
         }
     }
 }
+
+/// The refusal of a cancel request that changes a duty which a message of its task ended.
+const KEPT: &str = "a cancel request over a close, or behind a result, changed the record";
 
 /// The refusal of W1, which the walk names at the accepted request and behind every delivery.
 const W1: &str = "W1: the work state or may_move is not the one the rules give";
@@ -1536,7 +1544,9 @@ fn read_in_holds(record: &Record, out: &Value) -> Result<(), String> {
         let fenced = action["kind"] != "apply" || versions.iter().any(fence);
         action["outcome"] == "unknown" && !(stated && fenced)
     };
-    let settled = |action: &Value| action["outcome"] != "open" && !owes(action);
+    // A closed duty owes nothing on an earlier attempt, whatever its end reads.
+    let closed = out["state"] == "closed";
+    let settled = |action: &Value| action["outcome"] != "open" && (closed || !owes(action));
     let paused = out["state"] != "closing" && waits && actions.iter().all(settled);
     if record::safe_pause(record).is_ok() != paused {
         return Err("D4: the safe pause is not the one the read-out's JSON gives".to_owned());
@@ -1963,6 +1973,11 @@ fn hold(
     if (after.work_state(), after.may_move()) != rules.work() {
         return Err(W1);
     }
+    // The driver tells a changed summary in the task that a change of what the record names
+    // wakes (D1 of the specification of scaling).
+    if after.summary(0) != before.summary(0) && open == record::open(before) {
+        return Err("D1: the summary changed and nothing the record names, which wakes no tell");
+    }
     Ok(())
 }
 
@@ -2023,7 +2038,7 @@ impl Seen {
 /// pause, each result it fixed, the most applications and the most installs one record holds
 /// under one version, how a wait the rules held ended: its entry `opened`, the cause of a
 /// further version, or `fixed`, W1's count of the open nodes by their work state and whether
-/// they may move, and the model with what it counted.
+/// they may move, the closes that a message began, and the model with what it counted.
 struct Report {
     nodes: usize,
     deliveries: usize,
@@ -2034,6 +2049,8 @@ struct Report {
     installs: usize,
     waits: Vec<&'static str>,
     worked: HashMap<(WorkState, bool), usize>,
+    /// The closes that a message of a task began, each held against a cancel request behind it.
+    kept_closes: usize,
 }
 
 /// The deliveries from the accepted request to the node `node`, then `last`.
@@ -2085,7 +2102,7 @@ fn walk(walk: &Walk, course: &[(Event, SystemTime)]) -> Result<Report, String> {
     if (nodes[0].0.work_state(), nodes[0].0.may_move()) != nodes[0].2.work() {
         return Err(W1.to_owned());
     }
-    let (mut deliveries, mut next) = (0, 0);
+    let (mut deliveries, mut next, mut kept_closes) = (0, 0, 0);
     let mut waits = Vec::new();
     while next < nodes.len() {
         let (record, now, was, _) = nodes[next].clone();
@@ -2161,12 +2178,26 @@ fn walk(walk: &Walk, course: &[(Event, SystemTime)]) -> Result<Report, String> {
             let handled = record::transition(record.clone(), &event, t);
             let mut rules = was.clone();
             rules.read(&event, t);
+            // The message read the request's deadline, which ended the duty or began its close: a
+            // cancel request behind it in its task changes nothing, by the rules and the record.
+            let closed = message(&event) && was.running().is_some() && rules.running().is_none();
+            let crossed = closed.then(|| {
+                rules.read(&Event::Cancelled, t);
+                record::task(handled.clone(), vec![Event::Cancelled], t)
+            });
             let after = if message(&event) && rules.due {
                 handled
             } else {
                 rules.drive(t);
                 record::task(handled, Vec::new(), t)
             };
+            if let Some(crossed) = crossed {
+                if crossed != after {
+                    let last = format!("{event:?}, then a cancel request in its task: {KEPT}");
+                    return Err(trace(&nodes, next, last));
+                }
+                kept_closes += usize::from(matches!(rules.phase, Some(Phase::Closing(_))));
+            }
             if rules.ended.is_some() && was.ended.is_none() {
                 rules.fixed = Some(t);
             }
@@ -2286,6 +2317,7 @@ fn walk(walk: &Walk, course: &[(Event, SystemTime)]) -> Result<Report, String> {
         installs,
         waits,
         worked,
+        kept_closes,
     })
 }
 
@@ -2365,6 +2397,9 @@ fn every_order_of_events_holds_the_rules() {
     reached.sort_by_key(|ended| format!("{ended:?}"));
     assert_eq!(reached, results());
     assert!(report.paused > 0, "the walk reaches a safe pause");
+    let closes = report.kept_closes;
+    eprintln!("closes that a message began, held against a cancel request: {closes}");
+    assert!(closes > 0, "no message of the walk began a close");
 }
 
 /// Walks every order of the ends behind `course`, with no message, at 10 and 15 seconds, where
@@ -3564,6 +3599,163 @@ fn a_cancel_request_in_the_task_of_a_transfer_leaves_no_install_that_never_ran()
     let started = record::task(accepted(), vec![transfer(STRANGER, 1)], at(1));
     let ended = record::task(started, vec![Event::Cancelled], at(1));
     assert_eq!(read_out(&ended)["actions"][0]["outcome"], "unknown");
+}
+
+/// The record that a task at `seconds` leaves of `record` by the driver's way, whose handler reads
+/// `message` ahead of the task's step with the cancel request; one step with both leaves the same.
+fn cancelled_behind(record: Record, message: Event, seconds: u64) -> Record {
+    let handled = record::transition(record.clone(), &message, at(seconds));
+    let handled = record::task(handled, vec![Event::Cancelled], at(seconds));
+    let events = vec![Event::Cancelled, message];
+    assert_eq!(record::task(record, events, at(seconds)), handled);
+    handled
+}
+
+/// Holds that `closing`, as a task at `seconds` left it, closes at `stage` by the install of
+/// `version`, its action `number`, and that behind that install's return and a read of absent the
+/// reply alone is open, whose result is failed at that stage with that read's effect (E2, D6).
+fn closes(closing: Record, number: usize, version: u64, stage: Stage, seconds: u64) {
+    let install = Open::Install {
+        number,
+        version,
+        closing: true,
+    };
+    assert_eq!(record::open(&closing), [install]);
+    read_in_holds(&closing, &read_out(&closing)).expect("the closing record reads in");
+    let returned = installed(number, Acted::Completed(application()));
+    let fenced = record::task(closing, vec![returned], at(seconds + 1));
+    let read = Open::Verify {
+        number: number + 1,
+        version,
+        closing: true,
+    };
+    assert_eq!(record::open(&fenced), [read]);
+    let absent = verified(number + 1, reads()[2].clone());
+    let ended = record::task(fenced, vec![absent], at(seconds + 2));
+    let reply = Open::Reply {
+        answered_by: Some(OWNER.to_owned()),
+        ended: Err((stage, Some(Stated::Absent(evidence("absent"))))),
+    };
+    assert_eq!(record::open(&ended), [reply]);
+    let replied = record::task(ended, vec![Event::Replied { ok: true }], at(seconds + 3));
+    let result = json!({
+        "version": 0, "id": "walk-1", "outcome": "failed", "failed_stage": stage.name(),
+        "answered_by": OWNER, "effect": "absent", "evidence": evidence("absent"),
+        "live_adoption": "pending",
+    });
+    assert_eq!(read_out(&replied)["result"], result);
+}
+
+/// Group 2, a cancel request behind an answer in a task at or behind the request's deadline, over
+/// an open application (issue 185): the answer's reading of that deadline closes the duty, and
+/// the request changes nothing of a duty that closes, so the close's install stands and is
+/// started. Rejects a request that takes that install away, which leaves nothing open: the update
+/// then ends with no fence, no read and no result.
+#[test]
+fn a_cancel_request_behind_an_answer_at_the_requests_deadline_keeps_the_closes_install() {
+    for seconds in [DEADLINE_SECONDS, DEADLINE_SECONDS + 1] {
+        let closing = cancelled_behind(course(&[]), answer(OWNER), seconds);
+        closes(closing, 2, 2, Stage::Application, seconds);
+    }
+}
+
+/// Group 2, the same task with a transfer in the answer's place, which the closed duty refuses.
+#[test]
+fn a_cancel_request_behind_a_transfer_at_the_requests_deadline_keeps_the_closes_install() {
+    let closing = cancelled_behind(course(&[]), transfer(STRANGER, 1), DEADLINE_SECONDS);
+    closes(closing, 2, 2, Stage::Application, DEADLINE_SECONDS);
+}
+
+/// Group 2, the same task over an open read: the verification's, and the one behind a failed
+/// application, each with either message.
+#[test]
+fn a_cancel_request_behind_a_message_over_an_open_read_keeps_the_closes_install() {
+    let ends = [
+        (Acted::Completed(application()), Stage::Verification),
+        (Acted::Failed(None), Stage::Application),
+    ];
+    for (ended, stage) in ends {
+        for message in [answer(OWNER), transfer(STRANGER, 1)] {
+            let applied = Event::Applied {
+                number: 1,
+                ended: ended.clone(),
+            };
+            let closing = cancelled_behind(course(&[(applied, 1)]), message, DEADLINE_SECONDS);
+            closes(closing, 3, 2, stage, DEADLINE_SECONDS);
+        }
+    }
+}
+
+/// Group 2, the same task over an application of unknown end with nothing open: its read stated
+/// nothing 1 second ahead of the deadline, so the next one waits up to it.
+#[test]
+fn a_cancel_request_behind_a_message_over_an_uncertain_application_keeps_the_closes_install() {
+    let lost = Event::Applied {
+        number: 1,
+        ended: Acted::Unknown(LOST.to_owned()),
+    };
+    let silent = verified(2, Read::Failed(None));
+    let waiting = course(&[(lost, 1), (silent, DEADLINE_SECONDS - 1)]);
+    let next = attempt(at(DEADLINE_SECONDS));
+    assert_eq!(record::open(&waiting)[1..], [next]);
+    for message in [answer(OWNER), transfer(STRANGER, 1)] {
+        let closing = cancelled_behind(waiting.clone(), message, DEADLINE_SECONDS);
+        closes(closing, 3, 2, Stage::Application, DEADLINE_SECONDS);
+    }
+}
+
+/// Group 2, a cancel request behind a message in the task of a due handoff: the handoff's version
+/// stands, and its install, which no driver started, is no entry. So a duty with no application
+/// fails at its assignment at once, and one with an application that a transfer left unknown
+/// closes by the install that the request itself opens, under the version behind the handoff's.
+/// Rejects a request that leaves the handoff's install, which never ran, as an entry of unknown
+/// end.
+#[test]
+fn a_cancel_request_behind_a_message_at_the_duty_deadline_takes_the_handoffs_install_away() {
+    let standing = record::task(accepted(), vec![laid(OWNER, 1, true)], at(1));
+    let ended = cancelled_behind(standing, answer(OWNER), DUTY_SECONDS);
+    let out = read_out(&ended);
+    assert_eq!(causes(&out), ["accepted", "deadline"]);
+    assert_eq!(out.get("actions"), None, "{out}");
+    let reply = Open::Reply {
+        answered_by: None,
+        ended: Err((Stage::Assignment, None)),
+    };
+    assert_eq!(record::open(&ended), [reply]);
+
+    let returned = installed(2, Acted::Completed(application()));
+    let moved = course(&[(transfer(STRANGER, 1), 1), (returned, 2)]);
+    let closing = cancelled_behind(moved, answer(STRANGER), DUTY_SECONDS);
+    let out = read_out(&closing);
+    assert_eq!(causes(&out), ["accepted", "transfer", "deadline", "close"]);
+    let actions = out["actions"].as_array().expect("the actions");
+    let entries: Vec<_> = (actions.iter())
+        .map(|a| {
+            (
+                a["kind"].clone(),
+                a["version"].clone(),
+                a["outcome"].clone(),
+            )
+        })
+        .collect();
+    let expected = [
+        ("apply", 1, "unknown"),
+        ("install", 2, "completed"),
+        ("verify", 2, "unknown"),
+        ("install", 4, "open"),
+    ];
+    let expected = expected.map(|(kind, version, end)| (json!(kind), json!(version), json!(end)));
+    assert_eq!(entries, expected);
+    closes(closing, 4, 4, Stage::Application, DUTY_SECONDS);
+}
+
+/// Group 2, a cancel request with no message in its task, at the request's deadline: the request
+/// itself closes the duty over the open application, by the one install.
+#[test]
+fn a_cancel_request_alone_at_the_requests_deadline_closes_the_duty_itself() {
+    let events = vec![Event::Cancelled];
+    let closing = record::task(course(&[]), events, at(DEADLINE_SECONDS));
+    closes(closing, 2, 2, Stage::Application, DEADLINE_SECONDS);
 }
 
 /// The walk's request with its address alone, accepted at the walk's acceptance.

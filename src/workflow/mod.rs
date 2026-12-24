@@ -1,4 +1,4 @@
-//! The dashboard update as one Temporal workflow: the assignment with its handoff, the
+//! The update of a target as one Temporal workflow: the assignment with its handoff, the
 //! application, the verification and the reply. The allocation of a namespace, the second
 //! workflow of the worker, stands in its own module.
 //!
@@ -62,7 +62,8 @@
 //! address, an entry that stands at a publication's name, a link where the runtime expects its
 //! directory, and another's hold on the result's path or an entry at that path behind a laying's
 //! take, so that at one result path at most one update lays, applies and writes; a system error
-//! on the runtime's own files is tried again. Where the engine ends
+//! on the runtime's own files is tried again. A laying and a reply heartbeat under
+//! the heartbeat timeout, so a worker's death ends the attempt in its hands. Where the engine ends
 //! the tries at their bound, the timer of that bound ends the stage or the holder's turn: the
 //! driver holds the resolution's end back, and hands a laying's end on as one at its bound, with
 //! its last error, which the record keeps for the task that reads that bound's deadline. An action
@@ -73,18 +74,23 @@
 //! end and where the command's limit ends, also behind a close's step that ended at its bound: the
 //! limit is what is left of the attempt's 60 seconds when the making that starts the command
 //! begins, counted on the runner's own timer from behind the command's start; the time of an
-//! application's take of its hold, ahead of its first making, is not taken off. An application so
+//! application's take of its hold, ahead of its first making, is taken off. An application so
 //! stopped ends `unknown`, since it can have changed the target in part. A process of a command's
 //! group takes no step of its own once the signal reaches it, and the worker waits for the
 //! command's own process alone. The syncs behind a command have no bound of their own.
 
 mod activities;
 mod allocation;
+mod deployment;
 mod room;
 
 pub use activities::Activities;
-pub use allocation::{read_allocation, send_change, Allocation, Change, Standing, ALLOCATION_ID};
-pub use room::{room, MOVES};
+pub use allocation::{
+    read_allocation, send_change, Allocation, Change, Standing, Unsent, ALLOCATION_ID,
+    ALLOCATION_QUEUE,
+};
+pub use deployment::{notify, DeploymentActivities, ReconcileDeployment, DEPLOYMENT_QUEUE};
+pub use room::{door, room};
 
 use std::error::Error;
 use std::future::{poll_fn, Future};
@@ -107,19 +113,19 @@ use temporalio_common::{HasWorkflowDefinition, RetryPolicy};
 use temporalio_macros::{workflow, workflow_methods};
 use temporalio_sdk::{
     ActivityCloseTimeouts, ActivityExecutionError, ActivityOptions, ApplicationFailure, RetryState,
-    SyncWorkflowContext, TimeoutType, TimerOptions, WaitConditionOptions,
+    SignalWorkflowOptions, SyncWorkflowContext, TimeoutType, TimerOptions, WaitConditionOptions,
     WorkflowCancellationToken, WorkflowContext, WorkflowContextView, WorkflowResult,
 };
 
-use crate::update::record::{self, Acted, Event, Laying, Open, Read, Reading, Record};
+use crate::update::record::{self, Acted, Event, Laying, Open, Read, Reading, Record, Summary};
 use crate::update::{Request, RequestFile, Stage};
 use activities::{Act, Assignment, Reply};
 
-/// The task queue on which the worker polls and the commands start the update and the allocation.
-pub const TASK_QUEUE: &str = "factory-runtime-dashboard-update";
+/// The task queue on which the worker polls for the update's tasks and the commands start it.
+pub const TASK_QUEUE: &str = "factory-runtime-target-update";
 
 /// The handle of an update that [`start`] started.
-pub type Started = WorkflowHandle<Client, <DashboardUpdate as HasWorkflowDefinition>::Run>;
+pub type Started = WorkflowHandle<Client, <TargetUpdate as HasWorkflowDefinition>::Run>;
 
 /// Starts the update of `request` on [`TASK_QUEUE`], under the request's id, refusing an id that
 /// ran before. It is the one start of an update: the binary's `request` and the workload of
@@ -129,7 +135,7 @@ pub async fn start(client: &Client, request: Request) -> Result<Started, Workflo
         .id_reuse_policy(WorkflowIdReusePolicy::RejectDuplicate)
         .build();
     client
-        .start_workflow(DashboardUpdate::run, request.file().clone(), options)
+        .start_workflow(TargetUpdate::run, request.file().clone(), options)
         .await
 }
 
@@ -147,9 +153,9 @@ pub async fn answer(
         input["authority"] = n.into();
     }
     client
-        .get_workflow_handle::<DashboardUpdate>(id)
+        .get_workflow_handle::<TargetUpdate>(id)
         .signal(
-            DashboardUpdate::answer,
+            TargetUpdate::answer,
             json(&input),
             WorkflowSignalOptions::default(),
         )
@@ -178,11 +184,11 @@ fn json_data(input: &RawValue) -> Option<Vec<u8>> {
 /// A working value: how long one attempt of an activity may run. `Activities::install`,
 /// `Activities::apply` and `Activities::verify` have the runner signal their command's group at
 /// what is left of it when the making that starts the command begins, the time of an application's
-/// take of its hold not taken off, counted from behind the command's start; the command line names
+/// take of its hold taken off, counted from behind the command's start; the command line names
 /// it to its caller.
 pub const ACTIVITY_TIMEOUT: Duration = Duration::from_secs(60);
-/// A working value: how long an install or a read may go with no heartbeat that the engine
-/// records.
+/// A working value: how long an install, a read, a laying or a reply may go with no heartbeat
+/// that the engine records.
 const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(3);
 /// A working value: how long an application may go with no heartbeat that the engine records.
 /// The engine counts a pause of its own, of its database or of the worker's link to it, as that
@@ -225,15 +231,18 @@ pub fn capped(text: String) -> Result<String, String> {
     Ok(text)
 }
 
-/// One dashboard update. Its id is the request's.
+/// One update of a target. Its id is the request's.
 #[workflow]
-pub struct DashboardUpdate {
+pub struct TargetUpdate {
     /// The update's record, or the reader's refusal of the workflow's input.
     record: Result<Record, String>,
     /// The record as the acceptance left it, until the first task's driver starts what it
     /// names at that task's time: the actions the acceptance opens start in the first task also
     /// where a message of that task moves the record on.
     accepted: Option<Record>,
+    /// The summary the duty last told the allocation, whose `number` is the count of its tells;
+    /// none ahead of the first.
+    told: Option<Summary>,
 }
 
 /// The input of `transfer`: the name to hand the duty to, the version the caller expects, and
@@ -271,7 +280,7 @@ pub enum Transferred {
 type Pending<'a> = Pin<Box<dyn Future<Output = WorkflowResult<Event>> + 'a>>;
 
 #[workflow_methods]
-impl DashboardUpdate {
+impl TargetUpdate {
     /// Reads its input, the request's file, by the one reader in the workflow's first task, and
     /// accepts the request at the workflow's start time.
     #[init]
@@ -286,9 +295,10 @@ impl DashboardUpdate {
         let record = Request::parse(file)
             .map_err(|e| e.to_string())
             .and_then(accepted);
-        DashboardUpdate {
+        TargetUpdate {
             accepted: record.as_ref().ok().cloned(),
             record,
+            told: None,
         }
     }
 
@@ -346,6 +356,7 @@ impl DashboardUpdate {
             if let Some(error) = unreplied {
                 return Err(error);
             }
+            tell(ctx);
             let Some(named) = start_named(ctx, token, &mut started, &mut waiting, at) else {
                 return Ok(());
             };
@@ -375,9 +386,9 @@ impl DashboardUpdate {
         }
     }
 
-    /// Refuses at the door a transfer that the record refuses as the earlier messages of its
-    /// task left it, except one that expects the version a due handoff would take, and of the
-    /// rest each one that [`room`] refuses, that exception's among them.
+    /// Refuses at the door what [`door`] refuses of the record as the earlier messages of its
+    /// task left it: what the record refuses, except a transfer that expects the version a due
+    /// handoff would take, and a move that [`room`] refuses, that exception's among them.
     #[update_validator(transfer)]
     pub fn admit(
         &self,
@@ -385,13 +396,7 @@ impl DashboardUpdate {
         input: &Transfer,
     ) -> Result<(), Box<dyn Error + Send + Sync>> {
         let record = self.record.as_ref().map_err(|refused| refused.clone())?;
-        // A handoff that may be due at this task's time, which the validator cannot read, can
-        // still make the expected version stand; the handler judges such a transfer.
-        let behind_handoff = record.handoff_due() && input.expect == record.version() + 1;
-        match record.refusal(&input.to, input.expect) {
-            Some(refused) if !behind_handoff => Err(refused.into()),
-            _ => Ok(room(record)?),
-        }
+        Ok(door(record, &input.to, input.expect)?)
     }
 
     /// Judges a transfer behind the deadlines of its own task, and in the same step raises the
@@ -454,7 +459,7 @@ impl DashboardUpdate {
 }
 
 /// The workflow's time at the task in progress.
-fn now(ctx: &WorkflowContext<DashboardUpdate>) -> WorkflowResult<SystemTime> {
+fn now(ctx: &WorkflowContext<TargetUpdate>) -> WorkflowResult<SystemTime> {
     ctx.workflow_time()
         .ok_or_else(|| ApplicationFailure::new("the engine gave the task no time").into())
 }
@@ -465,10 +470,39 @@ fn now(ctx: &WorkflowContext<DashboardUpdate>) -> WorkflowResult<SystemTime> {
 /// that drove that replay can still be answered from the same copy ahead of its eviction, and
 /// would get the placeholder's empty refusal and no replayed answer. What keeps the placeholder
 /// from every reader is that no input makes the transition function panic.
-fn update(ctx: &WorkflowContext<DashboardUpdate>, change: impl FnOnce(Record) -> Record) {
+fn update(ctx: &WorkflowContext<TargetUpdate>, change: impl FnOnce(Record) -> Record) {
     ctx.state_mut(|s| {
         s.record = std::mem::replace(&mut s.record, Err(String::new())).map(change);
     });
+}
+
+/// Tells the allocation of the namespace the duty's summary, where the request says that the duty
+/// tells and the summary is another than the one last told. The run loop calls it once a task,
+/// behind the task's messages and its own step, so one tell holds what a handler changed and what
+/// the step changed. A handler that changes the summary changes what the record names, which
+/// wakes the loop in the same task. The last tell is the closed record's, in the task that fixes
+/// the result: the reply is still open then, and a signal sent in the task that ends the
+/// workflow is lost.
+///
+/// The tell is a signal to the allocation's id with no run id, whose outcome nothing reads: with
+/// no allocation, or where the engine refuses the signal, the duty's history holds the failed
+/// signal and the duty goes on as it would. It takes a token of its own, since a cancel request
+/// would else drop every later tell.
+fn tell(ctx: &WorkflowContext<TargetUpdate>) {
+    let next = ctx.state(|s| {
+        let record = s.record.as_ref().ok()?;
+        let count = s.told.as_ref().map_or(0, |told| told.number);
+        let changed = record.request().tells() && s.told != Some(record.summary(count));
+        changed.then(|| record.summary(count + 1))
+    });
+    let Some(summary) = next else { return };
+    let input = json(&serde_json::to_value(&summary).expect("a summary encodes"));
+    ctx.state_mut(|s| s.told = Some(summary));
+    let options = SignalWorkflowOptions::builder()
+        .cancellation_token(WorkflowCancellationToken::new())
+        .build();
+    let allocation = ctx.external_workflow(ALLOCATION_ID, None);
+    drop(allocation.signal(Allocation::tell, input, options));
 }
 
 /// Starts what the record names and the driver has not started, in the order the record names
@@ -476,7 +510,7 @@ fn update(ctx: &WorkflowContext<DashboardUpdate>, change: impl FnOnce(Record) ->
 /// what the record names, or none where it keeps nothing open. Every timer it names is due
 /// behind `at`, since the task read the deadlines `at` reaches.
 fn start_named<'a>(
-    ctx: &'a WorkflowContext<DashboardUpdate>,
+    ctx: &'a WorkflowContext<TargetUpdate>,
     token: &WorkflowCancellationToken,
     started: &mut Vec<Open>,
     waiting: &mut Vec<(Open, Pending<'a>)>,
@@ -519,7 +553,7 @@ fn detached() -> WaitConditionOptions {
 /// deadlines, or where the cancel request that the record has not taken came by `cancel`. The wait
 /// on the record takes a token of its own.
 async fn next_task(
-    ctx: &WorkflowContext<DashboardUpdate>,
+    ctx: &WorkflowContext<TargetUpdate>,
     waiting: &mut Vec<(Open, Pending<'_>)>,
     named: Vec<Open>,
     cancel: Option<&WorkflowCancellationToken>,
@@ -530,7 +564,7 @@ async fn next_task(
             _ => None,
         })
         .min();
-    let renamed = move |s: &DashboardUpdate| {
+    let renamed = move |s: &TargetUpdate| {
         let record = s.record.as_ref().ok();
         record.is_none_or(|record| record::open(record) != named)
     };
@@ -572,7 +606,7 @@ async fn next_task(
 /// at `at`, as a timeout of 0 would read as none: the timer of that bound, which the record names
 /// beside it, ends the stage or the holder's turn.
 fn begin<'a>(
-    ctx: &'a WorkflowContext<DashboardUpdate>,
+    ctx: &'a WorkflowContext<TargetUpdate>,
     token: &WorkflowCancellationToken,
     action: &Open,
     bound: Option<SystemTime>,
@@ -581,7 +615,13 @@ fn begin<'a>(
     if bound.is_some_and(|due| due <= at) {
         return Box::pin(std::future::pending());
     }
-    let options_at = |attempt| options(attempt, DOUBLING, bound, at, token);
+    // The options of a laying and of a reply: a write whose worker died ends its attempt at the
+    // heartbeat timeout, and the engine's next goes to a worker that runs.
+    let options_at = |attempt| {
+        let mut options = options(attempt, DOUBLING, bound, at, token);
+        options.heartbeat_timeout = Some(HEARTBEAT_TIMEOUT);
+        options
+    };
     let acts = |closing, heartbeat| acts(closing, heartbeat, token);
     match action.clone() {
         Open::Timer { deadline, due } => {
@@ -727,12 +767,12 @@ fn why(error: &ActivityExecutionError) -> String {
 /// `acted` reads how an install or an application ended: its evidence where the activity
 /// returned, else what its attempt's failure details carry, a refusal, a failure or an end with
 /// no report; a failure whose details carry nothing, or carry a completion, is a failure, with
-/// the evidence it names; an attempt that the engine ended with no report of the activity's ends
-/// `unknown`.
+/// the evidence it names; an attempt that the engine ended with no report of the activity's, or
+/// whose details do not decode, ends `unknown`.
 fn acted(ended: Result<PathBuf, ActivityExecutionError>) -> Acted {
     match ended {
         Ok(evidence) => Acted::Completed(evidence),
-        Err(error) => match unreported(&error) {
+        Err(error) => match unreported::<Acted>(&error) {
             Some(reason) => Acted::Unknown(reason),
             None => match reported(&error) {
                 Some(Acted::Completed(evidence)) => Acted::Failed(Some(evidence)),
@@ -744,13 +784,13 @@ fn acted(ended: Result<PathBuf, ActivityExecutionError>) -> Acted {
 
 /// `read` reads how a read of the verifier ended: what its evidence states where the activity
 /// returned; `unknown` where the engine ended the attempt with no report of the activity's, or
-/// where its failure details carry the runner's stop at its bound; else a failure, with what
-/// its evidence states where the details carry that.
+/// where its failure details carry the runner's stop at its bound or do not decode; else a
+/// failure, with what its evidence states where the details carry that.
 fn read(ended: Result<Reading, ActivityExecutionError>) -> Read {
     match ended {
         Ok(reading) => Read::Passed(reading),
-        Err(error) => match (unreported(&error), reported(&error)) {
-            (Some(reason), _) | (None, Some(Acted::Unknown(reason))) => Read::Unknown(reason),
+        Err(error) => match (unreported::<Reading>(&error), reported(&error)) {
+            (_, Some(Acted::Unknown(reason))) | (Some(reason), _) => Read::Unknown(reason),
             _ => Read::Failed(reported(&error)),
         },
     }
@@ -758,10 +798,11 @@ fn read(ended: Result<Reading, ActivityExecutionError>) -> Read {
 
 /// Why an attempt ended with no report of its activity, where it did: its bound passed, it
 /// missed its heartbeat or it never started, or the engine ended it otherwise. An application
-/// failure is the activity's own report.
-fn unreported(error: &ActivityExecutionError) -> Option<String> {
+/// failure is the activity's own report, but for one whose details are there and are no `T`.
+fn unreported<T: DeserializeOwned + 'static>(error: &ActivityExecutionError) -> Option<String> {
     let reason = match error.cause() {
-        Some(IncomingError::Application(_)) => return None,
+        Some(IncomingError::Application(failure)) if failure.details::<T>().is_ok() => return None,
+        Some(IncomingError::Application(_)) => "its report could not be read",
         Some(IncomingError::Timeout(timeout)) => match timeout.timeout_type() {
             TimeoutType::Heartbeat => "it missed its heartbeat",
             TimeoutType::ScheduleToStart => "it never started",

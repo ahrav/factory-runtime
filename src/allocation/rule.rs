@@ -64,6 +64,7 @@ impl Lead {
 /// A move: the duty by its request's id, its source and its target, and the version its transfer
 /// expects, the one the duty's summary held when the rule sent it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Move {
     pub request: String,
     pub from: String,
@@ -75,6 +76,7 @@ pub struct Move {
 /// the unbroken run of spare that stands, where one stands; the `leads_at_most` the rule last
 /// used; and the asked leads, by number, it marked as leaving by a lowered bound.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Kept {
     pub spare_since: Option<SystemTime>,
     pub bound: Option<u64>,
@@ -93,6 +95,11 @@ pub struct Ruling {
     pub retirements: Vec<u64>,
     /// Whether spare holds at this task.
     pub spare: bool,
+    /// Whether spare holds at this task and still holds for the leads that remain behind
+    /// `retirements`, with each duty of `transfers` counted at its target: only then does a moment
+    /// of spare stand behind the task. The second reading keeps the task's marks: where a retirement
+    /// clears one, a span can start one task late, at the next task.
+    pub spare_stands: bool,
     /// The asked leads that are leaving, by number.
     pub leaving: Vec<u64>,
     /// D7's `waiting`, where the key has limits.
@@ -122,9 +129,14 @@ pub struct Ruling {
 /// is read by this count, while the ask's budget counts every lead of the key. Spare holds where
 /// the key has an asked lead, each lead ahead of the last asked one counts at most
 /// `held_at_most` duties or counts only work that stays where it stands (held, `may_move` false and
-/// no move), and the last asked lead's duties fit the room of the serving leads ahead; once it has
-/// lasted `spare_seconds` from `kept.spare_since`, or from `at` where none stands, the last asked
-/// lead is leaving. A duty is independent where `may_move` holds and no move of it is unsettled.
+/// no move), and the last asked lead's duties fit the room of the serving leads ahead, where a lead
+/// the factory named has room only while a duty of the key stays there or a move brings one. Once
+/// it has lasted `spare_seconds` from `kept.spare_since`, or from `at` where none stands, one more
+/// lead is leaving: of the asked leads with no mark, the last asked one that the retirement's gate,
+/// below, lets go on these inputs, and where it lets none go, the last asked lead of all, or no
+/// lead where that one is marked. So duties move for spare only where no lead without a mark can go
+/// at once.
+/// A duty is independent where `may_move` holds and no move of it is unsettled.
 /// Each lead's newest independent duties above `held_at_most`, and every independent duty of a
 /// leaving lead, wait; the key's waiting duties go, oldest `accepted_at` first, then by id, each
 /// to the first serving lead in joining order that is not leaving and has room. The ask is for
@@ -214,30 +226,44 @@ pub fn rule(
     marked.retain(|n| above(n));
     let mut leaving = marked.clone();
 
-    let last = order.iter().rposition(|l| l.number().is_some());
-    let spare = last.is_some_and(|last| {
+    // D5's spare for the leads `order`, in joining order, with the duties of `sent` counted at
+    // their targets.
+    let spare_for = |order: &[&Lead], sent: &[Move]| {
+        let sent = |test: &dyn Fn(&Move) -> bool| sent.iter().filter(|m| test(m)).count() as u64;
+        let load = |name: &str| load(name) + sent(&|m| m.to == name) - sent(&|m| m.from == name);
+        let Some(last) = order.iter().rposition(|l| l.number().is_some()) else {
+            return false;
+        };
         let ahead = &order[..last];
         // Point 26 of issue #73's comments states D5's second condition. commentlint: allow(JUDGE)
         // A lead ahead of the last asked lead satisfies D5's second condition if its D4 count is
         // at most `held_at_most` or every counted duty is `held` with `may_move` false and no
         // unsettled move.
         let within = |name: &str| load(name) <= h || load(name) == staying(name);
-        let serving = |l: &&&Lead| l.number().is_none_or(|n| !leaving.contains(&n));
-        let fit = (ahead.iter().filter(serving).filter_map(|l| l.name()))
+        let serving = |l: &&&Lead| l.number().is_none_or(|n| !marked.contains(&n));
+        // Point 37: a lead the factory named leaves the record with its last duty, so its room
+        // counts only where a duty stays there or a move brings one, as its D4 count reads.
+        let stands = |l: &&&Lead| l.number().is_some() || l.name().is_some_and(|n| load(n) > 0);
+        let fit = (ahead.iter().filter(serving).filter(stands))
+            .filter_map(|l| l.name())
             .filter(|name| unnameable(name).is_none())
             .map(|name| h.saturating_sub(load(name)))
             .fold(0, u64::saturating_add);
         ahead.iter().filter_map(|l| l.name()).all(within)
             && order[last].name().map_or(0, load) <= fit
-    });
+    };
+    let spare = spare_for(&order, &[]);
     // A moment that the span takes past what a moment holds is one no task reaches.
     let lasted = spare
         && kept.spare_since.map_or(limit.spare_seconds == 0, |since| {
             let span = Duration::from_secs(limit.spare_seconds);
             since.checked_add(span).is_some_and(|due| at >= due)
         });
-    if let Some(last) = last.filter(|_| lasted) {
-        leaving.extend(order[last].number());
+    if lasted {
+        let candidate = |n: &&u64| !marked.contains(n);
+        let mut candidates = asked.iter().rev().filter(candidate);
+        let named = candidates.find(|n| free(n));
+        leaving.extend(named.or(asked.last().filter(candidate)));
     }
     let is_leaving = |l: &Lead| l.number().is_some_and(|n| leaving.contains(&n));
 
@@ -294,10 +320,14 @@ pub fn rule(
         .saturating_add(freed);
     let short = unplaced.saturating_sub(credit);
     let budget = bound.saturating_sub(leads.len() as u64);
+    let retirements: Vec<u64> = leaving.iter().rev().filter(|n| free(n)).copied().collect();
+    let mut remain = order.clone();
+    remain.retain(|l| l.number().is_none_or(|n| !retirements.contains(&n)));
     Ruling {
+        spare_stands: spare && spare_for(&remain, &transfers),
         transfers,
         ask: short.div_ceil(h).min(budget),
-        retirements: leaving.iter().rev().filter(|n| free(n)).copied().collect(),
+        retirements,
         spare,
         leaving: leaving.iter().copied().collect(),
         waiting: Some(unplaced),

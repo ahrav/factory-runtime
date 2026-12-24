@@ -1,3 +1,12 @@
 # Issue 87, part 4: the server ends a stopped worker's polls, and the worker's stop relies on it.
 frontend.enableCancelWorkerPollsOnShutdown:
   - value: true
+# Issue 106: the engine suggests a new history at 40 events, a working value, in the namespaces of
+# the two cases that turn the allocation's history; every other namespace keeps the default.
+limit.historyCount.suggestContinueAsNew:
+  - value: 40
+    constraints:
+      namespace: factory-runtime-check-stopped-holder
+  - value: 40
+    constraints:
+      namespace: factory-runtime-check-turn-taken-over

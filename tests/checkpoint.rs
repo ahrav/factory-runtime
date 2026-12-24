@@ -78,13 +78,14 @@
 //! `open`, an instruction file that is missing or does not read, and a copy changed behind its
 //! write are each refused with nothing new beside `<dir>`; a `<dir>` that stands, a staging
 //! name that stands and a `<dir>` below a directory that does not stand are each refused and
-//! stay as they were. The refusal outside a safe pause is
-//! one line where the open item's path holds control characters. A duty whose owner's laying
-//! failed exports at its successor's awaited answer, with no copy of the file that no laying
-//! laid (issue 154). Stopped behind
+//! stay as they were. A `<dir>` that the duty needs, its result or a place in a tree beside it, is
+//! refused ahead of any staging, and an export keeps to its paths as bound at its entry. The
+//! refusal outside a safe pause is one line where the open item's path holds control characters. A
+//! duty whose owner's laying failed exports at its successor's awaited answer, with no copy of the
+//! file that no laying laid (issue 154). Stopped behind
 //! the copies, the staging directory holds the record and every copy and no manifest; stopped
 //! ahead of the rename, no `<dir>` stands and a second export passes; stopped behind it, `<dir>`
-//! is whole by the reader's check. The syncs' order and two failed syncs are held in
+//! is whole by the reader's check. The syncs' order and its failed syncs are held in
 //! `src/checkpoint.rs`, over the recorder. Rejects a set copied across a
 //! transition, a directory filled in place, a manifest written ahead of a copy it names, a copy
 //! cut short under its own digest, and an export that judges the pause by `state` alone.
@@ -546,7 +547,7 @@ fn closing_over_the_application() -> String {
 
 /// The duty passed to the successor at 20 s, whose instruction stands since 21 s, and the
 /// request's deadline closed the assignment: the reply is `open` with the item `reply`, or ended
-/// with the member `result` where it wrote one, or with neither where it spent its attempts.
+/// with the member `result` where it wrote one, or with neither where it ended without one.
 fn closed_in_the_assignment(reply: Option<&str>) -> String {
     let instructions = list("instructions", &[ADA_LAID, LIN_LAID]);
     let actions = list("actions", &[LIN_INSTALLED]);
@@ -668,6 +669,16 @@ fn refused(output: &Output, line: &str) {
     assert_eq!(String::from_utf8_lossy(&output.stdout), "");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(stderr, format!("factory-runtime: {line}\n"));
+}
+
+/// `next` refused a set taken outside a safe pause: `line`, and then the way on, which no moment
+/// changes.
+#[track_caller]
+fn outside(output: &Output, line: &str) {
+    let way =
+        "; no --at changes this, and the way on is a new record from the installation once the \
+               open item has ended";
+    refused(output, &format!("{line}{way}"));
 }
 
 /// Group 3: the awaited answer, the install of the successor's version behind the duty's
@@ -870,13 +881,13 @@ fn a_duty_behind_a_transfer_prints_the_answer_under_the_holder_and_version_that_
         "{}/record.json: the record keeps open: install /updates/runs/form-1/install",
         dir.path().display()
     );
-    refused(&next(dir.path(), &at("2026-01-01T00:00:05.000Z")), &line);
+    outside(&next(dir.path(), &at("2026-01-01T00:00:05.000Z")), &line);
     let dir = checkpoint(&unlaid.read_out(), &[ADA_MD, INSTALLED_MD]);
     let line = format!(
         "{}/record.json: the record keeps open: lay kai /updates/assignments/kai/form-1.md",
         dir.path().display()
     );
-    refused(&next(dir.path(), &at("2026-01-01T00:00:05.250Z")), &line);
+    outside(&next(dir.path(), &at("2026-01-01T00:00:05.250Z")), &line);
     let dir = checkpoint(&transfer(&start, 2).read_out(), &[ADA_MD]);
     let answer = "request: form-1\nnext: answer ada version 1\nrevision: none read\n\
         open: timer request 2026-01-01T00:02:00.000Z\n\
@@ -923,7 +934,9 @@ fn a_duty_behind_a_transfer_prints_the_answer_under_the_holder_and_version_that_
 /// Group 3: a closed duty whose reply wrote the result prints `none` with the result's path and
 /// the revision its verification read, a passed one and a failed one alike; one that the
 /// request's deadline closed ahead of any verification prints that no revision was read; and one
-/// whose reply spent its attempts says that the record holds no result, and nothing of the disk.
+/// whose reply ended with no result, failed or completed, says that the record holds none, with no
+/// cause and nothing of the disk. Rejects a line that names a cause the record does not hold, and
+/// one that says how the duty ended for a failed duty alone.
 /// A revision that holds a line feed and an escape prints both escaped: rejects a raw print.
 #[test]
 fn a_closed_duty_whose_reply_ended_prints_none_with_the_result_and_the_revision() {
@@ -942,7 +955,9 @@ fn a_closed_duty_whose_reply_ended_prints_none_with_the_result_and_the_revision(
     let dir = checkpoint(&failed_verification(), &copies);
     printed(
         &next(dir.path(), &[]),
-        "request: form-1\nnext: none failed at verification /updates/result.json\nrevision: 4f2c\n",
+        "request: form-1\nnext: none failed at verification /updates/result.json; the effect is \
+         unread, which says nothing of the target: read the target ahead of any further request\n\
+         revision: 4f2c\n",
     );
     // A duty whose laying failed names no file: its checkpoint holds no copy, and reads the same
     // with no `files/` directory.
@@ -965,11 +980,20 @@ fn a_closed_duty_whose_reply_ended_prints_none_with_the_result_and_the_revision(
         &closed_in_the_assignment(None),
         &[ADA_MD, LIN_MD, INSTALLED_MD],
     );
-    let spent = "request: form-1\nnext: none failed at assignment /updates/result.json; the reply spent its attempts, and \
-        the record holds no result\nrevision: none read\n";
+    let spent =
+        "request: form-1\nnext: none failed at assignment /updates/result.json; the record \
+        holds no result, since the reply ended without one\nrevision: none read\n";
     printed(&next(dir.path(), &[]), spent);
-    // The same spent reply with its request in a directory of the test, where a file stands at
-    // the result's path: the line is the read-out's, and the same.
+    // The completed duty, its reply ended with no result: the read-out holds no member `result`.
+    let unwritten = edited(&verified(), &format!(",\n{COMPLETED}"), "");
+    let dir = checkpoint(&unwritten, &[ADA_MD, APPLIED_MD, VERIFIED_MD]);
+    printed(
+        &next(dir.path(), &[]),
+        "request: form-1\nnext: none completed /updates/result.json; the record holds no result, \
+         since the reply ended without one\nrevision: 4f2c\n",
+    );
+    // The spent reply of the failed duty with its request in a directory of the test, where a file
+    // stands at the result's path: the line is the read-out's, and the same.
     let place = TempDir::new();
     let root = format!("{}/updates/", place.path().display());
     fs::create_dir(place.path().join("updates")).expect("lay updates/");
@@ -984,12 +1008,56 @@ fn a_closed_duty_whose_reply_ended_prints_none_with_the_result_and_the_revision(
     printed(&next(dir.path(), &[]), &moved(spent));
 }
 
+/// Group 3: a duty closed over its open application. Where the close's install did not return, the
+/// line says that the effect is unread and that the target is read first, whether the reply wrote
+/// the result or ended without one; where the close's read found the change absent, it does not.
+/// Rejects a line that reads as leave to ask for the change again, one that says it for a written
+/// result alone, and one that says it for every failed duty.
+#[test]
+fn none_over_an_unread_effect_says_that_the_target_is_read_first() {
+    let at = moment("2026-01-01T00:02:00.000Z");
+    let installed = |ended| Event::Installed { number: 2, ended };
+    let lost = || installed(Acted::Unknown("it missed its heartbeat".to_owned()));
+    let absent = Read::Failed(Some(Reading {
+        evidence: VERIFIED_MD.0.into(),
+        revision: None,
+        found: Some("absent".to_owned()),
+    }));
+    let returned = installed(Acted::Completed(INSTALLED_MD.0.into()));
+    let read = Event::Verified {
+        number: 3,
+        ended: absent,
+    };
+    let unread = "; the effect is unread, which says nothing of the target: read the target \
+                  ahead of any further request";
+    let unwritten = "; the record holds no result, since the reply ended without one";
+    for (close, ok, words) in [
+        (vec![lost()], true, unread.to_owned()),
+        (vec![lost()], false, format!("{unwritten}{unread}")),
+        (vec![returned, read], true, String::new()),
+    ] {
+        let start = Record::read_in(&awaiting()).expect("the awaited answer reads in");
+        let answered = Event::answer_of(br#"{"name": "ada"}"#);
+        let start = record::task(start, vec![answered], moment("2026-01-01T00:00:02.000Z"));
+        let deadline = [Event::Due(record::Deadline::Request)].into_iter();
+        let events = deadline.chain(close).chain([Event::Replied { ok }]);
+        let built = events.fold(start, |record, event| record::task(record, vec![event], at));
+        let copies = [ADA_MD, INSTALLED_MD, VERIFIED_MD];
+        let dir = checkpoint(&built.read_out(), &copies[..built.files().len()]);
+        let line = format!("next: none failed at application /updates/result.json{words}");
+        let lines = format!("request: form-1\n{line}\nrevision: none read\n");
+        printed(&next(dir.path(), &[]), &lines);
+    }
+}
+
 /// Group 3: a record outside a safe pause is refused with the open item named: the resolution
 /// of an unassigned duty's address, the owner's
 /// instruction not yet laid, the application that reads `open`, and a duty that the request's
 /// deadline closes over its open application, whose close's read is to come (issue 30).
-/// Rejects a reader that names an action over an unseen end, and one that takes an unassigned
-/// duty for a safe pause.
+/// Each line says that no `--at` changes it and what the way on is, also at a moment behind the
+/// request's deadline. Rejects a reader that names an action over an unseen end, one that takes an
+/// unassigned duty for a safe pause, one that takes a due deadline ahead of the pause, and a
+/// refusal that leaves its reader to try another moment.
 #[test]
 fn a_record_outside_a_safe_pause_is_refused_with_the_open_item_named() {
     let cases = [
@@ -1011,16 +1079,17 @@ fn a_record_outside_a_safe_pause_is_refused_with_the_open_item_named() {
         (
             closing_over_the_application(),
             vec![ADA_MD],
-            "the duty closes at the application: its close's read fixes the result",
+            "the duty closes at the application: its close's read fixes the result, or its close's \
+             install ends without returning, which fixes `unread` with no read",
         ),
     ];
     for (record, copies, item) in cases {
         let dir = checkpoint(&record, &copies);
         let line = format!("{}: {item}", dir.path().join("record.json").display());
-        refused(
-            &next(dir.path(), &["--at", "2026-01-01T00:00:10.000Z"]),
-            &line,
-        );
+        // The second moment is behind the request's deadline, 120 s behind the acceptance.
+        for at in ["2026-01-01T00:00:10.000Z", "2026-01-01T00:02:01.000Z"] {
+            outside(&next(dir.path(), &["--at", at]), &line);
+        }
     }
 }
 
@@ -1047,11 +1116,13 @@ fn the_digest_is_nists_for_abc_and_sha256sums_for_a_long_file() {
 
 /// The hand check that `docs/MIGRATION.md` gives, as its section "Checking a copy by hand" holds
 /// it on one line.
-const BY_HAND: &str = r#"jq -r '"\(.record.sha256)  record.json", (.files[] | "\(.sha256)  files/\(.copy)")' manifest.json | sha256sum -c"#;
+const BY_HAND: &str = r#"list=$(jq -r '"\(.record.sha256)  record.json", (.files[] | "\(.sha256)  files/\(.copy)")' manifest.json) && printf '%s\n' "$list" | sha256sum --strict -c"#;
 
 /// Group 2: the document's hand check prints `OK` for each file of a whole set and ends above
-/// status 0 where a copy is changed. Rejects a document whose command names a field of another
-/// name than the manifest's, or reads no copy.
+/// status 0 where a copy is changed, where `jq` fails behind its first line, which `sha256sum`
+/// passes, and where an entry states no digest. Rejects a document whose command names a field of
+/// another name than the manifest's, or reads no copy, and one that ends as `sha256sum` does over
+/// what `jq` printed ahead of its failure.
 #[test]
 fn the_documents_hand_check_passes_a_whole_set_and_fails_a_changed_copy() {
     let document = include_str!("../docs/MIGRATION.md");
@@ -1073,6 +1144,13 @@ fn the_documents_hand_check_passes_a_whole_set_and_fails_a_changed_copy() {
     let changed = "- revision: 9e01\n- found: present\n";
     fs::write(dir.path().join("files/verify.md"), changed).expect("change a copy");
     assert_eq!(by_hand().status.code(), Some(1));
+    fs::write(dir.path().join("files/verify.md"), VERIFIED_MD.2).expect("restore the copy");
+    manifest(dir.path(), |m| m["files"][2] = 3.into());
+    assert_ne!(by_hand().status.code(), Some(0));
+    manifest(dir.path(), |m| {
+        m["files"][2] = serde_json::json!({ "copy": "verify.md" })
+    });
+    assert_ne!(by_hand().status.code(), Some(0));
 }
 
 /// The checkpoint of the closed duty with three copies, behind `damage`, refused with `line`,
@@ -1109,9 +1187,10 @@ fn manifest(dir: &Path, change: impl FnOnce(&mut serde_json::Value)) {
     fs::write(&path, format!("{manifest:#}\n")).expect("write the manifest");
 }
 
+type Contents = Vec<(String, Option<Vec<u8>>)>;
 /// Each entry under `dir`, a file with its bytes and a directory with none, in the order of their
 /// paths.
-fn contents(dir: &Path) -> Vec<(String, Option<Vec<u8>>)> {
+fn contents(dir: &Path) -> Contents {
     let mut entries = Vec::new();
     for entry in fs::read_dir(dir).expect("list the directory") {
         let path = entry.expect("an entry").path();
@@ -1473,6 +1552,21 @@ fn a_pending_reply_and_a_spent_one_are_each_read_in_as_what_they_are() {
     assert_eq!(record::open(&read), []);
 }
 
+/// Group 1: the read-out of a duty whose request holds `tell` reads in as itself, and the record
+/// read in tells the allocation as the request says, while the same text without the field reads
+/// in as a duty that tells nothing (issue 106). Rejects a read-in that refuses the field or drops
+/// it.
+#[test]
+fn a_read_out_whose_request_tells_the_allocation_reads_in_as_itself() {
+    let last = r#"\"result\": \"result.json\"}"#;
+    let with = r#"\"result\": \"result.json\", \"tell\": \"allocation\"}"#;
+    for (text, tells) in [(awaiting(), false), (edited(&awaiting(), last, with), true)] {
+        let read = Record::read_in(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+        assert_eq!(read.read_out(), text);
+        assert_eq!(read.request().tells(), tells, "{text}");
+    }
+}
+
 /// Group 1: a text that no record reads out as is refused, with the field where it differs:
 /// `closed` over an open stage, an `authority_version` that no entry of `versions` gives, the
 /// awaited answer taken out of `open`, an unknown field, and a time with an offset in place of
@@ -1791,6 +1885,10 @@ fn awaiting_with_a_refused_answer() -> String {
     awaiting().replace(&laid, &format!("{laid},\n{answer}"))
 }
 
+/// The refusal of a set over two read-outs, up to the place where they first differ.
+const CHANGED: &str = "the record changed between the export's two reads; the set is refused; the \
+                       read-outs first differ";
+
 /// Group 4: each refusal leaves nothing new at the directory and nothing of the export beside
 /// it. Two read-outs that differ, both at a safe pause, the second taken behind the manifest:
 /// once by one refused answer, and once by that answer's moment alone, at an equal length. A
@@ -1809,7 +1907,12 @@ async fn an_export_across_a_change_outside_a_safe_pause_or_of_a_missing_file_lea
     let refused = awaiting_with_a_refused_answer();
     let later = edited(&refused, "00:00:05.000Z", "00:00:06.000Z");
     assert_eq!(later.len(), refused.len());
-    for (first, second) in [(awaiting(), refused.clone()), (refused, later)] {
+    // The line where the two first differ, counted by hand: the end of `instructions`, which the
+    // answers follow in the second read-out alone, and the answer's moment.
+    for (first, second, place) in [
+        (awaiting(), refused.clone(), "line 44, in `instructions`"),
+        (refused, later, "line 48, in `answers`"),
+    ] {
         let work = TempDir::new();
         let first = lay(&work, &first, &[ADA_MD]);
         let second = lay(&work, &second, &[]);
@@ -1831,10 +1934,7 @@ async fn an_export_across_a_change_outside_a_safe_pause_or_of_a_missing_file_lea
             Ok(read)
         };
         let refusal = checkpoint::export(&to, &staging, query, |_| false).await;
-        assert_eq!(
-            refusal,
-            Err("the record changed between the export's two reads; the set is refused".into())
-        );
+        assert_eq!(refusal, Err(format!("{CHANGED} at {place}")));
         assert_eq!(contents(work.path()), before);
     }
 
@@ -1877,7 +1977,8 @@ async fn an_export_across_a_change_outside_a_safe_pause_or_of_a_missing_file_lea
         (
             closing_over_the_application(),
             vec![ADA_MD],
-            "no safe pause: the duty closes at the application: its close's read fixes the result",
+            "no safe pause: the duty closes at the application: its close's read fixes the result, or \
+             its close's install ends without returning, which fixes `unread` with no read",
         ),
     ];
     for (record, files, line) in outside {
@@ -1895,7 +1996,7 @@ async fn an_export_across_a_change_outside_a_safe_pause_or_of_a_missing_file_lea
     // and does not read.
     for (directory, problem) in [
         (false, "No such file or directory (os error 2)"),
-        (true, "Is a directory (os error 21)"),
+        (true, "expected a plain file"),
     ] {
         let work = TempDir::new();
         let unlaid = lay(&work, &awaiting(), &[]);
@@ -1991,11 +2092,28 @@ async fn an_export_to_a_name_that_stands_is_refused_and_leaves_it_as_it_was() {
     let reads = scripted(vec![text.clone(), text.clone()]);
     let refusal = checkpoint::export(&below, &at_below, reads, |_| false).await;
     let line = format!(
-        "{}: no directory stands there, and the export creates none",
+        "{}: no directory stood there at the export's entry, and the export creates none",
         work.path().join("nowhere").display()
     );
-    assert_eq!(refusal, Err(line));
+    assert_eq!(refusal, Err(line.clone()));
     assert_eq!(contents(work.path()), before);
+    // So it is where the first read lays that directory: the paths were bound ahead of it.
+    let laying = async || {
+        fs::create_dir_all(work.path().join("nowhere")).expect("lay the directory");
+        Ok::<_, String>(text.clone())
+    };
+    let refusal = checkpoint::export(&below, &at_below, laying, |_| false).await;
+    assert_eq!(refusal, Err(line));
+    // One that the first read removes did stand at the entry, and the line says no other.
+    let removing = async || {
+        fs::remove_dir(work.path().join("nowhere")).expect("the directory is empty");
+        Ok::<_, String>(text.clone())
+    };
+    let refusal = checkpoint::export(&below, &at_below, removing, |_| false).await;
+    let line =
+        "not compared with the paths the runtime writes for request form-1: No such file or \
+                directory (os error 2); no set was written";
+    assert_eq!(refusal, Err(format!("{}: {line}", below.display())));
 
     fs::create_dir(&staging).expect("lay the staging name");
     fs::write(staging.join("kept.md"), "Another export's.\n").expect("lay a file");
@@ -2108,14 +2226,15 @@ async fn an_export_stopped_at_each_point_leaves_no_set_or_a_whole_one() {
 /// Group 4: where the staging directory's removal fails behind a failed step, the line names it
 /// as not removed, and no `<dir>` stands. The case takes the write bit from `files/` behind the
 /// copies and gives one read-out, so the second read fails and the copy cannot be removed; where
-/// that mode does not bind, as for root, the case is passed over. Rejects an export that leaves
-/// its staging directory with no word of it.
+/// that mode does not bind, as for root, the case is passed over. The name of `<dir>` holds a line
+/// feed, which the line shows escaped. Rejects an export that leaves its staging directory with no
+/// word of it, and a line that prints the staging path as it stands.
 #[tokio::test]
 async fn a_staging_directory_that_does_not_go_is_named_in_the_line() {
     use std::os::unix::fs::PermissionsExt;
     let work = TempDir::new();
     let text = lay(&work, &awaiting(), &[ADA_MD]);
-    let to = work.path().join("checkpoint");
+    let to = work.path().join("check\npoint");
     let staging = checkpoint::staging(&to).expect("a name");
     let files = staging.join("files");
     let mode =
@@ -2138,7 +2257,7 @@ async fn a_staging_directory_that_does_not_go_is_named_in_the_line() {
     }
     let line = format!(
         "no read-out is left; {}: not removed: Permission denied (os error 13)",
-        staging.display()
+        staging.display().to_string().replace('\n', "\\n")
     );
     assert_eq!(refusal, Err(line));
 }
@@ -2227,6 +2346,44 @@ async fn a_copy_under_a_default_acl_holds_no_entry_of_it() {
     assert_eq!(held("files/1-form-1.md"), Err(rustix::io::Errno::NODATA));
     let copy = fs::metadata(to.join("files/1-form-1.md")).expect("the copy");
     assert_eq!(copy.permissions().mode() & 0o777, 0o640);
+}
+
+/// A named pipe with no writer at an evidence path, and a link there to a plain file, each end the
+/// export inside 10 seconds with one line, no set at the destination and no staging directory left.
+/// Rejects an open that waits for a writer, a copy of what is no plain file, and a followed link.
+#[test]
+fn an_export_refuses_an_evidence_path_that_holds_no_plain_file_at_once() {
+    for (link, problem) in [
+        (false, "expected a plain file"),
+        (true, "Too many levels of symbolic links (os error 40)"),
+    ] {
+        let work = TempDir::new();
+        let text = lay(&work, &verified(), &[ADA_MD, APPLIED_MD, VERIFIED_MD]);
+        let file = work.path().join("runs/form-1/verify/attempt-1/evidence.md");
+        fs::rename(&file, work.path().join("kept.md")).expect("move the evidence");
+        if link {
+            std::os::unix::fs::symlink(work.path().join("kept.md"), &file).expect("a link");
+        } else {
+            let made = Command::new("mkfifo").arg(&file).status();
+            assert!(made.expect("run mkfifo").success(), "a named pipe");
+        }
+        let to = work.path().join("checkpoint");
+        let (ended, end) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let staging = checkpoint::staging(&to).expect("a name");
+            let export =
+                checkpoint::export(&to, &staging, scripted(vec![text.clone(), text]), |_| false);
+            ended.send(futures::executor::block_on(export))
+        });
+        let end = end.recv_timeout(std::time::Duration::from_secs(10));
+        let line = format!(
+            "{}: the record names it, and it does not read: {problem}",
+            file.display()
+        );
+        assert_eq!(end, Ok(Err(line)));
+        let left = fs::read_dir(work.path()).expect("list the work").count();
+        assert_eq!(left, 3, "the two trees and the kept file");
+    }
 }
 
 /// Group 4: the refusal outside a safe pause is one line where the result's directory, and so the
@@ -3147,7 +3304,7 @@ fn a_retry_behind_a_failed_install_stands_at_its_due_moment_and_its_wait_is_no_s
         dir.path().display()
     );
     for at in ["2026-01-01T00:00:07.000Z", "2026-01-01T00:00:06.000Z"] {
-        refused(&next(dir.path(), &["--at", at]), &line);
+        outside(&next(dir.path(), &["--at", at]), &line);
     }
     let twice = [
         (timer(), "2026-01-01T00:00:06.250Z"),
@@ -3539,6 +3696,53 @@ async fn a_duty_whose_installs_are_spent_is_exported_and_next_says_what_moves_it
     printed(&next(dir.path(), &at("2026-01-01T00:00:20.000Z")), lin);
 }
 
+/// Group 3, spent installs by the driver's steps, 2 s apart, each duty refused with what action 1
+/// owes: `kai`'s installs of unknown end a read; `ada`'s application that the transfer left
+/// `unknown` a fence where `kai`'s failed, and a read where one returned and a transfer to `lin`
+/// cut that read off; and `kai`'s install of unknown end a read where `lin`'s returned and `lin`'s
+/// instruction stands. Rejects a line with no debt, one that tells it by the action's kind, and a
+/// predicate that takes a later version's install for the read that an install owes.
+#[test]
+fn a_spent_install_is_no_safe_pause_over_an_unknown_end_and_the_line_says_what_it_owes() {
+    let to = |to, expect| Event::Transfer { to, expect };
+    let (kai, lin) = (|| to("kai".to_owned(), 1), || to("lin".to_owned(), 2));
+    let ended = |number, ended| Event::Installed { number, ended };
+    let lost = |number| ended(number, Acted::Unknown("it passed its bound".to_owned()));
+    let fail = |number| ended(number, Acted::Failed(None));
+    let back = |number| ended(number, Acted::Completed(INSTALLED_MD.0.into()));
+    let answer = || Event::answer_of(br#"{"name": "ada"}"#);
+    let due = || Event::Due(record::Deadline::Attempt);
+    let unknown = vec![kai(), lost(1), lost(2), lost(3)];
+    let unfenced = vec![answer(), kai(), fail(2), due(), fail(3), due(), fail(4)];
+    let unread = vec![answer(), kai(), back(2), lin(), lost(4), lost(5), lost(6)];
+    let laid = Event::Laid {
+        name: "lin".to_owned(),
+        version: 3,
+        ended: Laying::Laid,
+    };
+    let passed_on = vec![kai(), lost(1), lin(), back(3), laid];
+    let read = "reads unknown: no read behind it stated the change present or absent";
+    let fence = "reads unknown: no later version's install fences it";
+    for (history, kind, owes, copies) in [
+        (unknown, "install", read, &[ADA_MD][..]),
+        (unfenced, "apply", fence, &[ADA_MD]),
+        (unread, "apply", read, &[ADA_MD, INSTALLED_MD]),
+        (passed_on, "install", read, &[ADA_MD, LIN_MD, INSTALLED_MD]),
+    ] {
+        let start = Record::read_in(&awaiting()).expect("the awaited answer reads in");
+        let steps = history.into_iter().zip((2..).step_by(2));
+        let built = steps.fold(start, |record, (event, second)| {
+            let at = moment(&format!("2026-01-01T00:00:{second:02}.000Z"));
+            record::task(record, vec![event], at)
+        });
+        let dir = checkpoint(&built.read_out(), copies);
+        let set = dir.path().display();
+        let line = format!("{set}/record.json: action 1 ({kind}) {owes}");
+        let at = ["--at", "2026-01-01T00:00:19.000Z"];
+        outside(&next(dir.path(), &at), &line);
+    }
+}
+
 /// Group 3, issue 29's records by the built binary. The duty whose installs are spent is taken
 /// through each deadline that is due: behind the duty's deadline `next` prints
 /// the successor's install under version 3, and behind the request's deadline the reply failed
@@ -3599,7 +3803,7 @@ fn a_moving_duty_and_an_unknown_end_print_what_the_record_keeps_open() {
         "{}/record.json: the record keeps open: verify /updates/runs/form-1/verify",
         dir.path().display()
     );
-    refused(&next(dir.path(), &at("2026-01-01T00:00:10.000Z")), &line);
+    outside(&next(dir.path(), &at("2026-01-01T00:00:10.000Z")), &line);
     let absent = Event::Verified {
         number: 3,
         ended: Read::Failed(Some(Reading {
@@ -4519,4 +4723,529 @@ fn a_count_below_the_handoffs_version_and_an_unknown_verification_read_in() {
     assert_eq!(read.read_out(), text);
     assert_eq!((read.holder(), read.version()), (Some("lin"), 3));
     assert_eq!(read.stage(), Some(Stage::Assignment));
+}
+
+/// Group 3, a duty that completed over one install attempt of unknown
+/// end. The history, by the driver's steps: a transfer to `kai` at 5 s; the first install of
+/// version 2 ends `unknown` at 5.1 s with no report, and the second returns at 5.25 s; `kai`'s
+/// instruction stands at 6 s and `kai`'s answer counts at 7 s; the application passes at 8 s;
+/// the verification passes at 9.25 s with the revision `4f2c` and no `- found:` line; the reply
+/// writes the result. The record is closed, its result reads `completed`, and it keeps nothing
+/// open. A closed duty whose reply has ended owes nothing on an earlier attempt, so `next` prints
+/// `none`; while it is open, behind `kai`'s laying at 6 s, the first install's unknown end holds
+/// the pause, and the line names it. Rejects a reader that refuses a completed duty for good with
+/// "action 1 (install) reads unknown", and one that asks no duty what an attempt owes.
+#[test]
+fn a_completed_duty_over_an_install_attempt_of_unknown_end_prints_none() {
+    let start = Record::read_in(&awaiting()).expect("the awaited answer reads in");
+    let step =
+        |record, (event, at): &(Event, &str)| record::task(record, vec![event.clone()], moment(at));
+    let installed = "/updates/runs/form-1/install/attempt-2/evidence.md";
+    let transfer = Event::Transfer {
+        to: "kai".to_owned(),
+        expect: 1,
+    };
+    let lost = Event::Installed {
+        number: 1,
+        ended: Acted::Unknown("it missed its heartbeat".to_owned()),
+    };
+    let returned = Event::Installed {
+        number: 2,
+        ended: Acted::Completed(installed.into()),
+    };
+    let laid = Event::Laid {
+        name: "kai".to_owned(),
+        version: 2,
+        ended: Laying::Laid,
+    };
+    let applied = Event::Applied {
+        number: 3,
+        ended: Acted::Completed(APPLIED_MD.0.into()),
+    };
+    let verified = Event::Verified {
+        number: 4,
+        ended: Read::Passed(Reading {
+            evidence: VERIFIED_MD.0.into(),
+            revision: Some("4f2c".to_owned()),
+            found: None,
+        }),
+    };
+    let history = [
+        (transfer, "2026-01-01T00:00:05.000Z"),
+        (lost, "2026-01-01T00:00:05.100Z"),
+        (returned, "2026-01-01T00:00:05.250Z"),
+        (laid, "2026-01-01T00:00:06.000Z"),
+        (
+            Event::answer_of(br#"{"name": "kai"}"#),
+            "2026-01-01T00:00:07.000Z",
+        ),
+        (applied, "2026-01-01T00:00:08.000Z"),
+        (verified, "2026-01-01T00:00:09.250Z"),
+        (Event::Replied { ok: true }, "2026-01-01T00:00:09.250Z"),
+    ];
+    let open = history[..4].iter().fold(start.clone(), step);
+    let files = [
+        ADA_MD,
+        KAI_MD,
+        (installed, "install.md", "Installed version 2.\n"),
+    ];
+    let dir = checkpoint(&open.read_out(), &files);
+    let line = format!(
+        "{}/record.json: action 1 (install) reads unknown: no read behind it stated the change \
+         present or absent",
+        dir.path().display()
+    );
+    outside(
+        &next(dir.path(), &["--at", "2026-01-01T00:00:06.000Z"]),
+        &line,
+    );
+    let built = history.iter().fold(start, step);
+    // The writer's own account: the duty is closed, completed by the verification's evidence in
+    // `kai`'s name, with its reply written, no close's version and nothing open.
+    assert_eq!(built.stage(), None);
+    assert_eq!(built.result(), Some(&Ok(VERIFIED_MD.0.into())));
+    assert_eq!(
+        (built.answered_by(), built.replied()),
+        (Some("kai"), Some(true))
+    );
+    assert_eq!((built.holder(), built.version()), (Some("kai"), 2));
+    assert_eq!(record::open(&built), Vec::new());
+    let text = built.read_out();
+    assert!(text.contains("\"outcome\": \"completed\",\n    \"answered_by\": \"kai\""));
+    let copies = [
+        ADA_MD,
+        KAI_MD,
+        (installed, "install.md", "Installed version 2.\n"),
+        APPLIED_MD,
+        (VERIFIED_MD.0, "verify.md", "- revision: 4f2c\n"),
+    ];
+    let dir = checkpoint(&text, &copies);
+    printed(
+        &next(dir.path(), &["--at", "2026-01-01T00:00:10.000Z"]),
+        "request: form-1\nnext: none completed /updates/result.json\nrevision: 4f2c\n",
+    );
+}
+
+/// The set of the record `text` with the files `files`, laid by hand and written by the export,
+/// each read by `next`: both print `lines`, with the paths as each set's record names them.
+async fn read_and_exported(text: &str, files: &[(&str, &str, &str)], lines: &str) {
+    printed(&next(checkpoint(text, files).path(), &[]), lines);
+    let work = TempDir::new();
+    let text = lay(&work, text, files);
+    let staging = checkpoint::staging(&work.path().join("checkpoint")).expect("a name");
+    let exported = run_export(&work, &staging, vec![text.clone(), text], None).await;
+    assert_eq!(exported, Ok(()));
+    let lines = lines.replace("/updates", work.path().to_str().expect("a UTF-8 path"));
+    printed(&next(&work.path().join("checkpoint"), &[]), &lines);
+}
+
+/// Groups 3 and 4, two duties of one end, by the driver's steps, each read by `next` and
+/// exported: each closed as a failure at its application, whose first attempt ended `unknown`,
+/// with its effect unread, since the close's read gave no finding, and its reply wrote the
+/// result. In the first the runner reports the unknown end at 3 s, read 2 finds the change absent
+/// at 4 s, and the close's install 3 of version 2 and its read 4 follow. In the second no read
+/// stands ahead of the close: the request's deadline comes over the open application, and the
+/// close's install 2 and its read 3 follow. Rejects a predicate that asks a closed duty what an
+/// earlier attempt owes, which passes the first by its read ahead of the fence and refuses the
+/// second for good with "action 1 (apply) reads unknown".
+#[tokio::test]
+async fn a_failed_duty_over_an_application_of_unknown_end_is_read_and_exported() {
+    let at = |t: &str| moment(&format!("2026-01-01T00:{t}.000Z"));
+    let installed = |number| Event::Installed {
+        number,
+        ended: Acted::Completed(INSTALLED_MD.0.into()),
+    };
+    let read = |number, reading| Event::Verified {
+        number,
+        ended: Read::Failed(reading),
+    };
+    let lost = Event::Applied {
+        number: 1,
+        ended: Acted::Unknown("it missed its heartbeat".to_owned()),
+    };
+    let absent = Reading {
+        evidence: VERIFIED_MD.0.into(),
+        revision: None,
+        found: Some("absent".to_owned()),
+    };
+    let answered = || (Event::answer_of(br#"{"name": "ada"}"#), "00:02");
+    let replied = |t| (Event::Replied { ok: true }, t);
+    let with_a_read = vec![
+        answered(),
+        (lost, "00:03"),
+        (read(2, Some(absent)), "00:04"),
+        (installed(3), "00:05"),
+        (read(4, None), "00:06"),
+        replied("00:06"),
+    ];
+    let without = vec![
+        answered(),
+        (Event::Due(record::Deadline::Request), "02:00"),
+        (installed(2), "02:01"),
+        (read(3, None), "02:02"),
+        replied("02:02"),
+    ];
+    let copies = [ADA_MD, VERIFIED_MD, INSTALLED_MD];
+    for (history, copies) in [
+        (with_a_read, &copies[..]),
+        (without, &[ADA_MD, INSTALLED_MD]),
+    ] {
+        let start = Record::read_in(&awaiting()).expect("the awaited answer reads in");
+        let built = (history.into_iter()).fold(start, |record, (event, t)| {
+            record::task(record, vec![event], at(t))
+        });
+        let unread = Err((Stage::Application, Some(Stated::Unread)));
+        assert_eq!(
+            (built.result(), built.replied()),
+            (Some(&unread), Some(true))
+        );
+        let lines = "request: form-1\nnext: none failed at application /updates/result.json; the \
+            effect is unread, which says nothing of the target: read the target ahead of any \
+            further request\nrevision: none read\n";
+        read_and_exported(&built.read_out(), copies, lines).await;
+    }
+}
+
+/// Group 4, two read-outs of one closed duty that differ by one field at line 20, counted by hand,
+/// as two workers of two builds give them: `target_revision`, which the second lacks, and a field
+/// of another build ahead of it, which the first lacks. The refusal names the line and what each
+/// read-out holds there. Rejects a refusal that names one read-out's field alone, which is the
+/// field behind the missing one in one of the two, and one that names a later place.
+#[tokio::test]
+async fn two_read_outs_that_differ_by_a_field_are_refused_with_the_place_named() {
+    let revision = "  \"target_revision\": \"4f2c\",\n";
+    let without = edited(&verified(), revision, "");
+    let further = edited(
+        &verified(),
+        revision,
+        &format!("  \"spare\": 1,\n{revision}"),
+    );
+    for (second, place) in [
+        (
+            without,
+            "`target_revision` in the first and `instructions` in the second",
+        ),
+        (
+            further,
+            "`target_revision` in the first and `spare` in the second",
+        ),
+    ] {
+        let work = TempDir::new();
+        let first = lay(&work, &verified(), &[ADA_MD, APPLIED_MD, VERIFIED_MD]);
+        let second = lay(&work, &second, &[]);
+        let before = contents(work.path());
+        let staging = checkpoint::staging(&work.path().join("checkpoint")).expect("a name");
+        let refusal = run_export(&work, &staging, vec![first, second], None).await;
+        assert_eq!(refusal, Err(format!("{CHANGED} at line 20, {place}")));
+        assert_eq!(contents(work.path()), before);
+    }
+}
+
+/// Group 4: a destination that the duty needs is refused with nothing laid, over the awaited
+/// answer's record, whose result, `runs` and `holds` do not stand yet: the result's path, a place
+/// in each of the three trees, and one through a link that resolves into a tree. So is a
+/// destination that cannot be compared with the result, whose directory is spelled through a
+/// directory that does not stand yet, and so is a staging path the duty needs, or one in another
+/// directory than the destination's. A destination outside exports as before. Rejects an export
+/// with no such check, one that leaves a tree out or compares the paths as text, one that takes a
+/// comparison that failed for a path outside, and a check behind the staging.
+#[tokio::test]
+async fn an_export_to_a_path_the_duty_needs_is_refused_ahead_of_any_staging() {
+    let result = "it is the result of request form-1; no set was written; choose another directory";
+    let tree = "it lies in a directory the runtime writes beside the result of request form-1; no \
+        set was written; choose another directory";
+    for (to, problem) in [
+        ("result.json", result),
+        ("assignments/ada/set", tree),
+        ("runs/form-1/set", tree),
+        ("holds/set", tree),
+        ("link/set", tree),
+        // A tree's own name, which does not stand yet: the set would become the tree.
+        ("runs", tree),
+        ("holds", tree),
+    ] {
+        let work = TempDir::new();
+        let text = lay(&work, &awaiting(), &[ADA_MD]);
+        let link = work.path().join("link");
+        std::os::unix::fs::symlink(work.path().join("assignments/ada"), link).expect("link it");
+        let before = contents(work.path());
+        let to = work.path().join(to);
+        let staging = checkpoint::staging(&to).expect("a name");
+        let reads = scripted(vec![text.clone(), text]);
+        let refusal = checkpoint::export(&to, &staging, reads, |_| false).await;
+        assert_eq!(refusal, Err(format!("{}: {problem}", to.display())));
+        assert_eq!(contents(work.path()), before);
+    }
+
+    // A staging path that the caller gives is held to the same, with a destination that passes, and
+    // to a name of its own beside that destination, so one sync keeps both names.
+    let work = TempDir::new();
+    let text = lay(&work, &awaiting(), &[ADA_MD]);
+    let before = contents(work.path());
+    let beside = "expected the staging directory under another name beside the destination";
+    for (staging, problem) in [
+        ("result.json", result),
+        ("runs", tree),
+        ("assignments/ada/staged", beside),
+        ("set", beside),
+        // No name of its own: joined to its directory it is an entry that stands.
+        ("..", beside),
+    ] {
+        let staging = work.path().join(staging);
+        let reads = scripted(vec![text.clone(), text.clone()]);
+        let reached = |point| panic!("the export reached {point:?}");
+        let refusal = checkpoint::export(&work.path().join("set"), &staging, reads, reached).await;
+        assert_eq!(refusal, Err(format!("{}: {problem}", staging.display())));
+        assert_eq!(contents(work.path()), before);
+    }
+    // The destination's directory under another spelling is the same directory.
+    let staging = work.path().join("assignments/../.set.export");
+    let reads = scripted(vec![text.clone(), text]);
+    let ended = checkpoint::export(&work.path().join("set"), &staging, reads, |_| false).await;
+    assert_eq!(ended, Ok(()));
+
+    // The request's result is `later/../result.json`, and `later` does not stand yet.
+    let work = TempDir::new();
+    let unmade = edited(
+        &awaiting(),
+        r#"\"result.json\""#,
+        r#"\"later/../result.json\""#,
+    )
+    .replace("/updates/assignments", "/updates/later/../assignments");
+    let text = lay(&work, &unmade, &[]);
+    let to = work.path().join("result.json");
+    let staging = checkpoint::staging(&to).expect("a name");
+    let reads = scripted(vec![text.clone(), text]);
+    let refusal = checkpoint::export(&to, &staging, reads, |_| false).await;
+    let line = format!(
+        "{}: not compared with the paths the runtime writes for request form-1: No such file or \
+         directory (os error 2); no set was written",
+        to.display()
+    );
+    assert_eq!(refusal, Err(line));
+    assert_eq!(contents(work.path()), []);
+
+    let work = TempDir::new();
+    let text = lay(&work, &awaiting(), &[ADA_MD]);
+    fs::create_dir(work.path().join("runs-notes")).expect("lay a directory");
+    let to = work.path().join("runs-notes/set");
+    let staging = checkpoint::staging(&to).expect("a name");
+    let reads = scripted(vec![text.clone(), text]);
+    let exported = checkpoint::export(&to, &staging, reads, |_| false).await;
+    assert_eq!(exported, Ok(()));
+    assert!(checkpoint::check(&to).is_ok());
+}
+
+/// Tells this test binary, run again as a child, the directory of the case below.
+const BOUND: &str = "FACTORY_RUNTIME_TEST_BOUND";
+/// A destination and a staging path that follow the working directory, though both are absolute.
+const BY_CWD: [&str; 2] = ["/proc/self/cwd/set", "/proc/self/cwd/.set.export"];
+
+/// `None` once a child process that ran the case `name` alone has passed; in that child, a directory
+/// that holds the awaited answer's files, which it enters, and the read-out laid there.
+fn child_of(name: &str) -> Option<(PathBuf, String)> {
+    if let Some(work) = std::env::var_os(BOUND).map(PathBuf::from) {
+        std::env::set_current_dir(&work).expect("enter the directory");
+        let text = fs::read_to_string(work.join("read-out.json")).expect("read the read-out");
+        return Some((work, text));
+    }
+    let work = TempDir::new();
+    let text = lay(&work, &awaiting(), &[ADA_MD]);
+    work.write("read-out.json", &text);
+    let output = Command::new(std::env::current_exe().expect("this test binary"))
+        .args(["--exact", name])
+        .env(BOUND, work.path())
+        .output()
+        .expect("run this test again as a child");
+    let printed = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{printed}");
+    assert!(printed.contains("1 passed"), "{printed}");
+    None
+}
+
+/// Lays `other` in `work` with a directory `.set.export` that holds a file; its path and contents.
+fn other_in(work: &Path) -> (PathBuf, Contents) {
+    let other = work.join("other");
+    fs::create_dir_all(other.join(".set.export")).expect("lay the other directory");
+    fs::write(other.join(".set.export/kept.md"), "Another's.\n").expect("lay a file");
+    (other.clone(), contents(&other))
+}
+
+/// Group 4, in a process of its own, since it changes the working directory: an export of
+/// relative paths whose callback enters `other` just ahead of the rename puts the set at the
+/// destination as bound at its entry; one whose callback enters `other` behind the copies, and
+/// whose second read then fails, removes its own staging directory; and `other`, which holds an
+/// entry of the staging name, stays as it was by both. From a working directory that was removed
+/// a relative destination, and one by `/proc/self/cwd`, is refused ahead of any read, and one spelled
+/// whole exports. Rejects an export that resolves either path at its use, which renames or removes
+/// the entry of `other`, one that keeps a path whose directory does not resolve, and one that asks
+/// for the working directory where neither path needs it.
+#[tokio::test]
+async fn an_export_keeps_to_its_paths_as_bound_at_its_entry() {
+    let Some((work, text)) = child_of("an_export_keeps_to_its_paths_as_bound_at_its_entry") else {
+        return;
+    };
+    let ((other, before), gone) = (other_in(&work), work.join("gone"));
+    fs::create_dir(&gone).expect("lay a directory");
+    let enter = |dir: &Path| std::env::set_current_dir(dir).expect("enter a directory");
+    let entering = |at| {
+        let other = &other;
+        move |point| {
+            if point == at {
+                enter(other);
+            }
+            false
+        }
+    };
+    let twice = || scripted(vec![text.clone(), text.clone()]);
+    let (to, staging) = (Path::new("set"), Path::new(".set.export"));
+
+    enter(&work);
+    let ended = checkpoint::export(to, staging, twice(), entering(checkpoint::Point::Renaming));
+    assert_eq!(ended.await, Ok(()));
+    assert_eq!(contents(&other), before);
+    checkpoint::check(&work.join("set")).expect("the set stands at the bound destination");
+
+    enter(&work);
+    fs::remove_dir_all("set").expect("remove the set");
+    let once = scripted(vec![text.clone()]);
+    let ended = checkpoint::export(to, staging, once, entering(checkpoint::Point::Copied));
+    assert_eq!(ended.await, Err("no read-out is left".to_owned()));
+    assert_eq!(contents(&other), before);
+    assert!(!work.join("set").exists() && !work.join(".set.export").exists());
+
+    // The first read enters `other`: the paths were bound ahead of it.
+    enter(&work);
+    let entering = async || {
+        enter(&other);
+        Ok::<_, String>(text.clone())
+    };
+    let ended = checkpoint::export(to, staging, entering, |_| false).await;
+    assert_eq!(ended, Ok(()));
+    assert_eq!(contents(&other), before);
+    fs::remove_dir_all(work.join("set")).expect("the set stands at the bound destination");
+    enter(&work);
+    let [by_cwd, beside] = BY_CWD.map(Path::new);
+    let ended = checkpoint::export(by_cwd, beside, entering, |_| false).await;
+    assert_eq!((ended, contents(&other)), (Ok(()), before));
+    fs::remove_dir_all(work.join("set")).expect("the set stands at the bound destination");
+
+    enter(&gone);
+    fs::remove_dir(&gone).expect("remove the working directory");
+    let unread = async || -> Result<String, String> { panic!("the export read the record") };
+    let ended = checkpoint::export(to, staging, unread, |_| false).await;
+    let line = "the working directory: No such file or directory (os error 2)";
+    assert_eq!(ended, Err(line.to_owned()));
+    // By `/proc/self/cwd` that directory still stands, and no path leads to it.
+    let ended = checkpoint::export(by_cwd, beside, unread, |_| false).await;
+    let line = "/proc/self/cwd: it does not resolve to a path";
+    let cause = "No such file or directory (os error 2)";
+    assert_eq!(ended, Err(format!("{line}: {cause}")));
+    let (to, staging) = (work.join(to), work.join(staging));
+    let ended = checkpoint::export(&to, &staging, twice(), |_| false).await;
+    assert_eq!(ended, Ok(()));
+}
+
+/// Group 4, in a process of its own: the paths lead through `/proc/self/cwd`, and the second read
+/// enters `other` and fails. The entry of the staging name there stands with its file, and the
+/// export's own is gone. Rejects a cleanup that looks an absolute path up again.
+#[tokio::test]
+async fn a_failed_export_removes_what_it_staged_and_no_other() {
+    let Some((work, text)) = child_of("a_failed_export_removes_what_it_staged_and_no_other") else {
+        return;
+    };
+    let (other, before) = other_in(&work);
+    let mut first = Some(text);
+    let read = async || {
+        first.take().ok_or_else(|| {
+            std::env::set_current_dir(&other).expect("enter a directory");
+            "the read failed".to_owned()
+        })
+    };
+    let [to, staging] = BY_CWD.map(Path::new);
+    let ended = checkpoint::export(to, staging, read, |_| false).await;
+    assert_eq!(ended, Err("the read failed".to_owned()));
+    assert_eq!(contents(&other), before);
+    assert!(!work.join("set").exists() && !work.join(".set.export").exists());
+}
+
+/// Group 4, in a process of its own: with the same paths, a callback that enters `other` just ahead
+/// of the rename leaves the set in the directory checked at the entry, and `other` as it was.
+/// Rejects a rename that looks an absolute path up again: `Ok`, with the entry of `other` as the set.
+#[tokio::test]
+async fn an_export_publishes_in_the_directory_of_its_entry() {
+    let Some((work, text)) = child_of("an_export_publishes_in_the_directory_of_its_entry") else {
+        return;
+    };
+    let (other, before) = other_in(&work);
+    let entering =
+        |p| p == checkpoint::Point::Renaming && std::env::set_current_dir(&other).is_err();
+    let [to, staging] = BY_CWD.map(Path::new);
+    let reads = scripted(vec![text.clone(), text]);
+    let ended = checkpoint::export(to, staging, reads, entering).await;
+    assert_eq!(ended, Ok(()));
+    assert_eq!(contents(&other), before);
+    checkpoint::check(&work.join("set")).expect("the set stands in the directory of the entry");
+}
+
+/// Group 4: as above, where the parent of both paths is a link that the callback points at `other`.
+/// Rejects an export that binds the working directory alone.
+#[tokio::test]
+async fn an_export_keeps_to_the_directory_a_link_gave_at_its_entry() {
+    use std::os::unix::fs::symlink;
+    let work = TempDir::new();
+    let text = lay(&work, &awaiting(), &[ADA_MD]);
+    let (here, link) = (work.path().join("here"), work.path().join("current"));
+    let (other, before) = other_in(work.path());
+    fs::create_dir(&here).expect("lay a directory");
+    symlink(&here, &link).expect("link it");
+    let changing = |at| {
+        let change = || fs::remove_file(&link).and_then(|()| symlink(&other, &link));
+        at == checkpoint::Point::Renaming && change().is_err()
+    };
+    let (to, staging) = (link.join("set"), link.join(".set.export"));
+    let reads = scripted(vec![text.clone(), text]);
+    let ended = checkpoint::export(&to, &staging, reads, changing).await;
+    assert_eq!(ended, Ok(()));
+    assert_eq!(contents(&other), before);
+    checkpoint::check(&here.join("set")).expect("the set stands in the directory of the entry");
+}
+
+/// Group 4, in a process of its own at umask 022: the first read points the link above both paths
+/// below a directory that cannot be searched, and the set takes the bits that a request file of 640
+/// lends in the directory bound at the entry. By hand: 750 for each directory, 640 for each file.
+/// Rejects modes asked through the destination as given, whose failed look lends the owner's bits
+/// alone, `700 700 600 600`; as root that look does not fail, and the case tells nothing.
+#[tokio::test]
+async fn an_export_asks_its_entry_s_directory_for_the_modes() {
+    use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
+    let Some((work, text)) = child_of("an_export_asks_its_entry_s_directory_for_the_modes") else {
+        return;
+    };
+    rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o022));
+    let record: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let request = work.join("request.json");
+    fs::write(&request, record["request"]["text"].as_str().unwrap()).unwrap();
+    fs::set_permissions(&request, fs::Permissions::from_mode(0o640)).unwrap();
+    let [here, shut, link] = ["here", "shut", "current"].map(|name| work.join(name));
+    fs::create_dir(&here).unwrap();
+    fs::create_dir_all(shut.join("in")).unwrap();
+    fs::set_permissions(&shut, fs::Permissions::from_mode(0o000)).unwrap();
+    symlink(&here, &link).unwrap();
+    let mut first = true;
+    let reads = async || {
+        if std::mem::replace(&mut first, false) {
+            fs::remove_file(&link).unwrap();
+            symlink(shut.join("in"), &link).unwrap();
+        }
+        Ok::<_, String>(text.clone())
+    };
+    let (to, staging) = (link.join("set"), link.join(".set.export"));
+    let ended = checkpoint::export(&to, &staging, reads, |_| false).await;
+    fs::set_permissions(&shut, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(ended, Ok(()));
+    let bits = ["", "files", "record.json", "manifest.json"]
+        .map(|name| fs::metadata(here.join("set").join(name)).unwrap().mode() & 0o777)
+        .map(|bits| format!("{bits:o}"));
+    assert_eq!(bits, ["750", "750", "640", "640"]);
 }

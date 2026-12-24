@@ -11,26 +11,25 @@
 //!
 //! What these tests claim: that each sync was called, in that order, ahead of the function's
 //! return, and that a failed sync fails the function. They claim nothing of the disk behind a
-//! loss of power; no test cuts power.
+//! loss of power; no test cuts power. The eight assignment and reply sequences call the inner
+//! writers directly; they do not check the activity order through the hold take and release.
 
+use super::ends::reported_by;
 use super::*;
 use crate::update::recorder::{self, Call};
 use crate::update::Outcome;
+use serde_json::{json, Value};
 use std::os::unix::fs::MetadataExt;
 
-/// A directory of its own under the system's temporary directory, removed on drop.
-struct Fixture(PathBuf);
+/// A directory of its own under the system's temporary directory, removed on drop: it is the first
+/// of its names that this call creates.
+pub(super) struct Fixture(pub(super) PathBuf);
 
 impl Fixture {
-    fn new(name: &str) -> Fixture {
+    pub(super) fn new(name: &str) -> Fixture {
         let base = std::path::absolute(std::env::temp_dir()).unwrap();
         let dir = (0..)
-            .map(|n| {
-                base.join(format!(
-                    "factory-runtime-order-{}-{name}-{n}",
-                    std::process::id()
-                ))
-            })
+            .map(|n| base.join(format!("factory-runtime-order-{name}-{n}")))
             .find(|dir| match fs::create_dir(dir) {
                 Ok(()) => true,
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => false,
@@ -41,7 +40,7 @@ impl Fixture {
     }
 
     /// A request of id `update-7` whose result is `result`, read from a file in the fixture.
-    fn request(&self, result: &str) -> Request {
+    pub(super) fn request(&self, result: &str) -> Request {
         let path = self.0.join("request.json");
         let text = format!(
             r#"{{"version": 0, "id": "update-7", "scope": "reports", "responsibility": "board",
@@ -118,13 +117,23 @@ fn links_evidence(status: u8) -> Vec<String> {
 /// The stage `stage` of `request`, run on `command` with the recorder failing call `fail`: the
 /// calls, the end, and how many syncs stood noted when the stage read its evidence.
 fn stage(request: &Request, stage: &str, command: &[String], fail: Option<usize>) -> StageEnd {
+    stage_within(request, stage, command, fail, ACTIVITY_TIMEOUT)
+}
+
+/// [`stage`] under the command's limit `limit`.
+fn stage_within(
+    request: &Request,
+    stage: &str,
+    command: &[String],
+    fail: Option<usize>,
+    limit: Duration,
+) -> StageEnd {
     recorder::start(fail, None);
     let read_behind = std::cell::Cell::new(None);
     let read = |evidence| {
         read_behind.set(Some(recorder::noted()));
-        evidence
+        Ok(evidence)
     };
-    let limit = ACTIVITY_TIMEOUT;
     let ended = run_stage(command, request, stage, None, "# Stage\n", limit, read);
     let calls = recorder::take();
     let ended = ended.map_err(|error| match error {
@@ -135,9 +144,9 @@ fn stage(request: &Request, stage: &str, command: &[String], fail: Option<usize>
             );
             Failed {
                 message: failure.source_error().to_string(),
-                // `details` reads the details the activity built as of no encoding, and reads
-                // absent details as none.
-                carries_evidence: !matches!(failure.details::<PathBuf>(), Ok(None)),
+                details: crate::workflow::reported(&reported_by(ActivityError::Application(
+                    failure,
+                ))),
             }
         }
         other => panic!("expected an application failure, found {other:?}"),
@@ -157,11 +166,11 @@ struct StageEnd {
     read_behind: Option<usize>,
 }
 
-/// A stage's failure: its message, and whether its details carry the evidence.
+/// A stage's failure: its message, and its details as the workflow receives them.
 #[derive(Debug)]
 struct Failed {
     message: String,
-    carries_evidence: bool,
+    details: Option<Value>,
 }
 
 /// The lists of one stage's case, with `apply` standing for the stage's name.
@@ -252,8 +261,12 @@ const STAGE_LISTS: [StageLists; 3] = [
 /// `runs/<id>`, `runs` and the result's directory stand synced, in that order; where the stage
 /// created the result's directory, each level above it up to the deepest that stood. The stage
 /// reads its evidence, for its return and for a failure's details, behind the last of those
-/// syncs. A failure with no evidence syncs nothing. Rejects the syncs in the reply alone, a walk
-/// that ends below the result's directory, and a reading taken ahead of the syncs.
+/// syncs. A failed run's details are the path of its evidence. A run that wrote no evidence, at
+/// status 0 or 1, one that the runner stopped behind evidence it wrote, whose details are the stop
+/// in the place of the evidence, and one whose program does not stand sync nothing and read
+/// nothing. Rejects the syncs in the reply alone, a walk that ends below the result's directory, a
+/// reading taken ahead of the syncs, details of another value than the evidence's path, and syncs
+/// behind every run that ended.
 ///
 /// When the evidence path names a symbolic link, the stage reports the path and fails before the
 /// first sync for statuses 0 and 1.
@@ -270,24 +283,35 @@ fn a_stage_syncs_its_evidence_and_each_level_up_to_the_results_directory_ahead_o
             assert_eq!(end.read_behind, Some(first.len()), "{case}: the read");
             match (status, end.ended) {
                 (0, Ok(evidence)) => assert!(evidence.ends_with("attempt-1/evidence.md")),
-                (1, Err(failed)) => assert!(failed.carries_evidence, "{case}"),
+                (1, Err(failed)) => {
+                    let evidence = request.runs().join(name).join("attempt-1/evidence.md");
+                    assert_eq!(failed.details, Some(json!(evidence)), "{case}");
+                }
                 (_, other) => panic!("{case}: {other:?}"),
             }
         }
     }
-    let fixture = Fixture::new("stage-none");
-    let request = fixture.request("result.json");
-    let script = "exit 1".to_owned();
-    let end = stage(&request, APPLY, &["sh".into(), "-c".into(), script], None);
-    assert!(
-        end.calls.is_empty(),
-        "a failure with no evidence syncs nothing"
-    );
-    assert!(
-        matches!(&end.ended, Err(failed) if !failed.carries_evidence),
-        "{:?}",
-        end.ended
-    );
+    let sh = |script: &str| vec!["sh".to_owned(), "-c".into(), script.into(), "stage".into()];
+    let stopped = json!(Acted::Unknown("it was stopped at its bound".to_owned()));
+    let unsynced = [
+        ("status 1", sh("exit 1"), None),
+        ("status 0", sh("exit 0"), None),
+        (
+            "stopped",
+            sh("echo Written. >\"$2\"; sleep 5"),
+            Some(stopped),
+        ),
+        ("no program", vec!["/no-such-program".to_owned()], None),
+    ];
+    for (case, command, details) in unsynced {
+        let fixture = Fixture::new("stage-none");
+        let request = fixture.request("result.json");
+        let end = stage_within(&request, VERIFY, &command, None, Duration::from_secs(1));
+        assert!(end.calls.is_empty(), "{case}: a sync");
+        assert_eq!(end.read_behind, None, "{case}: a read");
+        let failed = end.ended.expect_err(case);
+        assert_eq!(failed.details, details, "{case}: {}", failed.message);
+    }
     for status in [0, 1] {
         let fixture = Fixture::new("stage-linked");
         let request = fixture.request("result.json");
@@ -301,7 +325,7 @@ fn a_stage_syncs_its_evidence_and_each_level_up_to_the_results_directory_ahead_o
         let evidence = fixture.0.join("runs/update-7/apply/attempt-1/evidence.md");
         let named = format!("{}: expected a regular file", evidence.display());
         match end.ended {
-            Err(failed) if !failed.carries_evidence => {
+            Err(failed) if failed.details.is_none() => {
                 assert!(
                     failed.message.starts_with(&named),
                     "{case}: {}",
@@ -336,7 +360,7 @@ fn a_failed_sync_fails_the_stage_and_its_next_attempt_syncs_every_level_again() 
                 assert_eq!(fixture.paths(&end.calls), &first[..=k], "{case}");
                 let named = format!("{}: ", end.calls[k].path.display());
                 match end.ended {
-                    Err(failed) if !failed.carries_evidence => {
+                    Err(failed) if failed.details.is_none() => {
                         assert!(failed.message.starts_with(&named), "{case}");
                         assert!(failed.message.contains("the sync failed"), "{case}");
                         let run = "; the run: the process ended with";
@@ -465,7 +489,7 @@ const ASSIGN_CREATED_AGAIN_EQUAL: [&str; 4] = [
     "x/y/assignments/ada",
 ];
 
-const SEQUENCES: [Sequence; 8] = [
+const SEQUENCES: [Sequence; 10] = [
     Sequence {
         name: "assign, fresh",
         result: "result.json",
@@ -584,11 +608,49 @@ const SEQUENCES: [Sequence; 8] = [
         again_unlinked: &["x/<staging> by handle", "x"],
         again_linked: &["x/result.json by handle", "x"],
     },
+    // `sub` stands, so `sub/..` is a directory that stands, and each walk goes by the path as the
+    // request spells it.
+    Sequence {
+        name: "assign, through a `..`",
+        result: "sub/../result.json",
+        equal_standing: false,
+        call: assign,
+        published: instruction_path,
+        calls: &[
+            ("sub/../assignments", false),
+            ("sub/..", false),
+            ("sub/../assignments/ada/<staging> by handle", false),
+            ("sub/../assignments/ada", true),
+        ],
+        again_unlinked: &[
+            "sub/../assignments",
+            "sub/..",
+            "sub/../assignments/ada/<staging> by handle",
+            "sub/../assignments/ada",
+        ],
+        again_linked: &[
+            "sub/../assignments",
+            "sub/..",
+            "sub/../assignments/ada/update-7.md by handle",
+            "sub/../assignments/ada",
+        ],
+    },
+    Sequence {
+        name: "reply, through a `..`",
+        result: "sub/../result.json",
+        equal_standing: false,
+        call: reply,
+        published: result_path,
+        calls: &[("sub/../<staging> by handle", false), ("sub/..", true)],
+        again_unlinked: &["sub/../<staging> by handle", "sub/.."],
+        again_linked: &["sub/../result.json by handle", "sub/.."],
+    },
 ];
 
 /// Runs `sequence` on a fixture of its own with the recorder failing call `fail`.
 fn sequence_run(sequence: &Sequence, fail: Option<usize>) -> SequenceEnd {
     let fixture = Fixture::new("sequence");
+    fs::create_dir(fixture.0.join("sub")).unwrap();
     let request = fixture.request(sequence.result);
     if sequence.equal_standing {
         (sequence.call)(&request).unwrap();
@@ -635,8 +697,9 @@ fn staged(path: &Path) -> usize {
 /// link; a result in a directory that does not stand has each level above it synced ahead of
 /// the publication, also where the result's directory alone is created and its parent is the one
 /// level above. Rejects a name synced behind its end, which reads `true` at its sync, a file
-/// synced through another handle than the one that wrote or read it, and a function that syncs
-/// no level above a result's directory it created where that one level is the deepest that stood.
+/// synced through another handle than the one that wrote or read it, a function that syncs
+/// no level above a result's directory it created where that one level is the deepest that stood,
+/// and a top of the walk resolved past a `..` that the walk's own path still spells.
 #[test]
 fn assign_and_reply_sync_each_name_ahead_of_the_publication_that_needs_it() {
     for sequence in &SEQUENCES {

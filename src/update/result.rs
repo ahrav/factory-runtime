@@ -4,10 +4,11 @@ use super::durable::{sync, Durable};
 use super::format::{check_id, excerpt, refuse, Fields, FormatError, VERSION};
 use super::record::Ended;
 use super::request::{usable, MAX_TEXT_BYTES};
+use crate::checkpoint::lent;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -485,20 +486,38 @@ pub(crate) fn publish_once(
 
 /// Puts `text` at `path` in the place of the entry that stands there: staged and synced beside
 /// `path`, renamed into place, and the directory synced before `Ok`. The staging file's create
-/// call takes the bits both `mode` and a regular file there hold, `mode` where none stands, and
-/// the rename keeps them; another entry, or a lookup that fails, fails ahead of staging. The
+/// call takes the bits both `mode` and a regular file there hold, that file's as [`lent`] gives them in
+/// their directory, `mode` where none stands, and the
+/// rename keeps them; another entry, or a lookup that fails, fails ahead of staging. The
 /// lookup and the rename are two steps on the path, and an entry that came between is replaced.
 pub(crate) fn replace(path: &Path, text: &str, mode: u32) -> Result<(), FormatError> {
-    let mode = match fs::symlink_metadata(path) {
-        Ok(standing) if standing.is_file() => standing.mode() & mode,
+    replace_in(path, text, mode, || Ok(()))
+}
+
+/// [`replace`], with the rename made under what `turn` gives behind the staged file's sync; where
+/// `turn` fails, the staged file goes and nothing is replaced.
+pub(crate) fn replace_in<T>(
+    path: &Path,
+    text: &str,
+    mode: u32,
+    turn: impl FnOnce() -> Result<T, FormatError>,
+) -> Result<(), FormatError> {
+    use rustix::fs::{Mode, OFlags};
+    let look = OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let held = rustix::fs::open(path, look, Mode::empty()).map(File::from);
+    let dir = path.parent().unwrap_or(Path::new("/"));
+    let asked = |file: File| Ok((file.metadata()?.is_file(), lent(&file, dir)?));
+    let mode = match held.map_err(io::Error::from).and_then(asked) {
+        Ok((true, bits)) => bits & mode,
         Ok(_) => return Err(FormatError::stands(path)),
         Err(error) if error.kind() == ErrorKind::NotFound => mode,
         Err(error) => return Err(FormatError::io(path, error)),
     };
     let staged = stage(path, text, mode)?;
-    if let Err(error) = fs::rename(&staged, path) {
+    let rename = |_turn| fs::rename(&staged, path).map_err(|e| FormatError::io(path, e));
+    if let Err(error) = turn().and_then(rename) {
         let _ = fs::remove_file(&staged);
-        return Err(FormatError::io(path, error));
+        return Err(error);
     }
     sync_directory(path)
 }
@@ -526,7 +545,10 @@ fn publish(staged: &Path, path: &Path, same: &dyn Fn(&[u8]) -> bool) -> Result<b
 /// among them, since the writer lays regular files alone. It returns an I/O error for any read
 /// failure and for lookup or open failures other than `NotFound`. `standing` checks the file type
 /// first by path and again on the opened handle.
-fn standing(path: &Path, same: &dyn Fn(&[u8]) -> bool) -> Result<Option<File>, FormatError> {
+pub(crate) fn standing(
+    path: &Path,
+    same: &dyn Fn(&[u8]) -> bool,
+) -> Result<Option<File>, FormatError> {
     match fs::symlink_metadata(path) {
         Ok(entry) if entry.is_file() => {}
         Ok(_) => return Err(FormatError::stands(path)),
@@ -611,6 +633,34 @@ pub(crate) fn sync_directory(path: &Path) -> Result<(), FormatError> {
 mod tests {
     use super::super::durable::recorder;
     use super::*;
+
+    /// The look of `request` at a result reads at most 65,537 bytes, the bound written by hand
+    /// and one more, of an entry of 1 MiB, and refuses it: the kernel's count of the bytes this
+    /// thread read, less its own read ahead of the look. Rejects a look that reads the file whole
+    /// and then refuses its length (issue 144, C21 of the later round). Passed over where the
+    /// kernel keeps no such count.
+    #[test]
+    fn a_result_past_its_bound_is_read_no_further_than_one_byte_above_it() {
+        let dir = unit_dir("read-bound");
+        let path = dir.join("result.json");
+        fs::write(&path, "x".repeat(1 << 20)).unwrap();
+        let counted = || {
+            let io = fs::read_to_string("/proc/thread-self/io").ok()?;
+            let read = io.lines().find_map(|line| line.strip_prefix("rchar: "))?;
+            Some((read.parse::<usize>().unwrap(), io.len()))
+        };
+        let ahead = counted();
+        let read = UpdateResult::read(&path);
+        let behind = counted();
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(read.is_err(), "{read:?}");
+        let Some(((ahead, own), (behind, _))) = ahead.zip(behind) else {
+            eprintln!("no count of a thread's read bytes here: case passed over");
+            return;
+        };
+        let bytes = behind - ahead - own;
+        assert!((65_536..=65_537).contains(&bytes), "{bytes} bytes read");
+    }
 
     /// The standing check's bound reads the longest text it is to check whole (the panel's C5,
     /// the ticket's Risk): a text of the request's text bound and the room of an instruction's
@@ -697,11 +747,16 @@ mod tests {
     }
 
     /// `publish_behind` simulates a competing writer creating `result.json` between `stage` and
-    /// `publish`.
-    fn publish_behind(name: &str, result: &UpdateResult, standing: &str) -> Behind {
+    /// `publish`. The sync of index `fail`, counted from the stage's own at 0, fails.
+    fn publish_behind(
+        name: &str,
+        result: &UpdateResult,
+        standing: &str,
+        fail: Option<usize>,
+    ) -> Behind {
         let dir = unit_dir(name);
         let path = dir.join("result.json");
-        recorder::start(None, None);
+        recorder::start(fail, None);
         let staged = stage(&path, &result.render().unwrap(), 0o600).unwrap();
         fs::write(&path, standing).unwrap();
         let outcome = publish(&staged, &path, &|bytes| result.stands_in(bytes));
@@ -751,7 +806,7 @@ mod tests {
             outcome: Outcome::Failed(Stage::Verification),
             ..completed()
         };
-        let behind = publish_behind("different", &other, STANDING);
+        let behind = publish_behind("different", &other, STANDING, None);
         assert!(
             matches!(behind.outcome, Err(FormatError::Stands { .. })),
             "{:?}",
@@ -764,15 +819,38 @@ mod tests {
     /// An equal result that another writer linked first counts as written by the equal retry's
     /// sequence, worked by hand from ticket 42's order: behind its own staging file, the writer
     /// that lost the link syncs the standing file through the handle that read it, then the
-    /// directory. Rejects a lost link that returns `Ok` with no sync of the file it settles on.
+    /// directory. Where either of those two syncs fails, so does the publication, with the error
+    /// of what it was to sync, and the standing file stays. Rejects a lost link that returns `Ok`
+    /// with no sync of the file it settles on, and one that drops a failed sync's error there.
     #[test]
     fn an_equal_result_linked_first_counts_as_written_and_stays() {
-        let behind = publish_behind("equal", &completed(), STANDING);
+        let behind = publish_behind("equal", &completed(), STANDING, None);
         assert!(matches!(behind.outcome, Ok(false)), "{:?}", behind.outcome);
         assert_eq!(behind.text, STANDING);
         assert_eq!(behind.count, 1, "the staging name is gone");
         let by_hand = [("<staging>", true), ("result.json", true), (".", false)];
         assert_eq!(behind.synced, by_hand);
+        for (fail, of_the_file) in [(1, true), (2, false)] {
+            let behind = publish_behind("equal-fails", &completed(), STANDING, Some(fail));
+            let Err(FormatError::Io { path, .. }) = &behind.outcome else {
+                panic!("call {fail}: {:?}", behind.outcome)
+            };
+            assert_eq!(path.ends_with("result.json"), of_the_file, "call {fail}");
+            assert_eq!(behind.synced, by_hand[..=fail], "call {fail}");
+            assert_eq!(behind.text, STANDING, "call {fail}");
+            assert_eq!(behind.count, 1, "call {fail}: the staging name is gone");
+        }
+    }
+
+    /// A failed assignment's result names nobody, also where a name is handed beside it: the
+    /// contract's part 3 has `answered_by` in every result but that one. A failure at a later
+    /// stage keeps the name. Rejects an `of` that keeps the name for each end.
+    #[test]
+    fn a_failed_assignment_names_nobody() {
+        let ended = |stage| UpdateResult::of("update-7", Some("ada".into()), Err((stage, None)));
+        assert_eq!(ended(Stage::Assignment).answered_by, None);
+        let applied = ended(Stage::Application).answered_by;
+        assert_eq!(applied.as_deref(), Some("ada"));
     }
 
     /// A writer whose directory was replaced between its stage and its link must not publish

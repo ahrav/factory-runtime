@@ -11,7 +11,9 @@ A file's place says how it reads:
 
 - `request/accepted/` and `result/accepted/`: the reader takes the file.
 - `request/refused/<field>/` and `result/refused/<field>/`: the reader refuses the file by the
-  field `<field>`, as parts 2 and 3 of the document state.
+  field `<field>`, as parts 2 and 3 of the document state, but for one request under
+  `request/refused/result/`, named below, which the reader takes and the check of the paths behind
+  it refuses by that field.
 - `request/not-an-object/` and `result/not-an-object/`: the reader refuses the file as no JSON
   object, with no field named.
 - `limits/accepted/`, `limits/refused/<field>/` and `limits/not-an-object/`: the same for the
@@ -24,8 +26,8 @@ A file's place says how it reads:
   holds the tables of part 11 to them. A reader of read-outs of its own can be held to these
   files.
 
-`request/accepted/` holds a request with its `owner` and `successor` and one with neither, whose
-address a holders file resolves.
+`request/accepted/` holds a request with its `owner` and `successor`, one with neither, whose
+address a holders file resolves, and one whose duty tells the allocation of its namespace.
 
 `result/accepted/` holds the shapes that the runtime writes, with each value of `effect` once at
 least: `completed`, in the owner's name and
@@ -47,8 +49,10 @@ one, is held to the results from this directory by:
         your-reader "$file" && echo "taken, where the contract refuses it: $file"
     done
 
-Four files, each named `repeated.json`, hold a repeated field. Many JSON parsers keep one value of
-a repeated name, and a reader built on one takes these four where the runtime's refuses them; a
-parser that reports each occurrence, as `jq --stream` does, can refuse them. The files hold none
-of the rules that need a file system or a server: the paths against the runtime's directories
-(part 2), the files beside the result (part 4) and the commands (part 6).
+Five files, each named `repeated.json`, hold a repeated field. Many JSON parsers keep one value of
+a repeated name, and a reader built on one takes these five where the runtime's refuses them; a
+parser that reports each occurrence, as `jq --stream` does, can refuse them. One request,
+`request/refused/result/a-directory-of-the-runtime-in-another-letter-case.json`, is refused behind
+the reader, by the check of the paths against the runtime's directories (part 2), which its
+result's name alone fails. The files hold no other of the rules that need a file system or a
+server: the rest of that check, the files beside the result (part 4) and the commands (part 6).
