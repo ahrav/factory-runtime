@@ -775,28 +775,14 @@ fn scratch_entries(dir: &Path, kept: &[PathBuf], left: &mut Vec<String>) {
 }
 
 impl World {
-    /// The host's `PATH`, where `case` is `absent` with each directory that holds a `strace`
-    /// replaced by one of the world's that links every other program of that directory.
+    /// The host's `PATH`, where `case` is `absent` as the one directory of links to its programs
+    /// save `strace` that `without` lays.
     fn path(&self, case: &str) -> String {
         let path = std::env::var("PATH").expect("a PATH");
         if case != "absent" {
             return path;
         }
-        let dirs = path.split(':').enumerate().map(|(i, dir)| {
-            if !Path::new(dir).join("strace").exists() {
-                return dir.to_string();
-            }
-            let host = self.dir.join(format!("host/{i}"));
-            fs::create_dir_all(&host).expect("the host's programs");
-            let programs = fs::read_dir(dir).expect("a directory of the PATH");
-            for program in programs.flatten() {
-                if program.file_name() != "strace" {
-                    let _ = symlink(program.path(), host.join(program.file_name()));
-                }
-            }
-            host.display().to_string()
-        });
-        dirs.collect::<Vec<_>>().join(":")
+        self.without("strace", &path)
     }
 
     /// Starts the command where `case` names what goes wrong, with its standard output and its
@@ -2411,26 +2397,9 @@ holding=1
 /// program of the host's PATH, the first of each name, save one.
 #[test]
 fn a_missing_program_of_the_probe_or_the_cleanup_is_named_at_the_prerequisites() {
-    let path = std::env::var_os("PATH").expect("a PATH");
     for missing in ["find", "head", "readlink"] {
         let case = format!("no-{missing}");
-        let mut world = world(&case);
-        let host = world.dir.join("host");
-        fs::create_dir(&host).expect("the directory of the host's programs");
-        for dir in std::env::split_paths(&path) {
-            for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
-                // A name that stands already keeps its first link, as a lookup takes the first.
-                if entry.file_name() != missing {
-                    let _ = symlink(entry.path(), host.join(entry.file_name()));
-                }
-            }
-        }
-        let bin = world.dir.join("bin");
-        world
-            .vars
-            .push(("PATH", std::env::join_paths([bin, host]).expect("a PATH")));
-        let command = world.start(&case, false, &[]);
-        let run = world.end(command);
+        let run = run(&case, false);
         let line =
             format!("the program {missing} is not on the PATH; the README lists the prerequisites");
         ends_on(&case, &run, 1, &line, false, 1);
