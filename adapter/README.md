@@ -369,6 +369,13 @@ answer counted, and an update completes by the verifier's read of the target alo
 instruction nobody answers goes to the successor at its deadline, and the update fails at
 `assignment` at the request's.
 
+The two commands that it does not call stand at the release outside its contract (part 7 there).
+`transfer` hands a duty to the name that its caller gives, under the next authority version.
+`record`, as `factory-runtime record --request <id> --out <file>`, writes an update's record as a
+worker of the namespace returns it, with each answer the update read and whether it counted. A
+factory that asks only how an update ended needs neither: it reads the result, or the engine where
+an update ended with none (part 4).
+
 ## 8. The four cells that are not carried
 
 A request of the release has no field for four things that a table of duties can hold:
