@@ -88,9 +88,10 @@ impl Case {
     }
 }
 
-/// The shipped applier, whose install under version 2 waits for the file `go`.
+/// The shipped applier, whose install under version 2 waits for the file `go`, 30 seconds at most.
 const HELD_INSTALL: &str = "#!/bin/sh
-! grep -q '^- authority: 2$' \"$1\" || until [ -e go ]; do sleep 0.05; done
+i=0
+while grep -q '^- authority: 2$' \"$1\" && [ ! -e go ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i + 1)); done
 exec sh apply.sh \"$@\"
 ";
 
