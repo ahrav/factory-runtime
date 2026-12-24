@@ -1683,7 +1683,8 @@ fn a_rebuild_removes_nothing_where_a_mount_stands_at_the_caches_target() {
     let script = fs::read_to_string(&copy).expect("the copy");
     let script = script.replace("/proc/self/mountinfo", list.to_str().expect("UTF-8"));
     fs::write(&copy, script).expect("the copy");
-    fs::write(&list, "").expect("a list with no mount");
+    fs::write(&list, "22 1 259:1 / / rw - ext4 /dev/root rw\n")
+        .expect("a list with no mount there");
     let commits = format!("HEAD^1 {FIRST_PARENT}\nother {OTHER}\n");
     fs::write(world.dir.join("commits"), commits).expect("the commits");
     let (first, _, _) = world.next("built");
@@ -2910,6 +2911,9 @@ fn the_teardown_reads_a_list_of_mounts_as_naming_one_at_the_directory_or_below_i
     }
     let (at, list) = (format!("/{}", lists[1].0), &lists[1].1);
     assert_eq!(named_as(&at, list), Some(1), "{at} in\n{list}");
+    // A list with no line names no mount and clears no directory: by hand, status 1. Rejects a
+    // reading that takes a list it could not read as one with no mount.
+    assert_eq!(named_as(&lists[0].0, ""), Some(1), "an empty list");
 }
 
 /// The same function under a locale of UTF-8, which the script hands it from its caller, over a

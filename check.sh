@@ -284,7 +284,8 @@ postmaster_running() {
 }
 
 # unmounted holds where the list of mounts on its input, in the form of the kernel's list of this
-# process's mounts, names no mount point at the directory $1 or below it. The list writes a blank,
+# process's mounts, names no mount point at the directory $1 or below it and holds a line: an
+# empty list, as of a file that gave no line, clears no directory. The list writes a blank,
 # a tab, a line's end and a backslash as a backslash and three octal digits. The directory is
 # compared as the kernel spells it: one leading slash.
 unmounted() {
@@ -299,7 +300,7 @@ unmounted() {
             w = w (e ? "\\" substr("040011012134", 3 * e - 2, 3) : c)
         }
     }
-    $5 == w || index($5, w "/") == 1 { found = 1 } END { exit found }'
+    $5 == w || index($5, w "/") == 1 { found = 1 } END { exit found || !NR }'
 }
 
 cleanup() {
