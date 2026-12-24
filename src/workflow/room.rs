@@ -67,16 +67,13 @@ fn held(encoded: usize, told: Option<usize>) -> usize {
 }
 
 /// The door of `transfer`, its validator's whole judgement: refuses a transfer to `to` that
-/// expects `expect` as `record` refuses it, except one that expects the version a due handoff
-/// would take, and of the rest each one that [`room`] refuses, that exception's among them. So a
+/// expects `expect` as [`Record::admission`] does, and of the rest each one that [`room`] refuses,
+/// one that expects the version a due handoff would take among them. So a
 /// caller with a stale version reads the version, also at the count.
 pub fn door(record: &Record, to: &str, expect: u64) -> Result<(), String> {
-    // A handoff that may be due at this task's time, which the validator cannot read, can
-    // still make the expected version stand; the handler judges such a transfer.
-    let behind_handoff = record.handoff_due() && expect == record.version() + 1;
-    match record.refusal(to, expect) {
-        Some(refused) if !behind_handoff => Err(refused),
-        _ => room(record),
+    match record.admission(to, expect) {
+        Some(refused) => Err(refused),
+        None => room(record),
     }
 }
 

@@ -51,6 +51,19 @@ impl Own {
 /// The prefix of the notice's item for the version that took the duty on.
 const MOVED_TO: &str = "- moved to version: ";
 
+/// The whole number that `text` states in its first line that begins with `prefix`, where it
+/// states one there.
+fn stated(text: &str, prefix: &str) -> Option<u64> {
+    let item = text.lines().find_map(|line| line.strip_prefix(prefix));
+    item.and_then(|n| n.parse().ok())
+}
+
+/// The version an instruction's text states in its first list item `- authority: <n>`, where it
+/// states a whole number there. It tells nothing of whose the text is, as [`own_file`] does.
+pub(crate) fn stated_authority(text: &str) -> Option<u64> {
+    stated(text, "- authority: ")
+}
+
 /// What `bytes`, a file at the path of `name`'s instruction, are of this request's own: exactly
 /// the text of `name`'s instruction, in either form of [`assignment_instruction`] or in either
 /// wording of [`earlier_assignment`], or of its notice at the version that the file
@@ -58,11 +71,7 @@ const MOVED_TO: &str = "- moved to version: ";
 /// replace them. `terms` are those of any laying of the update: the acceptance and the successor.
 pub fn own_file(request: &Request, name: &str, terms: &Terms, bytes: &[u8]) -> Option<Own> {
     let text = std::str::from_utf8(bytes).ok()?;
-    let stated = |prefix| {
-        let item = text.lines().find_map(|line| line.strip_prefix(prefix));
-        item.and_then(|n| n.parse::<u64>().ok())
-    };
-    if let Some(version) = stated("- authority: ") {
+    if let Some(version) = stated_authority(text) {
         let own = [true, false].into_iter().any(|answer_by| {
             let form = Terms {
                 answer_by,
@@ -75,7 +84,7 @@ pub fn own_file(request: &Request, name: &str, terms: &Terms, bytes: &[u8]) -> O
             .any(|owned| earlier_assignment(request, name, version, owned) == text);
         return (own || earlier).then_some(Own::Instruction(version));
     }
-    let version = stated(MOVED_TO)?;
+    let version = stated(text, MOVED_TO)?;
     (moved_notice(request, name, version, terms) == text).then_some(Own::Notice(version))
 }
 
