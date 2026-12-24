@@ -57,7 +57,14 @@ record
 (`a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named`).
 
 A text reads in as a record only where the record it builds reads out equal to that text byte
-for byte (`a_text_that_no_record_reads_out_as_is_refused`). Beside that comparison the read-in
+for byte (`a_text_that_no_record_reads_out_as_is_refused`). A read-out that leaves entries out
+under its cap, which its member `left_out` states, is refused by that member ahead of any other,
+since a checkpoint needs the whole record. `export` of such a record ends with those words, and
+`next` and `resume` refuse with them a set that holds one, `resume` ahead of any connection and
+with nothing started
+(`the_read_in_refuses_a_read_out_that_leaves_entries_out` of `tests/read_out.rs`;
+`resume::a_resume_refuses_by_the_callers_files_ahead_of_any_connection`, by `resume`; no case runs
+`export` or `next` over one). Beside that comparison the read-in
 holds each entry to the others, and refuses a text by the field where one does not hold:
 
 - `versions`: the first is the one of the request's pair at the acceptance or, for a request
@@ -125,7 +132,8 @@ holds each entry to the others, and refuses a text by the field where one does n
 - `actions`: each entry's `number` is its place, and one entry is open at a time, so each opens
   at or behind the end of the one before (`each_counted_answer_has_an_application_of_its_own`);
   each action stands under a version that stood at its start, in that version's holder's name,
-  in none under the close's. Each later version has its install at its step, and a retry at
+  in none under the close's. Each later version has its install at its step, but for one that the
+  task which took it ended or closed by a cancel request, and a retry at
   the end of an install of unknown end, or, behind a failed one, in the first task at or behind
   its due moment, 1 second behind the first failed end of an install under the version and 2
   seconds behind the second (issue 135), so that no entry of a later millisecond than the due
@@ -309,7 +317,8 @@ Each item that a checkpoint carries stands in `record.json`, in the fields below
   and `actions`, each with its `outcome`
   (`a_record_outside_a_safe_pause_is_refused_with_the_open_item_named`).
 - The retries: each install, application and read of the verifier is one entry of `actions`
-  and one engine attempt, three of each kind under a version at most, a read counted behind the
+  and at most one engine attempt, none where a later step of the same task ended the entry, as a
+  further version does an install's, and none for the application that a resume enters; three of each kind under a version at most, a read counted behind the
   latest application, and one install and one read under the close's version (issue 30's D5;
   in `tests/transitions.rs`, `every_order_of_the_ends_behind_the_counted_answer_holds_the_rules`;
   `each_kind_of_issue_30s_entries_reads_in_as_its_history_writes_it`); behind a failed one the
@@ -769,6 +778,12 @@ shows a break of it). In order:
 3. See that the target, the version stored beside it, the result's path and the files that the
    record names stand where they stood: a resume lays and restores none. Both installations
    address one target, one store of versions and one result path.
+   See as well that the new installation's worker can open each directory it can make a name in,
+   from the result's up to the first in which it can make none: one that it cannot open there
+   refuses each start of an install or an application, each take of the hold and each laying below
+   it (`a_directory_that_takes_a_name_and_cannot_be_opened_refuses_the_start` in
+   `src/workflow/activities/order.rs`), as the README's section "What a killed process and a loss of
+   power leave" states.
 4. Resume on an installation that knows no update of the duty's id, with a worker there.
 
 Where the duty's request holds `tell`, the limits are sent by `allocate` on the new installation
@@ -868,10 +883,13 @@ under this build, whose reader refuses each
 (`resume::an_update_starts_from_one_of_two_objects_and_nothing_else`, for the refusals). An update
 that a build of the earlier names started reaches no worker of this build.
 
-A record whose answer holds more than 1,048,576 bytes is refused to every reader. Where a
-checkpoint stands so near that bound that what the resume writes passes it, the install returns,
-`resume` ends at status 3 and `record` is refused, while the duty itself goes on (no case shows
-it).
+A record whose answer would hold more than 1,048,576 bytes reads out with its oldest entries left
+out, and `resume` takes the whole record alone. Where a checkpoint stands so near that bound that
+what the resume writes passes it, the install returns and `resume` ends at status 3, while the
+duty itself goes on. `record` then writes the record with `left_out`, and its newest entries say
+whether that install returned. `export` refuses that duty from then on, so it has no further
+checkpoint (`resume::a_read_out_with_no_outcome_of_the_raise_is_no_refusal`, for the read-out that
+`resume` passes over; no case shows the rest).
 
 Status 0 of an open duty means that the record's read-out showed the version this resume raised,
 by its number, with its install returned, for a late duty the close's. It is an observation and no
@@ -938,9 +956,15 @@ What stays open (no case shows these):
 - A raise that no activity had acted on stands on no disk, so neither the command nor the check by
   hand shows it, and an empty list does not say that nothing happened. Nor does an empty list on a
   host whose trees were not carried over.
-- A raise whose install reached the target can be missing from the trees after a loss of power: the
-  runtime starts the install with its instruction not yet synced, so that file can be empty or gone
-  while the target stores the version. Neither the command nor the check by hand shows such a raise.
+- A raise whose install reached the target can be missing from the trees after a loss of power
+  where an earlier build started that install: a build without the syncs ahead of a start left the
+  instruction unsynced, so that file can be empty or gone while the target stores the version. This
+  build starts an install and an application behind the syncs of the instruction and of each
+  directory above it for as long as the worker can make a name in the next one
+  (`an_acting_command_starts_behind_the_syncs_of_its_instruction` in
+  `src/workflow/activities/order.rs`, for the order of the calls); a name of the path above that
+  walk's end is its maker's to have synced, and no case cuts power. Neither the command nor the
+  check by hand shows a raise that such a loss took.
 - A close has no holder and lays nothing under `assignments/`: only its install shows it.
 - The window between the export and the stop of the workers stays open.
 
@@ -986,6 +1010,15 @@ behind that deadline, whose close has one install, ends so at that install's end
 installation then wrote no result file and sent no reply, and `record` says why. Once one install
 has returned, a refusal closes the
 duty as it closes any other.
+
+A cancel request that a client of the server sends is taken on a resumed duty as the request's
+deadline is ([contract](contract/v0.md), part 6): it waits for the end of an install that is open,
+ends the duty with a closed record and no result where none has returned and none is open, and in the
+first task has the close take the version that the resume would have raised
+(`a_cancel_request_over_a_resumes_open_install_closes_the_duty_at_its_return` of
+`tests/stack/cancel.rs`; `a_resume_from_every_safe_pause_installs_then_reads_ahead_of_all_else`).
+The record names no cancel request there, so the line that `resume` and `next` print for a duty that
+ended with no install returned names the request's deadline for it too.
 
 Two ways are not fenced, since a target admits a version equal to the one it stores: a raise that
 the installation that was left makes itself behind the export, by its handoff, a transfer or a
