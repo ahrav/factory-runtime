@@ -48,6 +48,8 @@ mod support;
 mod address;
 #[path = "stack/allocation.rs"]
 mod allocation;
+#[path = "stack/deployment.rs"]
+mod deployment;
 #[path = "stack/driver.rs"]
 mod driver;
 #[path = "stack/effect.rs"]

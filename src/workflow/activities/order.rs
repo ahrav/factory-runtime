@@ -736,7 +736,8 @@ fn the_walk_ends_at_a_directory_that_takes_no_name_and_the_log_says_where() {
             closed.0.display()
         );
         assert_eq!(log.lines().skip(1).collect::<Vec<_>>(), [line], "{name}");
-        let (stage, modes) = (request.runs().join(name), request.modes());
+        let stage = request.runs().join(name);
+        let modes = request.modes_in(&stage);
         let command = ["sh", "-c", "echo said; exit 1"];
         let failed = run_numbered(
             &command,
