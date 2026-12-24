@@ -270,7 +270,7 @@ pub fn run<S: AsRef<OsStr>>(
 /// It calls `check` once, behind the making of the attempt's directory and ahead of its files and
 /// of the command's start, so `check` reads the paths as that making leaves them. What `check`
 /// refuses starts no command and is handed on as it is, with the directory standing and nothing in
-/// it; a system error that `check` met is a making refused, as [`RunError::Io`] says.
+/// it; a system error that `check` returns is a making refused, as [`RunError::Io`] says.
 pub(crate) fn run_numbered<S: AsRef<OsStr>>(
     command: &[S],
     instruction: &str,

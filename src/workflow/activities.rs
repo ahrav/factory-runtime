@@ -752,8 +752,8 @@ fn deadline(ctx: &ActivityContext) -> Option<Instant> {
 /// Every stage's command starts here, and behind the making of its attempt's directory
 /// [`Request::check_paths`] judges the request once more: that making can bring a part of the
 /// `target` that did not stand at [`admit`]'s check, behind which the path resolves into the
-/// runtime's own trees. A refusal starts no command and ends the attempt as [`classified`] ends one
-/// at an activity's start, with its directory left empty.
+/// runtime's own trees. A refusal starts no command and ends the attempt by [`classified`], with its
+/// directory left empty.
 fn staged(
     command: &[String],
     request: &Request,
