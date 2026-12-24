@@ -43,17 +43,23 @@
 //!   line's number behind the path it also writes the read-out behind that line's task.
 //! - `replay <path>` replays the trace of another build under this build, each task from the
 //!   state this build reached by the same inputs, and names each difference by its kind with
-//!   the shortest course to it; the script replays each build's trace under the other.
+//!   the shortest course to it; the script replays each build's trace under the other. It counts
+//!   each line that it does not compare ahead of the compare, and each that the trace lacks of the
+//!   count its writer states beside it.
+//! - `hold` holds the kinds that the later build's kept line declares to those that both replays
+//!   found, which the script asks for under `WALK_HOLD`.
 //!
 //! The model of the driver below follows `start_named`, `begin` and the first task of `run` in
-//! `src/workflow/mod.rs`; one case holds it, on one course, to the commands of a history that
+//! `src/workflow/mod.rs` for an update that starts from a request; one case holds it, on one
+//! course, to the commands of a history that
 //! a worker wrote on a stack. Which transfers reach the handler is the validator's own
 //! judgement, `door`. What the walk does not reach: the driver's own code and the
 //! client library's matching of a command to an event; the reader of a request, but for the
 //! walk's own two; the texts that the driver hands the record for an end with no report, a
 //! failed laying and a failed resolution; a laying that the engine ended at its bound; an item
-//! that the record names with its bound come, for which the driver starts nothing and the
-//! model writes so: the record names none such in a task of the walk; two ends
+//! that the record names with its bound come, or a timer with its due moment come, for which the
+//! driver starts nothing and the model writes so: the record names none such in a task of the
+//! walk; a duty that a resume took up, since the walk starts from an acceptance; two ends
 //! of activities in one task, two answers in one task, a message that changes nothing beside
 //! another input; a message in the first task; a cancel request of the update; an answer that
 //! names a version that no longer stands, and the reader of an answer's payload, but for its
@@ -211,9 +217,12 @@ fn item(action: &Open) -> String {
 
 /// The command that the driver's `begin` gives for `action` in a task at `at`: a timer for the
 /// time to its due moment, an activity within the time to the bound the record names, or
-/// nothing where that bound has come.
+/// nothing where that bound, or the timer's due moment, has come.
 fn command(record: &Record, action: &Open, at: u64) -> (String, bool) {
-    let bound = record.bound(action).map(ms_of);
+    let bound = match action {
+        Open::Timer { due, .. } => Some(ms_of(*due)),
+        _ => record.bound(action).map(ms_of),
+    };
     match (action, bound) {
         (_, Some(due)) if due <= at => {
             (format!("nothing at its bound for {}", item(action)), false)
@@ -479,7 +488,7 @@ impl Node {
         let mut events = Vec::new();
         child.waiting.retain(|(action, live)| {
             let end = match (action, &input.end) {
-                (Open::Timer { deadline, due }, _) if ms_of(*due) <= at => {
+                (Open::Timer { deadline, due }, _) if *live && ms_of(*due) <= at => {
                     Some(Event::Due(*deadline))
                 }
                 (action, Some((text, end))) if *live && item(action) == *text => {
@@ -587,7 +596,7 @@ impl Input {
         format!("{}\t{message}\t{end}", self.at)
     }
 
-    /// The inputs that the three fields state.
+    /// The inputs that the three fields state, or none for words that this walk does not take.
     fn parse(at: &str, message: &str, end: &str) -> Option<Input> {
         let named = |word: &str| (word != "-").then(|| word.to_owned());
         let read = |message: &str| {
@@ -810,10 +819,16 @@ fn walk(show: Option<usize>) -> Walked {
 /// commands; an end of something this build does not wait on.
 const KINDS: [&str; 5] = ["command", "timer", "handler", "record", "end"];
 
+/// Why a line of a trace is not compared, as the words under which a replay writes the counts:
+/// the line states inputs that this walk does not take; it ends an item that this build waits on
+/// by an end that this build does not know; it stands behind such a line; it starts from a state
+/// that no line ahead of it reaches; and the lines that the trace lacks of the count that its
+/// writer states. A line behind a difference is none of these.
+const UNCOMPARED: [&str; 5] = ["untaken", "unknown", "behind", "stray", "short"];
+
 /// The kept line's digest and the kinds it declares, as places in `KINDS`; none for a line of
 /// another form: the digest as 16 hexadecimal digits in lower case, a blank, and the word `none`
 /// or the kinds with a blank between two, each at most once and in the order of `KINDS`.
-#[cfg(test)]
 fn declared(line: &str) -> Option<(&str, Vec<usize>)> {
     let (digest, words) = line.split_once(' ')?;
     let digit = |byte: u8| matches!(byte, b'0'..=b'9' | b'a'..=b'f');
@@ -844,12 +859,14 @@ struct Difference {
 
 /// What a replay gave: the first difference of each kind, the count of each kind's first
 /// differences on their courses, the tasks replayed, those behind a difference of commands,
-/// which no replay reaches, and for each node of the trace the first task that reached it.
+/// which no replay reaches, the lines not compared by the reasons of `UNCOMPARED`, and for each
+/// node of the trace the first task that reached it.
 struct Replayed {
     firsts: Vec<Difference>,
     counts: [usize; 5],
     tasks: usize,
     unreached: usize,
+    uncompared: [usize; 5],
     reached_by: HashMap<usize, (usize, String)>,
 }
 
@@ -871,22 +888,28 @@ fn timers_alone(wrote: &str, gave: &str) -> bool {
 /// the task there; nor behind a timer's other length, which is the replay's own choice, since
 /// the client library checks no timer's duration and a worker goes on. Behind a difference of a
 /// text the replay goes on, as a worker does, and a
-/// later difference of the same kind on the same course is not counted again.
+/// later difference of the same kind on the same course is not counted again. A line of other
+/// inputs than this walk's, or with an end that this build does not know, is counted ahead of any
+/// compare and the state it reaches is not reached, so no line of the trace goes uncounted.
 fn replay(trace: &str) -> Replayed {
     let mut nodes = HashMap::from([(0, Node::accepted(true)), (1, Node::accepted(false))]);
     // The kinds of text found on the course to each node.
     let mut texts: HashMap<usize, [bool; 5]> = HashMap::new();
+    // The nodes not reached, and whether a line that was not compared stands on the course there.
+    let mut lost: HashMap<usize, bool> = HashMap::new();
     let mut replayed = Replayed {
         firsts: Vec::new(),
         counts: [0; 5],
         tasks: 0,
         unreached: 0,
+        uncompared: [0; 5],
         reached_by: HashMap::new(),
     };
     for (number, line) in trace.lines().enumerate() {
         let fields: Vec<&str> = line.split('\t').collect();
         let [parent, child, at, message, end, commands, outcome, digest] = fields.as_slice() else {
-            panic!("a line of the trace holds {} fields: {line}", fields.len());
+            replayed.uncompared[0] += 1;
+            continue;
         };
         let parent: usize = parent.parse().expect("the line's first node");
         let child: Option<usize> = child.parse().ok();
@@ -899,16 +922,33 @@ fn replay(trace: &str) -> Replayed {
             replayed.reached_by.insert(child, (parent, inputs.clone()));
         }
         let Some(node) = nodes.get(&parent) else {
-            replayed.unreached += 1;
+            match lost.get(&parent).copied() {
+                Some(uncompared) => {
+                    replayed.uncompared[2] += usize::from(uncompared);
+                    replayed.unreached += usize::from(!uncompared);
+                    lost.extend(reaches.map(|child| (child, uncompared)));
+                }
+                None => replayed.uncompared[3] += 1,
+            }
             continue;
         };
-        let input = Input::parse(at, message, end).expect("the line's inputs");
-        replayed.tasks += 1;
         let waits = |text: &String| {
-            let named = |(action, live): &Waited| *live && item(action) == *text;
-            node.waiting.iter().any(named)
+            let named = |(action, live): &&Waited| *live && item(action) == *text;
+            node.waiting.iter().find(named)
         };
-        let unwaited = input.end.as_ref().is_some_and(|(text, _)| !waits(text));
+        let knows = |(text, end): &(String, String)| {
+            waits(text).is_none_or(|(action, _)| ends(action).contains(&end.as_str()))
+        };
+        let input = match Input::parse(at, message, end) {
+            Some(input) if input.end.as_ref().is_none_or(knows) => input,
+            other => {
+                replayed.uncompared[usize::from(other.is_some())] += 1;
+                lost.extend(reaches.map(|child| (child, true)));
+                continue;
+            }
+        };
+        replayed.tasks += 1;
+        let unwaited = (input.end.as_ref()).is_some_and(|(text, _)| waits(text).is_none());
         let step = node.step(&input);
         let gave_digest = format!("{:016x}", step.digest);
         let mut found = Vec::new();
@@ -949,12 +989,120 @@ fn replay(trace: &str) -> Replayed {
                 });
             }
         }
-        if let Some(child) = reaches.filter(|_| goes_on) {
-            texts.insert(child, known);
-            nodes.insert(child, step.child);
+        match reaches {
+            Some(child) if goes_on => {
+                texts.insert(child, known);
+                nodes.insert(child, step.child);
+            }
+            _ => lost.extend(reaches.map(|child| (child, false))),
         }
     }
     replayed
+}
+
+/// How many lines `trace` lacks of the count that its writer states of it, in the line that
+/// `write` prints; none where the trace holds that count and has another digest than the stated
+/// one, or where `stated` is no such line.
+fn short(stated: &str, trace: &str) -> Option<usize> {
+    let (_, counts) = stated
+        .trim_end()
+        .strip_prefix("the walk: ")?
+        .split_once(" states, ")?;
+    let (tasks, digest) = counts.split_once(" tasks, digest ")?;
+    let lacks = tasks
+        .parse::<usize>()
+        .ok()?
+        .checked_sub(trace.lines().count())?;
+    let whole = format!("{:016x}", fnv(FNV_START, trace.as_bytes())) == digest;
+    (whole || lacks > 0).then_some(lacks)
+}
+
+/// The holding of a declaration to two builds, as each refusal and a line of the kinds found.
+/// `base` says how the earlier commit was named: `default`, or `hand` for another commit than the
+/// default's. `kept` holds the two trees' kept lines, and `replays` what `Replayed::differences`
+/// wrote of the earlier build's trace under the later and of the later one's under the earlier. Two
+/// equal kept lines with a difference are refused under any base, and so is a stray line or a trace
+/// that is short; two that differ are refused unless the kinds found are exactly those that the
+/// later line declares, but under a base named by hand, and where the earlier tree holds no kept
+/// line, the declaration is not held. An error tells of a replay that states no such count.
+fn hold(
+    base: &str,
+    kept: [Option<&str>; 2],
+    replays: [&str; 2],
+) -> Result<(Vec<String>, String), String> {
+    let mut refused = Vec::new();
+    let mut found: [Option<(usize, String)>; 5] = Default::default();
+    for (replay, [wrote, played]) in
+        (replays.iter()).zip([["earlier", "later"], ["later", "earlier"]])
+    {
+        let rows = replay
+            .lines()
+            .map(|line| line.split('\t').collect::<Vec<_>>());
+        for row in rows.clone().filter(|row| row.len() > 2) {
+            let Some(kind) = KINDS.iter().position(|kind| *kind == row[0]) else {
+                continue;
+            };
+            let tasks = row[2..].iter().filter(|line| line.starts_with("task "));
+            let tasks = tasks.count();
+            if found[kind].as_ref().is_none_or(|(least, _)| tasks < *least) {
+                let course = row[2..].join("\n    ");
+                let at = format!("line {} of the {wrote} build's trace", row[1]);
+                let course = format!(", first at {at} under the {played} build:\n    {course}");
+                found[kind] = Some((tasks, course));
+            }
+        }
+        for (word, what) in [
+            (
+                UNCOMPARED[3],
+                "from a state that no line ahead of it reaches",
+            ),
+            (UNCOMPARED[4], "missing of the count that its writer states"),
+        ] {
+            let count = rows.clone().find(|row| row[0] == word && row.len() == 2);
+            let count = count.and_then(|row| row[1].parse::<usize>().ok());
+            let count = count.ok_or(format!(
+                "the {played} build's replay states no count `{word}`"
+            ))?;
+            if count > 0 {
+                refused.push(format!("the {wrote} build's trace: {count} lines {what}"));
+            }
+        }
+    }
+    let kinds: Vec<&str> = (KINDS.iter().zip(&found))
+        .filter_map(|(kind, found)| found.is_some().then_some(*kind))
+        .collect();
+    let kinds = match kinds.is_empty() {
+        true => "none".to_owned(),
+        false => kinds.join(" "),
+    };
+    let declares = match kept {
+        [Some(earlier), Some(later)] if earlier == later => {
+            Some(("the two kept lines are equal", Vec::new()))
+        }
+        [Some(_), Some(later)] if base == "default" => {
+            let line = later.strip_suffix('\n').and_then(declared);
+            line.map(|(_, declares)| ("the later kept line does not declare it", declares))
+        }
+        [Some(_), None] if base == "default" => None,
+        _ => {
+            let line = "the declaration was not held against this base";
+            return Ok((refused, format!("the kinds found: {kinds}; {line}")));
+        }
+    };
+    let Some((undeclared, declares)) = declares else {
+        refused.push("the later tree holds no kept line of the one form".to_owned());
+        return Ok((refused, format!("the kinds found: {kinds}")));
+    };
+    for (at, (kind, found)) in KINDS.iter().zip(&found).enumerate() {
+        match (found, declares.contains(&at)) {
+            (Some((_, course)), false) => {
+                refused.push(format!("`{kind}` was found and {undeclared}{course}"));
+            }
+            (None, true) => refused.push(format!("`{kind}` is declared and was not found")),
+            _ => {}
+        }
+    }
+    Ok((refused, format!("the kinds found: {kinds}")))
 }
 
 impl Replayed {
@@ -970,6 +1118,31 @@ impl Replayed {
         (node == 1, tasks)
     }
 
+    /// The course to `first` in lines, the task of the difference last.
+    fn lines_to(&self, first: &Difference) -> Vec<String> {
+        let (pairless, course) = self.course(first.parent);
+        let course = course.into_iter().chain([first.inputs.as_str()]);
+        let tasks = (1..)
+            .zip(course)
+            .map(|(n, inputs)| format!("task {n}: {inputs}"));
+        let pairless = pairless.then(|| "the request names no pair".to_owned());
+        pairless.into_iter().chain(tasks).collect()
+    }
+
+    /// What the holding reads, a line each with a tab between two fields: the first difference of
+    /// each kind as its kind, the trace's line and its course; and each count of `UNCOMPARED`.
+    fn differences(&self) -> String {
+        let mut lines = String::new();
+        for first in &self.firsts {
+            let (kind, course) = (KINDS[first.kind], self.lines_to(first).join("\t"));
+            let _ = writeln!(lines, "{kind}\t{}\t{course}", first.line);
+        }
+        for (word, count) in UNCOMPARED.iter().zip(self.uncompared) {
+            let _ = writeln!(lines, "{word}\t{count}");
+        }
+        lines
+    }
+
     /// The differences in words: the counts, and the first of each kind with its course.
     fn report(&self) -> String {
         let mut report = format!(
@@ -979,6 +1152,13 @@ impl Replayed {
         for (kind, count) in KINDS.iter().zip(self.counts) {
             let _ = write!(report, " {kind}: {count}");
         }
+        let [untaken, unknown, behind, stray, short] = self.uncompared;
+        let _ = write!(
+            report,
+            "\nnot compared: {untaken} lines whose inputs this walk does not take, {unknown} whose \
+             end this build does not know, {behind} behind one of these, {stray} from a state that \
+             no line ahead reaches, {short} missing of the count that the trace's writer states"
+        );
         for first in &self.firsts {
             let (kind, line) = (KINDS[first.kind], first.line);
             let _ = write!(
@@ -986,12 +1166,8 @@ impl Replayed {
                 "\n\nthe first difference of the kind `{kind}`, at the trace's line {line}, in \
                  the last task of this course:"
             );
-            let (pairless, course) = self.course(first.parent);
-            if pairless {
-                report.push_str("\n    the request names no pair");
-            }
-            for (number, inputs) in course.iter().chain([&first.inputs.as_str()]).enumerate() {
-                let _ = write!(report, "\n    task {}: {inputs}", number + 1);
+            for line in self.lines_to(first) {
+                let _ = write!(report, "\n    {line}");
             }
             let (wrote, gave) = (&first.wrote, &first.gave);
             let _ = write!(
@@ -1006,9 +1182,12 @@ impl Replayed {
 /// The walk as a program, for the copy of this file that the script lays under `src/bin`:
 /// `write <path> [line]` writes this build's trace to the path and, where a line is named, the
 /// read-out behind that line's task to `<path>.read-out`; `replay <path>` replays the trace at
-/// the path under this build, writes beside it the kind and the line of the first difference
-/// of each kind and this build's read-out behind the first of the kind `record`, and ends at 1
-/// where it found a difference.
+/// the path under this build, writes beside it what `Replayed::differences` gives and this
+/// build's read-out behind the first of the kind `record`, and ends at 0 where it compared every
+/// line and found no difference, else at 1, and at 2 where `<path>.stated`, the line that the
+/// writer printed, is not of this trace; `hold <default or hand> <earlier kept line> <later kept
+/// line> <differences> <differences>` prints what `hold` gives of those files and ends at 1 on a
+/// refusal.
 #[cfg(not(test))]
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -1030,23 +1209,51 @@ fn main() {
         }
         ["replay", path] => {
             let trace = std::fs::read_to_string(path).expect("read the trace");
-            let replayed = replay(&trace);
-            let mut firsts = String::new();
-            for first in &replayed.firsts {
-                let kind = KINDS[first.kind];
-                let _ = writeln!(firsts, "{kind}\t{}", first.line);
-                if !first.read_out.is_empty() {
-                    let beside = format!("{path}.{kind}.read-out");
-                    std::fs::write(beside, &first.read_out).expect("write the read-out");
-                }
+            let stated = std::fs::read_to_string(format!("{path}.stated"));
+            let stated = stated.expect("read the line that the trace's writer printed");
+            let Some(short) = short(&stated, &trace) else {
+                eprintln!("the trace is not the one that its writer states");
+                std::process::exit(2);
+            };
+            let mut replayed = replay(&trace);
+            replayed.uncompared[4] = short;
+            for first in replayed.firsts.iter().filter(|d| !d.read_out.is_empty()) {
+                let beside = format!("{path}.{}.read-out", KINDS[first.kind]);
+                std::fs::write(beside, &first.read_out).expect("write the read-out");
             }
-            std::fs::write(format!("{path}.differences"), firsts).expect("write the firsts");
+            std::fs::write(format!("{path}.differences"), replayed.differences())
+                .expect("write the differences");
             println!("{}", replayed.report());
-            let differences: usize = replayed.counts.iter().sum();
-            std::process::exit(i32::from(differences > 0));
+            let equal = replayed.counts == [0; 5] && replayed.uncompared == [0; 5];
+            std::process::exit(i32::from(!equal));
+        }
+        ["hold", base @ ("default" | "hand"), earlier, later, first, second] => {
+            let kept = [earlier, later].map(|path| match std::fs::read_to_string(path) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                line => Some(line.expect("read a kept line")),
+            });
+            let replays = [first, second]
+                .map(|path| std::fs::read_to_string(path).expect("read the differences"));
+            let held = hold(
+                base,
+                kept.each_ref().map(Option::as_deref),
+                replays.each_ref().map(String::as_str),
+            );
+            let (refused, stands) = held.unwrap_or_else(|cause| {
+                eprintln!("{cause}");
+                std::process::exit(2);
+            });
+            println!("{stands}");
+            for refusal in &refused {
+                println!("refused: {refusal}");
+            }
+            std::process::exit(i32::from(!refused.is_empty()));
         }
         _ => {
-            eprintln!("usage: replay_walk write <path> [line] | replay_walk replay <path>");
+            eprintln!(
+                "usage: replay_walk write <path> [line] | replay_walk replay <path> | replay_walk \
+                 hold <default or hand> <kept> <kept> <differences> <differences>"
+            );
             std::process::exit(2);
         }
     }
@@ -1116,12 +1323,15 @@ fn a_kept_line_has_one_form() {
 }
 
 /// The script of two builds, run in a scratch repository on a commit that tracks `src/bin` as a
-/// symbolic link to a directory outside it, once as the earlier and once as the later commit.
+/// symbolic link to a directory outside it, once as the earlier and once as the later commit; and
+/// on a commit without it, where the clone's own `info/attributes` rewrites a file of the laid
+/// tree or leaves it out.
 /// Rejects a script that lays such a commit, whose copy of the walk's file then lands in that
-/// directory, and one that reads the later commit's tree only behind the earlier one's build,
-/// which fails here: the repository holds no package.
+/// directory, one that reads the later commit's tree only behind the earlier one's build,
+/// which fails here: the repository holds no package, and one that compares the laid tree's
+/// paths alone or nothing of it.
 #[test]
-fn a_commit_that_tracks_a_link_is_refused_ahead_of_any_build() {
+fn a_commit_that_the_script_cannot_lay_as_it_stands_is_refused_ahead_of_its_build() {
     let dir = common::TempDir::new();
     let repository = dir.path().join("repository");
     let outside = dir.path().join("outside");
@@ -1135,6 +1345,7 @@ fn a_commit_that_tracks_a_link_is_refused_ahead_of_any_build() {
     let script = "tests/replay_walk/two_builds.sh";
     std::fs::copy(common::tree().join(script), repository.join(script)).expect("copy the script");
     dir.write("repository/tests/replay_walk.rs", "fn main() {}\n");
+    dir.write("repository/noted", "$Format:%H$\n");
     let run = |program: &str, arguments: &[&str]| {
         std::process::Command::new(program)
             .args(arguments)
@@ -1174,6 +1385,17 @@ fn a_commit_that_tracks_a_link_is_refused_ahead_of_any_build() {
             (Some(2), refusal, Vec::new()),
             "the status, the standard error and the files in the link's target"
         );
+    }
+    for (attribute, refusal) in [
+        ("export-subst", "holds other bytes than the commit's"),
+        ("export-ignore", "is not the commit's at the path noted"),
+    ] {
+        let attributes = format!("noted {attribute}\n");
+        std::fs::write(repository.join(".git/info/attributes"), attributes).expect("the file");
+        let output = run("bash", &[script, &plain, &plain]);
+        let printed = String::from_utf8_lossy(&output.stderr).into_owned();
+        let refusal = format!("the earlier tree {refusal}\n");
+        assert_eq!((output.status.code(), printed), (Some(2), refusal));
     }
 }
 
@@ -1363,7 +1585,144 @@ fn a_replay_names_each_planted_difference_by_its_kind() {
             let kept = format!("{:016x}", fnv(FNV_START, first.read_out.as_bytes()));
             assert_eq!(kept, first.gave);
         }
+        // The holding reads the kind and its course from what the replay writes.
+        let written = [replayed.differences(), equal.differences()];
+        let same = [Some("0"); 2];
+        let (refused, _) = hold("hand", same, written.each_ref().map(String::as_str)).unwrap();
+        let lines = replayed.lines_to(first).join("\n    ");
+        let named = refused[0].starts_with(&format!("`{}` was found", KINDS[kind]));
+        let whole = refused.len() == 1 && named && refused[0].ends_with(&lines);
+        assert!(whole, "{refused:?}");
     }
+}
+
+/// A line that the replay does not compare is counted once by its reason, ahead of any compare,
+/// and is no difference: an end that this build does not know of an item it waits on; a message
+/// that this walk does not take and a line of another count of fields; and a line from a state
+/// that no line reaches. The lines behind the first are counted as such, by the lines alone.
+/// Rejects a replay that steps an unknown end as no event, which reads as a difference or as
+/// equal, one that skips a stray line in silence, and one that stops at another walk's line.
+#[test]
+fn a_line_that_is_not_compared_is_counted_by_its_reason() {
+    let lines: Vec<&str> = walked().trace.lines().take(REPLAYED).collect();
+    let field = |at: usize, place: usize| lines[at].split('\t').nth(place).expect("a field");
+    let first = |fits: &dyn Fn(usize) -> bool| (0..lines.len()).find(|at| fits(*at)).unwrap();
+    let ended = first(&|at| field(at, 4).ends_with(" = done"));
+    // A task whose course ends there, so that no line stands behind it.
+    let leaf = first(&|at| field(at, 1) == "-");
+    let unknown = field(ended, 4).replace(" = done", " = dropped");
+    for (at, place, words, reason) in [
+        (ended, 4, unknown.as_str(), 1),
+        (leaf, 3, "ask ada 1", 0),
+        (leaf, 7, "0\t0", 0),
+        (leaf, 0, "999999", 3),
+    ] {
+        let mut fields: Vec<&str> = lines[at].split('\t').collect();
+        fields[place] = words;
+        let planted = fields.join("\t");
+        let mut trace = lines.clone();
+        trace[at] = &planted;
+        let replayed = replay(&trace.join("\n"));
+        // The states that the planted line, or one behind it, reached first.
+        let (mut lost, mut behind) = (Vec::new(), 0);
+        for number in at..lines.len() {
+            let is_behind = lost.contains(&field(number, 0));
+            behind += usize::from(is_behind);
+            let reaches = (0..number).all(|ahead| field(ahead, 1) != field(number, 1));
+            if reaches && (is_behind || number == at) {
+                lost.push(field(number, 1));
+            }
+        }
+        assert_eq!(behind > 0, at == ended);
+        let mut uncompared = [0, 0, behind, 0, 0];
+        uncompared[reason] = 1;
+        let gave = (replayed.counts, replayed.unreached, replayed.uncompared);
+        assert_eq!(gave, ([0; 5], 0, uncompared), "{}", replayed.report());
+        assert_eq!(replayed.tasks + 1 + behind, lines.len());
+    }
+}
+
+/// A trace is held to the line that its writer printed: `foobar` and its FNV-1a digest, a vector
+/// of the hash's authors. Rejects a reader that passes a trace cut at a line's end, one of the
+/// stated count with another text, and one with no such line beside it.
+#[test]
+fn a_trace_is_held_to_the_count_and_the_digest_that_its_writer_states() {
+    let of = |tasks: usize, digest: &str| {
+        let stated = format!("the walk: 7 states, {tasks} tasks, digest {digest}\n");
+        short(&stated, "foobar")
+    };
+    let other = "af63dc4c8601ec8c";
+    assert_eq!(of(1, "85944171f73967e8"), Some(0));
+    assert_eq!(of(4, other), Some(3));
+    assert_eq!((of(1, other), of(0, other)), (None, None));
+    assert_eq!(short("", "foobar"), None);
+}
+
+/// The holding of a declaration, by rows by hand: the base, the two kept lines, what the two
+/// replays found, the start of each refusal, and what stands. Rejects a holding that passes two
+/// equal lines over a difference, also under a base named by hand; one that takes a declared
+/// kind as leave for others or passes one declared and not found; one that reads one replay of the
+/// two; one that names a longer course; one that refuses under a base named by hand or an earlier
+/// tree with no line, or is silent there; and one that passes a stray line, a short trace or a
+/// replay that states no such count.
+#[test]
+fn the_declared_kinds_are_held_to_what_two_replays_found() {
+    let kept = |digest: &str, kinds: &str| Some(format!("{digest} {kinds}\n"));
+    let old = || kept("00c50101caf3847e", "none");
+    let new = |kinds| kept("10c50101caf3847e", kinds);
+    let far = "command\t7\ttask 1: a\ttask 2: b\n";
+    let near = "command\t9\tthe request names no pair\ttask 1: c\n";
+    let record = "record\t5\ttask 1: d\n";
+    let both = &[far, record].concat();
+    let near_course = "`command` was found and the later kept line does not declare it, first at \
+        line 9 of the later build's trace under the earlier build:\n    the request names no \
+        pair\n    task 1: c";
+    let equal = "`record` was found and the two kept lines are equal, ";
+    let no_line = "the later tree holds no kept line of the one form";
+    let stray = "the earlier build's trace: 2 lines from a state ";
+    let short = "the later build's trace: 3 lines missing ";
+    let unfound = "`record` is declared and was not found";
+    let not_held = "; the declaration was not held against this base";
+    type Row<'a> = (
+        &'a str,
+        [Option<String>; 2],
+        [&'a str; 2],
+        &'a [&'a str],
+        &'a str,
+    );
+    #[rustfmt::skip]
+    let rows: [Row; 16] = [
+        ("default", [old(), old()], ["", ""], &[], "none"),
+        ("default", [old(), old()], ["", record], &[equal], "record"),
+        ("hand", [old(), old()], [record, ""], &[equal], "record"),
+        ("default", [old(), new("none")], ["", ""], &[], "none"),
+        ("default", [old(), new("command record")], [far, record], &[], "command record"),
+        ("default", [old(), new("record")], [both, near], &[near_course], "command record"),
+        ("default", [old(), new("command record")], [far, ""], &[unfound], "command"),
+        ("default", [old(), new("record command")], [both, ""], &[no_line], "command record"),
+        ("default", [old(), None], ["", ""], &[no_line], "none"),
+        ("default", [old(), old()], ["stray\t2\n", ""], &[stray], "none"),
+        ("default", [old(), old()], ["untaken\t4\n", "unknown\t1\nbehind\t9\n"], &[], "none"),
+        ("default", [None, new("none")], [both, ""], &[], "command record;"),
+        ("hand", [old(), new("none")], [both, ""], &[], "command record;"),
+        ("hand", [None, None], ["", record], &[], "record;"),
+        ("hand", [None, None], ["", "short\t3\n"], &[short], "none;"),
+        ("hand", [old(), new("none")], ["stray\t2\n", ""], &[stray], "none;"),
+    ];
+    for (number, (base, kept, replays, refusals, kinds)) in rows.iter().enumerate() {
+        // The counts that a row leaves out are 0.
+        let replays = replays.map(|found| format!("{found}stray\t0\nshort\t0\n"));
+        let kept = kept.each_ref().map(Option::as_deref);
+        let (refused, stands) = hold(base, kept, replays.each_ref().map(String::as_str)).unwrap();
+        let named = refused.len() == refusals.len()
+            && (refused.iter().zip(*refusals)).all(|(gave, start)| gave.starts_with(start));
+        assert!(named, "row {number}: {refused:?}");
+        let kinds = kinds.replace(';', not_held);
+        assert_eq!(stands, format!("the kinds found: {kinds}"), "row {number}");
+    }
+    let silent = hold("hand", [None, None], ["stray\t0\nshort\t0\n", "stray\t0\n"]);
+    let cause = "the earlier build's replay states no count `short`";
+    assert_eq!(silent.unwrap_err(), cause);
 }
 
 /// A difference of one kind of text hides none of the other on its course, whichever stands
