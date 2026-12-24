@@ -77,7 +77,7 @@ them:
     factory-runtime request request.json & request=$!
     trap 'kill $worker $request 2>/dev/null || true' EXIT
     trap 'exit 1' HUP INT TERM
-    until [ -f "assignments/ada/$id.md" ]; do kill -0 $worker; kill -0 $request; sleep 1; done
+    until grep -qx -- '- authority: 1' "assignments/ada/$id.md" 2>/dev/null; do kill -0 $worker; kill -0 $request; sleep 1; done
     factory-runtime answer --request "$id" --as ada
     while kill -0 $request 2>/dev/null; do kill -0 $worker; sleep 1; done
     wait $request
@@ -244,7 +244,9 @@ instruction in `assignments/ada/dashboard-update-1.md` and answers with the thir
 stands. By hand, the owner answers inside the request's `duty_deadline_seconds`, 20 in the
 shipped request, behind which an answer in `ada`'s name counts for nothing though `answer` ends
 at status 0, or answers as the successor from `assignments/lin/<id>.md` with its
-`--authority 2`. While it waits for the instruction and while it waits for the reply, the script
+`--authority 2`. While it waits for the line `- authority: 1` of `ada`'s instruction, since the
+file of a holder that the duty left can be a notice with no such line, and while it waits for the
+reply, the script
 ends where
 the worker or `request` ends first: it asks for each of the two by a `kill -0` of its own, since a
 shell's `kill` of two processes can succeed while one of them lives. Its second trap turns a HUP,
@@ -289,7 +291,9 @@ result names the failed stage,
 and the stages
 leave their files: a failed application or verification leaves each run's instruction and output,
 and the evidence where the run wrote one, under `runs/<id>/` beside the result, and a failed
-assignment, at which no application started, leaves the laid instructions under `assignments/`
+assignment, at which no application started, leaves the laid instructions under `assignments/`,
+a former holder's as the notice that takes its place behind a later instruction, where one was
+written,
 and, where a transfer or the handoff took a version, under `runs/<id>/` that version's install.
 
 ### The verifier's two items
@@ -632,9 +636,13 @@ and leaves that hold, or ends at once under the hold of an id that `request` has
 since admitted. An update that this build did not start, open across the change of build, and a
 duty resumed past its application hold nothing until their next laying, application or reply,
 so a second request can be admitted beside them. Where an earlier build laid the instruction of
-a name, which names no result, a later laying for that name reads it as another entry and fails
-the update at `assignment`, or at `application` where one had started, so a holder who returns
-behind the change of build ends the update; a laying for a name with no such instruction takes
+a name, in words that this build does not take for its own (part 4 of the contract), a later
+laying for that name reads it as another entry
+and fails
+the update at `assignment`, or at `application` where an application started ahead of its end or,
+on a duty that a resume took up, an answer had counted, so a holder who returns, or
+whose duty is resumed, behind the change of build ends the update; a laying for a name with no such
+instruction takes
 the hold and goes on. A second request that is admitted beside such an update takes the hold,
 and the earlier build's update then fails each application at that hold and ends with no result.
 
@@ -681,16 +689,17 @@ process's directory there, and so `/dev/fd`,
 `/dev/stdin`, `/dev/stdout` and `/dev/stderr`. In the process that creates the entry such a
 link can name another file than the submitter's, and a wider one, so it lends no bits. A path with a
 link that cannot be read, or whose file system cannot be told, lends none either. An
-instruction that a laying puts in the place of a lower
-version's takes only the bits that both the mode it would take as a new file and the instruction
+instruction or a notice that a laying puts in the place of a
+standing file takes only the bits that both the mode it would take as a new file and the file
 that stood there hold, and the group that the file system gives it at its creation, a set-group-id
-parent's included; the standing instruction's group is not copied. A default ACL of the
+parent's included; the standing file's group is not copied. A default ACL of the
 parent, under which the kernel applies no umask, can narrow an entry further, and equal bits carry
 neither the request file's group nor its ACL. A request file that carries an ACL, or whose ACL
 cannot be asked for, lends its owner's bits alone, so a reader whom the owner named by an ACL on it
 does not read what the runtime creates, and on a host where no ACL can be asked for every entry of a
-request is its owner's alone; an instruction laid in the place of one with such an ACL takes only
-the bits that its mode as a new file and that one's owner bits both hold. Where the directory in
+request is its owner's alone; an instruction or a notice laid in the place of a file with such an
+ACL takes only the bits that its mode as a new file and that file's owner bits both hold. Where the
+directory in
 which the entry is made, or the deepest above it that stands, holds a default ACL, the file's mode is
 lent as it reads, and that ACL names who else reads the entry: so a request file whose own ACL
 denies its group, inside a directory whose default ACL admits that group, lends its mask; and a
@@ -729,7 +738,8 @@ activity's end acknowledged it to the worker; that the engine's history holds th
 the file is reachable behind a loss of power under that model. Each end an activity reports stands
 behind the syncs of what it asserts, ahead of the activity's return: a stage's evidence, then each
 directory from its attempt's up to the result's; each directory from `assignments` up, by the walk
-below, then the laid instruction and its directory; the result and its directory. The command
+below, then the laid instruction and its directory, and behind them, where the laying writes one, the
+former holder's notice and its directory; the result and its directory. The command
 of an install or of an application starts behind syncs as well: its attempt's `instruction.md`, then
 each directory from the attempt's up, by the same walk; a verification's command starts behind
 none. Each take of the hold on the result's path, by a laying, an application and a reply, makes
@@ -770,11 +780,14 @@ other that fails fails its attempt with an error that names the path, but
 for one in an application's take, which is ridden out as above while the attempt allows it; that
 failure names no file as its end; it can leave its file visible, with its durability
 unconfirmed, and a later sync of the same file or directory that returns 0, by an equal retry, a
-stage's next making or attempt or, for a directory, a further try of that take, is taken as kept by
-the model, though Linux does not promise it; that further try relies on it for no line of its own. A
+stage's next making or attempt or, for a directory, a further try of that take or of a notice, is
+taken as kept by the model, though Linux does not promise it; that further try relies on it for no
+line of its own. A
 further attempt comes by the rules above: a stage's is a new entry of the record in a new
 attempt's directory, and an instruction's or the result's is a further try of the same write,
-the equal retry where the file stands and a fresh one where it does not. A reply is tried
+the equal retry where the file stands and a fresh one where it does not; a notice's is a further
+try of its whole laying, which syncs the notice's directory again where the notice stands. A reply
+is tried
 again while a sync of its result fails, so a result that stands with its sync unconfirmed leaves
 the update open until a try settles it; a reply that ends at once, at an entry other than its
 own equal result at the path, ends the update with no result of its own, and `request` says what
@@ -894,9 +907,13 @@ transfer to another name under the standing version, then one from that name. `t
 expected version and the name alone and grants no use of the runtime: who may call it is the
 adopting factory's to decide.
 
-Each instruction states its version in the list item `- authority: <n>`, its result's path in
-`- result: <path>`, and an answer command
-that repeats it in `--authority <n>`. An answer counts while the assignment is open and the
+Each holder's instruction states the request, the target and the change, its version in the list
+item `- authority: <n>`, its result's path in
+`- result: <path>`, the moment by which its holder answers in `- answer by: <moment>` where the
+duty's deadline would hand the duty to another, and the moment of the request's deadline in
+`- the update ends: <moment>`. It sends a holder who comes late to the record first, and gives an
+answer command
+that repeats the version in `--authority <n>`. An answer counts while the assignment is open and the
 target holds the present version, in the holder's name, under the present version, once a
 version; an answer with no `--authority`
 counts only while the present version is the first its name holds, so a holder that returns
@@ -908,7 +925,10 @@ changes nothing but what the record keeps of the refused answers, the entry that
 among it ("The record"); the
 one input that still fails a workflow task is a payload the SDK takes as a reference to
 external storage, which it refuses ahead of every handler. A
-delivered answer or transfer, or a laid instruction, completes nothing by itself. `answer` refuses
+delivered answer or transfer, or a laid instruction, completes nothing by itself: `answer` at
+status 0 says that the server took the answer, and `record` shows under `answers` that it
+counted, or why it was refused while that entry is among the last 3 refused of its group
+("The record"), unless the read-out left the entry out under its cap. `answer` refuses
 a name of more than 200 bytes, the bound of a holder's name, ahead of its connection. It judges
 neither the name against the duty's holder nor the version, which the record does, and it holds no
 credential of a holder: whoever reaches the namespace
@@ -916,13 +936,20 @@ and types the holder's name answers for the holder. Who may call it is the adopt
 decide, as part 8 of the contract has it for the server. An
 instruction is laid for whoever holds the duty, also a name the request does not hold, save a
 holder that a transfer named over an open verification, who holds the duty under the new version
-with no answer due while the target is read again; a laying
+with no answer due while the target is read again, and on a duty that a resume took up only once
+the read behind that resume's install has stated the change; a laying
 replaces a standing file only where its bytes are exactly this request's own instruction for that
-holder at a lower version, and is refused by any other, one of a higher version among them; one
-that ends for good, as at such a refusal, fails the update at once at `assignment`. A workflow
+holder at a lower version, or the notice of one, and is refused by any other, one of a higher
+version among them; one
+that ends for good, as at such a refusal, fails the update at once at `assignment`, or at
+`application` where an application started ahead of its end or, on a duty that a resume took up,
+an answer had counted. Behind the
+instruction of a version that a transfer or the handoff took, the laying puts a notice in the place
+of the former holder's own instruction: it names the request and that version, holds no answer
+command and points to the record; any other file there stays as it is. A workflow
 task reads, in this order, the request's deadline and a handoff that is due, both by the task's
-time, then its answers, its transfers, and last the ends of what the update waits for; an end of
-something the record no longer names counts for nothing.
+time, then its answers, its transfers, a cancel request, and last the ends of what the update waits
+for; an end of something the record no longer names counts for nothing.
 
 ### The refusal at the target
 
@@ -1197,13 +1224,15 @@ but `open` the order of its table in part 11:
   error cut to 1,024 bytes, a working value, or the refusal of the pair that a resolution
   returned; a resolution's entry names no holder and no file.
   Two entries of one name share its one file, which holds at least the name's last `laid`
-  version. A `failed` entry says that the record saw no file laid by the task that listed it;
+  version or the notice of a later one, another name's. A `failed` entry says that the record saw
+  no file laid by the task that listed it;
   such a laying, left to run, can still write its file. A laying that ends behind the task
   that stopped naming it, the task of an answer that counted, of the handoff, of a transfer,
-  of the request's deadline or of a read that ended the duty while the assignment was open
-  again, as behind a transfer over an open application, is left to run and its end stands
-  in no entry; one that ends in that task is listed, and where that task read the deadline
-  that bounds the laying's tries, it lists the laying as `failed`, as it does a laying whose
+  of the request's deadline, of a cancel request or of a read that ended the duty while the
+  assignment was open again, as behind a transfer over an open application, is left to run and its
+  end stands in no entry; one that ends in that task is listed, and where that task read the
+  deadline that bounds the laying's tries, or a cancel request, it lists the laying as `failed`, as
+  it does a laying whose
   tries the engine ended ahead of that task, with the last try's error. The record tells
   a task by its time, so it reads two tasks at one moment as one (part 11 of the contract).
 - `answers`: each answer that counted, and the last 3 refused ones, a working value, of each
