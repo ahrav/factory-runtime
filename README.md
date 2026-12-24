@@ -62,7 +62,7 @@ them:
 
     set -e
     id=dashboard-update-1
-    cargo build
+    cargo build --target-dir target
     export PATH="$PWD/target/debug:$PATH"
     demo=$(mktemp -d)
     cp -R examples/dashboard-update/. "$demo"
