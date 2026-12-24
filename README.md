@@ -1640,7 +1640,8 @@ the commit hook on a scratch repository, so it needs `git`. Enable the commit ho
 
     git config core.hooksPath hooks
 
-Among its tests, `cargo test` runs `check.sh` itself on stand-ins of `cargo`, of `git`, of
+Among its tests, `cargo test` runs `check.sh` itself on stand-ins of `cargo`, of `git`, save in
+the one case of a caller's git configuration, of
 `flock`, of `rustc`, of the PostgreSQL programs, of `strace` and of the server. For these it
 needs the programs of the last two of the prerequisites below, `mkfifo` and `setpriv`
 (util-linux), and neither PostgreSQL, Temporal nor `strace`.
@@ -1755,7 +1756,8 @@ The prerequisites of `./check.sh`:
   `PATH`, with the contributed module `btree_gin` (on Amazon Linux 2023, the packages
   `postgresql19-server` and `postgresql19-contrib`).
 - `git`, for the test that the tree holds no Python, the test of a release's status, the test of
-  the commit hook and the
+  the commit hook, the two cases of a caller's git configuration, which run `check.sh` and
+  `bench.sh` on the host's git, and the
   two-build runs.
 - The programs and the access below:
   - `bash`;

@@ -235,7 +235,12 @@ laid under another name, marked with its commit and moved into place, and it goe
 aside ahead of its removal. Ahead of every build it is compared with its commit's archive, its
 files by their content and its names one by one, the mark and the build apart, and a tree with
 no mark, or with a file changed, missing or added, goes with its build and is laid again; a
-mode, an owner and a time are not compared. The trees of 3 commits stay, a working value:
+mode, an owner and a time are not compared. The archive is made by no attributes file of the
+caller's configuration or of the system's, with no line end converted by a setting of the
+caller's and in no repository that a variable of the caller's names to git, and a tree whose
+paths are not its commit's, as where an attributes file of the clone leaves one out, is refused
+by the first that differs, ahead of its move into place. The trees of 3 commits stay, a
+working value:
 the one compared against and the 2 compared against last before it; an older one goes with its
 build, and a later comparison against it lays and builds it again. A revision with no workload
 is refused by name. The two arms run by turns on one stack, and the arm that goes first changes
