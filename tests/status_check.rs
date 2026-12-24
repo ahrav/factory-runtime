@@ -137,6 +137,42 @@ impl World {
         fs::remove_file(self.dir.path().join(object)).expect("the object is removed");
     }
 
+    /// Has the store give the bytes of the object `other` under the id `named`: by its file, or,
+    /// where `packed`, by its place in the index of the one pack that then holds each object. The
+    /// index names 256 counts behind 8 bytes, and then each id in 20 bytes, each sum in 4 and each
+    /// object's place in the pack in 4.
+    fn plant(&self, named: &str, other: &str, packed: bool) {
+        let store = self.dir.path().join(".git/objects");
+        let (file, bytes) = if packed {
+            self.git(ANYONE, &["repack", "-a", "-d", "-q"]);
+            let packs = fs::read_dir(store.join("pack")).expect("the packs list");
+            let mut files = packs.map(|entry| entry.expect("a pack's file").path());
+            let index = files.find(|file| file.extension().is_some_and(|end| end == "idx"));
+            let index = index.expect("the pack has its index");
+            let mut bytes = fs::read(&index).expect("the index reads");
+            let listed = self.git(
+                ANYONE,
+                &["cat-file", "--batch-check", "--batch-all-objects"],
+            );
+            let ids: Vec<&str> = listed.lines().map(|line| &line[..40]).collect();
+            let place = |id| {
+                let at = ids.iter().position(|listed| *listed == id);
+                8 + 256 * 4 + ids.len() * (20 + 4) + at.expect("the pack holds it") * 4
+            };
+            let from = place(other);
+            bytes.copy_within(from..from + 4, place(named));
+            (index, bytes)
+        } else {
+            let file = |id: &str| store.join(&id[..2]).join(&id[2..]);
+            (
+                file(named),
+                fs::read(file(other)).expect("the object reads"),
+            )
+        };
+        fs::remove_file(&file).expect("git's own file is removed");
+        fs::write(file, bytes).expect("the planted one is written");
+    }
+
     /// [`World::script`] of the reader's check.
     fn runs(&self, dir: &str, arguments: &[&str], status: i32) -> Vec<(String, String)> {
         self.script("release/status.sh", dir, arguments, status)
@@ -146,6 +182,9 @@ impl World {
     /// each shell, holds each run to `status`, and returns what each printed on its two streams.
     /// The caller's zone is nine hours ahead of UTC, and no instant of the check follows it. The
     /// caller also has git read each path by each of three other rules, and no path follows one.
+    /// It exports two names that the check gives a file's text, and no program is handed that text: the
+    /// system bounds one string of an environment below the bound of a file.
+    /// A run that has not ended at 60 seconds, as one that waits at a FIFO, ends at 124.
     fn script(
         &self,
         script: &str,
@@ -160,9 +199,11 @@ impl World {
         let mut printed = Vec::new();
         for ((shell, options), path) in shells.flat_map(|shell| paths.map(|path| (shell, path))) {
             println!("under {shell}, {path}: {arguments:?}");
-            let output = command(shell, &self.dir.path().join(dir))
+            let output = command("timeout", &self.dir.path().join(dir))
                 .env("TZ", "JST-9")
+                .envs([("text", "exported"), ("record", "exported")])
                 .env(format!("GIT_{path}_PATHSPECS"), "1")
+                .args(["-k", "1", "60", shell])
                 .args(*options)
                 .arg(tree().join(script))
                 .args(arguments)
@@ -894,12 +935,14 @@ fn a_read_that_fails_does_not_read_current() {
         "status.sh: git does not say whether this clone is shallow, and git from 2.15 on \
                    does\n";
     let missing = "result: missing. It grants no use.";
+    let records = format!("{view}:release/evidence/v0.1.0/records.tsv");
+    let read = format!("blob {}", world.git(ANYONE, &["rev-parse", &records]));
     for (program, asked, answer, status, last, errors) in [
         ("awk", "## Commands", "exit 2", 1, Some(missing), ""),
         // The whole table of records is printed ahead of the failure.
         (
             "git",
-            ":release/evidence/v0.1.0/records.tsv",
+            read.as_str(),
             "git \"$@\"; exit 1",
             1,
             Some(missing),
@@ -1083,6 +1126,120 @@ fn a_commit_with_no_date_ends_at_status_2() {
     }
 }
 
+/// The three files of a sound world that the check of its local checks opens.
+const OPENED: [&str; 3] = [
+    "release/status.tsv",
+    "release/evidence/v0.1.0/records.tsv",
+    "release/evidence/v0.1.0/checks.md",
+];
+
+/// Where the clone's store gives other bytes under an object's id than the ones that hash to it,
+/// git prints them at status 0. By hand: each case puts the bytes of another blob under the id of
+/// one of the three files, in the object's own file or in a pack, or there a tag of that blob, which
+/// git follows to the same bytes by a size that is the tag's, and the check ends at status 2
+/// with one line that names the file ("The status" of `docs/RELEASING.md`). The other bytes are the
+/// file's own with one line's end more, by which each file reads as before: no fault of theirs ends
+/// the check, and one that hashes what a shell's variable kept of them sees no change.
+#[test]
+fn an_object_of_other_bytes_than_its_id_names_ends_at_status_2() {
+    let ways = ["file", "pack", "tag"];
+    for (file, way) in OPENED.iter().flat_map(|file| ways.map(|way| (file, way))) {
+        let world = World::new();
+        let sound = fs::read_to_string(world.dir.path().join(file)).expect("the file reads");
+        world.write("other", &format!("{sound}\n"));
+        world.land(ANYONE);
+        world.holds(file, &[], &["local checks"], 0, &world.current());
+        let id = |name: &str| world.git(ANYONE, &["rev-parse", name]);
+        world.git(ANYONE, &["tag", "-a", "other", "-m", "A", "HEAD:other"]);
+        let other = id(if way == "tag" { "other" } else { "HEAD:other" });
+        let named = id(&format!("HEAD:{file}"));
+        world.plant(&named, &other, way == "pack");
+        let given = command("git", world.dir.path())
+            .args(["cat-file", "blob", &named])
+            .output()
+            .expect("git runs");
+        let (code, bytes) = (given.status.code(), given.stdout);
+        let planted = format!("{sound}\n").into_bytes();
+        assert_eq!((code, bytes, given.stderr), (Some(0), planted, Vec::new()));
+        let due = format!(
+            "status.sh: this clone's store gives other bytes for {file} than the tree names\n"
+        );
+        for (output, errors) in world.runs("", &["0.1.0", &world.pin, "local checks"], 2) {
+            assert!(!output.contains("result:"), "{file}, {way}: {output}");
+            assert_eq!(errors, due, "{file}, {way}: {output}");
+        }
+    }
+}
+
+/// The bound of "The status" of `docs/RELEASING.md`, 1048576 bytes: a record that prose fills up to
+/// the bound reads as before, and each of the three files at one byte more ends the check at status
+/// 2 with one line of the file, its size and the bound. It ends there ahead of the read: no call of
+/// git names the file by its path or its id but to ask its size.
+#[test]
+fn a_file_above_the_bound_ends_at_status_2_and_is_not_read() {
+    for file in OPENED {
+        let world = World::new();
+        let sound = fs::read_to_string(world.dir.path().join(file)).expect("the file reads");
+        let filled =
+            |size| (sound.clone() + &"A line of prose.\n".repeat(size / 16))[..size].to_owned();
+        // Whether git is called for the file's contents, by its path at the view or by its id.
+        let mark = world.dir.path().join(".git/read");
+        let marks = format!("case $* in *' -s '*) ;; *) : >'{}' ;; esac", mark.display());
+        let read = || {
+            let path = format!(":{file}");
+            let id = world.git(ANYONE, &["rev-parse", &format!("HEAD{path}")]);
+            let ends =
+                [path, id].map(|name| world.answering("origin/main", ["git", &name, &marks]));
+            (ends.map(|(status, _, said)| (status, said)), mark.exists())
+        };
+        if file.ends_with(".md") {
+            world.write(file, &filled(1_048_576));
+            world.land(ANYONE);
+            world.holds(file, &[], &["local checks"], 0, &world.current());
+            assert!(read().1, "the mark shows a read");
+            fs::remove_file(&mark).expect("the mark is removed");
+        }
+        world.write(file, &filled(1_048_577));
+        world.land(ANYONE);
+        let due = format!(
+            "status.sh: {file} is of 1048577 bytes, and the check reads a file of at most 1048576\n"
+        );
+        for (output, errors) in world.runs("", &["0.1.0", &world.pin, "local checks"], 2) {
+            assert!(!output.contains("result:"), "{file}: {output}");
+            assert_eq!(errors, due, "{file}: {output}");
+        }
+        let end = (Some(2), due);
+        assert_eq!(read(), ([end.clone(), end], false), "{file}");
+    }
+}
+
+/// A shell drops a NUL byte of what it captures, and what is left can be a line that the file does
+/// not hold. By hand: a NUL and three backquotes are no fence in the record, so the heading
+/// `Commands` behind them stands, with `./check.sh` at status 1 under it; without the byte they
+/// open a block in which no heading counts, and the failure goes unseen. The check ends at status 2
+/// with one line that names the file, for the record and for each table that ends in a NUL with no
+/// line's end behind it.
+#[test]
+fn a_file_that_holds_a_nul_byte_ends_at_status_2() {
+    let failed = stating("| Command | Status |\n|---|---|\n| `./check.sh` | 1 |");
+    let hidden = failed.replace("## Commands\n\n", "\0```\n\n## Commands\n\n");
+    for file in OPENED {
+        let world = World::new();
+        let sound = fs::read_to_string(world.dir.path().join(file)).expect("the file reads");
+        let text = match file.ends_with(".md") {
+            true => hidden.clone(),
+            false => format!("{}\0", sound.trim_end()),
+        };
+        world.write(file, &text);
+        world.land(ANYONE);
+        let due = format!("status.sh: {file} holds a NUL byte, and the check reads text\n");
+        for (output, errors) in world.runs("", &["0.1.0", &world.pin, "local checks"], 2) {
+            assert!(!output.contains("result:"), "{file}: {output}");
+            assert_eq!(errors, due, "{file}: {output}");
+        }
+    }
+}
+
 /// In a shallow clone the history ends at the commits that were fetched, and the commit at its end
 /// reads as the one that last changed each file. "The check prints the table's landing, the commit
 /// on `main`'s first-parent line that last changed the table" ("The status" of
@@ -1129,6 +1286,27 @@ fn a_grafted_history_runs_no_check() {
     }
     world.write(".git/info/grafts", "");
     world.holds("no graft", &[], &kinds[2..], 0, &world.current());
+}
+
+/// Git opens what stands at the grafts file's path at its first read of a commit, and waits for a
+/// writer at a FIFO. By hand: no check runs where the entry is no regular file, and one line names
+/// it, for a FIFO and for a directory.
+#[test]
+fn a_grafts_entry_that_is_no_regular_file_runs_no_check() {
+    let world = World::new();
+    let kinds = ["0.1.0", world.pin.as_str(), "local checks"];
+    let grafts = world.dir.path().join(".git/info/grafts");
+    fs::create_dir_all(grafts.parent().expect("it has a directory")).expect("it is made");
+    let due = "status.sh: .git/info/grafts is no regular file, and the check opens nothing there\n";
+    for (make, unmake) in [("mkfifo", "rm"), ("mkdir", "rmdir")] {
+        let run = |program: &str| command(program, world.dir.path()).arg(&grafts).status();
+        assert!(run(make).expect("the program runs").success(), "{make}");
+        for (output, errors) in world.runs("", &kinds, 2) {
+            assert_eq!((output.as_str(), errors.as_str()), ("", due), "{make}");
+        }
+        assert!(run(unmake).expect("the program runs").success(), "{unmake}");
+    }
+    world.holds("no entry", &[], &kinds[2..], 0, &world.current());
 }
 
 /// Each `<kind>` of a call names a record that the repository writes, one of the five kinds of
