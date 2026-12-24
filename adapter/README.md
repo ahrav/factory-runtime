@@ -81,7 +81,8 @@ with two targets keeps a profile for each, with a table that holds that target's
 **The table and the holders' file.** Each is tab-separated text under a first line of column names,
 as [duties.tsv](example/duties.tsv) and [holders.tsv](example/holders.tsv) show. A column that the
 profile names stands there once, and other columns are not read. A cell is compared as text, whole:
-a cell that lists two roles is one role, and the holders' file gives it no holder. Neither file
+a cell that lists two roles is one role, which finds a holder only where the holders' file gives
+that whole text on one line. Neither file
 holds a NUL byte. The adapter does not check that, and a shell can drop the byte, so a holder's cell
 with one can reach the request as another name.
 
