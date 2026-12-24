@@ -1168,19 +1168,22 @@ fn an_object_of_other_bytes_than_its_id_names_ends_at_status_2() {
     }
 }
 
-/// The bound of "The status" of `docs/RELEASING.md`, 1048576 bytes: each of the three files at the
-/// bound reads as before, filled by lines' ends that state nothing, and at one byte more the check
-/// ends at status 2 with one line of the file, its size and the bound. It ends there ahead of the
-/// read: with a git that fails at the read of that file, a check that reads first says `missing`.
+/// The bound of "The status" of `docs/RELEASING.md`, 1048576 bytes: a record that prose fills up to
+/// the bound reads as before, and each of the three files at one byte more ends the check at status
+/// 2 with one line of the file, its size and the bound. It ends there ahead of the read: with a git
+/// that fails at the read of that file, a check that reads first says `missing`.
 #[test]
 fn a_file_above_the_bound_ends_at_status_2_and_is_not_read() {
     for file in OPENED {
         let world = World::new();
         let sound = fs::read_to_string(world.dir.path().join(file)).expect("the file reads");
-        let filled = |size: usize| format!("{sound}{}", "\n".repeat(size - sound.len()));
-        world.write(file, &filled(1_048_576));
-        world.land(ANYONE);
-        world.holds(file, &[], &["local checks"], 0, &world.current());
+        let filled =
+            |size| (sound.clone() + &"A line of prose.\n".repeat(size / 16))[..size].to_owned();
+        if file.ends_with(".md") {
+            world.write(file, &filled(1_048_576));
+            world.land(ANYONE);
+            world.holds(file, &[], &["local checks"], 0, &world.current());
+        }
         world.write(file, &filled(1_048_577));
         let view = world.land(ANYONE);
         let due = format!(
