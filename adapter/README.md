@@ -93,6 +93,11 @@ letters; the runtime's reader refuses another form of these two at status 1. A t
 what is owed in words therefore gives the profile a column of names beside it, and the words reach
 no request and no instruction.
 
+**One id, one request.** An `<id>` names one request for every profile that shares `places`, and is
+not used again while a place holds a file of it, since a place's files are named by id and version
+alone. A second request under it meets the first one's files: an equal instruction counts as
+delivered and its standing answer is brought, and other bytes are passed over at status 3.
+
 **The two roles.** Every duty has a role and a successor's role, and two holders for them: `start`
 refuses an empty cell under either column, and a role that the holders' file lacks or gives on two
 lines, at status 3. Where both roles have one holder, the runtime's reader refuses the request at
