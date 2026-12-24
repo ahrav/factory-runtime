@@ -79,10 +79,14 @@ error kept together, in the form of a row's cell, by:
 Its one line is the cell of a run that passed as the record's did: with that line in the place of
 `<line>`, `grep -F "| <line> |" <record>` prints each row of the record that states those counts,
 which the reader holds to the row of the command it ran, and ends above status 0 where none does.
+Where a record's line chains two runs, as that of the record of rollback of v0.1.0 does, a reader
+runs each command by itself and keeps a log for each.
 
-A reader's run again shows the kind where the lines of the cases that the record names end in
-`ok`. A reader runs a record's command at most 3 times. A run that ends above status 0 ahead of
-those lines, or by another case, shows nothing of the kind and counts as one of the three: the
+A reader's run again shows the kind where it ends at status 0 and the lines of the cases that the
+record names end in `ok`. A reader runs a record's command at most 3 times. A run that ends above
+status 0 ahead of those lines, or by another case, as a whole run of `./check.sh` at a commit of
+v0.1.0's records can by a timed stack case that the record does not name, shows nothing of the kind
+and counts as one of the three: the
 reader reads which case failed, and runs the command again while one of the three is left. A run in
 which a named case fails is the kind's failure for that reader.
 
