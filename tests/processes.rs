@@ -3108,3 +3108,42 @@ fn a_command_that_exits_takes_the_rest_of_its_group_with_it() {
         );
     }
 }
+
+/// How long the case below gives a process that outlives its command to take its next step.
+const OUTLIVES: Duration = Duration::from_secs(10);
+
+/// Whether `mark` comes to stand inside [`OUTLIVES`].
+fn comes_to_stand(mark: &Path) -> bool {
+    let from = Instant::now();
+    while !mark.exists() && from.elapsed() < OUTLIVES {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    mark.exists()
+}
+
+/// A command that starts a process which is to outlive it, in a session of its own by `setsid`,
+/// and waits ahead of its exit for that process's own word that it runs there: the process has
+/// left the command's group by the command's end, the signal to the group passes it by, and it
+/// takes its next step behind the run's return. It holds the runner's sentence that a process
+/// which must outlive its command leaves the group, with the wait that makes the sentence true
+/// of a script. Rejects a runner that ends a process outside its command's group.
+#[test]
+fn a_process_that_left_the_group_ahead_of_its_commands_end_runs_on() {
+    let dir = TempDir::new();
+    let script = format!(
+        "setsid sh -c ': >\"$0/left\"; sleep 0.5; : >\"$0/ran\"' '{marks}' \
+         >/dev/null 2>&1 </dev/null & \
+         i=0; while [ ! -e '{marks}/left' ] && [ $i -lt 1000 ]; do sleep 0.01; i=$((i + 1)); done; \
+         printf 'Done.\\n' >\"$1\"; exit 0",
+        marks = dir.path().display(),
+    );
+    let ran = run(&words(&script), "# Work\n", &dir.path().join("stage"));
+    assert_eq!(
+        ran.expect("the run passes"),
+        dir.path().join("stage/attempt-1/evidence.md")
+    );
+    assert!(
+        comes_to_stand(&dir.path().join("ran")),
+        "a process that had left the group ahead of its command's end took no further step"
+    );
+}
