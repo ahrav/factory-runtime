@@ -416,8 +416,9 @@ done
 exec sh \"$(dirname \"$0\")/apply.sh\" \"$@\"
 ";
 
-/// The place in the history `events` of the event that scheduled the laying of `file`.
-fn laying(events: &[HistoryEvent], file: &str) -> usize {
+/// The kind of the event that scheduled the workflow task which named the laying of `file`, the last
+/// one ahead of that task in the history `events`; the task can have read later ones as well.
+fn brought(events: &[HistoryEvent], file: &str) -> EventType {
     let lays = |event: &HistoryEvent| match &event.attributes {
         Some(Attributes::ActivityTaskScheduledEventAttributes(scheduled)) => {
             let payloads = scheduled.input.iter().flat_map(|input| &input.payloads);
@@ -426,31 +427,25 @@ fn laying(events: &[HistoryEvent], file: &str) -> usize {
         }
         _ => false,
     };
-    events.iter().position(lays).expect("the laying")
-}
-
-/// The event that scheduled the workflow task which named the laying of `file`, the last one ahead of
-/// that task in the history `events`; the task can have read later ones as well.
-fn brought<'a>(events: &'a [HistoryEvent], file: &str) -> &'a HistoryEvent {
-    let laid = laying(events, file);
+    let laid = events.iter().position(lays).expect("the laying");
     let task = |e: &HistoryEvent| e.event_type() == EventType::WorkflowTaskScheduled;
     let task = events[..laid].iter().rposition(task).expect("its task");
-    &events[task - 1]
+    events[task - 1].event_type()
 }
 
 /// Issue #143. An ask that no one answers, on the local stack. The one lead that the requests name,
 /// `ada`, takes three duties under a bound of one a lead. `duty-2` waits, lead 1 is asked for, and the
-/// adapter answers as `noor` and takes it. `duty-3` waits, lead 2 is asked for, and nobody answers. In
-/// a task that a fired timer scheduled `leads/2/retire.md` is laid 6 seconds behind the end of the
-/// laying of `leads/2/ask.md`, by a timer that started behind that end, and the retirement's laying's
-/// end brings the ask
+/// adapter answers as `noor` and takes it. `duty-3` waits, lead 2 is asked for, a file in the place of
+/// its directory has the first try refused and is then taken away, and nobody answers. The one timer is
+/// due 6 seconds behind the end of that laying, as the read-out states both, and in a task that a fired
+/// timer scheduled `leads/2/retire.md` is laid, whose laying's end brings the ask
 /// of lead 3, which the adapter answers as `pim`; the waiting duty moves to it. `pim` answers `duty-3`,
 /// whose application the made applier holds open, and `duty-2` completes at `noor`: behind the span
 /// `leads/1/retire.md` stands and `leads/3/retire.md` does not, though lead 3 was asked last. Once
 /// `duty-3` completes, that one stands too, and the read-out shows `ada` alone.
 ///
-/// Rejects an ask that holds its place for as long as its duty waits, a lapse that no timer brings, one
-/// whose time began ahead of the ask's laid file, a
+/// Rejects an ask that holds its place for as long as its duty waits, a lapse that no timer brings, a
+/// time that counts from the asking and not from the laid file, a
 /// further ask ahead of the retirement's laying where the bound was full, a number used twice, a lead
 /// that answered retired by its ask's age, and an empty lead kept behind the last asked one.
 #[tokio::test]
@@ -475,8 +470,20 @@ async fn an_unanswered_ask_is_retired_by_the_timer_and_the_next_lead_takes_its_d
     case.dir.write("cut.json", &cut);
     let changed = case.allocated("cut", "cut.json", 1, until).await;
     assert_eq!(changed, (0, "allocation: version 2\n".into()));
+    case.dir
+        .write("for-leads/leads/2", "in the directory's place\n");
     let mut third = case.duty("duty-3", "ada", true);
     case.accepted("duty-3", until).await;
+    while !(case.log("worker")).contains("a lead's instruction was not laid at attempt 1: ") {
+        assert!(Instant::now() < until, "no refused try in time");
+        tokio::time::sleep(POLL).await;
+    }
+    fs::remove_file(case.path("for-leads/leads/2")).expect("clear the directory's place");
+    let stands = |out: &Value| out["instructions"][1]["number"] == 2;
+    let (_, out) = case.read_until(until, stands).await;
+    let moment = |at: &Value| at.as_str().and_then(parse_rfc3339).expect("a moment");
+    let lapse = moment(&out["instructions"][1]["at"]) + Duration::from_secs(6);
+    assert_eq!(moment(&opened(&out, "timer")[0]["due"]), lapse);
     case.wait_for("for-leads/leads/2/retire.md", until).await;
     case.adapt(3, "pim", until).await;
     case.idle_at("duty-3", "pim", 2, until).await;
@@ -506,27 +513,12 @@ async fn an_unanswered_ask_is_retired_by_the_timer_and_the_next_lead_takes_its_d
     for lead in 1..=3 {
         let by = brought(&events, &format!("leads/{lead}/retire.md"));
         assert_eq!(
-            by.event_type(),
+            by,
             EventType::TimerFired,
             "what scheduled the task that retires lead {lead}"
         );
     }
-    let ask = events[laying(&events, "leads/2/ask.md")].event_id;
-    let ended = |event: &&HistoryEvent| match &event.attributes {
-        Some(Attributes::ActivityTaskCompletedEventAttributes(end)) => {
-            end.scheduled_event_id == ask
-        }
-        _ => false,
-    };
-    let ended = events.iter().find(ended).expect("the ask's end").event_id;
-    match &brought(&events, "leads/2/retire.md").attributes {
-        Some(Attributes::TimerFiredEventAttributes(fired)) => assert!(
-            ended < fired.started_event_id,
-            "the timer of lead 2's lapse started ahead of its ask's laid file"
-        ),
-        other => panic!("no timer's end: {other:?}"),
-    }
-    let by = brought(&events, "leads/3/ask.md").event_type();
+    let by = brought(&events, "leads/3/ask.md");
     assert_eq!(by, EventType::ActivityTaskCompleted, "the ask of lead 3");
     assert_eq!(count(&events, EventType::WorkflowTaskFailed), 0);
     println!("the unanswered ask's case ended in {:?}", started.elapsed());
