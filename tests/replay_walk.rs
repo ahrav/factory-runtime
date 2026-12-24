@@ -1178,11 +1178,14 @@ fn a_replay_names_each_planted_difference_by_its_kind() {
     assert_eq!(equal.counts, [0; 5], "{}", equal.report());
     assert_eq!((equal.tasks, equal.unreached), (lines.len(), 0));
 
-    // Each plant: the fields of the first line it fits, changed, and where written the course
-    // that the report names; the end is the fifth field, the commands the sixth, the outcome
-    // the seventh, the digest the eighth. The first task that commands a laying alone stands
-    // behind the install's end at the duty's deadline; the first that ends a resolution stands
-    // behind the first task of the request with no pair.
+    // Each plant: the fields of the first line it fits, changed, and the course that the report
+    // names, whose last words, for a read-out, are the digest of the line as the walk wrote it;
+    // the end is the fifth field, the commands the sixth, the outcome the seventh, the digest
+    // the eighth. The first task that commands a laying alone stands behind the install's end at
+    // the duty's deadline; the first that starts a timer is the first task at the acceptance,
+    // which any read-out's plant fits as well; the first transfer that its handler judges is to
+    // the owner, behind that task, and expects the version that a handoff would take; the first
+    // that ends a resolution stands behind the first task of the request with no pair.
     type Plant = (
         usize,
         fn(&[&str]) -> bool,
@@ -1203,15 +1206,27 @@ fn a_replay_names_each_planted_difference_by_its_kind() {
             1,
             |fields| fields[5].starts_with("timer "),
             |fields| fields[5] = fields[5].replacen("ms", "9ms", 1),
-            "",
+            "this course:\n    task 1: at +0ms, message -, end -\n  the trace states: timer Request \
+             for 40009ms; timer Duty for 2000ms; Lay { name: \"ada\", version: 1 } within \
+             2000ms\n  this build gives: timer Request for 4000ms; timer Duty for 2000ms; \
+             Lay { name: \"ada\", version: 1 } within 2000ms",
         ),
         (
             2,
             |fields| fields[6] != "-",
             |fields| fields[6].push('.'),
-            "",
+            "this course:\n    task 1: at +0ms, message -, end -\n    task 2: at +0ms, message \
+             transfer ada 2, end -\n  the trace states: refused at version 1: expected version 2, \
+             the duty stands at version 1.\n  this build gives: refused at version 1: expected \
+             version 2, the duty stands at version 1",
         ),
-        (3, |_| true, |fields| fields[7] = "0".repeat(16), ""),
+        (
+            3,
+            |_| true,
+            |fields| fields[7] = "0".repeat(16),
+            "this course:\n    task 1: at +0ms, message -, end -\n  the trace states: the \
+             read-out's digest 0000000000000000\n  this build gives: ",
+        ),
         (
             4,
             |fields| fields[4].starts_with("Resolve "),
@@ -1243,6 +1258,8 @@ fn a_replay_names_each_planted_difference_by_its_kind() {
         let mut once = [0; 5];
         once[kind] = 1;
         assert_eq!(replayed.counts, once, "{}", replayed.report());
+        let gave = node(lines[at], 7).filter(|_| kind == 3).unwrap_or_default();
+        let course = &format!("{course}{gave}");
         assert!(replayed.report().ends_with(course), "{}", replayed.report());
         // The tasks that the replay does not reach, counted from the lines alone: those of a
         // state that the planted task, where its difference is no text's, or such a task
