@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// A directory of its own under the system's temporary directory, removed when dropped. The process
-/// id in its name picks a candidate alone: `create_dir` refuses a name that stands, and the next
-/// number is taken.
+/// id in its name picks a candidate alone: `create_dir` refuses a name that stands, there or at
+/// its twin under Cargo's directory for a test's files, and the next number is taken.
 pub struct TempDir(PathBuf);
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -24,8 +24,15 @@ impl TempDir {
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
             );
-            let path = base.join(name);
-            match fs::create_dir(&path) {
+            let path = base.join(&name);
+            // The twin's top is made here alone, so one that an earlier process of this id left,
+            // with what it holds, is passed over with its name.
+            let twin = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+            let made = fs::create_dir(&path).and_then(|()| {
+                fs::create_dir_all(twin.parent().expect("Cargo's directory"))?;
+                fs::create_dir(&twin).inspect_err(|_| drop(fs::remove_dir(&path)))
+            });
+            match made {
                 Ok(()) => return TempDir(path),
                 Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
                 Err(error) => panic!("create {}: {error}", path.display()),

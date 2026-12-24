@@ -1910,6 +1910,37 @@ fn the_tests_read_the_tree_that_cargo_names_to_the_run() {
     assert!(printed.contains("read the README"), "{printed}");
 }
 
+/// A twin that an earlier test process of this id left under Cargo's directory for a test's files
+/// is no later `TempDir`'s. The test lays a twin with a file at each of the four names behind a
+/// `TempDir`'s that no other test has taken, makes a `TempDir` and drops it. By hand: the
+/// directory of its programs stands in no twin that holds the file, and each laid twin stands
+/// with its file behind the drop. Rejects a twin taken by `create_dir_all` with what it holds.
+#[test]
+fn a_twin_that_an_earlier_test_process_left_is_no_later_temp_dir_s() {
+    let first = common::TempDir::new();
+    let name = first.path().file_name().expect("a name").to_string_lossy();
+    let (stem, number) = name.rsplit_once('-').expect("a number at the name's end");
+    let number: u64 = number.parse().expect("a number");
+    let twins = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let next = (1..=4).map(|n| twins.join(format!("{stem}-{}", number + n)));
+    let laid: Vec<PathBuf> = next.filter(|twin| fs::create_dir(twin).is_ok()).collect();
+    for twin in &laid {
+        fs::write(twin.join("left"), "an earlier process's").expect("a file in the twin");
+    }
+    let dir = common::TempDir::new();
+    let own = dir.programs("bin");
+    let taken = own.parent().is_some_and(|twin| twin.join("left").exists());
+    drop(dir);
+    let stand = laid.iter().all(|twin| twin.join("left").exists());
+    for twin in &laid {
+        let _ = fs::remove_dir_all(twin);
+    }
+    assert!(
+        !laid.is_empty() && !taken && stand,
+        "taken: {taken}, all stand: {stand}"
+    );
+}
+
 /// Asserts that a run of `case` ended at `status` with its last line of the command ending on
 /// `line`, where PORT stands for the taken port, SHARE for the world's extension directory,
 /// ENTRY for the cache's entry, ARCHIVE for its name and HOST for the stand-in compiler's host;
