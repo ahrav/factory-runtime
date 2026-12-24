@@ -794,9 +794,12 @@ nothing on, then or later: a holder that a later transfer over the open applicat
 the duty until a further transfer, below the count of the duty's moves, moves it or the duty ends,
 at the request's deadline at the
 latest. A duty with no holder yet leaves the deadline to the task of its
-resolution's return, and a duty that a resume took up leaves it, while no install behind that
+resolution's return, and a duty that a resume took up leaves it, once the resume's version stands
+and while no install behind that
 resume has returned, to the task that reads that return;
-both deadlines stay as the acceptance set them through every transfer. A transfer that expects
+both deadlines stay as the acceptance set them through every transfer. The first task of a resumed
+workflow reads a due deadline ahead of the resume's raise, so a handoff due then can take the
+version in the place of the resume's own. A transfer that expects
 the version the handoff would take, in a task ahead of the duty's deadline, passes the door, below the count of the duty's moves, and is
 refused by value, and that refusal stays its update id's outcome. Once that version stands, by the
 handoff or by another transfer, the same command again reads the record's version once. Where it
