@@ -257,9 +257,10 @@ async fn the_taken_line_stands_while_the_record_reads_moving() {
     let status = case.transfer(id, "kai", 1).wait(until).await;
     assert!(status.success(), "{}", case.said("kai"));
     let line = format!(
-        "request {id}: version 2, moving to kai; the record reads moving until the install has \
-         returned, and then an instruction is laid for kai at assignments/kai/{id}.md beside the \
-         result\n"
+        "request {id}: version 2, moving to kai in the namespace {}; the record reads moving until \
+         the install has returned, and then an instruction is laid for kai at \
+         assignments/kai/{id}.md beside the result\n",
+        case.namespace
     );
     assert_eq!(
         (case.out("transfer-kai"), case.log("transfer-kai")),
@@ -345,16 +346,18 @@ async fn the_same_transfer_twice_is_replayed_taken_and_refused() {
     case.instruction(id, "ada", until).await;
 
     let taken = format!(
-        "request {id}: version 2, moving to kai; the record reads moving until the install has \
-         returned, and then an instruction is laid for kai at assignments/kai/{id}.md beside the \
-         result\n"
+        "request {id}: version 2, moving to kai in the namespace {}; the record reads moving until \
+         the install has returned, and then an instruction is laid for kai at \
+         assignments/kai/{id}.md beside the result\n",
+        case.namespace
     );
     let first = moved(&case, "kai-1", (id, "kai", 1), until).await;
     assert_eq!(first, (Some(0), taken, String::new()));
     let replayed = format!(
-        "request {id}: replayed: version 2 went to kai by an earlier call of this transfer, and an \
-         instruction was due for kai at assignments/kai/{id}.md beside the result once its \
-         install returned\n"
+        "request {id}: replayed: version 2 went to kai in the namespace {} by an earlier call of \
+         this transfer, and an instruction was due for kai at assignments/kai/{id}.md beside the \
+         result once its install returned\n",
+        case.namespace
     );
     let again = moved(&case, "kai-2", (id, "kai", 1), until).await;
     assert_eq!(again, (Some(0), replayed, String::new()));
@@ -453,14 +456,16 @@ async fn a_refusal_ahead_of_its_version_is_sent_again_once_under_its_further_id(
          1, while the version 2 it expects stands; it is sent again, once, under its further id\n"
     );
     let own = format!(
-        "request {id}: version 3, moving to kai; the record reads moving until the install has \
-         returned, and then an instruction is laid for kai at assignments/kai/{id}.md beside the \
-         result\n"
+        "request {id}: version 3, moving to kai in the namespace {}; the record reads moving until \
+         the install has returned, and then an instruction is laid for kai at \
+         assignments/kai/{id}.md beside the result\n",
+        case.namespace
     );
     let theirs = format!(
-        "request {id}: replayed: version 3 went to kai by an earlier call of this transfer, and an \
-         instruction was due for kai at assignments/kai/{id}.md beside the result once its \
-         install returned\n"
+        "request {id}: replayed: version 3 went to kai in the namespace {} by an earlier call of \
+         this transfer, and an instruction was due for kai at assignments/kai/{id}.md beside the \
+         result once its install returned\n",
+        case.namespace
     );
     let said = |name: &str| (case.out(name), case.log(name));
     let saids = [said("kai-a"), said("kai-b")];
@@ -537,9 +542,10 @@ async fn a_refusal_ahead_of_its_version_is_sent_again_beside_a_record_above_the_
          1, while the version 2 it expects stands; it is sent again, once, under its further id\n"
     );
     let own = format!(
-        "request {id}: version 3, moving to kai; the record reads moving until the install has \
-         returned, and then an instruction is laid for kai at assignments/kai/{id}.md beside the \
-         result\n"
+        "request {id}: version 3, moving to kai in the namespace {}; the record reads moving until \
+         the install has returned, and then an instruction is laid for kai at \
+         assignments/kai/{id}.md beside the result\n",
+        case.namespace
     );
     assert_eq!(again, (Some(0), own, notice));
 }

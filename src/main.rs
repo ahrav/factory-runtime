@@ -172,8 +172,8 @@ another update holds, or under a hold that an ended update left, starts nothing 
 holder or the hold's file to remove, and one whose id's instruction stands beside the result
 starts nothing. Beside the result, the files of a failed application or verification stand
 under runs/<id>/, and any instruction that a failed assignment laid under assignments/.
-answer: prints that the server took the answer; the result's answered_by names whose answer
-counted last.
+answer: prints that the server took the answer, with the server and the namespace that took it;
+the result's answered_by names whose answer counted last.
 transfer: ends at 0 where the record took the next version and its holder, at 1 where the
 update or the server refused it or no open update of the id stands, and at 3 where no outcome
 came in 15 seconds, which the same command again returns.
@@ -1455,23 +1455,26 @@ async fn answer(id: &str, name: &str, authority: Option<u64>) -> Result<ExitCode
         };
         return Err(undelivered(id, &target.namespace, &e, standing.as_ref()));
     }
-    say(io::stdout(), &delivered(id, name, authority));
+    say(io::stdout(), &delivered(&target, id, name, authority));
     Ok(ExitCode::SUCCESS)
 }
 
-/// The line of an answer in the name `name` that the server took, with what must hold for it to
-/// count. It counts `only if` those hold: on a duty that a resume took up they can hold while the
-/// record still refuses the answer, until a read has stated the target's change.
-fn delivered(id: &str, name: &str, authority: Option<u64>) -> String {
+/// The line of an answer in the name `name` that the server of `target` took, with what must hold
+/// for it to count. It names the server and the namespace, since an id serves one update in each
+/// namespace: behind a resume the installation that the duty left takes the same words, and no worker
+/// reads them there. It counts `only if` those hold: on a duty that a resume took up they can hold
+/// while the record still refuses the answer, until a read has stated the target's change.
+fn delivered(target: &Target, id: &str, name: &str, authority: Option<u64>) -> String {
     let first = "the first version that it held";
     let at = authority.map_or(first.into(), |n| format!("version {n}"));
     format!(
-        "request {id}: the server took the answer of {name}; it counts only if, when a worker's \
-         task reads it, the duty is not moving, {name} is its present holder at {at} and its \
-         assignment is open; unless a transfer read later in that task takes the duty first, the \
-         next step for a counted answer is an application or, if a target read is due, a read that \
-         completes the update if it finds the change present; the result's answered_by, if \
-         present, names whose answer counted last"
+        "request {id}: the server at {} took the answer of {name} in the namespace {}; it counts \
+         only if, when a worker's task reads it, the duty is not moving, {name} is its present \
+         holder at {at} and its assignment is open; unless a transfer read later in that task takes \
+         the duty first, the next step for a counted answer is an application or, if a target read \
+         is due, a read that completes the update if it finds the change present; the result's \
+         answered_by, if present, names whose answer counted last",
+        target.address, target.namespace
     )
 }
 
@@ -1594,6 +1597,7 @@ async fn transfer(id: &str, to: &str, expect: u64) -> Result<ExitCode, String> {
     let call = Call {
         id,
         to,
+        namespace: &target.namespace,
         expect,
         token: token(),
     };
@@ -1720,11 +1724,12 @@ fn token() -> String {
     format!("{}-{}", std::process::id(), since.as_nanos())
 }
 
-/// One call of `transfer`: the request's id, the name it hands the duty to, the version it
-/// expects and the call's own token.
+/// One call of `transfer`: the request's id, the name it hands the duty to, the namespace it is
+/// sent in, the version it expects and the call's own token.
 struct Call<'a> {
     id: &'a str,
     to: &'a str,
+    namespace: &'a str,
     expect: u64,
     token: String,
 }
@@ -1857,7 +1862,7 @@ fn judge(call: &Call<'_>, outcome: &Transferred, again: bool) -> Judged {
                     ),
                 ));
             }
-            let line = taken(id, *version, holder, *stage, *token != call.token);
+            let line = taken(call, *version, *stage, *token != call.token);
             Judged::Told(Told {
                 status: 0,
                 out: true,
@@ -1964,33 +1969,36 @@ const AGAIN: &str =
     "the same command again returns its outcome, and record shows the version only where it was \
      taken";
 
-/// The taken line of a transfer that took `version` for `holder` with `stage` open behind it, in
-/// the past tense behind the mark `replayed` where an earlier call took it: the record's state
+/// The taken line of `call`, a transfer that took `version` for its holder with `stage` open behind
+/// it, in the past tense behind the mark `replayed` where an earlier call took it: the namespace
+/// that took it, since another one can hold an update of the same id, the record's state
 /// until the install of that version has returned, and whether an instruction is laid for the
 /// holder, where the assignment is open, or the holder is asked nothing.
-fn taken(id: &str, version: u64, holder: &str, stage: Option<Stage>, replayed: bool) -> String {
+fn taken(call: &Call<'_>, version: u64, stage: Option<Stage>, replayed: bool) -> String {
+    let (id, holder, namespace) = (call.id, call.to, call.namespace);
     let file = format!("assignments/{holder}/{id}.md");
     let going = stage.filter(|stage| *stage != Stage::Assignment);
     let on = going.map_or("update", Stage::name);
     match (replayed, going) {
         (false, None) => format!(
-            "request {id}: version {version}, moving to {holder}; the record reads moving until \
-             the install has returned, and then an instruction is laid for {holder} at {file} \
-             beside the result"
+            "request {id}: version {version}, moving to {holder} in the namespace {namespace}; the \
+             record reads moving until the install has returned, and then an instruction is laid for \
+             {holder} at {file} beside the result"
         ),
         (false, Some(_)) => format!(
-            "request {id}: version {version}, moving to {holder}; the record reads moving until \
-             the install has returned, and {holder} is asked nothing: the {on} that is open goes \
-             on"
+            "request {id}: version {version}, moving to {holder} in the namespace {namespace}; the \
+             record reads moving until the install has returned, and {holder} is asked nothing: the \
+             {on} that is open goes on"
         ),
         (true, None) => format!(
-            "request {id}: replayed: version {version} went to {holder} by an earlier call of \
-             this transfer, and an instruction was due for {holder} at {file} beside the result \
-             once its install returned"
+            "request {id}: replayed: version {version} went to {holder} in the namespace {namespace} \
+             by an earlier call of this transfer, and an instruction was due for {holder} at {file} \
+             beside the result once its install returned"
         ),
         (true, Some(_)) => format!(
-            "request {id}: replayed: version {version} went to {holder} by an earlier call of \
-             this transfer, and {holder} was asked nothing: the {on} that was open went on"
+            "request {id}: replayed: version {version} went to {holder} in the namespace {namespace} \
+             by an earlier call of this transfer, and {holder} was asked nothing: the {on} that was \
+             open went on"
         ),
     }
 }
@@ -2593,9 +2601,10 @@ fn unexported(id: &str, namespace: &str, unread: Unread) -> (u8, String) {
 /// Writes the checkpoint of the request `id` at `to` by [`checkpoint::export`], which takes the
 /// record twice, by [`came`] of [`record_query`], on one connection, made at the first read, so
 /// that a `to` that stands is refused ahead of any call of the server. It ends at status 0 with one
-/// line that names `to`, and above it with one line, where nothing new stands at `to` unless the
-/// line says that the set stands there: at 3 where a read brought no record, by [`unexported`], and
-/// else at 1. Every path of the export is derived from `to` resolved once, first.
+/// line that names the namespace of the two reads and, last, `to`, and above it with one line, where
+/// nothing new stands at `to` unless the line says that the set stands there: at 3 where a read
+/// brought no record, by [`unexported`], and else at 1. Every path of the export is derived from
+/// `to` resolved once, first.
 async fn export(id: &str, to: &Path) -> Result<ExitCode, String> {
     let resolved = checkpoint::resolved(to)?;
     let staging = checkpoint::staging(&resolved)?;
@@ -2614,7 +2623,12 @@ async fn export(id: &str, to: &Path) -> Result<ExitCode, String> {
     if let Err(line) = checkpoint::export(&resolved, &staging, read, |_| false).await {
         return Ok(finish((status, Some(line))));
     }
-    let line = shown(&format!("request {id}: checkpoint {}", to.display()));
+    let (target, _) = connected.as_ref().expect("a connection");
+    let line = shown(&format!(
+        "request {id}: read in the namespace {}; checkpoint {}",
+        target.namespace,
+        to.display()
+    ));
     announce(std::io::stdout().lock(), &line, &resolved)?;
     Ok(ExitCode::SUCCESS)
 }
@@ -4081,25 +4095,36 @@ mod tests {
     }
 
     /// The line of an answer that the server took, by hand from the maintainers' ruling, with a
-    /// version and with none, and the course that its `only if` holds: on a duty that a resume took
-    /// up, whose install has returned, the duty is held and not moving, ada is its holder at the
-    /// version the answer names and the assignment is open, and the record still refuses the answer.
-    /// Rejects "it counts if", which is untrue there.
+    /// version and with none, the server and the namespace that took it, and the course that its
+    /// `only if` holds: on a duty that a resume took up, whose install has returned, the duty is held
+    /// and not moving, ada is its holder at the version the answer names and the assignment is open,
+    /// and the record still refuses the answer. Rejects "it counts if", which is untrue
+    /// there, and a line that reads alike where the same words went to the installation that a duty
+    /// left and where they went to the one that holds it.
     #[test]
     fn a_taken_answers_line_names_what_must_hold_and_promises_no_count() {
         let line = |at: &str| {
             format!(
-                "request u-1: the server took the answer of ada; it counts only if, when a \
-                 worker's task reads it, the duty is not moving, ada is its present holder at {at} \
-                 and its assignment is open; unless a transfer read later in that task takes the \
-                 duty first, the next step for a counted answer is an application or, if a target \
-                 read is due, a read that completes the update if it finds the change present; the \
-                 result's answered_by, if present, names whose answer counted last"
+                "request u-1: the server at 127.0.0.1:7233 took the answer of ada in the namespace \
+                 held; it counts only if, when a worker's task reads it, the duty is not moving, ada \
+                 is its present holder at {at} and its assignment is open; unless a transfer read \
+                 later in that task takes the duty first, the next step for a counted answer is an \
+                 application or, if a target read is due, a read that completes the update if it \
+                 finds the change present; the result's answered_by, if present, names whose answer \
+                 counted last"
             )
         };
         let first = "the first version that it held";
-        assert_eq!(delivered("u-1", "ada", None), line(first));
-        assert_eq!(delivered("u-1", "ada", Some(2)), line("version 2"));
+        let told = |namespace: &str, authority| {
+            let target = Target {
+                address: "127.0.0.1:7233".into(),
+                namespace: namespace.into(),
+            };
+            delivered(&target, "u-1", "ada", authority)
+        };
+        assert_eq!(told("held", None), line(first));
+        assert_eq!(told("held", Some(2)), line("version 2"));
+        assert_ne!(told("left", Some(2)), told("held", Some(2)));
 
         let start = UNIX_EPOCH + Duration::from_secs(1_797_847_200);
         let at = |seconds| start + Duration::from_secs(seconds);
@@ -4126,11 +4151,12 @@ mod tests {
         assert_eq!(judged["answers"][0]["verdict"], "refused", "{judged}");
     }
 
-    /// A call of `transfer` to kai that expects `expect`, with the token `t-1`.
+    /// A call of `transfer` to kai in the namespace `ns` that expects `expect`, with the token `t-1`.
     fn call(expect: u64) -> Call<'static> {
         Call {
             id: "u-1",
             to: "kai",
+            namespace: "ns",
             expect,
             token: "t-1".to_owned(),
         }
@@ -4157,24 +4183,24 @@ mod tests {
                 line: line.to_owned(),
             })
         };
-        let laid = "request u-1: version 2, moving to kai; the record reads moving until the \
-                    install has returned, and then an instruction is laid for kai at \
-                    assignments/kai/u-1.md beside the result";
+        let laid = "request u-1: version 2, moving to kai in the namespace ns; the record reads \
+                    moving until the install has returned, and then an instruction is laid for kai \
+                    at assignments/kai/u-1.md beside the result";
         let own = accepted(2, "kai", "t-1", Some(Stage::Assignment));
         assert_eq!(judge(&call(1), &own, false), line(0, true, laid));
-        let asked = "request u-1: version 2, moving to kai; the record reads moving until the \
-                     install has returned, and kai is asked nothing: the verification that is \
-                     open goes on";
+        let asked = "request u-1: version 2, moving to kai in the namespace ns; the record reads \
+                     moving until the install has returned, and kai is asked nothing: the \
+                     verification that is open goes on";
         let over = accepted(2, "kai", "t-1", Some(Stage::Verification));
         assert_eq!(judge(&call(1), &over, false), line(0, true, asked));
-        let replayed = "request u-1: replayed: version 2 went to kai by an earlier call of this \
-                        transfer, and an instruction was due for kai at assignments/kai/u-1.md \
-                        beside the result once its install returned";
+        let replayed = "request u-1: replayed: version 2 went to kai in the namespace ns by an \
+                        earlier call of this transfer, and an instruction was due for kai at \
+                        assignments/kai/u-1.md beside the result once its install returned";
         let earlier = accepted(2, "kai", "t-0", Some(Stage::Assignment));
         assert_eq!(judge(&call(1), &earlier, false), line(0, true, replayed));
-        let replayed = "request u-1: replayed: version 2 went to kai by an earlier call of this \
-                        transfer, and kai was asked nothing: the verification that was open went \
-                        on";
+        let replayed = "request u-1: replayed: version 2 went to kai in the namespace ns by an \
+                        earlier call of this transfer, and kai was asked nothing: the verification \
+                        that was open went on";
         let earlier = accepted(2, "kai", "t-0", Some(Stage::Verification));
         assert_eq!(judge(&call(1), &earlier, false), line(0, true, replayed));
         for (version, holder) in [(3, "kai"), (2, "bob")] {
@@ -4358,6 +4384,7 @@ mod tests {
             let call = Call {
                 id: "u-1",
                 to,
+                namespace: "ns",
                 expect,
                 token: "t-1".to_owned(),
             };

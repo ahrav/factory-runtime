@@ -835,17 +835,20 @@ async fn the_whole_run_completes_behind_the_owners_one_answer() {
         !case.answer(id, "ada", until).await.success(),
         "an answer to the closed update was taken"
     );
-    // The first answer's line, on the standard output, says that the server took it and where
-    // to read whose answer counted; the refusal behind the update's end, on the standard error,
-    // names the namespace and how the update stands, where the library names its type for an
-    // update.
-    let took = "request dashboard-update-1: the server took the answer of ada; it counts only \
-                if, when a worker's task reads it, the duty is not moving, ada is its present \
-                holder at the first version that it held and its assignment is open; unless a \
-                transfer read later in that task takes the duty first, the next step for a counted answer is an \
-                application or, if a target read is due, a read that completes the update if it \
-                finds the change present; the result's answered_by, if present, names whose \
-                answer counted last\n";
+    // The first answer's line, on the standard output, says which server took it, in which
+    // namespace, and where to read whose answer counted; the refusal behind the update's end, on
+    // the standard error, names the namespace and how the update stands, where the library names
+    // its type for an update.
+    let took = format!(
+        "request dashboard-update-1: the server at {} took the answer of ada in the namespace {}; \
+         it counts only if, when a worker's task reads it, the duty is not moving, ada is its present \
+         holder at the first version that it held and its assignment is open; unless a transfer read \
+         later in that task takes the duty first, the next step for a counted answer is an \
+         application or, if a target read is due, a read that completes the update if it finds the \
+         change present; the result's answered_by, if present, names whose answer counted last\n",
+        address(),
+        case.namespace
+    );
     assert_eq!(case.out("answer-ada"), took);
     let ended = format!(
         "factory-runtime: request {id}: ended: the update has ended by its reply, and no answer was \
