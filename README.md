@@ -1779,8 +1779,8 @@ and a read-out behind the turn equals the one ahead of it. The new history start
 record names open: a move sent twice so has one effect at most, and a file laid ahead of the
 turn counts as laid. The worker keeps no run between tasks, so
 each task and each read replays the run's whole history. The rule's evaluation there costs, for most
-tasks, the few keys that the task reached: by an event, by a duty's `closes_by` or a span's end that
-fell due, or by what the last evaluation changed. It costs every key with a duty or a lead at the
+tasks, the few keys that the task reached: by an event, by a duty's `closes_by`, a span's end or an
+ask's lapse that fell due, or by what the last evaluation changed. It costs every key with a duty or a lead at the
 first task of a run that a turn carried, at a taken change of the limits and at a task earlier than
 the last one; and a turn writes the whole record.
 An allocation of long names meets the read-out's cap, below, while its replays end in time. A task
