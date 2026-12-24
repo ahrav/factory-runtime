@@ -717,6 +717,42 @@ fn an_answer_over_the_read_that_settles_a_resume_is_told_the_read_or_whose_the_d
     }
 }
 
+/// While no install behind a resume has returned, an answer in another name than the holder's is
+/// refused by its name, over the open install and behind the three that ended with no return; the
+/// case of the installs that all failed holds what the holder's own answer is told there. Rejects a
+/// judge that gives the install's reason ahead of the name, whose reader waits for the install and
+/// answers again for nothing.
+#[test]
+fn an_answer_while_no_install_behind_a_resume_has_returned_is_told_whose_the_duty_is() {
+    let open = resumed(&awaiting(), "10", &[(None, "10.500")]);
+    stands(&open, 2, Some("ada"), &[install(2, 2, false)]);
+    let ends = [
+        (None, "10.500"),
+        (failure(2), "11"),
+        (None, "12"),
+        (failure(3), "12.500"),
+        (None, "14.500"),
+        (failure(4), "15"),
+    ];
+    let spent = resumed(&awaiting(), "10", &ends);
+    stands(&spent, 2, Some("ada"), &[]);
+    let entry = object(&[
+        ("name", "lin"),
+        ("version", "2"),
+        ("at", &t("16")),
+        ("verdict", "refused"),
+        ("reason", "the duty is ada's"),
+    ]);
+    for record in [open, spent] {
+        let answer = Event::answer_of(br#"{"name": "lin", "authority": 2}"#);
+        let answered = step(record.clone(), &(answer, "16"));
+        let out = answered.read_out();
+        assert!(out.contains(&list("answers", &[&entry])), "{out}");
+        assert_eq!(record::open(&answered), record::open(&record));
+        holds(&answered, &out);
+    }
+}
+
 /// The two ends of a resumed duty with no reply, a refused install and no install returned by the
 /// request's deadline, are exported by the export's own function, and `next` reads each set back
 /// with the end named: over the second it says that the target is read first, and over the first
