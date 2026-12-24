@@ -37,8 +37,9 @@ What is unheld:
   so the cancel of a timer that the record stopped naming passes.
 - The recorded course takes no item at its bound, no timer started again and no
   failed reply, and the record names no item at its bound in a task of the
-  walk, so the model's word for one stands in no line. These things of the
-  model are held by no value from outside it:
+  walk, so the model's word for one stands in no line. The recorded course
+  holds none of these things of the model; the kept line, which the model wrote,
+  moves with a change of each but the install, which neither holds:
   the time to an activity's bound, since the case compares activities by name; a
   wait that the record stopped naming, since a history shows commands and no
   waits; a fired timer that is never forgotten, since the course starts no timer
