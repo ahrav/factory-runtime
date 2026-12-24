@@ -243,9 +243,17 @@ another reads the target and verifies it, and
 at status 1 where it reads `failed` with the failed stage; a failed result says what
 the target holds in its `effect` alone, which a failed application or verification states,
 below. It ends at status 3, no outcome of its run, where the update ended with no result of its
-own at that path, and then it says what stands there, where it saw no end of it inside its wait
-or the server gave no answer to the wait, and then it says where the result stands or will
-stand, and where it started no update or its start got no answer. The same
+own at that path or the engine ended it with no reply, whatever result stands there, and then it
+says what stands there; where its wait saw no end of the update, and where the wait got no word of
+the update from the server: with no result of its `id` at the path, it then says where the result
+will stand; and where it started no update or its start got no answer. Where one of its `id` stands
+there in either case, `request` reads its own update's history at the engine once, for 12 seconds at
+the most: where the reply has completed there, it ends at the status that the result states, 0 or 1,
+and says on standard error that the engine had not closed the update inside the wait, or gave the
+wait no word of its end; where it has not, or the read gives no word in that time, it ends at status
+3 and says that the result is not taken as this run's, since the same file started in another
+namespace writes at the same path. A termination behind that wait changes nothing of the status that
+a result gave: a script that must know the engine's own end reads it at the engine. The same
 file asks again: a later `request` of it starts nothing, ends at status 3, and says whether the
 update of its id is open or how it ended, behind a failed assignment or an `effect` of `absent`
 also what a further update of the change takes once this one has ended, a new `id` among it,
@@ -964,7 +972,9 @@ link that points to nothing is not replaced, since the writer's link meets its n
 three tries, and `record` ends at status 1 with nothing written; an entry
 that is no regular file is refused. `--out -` writes the record to standard output and no file,
 with the same lines and statuses. Where the namespace holds no update of that id it ends at status
-1 at once; where no worker answers the query within its call timeout of 15 seconds it ends at
+1 at once; where no connection to the server was made, or the server answered the question for the
+namespace by another status than `NotFound`, it ends at status 3 with that failure's
+line; where no worker answers the query within its call timeout of 15 seconds it ends at
 status 3 behind the engine's question below, and says that a running worker returns the record, of an ended update as well;
 where the update refused its request's file, as an update started under another id than the
 request's does, it ends at status 1 behind that question with the line `no record of request
@@ -1228,7 +1238,8 @@ what a checkpoint carries, each line, and what a safe pause is.
 3. **The server's restart.** A worker that waits polls again by itself and needs no restart. An
    application that ends while the server is away is lost to it, as at a kill, where its report comes
    behind the engine's end of the attempt, and a `request` that waits can end at status 3 with the
-   outcome not known. A worker stopped while the server is away does not end: its drain waits for the
+   outcome not known. `record`, which that line names, ends at status 3 as well until the server
+   listens again. A worker stopped while the server is away does not end: its drain waits for the
    server to end its polls, and behind the server's return for as long as a poll stands. A kill ends
    it, and loses the outcome of a script that runs, which `ps --ppid <the worker's process id>` shows,
    and of one that ended while the server was away, whose report the worker still holds and that list
@@ -1279,7 +1290,7 @@ what a checkpoint carries, each line, and what a safe pause is.
    while an answer or an install is awaited, the update ends once an answer counts and else at the
    request's deadline, since no action runs behind that request. Neither
    stops a script that runs, so the target can still change behind it, and `request` ends at
-   status 3 unless a result of its own id stands at its path.
+   status 3, also beside a result of its own id, where its wait sees that end.
 7. **The engine's own view.** An update is the workflow of type `TargetUpdate` whose id is the
    request's, on the task queue `factory-runtime-target-update`; a worker's identity there is
    `<process id>@<host name>`, and its build id is the one above. A namespace's allocation is one more
@@ -1521,7 +1532,8 @@ or a change from another party. Who may call `allocate` is the factory's.
 ## What the factory owns
 
 The factory owns plans, priorities, budgets, permissions, staffing policy and success criteria. A
-small adapter, pinned to a runtime release, connects a factory to the runtime.
+small adapter, pinned to a runtime release, connects a factory to the runtime. It stands under
+`adapter/`, and [adapter/README.md](adapter/README.md) states it.
 
 ## Design
 
