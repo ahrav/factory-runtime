@@ -503,7 +503,7 @@ fn clear(path: &Path) -> Res<()> {
         return Err(format!("{}: it arrived during the lay", path.display()));
     }
     // The owner's walk needs the three bits, as the removal of a sealed tree does. A directory that
-    // stays behind a failed walk has its own mode again.
+    // stays behind a failed walk takes its own mode again; where it does not, that is the error.
     let sealed = widen(path)?;
     let gone = (|| {
         for entry in fs::read_dir(path).at(path.display())? {
@@ -511,10 +511,13 @@ fn clear(path: &Path) -> Res<()> {
         }
         fs::remove_dir(path).at(path.display())
     })();
-    if let (Err(_), Some(mode)) = (&gone, sealed) {
-        let _ = fs::set_permissions(path, Permissions::from_mode(mode));
-    }
-    gone
+    let (Err(why), Some(mode)) = (&gone, sealed) else {
+        return gone;
+    };
+    let at = path.display();
+    fs::set_permissions(path, Permissions::from_mode(mode))
+        .map_err(|e| format!("{at}: its mode {mode:o} is not back: {e}; behind {why}"))
+        .and(gone)
 }
 
 // Whether TO is the file as it was BEFORE the campaign's change that NOW holds.
