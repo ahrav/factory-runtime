@@ -525,19 +525,22 @@ fn a_store_of_other_bytes_hides_no_dropped_withdrawal() {
     }
 }
 
-/// The bound of a table, 1048576 bytes. By hand: with both tables filled up to it by rows of other
-/// releases the check prints the row that the head drops, at status 1, where one that hands a table
-/// to a program as one string of its environment starts none: the system bounds such a string below
-/// that. One byte more at either side ends it at status 2 with one line, where a check with no bound
-/// prints the row as before.
+/// The bound of a table, 1048576 bytes. By hand: both tables are filled up to it by rows of other
+/// releases, and end in a withdrawn row that both hold and in the release's, which the head drops. The
+/// check prints that one alone at status 1, where one that compares a part of each table prints none
+/// or both, and one that hands a table to a program as one string of its environment starts none: the
+/// system bounds such a string below that. One byte more at either side ends it at status 2 with one
+/// line, where a check with no bound prints the row as before.
 #[test]
 fn a_table_above_the_bound_is_compared_with_none() {
     let world = World::new();
     let (bound, above) = (1_048_576, 1_048_577);
-    let filled = |state, size| {
-        let rows = format!("0.2.0\t{}\trelease\tcurrent\t-\n", "a".repeat(40)).repeat(size / 64);
-        let first = format!("{NAMES}\n{}\n", world.release(state, "issue 7"));
-        (first + &rows)[..size].to_owned()
+    let filled = |state, size: usize| {
+        let row = format!("0.2.0\t{}\trelease\tcurrent\t-\n", "a".repeat(40));
+        let kept = format!("0.1.0\t{}\tbudgets\twithdrawn\tissue 9", world.pin);
+        let last = format!("\n{kept}\n{}\n", world.release(state, "issue 7"));
+        let rows = format!("{NAMES}\n{}", row.repeat(size / row.len()));
+        format!("{}{last}", &rows[..size - last.len()])
     };
     world.sides(&filled("withdrawn", bound), &filled("current", bound));
     let due = format!("{}\n", world.release("withdrawn", "issue 7"));
