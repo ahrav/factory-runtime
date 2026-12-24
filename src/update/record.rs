@@ -2037,7 +2037,8 @@ impl Record {
 
     /// A duty that moves to a version whose installs spent their attempts, in words: the holder
     /// and the version, the failed installs by number, and what moves it on, a transfer to
-    /// another name or a deadline at its due moment. The duty's deadline moves it only where it
+    /// another name below the count of the duty's moves, or a deadline at its due moment. The
+    /// duty's deadline moves it only where it
     /// hands the duty to another name, so elsewhere the request's is named.
     pub(crate) fn stalled(&self) -> String {
         let (holder, version) = (self.holder().unwrap_or_default(), self.version());
@@ -2052,8 +2053,8 @@ impl Record {
         let deadline = deadline.name();
         format!(
             "moving to {holder} version {version}, whose install failed in actions {numbers} and \
-             spent its attempts; a transfer to another name or the {deadline}'s deadline at {due} \
-             moves it on"
+             spent its attempts; a transfer to another name, below the count of the duty's moves, or \
+             the {deadline}'s deadline at {due} moves it on"
         )
     }
 

@@ -3661,8 +3661,8 @@ async fn a_duty_whose_installs_are_spent_is_exported_and_next_says_what_moves_it
     assert_eq!(exported, Ok(()));
     let at = |moment| ["--at", moment];
     let kai = "request: form-1\nnext: moving to kai version 2, whose install failed in actions \
-        1, 2, 3 and spent its attempts; a transfer to another name or the duty's deadline at \
-        2026-01-01T00:00:20.000Z moves it on\nrevision: none read\n\
+        1, 2, 3 and spent its attempts; a transfer to another name, below the count of the duty's \
+        moves, or the duty's deadline at 2026-01-01T00:00:20.000Z moves it on\nrevision: none read\n\
         open: timer request 2026-01-01T00:02:00.000Z\n\
         open: timer duty 2026-01-01T00:00:20.000Z\n";
     printed(&next(&set, &at("2026-01-01T00:00:10.000Z")), kai);
@@ -3688,8 +3688,8 @@ async fn a_duty_whose_installs_are_spent_is_exported_and_next_says_what_moves_it
     let held = history.iter().fold(start, task);
     let dir = checkpoint(&held.read_out(), &[ADA_MD]);
     let lin = "request: form-1\nnext: moving to lin version 3, whose install failed in actions \
-        4, 5, 6 and spent its attempts; a transfer to another name or the request's deadline at \
-        2026-01-01T00:02:00.000Z moves it on\nrevision: none read\n\
+        4, 5, 6 and spent its attempts; a transfer to another name, below the count of the duty's \
+        moves, or the request's deadline at 2026-01-01T00:02:00.000Z moves it on\nrevision: none read\n\
         open: timer request 2026-01-01T00:02:00.000Z\n";
     let duty = "open: timer duty 2026-01-01T00:00:20.000Z\n";
     let both = format!("{lin}{duty}");

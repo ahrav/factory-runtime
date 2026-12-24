@@ -407,7 +407,8 @@ prints:
   (`a_closed_duty_whose_reply_ended_prints_none_with_the_result_and_the_revision`). A duty that
   moves to a version whose installs are spent and each failed is at a safe pause and has no action to
   take: the line reads `moving to` with the holder's name and that version, the failed installs
-  by their numbers in `actions`, and what moves the duty on, a transfer to another name or a
+  by their numbers in `actions`, and what moves the duty on, a transfer to another name, below the
+  count of the duty's moves (part 6 of the contract), or a
   deadline with its due moment, the duty's where it hands the duty to the successor, else the
   request's (`a_duty_whose_installs_are_spent_is_exported_and_next_says_what_moves_it_on`);
 - one line `revision: ` with the target's revision, or `none read`
