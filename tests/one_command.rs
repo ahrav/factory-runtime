@@ -42,10 +42,12 @@ const PORTS: u16 = 19;
 const RUN_WAIT: Duration = Duration::from_secs(120);
 
 /// The commits of a world that is a repository: the first parent of its HEAD, a commit that the
-/// variable names as `other`, and one with no worker's program, named as `no-worker`.
+/// variable names as `other`, one with no worker's program, named as `no-worker`, and one whose
+/// source names no commit to its program, named as `older`.
 const FIRST_PARENT: &str = "1111111111111111111111111111111111111111";
 const OTHER: &str = "2222222222222222222222222222222222222222";
 const NO_WORKER: &str = "0000000000000000000000000000000000000000";
+const OLDER: &str = "5555555555555555555555555555555555555555";
 
 /// The worlds' copies of check.sh wait this long for a stopped job ahead of its KILL, under the
 /// 30 s of the command itself, so that a `./check.sh` that runs these tests and is interrupted
@@ -76,11 +78,12 @@ echo "$name $*" >>"$STAND_IN_WORLD/calls"
 # What a case makes go wrong on the stack, for the ignored tests and for a command in their place.
 on_the_stack() {
     echo "on $TEMPORAL_ADDRESS $TEMPORAL_NAMESPACE" >>"$STAND_IN_WORLD/calls"
-    # The program that the command hands the tests: its path, and the words it holds.
+    # The program that the command hands the tests: its path, and the words it holds behind its
+    # first line, which prints its version.
     [ ! -e "${FACTORY_RUNTIME_REPLAY_PROGRAM-}" ] || [ -x "$FACTORY_RUNTIME_REPLAY_PROGRAM" ] ||
         echo "the earlier program is not executable" >>"$STAND_IN_WORLD/calls"
     [ -z "${FACTORY_RUNTIME_REPLAY_PROGRAM+set}" ] || echo "earlier $FACTORY_RUNTIME_REPLAY_PROGRAM:" \
-        $(cat "$FACTORY_RUNTIME_REPLAY_PROGRAM") >>"$STAND_IN_WORLD/calls"
+        $(sed 1d "$FACTORY_RUNTIME_REPLAY_PROGRAM") >>"$STAND_IN_WORLD/calls"
     case $STAND_IN_CASE in
     test) exit 101 ;;
     interrupt) sleep 600 & wait ;;
@@ -228,12 +231,16 @@ case "$name $*" in
     done
     target=$target${triple:+/$triple}/debug
     [ "$command" = build ] || { rm -f "$target/deps/factory-runtime"; exit; }
-    case $(cat "$tree/commit") in 0000*) exit 101 ;; esac
+    # The program's first line prints the commit that the build named, behind a +, as its version: a
+    # commit of fives names none, and in the case built-other the build names another commit.
+    case $(cat "$tree/commit") in 0000*) exit 101 ;; 5555*) unset FACTORY_RUNTIME_COMMIT ;; esac
+    [ "$STAND_IN_CASE" != built-other ] || FACTORY_RUNTIME_COMMIT=${FACTORY_RUNTIME_COMMIT//1/2}
     [ ! -e "$tree/kept" ] ||
         echo "kept holds $(od -An -tx1 "$tree/kept" | tr -d ' \n')" >>"$STAND_IN_WORLD/calls"
     [ -e "$target/deps/factory-runtime" ] &&
         [ -z "$(find "$tree" -type f -newer "$target/deps/factory-runtime" | head -n 1)" ] ||
-        { mkdir -p "$target/deps" && ls "$tree" >"$target/deps/factory-runtime"; }
+        { mkdir -p "$target/deps" && { echo "echo ${FACTORY_RUNTIME_COMMIT:++$FACTORY_RUNTIME_COMMIT}; exit"
+            ls "$tree"; } >"$target/deps/factory-runtime"; }
     cp "$target/deps/factory-runtime" "$target/factory-runtime" && chmod +x "$target/factory-runtime"
     ;;
 "cargo "*--exact*)
@@ -324,6 +331,8 @@ case "$name $*" in
     case "$1 $2" in
     "ls-tree -r") awk -v c="$3" '$1 == "link" && $2 == c { print "120000 blob 0\t" $3 }' "$STAND_IN_WORLD/commits" ;;
     "rev-parse --show-toplevel") pwd ;;
+    # The source of a commit that a line older names holds no word of the variable.
+    "grep -q") ! grep -qx "older $5" "$STAND_IN_WORLD/commits" ;;
     "show-ref --verify") awk -v r="$4" '$1 == r { print $2; f = 1 } END { exit !f }' "$STAND_IN_WORLD/commits" ;;
     "merge-base HEAD") awk 'BEGIN { s = 1 }
         $1 == "merge-base" { print $2; s = 0 }
@@ -1124,7 +1133,7 @@ fn lay(world: &mut World, case: &str) {
             fs::create_dir(&world.archive).expect("a directory at the cache's entry");
         }
         "dot-git" => fs::create_dir(world.dir.join("tree/.git")).expect("a .git"),
-        "hostless" | "two-lines" => {
+        "hostless" | "two-lines" | "built-other" => {
             let commits = format!("HEAD^1 {FIRST_PARENT}\n");
             fs::write(world.dir.join("commits"), commits).expect("the commits");
         }
@@ -1413,6 +1422,7 @@ fn the_tests_get_a_copy_of_the_program_built_from_the_named_commit() {
     assert_eq!(handed(&calls), None, "{calls}");
 
     let commits = format!("HEAD^1 {FIRST_PARENT}\nother {OTHER}\nno-worker {NO_WORKER}\n");
+    let commits = format!("{commits}older {OLDER}\n");
     // A revision behind a colon that names a tree.
     let commits = format!("{commits}HEAD:sample 3333333333333333333333333333333333333333 tree\n");
     let linked = "4".repeat(40);
@@ -1425,6 +1435,7 @@ fn the_tests_get_a_copy_of_the_program_built_from_the_named_commit() {
         ("built", 0, format!("the earlier build of {FIRST_PARENT} took "), Some(FIRST_PARENT), Some(FIRST_PARENT)),
         ("built", 0, format!("the earlier build of {FIRST_PARENT} is kept"), Some(FIRST_PARENT), Some(FIRST_PARENT)),
         ("base-other", 0, format!("the earlier build of {OTHER} took "), Some(OTHER), Some(OTHER)),
+        ("base-older", 0, format!("the earlier build of {OLDER} took "), Some(OLDER), Some(OLDER)),
         ("base-no-worker", 1, format!("the earlier build of {NO_WORKER} failed: its program factory-runtime was not built"), None, None),
         ("built", 0, format!("the earlier build of {FIRST_PARENT} took "), Some(FIRST_PARENT), Some(FIRST_PARENT)),
         ("base-missing", 1, "FACTORY_RUNTIME_REPLAY_BASE names no commit: missing".to_owned(), None, Some(FIRST_PARENT)),
@@ -1441,6 +1452,7 @@ fn the_tests_get_a_copy_of_the_program_built_from_the_named_commit() {
         for (call, commit) in told.lines().filter_map(|told| told.split_once(' ')) {
             let built = match case {
                 "base-other" => OTHER,
+                "base-older" => OLDER,
                 "base-no-worker" => NO_WORKER,
                 _ => FIRST_PARENT,
             };
@@ -1455,6 +1467,9 @@ fn the_tests_get_a_copy_of_the_program_built_from_the_named_commit() {
         assert_eq!(builds, calls.contains("cargo build "), "{case}: {told}");
         let line = line(&output).unwrap_or_default();
         assert!(line.starts_with(&start), "{case}: {output}");
+        // An older commit's program names no commit, and the stage says that it cannot tell it.
+        let untold = output.contains("so the stage cannot tell that program from another commit's");
+        assert_eq!(untold, case == "base-older", "{case}: {output}");
         // The program holds the names of the files of the tree it was built from.
         let words = program.map(|commit| format!("commit of-{commit}"));
         assert_eq!(handed(&calls), words, "{case}: {calls}");
@@ -1515,6 +1530,14 @@ fn the_tests_get_a_copy_of_the_program_built_from_the_named_commit() {
     let (_, output, calls) = world.next("built");
     let kept = output.contains(&format!("the earlier build of {FIRST_PARENT} is kept"));
     assert!(kept, "the build anew is not kept: {output}");
+    assert_eq!(handed(&calls), ours, "{output}");
+    // A copy that names another commit under this commit's record, as a writer that outlived a
+    // killed run leaves it, is no kept build: the tests get this commit's program, built anew.
+    let theirs = format!("echo +{OTHER}; exit\ncommit\nof-{OTHER}\n");
+    fs::write(replay.join("factory-runtime"), theirs).expect("another commit's program");
+    let (_, output, calls) = world.next("built");
+    let rebuilt = line(&output).is_some_and(|l| l.starts_with(&took));
+    assert!(rebuilt, "{output}");
     assert_eq!(handed(&calls), ours, "{output}");
     // Where refs/remotes/origin/main resolves, the default is HEAD's merge base with it, unless
     // that is HEAD; the stage names a pair of equal source.
@@ -1666,7 +1689,10 @@ fn a_build_ends_with_the_commands_shell_and_the_next_run_keeps_its_own_build() {
     let replay = world.dir.join("cache/replay");
     let read = |name: &str| fs::read_to_string(replay.join(name)).unwrap_or_default();
     let kept = (read("id"), read("factory-runtime"));
-    let other = (record(&world, OTHER), format!("commit\nof-{OTHER}\n"));
+    let other = (
+        record(&world, OTHER),
+        format!("echo +{OTHER}; exit\ncommit\nof-{OTHER}\n"),
+    );
     let last = world.start("pass", false, &[]);
     let run = world.end(last);
     assert!(
@@ -1701,7 +1727,7 @@ fn a_rebuild_removes_nothing_where_a_mount_stands_at_the_caches_target() {
     let before = (read("id"), read("factory-runtime"));
     let (status, output, _) = world.next("base-other");
     let after = (read("id"), read("factory-runtime"));
-    let program = format!("commit\nof-{FIRST_PARENT}\n");
+    let program = format!("echo +{FIRST_PARENT}; exit\ncommit\nof-{FIRST_PARENT}\n");
     let kept = (record(&world, FIRST_PARENT), program);
     let last = world.start("pass", false, &[]);
     let run = world.end(last);
@@ -1748,6 +1774,7 @@ fn each_failing_step_ends_above_0_with_its_line_last_and_leaves_nothing() {
         ("host-debug-link", 1, "/cache/replay/target/HOST/debug is a symbolic link or no plain directory; it is left as it stands", false, 3),
         ("hostless", 1, "the compiler names no host in the output of rustc -vV", false, 1),
         ("two-lines", 1, "the compiler's version is not one line in the output of rustc --version", false, 1),
+        ("built-other", 1, "failed: its program does not name that commit", false, 3),
     ];
     for (case, status, line, started, cached) in cases {
         let run = run(case, false);

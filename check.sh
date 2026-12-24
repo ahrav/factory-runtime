@@ -673,6 +673,14 @@ if [ -n "$earlier" ]; then
     [ -z "$link" ] || fail "the earlier commit $earlier tracks the symbolic link $link"
     ! git diff --quiet "$earlier" HEAD -- src Cargo.toml Cargo.lock ||
         step "the two builds' src, Cargo.toml and Cargo.lock are equal: the case shows the harness alone"
+    # A commit whose source reads the variable that the build names its commit in prints that
+    # commit behind a + as its version, and the stage holds its copy to it, since a record vouches
+    # for no program's bytes; of a commit ahead of that reading it cannot tell the program.
+    named=1
+    git grep -q -F FACTORY_RUNTIME_COMMIT "$earlier" -- src || { [ $? -eq 1 ] && named=; } ||
+        fail "git grep failed on the source of $earlier"
+    [ -n "$named" ] || step "the source of $earlier names no commit to its program, so the stage" \
+        "cannot tell that program from another commit's"
     # The record of a build: the words of a tree whose paths the stage compared, which no record of
     # an earlier stage begins with, the commit, the machine and the compiler's version line, one
     # line, to which the stage holds the compiler's output. The stage compares the record's file
@@ -720,9 +728,12 @@ if [ -n "$earlier" ]; then
     program=$replay/target/$host/debug/factory-runtime
     # The stage's own copy of the program, which a later run keeps; cargo's output is a cache alone.
     kept=$replay/factory-runtime
+    names() {
+        [ -z "$named" ] || [[ $("$kept" --version 2>/dev/null {lock}>&-) == *"+$earlier" ]]
+    }
     built_at=$(now)
     if cmp -s -- "$replay/id" - <<<"$record" && [ -f "$kept" ] && [ ! -L "$kept" ] &&
-        [ -x "$kept" ]; then
+        [ -x "$kept" ] && names; then
         step "the earlier build of $earlier is kept"
     else
         # The list of mounts is read for the whole of $replay ahead of any removal, so a file
@@ -773,6 +784,7 @@ if [ -n "$earlier" ]; then
         cp --preserve=mode -- "$program" "$partial"
         mv -T -- "$partial" "$kept"
         partial=
+        names || fail "the earlier build of $earlier failed: its program does not name that commit"
         printf '%s\n' "$record" >"$replay/id"
         step "the earlier build of $earlier took $(($(now) - built_at))s"
     fi
