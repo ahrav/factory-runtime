@@ -32,8 +32,8 @@
 //! retire laying ends; a lowered bound's mark across a stretch with no entry; a changed limit
 //! that binds
 //! the next ask and move; the one timer; the read-out of leads and what stands open against a
-//! text written by hand; and M1, the carried form read back equal with a move, a laying and the
-//! timer open.
+//! text written by hand; M1, the carried form read back equal with a move, a laying and the
+//! timer open; and a key at rest behind its duties' close.
 //!
 //! Group 5, what stands, is the duty's own tests, which this file leaves as they are.
 
@@ -2078,4 +2078,22 @@ fn a_lead_the_factory_named_leaves_its_key_with_its_last_duty_there() {
     };
     assert_eq!(keys("leads"), ["ledger"]);
     assert_eq!(keys("actual"), ["ledger"]);
+}
+
+/// Group 4, a key at rest: a key whose duties have closed stands on the record as one that held
+/// none. Under limits of one lead with one duty, `ada` holds two duties that may move, so one
+/// waits. Both close in one task, and the record behind it equals the one that took the same
+/// change and read two tasks with no event at the same moments. Rejects a key passed over because
+/// it holds no duty and no lead, while the record keeps a count of duties that no longer stand.
+#[test]
+fn a_key_whose_duties_closed_rests_as_one_that_held_none() {
+    let limits = file(&[("reports", "board", 1, 1, 600)]);
+    let limited = record::task(Record::default(), vec![change(&limits, 0)], at(1));
+    let (one, two) = (free("a-1", 1, 1, "ada"), free("a-2", 1, 1, "ada"));
+    let held = record::task(limited.clone(), vec![tell(&one), tell(&two)], at(2));
+    assert_eq!(read_out(&held)["actual"][0]["waiting"], 1);
+    let closes = ["a-1", "a-2"].map(|duty| tell(&told(duty, 1, 2, Some("ada"), None)));
+    let closed = record::task(held, closes.to_vec(), at(3));
+    let never = record::task(record::task(limited, vec![], at(2)), vec![], at(3));
+    assert_eq!(closed, never);
 }

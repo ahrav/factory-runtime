@@ -1479,8 +1479,10 @@ The allocation never ends by itself. Where its history reaches 4,096 events or 4
 server's figures for the suggestion of a new history, the turn of the allocation's history starts
 one at its next task that brings a change or a tell, under the same id and with the record whole,
 and a read-out behind the turn equals the one ahead of it. The replay's time ends the allocation's
-service first, the sooner the more keys it holds: the worker keeps no run between tasks, each task
-replays the history, and one that passes the engine's 10 seconds does not complete, nor turn. The
+service first, the sooner the more keys and open duties it holds: the worker keeps no run between
+tasks, each task and each read replays the history, and a task whose replay passes the engine's 10
+seconds completes late, at a later attempt, and so does the turn that it brings; meanwhile
+`allocate` ends at 3 and `allocation` at 1. The
 server's limit of 10,000 signals of one history is met where that many arrive and the history does
 not turn: with no task of the allocation completed between them, where the next completed task
 reads every signal that waits and turns; with a record too large to turn, where no task makes
@@ -1503,6 +1505,15 @@ number behind the first: with the two keys of
 that cap at the 12,316th accepted change, and with a limits' file of 196,608 bytes, the largest
 that `allocate` takes, between the 7,848th, where the file holds as many keys as fit, and the
 10,034th, where it holds one.
+
+Two limits stand here. Both commands read the whole read-out, so one above that cap stops both,
+whatever brought it there, and the same command again settles nothing until duties have closed and
+the read-out is under the cap again. And a duty's `scope` and `responsibility` have no bound of
+their own, only the 196,608 bytes of a request's file. A duty that names a holder, alone in its
+key, puts both into the read-out twice, in `actual` and in `leads`, and into the form that a turn
+carries twice, in its summary and in its lead. So three such duties of three keys, each with
+174,763 bytes of the two together, pass the cap, and six with 166,667 bytes pass the 2,000,000
+bytes above which the history does not turn.
 
 A worker of a build that has no turn cannot serve an allocation whose history turned: its tasks
 fail, or reach no worker of a build that polls the duties' queue alone, `allocate` and
