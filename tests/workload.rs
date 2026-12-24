@@ -1315,23 +1315,22 @@ fn an_examples_digest_is_the_one_of_its_entries_records() {
     }
 }
 
-/// The worker starts without the library path that cargo hands the harness: under this program's
-/// own `LD_LIBRARY_PATH`, the command as the harness builds it starts a stand-in that writes the
-/// environment it sees into the run's directory, which holds the run's namespace and no
-/// `LD_LIBRARY_PATH`. Rejects a command that hands its caller's environment on whole.
+/// Cargo sets `LD_LIBRARY_PATH` for the test process. A stand-in worker receives the run's
+/// namespace with `LD_LIBRARY_PATH` unset. The stand-in writes fixed markers because environment
+/// values can contain credentials.
 #[test]
 fn the_worker_starts_with_no_library_path() {
     let given = std::env::var_os("LD_LIBRARY_PATH");
     assert!(given.is_some(), "run by cargo test, which sets the path");
     let dir = TempDir::new();
-    let worker = stand_in(dir.path(), "worker", "#!/bin/sh\nexec env >seen\n");
+    let script = "#!/bin/sh\nexec >seen\n\
+                  [ \"$TEMPORAL_NAMESPACE\" != the-run ] || echo the namespace\n\
+                  [ -n \"${LD_LIBRARY_PATH+set}\" ] || echo no library path\n";
+    let worker = stand_in(dir.path(), "worker", script);
     let ran = drive::worker_command(&worker, dir.path(), "the-run").status();
     assert!(ran.expect("the stand-in starts").success());
     let seen = fs::read_to_string(dir.path().join("seen")).expect("what it saw");
-    // The rest of the environment, which can hold a credential, stands in no message.
-    let of = |name: &str| seen.lines().find_map(|line| line.strip_prefix(name));
-    assert_eq!(of("TEMPORAL_NAMESPACE="), Some("the-run"));
-    assert_eq!(of("LD_LIBRARY_PATH="), None);
+    assert_eq!(seen, "the namespace\nno library path\n");
 }
 
 /// A `failed` result written at or behind its request's deadline is `timed out`, one written
