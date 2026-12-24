@@ -1323,25 +1323,86 @@ fn the_outage_stage_runs_its_one_case_behind_the_ignored_tests_on_the_commands_c
     left_nothing("stage", &run, 1);
 }
 
-/// The commands that `docs/RELEASING.md` and `docs/UPGRADING.md` give for a pair of releases each
-/// name one case by `--exact`, and each name is an ignored case of the stack's sources. Rejects a
-/// tree whose stack case bears another name than the documents: the test binary then runs no case
-/// for the documented command and ends at status 0.
+/// The two commands that `docs/RELEASING.md` and `docs/UPGRADING.md` give for a pair of releases,
+/// each a line of its own: the form that issue 262 states, with the base named, and behind it the
+/// case that the design note's D2 names for the kind, the replay's and then the rehearsal's; and
+/// each name is an ignored case of the stack's sources. Rejects a tree whose stack case bears
+/// another name than the documents, a command with no `--ignored` or of another test binary, either
+/// of which runs no case and ends at status 0, one that names no base and so runs the head alone,
+/// and a document that gives one case twice.
 #[test]
 fn the_documented_commands_of_a_pair_name_cases_of_the_stack() {
+    let form = "FACTORY_RUNTIME_REPLAY_BASE=v<earlier version> ./check.sh cargo test --locked \
+                --test stack_update -- --ignored --exact --show-output";
+    let cases = [
+        "replay::an_update_ends_under_the_other_build_with_its_history_replayed",
+        "rehearsal::an_update_moves_between_the_two_builds_each_way_and_applies_once",
+    ];
     for document in ["docs/RELEASING.md", "docs/UPGRADING.md"] {
         let text = fs::read_to_string(common::tree().join(document)).expect("the document");
-        let named = |line: &str| Some(line.split_once(" --exact --show-output ")?.1.to_owned());
-        let names: Vec<String> = text.lines().filter_map(named).collect();
-        assert_eq!(names.len(), 2, "{document}: {names:?}");
-        for name in names {
-            let (module, case) = name.split_once("::").expect("a module and its case");
-            let source = common::tree().join(format!("tests/stack/{module}.rs"));
-            let source = fs::read_to_string(source).expect("the module's source");
-            let case =
-                format!("#[ignore = \"needs the stack that ./check.sh starts\"]\nasync fn {case}(");
-            assert!(source.contains(&case), "{document}: no ignored case {name}");
-        }
+        let lines = text.lines().map(str::trim_start);
+        let commands: Vec<&str> = lines.filter(|line| line.contains(" --exact ")).collect();
+        assert_eq!(
+            commands,
+            cases.map(|case| format!("{form} {case}")),
+            "{document}"
+        );
+    }
+    for name in cases {
+        let (module, case) = name.split_once("::").expect("a module and its case");
+        let source = common::tree().join(format!("tests/stack/{module}.rs"));
+        let source = fs::read_to_string(source).expect("the module's source");
+        let case =
+            format!("#[ignore = \"needs the stack that ./check.sh starts\"]\nasync fn {case}(");
+        assert!(source.contains(&case), "no ignored case {name}");
+    }
+}
+
+/// The reader's sum of one run's counts, as `docs/RELEASING.md` gives it under "The records", on
+/// four logs made up by hand in the lines that the command prints ahead of its steps, each behind
+/// two binaries of plain tests: the whole command's that passed, the whole command's with a failed
+/// test binary and one behind it, a test's given as a command, and the workload's. By hand, from
+/// that section: a cell names the plain tests' counts, then as stack cases the counts behind the
+/// line of the ignored tests or of a command given, where there are any, then those behind the
+/// outage's line. Rejects a sum that reads the line of the ignored tests alone, which adds a given
+/// command's counts to the plain tests', and one that names stack cases for a command that counts
+/// none.
+#[test]
+fn the_documented_sum_tells_a_commands_counts_from_the_plain_tests() {
+    let text = fs::read_to_string(common::tree().join("docs/RELEASING.md")).expect("the document");
+    let program = text.split_once("\n    awk '");
+    let program = program.and_then(|(_, rest)| rest.split_once("' <log>\n"));
+    let program = program.expect("the document's sum").0;
+    // A test binary's last line, as the harness prints it.
+    let result = |passed: u32, failed: u32, ignored: u32| {
+        let word = if failed == 0 { "ok" } else { "FAILED" };
+        format!(
+            "test result: {word}. {passed} passed; {failed} failed; {ignored} ignored; 0 measured; \
+             0 filtered out; finished in 0.00s\n"
+        )
+    };
+    let plain = format!(
+        "check.sh: the three checks\n{}{}",
+        result(3, 0, 1),
+        result(2, 0, 2)
+    );
+    let on = "on 127.0.0.1:17231, namespace factory-runtime-check\n";
+    let outage = "check.sh: the outage's case alone on the stack\n";
+    #[rustfmt::skip]
+    let logs = [
+        (format!("{plain}check.sh: the ignored tests {on}{}{}{outage}{}check.sh: passed\n", result(1, 0, 0), result(2, 0, 0), result(1, 0, 3)),
+            "plain tests: 5 passed, 0 failed, 3 ignored; stack cases: 3 passed, 0 failed; the outage's case alone: 1 passed, 0 failed\n"),
+        (format!("{plain}check.sh: the ignored tests {on}{}{}check.sh: the ignored tests failed\n", result(1, 2, 0), result(4, 0, 0)),
+            "plain tests: 5 passed, 0 failed, 3 ignored; stack cases: 5 passed, 2 failed\n"),
+        (format!("{plain}check.sh: the command cargo test {on}{}check.sh: passed\n", result(1, 0, 169)),
+            "plain tests: 5 passed, 0 failed, 3 ignored; stack cases: 1 passed, 0 failed\n"),
+        (format!("{plain}check.sh: the command cargo bench {on}check.sh: passed\n"),
+            "plain tests: 5 passed, 0 failed, 3 ignored\n"),
+    ];
+    let dir = common::TempDir::new();
+    for (log, cell) in logs {
+        let log = dir.write("log", &log);
+        assert_eq!(output(Command::new("awk").arg(program).arg(log)), cell);
     }
 }
 
