@@ -11,7 +11,9 @@ export LC_ALL
 export GIT_NO_REPLACE_OBJECTS=1
 # The check reads no history, and git waits at a FIFO in the place of the clone's grafts.
 export GIT_GRAFT_FILE=/dev/null
-# The caller's own of these would change how git matches the path, or hand each program a table.
+# The caller's own of these would change how git matches the path, or hand each program a table, as
+# a shell does that exports each name it sets.
+set +a
 unset GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS text main
 BOUND=1048576
 LOWEST=$(printf '\001') HIGHEST=$(printf '\377')
