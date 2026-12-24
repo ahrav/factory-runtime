@@ -216,7 +216,12 @@ fn asked(dir: &TempDir, target: &str) -> (Option<i32>, String) {
 /// - `in/other/x`, `other` leading to another request's runs by a text of its own directory: that,
 ///   and a link's text read against the request's directory;
 /// - `out/runs/old/entry`, a link that stands there to a file outside: the place alone at which the
-///   path ends, where a command that renames a file over its target replaces the entry in `runs`.
+///   path ends, where a command that renames a file over its target replaces the entry in `runs`;
+/// - `gone/./../link/x`, with `gone` a directory that stands: a walk that takes a path's names from
+///   its text split at the separator, which keeps the `.` and steps up from it alone, to
+///   `gone/link/x`;
+/// - `dot/x`, `dot` a link whose text is `./out/runs`: a comparison of the places as text;
+/// - `link/./x`: a `.` behind a link that leads to nothing yet, which changes no place.
 #[test]
 fn request_refuses_a_target_that_leads_into_a_tree_once_its_directories_are_made() {
     let log = "out/runs/dashboard-update-1/apply/attempt-1/output.log";
@@ -228,6 +233,9 @@ fn request_refuses_a_target_that_leads_into_a_tree_once_its_directories_are_made
         ("log", log, "log"),
         ("in/other", "../out/runs/another/apply", "in/other/x"),
         ("out/runs/old/entry", "../../../kept", "out/runs/old/entry"),
+        ("link", "out/runs", "gone/./../link/x"),
+        ("link", "out/runs", "link/./x"),
+        ("dot", "./out/runs", "dot/x"),
     ];
     let told = rows.map(|(link, to, target)| {
         let dir = TempDir::new();
@@ -235,6 +243,9 @@ fn request_refuses_a_target_that_leads_into_a_tree_once_its_directories_are_made
         let link = dir.path().join(link);
         fs::create_dir_all(link.parent().expect("a directory")).expect("lay its directory");
         std::os::unix::fs::symlink(to, link).expect("lay the link");
+        if target.starts_with("gone/./") {
+            fs::create_dir(dir.path().join("gone")).expect("lay gone");
+        }
         let (status, line) = asked(&dir, target);
         (target, status, line)
     });
@@ -246,8 +257,9 @@ fn request_refuses_a_target_that_leads_into_a_tree_once_its_directories_are_made
 
 /// A `target` outside the three directories is taken as before, whatever on it does not stand:
 /// through names that do not stand, through a link to a directory that stands or to one that does
-/// not, and behind a `..` through a name that does not stand. Rejects a check that refuses each
-/// link whose end does not stand, or each `..` behind a name that does not (issue #286).
+/// not, and behind a `..` through a name that does not stand, with a `.` on the path or without.
+/// Rejects a check that refuses each link whose end does not stand, each `..` behind a name that
+/// does not, or each `.` (issue #286).
 #[test]
 fn a_target_outside_the_directories_of_the_runtime_is_taken_whatever_does_not_stand() {
     let dir = TempDir::new();
@@ -262,6 +274,8 @@ fn a_target_outside_the_directories_of_the_runtime_is_taken_whatever_does_not_st
         "ahead",
         "gone/../stands/board",
         "gone/../board",
+        "gone/./../board",
+        "stands/./board",
     ] {
         let request = Request::read(&lay_with_target(&dir, target)).expect("it reads");
         let taken = request.check_paths();

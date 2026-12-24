@@ -1300,9 +1300,10 @@ fn from_a_removed_working_directory_in_a_tree_the_output_is_not_told_outside() {
 /// and an output through it, `Request::in_trees` tells it inside while the link does not resolve
 /// and once the directory stands. So it does an output that is itself a link, `end`, to a file of
 /// `out/runs` that does not stand. An output through a link to a directory that stands nowhere,
-/// outside the trees, is an error. Rejects a refusal that compares the link's own name, which lies
-/// outside the trees, and takes it for outside (the later round's finding B), and one that follows
-/// no link at the output's own name (issue #286).
+/// outside the trees, is an error. An output through `gone/./..`, with `gone` a directory that
+/// stands, is told inside once `out/runs` stands. Rejects a refusal that compares the link's own
+/// name, which lies outside the trees, and takes it for outside (the later round's finding B), and
+/// one that follows no link at the output's own name (issue #286).
 #[test]
 fn an_output_through_a_link_into_runs_that_does_not_resolve_yet_is_not_told_outside() {
     let dir = TempDir::new();
@@ -1318,6 +1319,9 @@ fn an_output_through_a_link_into_runs_that_does_not_resolve_yet_is_not_told_outs
     assert!(away.is_err(), "outside the trees: {away:?}");
     fs::create_dir_all(request.runs()).expect("lay runs/update-7");
     assert!(request.in_trees(&out).unwrap(), "once the directory stands");
+    fs::create_dir(dir.path().join("gone")).expect("lay gone");
+    let up = dir.path().join("gone/./../out/runs/record.json");
+    assert!(request.in_trees(&up).unwrap(), "behind a `.` and a `..`");
 }
 
 /// `out/runs-notes`, a standing directory beside the result whose name begins as `runs` does,
