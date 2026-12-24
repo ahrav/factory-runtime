@@ -866,7 +866,9 @@ where that version is the first its name holds, as behind the handoff
 (`a_resume_from_every_safe_pause_installs_then_reads_ahead_of_all_else`,
 `resume::the_successor_of_a_resumed_handoff_answers_with_no_version_named`).
 
-The laying behind that read can fail for good, as over a file that another build's words laid
+The laying behind that read can fail for good, as over a file in words that this build does not take
+for its own, or over an instruction of a higher version or a notice of the raised version or a
+higher one, which the installation that was left can lay behind the check of the trees
 ([contract](contract/v0.md), part 4): the duty then fails at once, at `assignment` with nothing said
 of the target, or at `application` where an answer had counted in the record read in, and the
 laying's entry in `instructions` gives the reason
@@ -959,6 +961,8 @@ an instruction there states a version above the set's. It prints one line for ea
 path, the version it states, the set's version, the file's last writing beside the set's
 `accepted_at`, and the holder where the file is a holder's. No other sign refuses, and no count of
 attempts does (`resume::a_set_that_the_dutys_own_trees_show_to_be_behind_is_refused_with_each_file_named`).
+A former holder's notice states its version in another item and gives no line: the instruction that
+was laid ahead of it, or a later one, gives its own.
 A second resume of one set is refused so once the first one's install reached the trees
 (`three_duties_move_between_two_installations`).
 

@@ -88,6 +88,7 @@
 //! keeps open end. Rejects a laying bound by its holder's name where the handoff that is due
 //! decides, and a bound on the reply. The walk holds beside its rules that no record a task
 //! leaves keeps an action open at or behind that moment, where the driver would start nothing.
+//! Beside it, what a laying's input takes of the record at the task that opens it (issue 156).
 //!
 //! Group 7, the walk across a resume: from every safe pause of the first walk whose duty is open,
 //! what a resume's record keeps, raises, names open and ends with, each held to the note's D8 read
@@ -104,7 +105,7 @@ use factory_runtime::update::record::{
     self, Acted, Deadline, Ended, Event, Laying, Open, Read, Reading, Record, Stated, Summary,
     WorkState, ATTEMPTS,
 };
-use factory_runtime::update::{rfc3339, Holding, Request, RequestFile, Stage};
+use factory_runtime::update::{rfc3339, Holding, Request, RequestFile, Stage, Terms};
 use serde_json::{json, Map, Value};
 
 #[path = "transitions/model.rs"]
@@ -1519,14 +1520,15 @@ fn read_in_holds(record: &Record, out: &Value) -> Result<(), String> {
     let derived = |r: &Record| {
         (
             (r.holder().map(str::to_owned), r.version(), r.handoff_due()),
+            r.terms(),
             r.answered_by().map(str::to_owned),
             r.result().cloned(),
             r.replied(),
         )
     };
     if derived(&read) != derived(record) {
-        let broken = "P1: the record read in holds another holder, version, handoff, answer, \
-            result or reply";
+        let broken = "P1: the record read in holds another holder, version, handoff, laying's \
+            terms, answer, result or reply";
         return Err(broken.to_owned());
     }
     let (told, written) = (read.summary(1), record.summary(1));
@@ -5199,6 +5201,60 @@ fn each_open_action_ends_its_tries_at_the_deadline_that_the_record_names() {
         if !matches!(action, Open::Lay { .. }) {
             assert_eq!(accepted().bound(&action), None, "{action:?}");
         }
+    }
+}
+
+/// Group 6, what a laying's input takes of the record: the acceptance, the successor of the
+/// request's pair or of the resolution's return, whether the duty's deadline binds the holder, and
+/// who held the duty one version ahead. Each row is worked by hand from its course: the deadline
+/// binds the owner and a stranger ahead of 20 seconds, and nobody once a task read it, nor the
+/// successor at any time; a version that a further transfer overtook ahead of its install's return
+/// is still the one ahead. A resume's version keeps its holder, so nobody is former there, and its
+/// acceptance is the first one's. Rejects the task's moment for the acceptance's, `answer by` told
+/// by the clock or by the owner's name, and a former holder taken from the first version or from
+/// the last one whose install returned.
+#[test]
+fn a_layings_terms_are_the_records_at_the_task_that_opens_it() {
+    let install = |moving: Record, number, seconds| {
+        let returned = installed(number, Acted::Completed(application()));
+        record::task(moving, vec![returned], at(seconds))
+    };
+    let to = |from: Record, name, expect, seconds| {
+        record::task(from, vec![transfer(name, expect)], at(seconds))
+    };
+    let strangers = install(to(accepted(), STRANGER, 1, 5), 1, 6);
+    let successors = install(to(accepted(), SUCCESSOR, 1, 5), 1, 6);
+    let handed = install(
+        record::task(accepted(), Vec::new(), at(DUTY_SECONDS)),
+        1,
+        21,
+    );
+    let back = install(to(handed.clone(), OWNER, 2, 22), 2, 23);
+    let overtaking = install(to(to(accepted(), STRANGER, 1, 5), "kai", 2, 6), 2, 7);
+    let address = record::task(unassigned(), vec![resolved("kai", "mira")], at(2));
+    let asked = record::task(accepted(), vec![laid(OWNER, 1, true)], at(1));
+    let started = asked.resume(at(5)).expect("a safe pause");
+    let raised = install(record::task(started, Vec::new(), at(5)), 2, 6);
+    let resumed = record::task(raised, vec![verified(3, reads()[2].clone())], at(7));
+    let rows = [
+        (accepted(), lay(OWNER, 1), SUCCESSOR, true, None),
+        (strangers, lay(STRANGER, 2), SUCCESSOR, true, Some(OWNER)),
+        (successors, lay(SUCCESSOR, 2), SUCCESSOR, false, Some(OWNER)),
+        (handed, lay(SUCCESSOR, 2), SUCCESSOR, false, Some(OWNER)),
+        (back, lay(OWNER, 3), SUCCESSOR, false, Some(SUCCESSOR)),
+        (overtaking, lay("kai", 3), SUCCESSOR, true, Some(STRANGER)),
+        (address, lay("kai", 1), "mira", true, None),
+        (resumed, lay(OWNER, 2), SUCCESSOR, true, None),
+    ];
+    for (record, laying, successor, answer_by, former) in rows {
+        assert!(record::open(&record).contains(&laying), "{laying:?}");
+        let terms = Terms {
+            accepted_at: at(0),
+            successor: successor.to_owned(),
+            answer_by,
+            former: former.map(str::to_owned),
+        };
+        assert_eq!(record.terms(), terms, "{laying:?}");
     }
 }
 

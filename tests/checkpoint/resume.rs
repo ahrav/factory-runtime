@@ -1781,6 +1781,9 @@ fn a_set_that_the_dutys_own_trees_show_to_be_behind_is_refused_with_each_file_na
     let dir = placed(&place, &awaiting(), &[ADA_MD]);
     let record = fs::read_to_string(dir.path().join("record.json")).expect("read the record");
     let request = record::request_of(&record).expect("the request reads");
+    let terms = Record::read_in(&record)
+        .expect("the record reads in")
+        .terms();
     let line = |file: &str, states: &str| above(&place, file, states);
     let connects = |dir: &TempDir| {
         let output = resume(dir.path());
@@ -1798,7 +1801,7 @@ fn a_set_that_the_dutys_own_trees_show_to_be_behind_is_refused_with_each_file_na
     lay_at(
         &place,
         "assignments/ada/form-1.md",
-        &assignment_instruction(&request, "ada", 1),
+        &assignment_instruction(&request, "ada", 1, &terms),
     );
     lay_at(&place, "assignments/kai/form-2.md", "- authority: 9\n");
     lay_at(
@@ -1810,7 +1813,11 @@ fn a_set_that_the_dutys_own_trees_show_to_be_behind_is_refused_with_each_file_na
     connects(&dir);
 
     let kai = "assignments/kai/form-1.md";
-    lay_at(&place, kai, &assignment_instruction(&request, "kai", 2));
+    lay_at(
+        &place,
+        kai,
+        &assignment_instruction(&request, "kai", 2, &terms),
+    );
     lay_at(&place, second, &install(2));
     let transferred = [line(kai, "2, for the holder kai"), line(second, "2")];
     refused(
