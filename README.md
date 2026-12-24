@@ -1351,7 +1351,11 @@ the new version fences and what a result says.
 4. **Several workers of one namespace.** Any of them takes any task of any update, so each is
    started with the same two commands, in a directory where they name the same scripts, and with the
    same holders file, and reaches the requests'
-   directories at the same paths. An update's lines spread over the workers that ran its attempts,
+   directories at the same paths. So a factory with two kinds of target gives every worker one applier
+   and one verifier that each tell the kind, as by the instruction's `target`: a worker started on one
+   kind's commands takes the other kind's updates as well. A namespace of its own for each kind keeps
+   them apart too, since a worker serves its own namespace alone. An update's lines spread over the
+   workers that ran its attempts,
    and the first line of an attempt's `output.log` names the worker's process. The worker's line at
    its start shows both commands whole, so a credential belongs in the worker's environment or in a
    file that a command reads, not among a command's arguments; `<instruction> <evidence>` stands
