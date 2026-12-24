@@ -918,6 +918,9 @@ path, the version it states, the set's version, the file's last writing beside t
 attempts does (`resume::a_set_that_the_dutys_own_trees_show_to_be_behind_is_refused_with_each_file_named`).
 A second resume of one set is refused so once the first one's install reached the trees
 (`three_duties_move_between_two_installations`).
+An instruction there that is a link, no plain file or longer than 262,144 bytes is refused at once
+with that file named, by `next --from <dir> --trees` as well
+(`an_instruction_of_the_trees_that_is_a_pipe_or_too_long_is_refused_at_once`, by `next`).
 
 The lines state what the files hold. They do not say who holds the duty or that a transfer
 completed: a file can be an earlier duty's of the same id, or a resume's own install behind a

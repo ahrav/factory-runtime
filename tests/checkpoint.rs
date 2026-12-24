@@ -1496,6 +1496,45 @@ fn a_record_longer_than_the_manifest_states_is_refused_by_its_length_ahead_of_it
     refused_at_once(grow, &line);
 }
 
+/// Group 2: the scan of the duty's trees opens an instruction with no wait and reads a bounded
+/// one. By hand: a named pipe with no writer at a holder's instruction, and a file of 262,145
+/// bytes there, each end `next --trees` at status 1 with the file named and nothing on the output,
+/// inside the ten seconds that `next` is run for; one of 262,144 bytes that states version 2 is
+/// told, and a link to it is refused. Rejects a scan that opens by path and waits for a writer, one
+/// that reads a file of any length whole, and one that follows a link.
+#[test]
+fn an_instruction_of_the_trees_that_is_a_pipe_or_too_long_is_refused_at_once() {
+    let work = TempDir::new();
+    let text = lay(&work, &awaiting(), &[ADA_MD]);
+    let ada = work.path().join("assignments/ada/form-1.md");
+    let dir = checkpoint(&text, &[(ada.to_str().unwrap(), ADA_MD.1, ADA_MD.2)]);
+    let kai = work.path().join("assignments/kai/form-1.md");
+    fs::create_dir(kai.parent().unwrap()).expect("lay a directory");
+    let trees = ["--at", "2026-01-01T00:00:10.000Z", "--trees"];
+    let line = |problem: &str| format!("{}: {problem}", kai.display());
+
+    let made = Command::new("mkfifo").arg(&kai).status();
+    assert!(made.expect("run mkfifo").success(), "a named pipe");
+    refused(&next(dir.path(), &trees), &line("expected a plain file"));
+
+    fs::remove_file(&kai).expect("remove the pipe");
+    let long = format!("- authority: 2\n{}", "a".repeat(262_130));
+    fs::write(&kai, &long).expect("lay a long file");
+    let problem = "expected at most 262144 bytes, found more";
+    refused(&next(dir.path(), &trees), &line(problem));
+
+    fs::write(&kai, &long[..262_144]).expect("lay the longest file");
+    let told = next(dir.path(), &trees);
+    let printed = String::from_utf8_lossy(&told.stdout);
+    let states = line("it states authority version 2, for the holder kai");
+    assert!(printed.contains(&states), "{told:?}");
+
+    fs::rename(&kai, work.path().join("kept.md")).expect("move the file");
+    std::os::unix::fs::symlink(work.path().join("kept.md"), &kai).expect("a link");
+    let problem = "Too many levels of symbolic links (os error 40)";
+    refused(&next(dir.path(), &trees), &line(problem));
+}
+
 /// Group 2: a refusal is one line whatever the set and its directory's name hold. A manifest
 /// whose `version` is an array over three lines, an entry's path and a path of the record that
 /// hold an escape and a line feed, and a directory whose own name holds both are each refused in

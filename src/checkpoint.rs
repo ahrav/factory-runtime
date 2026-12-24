@@ -30,6 +30,10 @@ use crate::update::{
 /// The size of the pieces in which [`sha256`] reads.
 const PIECE: usize = 64 * 1024;
 
+/// The most bytes of an instruction that [`behind`] reads: the bound up to which the writer in
+/// `update/result.rs` takes a standing file as its own, so every instruction it laid passes.
+const INSTRUCTION_BYTES: u64 = 256 * 1024;
+
 /// The length of the bytes that `reader` gives, and their SHA-256 as 64 lower-case hex digits.
 /// It reads them in pieces of a fixed size and holds one piece at a time, so its memory does not
 /// grow with the length.
@@ -427,7 +431,8 @@ pub fn resumable(dir: &Path) -> Result<Record, String> {
 /// line gives the file, both versions, the file's last writing beside the record's acceptance
 /// and, for a holder's, the name. It says what the files hold, and not who holds the duty or that
 /// a transfer completed: a file can be an earlier duty's of the same id, or a resume's own. A
-/// tree or a file that does not stand is passed over, and one that does not read is the error.
+/// tree or a file that does not stand is passed over, and one that [`instruction`] does not read
+/// is the error.
 /// Other requests can share the holders' tree, so the scan reads the whole listing and keeps
 /// nothing of it but these lines.
 pub fn behind(record: &Record) -> Result<Vec<String>, String> {
@@ -448,9 +453,7 @@ pub fn behind(record: &Record) -> Result<Vec<String>, String> {
                 true => entry.path().join(format!("{}.md", request.id())),
                 false => entry.path().join(INSTRUCTION),
             };
-            let read =
-                fs::read(&file).and_then(|text| Ok((text, fs::metadata(&file)?.modified()?)));
-            let (text, written) = match read {
+            let (text, written) = match instruction(&file) {
                 Ok(read) => read,
                 Err(e) if matches!(e.kind(), NotFound | NotADirectory) => continue,
                 Err(e) => return Err(fault(&file, e)),
@@ -474,6 +477,24 @@ pub fn behind(record: &Record) -> Result<Vec<String>, String> {
         lines.extend(stated_above.into_iter().map(|(_, line)| line));
     }
     Ok(lines)
+}
+
+/// The text of the instruction `path` and the moment of its last writing, both by one handle of
+/// [`opened`]. An entry that is no plain file is refused, a directory by the read's own error, and
+/// so is a file longer than [`INSTRUCTION_BYTES`], of which it reads one byte more and no further.
+fn instruction(path: &Path) -> io::Result<(Vec<u8>, SystemTime)> {
+    let file = opened(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() && !meta.is_dir() {
+        return Err(io::Error::other("expected a plain file"));
+    }
+    let mut text = Vec::new();
+    file.take(INSTRUCTION_BYTES + 1).read_to_end(&mut text)?;
+    if text.len() as u64 > INSTRUCTION_BYTES {
+        let problem = format!("expected at most {INSTRUCTION_BYTES} bytes, found more");
+        return Err(io::Error::other(problem));
+    }
+    Ok((text, meta.modified()?))
 }
 
 /// A point of [`export`] at which a case stops it as a kill there would, leaving what stands.
@@ -902,12 +923,17 @@ pub fn access(mode: u32, carried: bool, extended: bool) -> u32 {
     }
 }
 
-/// Opens the file `path` that a record names, with no wait on a writer and no link followed, and
-/// refuses what the handle shows to be no plain file.
-fn source(path: &Path) -> io::Result<File> {
+/// Opens `path` to read, with no wait on a writer and no link followed.
+fn opened(path: &Path) -> io::Result<File> {
     use rustix::fs::{Mode, OFlags};
     let look = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let file = File::from(rustix::fs::open(path, look, Mode::empty())?);
+    Ok(File::from(rustix::fs::open(path, look, Mode::empty())?))
+}
+
+/// The file `path` that a record names, by [`opened`]; refuses what the handle shows to be no
+/// plain file.
+fn source(path: &Path) -> io::Result<File> {
+    let file = opened(path)?;
     if !file.metadata()?.is_file() {
         return Err(io::Error::other("expected a plain file"));
     }
