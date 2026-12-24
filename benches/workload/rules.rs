@@ -48,10 +48,12 @@ pub const KILL_MS: u64 = 1;
 /// give the start of the readings.
 pub const METER_MS: u64 = 50;
 
-/// The most a file's change time stands ahead of the wall clock at the change: the kernel stamps a
-/// file on its coarse clock, which moves once a tick, and a kernel of 100 ticks a second, the
-/// slowest that Linux offers on arm64 and amd64, ticks each 10 ms.
-pub const TICK_MS: u64 = 10;
+/// The files' tick, the most that the result of an update open at the recovery's kill may appear
+/// ahead of the kill, past which the run is refused: two ticks of a kernel of 100 ticks a second, the
+/// slowest that Linux offers on arm64 and amd64. A file's change time is the kernel's coarse clock,
+/// which moves at a tick by whole ticks alone, so what is left over of a tick adds to the time since
+/// the last one, and the change time stands under two ticks ahead of the clock itself.
+pub const TICK_MS: u64 = 20;
 
 /// The groups whose CPU time and memory a run reads, in the order of every reading.
 pub const GROUPS: [&str; 3] = ["worker", "server", "database"];
