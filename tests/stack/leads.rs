@@ -9,6 +9,7 @@
 
 use super::allocation::within;
 use super::driver::count;
+use super::list::{rows, Row};
 use super::refusal::former_version_is_refused;
 use super::replay::{completed_by, EARLIER};
 use super::signals::attempt;
@@ -427,9 +428,9 @@ done
 exec sh \"$(dirname \"$0\")/apply.sh\" \"$@\"
 ";
 
-/// The kind of the event that scheduled the workflow task which named the laying of `file`, the last
+/// The start of the laying of `file`, and the event that scheduled the task which named it, the last
 /// one ahead of that task in the history `events`; the task can have read later ones as well.
-fn brought(events: &[HistoryEvent], file: &str) -> EventType {
+fn brought<'a>(events: &'a [HistoryEvent], file: &str) -> [&'a HistoryEvent; 2] {
     let lays = |event: &HistoryEvent| match &event.attributes {
         Some(Attributes::ActivityTaskScheduledEventAttributes(scheduled)) => {
             let payloads = scheduled.input.iter().flat_map(|input| &input.payloads);
@@ -441,22 +442,22 @@ fn brought(events: &[HistoryEvent], file: &str) -> EventType {
     let laid = events.iter().position(lays).expect("the laying");
     let task = |e: &HistoryEvent| e.event_type() == EventType::WorkflowTaskScheduled;
     let task = events[..laid].iter().rposition(task).expect("its task");
-    events[task - 1].event_type()
+    [&events[laid], &events[task - 1]]
 }
 
 /// Issue #143. An ask that no one answers, on the local stack. The one lead that the requests name,
 /// `ada`, takes three duties under a bound of one a lead. `duty-2` waits, lead 1 is asked for, and the
 /// adapter answers as `noor` and takes it. `duty-3` waits, lead 2 is asked for, a file in the place of
 /// its directory has the first try refused and is then taken away, and nobody answers. The one timer is
-/// due 6 seconds behind the end of that laying, as the read-out states both, and in a task that a fired
-/// timer scheduled `leads/2/retire.md` is laid, whose laying's end brings the ask
+/// due 6 seconds behind the end of that laying, by the allocation's history and by a read-out where one
+/// still shows the ask; its firing scheduled the task that lays `leads/2/retire.md`, whose end brings the ask
 /// of lead 3, which the adapter answers as `pim`; the waiting duty moves to it. `pim` answers `duty-3`,
 /// whose application the made applier holds open, and `duty-2` completes at `noor`: behind the span
 /// `leads/1/retire.md` stands and `leads/3/retire.md` does not, though lead 3 was asked last. Once
 /// `duty-3` completes, that one stands too, and the read-out shows `ada` alone.
 ///
 /// Rejects an ask that holds its place for as long as its duty waits, a lapse that no timer brings, a
-/// time that counts from the asking and not from the laid file, also where the read-out states the
+/// record that counts an ask's time from the task of the asking, also where the read-out states the
 /// asking's moment as the laying's, a
 /// further ask ahead of the retirement's laying where the bound was full, a number used twice, a lead
 /// that answered retired by its ask's age, and an empty lead kept behind the last asked one.
@@ -492,14 +493,16 @@ async fn an_unanswered_ask_is_retired_by_the_timer_and_the_next_lead_takes_its_d
     }
     let cleared = SystemTime::now();
     fs::remove_file(case.path("for-leads/leads/2")).expect("clear the directory's place");
-    let stands = |out: &Value| out["instructions"][1]["number"] == 2;
+    let stands = |o: &Value| o["leads"][2]["state"] != "asked" || o["instructions"][1].is_object();
     let (_, out) = case.read_until(until, stands).await;
     let moment = |at: &Value| at.as_str().and_then(parse_rfc3339).expect("a moment");
     // The file could not stand ahead of `cleared`, and the task that asked came ahead of the refused try.
-    let laid = moment(&out["instructions"][1]["at"]);
-    assert!(laid >= cleared, "the ask's moment is no end of its laying");
-    let lapse = laid + Duration::from_secs(6);
-    assert_eq!(moment(&opened(&out, "timer")[0]["due"]), lapse);
+    if out["leads"][2]["state"] == "asked" && out["instructions"][1]["number"] == 2 {
+        let laid = moment(&out["instructions"][1]["at"]);
+        assert!(laid >= cleared, "the ask's moment is no end of its laying");
+        let lapse = laid + Duration::from_secs(6);
+        assert_eq!(moment(&opened(&out, "timer")[0]["due"]), lapse);
+    }
     case.wait_for("for-leads/leads/2/retire.md", until).await;
     case.adapt(3, "pim", until).await;
     case.idle_at("duty-3", "pim", 2, until).await;
@@ -527,15 +530,29 @@ async fn an_unanswered_ask_is_retired_by_the_timer_and_the_next_lead_takes_its_d
 
     let events = within(until, case.history(ALLOCATION_ID)).await;
     for lead in 1..=3 {
-        let by = brought(&events, &format!("leads/{lead}/retire.md"));
+        let by = brought(&events, &format!("leads/{lead}/retire.md"))[1].event_type();
         assert_eq!(
             by,
             EventType::TimerFired,
             "what scheduled the task that retires lead {lead}"
         );
     }
-    let by = brought(&events, "leads/3/ask.md");
+    let by = brought(&events, "leads/3/ask.md")[1].event_type();
     assert_eq!(by, EventType::ActivityTaskCompleted, "the ask of lead 3");
+    let of = |e: &HistoryEvent| match &e.attributes {
+        Some(Attributes::ActivityTaskCompletedEventAttributes(end)) => end.scheduled_event_id,
+        Some(Attributes::TimerFiredEventAttributes(fired)) => fired.started_event_id,
+        _ => 0,
+    };
+    let ask = brought(&events, "leads/2/ask.md")[0].event_id;
+    let end = events.iter().position(|e| of(e) == ask).expect("its end");
+    assert!(time_of(&events[end]) >= cleared, "laid too early");
+    let rows = rows(&events);
+    let read = |row: &&Row| row.kind == EventType::WorkflowTaskCompleted;
+    let read = rows[end..].iter().find(read).expect("its task");
+    let fired = of(brought(&events, "leads/2/retire.md")[1]);
+    let timer = rows.iter().find(|r| r.id == fired).expect("its start");
+    assert_eq!((timer.behind, timer.fire.as_millis()), (read.id, 6_000));
     assert_eq!(count(&events, EventType::WorkflowTaskFailed), 0);
     println!("the unanswered ask's case ended in {:?}", started.elapsed());
 }
