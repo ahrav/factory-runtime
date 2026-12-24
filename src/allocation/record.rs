@@ -768,6 +768,8 @@ impl Record {
     /// evaluation, and, of the names that the other keys' open duties and unsettled moves hold,
     /// those that an asked lead of the key serves under, the only ones [`rule`] looks for.
     fn rule(&self, key: &Key, at: SystemTime) -> Ruling {
+        #[cfg(test)]
+        tests::RULED.with_borrow_mut(|ruled| ruled.insert(key.clone()));
         let limit = self
             .requested()
             .and_then(|limits| limits.limit(&key.0, &key.1));
@@ -1226,8 +1228,15 @@ mod tests {
     //! The walk that holds [`task`] to a whole task kept apart here. It stands beside the record
     //! since it reads what no caller sees: what the record keeps of a key's evaluation.
 
+    use std::cell::RefCell;
+
     use super::*;
     use crate::allocation::Limit;
+
+    // The keys handed to the rule since a case last took them: a count for the tests alone.
+    thread_local! {
+        pub(super) static RULED: RefCell<BTreeSet<Key>> = const { RefCell::new(BTreeSet::new()) };
+    }
 
     /// The whole task: the functions behind [`task`] as they stood before a task passed over any
     /// key and before the record kept a view, under names of their own, over the members alone. A
@@ -1616,7 +1625,7 @@ mod tests {
             };
             record.duties.values().any(told) || record.moves().any(moved)
         };
-        let left = |key: &Key| !record.view.dirty.contains(key);
+        let ruled = RULED.take();
         [
             ("an asked lead", asked().next().is_some()),
             ("a move", !record.moves.is_empty()),
@@ -1632,8 +1641,8 @@ mod tests {
                 asked().any(|l| l.retired_at.is_none() && elsewhere(l)),
             ),
             (
-                "a key with members that the next task would not rule",
-                !record.view.all && record.view.places.keys().any(left),
+                "a key with members that the task did not rule",
+                record.view.places.keys().any(|key| !ruled.contains(key)),
             ),
             ("a kept end of a spare span", !record.view.spans.is_empty()),
         ]
