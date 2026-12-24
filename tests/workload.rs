@@ -3566,10 +3566,7 @@ fn bench_sh_lays_and_builds_a_tree_by_no_option_of_the_callers_environment() {
 fn bench_sh_lays_a_tree_by_no_attributes_file_of_the_callers_configuration() {
     let bench = Bench::new("");
     let (at, tree, config) = (&bench.at, bench.at.join("tree"), bench.at.join("gitconfig"));
-    // The host's git in the stand-in's place, which reads no variable of a git around the run.
-    let host = "#!/bin/sh\nunset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
-                GIT_COMMON_DIR\nPATH=${PATH#*:} exec git \"$@\"\n";
-    stand_in(&at.join("bin"), "git", host);
+    fs::remove_file(at.join("bin/git")).expect("the stand-in of git goes");
     fs::create_dir(tree.join("benches")).expect("a directory of the commit");
     for name in ["benches/workload", "build.rs"] {
         fs::write(tree.join(name), "").expect("a file of the commit");
