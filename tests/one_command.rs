@@ -139,6 +139,8 @@ case "$name $*" in
     # The pin's channel, and in the case compiler another build of it.
     [ "$STAND_IN_CASE" != compiler ] || build=" 2"
     echo "rustc $(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml) (stand-in${build-})"
+    # In the case two-lines a second line stands behind it, as of a caller's own wrapper.
+    [ "$STAND_IN_CASE" != two-lines ] || echo "a second line"
     ;;
 "rustc -vV")
     # The long version as rustc prints it; in the case hostless it names no host.
@@ -1122,7 +1124,7 @@ fn lay(world: &mut World, case: &str) {
             fs::create_dir(&world.archive).expect("a directory at the cache's entry");
         }
         "dot-git" => fs::create_dir(world.dir.join("tree/.git")).expect("a .git"),
-        "hostless" => {
+        "hostless" | "two-lines" => {
             let commits = format!("HEAD^1 {FIRST_PARENT}\n");
             fs::write(world.dir.join("commits"), commits).expect("the commits");
         }
@@ -1147,13 +1149,15 @@ fn lay(world: &mut World, case: &str) {
         "host-debug-link" => Some(format!("target/{HOST}/debug")),
         _ => None,
     };
-    if entry.is_some() || matches!(case, "replay-link" | "lock-fifo" | "mark-fifo") {
+    if entry.is_some() || matches!(case, "replay-link" | "lock-fifo") || case.starts_with("mark-") {
         let (theirs, replay) = (world.dir.join("theirs"), world.dir.join("cache/replay"));
         fs::create_dir(&theirs).expect("a directory of the caller's");
         let fifo = |at: PathBuf| drop(output(Command::new("mkfifo").arg(at)));
         let mark = "factory-runtime check.sh: the earlier build's directory\n";
         match case {
             "mark-fifo" => fifo(theirs.join("mark")),
+            // A NUL byte behind the mark's line, which a shell's value of the file drops.
+            "mark-tail" => fs::write(theirs.join("mark"), format!("{mark}\0")).expect("a mark"),
             _ => fs::write(theirs.join("mark"), mark).expect("the stage's mark"),
         }
         match case {
@@ -1490,13 +1494,15 @@ fn the_tests_get_a_copy_of_the_program_built_from_the_named_commit() {
     let (_, output, _) = world.next("built");
     let rebuilt = line(&output).is_some_and(|l| l.starts_with(&took));
     assert!(rebuilt, "{output}");
-    // The record is compared whole, and names the compiler: a record with one more line's end,
-    // and a build by another compiler, are built anew.
-    fs::write(replay.join("id"), record(&world, FIRST_PARENT) + "\n").expect("a padded record");
-    for case in ["built", "compiler"] {
-        let (_, output, _) = world.next(case);
+    // The record is compared whole, byte for byte, and names the compiler: a record with one
+    // more line's end, one with a NUL byte behind its line, and a build by another compiler, are
+    // built anew.
+    for (tail, case) in [("\n", "built"), ("\0", "built"), ("", "compiler")] {
+        fs::write(replay.join("id"), record(&world, FIRST_PARENT) + tail).expect("a record");
+        let (_, output, calls) = world.next(case);
         let rebuilt = line(&output).is_some_and(|l| l.starts_with(&took));
         assert!(rebuilt, "{case}: {output}");
+        assert!(calls.contains("cargo build "), "{case}: {calls}");
     }
     // A record that the stage wrote ahead of its compare of the tree's paths lacks the words of
     // that compare, so the copy beside it, here of other bytes, is built anew and then kept.
@@ -1734,12 +1740,14 @@ fn each_failing_step_ends_above_0_with_its_line_last_and_leaves_nothing() {
         ("replay-link", 1, "/cache/replay is a symbolic link or no plain directory; it is left as it stands", false, 3),
         ("lock-fifo", 1, "/cache/replay.lock is a symbolic link or no plain file; it is left as it stands", false, 2),
         ("mark-fifo", 1, "/cache/replay/mark is a symbolic link or no plain file; it is left as it stands", false, 3),
+        ("mark-tail", 1, "/cache/replay stands without the mark of the earlier build's directory; it is left as it stands", false, 3),
         ("id-link", 1, "/cache/replay/id is a symbolic link or no plain file; it is left as it stands", false, 3),
         ("target-link", 1, "/cache/replay/target is a symbolic link or no plain directory; it is left as it stands", false, 3),
         ("debug-link", 1, "/cache/replay/target/debug is a symbolic link or no plain directory; it is left as it stands", false, 3),
         ("host-link", 1, "/cache/replay/target/HOST is a symbolic link or no plain directory; it is left as it stands", false, 3),
         ("host-debug-link", 1, "/cache/replay/target/HOST/debug is a symbolic link or no plain directory; it is left as it stands", false, 3),
         ("hostless", 1, "the compiler names no host in the output of rustc -vV", false, 1),
+        ("two-lines", 1, "the compiler's version is not one line in the output of rustc --version", false, 1),
     ];
     for (case, status, line, started, cached) in cases {
         let run = run(case, false);

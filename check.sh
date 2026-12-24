@@ -675,8 +675,12 @@ if [ -n "$earlier" ]; then
         step "the two builds' src, Cargo.toml and Cargo.lock are equal: the case shows the harness alone"
     # The record of a build: the words of a tree whose paths the stage compared, which no record of
     # an earlier stage begins with, the commit, the machine and the compiler's version line, one
-    # line. The stage reads one byte past it and its line's end, and compares the whole.
-    record="paths compared: $earlier ${platform##* } $("$RUSTC" --version)"
+    # line, to which the stage holds the compiler's output. The stage compares the record's file
+    # and the mark's with their line and its end by cmp, byte for byte: a shell's value of a file
+    # drops each NUL byte in it and each line's end at its end.
+    version=$("$RUSTC" --version) && [[ -n $version && $version != *$'\n'* ]] ||
+        fail "the compiler's version is not one line in the output of $RUSTC --version"
+    record="paths compared: $earlier ${platform##* } $version"
     # The stage names its build's target to cargo itself, the compiler's host, so cargo lays the
     # program under that triple's directory whatever target the caller's variable or
     # configuration file names. The triple is one word, a directory's name below.
@@ -710,15 +714,14 @@ if [ -n "$earlier" ]; then
     own "$replay/target/debug" -d directory
     own "$replay/target/$host" -d directory
     own "$replay/target/$host/debug" -d directory
-    [ "$(cat -- "$replay/mark" 2>/dev/null)" = "$mark" ] ||
+    cmp -s -- "$replay/mark" - <<<"$mark" ||
         fail "$replay stands without the mark of the earlier build's directory; it is left as it" \
             "stands"
     program=$replay/target/$host/debug/factory-runtime
     # The stage's own copy of the program, which a later run keeps; cargo's output is a cache alone.
     kept=$replay/factory-runtime
-    recorded=$(head -c "$((${#record} + 2))" -- "$replay/id" 2>/dev/null; echo .)
     built_at=$(now)
-    if [ "$recorded" = "$record"$'\n.' ] && [ -f "$kept" ] && [ ! -L "$kept" ] &&
+    if cmp -s -- "$replay/id" - <<<"$record" && [ -f "$kept" ] && [ ! -L "$kept" ] &&
         [ -x "$kept" ]; then
         step "the earlier build of $earlier is kept"
     else
