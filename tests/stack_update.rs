@@ -32,7 +32,10 @@
 //! 10 or 15 seconds from a worker's kill.
 //! The export's
 //! case holds its applier until it has refused an export over the running application, and ends
-//! with one export that waits out the record's call timeout with its worker stopped. In
+//! with one export that waits out the record's call timeout with its worker stopped, beside a
+//! resume that waits out its own, whose waits end 40 seconds behind its start. The case of two
+//! installations in `stack/checkpoint.rs` starts and removes two servers of its own, one behind
+//! the other, each of which has 30 seconds to serve. In
 //! `stack/rehearsal.rs` the made delay of 2 seconds ahead of its second worker's start, inside its
 //! request's deadline of 30 seconds.
 //! The outage's case of
@@ -40,12 +43,16 @@
 //! stops for 18 seconds the cluster they share and a case beside it would fail by that outage.
 
 mod common;
+#[path = "support/installation.rs"]
+mod installation;
 mod support;
 
 #[path = "stack/address.rs"]
 mod address;
 #[path = "stack/allocation.rs"]
 mod allocation;
+#[path = "stack/checkpoint.rs"]
+mod checkpoint;
 #[path = "stack/deployment.rs"]
 mod deployment;
 #[path = "stack/driver.rs"]
@@ -117,7 +124,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use common::{example, kill_started, start_of, tree, TempDir};
 use factory_runtime::update::{Effect, Outcome, Request, RequestFile, Stage, UpdateResult};
-use factory_runtime::workflow::{Activities, TargetUpdate, TASK_QUEUE};
+use factory_runtime::workflow::{Activities, Input, TargetUpdate, TASK_QUEUE};
 use rustix::process::{
     kill_process, kill_process_group, waitid, Pid, Signal, WaitId, WaitIdOptions,
 };
@@ -246,6 +253,8 @@ struct Case {
     namespace: String,
     client: Client,
     applier: &'static str,
+    /// The address of the server the case's commands use, where it is no longer the shared one.
+    server: Option<String>,
 }
 
 impl Case {
@@ -288,7 +297,16 @@ impl Case {
             namespace,
             client,
             applier,
+            server: None,
         }
+    }
+
+    /// Moves the case with its directory to the server at `address`, in a namespace of the same
+    /// name there, with no worker.
+    async fn move_to(&mut self, address: &str) {
+        self.worker = None;
+        self.client = support::client_at(address.to_owned(), &self.namespace).await;
+        self.server = Some(address.to_owned());
     }
 
     /// The worker runs in the case's directory, where the scripts' relative paths resolve. Its
@@ -302,6 +320,14 @@ impl Case {
 
     fn start(&self, name: &str, args: &[&str]) -> Process {
         let head = Path::new(env!("CARGO_BIN_EXE_factory-runtime"));
+        // `env` names the case's own server and becomes the command under the same process id.
+        if let Some(address) = &self.server {
+            let head = head.to_str().expect("a UTF-8 path");
+            let named = [&format!("TEMPORAL_ADDRESS={address}"), head];
+            let args = [&named[..], args].concat();
+            let env = Path::new("env");
+            return Process::start(env, name, self.dir.path(), &self.namespace, &args);
+        }
         Process::start(head, name, self.dir.path(), &self.namespace, args)
     }
 
@@ -349,7 +375,7 @@ impl Case {
         .expect("the carried form decodes");
         let options = WorkflowStartOptions::new(TASK_QUEUE, id).build();
         self.client
-            .start_workflow(TargetUpdate::run, file.clone(), options)
+            .start_workflow(TargetUpdate::run, Input::Request(file.clone()), options)
             .await
             .expect("the server takes the update");
         file

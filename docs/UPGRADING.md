@@ -373,11 +373,14 @@ From the present build to the next one:
    of either writes the read-out that a worker of the other returns, byte for byte; `export` and
    `next` refuse the other's at status 1, with nothing written and a line that names the field
    `instructions` and in it, on the build that writes no `outcome`, ``unknown field `outcome` ``,
-   and on the build that writes one, ``missing field `outcome` ``. A build that bounds an
-   answer's name refuses at `answers`, by the same two commands, a text of a build that does not
-   where it holds an answer in a longer name. v0.1.0 has neither of the two
-   commands. So a duty is exported, and its checkpoint read, by the build whose worker reads it
-   out.
+   and on the build that writes one, ``missing field `outcome` ``. `resume` refuses a set whose
+   entries state no `outcome` with that second line, ahead of any connection and with nothing
+   started. A build that bounds an
+   answer's name refuses at `answers`, by the same two commands and by `resume`, a text of a build
+   that does not where it holds an answer in a longer name. v0.1.0 has none of the three
+   commands. So a duty is exported, and its checkpoint read
+   and resumed, by the build whose worker reads it out. A set whose request holds `tell` is read
+   and resumed by a build that knows the field; an earlier build refuses the record at its request.
 
 6. Behind it read the first update that the next build carries: its result and its record,
    whose `versions` and `actions` say who held the duty and what ran at the target.

@@ -25,7 +25,7 @@ use crate::connection::{ADDRESS_VAR, NAMESPACE_VAR};
 use crate::lines::working_directory;
 
 const ATTEMPT: &str = "attempt-";
-const INSTRUCTION: &str = "instruction.md";
+pub(crate) const INSTRUCTION: &str = "instruction.md";
 const EVIDENCE: &str = "evidence.md";
 const OUTPUT: &str = "output.log";
 
