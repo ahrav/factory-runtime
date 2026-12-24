@@ -586,9 +586,10 @@ pub fn staging(to: &Path) -> Result<PathBuf, String> {
     Ok(to.with_file_name(staged))
 }
 
-/// Whether `name` has the form of the names that [`staging`] gives.
+/// Whether `name` has the form of the names that [`staging`] gives, in any ASCII letter case, since
+/// a directory can fold it.
 fn stages(name: &OsStr) -> bool {
-    let name = name.to_string_lossy();
+    let name = name.to_string_lossy().to_ascii_lowercase();
     let suffix = name
         .strip_prefix('.')
         .and_then(|n| n.rsplit_once(".export-"));

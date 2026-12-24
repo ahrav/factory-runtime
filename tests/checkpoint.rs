@@ -5129,8 +5129,9 @@ async fn an_export_to_a_path_the_duty_needs_is_refused_ahead_of_any_staging() {
     assert!(checkpoint::check(&to).is_ok());
 }
 
-/// Group 4: a destination inside another export's staging directory, spelled whole or through a
-/// link, is refused ahead of the first read with that directory's name in the line, and nothing is
+/// Group 4: a destination inside another export's staging directory, spelled whole, through a link
+/// or in another letter case, which a directory can fold, is refused ahead of the first read with
+/// that directory's name as spelled in the line, and nothing is
 /// written there. A name that only begins so takes a set. Rejects an export that takes any
 /// destination whose parent stands: the other export's cleanup removes such a set with its own.
 #[tokio::test]
@@ -5139,17 +5140,23 @@ async fn an_export_into_a_staging_directory_is_refused_ahead_of_any_read() {
     let text = lay(&work, &awaiting(), &[ADA_MD]);
     let [staged, other] = [".x.export-1-2-3", ".x.export-1-2"].map(|name| work.path().join(name));
     fs::create_dir_all(staged.join("files")).expect("lay a staging directory");
+    fs::create_dir_all(work.path().join(".x.EXPORT-1-2-3")).expect("lay another case");
     fs::create_dir(&other).expect("lay a directory");
     std::os::unix::fs::symlink(&staged, work.path().join("link")).expect("link it");
     let before = contents(work.path());
-    for to in [".x.export-1-2-3/set", "link/files/set"] {
+    for (to, name) in [
+        (".x.export-1-2-3/set", ".x.export-1-2-3"),
+        ("link/files/set", ".x.export-1-2-3"),
+        (".x.EXPORT-1-2-3/set", ".x.EXPORT-1-2-3"),
+    ] {
         let to = work.path().join(to);
         let staging = checkpoint::staging(&to).expect("a name");
         let unread = async || -> Result<String, String> { panic!("the export read the record") };
         let refusal = checkpoint::export(&to, &staging, unread, |_| false).await;
-        let line = "it lies in .x.export-1-2-3, an export's staging directory, which that export \
-             renames or removes; choose another directory";
-        assert_eq!(refusal, Err(format!("{}: {line}", to.display())));
+        let line = "an export's staging directory, which that export renames or removes; choose \
+             another directory";
+        let line = format!("{}: it lies in {name}, {line}", to.display());
+        assert_eq!(refusal, Err(line));
         assert_eq!(contents(work.path()), before);
     }
     let to = other.join("set");
