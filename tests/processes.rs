@@ -1109,6 +1109,42 @@ fn a_failed_look_at_the_stored_version_fails_with_nothing_written() {
     assert_eq!(stored(&dir, request.id()).as_deref(), Some("2\n"));
 }
 
+/// An entry at the stored version's name that no applier lays, a directory, a named pipe with no
+/// writer, a link to a file that holds `2` and a file of 20 bytes, `2` with 19 line ends, ends an
+/// application under 3 at status 1 inside the 10 seconds that `timeout` gives it, with no evidence
+/// and the target as it was but for the lock. Rejects a read that waits for the pipe's writer, one
+/// through a link and one with no bound (pull request 178, round C43).
+#[test]
+fn a_stored_version_in_no_plain_file_of_its_length_fails_with_nothing_written() {
+    let lays = [
+        "mkdir \"$0\"",
+        "mkfifo \"$0\"",
+        "echo 2 >../kept; ln -s ../kept \"$0\"",
+        "printf '2%019d' 0 | tr 0 '\\n' >\"$0\"",
+    ];
+    for lay in lays {
+        let (dir, request) = shipped_request();
+        let name = format!("{}.authority", request.id());
+        let laid = std::process::Command::new("sh")
+            .args(["-c", lay, &name])
+            .current_dir(dir.path().join("dashboard"))
+            .status();
+        assert!(laid.expect("run sh").success(), "{lay}");
+        let mut command = vec!["timeout".into(), "10".into()];
+        command.extend(script(&example("apply.sh")));
+        let instruction = applier_instruction(&request, 3);
+        let failed = failure(run(&command, &instruction, &dir.path().join("apply")));
+        assert_eq!(failed.status.code(), Some(1), "{lay}");
+        assert!(!failed.evidence.exists(), "{lay}");
+        assert_eq!(dashboard(&dir), DASHBOARD, "{lay}");
+        assert_eq!(
+            target_names(&dir),
+            [name.as_str(), "dashboard.lock", "dashboard.md"],
+            "{lay}"
+        );
+    }
+}
+
 /// A verifier that cannot make its copy of the dashboard whole judges nothing: over a dashboard
 /// that holds the request's line, with a `cat` that writes none of it and fails, as over a full
 /// file system, it ends at that status with no evidence and leaves no copy. Rejects a verifier
