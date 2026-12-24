@@ -257,11 +257,18 @@ contract.
 
 ## The order of a move
 
+"v0.1.0" is the release's tag, whose program has no `--version` and whose worker writes no line at
+its start; "a later build" is any build of `main` behind that tag; and "this build" is the tree that
+holds this document. No command prints these names: `--version` prints the package's version, with
+the commit behind a `+` where the build was given one.
+
 From the present build to the next one:
 
 1. The factory starts no further update on the present build: it holds back each `request` it
    would send, and each other client that starts updates on the workflow's queue in the
-   namespace holds back its own, until step 5 has passed.
+   namespace holds back its own, until step 5 has passed. Ahead of step 3's stop, while the workers
+   still run, the factory reads in the namespace's description at the server whether the server
+   holds the key that step 4 names, so that it knows whether step 4 starts the server again.
 2. Each open update ends under the present build, by its answers or by its request's deadline.
    For each request the factory sent, wait for `request` to end with its result, which it reads
    once the update's workflow has closed. A record whose `state` reads `closed` shows no such
@@ -279,17 +286,33 @@ From the present build to the next one:
    item 8), ends by no answer and no deadline: a termination ends it (item 6 there), with no
    result, and the move goes on once the engine lists it no more.
 
+   An operator who is not the caller, and so waits for no `request`, reads the open updates:
+
+       factory-runtime updates
+
+   It prints one line for each open update of the namespace and a last line with their count, from
+   the engine alone, with no worker and without the allocation. v0.1.0 has no such command: there,
+   and for one update that `updates` no longer lists, the read is the engine's own view (README,
+   "Operating a worker", item 7).
+
 3. Ahead of this stop the factory takes each read-out of a closed duty that it needs under the
-   present build, by `record`, or by `export` where that build has it, which v0.1.0 has not. Where
-   the present build is v0.1.0, this holds for every duty that a transfer moved.
+   present build, by `record`, which writes the record of each update that a worker of that build
+   replays. `export`, where that build has it, which v0.1.0 has not, writes the same record with its
+   files as a checkpoint, and only at a safe pause, which the README's "The export of a checkpoint"
+   states for a closed duty. Where the present build is v0.1.0, this holds for every duty that a
+   transfer moved.
    On the stack that v0.1.0's `./check.sh stack` serves this is the last moment for any: step 4
    replaces that stack, every history of its namespace goes with it, and neither a read-out nor
    the rollback brings one back, so a factory that needs the histories stops the move here.
    Each worker of the present build is stopped by SIGTERM, with the wait the README states
    ahead of a kill, and ends at status 0 behind the scripts it runs, and the factory keeps each
    worker it stopped from starting again and starts no further worker of the present build
-   until the move back. The factory then reads at its engine, by its own
-   means, that the workflow's task queue in the namespace holds no open update and that no
+   until the move back. The process that started a worker reads that status. This build's worker
+   writes one line at the signal and none at a clean end; behind a failed run it writes
+   `the worker stopped: <cause>` and ends at status 1. A worker started in a session of its own,
+   with nothing that waits for it, leaves its status with nobody: the factory sees only that the
+   process is gone. The factory then reads in the engine's own view (README, "Operating a worker",
+   item 7) that the workflow's task queue in the namespace holds no open update and that no
    worker of the present build polls it: steps 1 and 2 cover the requests the factory sent, and
    an update that another client of the namespace started stands open beside them. On the pinned
    server these are the list of the namespace's executions that run and the description of the
@@ -298,15 +321,22 @@ From the present build to the next one:
    contract does not hold that name (part 7), so it is read anew at each release. The list of
    executions lags behind a start, so an empty one alone does not show that none is open: each
    client names the ids it sent, a start with no answer among them, and the factory reads each by
-   its id as closed. The server lists each poller by its process id and host with the time of its
-   last poll, which tells no stopped worker from an idle one whose poll stands, and where it does
-   not hold the key of step 4 it keeps a stopped worker in that list for some minutes: the factory
-   waits until the list is empty, or finds each entry's process among those it stopped. The
-   runtime's `updates` lists the open updates and gives the worker's last poll in its last line;
-   v0.1.0 has no such command, and none lists the pollers, so the engine's own list of them is read
-   as above. Where the factory cannot read both, the move
-   waits. Where the read finds an update open, the move goes back to step 2: one that has stopped is
-   terminated there, and for any other a worker of the
+   its id as closed. The read that tells that no worker polls is the engine's list of the queue's
+   pollers over every part of the queue, as the engine's own command-line tool reads it: the factory
+   waits until that list is empty, or finds each entry's process among those it stopped. The server
+   lists each poller by its process id and host with the time of its last poll, which tells no
+   stopped worker from an idle one whose poll stands. It keeps one such list for each part of the
+   queue and each of its two types of task, workflow tasks and activities. Where it holds the key of
+   step 4, as the local stack's does, a clean stop takes the worker from one part's list of each
+   type within seconds, and the worker can stand in another part's, of either type, for 5 minutes
+   behind its last poll there, the pinned server's default of `matching.PollerHistoryTTL`. Without
+   the key, and behind a killed worker, it stands for those 5 minutes in every list that holds it,
+   of either type. The runtime's `updates` gives `polled_at` in its last line: the latest poll for a
+   workflow task that one part's list holds, or `null`. It names no worker and no build, and a
+   worker can stand in another part's list, so a `null` is a sign and no proof. Where the factory
+   cannot read both the executions and the pollers, the move waits. Where the read finds an update
+   open, the move goes back to step 2: one that has stopped is terminated there, and for any other a
+   worker of the
    present build starts once more, the one exception to the hold above, and carries the update
    to its end, and this step is taken anew. Behind the next build's first poll the same act
    holds: once each update that the next build started has ended, the next build's workers stop,
@@ -320,17 +350,23 @@ From the present build to the next one:
    configuration file, as the stack of v0.1.0 starts it, is started again with one on the same
    database: `stack/temporal.yaml` of this tree names the file under `dynamicConfigClient`, and
    `stack/dynamic.yaml` holds the key; the factory reads there that an update it knows still
-   stands. The stack that `./check.sh stack` serves is removed at its stop with every history, and
-   the stack of the next build's tree starts with an empty namespace. The namespace's description
-   at the server shows the key as the capability `workerPollCompleteOnShutdown`; a worker says
-   nothing of a server that lacks it.
+   stands, by the engine's description of that update (README, "Operating a worker", item 7), or by
+   `updates` where it is open. The stack that `./check.sh stack` serves is removed at its stop with
+   every history, and the stack of the next build's tree starts with an empty namespace. The
+   namespace's description at the server shows the key as the capability
+   `workerPollCompleteOnShutdown`; a worker says nothing of a server that lacks it.
 5. The workers of the next build start, as the README starts one:
 
        factory-runtime worker --apply "sh apply.sh" --verify "sh verify.sh"
 
-   The factory's own `request`, `answer`, `transfer`, `record` and `export` move to the next
-   build with them, and so do each other client that step 1 held back and each reader of the
-   factory's result files: those files carry `version` 0, which
+   Both builds answer to the name `factory-runtime` and, between two releases, to one version, so
+   this line starts whichever program stands first on the `PATH`. The factory puts the next build's
+   program first there for each caller, or replaces the program where it stands; `--version` and the
+   worker's line at its start name the build that a caller reaches, by its commit where it was given
+   one. Each command of an update and of the allocation moves to the next build with the workers,
+   nine beside `worker`: `request`, `answer`, `transfer`, `record`, `export`, `next`, `allocate`,
+   `allocation` and `updates`; and so do each other client that step 1 held back and each reader of
+   the factory's result files: those files carry `version` 0, which
    promises nothing from one release to the next (README, "Releases"), so a client of one build
    can refuse a result that a worker of the other writes. Between v0.1.0 and a later build a
    `completed` result and one that failed at `assignment` read alike; one that failed at
@@ -360,15 +396,22 @@ From the present build to the next one:
    commands. So a duty is exported, and its checkpoint read, by the build whose worker reads it
    out.
 
-6. Behind it read the first update that the next build carries: its result and its record,
-   whose `versions` and `actions` say who held the duty and what ran at the target.
+6. Behind it read the first update that the next build carries: its result and, by `record`, its
+   record, whose `versions` and `actions` say who held the duty and what ran at the target. Step 2
+   ended every update, so the first is one that a caller sends once the hold of step 1 is lifted, or
+   one that the factory sends for the purpose under an id, a result's path and deadlines of its own.
 
 The rollback is the same order with the two builds' parts exchanged: no update that the next
 build started stands open ahead of the earlier build's first poll, and behind it the first
 update that the earlier build carries is read the same way. A worker that was killed, or that
 ended by another cause, leaves its updates open until a worker of the namespace runs: a worker of
-the build that started them starts again and carries them to their end ahead of the move. Each
-script a worker starts is the leader of a process group of its own. A later build's worker kills
+the build that started them starts again and carries them to their end ahead of the move. A read can
+be such a cause: the first `record` or `export` of a run that this build cannot create, on the
+updates' queue, ends this build's worker at status 1 with the line
+`the worker stopped: workflow activation processing failed`, once the run's first task has
+completed. Such a run is a workflow of a type the build does not hold. A `transfer` to it ends with
+no outcome and leaves the worker at work. Each script
+a worker starts is the leader of a process group of its own. A later build's worker kills
 that group at the script's end and at its 60 seconds; v0.1.0's kills it at the 60 seconds alone,
 so a process that a script left behind its end runs on; and behind a killed worker nothing ends a
 script it started. A later build's worker also sends SIGKILL to the group of a script whose output
