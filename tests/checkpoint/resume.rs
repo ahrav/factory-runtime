@@ -8,7 +8,7 @@
 
 use super::*;
 use factory_runtime::update::{applier_instruction, assignment_instruction, install_instruction};
-use factory_runtime::workflow::{door, Input};
+use factory_runtime::workflow::{door, room, Input};
 use temporalio_common::data_converters::{
     GenericPayloadConverter, PayloadConverter, SerializationContext, SerializationContextData,
     WorkflowSerializationContext,
@@ -1119,6 +1119,82 @@ fn instruction(to: &str, version: &str, at: &str, outcome: &str) -> String {
     members.extend([("at", at.as_str()), ("outcome", outcome)]);
     members.extend((outcome == "failed").then_some(("reason", DENIED)));
     object(&members)
+}
+
+/// A duty that tells the allocation, resumed behind 40 transfers between `kai` and `ada` and
+/// stepped to its first task. Its request's scope of 180,000 letters leaves a history 41 moves by
+/// the working of `tests/moves.rs`: `A` is 182,381 and `T` 181,354, so 37,293,452 / 908,824 =
+/// 41.03, and 125 where the request tells nothing.
+///
+/// - The record is the one by hand, whose request tells as the set's does and which holds no
+///   count of tells. Rejects a resume that drops the field, and a record that carries a count.
+/// - What it tells first states the raised version, the cause `resume` and a duty that moves.
+///   Rejects a summary of the set as it stood.
+/// - The 40 installs read in, the resume's own and the application it entered are 83 inputs,
+///   above the 82 of 41 moves. Rejects a count of 125, and one of this history's entries alone, 3
+///   inputs, each of which takes the move; and a line that leaves the resume's entries out.
+#[test]
+fn a_resumed_duty_that_tells_counts_every_entry_against_the_count_of_a_telling_request() {
+    let evidence = [("evidence", INSTALLED_MD.0)];
+    let mut versions = vec![version("1", "ada", "accepted", "0", "")];
+    let mut actions = Vec::new();
+    for moves in 1..=40 {
+        let holder = if moves % 2 == 0 { "ada" } else { "kai" };
+        let (number, taken) = (moves.to_string(), (moves + 1).to_string());
+        versions.push(version(&taken, holder, "transfer", "5", "5"));
+        let install = [&number, "install", holder, &taken];
+        actions.push(action(install, ["5", "5"], "completed", &evidence));
+    }
+    let written = |state, number, open: &str, versions: &[String], actions: &[String]| {
+        let entries = |name, all: &[String]| {
+            let all: Vec<&str> = all.iter().map(String::as_str).collect();
+            list(name, &all)
+        };
+        let members = [
+            "  \"holder\": \"ada\"".to_owned(),
+            format!("  \"authority_version\": {number}"),
+            entries("versions", versions),
+            "  \"successor\": \"lin\"".to_owned(),
+            list("open", &[REQUEST_TIMER, DUTY_TIMER, open]),
+            list(
+                "instructions",
+                &[ADA_LAID, &instruction("ada", "41", "6", "laid")],
+            ),
+            entries("actions", actions),
+        ];
+        let text = whole(REQUEST, state, &members);
+        let last = r#"\"result.json\"}"#;
+        let tells = r#"\"result.json\", \"tell\": \"allocation\"}"#;
+        edited(&edited(&text, last, tells), "reports", &"s".repeat(180_000))
+    };
+    let set = written("held", 41, AWAITED, &versions, &actions);
+    let record = resumed(&set, "10", &[(None, "10.500")]);
+
+    versions.push(version("42", "ada", "resume", "10.500", ""));
+    actions.push(action(
+        ["41", "apply", "ada", "41"],
+        ["10", "10"],
+        "unknown",
+        &[("reason", LEFT)],
+    ));
+    let install = ["42", "install", "ada", "42"];
+    actions.push(action(install, ["10.500", ""], "open", &[]));
+    let open = object(&[
+        ("kind", "install"),
+        ("evidence", "/updates/runs/form-1/install"),
+    ]);
+    holds(&record, &written("moving", 42, &open, &versions, &actions));
+    assert!(record.request().tells());
+
+    let first = record.summary(1);
+    let stated = (first.authority_version, first.cause.as_deref());
+    assert_eq!(stated, (42, Some("resume")));
+    assert_eq!(first.state, "moving");
+
+    let refused = room(&record).expect_err("the count is reached");
+    assert!(refused.contains(" a history holds 41 moves "), "{refused}");
+    let opened = " the record opened 41 installs, 1 applications and 0 reads;";
+    assert!(refused.contains(opened), "{refused}");
 }
 
 /// The entries of `actions` of the resumed awaited answer behind its read at 11 s, which stated
