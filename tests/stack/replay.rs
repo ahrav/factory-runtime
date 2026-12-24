@@ -14,6 +14,7 @@ use temporalio_client::grpc::WorkflowService;
 use temporalio_client::tonic;
 use temporalio_common::protos::temporal::api::common::v1::WorkflowExecution;
 use temporalio_common::protos::temporal::api::enums::v1::TaskQueueKind;
+use temporalio_common::protos::temporal::api::history::v1::WorkflowTaskCompletedEventAttributes;
 use temporalio_common::protos::temporal::api::workflowservice::v1::ResetStickyTaskQueueRequest;
 
 /// The variable that names the earlier build's program.
@@ -33,8 +34,8 @@ const WORKER: [&str; 5] = [
     "sh verify.sh",
 ];
 
-/// What a run ended with: its result's text with the run's directory and id taken out, and its
-/// history's rows and list.
+/// What a run ended with: its result's text as [`compared`] reads it, and its history's rows and
+/// list.
 struct Ran {
     id: &'static str,
     result: String,
@@ -317,17 +318,8 @@ async fn ended(
     let result = case.result(id);
     assert_eq!(result.outcome, Outcome::Completed, "{id}");
     assert_eq!(result.answered_by.as_deref(), Some(name), "{id}");
-    // The evidence stands in the run's own directory, held ahead of the replacement below.
-    let own = case.path(&format!("runs/{id}"));
-    let evidence = result.evidence.as_deref();
-    let held = evidence.is_some_and(|evidence| evidence.starts_with(&own));
-    assert!(
-        held,
-        "{id}: the evidence {evidence:?} stands outside its run"
-    );
     let text = fs::read_to_string(case.path("result.json")).expect("read the result");
-    let directory = case.dir.path().to_str().expect("a UTF-8 path");
-    let result = text.replace(directory, "<directory>").replace(id, "<id>");
+    let result = compared(&text, case.dir.path(), id).unwrap_or_else(|e| panic!("{id}: {e}"));
     let list = list::list(&rows).unwrap_or_else(|e| panic!("{id}: {e}; the rows:\n{rows:#?}"));
     Ran {
         id,
@@ -396,6 +388,50 @@ async fn an_update_ends_under_the_other_build_with_its_history_replayed() {
         "earlier-to-head",
         "head-to-earlier",
     ];
+/// The result `text` of the update `id` in `directory` as two runs' are compared: its id and its
+/// run's directory each taken out at the first place alone, so one that stands at a wrong place
+/// parts the two, and what follows the directory left as it stands. Fails where the evidence is no
+/// file under that directory by a path with no `..`.
+fn compared(text: &str, directory: &Path, id: &str) -> Result<String, String> {
+    let own = format!("{}/runs/{id}/", directory.display());
+    let value: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let evidence = value["evidence"].as_str().unwrap_or_default();
+    let within = |rest: &str| !rest.split('/').any(|part| part == "..");
+    let file = fs::symlink_metadata(evidence).is_ok_and(|evidence| evidence.is_file());
+    if !(file && evidence.strip_prefix(&own).is_some_and(within)) {
+        return Err(format!("the evidence {evidence:?} is no file of its run"));
+    }
+    let text = text.replacen(&format!("\"{id}\""), "", 1);
+    Ok(text.replacen(&own, "", 1))
+}
+
+/// Rejects a comparison that takes the evidence for the run's by the start of its path, and one
+/// that takes the directory and the id out wherever they stand.
+#[test]
+fn a_results_evidence_is_a_file_of_its_run_compared_as_it_stands() {
+    let dir = TempDir::new();
+    let at = dir.path().display();
+    let read = |id: &str, name: &str, evidence: &str| {
+        let text = format!(
+            "{{\"id\": \"{id}\", \"answered_by\": \"{name}\", \
+             \"evidence\": \"{at}/runs/{id}/{evidence}\"}}"
+        );
+        compared(&text, dir.path(), id)
+    };
+    for file in ["one/read.md", "one/one.md", "two/read.md", "two/two.md"] {
+        fs::create_dir_all(dir.path().join("runs").join(&file[..3])).expect("create a run");
+        dir.write(&format!("runs/{file}"), "");
+    }
+    let one = read("one", "ada", "read.md").expect("the first result reads");
+    assert_eq!(read("two", "ada", "read.md").as_ref(), Ok(&one));
+    for outside in ["../two/read.md", "../one/read.md", "none.md", ""] {
+        read("one", "ada", outside).expect_err(outside);
+    }
+    let own = read("one", "ada", "one.md").expect("a file named by the id reads");
+    assert_ne!(read("two", "ada", "two.md").expect("it reads"), own);
+    assert_ne!(read("two", "two", "read.md").expect("it reads"), one);
+}
+
     let pairs = pairs(ids, head, earlier.as_deref());
     for (id, first, second) in &pairs {
         let (first, second) = (first.display(), second.display());
