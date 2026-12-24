@@ -47,8 +47,9 @@ use temporalio_common::data_converters::RawValue;
 use temporalio_common::RetryPolicy;
 use temporalio_macros::{workflow, workflow_methods};
 use temporalio_sdk::{
-    ActivityCloseTimeouts, ActivityOptions, ContinueAsNewOptions, SyncWorkflowContext,
-    TimerOptions, WorkflowCancellationToken, WorkflowContext, WorkflowContextView, WorkflowResult,
+    ActivityCancellationType, ActivityCloseTimeouts, ActivityOptions, ContinueAsNewOptions,
+    SyncWorkflowContext, TimerOptions, WorkflowCancellationToken, WorkflowContext,
+    WorkflowContextView, WorkflowResult,
 };
 
 use super::activities::{LeadActivities, LeadInstruction};
@@ -76,6 +77,11 @@ const TURN: &str = "allocation-turn";
 /// settled since is not commanded late, and the first task behind them starts what it names then.
 /// The answer stands for the rest of the run.
 const DRIVER: &str = "allocation-driver";
+
+/// A working value: how many items the driver has open at once. The pinned server fails a workflow
+/// task that would leave a run with more than 2,000 pending activities, its default of
+/// `limit.numPendingActivities.error`, and would fail it at every try.
+const AT_ONCE: usize = 1_000;
 
 /// A working value: the most bytes of a carried record that a turn hands on. The pinned server
 /// ends a run whose turn carries more than 2 MiB (2,097,152 bytes), so a run whose record is
@@ -140,7 +146,10 @@ impl Allocation {
         };
         let (mut started, mut drives) = (Vec::new(), false);
         loop {
-            let named = ctx.state(|s| open(&s.record));
+            // Behind a turn the first task can bring events, which are read ahead of what the
+            // carried record names, so that a move whose limits they take away is not sent.
+            let read = |s: &Self| s.events.is_empty().then(|| open(&s.record));
+            let named = ctx.state(read).unwrap_or_default();
             let asked = || ctx.patched(&format!("{DRIVER}-{}", ctx.history_length()));
             drives = drives || (!named.is_empty() && asked());
             if drives {
@@ -220,37 +229,63 @@ struct Started<'a> {
     end: End<'a>,
 }
 
-/// Starts each item of `named` that `started` does not hold, at the task's time `at`. One timer
-/// stands: one that is due no later than the named one goes on, since its wake decides nothing
-/// and the task behind it starts the one then named, and a later one is cancelled. An activity
-/// takes a token that `started` alone holds, so a cancel request ends none.
+/// Does for `named` what [`plan`] says, at the task's time `at`. An activity takes a token that
+/// `started` alone holds, so a cancel request ends none; one that is cancelled stays in `started`
+/// until its end is read, and a cancelled timer has none.
 fn start<'a>(
     ctx: &'a WorkflowContext<Allocation>,
     started: &mut Vec<Started<'a>>,
     named: Vec<Open>,
     at: SystemTime,
 ) {
-    for item in named {
-        let stands = |s: &Started| match (&s.item, &item) {
-            (Open::Timer { due: stood }, Open::Timer { due }) => stood <= due,
-            (stood, item) => stood == item,
-        };
-        if started.iter().any(stands) {
-            continue;
-        }
-        if matches!(item, Open::Timer { .. }) {
-            let later = started.extract_if(.., |s| matches!(s.item, Open::Timer { .. }));
-            later.for_each(|timer| timer.token.cancel());
-        }
+    let standing: Vec<&Open> = started.iter().map(|s| &s.item).collect();
+    let (begins, cancels) = plan(&standing, named);
+    for s in started.iter().filter(|s| cancels.contains(&s.item)) {
+        s.token.cancel();
+    }
+    started.retain(|s| !matches!(s.item, Open::Timer { .. }) || !s.token.is_cancelled());
+    for item in begins {
         let token = WorkflowCancellationToken::new();
         let end = begin(ctx, &token, item.clone(), at);
         started.push(Started { item, token, end });
     }
 }
 
+/// What a task begins of `named` and what it cancels, where the items `standing` run. An item that
+/// runs is not begun again. One timer stands: one that is due no later than the named one goes on,
+/// since its wake decides nothing and the task behind it starts the one then named, and a later one
+/// is cancelled for it. The ask of a retired lead that is still tried is cancelled, and the
+/// retirement begins once that ask has ended, so no ask is laid behind a retirement. An item past
+/// [`AT_ONCE`] waits for an end, whose task names it again.
+fn plan(standing: &[&Open], named: Vec<Open>) -> (Vec<Open>, Vec<Open>) {
+    let (mut begins, mut cancels) = (Vec::new(), Vec::new());
+    for item in named {
+        let stands = |s: &&Open| match (s, &item) {
+            (Open::Timer { due: stood }, Open::Timer { due }) => stood <= due,
+            (stood, item) => *stood == item,
+        };
+        if standing.iter().any(stands) {
+            continue;
+        }
+        let yields = |s: &&&Open| match (s, &item) {
+            (Open::Timer { .. }, Open::Timer { .. }) => true,
+            (Open::Lay { number: ask, .. }, Open::Lay { number, .. }) => ask == number,
+            _ => false,
+        };
+        let ahead = standing.iter().find(yields).map(|s| (*s).clone());
+        let full = standing.len() + begins.len() >= AT_ONCE;
+        if matches!(item, Open::Timer { .. }) || (ahead.is_none() && !full) {
+            begins.push(item);
+        }
+        cancels.extend(ahead);
+    }
+    (begins, cancels)
+}
+
 /// Starts `item` at the task's time `at` under `token`, and returns its end. A move is one engine
 /// attempt of [`TRANSFER_TIMEOUT`], and an end that reports neither taken nor refused is unknown.
-/// A laying is tried with no count of attempts, so one that fails for good is one no try cures.
+/// A laying is tried with no count of attempts, so one that fails for good is one no try cures,
+/// and one that is cancelled ends once no try of it runs.
 fn begin<'a>(
     ctx: &'a WorkflowContext<Allocation>,
     token: &WorkflowCancellationToken,
@@ -276,6 +311,7 @@ fn begin<'a>(
             let text = lead_instruction(&scope, &responsibility, lead, retire);
             let mut options = options(ACTIVITY_TIMEOUT, DOUBLING, None, at, token);
             options.heartbeat_timeout = Some(HEARTBEAT_TIMEOUT);
+            options.cancellation_type = ActivityCancellationType::WaitCancellationCompleted;
             let input = LeadInstruction { file, text };
             let laid = ctx.execute_activity(LeadActivities::lay, input, options);
             Box::pin(laid.map(move |laid| {
@@ -473,6 +509,69 @@ fn standing(queried: Result<String, WorkflowQueryError>) -> Standing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a task begins and cancels, by hand. A timer due no later than the named one goes on,
+    /// and a later one gives way to it. A move that runs is not begun again. A retirement waits
+    /// while its own lead's ask still runs, which is cancelled, and another lead's ask runs on.
+    /// Of 1,500 moves the first 1,000 begin, and with those running and 10 of them ended, 10
+    /// more; the timer begins past the bound. Rejects an ask laid behind its retirement, a second
+    /// timer, an activity started twice, and a task whose activities pass the server's 2,000,
+    /// which fails at every try.
+    #[test]
+    fn a_task_begins_what_is_named_inside_its_bounds() {
+        let timer = |seconds| Open::Timer {
+            due: std::time::UNIX_EPOCH + Duration::from_secs(seconds),
+        };
+        let lay = |number, retire| Open::Lay {
+            scope: "reports".to_owned(),
+            responsibility: "board".to_owned(),
+            number,
+            retire,
+            file: format!("/leads/{number}/{retire}").into(),
+        };
+        let moved = |number: usize| {
+            Open::Move(crate::allocation::Move {
+                request: format!("d-{number}"),
+                from: "ada".to_owned(),
+                to: "kai".to_owned(),
+                expect: 1,
+            })
+        };
+        let none = Vec::new;
+        let rows = [
+            (vec![timer(5)], vec![timer(9)], (none(), none())),
+            (
+                vec![timer(9)],
+                vec![timer(5)],
+                (vec![timer(5)], vec![timer(9)]),
+            ),
+            (
+                vec![moved(1)],
+                vec![moved(1), moved(2)],
+                (vec![moved(2)], none()),
+            ),
+            (
+                vec![lay(1, false), lay(2, false)],
+                vec![lay(1, true), lay(2, false)],
+                (none(), vec![lay(1, false)]),
+            ),
+            (
+                vec![lay(2, false)],
+                vec![lay(1, true)],
+                (vec![lay(1, true)], none()),
+            ),
+        ];
+        for (standing, named, by_hand) in rows {
+            let standing: Vec<&Open> = standing.iter().collect();
+            assert_eq!(plan(&standing, named), by_hand, "{standing:?}");
+        }
+        let all: Vec<Open> = (0..1_500).map(moved).collect();
+        assert_eq!(plan(&[], all.clone()), (all[..1_000].to_vec(), none()));
+        let runs: Vec<&Open> = all[10..1_000].iter().collect();
+        let named = [vec![timer(5)], all[10..].to_vec()].concat();
+        let more = [vec![timer(5)], all[1_000..1_009].to_vec()].concat();
+        assert_eq!(plan(&runs, named), (more, none()));
+    }
 
     /// How a run starts, by hand: a first run with no input from the empty record; one that
     /// continues another from the record it carried, here at version 1; and one that continues
