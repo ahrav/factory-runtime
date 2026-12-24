@@ -889,17 +889,19 @@ fn ridden<T, E: Curable>(
 /// [`ridden`]: what it leaves of the attempt's 60 seconds to the command. A further try writes the
 /// request's own line again by [`hold::renew`], so none counts the hold as made by a later sync
 /// alone, and syncs each directory as the first does; ahead of that
-/// it looks at the result's path, so none writes a line behind an entry there. An entry seen
+/// it looks at the result's path, so a try that finds an entry there writes no line. Each try first
+/// asks for a link at `holds`, through which nothing is taken or released; where the system refused
+/// that look, the try took nothing, and the one behind it owes no line again. An entry seen
 /// at the result's path ends the application, whatever meets the steps behind it.
 fn taken(request: &Request, bound: Option<Bound<'_>>) -> Result<Duration, ActivityError> {
-    let (begun, mut again) = (Instant::now(), false);
+    let (begun, mut further, mut again) = (Instant::now(), false, false);
     let seen = ridden(bound, ACTIVITY_TIMEOUT, |_| {
-        let further = std::mem::replace(&mut again, true);
+        let further = std::mem::replace(&mut further, true);
+        holds_directory(request)?;
         if further && looked(request)? {
             return Ok(Some(false));
         }
-        holds_directory(request)?;
-        if further {
+        if std::mem::replace(&mut again, true) {
             hold::renew(request).map_err(classified)?;
         }
         take_and_look(request)
@@ -3417,6 +3419,79 @@ mod tests {
             let walk = ["x/y", "x", ""].map(at);
             let ahead = walk.iter().all(|at| at.is_some() && *at < line);
             assert!(case != "above" || ahead, "{walk:?} ahead of {line:?}");
+        }
+    }
+
+    /// What a try behind a refused look at `holds` does, where that look met a plain file at the
+    /// name of the result's directory, which goes where the riding-out first asks the engine. With
+    /// the request's own hold standing and no result, the application starts once and the hold is
+    /// the file it was, since the refused try took nothing. With `holds` a link, the request's own
+    /// result at the path and its hold behind the link, the application ends at once with that
+    /// link named and the hold behind it stays. With another entry at the path and no `holds`, it
+    /// ends at once and makes none. Rejects a line written again behind a look alone, a release
+    /// through a link, and a try behind a refused look that takes the hold with no look at the
+    /// result's path.
+    #[test]
+    fn a_take_behind_a_refused_look_at_holds_renews_nothing_and_acts_through_no_link() {
+        use std::os::unix::fs::MetadataExt;
+        let rows = [
+            ("held", None, 1),
+            ("linked", Some("x/holds is a link"), 0),
+            ("replied", Some("an entry stands at the result's path"), 0),
+        ];
+        for (row, refused, due) in rows {
+            let dir = hold_dir(&format!("refused-look-{row}"));
+            let request = request_in(&dir, "x/result.json");
+            let (closed, ready) = (dir.join("x"), dir.join("ready"));
+            fs::create_dir(&ready).unwrap();
+            let kept = match row {
+                "held" => ready.join("holds"),
+                _ => dir.join("elsewhere"),
+            };
+            fs::create_dir(&kept).unwrap();
+            fs::write(kept.join("result.json"), "update-7\n").unwrap();
+            match row {
+                "linked" => {
+                    std::os::unix::fs::symlink(&kept, ready.join("holds")).unwrap();
+                    completed().write(&ready.join("result.json")).unwrap();
+                }
+                "replied" => fs::write(ready.join("result.json"), "another entry\n").unwrap(),
+                _ => {}
+            }
+            let held = fs::metadata(kept.join("result.json")).unwrap().ino();
+            fs::write(&closed, "").unwrap();
+            let word = || {
+                if closed.is_file() {
+                    fs::remove_file(&closed).unwrap();
+                    fs::rename(&ready, &closed).unwrap();
+                }
+                false
+            };
+            let until = Instant::now() + Duration::from_secs(10);
+            let bound = Some(Bound { until, gone: &word });
+            let ended = application_in(&noted(&dir, 0), &request, bound);
+            let kept = match row {
+                "held" => closed.join("holds"),
+                _ => kept,
+            };
+            let stays = fs::metadata(kept.join("result.json")).map(|entry| entry.ino());
+            let (started, made) = (starts(&dir), closed.join("holds").exists());
+            fs::remove_dir_all(&dir).unwrap();
+            let told = format!("{ended:?}");
+            assert_eq!(started, due, "{row}: {told}");
+            assert_eq!(
+                stays.ok(),
+                Some(held),
+                "{row}: the hold went or was written"
+            );
+            assert_eq!(made, row != "replied", "{row}: `holds` beside the result");
+            match refused {
+                None => assert!(ended.is_ok(), "{told}"),
+                Some(refused) => {
+                    assert!(told.contains(refused), "{told}");
+                    assert!(!handed(ended.unwrap_err()), "{row}: tried again");
+                }
+            }
         }
     }
 
