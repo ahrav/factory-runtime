@@ -301,8 +301,9 @@ written (`a_fourth_listed_refused_answer_of_a_group_is_refused`, by `next` and b
 shows `resume`, which holds a set by the same check). A build ahead of the counts
 refuses a set whose record states one, by the field `refused` that it does not know. The way on is
 to export again under the build that reads the set. A set whose update is gone from the engine, or
-stands at no safe pause again, reads in, for `next` and for `resume`, under the build that wrote it
-alone. No released build
+stands at no safe pause again, or whose history does not replay on that build, as one that holds a
+cancel request can ([REPLAY-BREAKS.md](REPLAY-BREAKS.md)), reads in, for `next` and for `resume`,
+under the build that wrote it alone. No released build
 wrote a checkpoint.
 
 A checkpoint directory is the one its caller names, trusted as [TRUST.md](TRUST.md) states.

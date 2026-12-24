@@ -36,8 +36,10 @@ goes on from them: a refused answer behind the resume joins its group by the sam
 version that the resume raises is one of the record's versions as any other.
 
 The rule is the record's own step and reads the record alone: which answer counts, each reason,
-the result, every command and every message stay, so a history written before replays to the
-bounded read-out. A step reads no name above 200 bytes, which the answer's decoder holds, and no
+the result, every command and every message stay, so a history written before replays, as far as this
+change goes, to the bounded read-out. One does not: that of an update that `resume` started from a
+record which lists a fourth refused answer of one group, since the read-in refuses the workflow's
+input (`docs/REPLAY-BREAKS.md`, the row of issue 233). A step reads no name above 200 bytes, which the answer's decoder holds, and no
 reason beyond the record's own words and the decoder's for an answer in no name, each short, so
 nothing is cut.
 
