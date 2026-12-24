@@ -1914,6 +1914,11 @@ fn hold(
     if (after.work_state(), after.may_move()) != rules.work() {
         return Err(W1);
     }
+    // The driver tells a changed summary in the task that a change of what the record names
+    // wakes (D1 of the specification of scaling).
+    if after.summary(0) != before.summary(0) && open == record::open(before) {
+        return Err("D1: the summary changed and nothing the record names, which wakes no tell");
+    }
     Ok(())
 }
 

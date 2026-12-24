@@ -103,11 +103,11 @@ instruction beside the result that states a version above the set's, one line fo
 behind the record's last moment, an update of the id on the server, a start the update refused,
 an install the target refused, or a record it saw closed with no result; and at 3 with no
 outcome in 15 seconds behind the connection, which record settles.
-allocate: sends the limits' file <f> as a change of the namespace's allocation that expects its
+allocate: sends the limits' file <f> as a change of the namespace's allocation where it stands at
 version <n>, and ends at 0 where the allocation stands at n+1 with the file's limits, at 3
 where it still stands at n, no connection came or no value came in 15 seconds, and at 1 where
 it stands at another version, at n+1 with other limits, or has ended, and where the server holds
-no such namespace.
+no such namespace or the engine takes no further signal of the allocation.
 allocation: writes the allocation's read-out, and waits up to 15 seconds for one.
 updates: prints one JSON line for each open update of the namespace, or for each whose id begins
 with <text>, and then a last line with their count, without which the lines are a part of them. It
