@@ -358,8 +358,11 @@ case "$name $*" in
     "rev-parse --show-toplevel") pwd ;;
     # The clone's attributes file is the world's file attributes, which the case of that name lays.
     "rev-parse --git-path") echo "$STAND_IN_WORLD/attributes" ;;
-    # The source of a commit that a line older names holds no word of the variable.
-    "grep -q") ! grep -qx "older $5" "$STAND_IN_WORLD/commits" ;;
+    # The source of a commit holds the word of the variable under src alone, and that of a commit
+    # that a line older names holds it nowhere; a search for another text, in another path or by
+    # other options finds nothing, at status 1 with no word, as git's does.
+    "grep -q") [ "$*" = "grep -q -F FACTORY_RUNTIME_COMMIT $5 -- src" ] &&
+        ! grep -qx "older $5" "$STAND_IN_WORLD/commits" ;;
     "show-ref --exists")
         # In the case lookup the lookup fails, as git's does on a ref whose file holds no id, and
         # in the case old-git the option is none of git's, as ahead of git 2.43.
