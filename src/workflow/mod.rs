@@ -730,7 +730,8 @@ fn detached() -> WaitConditionOptions {
 /// the record names from `named`, or where the task's time reached a timer's due moment that
 /// `named` holds and that this task had not reached, so a task that holds only an end the record
 /// no longer names still reads its
-/// deadlines. The wait on the record takes a token of its own, so a cancel request reaches the
+/// deadlines. Where the first task left the cancel of a laying to the next one, any later task ends
+/// the wait. The wait on the record takes a token of its own, so a cancel request reaches the
 /// record as the cancelled activities' ends alone.
 async fn next_task(
     ctx: &WorkflowContext<TargetUpdate>,
@@ -745,6 +746,9 @@ async fn next_task(
         })
         .filter(ahead)
         .min();
+    let uncancelled = |w: &Waiting<'_>| w.laying.as_ref().is_some_and(|own| !own.is_cancelled());
+    let owed = (waiting.iter()).any(|w| uncancelled(w) && !named.contains(&w.action));
+    let task = ctx.history_length();
     let renamed = move |s: &TargetUpdate| {
         let record = s.record.as_ref().ok();
         record.is_none_or(|record| record::open(record) != named)
@@ -762,6 +766,7 @@ async fn next_task(
         let reached = due
             .zip(ctx.workflow_time())
             .is_some_and(|(due, at)| at >= due);
+        let reached = reached || owed && ctx.history_length() > task;
         if ends.is_empty() && !reached && renamed.as_mut().poll(cx).is_pending() {
             Poll::Pending
         } else {

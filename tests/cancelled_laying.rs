@@ -442,3 +442,27 @@ async fn a_cancel_request_ends_the_update_with_no_wait_for_the_layings_attempt()
     told.push(Type::WorkflowExecutionCanceled, canceled);
     told.replays().await;
 }
+
+/// The next task cancels a laying that the first task left uncancelled also where that task changes
+/// nothing that the record names: it reads the owner's second answer, which is refused, while the
+/// application runs. Rejects a driver whose wait such a task does not end, which cancels at the
+/// application's end alone and leaves the laying to its tries until then.
+#[tokio::test]
+async fn a_refused_answer_behind_the_first_task_cancels_the_laying_it_left() {
+    let mut told = Told::started();
+    told.answered("ada");
+    told.task(1);
+    told.timer("1", 59);
+    told.timer("2", 29);
+    let laying = told.schedule("1", Activities::assign);
+    let apply = told.schedule("2", Activities::apply);
+    told.answered("ada");
+    told.task(2);
+    told.cancels(laying);
+    told.canceled(laying);
+    told.task(3);
+    told.acted(apply);
+    told.task(5);
+    told.schedule("3", Activities::verify);
+    told.replays().await;
+}
