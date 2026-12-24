@@ -331,8 +331,10 @@ of its kind starts 1 second behind that end, and 2 seconds behind the second suc
 values, at a timer the record names, `attempt` in its `open`; an attempt that ended `unknown` is
 followed at once, and so is the read behind a failed application. A read that states no finding
 ends `failed`, so the wait stands between such reads: behind a completed application an update
-over a target that shows a change up to about 3 seconds late completes on a later read, and fails
-at `verification` with `effect` `unread` only once its reads are spent. Inside its
+over a target that shows a change up to about 3 seconds late completes on a later read where the
+request's deadline leaves time for it, and fails
+at `verification` with `effect` `unread` where its reads are spent or that deadline comes first
+with no read open. Inside its
 attempt, a making of the attempt's directory or files that the file system refuses for a while,
 as a directory under `runs` that takes no name, or a start that the system refuses for want of a
 resource, is made again 1 second later, a working value, while the attempt's allowance stands,
@@ -395,7 +397,10 @@ session of its own, since the worker's signal follows the command's end at once.
 shell started with `setsid` and `&` is still a member of the group until its own call; `nohup`, a
 subshell and `disown` leave the group at no time. Such a process closes the lock's descriptor and
 closes or redirects the command's output, or the lock stays held and the attempt's log open until
-it ends.
+it ends. It does both ahead of its word, and it closes its own copy of the descriptor and does not
+unlock the file, since an unlock would free the lock that the command still holds. The lock is the
+applier's own over its target, where the process inherited one, such as the example's
+`dashboard.lock` ("Two updates of one dashboard").
 Where the host refuses the worker's signal to the group, as a sandbox or a service's policy can,
 the attempt does not pass: at the limit the worker's wait need not end, and where the
 script then ends, the attempt ends `unknown` as one the runner lost, not as one stopped, while a
@@ -501,11 +506,13 @@ of that id would else have an owner answer for another change, and, as for `assi
 case; the contract's part 2 says which spellings that check does not tell. A more distant directory
 named `holds` does not itself cause refusal; if it is a runtime hold tree, a deeper result's
 directory can block another result's hold. Of two requests that pass these
-looks at one moment the link decides: the other's laying, application and reply end at once, its
-update fails, and its `request` says that the update ended with no result and who holds the path,
-read from the hold's file where it still stands. An install takes no hold, so an update that another's hold
-excludes can still install a version at the target, by the handoff at the duty's deadline or by a
-transfer, ahead of the laying that ends it; it lays, applies and writes nothing at the path.
+looks at one moment the link decides: the other's laying, application and reply each end at once
+where they meet its hold. Where that hold stands to the other's reply, its update fails, and its
+`request` says that the update ended with no result and who holds the path, read from the hold's
+file where it still stands. An install takes no hold, whatever raised its version, so an update
+that another's hold excludes can still install a version at the target, as by the handoff at the
+duty's deadline or by a transfer, ahead of the laying that then meets the hold. While that hold
+stands such an update lays, applies and writes nothing at the path.
 Losing a take does not bar a later activity of the same request
 from taking the path once the winner has replied and its result has been moved.
 
@@ -582,10 +589,12 @@ The record's timers are relative: the server counts
 each from the completion of the
 task that starts it, as it counts an activity's timeout, so a timer carries the same lag as an
 attempt's bound above, and a task that completes late can put the duty's wake behind the
-request's deadline, which then closes the assignment with no turn of the successor. A timer can
-also fire up to one second behind its due moment where an earlier timer of the same update ended
-inside that time ahead of it, so where a deadline stands inside that second, a read that was due
-ahead of it can be left unmade and the reads can come to one fewer. That second is the default of
+request's deadline, which then closes the assignment with no turn of the successor. The server can
+also set a timer's task up to one second behind its due moment where it makes that task less than
+a second ahead of it: at the end of an earlier timer of the same update, or at the timer's own
+start where less is left. The time to process and deliver the task comes on top, with no bound
+here. So where a deadline stands inside that time, a read or an application that was due ahead of
+it can be left unmade, and the reads, or the applications, can come to one fewer. That second is the default of
 the server's dynamic configuration key `history.timerProcessorMaxTimeShift`, which an adopter can
 set; the runtime relies on no value of it, and the local stack does not set it. An attempt
 blocked in a file call that never returns keeps its slot of the worker's 100, and a worker whose
@@ -1107,8 +1116,9 @@ directory that differs from the result's by case alone, whether or not that dire
 The entry is told by its directory, as the `record`
 process reads the result's path, and by its name: the same bytes; in a directory set to fold
 case, the result's name lowercased alike; or a name at which a result that stands is found, no
-link followed, as one file of one link, which tells a published result and no pending one. Not
-refused: a name that the file system's folding joins to a pending result's and lowercasing does
+link followed, as one file of one link, which tells a published result and no pending one, nor a
+published one that a staging file left behind still links. Not
+refused: a name that the file system's folding joins to such a result's and lowercasing does
 not, such as another normal form of a letter, and the entry the worker writes where its process
 reads that path to another directory, as through a per-process link. Part 11 of
 [the contract's document](docs/contract/v0.md) states the read-out in a table for the object and
