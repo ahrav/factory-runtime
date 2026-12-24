@@ -18,24 +18,30 @@ impl TempDir {
     pub fn new() -> Self {
         let base =
             std::path::absolute(std::env::temp_dir()).expect("an absolute temporary directory");
+        // Cargo's directory is made ahead of the candidates, so its failure is no taken name.
+        let twins = Path::new(env!("CARGO_TARGET_TMPDIR"));
+        fs::create_dir_all(twins).expect("Cargo's directory for a test's files");
         loop {
             let name = format!(
                 "factory-runtime-test-{}-{}",
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
             );
-            let path = base.join(&name);
+            let (path, twin) = (base.join(&name), twins.join(&name));
             // The twin's top is made here alone, so one that an earlier process of this id left,
-            // with what it holds, is passed over with its name.
-            let twin = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
-            let made = fs::create_dir(&path).and_then(|()| {
-                fs::create_dir_all(twin.parent().expect("Cargo's directory"))?;
-                fs::create_dir(&twin).inspect_err(|_| drop(fs::remove_dir(&path)))
+            // with what it holds, is passed over with its name. Where both stand in one
+            // directory the twin is the directory itself, and stands as made.
+            let made = fs::create_dir(&path).and_then(|()| match fs::create_dir(&twin) {
+                Err(error) if path.canonicalize().ok() != twin.canonicalize().ok() => {
+                    let _ = fs::remove_dir(&path);
+                    Err(error)
+                }
+                _ => Ok(()),
             });
             match made {
                 Ok(()) => return TempDir(path),
                 Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
-                Err(error) => panic!("create {}: {error}", path.display()),
+                Err(error) => panic!("create {} with its twin: {error}", path.display()),
             }
         }
     }

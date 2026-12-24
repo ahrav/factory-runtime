@@ -1941,8 +1941,11 @@ fn a_twin_that_an_earlier_test_process_left_is_no_later_temp_dir_s() {
     let (stem, number) = name.rsplit_once('-').expect("a number at the name's end");
     let number: u64 = number.parse().expect("a number");
     let twins = Path::new(env!("CARGO_TARGET_TMPDIR"));
-    let next = (1..=4).map(|n| twins.join(format!("{stem}-{}", number + n)));
-    let laid: Vec<PathBuf> = next.filter(|twin| fs::create_dir(twin).is_ok()).collect();
+    let next = (1..).map(|n| twins.join(format!("{stem}-{}", number + n)));
+    let laid: Vec<PathBuf> = next
+        .filter(|twin| fs::create_dir(twin).is_ok())
+        .take(4)
+        .collect();
     for twin in &laid {
         fs::write(twin.join("left"), "an earlier process's").expect("a file in the twin");
     }
@@ -1954,10 +1957,23 @@ fn a_twin_that_an_earlier_test_process_left_is_no_later_temp_dir_s() {
     for twin in &laid {
         let _ = fs::remove_dir_all(twin);
     }
-    assert!(
-        !laid.is_empty() && !taken && stand,
-        "taken: {taken}, all stand: {stand}"
+    assert!(!taken && stand, "taken: {taken}, all stand: {stand}");
+}
+
+/// Where the system's temporary directory is Cargo's directory for a test's files, a `TempDir`'s
+/// twin is the directory itself. The case above, run there, ends at 0 inside 30 seconds. Rejects
+/// a `TempDir` that passes over each name whose twin stands, its own directory's among them.
+#[test]
+fn a_temp_dir_whose_twin_is_the_directory_itself_is_made() {
+    let name = "a_twin_that_an_earlier_test_process_left_is_no_later_temp_dir_s";
+    let mut case = Command::new(std::env::current_exe().expect("the test binary's path"));
+    case.args(["--exact", name]).stdout(Stdio::null());
+    let case = case.env("TMPDIR", env!("CARGO_TARGET_TMPDIR")).spawn();
+    let status = ends_within(
+        &mut case.expect("the test binary runs"),
+        Duration::from_secs(30),
     );
+    assert!(status.is_some_and(|status| status.success()), "{status:?}");
 }
 
 /// Asserts that a run of `case` ended at `status` with its last line of the command ending on
