@@ -1014,6 +1014,55 @@ fn the_runtimes_directories_are_compared_as_the_paths_resolve() {
         folded.check_paths().is_ok(),
         "out/runs/../board names out/board"
     );
+    // `again` names `out`; behind a `..` through a name that does not stand it stays as written, so
+    // the paths differ and the directory's identity alone tells the two as one.
+    std::os::unix::fs::symlink("out", dir.path().join("again")).expect("link out");
+    let again = |to: &str| {
+        read(&edited(
+            REQUEST,
+            r#""board""#,
+            &format!("\"gone/../again/{to}\""),
+        ))
+    };
+    let inside = again("runs/x")
+        .check_paths()
+        .expect_err("runs through again");
+    // The line names the tree as the result's directory spells it, `out/runs`, and not as the
+    // target does, `again/runs`.
+    let above = dir.path().canonicalize().expect("resolve the directory");
+    let line = format!(
+        "field `target`: expected a path outside {} in any letter case",
+        above.join("out/runs").display()
+    );
+    assert_eq!(inside.to_string(), line);
+    assert_refused(inside, "target", "again/runs");
+    assert!(
+        again("board").check_paths().is_ok(),
+        "out/board through again"
+    );
+    let out = dir.path().join("gone/../again/runs/record.json");
+    assert!(again("board").in_trees(&out).expect("told"), "an output");
+    // `self` and `runs/back` name `out` from inside it, so three directories above
+    // `again/self/runs/back/x` are `out`: the nearest and the farthest with no tree behind them,
+    // the middle one with `runs`. A tree found from any of them is the answer. Rejects a judgment
+    // that tries the nearest of them alone, or the farthest.
+    std::os::unix::fs::symlink(".", dir.path().join("out/self")).expect("link out to itself");
+    std::os::unix::fs::symlink("..", dir.path().join("out/runs/back")).expect("link runs back");
+    let among = again("self/runs/back/x")
+        .check_paths()
+        .expect_err("runs behind the middle one");
+    assert_refused(among, "target", "again/self/runs/back");
+    // With a name behind the part that stands, as in `out/new`, `again` is still told by its
+    // identity and `new` by its bytes. Rejects an identity that is asked only where the whole of
+    // the result's directory stands.
+    let pending = edited(REQUEST, r#""out/result.json""#, r#""out/new/result.json""#);
+    let behind = read(&edited(
+        &pending,
+        r#""board""#,
+        r#""gone/../again/new/runs/x""#,
+    ));
+    let behind = behind.check_paths().expect_err("runs behind a name");
+    assert_refused(behind, "target", "again/new/runs");
     fs::remove_dir_all(dir.path().join("out/runs")).expect("remove the runs tree");
     fs::create_dir(dir.path().join("elsewhere")).expect("lay another directory");
     std::os::unix::fs::symlink(dir.path().join("elsewhere"), dir.path().join("out/runs"))
@@ -1280,8 +1329,10 @@ fn an_output_through_a_link_into_runs_that_does_not_resolve_yet_is_not_told_outs
 /// `out/runs-notes`, a standing directory beside the result whose name begins as `runs` does,
 /// holds no tree: an output there is told outside, `Ok(false)`, and the same file name under
 /// `out/runs`, which does not stand, inside, as is one under `out/holds`, which does not stand
-/// either. Rejects a comparison of the paths as text, by which `out/runs-notes/record.json`
-/// begins with `out/runs` (the later round's C12), and one that leaves `holds` out of the trees.
+/// either. A tree's name in another ASCII letter case, `out/RUNS` and `out/Holds`, holds the tree
+/// too, as the check of a request's `target` has it. Rejects a comparison of the paths as text, by
+/// which `out/runs-notes/record.json` begins with `out/runs` (the later round's C12), one that
+/// leaves `holds` out of the trees, and a second comparison kept for an output (issue #271).
 #[test]
 fn an_output_in_a_directory_named_as_a_tree_begins_is_outside_and_in_the_tree_inside() {
     let dir = TempDir::new();
@@ -1291,6 +1342,8 @@ fn an_output_in_a_directory_named_as_a_tree_begins_is_outside_and_in_the_tree_in
     assert!(!told("out/runs-notes/record.json"), "runs-notes is a tree");
     assert!(told("out/runs/record.json"), "runs is no tree");
     assert!(told("out/holds/record.json"), "holds is no tree");
+    assert!(told("out/RUNS/record.json"), "RUNS is no tree");
+    assert!(told("out/Holds/record.json"), "Holds is no tree");
 }
 
 /// `Request::one_name` with the directory's rule given as a value: `Record.json` is the result
@@ -2892,6 +2945,33 @@ fn a_holders_file_at_the_bound_reads_and_one_a_byte_above_it_is_refused() {
         error.to_string(),
         "field `text`: expected at most 1048576 bytes, found more"
     );
+}
+
+/// A named pipe with no writer at the holders file's path is refused with the path named, inside
+/// the 10 seconds that the case waits, and a link to a holders file reads as the file does. Rejects
+/// an open that waits for a writer, under which the worker never starts, and one that follows no
+/// link (pull request 48, the third round's C59).
+#[test]
+fn a_holders_path_with_a_pipe_is_refused_at_once_and_a_link_to_a_file_reads() {
+    let dir = TempDir::new();
+    let [pipe, link] = ["pipe.json", "link.json"].map(|name| dir.path().join(name));
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.expect("run mkfifo").success());
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let asked = pipe.clone();
+    std::thread::spawn(move || sender.send(Holders::read(&asked)));
+    let told = receiver.recv_timeout(std::time::Duration::from_secs(10));
+    let error = told
+        .expect("the reader waits for no writer")
+        .expect_err("a pipe");
+    let line = format!(
+        "{}: expected a regular file, or a link to one",
+        pipe.display()
+    );
+    assert_eq!(error.to_string(), line);
+    std::os::unix::fs::symlink(dir.write("holders.json", HOLDERS), &link).expect("link the file");
+    let holders = Holders::read(&link).expect("a link to a holders file reads");
+    assert!(holders.holding("reports", "weekly-board").is_some());
 }
 
 /// A key of a limits' file with its limits.
