@@ -532,6 +532,45 @@ async fn an_ask_that_could_not_be_laid_does_not_follow_its_retirement() {
     }
 }
 
+/// An ask whose name another file holds. `leads/1/ask.md` stands with other bytes ahead of the
+/// fifth duty's tell, so the ask's laying ends for good at its first try and is tried no more: the
+/// worker says why, the lead stays `asked`, the read-out names no laying open and no instruction
+/// as laid, and the file is as it stood. Rejects a driver that hands each ended laying to the
+/// record as laid, whose read-out shows an ask that no adapter can read, and a laying that
+/// replaces the file.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn an_ask_whose_name_another_file_holds_is_not_read_as_laid() {
+    let mut case = Case::allocating("ask-held").await;
+    let until = Instant::now() + BOUND;
+    case.dir.write("limits.json", LIMITS);
+    fs::create_dir_all(case.path("for-leads/leads/1")).expect("make the lead's directory");
+    case.dir.write("for-leads/leads/1/ask.md", "another text\n");
+    case.start_worker();
+    let changed = case.allocated("change", "limits.json", 0, until).await;
+    assert_eq!(changed, (0, "allocation: version 1\n".into()));
+    for (number, holder) in [(1, "ada"), (2, "ada"), (3, "kai"), (4, "kai"), (5, "ada")] {
+        case.tell(number, holder, 1, 3600, until).await;
+    }
+    let ended = EventType::ActivityTaskFailed;
+    case.reached(ALLOCATION_ID, ended, 1, until).await;
+    let asked = named(&[("ada", "serving"), ("kai", "serving"), ("1", "asked")]);
+    let given_up = |out: &Value| leads(out) == asked && opened(out, "lay").is_empty();
+    let (text, out) = case.read_until(until, given_up).await;
+    assert_eq!(out.get("instructions"), None, "{text}");
+    let stood = fs::read_to_string(case.path("for-leads/leads/1/ask.md")).expect("read the file");
+    assert_eq!(stood, "another text\n");
+    let events = within(until, case.history(ALLOCATION_ID)).await;
+    assert_eq!(count(&events, EventType::ActivityTaskScheduled), 1);
+    while !case
+        .log("worker")
+        .contains("a lead's instruction was not laid at attempt 1: ")
+    {
+        assert!(Instant::now() < until, "the worker said nothing in time");
+        tokio::time::sleep(POLL).await;
+    }
+}
+
 /// Two runs that start from a carried record with a move open, as one behind a turn does. The first
 /// task of one brings a change that takes the key's limits away: the move stays unsettled in the
 /// read-out and is not sent. The other's brings nothing, and stands behind the deadline of each
