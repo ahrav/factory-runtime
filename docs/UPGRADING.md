@@ -336,9 +336,14 @@ From the present build to the next one:
    contract does not hold that name (part 7), so it is read anew at each release. The list of
    executions lags behind a start, so an empty one alone does not show that none is open: each
    client names the ids it sent, a start with no answer among them, and the factory reads each by
-   its id as closed. The read that tells that no worker polls is the engine's list of the queue's
-   pollers over every part of the queue, as the engine's own command-line tool reads it: the factory
-   waits until that list is empty, or finds each entry's process among those it stopped. The server
+   its id as closed. The move waits for the end of every worker of the present build, seen at its
+   process, with its restart held, and waits on where the factory cannot tell the end of one. The
+   engine's list of the queue's pollers finds a worker that the factory did not count. It is read
+   over every part of the queue, as the engine's own command-line tool reads it: the factory
+   waits until that list is empty, or finds each entry's process among those it stopped. It is a
+   cross-check and no proof of the stop: the engine drops an entry by its age, and a process id with
+   a host name can come twice, as behind a restart in a container that keeps its host name. Where
+   the two can repeat, the factory waits until the list is empty. The server
    lists each poller by its process id and host with the time of its last poll, which tells no
    stopped worker from an idle one whose poll stands. It keeps one such list for each part of the
    queue and each of its two types of task, workflow tasks and activities. Where it holds the key of
