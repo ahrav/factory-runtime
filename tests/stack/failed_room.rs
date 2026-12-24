@@ -589,8 +589,9 @@ async fn a_worker_whose_polls_for_activities_are_refused_serves_on_and_runs_what
 }
 
 /// A room that fails while the polls for activities are refused ends the process with the room's
-/// line. The worker reaches the server by a relay, which refuses each call of the activities'
-/// connection; once it has refused a poll for activities, a query of a workflow that no worker
+/// line. The worker reaches the server by a relay; once it has laid an instruction, so that its
+/// worker of the activities serves, the relay refuses each call of the activities' connection,
+/// and once it has refused a poll for activities, a query of a workflow that no worker
 /// holds fails a room's run, which stops the other rooms and the activities' worker. The run of
 /// the activities ends by the error of its first refused poll that the client library hands on,
 /// 70 seconds behind that poll's first refusal at the latest, and the process ends at status 1
@@ -605,11 +606,10 @@ async fn a_room_that_fails_while_the_polls_for_activities_are_refused_ends_with_
     let read = unheld(&case, TASK_QUEUE).await;
     let (address, cut, _, polls) = relay();
     let mut worker = relayed(&case, "worker", address);
-    let until = Instant::now() + Duration::from_secs(20);
-    while !case.log("worker").contains("the worker serves") {
-        assert!(Instant::now() < until, "no worker in time");
-        tokio::time::sleep(POLL).await;
-    }
+    let (_request, started, _) = case.request();
+    let until = started + Duration::from_secs(60);
+    case.wait_for(&format!("assignments/ada/{id}.md"), until)
+        .await;
     cut();
     while polls.lock().expect("the refused polls").is_empty() {
         assert!(Instant::now() < until, "the relay refused no poll in time");
