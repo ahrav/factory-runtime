@@ -131,6 +131,9 @@ Each pass removes the releases that nothing needs. A release stays while one of 
 - a process of the login refers to its path, by its program, an open file, its words or its environment;
 - it became unneeded less than seven days ago, or is one of the last two that did.
 
+A pass that ends inside the copy of a release leaves that copy unfinished beside the releases. It is no
+release: no record names it and no start takes it. The cleanup removes it once it is a day old.
+
 Each join has a store of its own. Where a record of one does not read, the cleanup removes nothing there
 and says which.
 
