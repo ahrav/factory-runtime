@@ -1026,6 +1026,14 @@ fn the_runtimes_directories_are_compared_as_the_paths_resolve() {
     let inside = again("runs/x")
         .check_paths()
         .expect_err("runs through again");
+    // The line names the tree as the result's directory spells it, `out/runs`, and not as the
+    // target does, `again/runs`.
+    let above = dir.path().canonicalize().expect("resolve the directory");
+    let line = format!(
+        "field `target`: expected a path outside {} in any letter case",
+        above.join("out/runs").display()
+    );
+    assert_eq!(inside.to_string(), line);
     assert_refused(inside, "target", "again/runs");
     assert!(
         again("board").check_paths().is_ok(),
@@ -1033,6 +1041,16 @@ fn the_runtimes_directories_are_compared_as_the_paths_resolve() {
     );
     let out = dir.path().join("gone/../again/runs/record.json");
     assert!(again("board").in_trees(&out).expect("told"), "an output");
+    // `self` and `runs/back` name `out` from inside it, so three directories above
+    // `again/self/runs/back/x` are `out`: the nearest and the farthest with no tree behind them,
+    // the middle one with `runs`. A tree found from any of them is the answer. Rejects a judgment
+    // that tries the nearest of them alone, or the farthest.
+    std::os::unix::fs::symlink(".", dir.path().join("out/self")).expect("link out to itself");
+    std::os::unix::fs::symlink("..", dir.path().join("out/runs/back")).expect("link runs back");
+    let among = again("self/runs/back/x")
+        .check_paths()
+        .expect_err("runs behind the middle one");
+    assert_refused(among, "target", "again/self/runs/back");
     fs::remove_dir_all(dir.path().join("out/runs")).expect("remove the runs tree");
     fs::create_dir(dir.path().join("elsewhere")).expect("lay another directory");
     std::os::unix::fs::symlink(dir.path().join("elsewhere"), dir.path().join("out/runs"))

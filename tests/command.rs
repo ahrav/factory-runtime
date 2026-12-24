@@ -133,14 +133,19 @@ fn request_refuses_a_result_named_as_a_directory_of_the_runtime() {
     assert!(stderr.contains("field `result`"), "{stderr}");
 }
 
+/// The shipped request with the result `out/result.json` and `target`, laid in `dir`.
+fn lay_with_target(dir: &TempDir, target: &str) -> std::path::PathBuf {
+    let text = fs::read_to_string(example("request.json")).expect("read the shipped request");
+    let text = text.replacen(r#""result.json""#, r#""out/result.json""#, 1);
+    let text = text.replacen(r#""dashboard""#, &format!("\"{target}\""), 1);
+    dir.write("request.json", &text)
+}
+
 /// The request with the result `out/result.json` and `target`, in `dir`: it is refused by
 /// `check_paths`, and `request` ends at status 3 with the one line that names the tree as the
 /// result's directory spells it, with no server named to start an update at.
 fn assert_refused_in_a_tree(dir: &TempDir, target: &str, tree: &str) {
-    let text = fs::read_to_string(example("request.json")).expect("read the shipped request");
-    let text = text.replacen(r#""result.json""#, r#""out/result.json""#, 1);
-    let text = text.replacen(r#""dashboard""#, &format!("\"{target}\""), 1);
-    let file = dir.write("request.json", &text);
+    let file = lay_with_target(dir, target);
     let refused = Request::read(&file).expect("it reads").check_paths();
     let refused = refused.expect_err(target);
     assert_eq!(refused.field(), Some("target"), "{target}: {refused}");
@@ -198,6 +203,34 @@ fn request_refuses_a_target_in_a_folded_spelling_of_the_results_directory() {
     );
     let taken = Request::read(&file).expect("it reads").check_paths();
     assert!(taken.is_ok(), "OUT/board: {taken:?}");
+}
+
+/// While the result's directory `out` does not stand, a `target` in a tree under `OUT` is held by
+/// the rule of the directory above, the host's own, as this case reads it here. Where that
+/// directory does not tell its rule, or folds case, `OUT` is not told apart from `out`: the request
+/// is refused at `check_paths` and at `request`, and an output there lies in the tree. Where it
+/// tells that it does not fold, by the attribute read clear on ext4, F2FS, tmpfs or Btrfs, `OUT` is
+/// another directory, and the request is taken and the output is in no tree. Rejects a check that
+/// reads no rule of the host: one that never folds, where the rule is not told, and one that always
+/// folds, where it is told (issue #271).
+#[test]
+fn request_holds_a_spelling_of_a_results_directory_that_does_not_stand_by_the_hosts_rule() {
+    let dir = TempDir::new();
+    let open = fs::File::open(dir.path()).expect("open the directory");
+    let held_by = rustix::fs::fstatfs(&open).expect("read the file system's type");
+    // The type numbers of the four in `linux/magic.h`, and `FS_CASEFOLD_FL`.
+    let four = [0xef53, 0xf2f5_2010, 0x0102_1994, 0x9123_683e].contains(&held_by.f_type);
+    let clear = ioctl_getflags(&open).is_ok_and(|at| at.bits() & 0x4000_0000 == 0);
+    let out = dir.path().join("OUT/runs/record.json");
+    if four && clear {
+        let taken = Request::read(&lay_with_target(&dir, "OUT/runs/x")).expect("it reads");
+        assert!(taken.check_paths().is_ok(), "OUT is another than out here");
+        let inside = taken.in_trees(&out);
+        return assert!(!matches!(inside, Ok(true)), "an output: {inside:?}");
+    }
+    assert_refused_in_a_tree(&dir, "OUT/runs/x", "runs");
+    let refused = Request::read(&dir.path().join("request.json")).expect("it reads");
+    assert!(refused.in_trees(&out).expect("told"), "an output");
 }
 
 /// A `result` that names no file is refused by the writer's staging prefix in its text, and by

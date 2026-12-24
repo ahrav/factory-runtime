@@ -759,7 +759,7 @@ mod tests {
     use crate::update::child;
     use std::fs;
     use std::io::{Error, ErrorKind};
-    use std::os::unix::fs::{symlink, PermissionsExt};
+    use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
     use std::path::{Path, PathBuf};
 
     /// The request `stdin` in a child's directory `dir`, its standard input too, at mode 644 with
@@ -776,10 +776,18 @@ mod tests {
     /// spelling of `out`, or of the two names of `a/b`, in other letter case is the result's
     /// directory where that rule folds and where it is an error, and another where it does not; a
     /// name that differs by more than case is another, and the same bytes are the same, under each.
+    /// A name whose letter lies outside ASCII, `CAFÉ` for `café`, is told as `str::to_lowercase`
+    /// joins the two, and a tree's name behind another name beside the result, `out/notes/runs`,
+    /// is no tree.
     /// Once `out` and `OUT` stand as two directories no rule is read, and the identity tells them
-    /// apart; that part is passed over where the file system keeps one entry for both. Rejects an
+    /// apart; that part is passed over where the file system keeps one entry for both. With `out`
+    /// standing, `gone`, which does not stand, has no identity and is no match, and `/sys`, which
+    /// shares its inode number with `/proc` on another device, is not `/proc`; that part is passed
+    /// over where the two do not read so. Rejects an
     /// error read as a rule that does not fold, a rule that is not read, the first name alone
-    /// compared, and directories that stand compared by a rule (issue #271).
+    /// compared, directories that stand compared by a rule, names folded in ASCII alone, every
+    /// later name held to the trees, a directory that cannot be looked at read as the result's, and
+    /// an identity without its device (issue #271).
     ///
     /// At the kernel's 4,095-byte pathname limit, `check_paths` identifies the result's directory by
     /// device and inode.
@@ -810,6 +818,8 @@ mod tests {
             ("out/result.json", "OUT/runs/x", [true, false, true]),
             ("out/result.json", "OUTER/runs/x", [false; 3]),
             ("out/result.json", "out/runs/x", [true; 3]),
+            ("out/result.json", "out/notes/runs/x", [false; 3]),
+            ("café/result.json", "CAFÉ/runs/x", [true, false, true]),
             ("a/b/result.json", "A/B/holds/y", [true, false, true]),
             ("a/b/result.json", "A/c/holds/y", [false; 3]),
         ];
@@ -823,7 +833,8 @@ mod tests {
         fs::create_dir(dir.join("out")).unwrap();
         let kept = fs::create_dir(dir.join("OUT"));
         let unread = |at: &Path| panic!("the rule of {} is read", at.display());
-        let stand = ["OUT/runs/x", "out/runs/x"].map(|at| refused("out/result.json", at, &unread));
+        let stand = ["out/runs/x", "gone/runs/x", "OUT/runs/x"]
+            .map(|at| refused("out/result.json", at, &unread));
         let name = "d".repeat(200);
         symlink(&name, dir.join("link")).unwrap();
         let first = dir.canonicalize().unwrap().join(&name);
@@ -842,14 +853,24 @@ mod tests {
         let moves = |up: &Path| fs::rename(up, dir.join("moved")).map(|()| false);
         let unseen = refused("up/out/result.json", "up/out/runs/x", &moves);
         let moved = dir.join("moved").is_dir();
+        // The roots of two file systems, one inode number on two devices as this case reads them.
+        let id = |dir: &str| fs::metadata(dir).map(|at| (at.dev(), at.ino()));
+        let twins = matches!((id("/proc"), id("/sys")), (Ok(a), Ok(b)) if a.0 != b.0 && a.1 == b.1);
+        let apart = !refused("/proc/result.json", "/sys/runs/x", &unread);
         fs::remove_dir_all(&dir).unwrap();
         assert_eq!((moved, unseen), (true, true));
         assert_eq!((deep.as_os_str().len(), long), (4095, [true, false]));
         assert_eq!(found, cases);
+        assert_eq!(stand[..2], [true, false]);
+        if twins {
+            assert!(apart, "/sys/runs/x beside /proc/result.json");
+        } else {
+            eprintln!("/proc and /sys share no inode number here, that part passed over");
+        }
         if let Err(e) = kept {
             return eprintln!("one entry for out and OUT here, that part passed over: {e}");
         }
-        assert_eq!(stand, [false, true]);
+        assert!(!stand[2], "OUT/runs/x beside out and OUT");
     }
 
     /// Where the folding rule of the result's directory cannot be read, a name that differs from a
