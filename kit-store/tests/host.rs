@@ -114,7 +114,9 @@ impl Host {
         let tree = self
             .dir
             .join(format!("tree-{}", NEXT.fetch_add(1, Ordering::Relaxed)));
-        script(&tree.join("bin/tool"), body);
+        // Equal trees of two tests would share a digest, and the cleanup spares by the digest.
+        let mark = self.dir.display();
+        script(&tree.join("bin/tool"), &format!("# {mark}\n{body}"));
         let words = [
             "ship",
             &self.path("channel.json"),
