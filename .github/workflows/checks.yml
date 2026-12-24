@@ -90,7 +90,8 @@ jobs:
 
   # The one name to look for: it passes only where every part passed.
   checks:
-    if: always()
+    # A cancelled run skips this job, and a skipped one is no pass.
+    if: ${{ !cancelled() }}
     needs: [lint, tests, walks, stack-arm64, stack-amd64]
     runs-on: ubuntu-24.04
     timeout-minutes: 5

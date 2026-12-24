@@ -23,10 +23,12 @@ number=${1:?usage: merge.sh NUMBER}
 # What keeps the commit $1 from being green, on one line, and nothing where it is green. Each answer
 # is a list of pages. The count that the host names tells whether all of it was read.
 red() {
-    local runs statuses said
-    runs=$(gh api --paginate --slurp "repos/$repo/commits/$1/check-runs?filter=all&per_page=100") &&
-        statuses=$(gh api --paginate --slurp "repos/$repo/commits/$1/status?per_page=100") &&
-        said=$(jq -rn --argjson runs "$runs" --argjson statuses "$statuses" '
+    local said
+    said=$(jq -rn --slurpfile runs <(gh api --paginate --slurp \
+        "repos/$repo/commits/$1/check-runs?filter=all&per_page=100") \
+        --slurpfile statuses <(gh api --paginate --slurp \
+            "repos/$repo/commits/$1/status?per_page=100") '
+        ($runs | first) as $runs | ($statuses | first) as $statuses |
         def whole(list): length > 0 and .[0].total_count == (map(list | length) | add);
         def failed: IN("failure", "timed_out", "startup_failure", "action_required");
         [$runs[].check_runs[]] as $all |
@@ -34,7 +36,7 @@ red() {
         if ($runs | whole(.check_runs)) and ($statuses | whole(.statuses)) | not
         then "the list of checks was not read whole" else empty end,
         ($all[] | select(.conclusion | failed) | "\(.name) ended with \(.conclusion)"),
-        ($last[] | select(.status != "completed") | "\(.name) is \(.status)"),
+        ($all[] | select(.status != "completed") | "\(.name) is \(.status)"),
         ($last[] | select(.status == "completed") |
             select(.conclusion | failed or IN("success", "neutral", "skipped") | not) |
             "\(.name) ended with \(.conclusion)"),
