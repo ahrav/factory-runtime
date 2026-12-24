@@ -1,6 +1,7 @@
 //! Support for the tests: temporary directories and the shipped example's files.
 #![allow(dead_code, reason = "each test crate uses a part of it")]
 
+use rustix::process::{kill_process, Pid, Signal};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -34,6 +35,20 @@ impl TempDir {
         &self.0
     }
 
+    /// The directory `name` for programs that a test lays and runs, made where it is missing. It
+    /// stands under Cargo's directory for a test's files and not in this one, since the system's
+    /// temporary directory can be on a mount that runs no file. It goes with this one.
+    pub fn programs(&self, name: &str) -> PathBuf {
+        let dir = self.of_cargo().join(name);
+        fs::create_dir_all(&dir).expect("create a directory of programs");
+        dir
+    }
+
+    fn of_cargo(&self) -> PathBuf {
+        let own = self.0.file_name().expect("a directory of its own");
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(own)
+    }
+
     /// Writes `text` to `name` in the directory and returns its path.
     pub fn write(&self, name: &str, text: &str) -> PathBuf {
         let path = self.0.join(name);
@@ -45,7 +60,24 @@ impl TempDir {
 impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
+        let _ = fs::remove_dir_all(self.of_cargo());
     }
+}
+
+/// When the process `pid` started, which a later process of its number does not share.
+pub fn start_of(pid: Pid) -> Option<String> {
+    let stat = fs::read_to_string(format!("/proc/{}/stat", pid.as_raw_nonzero())).ok()?;
+    let fields = stat.rsplit_once(')')?.1;
+    fields.split_whitespace().nth(19).map(str::to_owned)
+}
+
+/// Kills the process `pid` that started at `start`, or says that its number names it no longer.
+pub fn kill_started(pid: Pid, start: &str) -> rustix::io::Result<()> {
+    if start_of(pid).as_deref() == Some(start) {
+        return kill_process(pid, Signal::KILL);
+    }
+    println!("the number {pid:?} no longer names that process: nothing sent");
+    Ok(())
 }
 
 /// The tree under test: the package's directory as Cargo names it to the running test. Cargo

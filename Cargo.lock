@@ -406,6 +406,7 @@ dependencies = [
  "temporalio-common",
  "temporalio-macros",
  "temporalio-sdk",
+ "temporalio-sdk-core",
  "temporalio-workflow",
  "tokio",
 ]
