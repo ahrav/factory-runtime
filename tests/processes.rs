@@ -1109,6 +1109,28 @@ fn a_failed_look_at_the_stored_version_fails_with_nothing_written() {
     assert_eq!(stored(&dir, request.id()).as_deref(), Some("2\n"));
 }
 
+/// A verifier that cannot make its copy of the dashboard whole judges nothing: over a dashboard
+/// that holds the request's line, with a `cat` that writes none of it and fails, as over a full
+/// file system, it ends at that status with no evidence and leaves no copy. Rejects a verifier
+/// that goes on with a short copy, which states the change absent over a target that holds it
+/// (pull request 35, round 1 C51).
+#[test]
+fn a_copy_that_cannot_be_made_whole_fails_the_verifier_with_no_evidence() {
+    let (dir, request) = shipped_request();
+    apply(&dir, &request, "apply").expect("the applier passes");
+    let bin = stub(&dir, "cat", "#!/bin/sh\nexit 1\n");
+    let copies = dir.path().join("copies");
+    fs::create_dir(&copies).expect("create the copies' directory");
+    let failed = failure(run(
+        &script_with(&bin, &[("TMPDIR", &copies)], &example("verify.sh")),
+        &verifier_instruction(&request),
+        &dir.path().join("verify"),
+    ));
+    assert_eq!(failed.status.code(), Some(1));
+    assert!(!failed.evidence.exists());
+    assert_eq!(fs::read_dir(&copies).expect("list the copies").count(), 0);
+}
+
 /// A version that is no whole number admits nothing, as the applier's header states: an
 /// instruction whose version holds a letter, a sign or 19 digits ends at status 2 with no
 /// evidence, and over a stored version that is no whole number, as no run of the applier leaves
