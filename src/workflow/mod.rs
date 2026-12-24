@@ -1,4 +1,4 @@
-//! The dashboard update as one Temporal workflow: the assignment with its handoff, the
+//! The update of a target as one Temporal workflow: the assignment with its handoff, the
 //! application, the verification and the reply. The allocation of a namespace, the second
 //! workflow of the worker, stands in its own module.
 //!
@@ -70,12 +70,15 @@
 
 mod activities;
 mod allocation;
+mod deployment;
 mod room;
 
 pub use activities::Activities;
 pub use allocation::{
-    read_allocation, send_change, Allocation, Change, Standing, ALLOCATION_ID, ALLOCATION_QUEUE,
+    read_allocation, send_change, Allocation, Change, Standing, Unsent, ALLOCATION_ID,
+    ALLOCATION_QUEUE,
 };
+pub use deployment::{notify, DeploymentActivities, ReconcileDeployment, DEPLOYMENT_QUEUE};
 pub use room::{door, moves, room};
 
 use std::error::Error;
@@ -98,29 +101,32 @@ use temporalio_common::{HasWorkflowDefinition, RetryPolicy};
 use temporalio_macros::{workflow, workflow_methods};
 use temporalio_sdk::{
     ActivityCloseTimeouts, ActivityExecutionError, ActivityOptions, ApplicationFailure, RetryState,
-    SyncWorkflowContext, TimeoutType, TimerOptions, WaitConditionOptions,
+    SignalWorkflowOptions, SyncWorkflowContext, TimeoutType, TimerOptions, WaitConditionOptions,
     WorkflowCancellationToken, WorkflowContext, WorkflowContextView, WorkflowResult,
 };
 
-use crate::update::record::{self, Acted, Event, Laying, Open, Read, Reading, Record};
+use crate::update::record::{self, Acted, Event, Laying, Open, Read, Reading, Record, Summary};
 use crate::update::{Request, RequestFile, Stage};
 use activities::{Act, Assignment, Reply};
 
 /// The task queue on which the worker polls for the update's tasks and the commands start it.
-pub const TASK_QUEUE: &str = "factory-runtime-dashboard-update";
+pub const TASK_QUEUE: &str = "factory-runtime-target-update";
 
 /// The handle of an update that [`start`] started.
-pub type Started = WorkflowHandle<Client, <DashboardUpdate as HasWorkflowDefinition>::Run>;
+pub type Started = WorkflowHandle<Client, <TargetUpdate as HasWorkflowDefinition>::Run>;
 
 /// Starts the update of `request` on [`TASK_QUEUE`], under the request's id, refusing an id that
 /// ran before. It is the one start of an update: the binary's `request` and the workload of
-/// `./bench.sh` both call it, so the workload measures the start the runtime makes.
+/// `./bench.sh` both call it, so the workload measures the start the runtime makes. A start by
+/// another client of the server in another form of input, one that does not decode as a request's
+/// file, leaves an update whose first task fails and is tried again until a party, or a timeout
+/// that its start set, ends it there; the server authenticates no client.
 pub async fn start(client: &Client, request: Request) -> Result<Started, WorkflowStartError> {
     let options = WorkflowStartOptions::new(TASK_QUEUE, request.id())
         .id_reuse_policy(WorkflowIdReusePolicy::RejectDuplicate)
         .build();
     client
-        .start_workflow(DashboardUpdate::run, request.file().clone(), options)
+        .start_workflow(TargetUpdate::run, request.file().clone(), options)
         .await
 }
 
@@ -138,9 +144,9 @@ pub async fn answer(
         input["authority"] = n.into();
     }
     client
-        .get_workflow_handle::<DashboardUpdate>(id)
+        .get_workflow_handle::<TargetUpdate>(id)
         .signal(
-            DashboardUpdate::answer,
+            TargetUpdate::answer,
             json(&input),
             WorkflowSignalOptions::default(),
         )
@@ -216,15 +222,19 @@ pub fn capped(text: String) -> Result<String, String> {
     Ok(text)
 }
 
-/// One dashboard update. Its id is the request's.
+/// One update of a target. Its id is the request's.
 #[workflow]
-pub struct DashboardUpdate {
-    /// The update's record, or the reader's refusal of the workflow's input.
+pub struct TargetUpdate {
+    /// The update's record, or the refusal of the workflow's input: the reader's, the id's or the
+    /// acceptance's.
     record: Result<Record, String>,
     /// The record as the acceptance left it, until the first task's driver starts what it
     /// names at that task's time: the actions the acceptance opens start in the first task also
     /// where a message of that task moves the record on.
     accepted: Option<Record>,
+    /// The summary the duty last told the allocation, whose `number` is the count of its tells;
+    /// none ahead of the first.
+    told: Option<Summary>,
 }
 
 /// The input of `transfer`: the name to hand the duty to, the version the caller expects, and
@@ -262,7 +272,7 @@ pub enum Transferred {
 type Pending<'a> = Pin<Box<dyn Future<Output = WorkflowResult<Event>> + 'a>>;
 
 #[workflow_methods]
-impl DashboardUpdate {
+impl TargetUpdate {
     /// Reads its input, the request's file, by the one reader in the workflow's first task, and
     /// accepts the request at the workflow's start time.
     #[init]
@@ -271,22 +281,23 @@ impl DashboardUpdate {
             _ if request.id() != ctx.workflow_id() => {
                 Err("field `id`: expected the id the update was started under".to_owned())
             }
-            Some(at) => Ok(Record::accept(request, at)),
+            Some(at) => Record::accept(request, at).map_err(|e| e.to_string()),
             None => Err("the engine recorded no start time for the update".to_owned()),
         };
         let record = Request::parse(file)
             .map_err(|e| e.to_string())
             .and_then(accepted);
-        DashboardUpdate {
+        TargetUpdate {
             accepted: record.as_ref().ok().cloned(),
             record,
+            told: None,
         }
     }
 
     /// Drives the record until it keeps nothing open: the reply is sent also where the request's
-    /// deadline passed. Where the reader refused the request's file, the workflow fails with the
-    /// reader's message before any activity starts, marked non-retryable: the refusal is the same
-    /// at every run.
+    /// deadline passed. Where the workflow's input was refused, by the reader, by the id's check or
+    /// by the acceptance, the workflow fails with that refusal before any activity starts, marked
+    /// non-retryable: the refusal is the same at every run.
     #[run]
     pub async fn run(ctx: &mut WorkflowContext<Self>) -> WorkflowResult<()> {
         let ctx = &*ctx;
@@ -330,6 +341,7 @@ impl DashboardUpdate {
             if let Some(error) = unreplied {
                 return Err(error);
             }
+            tell(ctx);
             let Some(named) = start_named(ctx, token, &mut started, &mut waiting, at) else {
                 return Ok(());
             };
@@ -343,9 +355,11 @@ impl DashboardUpdate {
     }
 
     /// Takes an answer in any form of payload and judges it at once: one JSON payload of an
-    /// object with a string `name` and, where given, a whole number `authority` answers in that
-    /// name, and any other input is an answer in nobody's name, which the record refuses. A
-    /// payload the SDK takes as a reference to external storage fails ahead of this handler.
+    /// object with a string `name` of at most 200 bytes and, where given, a whole number
+    /// `authority`, each given once,
+    /// answers in that name, and any other input is an answer in nobody's name, which the record
+    /// refuses. A payload the SDK takes as a reference to external storage fails ahead of this
+    /// handler.
     #[signal]
     pub fn answer(&mut self, ctx: &mut SyncWorkflowContext<Self>, input: RawValue) {
         let data = json_data(&input);
@@ -406,7 +420,7 @@ impl DashboardUpdate {
     }
 
     /// The record as it stands, read out whole; it reads the record alone and changes nothing.
-    /// Where the reader refused the request's file, it ends with the reader's message, and where
+    /// Where the workflow's input was refused, it ends with that refusal, and where
     /// [`capped`] refuses the read-out, with that refusal: the query's failure, not the task's,
     /// though on an open task its bytes travel in that task's completion, as an answer's do.
     #[query]
@@ -432,7 +446,7 @@ impl DashboardUpdate {
 }
 
 /// The workflow's time at the task in progress.
-fn now(ctx: &WorkflowContext<DashboardUpdate>) -> WorkflowResult<SystemTime> {
+fn now(ctx: &WorkflowContext<TargetUpdate>) -> WorkflowResult<SystemTime> {
     ctx.workflow_time()
         .ok_or_else(|| ApplicationFailure::new("the engine gave the task no time").into())
 }
@@ -443,10 +457,39 @@ fn now(ctx: &WorkflowContext<DashboardUpdate>) -> WorkflowResult<SystemTime> {
 /// that drove that replay can still be answered from the same copy ahead of its eviction, and
 /// would get the placeholder's empty refusal and no replayed answer. What keeps the placeholder
 /// from every reader is that no input makes the transition function panic.
-fn update(ctx: &WorkflowContext<DashboardUpdate>, change: impl FnOnce(Record) -> Record) {
+fn update(ctx: &WorkflowContext<TargetUpdate>, change: impl FnOnce(Record) -> Record) {
     ctx.state_mut(|s| {
         s.record = std::mem::replace(&mut s.record, Err(String::new())).map(change);
     });
+}
+
+/// Tells the allocation of the namespace the duty's summary, where the request says that the duty
+/// tells and the summary is another than the one last told. The run loop calls it once a task,
+/// behind the task's messages and its own step, so one tell holds what a handler changed and what
+/// the step changed. A handler that changes the summary changes what the record names, which
+/// wakes the loop in the same task. The last tell is the closed record's, in the task that fixes
+/// the result: the reply is still open then, and a signal sent in the task that ends the
+/// workflow is lost.
+///
+/// The tell is a signal to the allocation's id with no run id, whose outcome nothing reads: with
+/// no allocation, or where the engine refuses the signal, the duty's history holds the failed
+/// signal and the duty goes on as it would. It takes a token of its own, since a cancel request
+/// would else drop every later tell.
+fn tell(ctx: &WorkflowContext<TargetUpdate>) {
+    let next = ctx.state(|s| {
+        let record = s.record.as_ref().ok()?;
+        let count = s.told.as_ref().map_or(0, |told| told.number);
+        let changed = record.request().tells() && s.told != Some(record.summary(count));
+        changed.then(|| record.summary(count + 1))
+    });
+    let Some(summary) = next else { return };
+    let input = json(&serde_json::to_value(&summary).expect("a summary encodes"));
+    ctx.state_mut(|s| s.told = Some(summary));
+    let options = SignalWorkflowOptions::builder()
+        .cancellation_token(WorkflowCancellationToken::new())
+        .build();
+    let allocation = ctx.external_workflow(ALLOCATION_ID, None);
+    drop(allocation.signal(Allocation::tell, input, options));
 }
 
 /// Starts what the record names and the driver has not started, in the order the record names
@@ -454,7 +497,7 @@ fn update(ctx: &WorkflowContext<DashboardUpdate>, change: impl FnOnce(Record) ->
 /// what the record names, or none where it keeps nothing open. Every timer it names is due
 /// behind `at`, since the task read the deadlines `at` reaches.
 fn start_named<'a>(
-    ctx: &'a WorkflowContext<DashboardUpdate>,
+    ctx: &'a WorkflowContext<TargetUpdate>,
     token: &WorkflowCancellationToken,
     started: &mut Vec<Open>,
     waiting: &mut Vec<(Open, Pending<'a>)>,
@@ -497,7 +540,7 @@ fn detached() -> WaitConditionOptions {
 /// deadlines. The wait on the record takes a token of its own, so a cancel request reaches the
 /// record as the cancelled activities' ends alone.
 async fn next_task(
-    ctx: &WorkflowContext<DashboardUpdate>,
+    ctx: &WorkflowContext<TargetUpdate>,
     waiting: &mut Vec<(Open, Pending<'_>)>,
     named: Vec<Open>,
 ) -> Vec<WorkflowResult<Event>> {
@@ -507,7 +550,7 @@ async fn next_task(
             _ => None,
         })
         .min();
-    let renamed = move |s: &DashboardUpdate| {
+    let renamed = move |s: &TargetUpdate| {
         let record = s.record.as_ref().ok();
         record.is_none_or(|record| record::open(record) != named)
     };
@@ -545,7 +588,7 @@ async fn next_task(
 /// at `at`, as a timeout of 0 would read as none: the timer of that bound, which the record names
 /// beside it, ends the stage or the holder's turn.
 fn begin<'a>(
-    ctx: &'a WorkflowContext<DashboardUpdate>,
+    ctx: &'a WorkflowContext<TargetUpdate>,
     token: &WorkflowCancellationToken,
     file: &RequestFile,
     action: &Open,

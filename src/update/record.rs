@@ -1,4 +1,4 @@
-//! The record of one dashboard update, and the two functions over it: [`transition`] gives the
+//! The record of one update of a target, and the two functions over it: [`transition`] gives the
 //! record behind one event at the task's time, and [`open`] names what a record keeps open.
 //! Neither reads a clock, a file or an engine: the task's time is an argument. [`task`] applies
 //! the events of one workflow task in their one written order, [`Record::read_out`] writes a
@@ -57,18 +57,16 @@
 //! where the engine's end of them came ahead of that task or in it, gives the reason, else the
 //! reason is that the deadline came ahead of its end.
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use serde::de::{self, DeserializeOwned};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use serde_json::value::RawValue;
 use serde_json::Value;
 
 pub(crate) use super::format::shown;
 use super::format::{
-    check_id, parse_rfc3339, refuse, rfc3339, Fields, FormatError, MOMENT_FORM, VERSION,
+    check_id, parse_rfc3339, refuse, rfc3339, Distinct, Fields, FormatError, MOMENT_FORM, VERSION,
 };
 use super::request::{APPLY, INSTALL, MAX_NAME_BYTES, VERIFY};
 use super::{Effect, Holding, Request, RequestFile, Stage, UpdateResult};
@@ -192,10 +190,11 @@ impl Deadline {
 /// What reaches a record: an answer, a transfer, or the end of something it keeps open.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
-    /// An answer in this name, naming this version where it names one; an answer that is no
-    /// message of the present form is in nobody's name.
+    /// An answer in this name, naming this version where it names one; or, for an answer in
+    /// nobody's name, the reason: it is no message of the present form, it repeats a field, or its
+    /// name is longer than a holder's may be.
     Answer {
-        name: Option<String>,
+        name: Result<String, String>,
         authority: Option<u64>,
     },
     /// A transfer of the duty to `to` that expects the version `expect`.
@@ -225,21 +224,41 @@ pub enum Event {
 impl Event {
     /// The answer that the JSON text `input` carries: an object with a string `name` and, where
     /// it holds one, a whole-number `authority` answers in that name. The two known fields alone
-    /// are read, so another field of any JSON value is passed over; any other input is an answer
-    /// in nobody's name.
+    /// are read, so another field of any JSON value is passed over, repeated or not; an object
+    /// that repeats a known one, one whose name holds more than `MAX_NAME_BYTES` bytes, which no
+    /// holder's does, and any other input, is an answer in nobody's name.
     pub fn answer_of(input: &[u8]) -> Event {
-        type Fields = BTreeMap<String, Box<RawValue>>;
-        let fields = serde_json::from_slice::<Fields>(input).unwrap_or_default();
-        let field = |key: &str| {
-            let raw = fields.get(key)?;
-            Some(serde_json::from_str::<serde_json::Value>(raw.get()).ok())
+        let read = || {
+            let form = || {
+                "the answer is no object with a string name and an optional whole-number authority"
+                    .to_owned()
+            };
+            let object = serde_json::from_slice::<Distinct>(input);
+            let Distinct { fields, repeated } = object.map_err(|_| form())?;
+            let twice = |field: &str| repeated.iter().any(|name| name == field);
+            if let Some(field) = ["name", "authority"].into_iter().find(|field| twice(field)) {
+                return Err(format!("the answer repeats its {field}"));
+            }
+            let field = |name: &str| fields.get(name).map(|raw| raw.get());
+            let name = field("name").and_then(|raw| serde_json::from_str::<String>(raw).ok());
+            let authority = field("authority").map(serde_json::from_str::<u64>);
+            let name = name.ok_or_else(form)?;
+            let authority = authority.transpose().map_err(|_| form())?;
+            match overlong(&name) {
+                Some(long) => Err(format!("the answer gives {long}")),
+                None => Ok((name, authority)),
+            }
         };
-        let authority = field("authority").map(|value| value.as_ref().and_then(|v| v.as_u64()));
-        let name = field("name").flatten();
-        let name = name.as_ref().and_then(|name| name.as_str());
-        let name = name.filter(|_| authority != Some(None)).map(str::to_owned);
-        let authority = authority.flatten().filter(|_| name.is_some());
-        Event::Answer { name, authority }
+        match read() {
+            Ok((name, authority)) => Event::Answer {
+                name: Ok(name),
+                authority,
+            },
+            Err(nobody) => Event::Answer {
+                name: Err(nobody),
+                authority: None,
+            },
+        }
     }
 
     /// The place of an event among the events of one workflow task, which [`task`] applies in
@@ -319,6 +338,7 @@ pub enum WorkState {
 /// tells. It encodes for the engine as one JSON object, with no file, no version and no engine
 /// name; a field that holds nothing is left out.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Summary {
     /// The request's id.
     pub request: String,
@@ -518,8 +538,8 @@ impl Laying {
     }
 }
 
-/// An answer the record read: its name and the version it named where it names them, when, and
-/// `counted`, or `refused` with the reason.
+/// An answer the record read: its name and the version it named where it is in a name and named
+/// one, when, and `counted`, or `refused` with the reason.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Answer {
@@ -628,8 +648,17 @@ pub struct Record {
 impl Record {
     /// The record of `request` as the acceptance leaves it at `accepted_at`: the owner of the
     /// request's pair holds the duty under the first version, with nothing laid; a request that
-    /// names no pair is unassigned until its address resolves.
-    pub fn accept(request: Request, accepted_at: SystemTime) -> Record {
+    /// names no pair is unassigned until its address resolves. It refuses by `deadline_seconds`
+    /// an acceptance whose request's deadline, with the longest of [`WAITS`] behind it, is no
+    /// moment that the system's time holds, so each deadline of a record and each due moment of a
+    /// next attempt is one.
+    pub fn accept(request: Request, accepted_at: SystemTime) -> Result<Record, FormatError> {
+        let longest = WAITS.into_iter().max().unwrap_or_default();
+        let last = Duration::from_secs(request.deadline_seconds()) + longest;
+        if accepted_at.checked_add(last).is_none() {
+            let problem = "expected a deadline that is a moment of the system's time";
+            return Err(refuse("deadline_seconds", problem));
+        }
         let pair = request.pair().cloned();
         let mut record = Record {
             holder: None,
@@ -653,7 +682,7 @@ impl Record {
         if let Some(pair) = pair {
             record.hold(pair, accepted_at);
         }
-        record
+        Ok(record)
     }
 
     /// Takes `holding` at `at` as the first version's holder and the successor: the request's
@@ -703,7 +732,9 @@ impl Record {
         self.result.as_ref()
     }
 
-    /// How the reply ended, once it did: whether the result is written.
+    /// How the reply ended, once it did: whether it succeeded. A reply that failed does
+    /// not say that no result stands: a try whose sync failed behind the result's link leaves the
+    /// whole file at its path.
     pub fn replied(&self) -> Option<bool> {
         self.replied
     }
@@ -786,7 +817,8 @@ impl Record {
     /// deadline to the successor, or, last, by the close with no holder, at moments that follow
     /// one another, with each later one's install's return between its step and the next; each
     /// instruction to a version its name held at its moment behind that return and to the
-    /// request's file for that name, as text; each counted answer to a version that stood at its
+    /// request's file for that name, as text; each answer's name to a holder's bound; each counted
+    /// answer to a version that stood at its
     /// moment behind that return, under the version it counts under, a later one under a later
     /// version; `state` to the close's version; the actions to those answers, to each other, one
     /// open at a time, to that line of versions, to their counts of attempts, to the installs'
@@ -822,7 +854,7 @@ impl Record {
         // at the acceptance, or, for a request that names none, what the resolution of its
         // address returned, at that moment, under the pair's rules. A transfer, the duty's
         // deadline or the close makes each later version, which takes the next number.
-        let mut record = Record::accept(request, accepted_at);
+        let mut record = Record::accept(request, accepted_at)?;
         let resolved = (record.request.pair(), versions.first(), successor);
         if let (None, Some(first), Some(successor)) = resolved {
             let (owner, at) = (first.holder.clone().unwrap_or_default(), first.at.0);
@@ -994,6 +1026,11 @@ impl Record {
             .iter()
             .filter_map(|item| item["kind"].as_str())
             .collect();
+        // The record keeps no answer in a longer name than a holder's may be.
+        let named = answers.iter().filter_map(|answer| answer.name.as_deref());
+        if let Some(long) = named.filter_map(overlong).next() {
+            return Err(refuse("answers", format!("an answer in {long}")));
+        }
         let counted: Vec<&Answer> = answers.iter().filter(|a| a.verdict == "counted").collect();
         // An answer counts in the name of a version that stood at its moment with its install
         // returned, none behind the request's deadline, naming that version, or none where it is
@@ -1863,7 +1900,7 @@ impl Record {
     /// It counts where D3 and D8 let it, and then makes the application due, which [`task`]
     /// opens in the driver's step behind the task's messages; any other answer is refused with
     /// its reason and changes nothing else.
-    fn judge(&mut self, name: Option<&str>, authority: Option<u64>, at: SystemTime) {
+    fn judge(&mut self, name: Result<&str, &str>, authority: Option<u64>, at: SystemTime) {
         let version = self.version();
         let first = |name: &str| {
             self.versions
@@ -1872,14 +1909,15 @@ impl Record {
         };
         let reason = match (&self.opened, self.holder.as_deref(), name, authority) {
             (None | Some(Opened::Closing(_)), ..) => Some("the duty is closed".to_owned()),
-            (_, _, None, _) => Some(
-                "the answer is no object with a string name and an optional whole-number authority"
-                    .to_owned(),
-            ),
+            (_, _, Err(nobody), _) => Some(nobody.to_owned()),
             (Some(Opened::Assignment { .. }), None, ..) => {
                 Some("the duty is unassigned".to_owned())
             }
-            (Some(Opened::Assignment { .. }), _, Some(_), _)
+            // Ahead of the install's reasons: no return of an install lets another's answer count.
+            (Some(Opened::Assignment { .. }), Some(holder), Ok(name), _) if name != holder => {
+                Some(format!("the duty is {holder}'s"))
+            }
+            (Some(Opened::Assignment { .. }), ..)
                 if self.next().is_some() && self.moving() && self.count("install") >= ATTEMPTS =>
             {
                 Some(format!(
@@ -1887,18 +1925,15 @@ impl Record {
                      request's deadline moves the duty on"
                 ))
             }
-            (Some(Opened::Assignment { .. }), _, Some(_), _) if self.moving() => Some(format!(
+            (Some(Opened::Assignment { .. }), ..) if self.moving() => Some(format!(
                 "the duty moves to version {version}, whose install has not returned"
             )),
-            (Some(Opened::Assignment { .. }), Some(holder), Some(name), _) if name != holder => {
-                Some(format!("the duty is {holder}'s"))
-            }
             (Some(Opened::Assignment { .. }), _, _, Some(named)) if named != version => {
                 Some(format!(
                     "the answer names version {named}, and the duty stands at version {version}"
                 ))
             }
-            (Some(Opened::Assignment { .. }), _, Some(name), None)
+            (Some(Opened::Assignment { .. }), _, Ok(name), None)
                 if first(name).is_some_and(|v| v.version != version) =>
             {
                 Some(format!(
@@ -1911,11 +1946,11 @@ impl Record {
         };
         if reason.is_none() {
             self.unname(at);
-            self.answered_by = name.map(str::to_owned);
+            self.answered_by = name.ok().map(str::to_owned);
             self.pass(Opened::Application, at);
         }
         self.answers.push(Answer {
-            name: name.map(str::to_owned),
+            name: name.ok().map(str::to_owned),
             version: authority,
             at: Moment(at),
             verdict: if reason.is_none() {
@@ -2228,38 +2263,44 @@ fn member(line: &str) -> Option<&str> {
     name.split_once('"').map(|(name, _)| name)
 }
 
-/// The refusal of `text`, which reads out as `out` once read in: the line of the first byte
-/// where the two differ, with the member of `text` that holds that line where one does. A
-/// difference at the end of either text, or ahead of the first member, names no member.
-fn differ(out: &str, text: &str) -> FormatError {
-    let first = out.bytes().zip(text.bytes()).position(|(a, b)| a != b);
-    let at = first.unwrap_or(out.len().min(text.len()));
+/// The first place where `text` differs from `other`: its line, and the member of `text` that
+/// holds that line where one does. A difference at the end of either text, or ahead of the first
+/// member, names no member.
+pub(crate) fn place<'a>(text: &'a str, other: &str) -> (usize, Option<&'a str>) {
+    let first = other.bytes().zip(text.bytes()).position(|(a, b)| a != b);
+    let at = first.unwrap_or(other.len().min(text.len()));
     let line = text.as_bytes()[..at]
         .iter()
         .filter(|b| **b == b'\n')
         .count()
         + 1;
     let named = text.lines().take(line).filter_map(member).last();
-    match named.filter(|_| first.is_some()) {
-        Some(name) => refuse(
+    (line, named.filter(|_| first.is_some()))
+}
+
+/// The refusal of `text`, which reads out as `out` once read in, by the [`place`] where they differ.
+fn differ(out: &str, text: &str) -> FormatError {
+    match place(text, out) {
+        (line, Some(name)) => refuse(
             name,
             format!("the record read in reads out otherwise at line {line}"),
         ),
-        None => FormatError::ReadOut { line },
+        (line, None) => FormatError::ReadOut { line },
     }
 }
 
 /// Why a transfer cannot give the duty to `to`, or none where it can: a name of more than
 /// `MAX_NAME_BYTES` bytes, which becomes a directory of its instruction's path, or no id.
 pub(crate) fn unnameable(to: &str) -> Option<String> {
-    if to.len() > MAX_NAME_BYTES {
-        let bytes = to.len();
-        Some(format!(
-            "a name of {bytes} bytes: expected at most {MAX_NAME_BYTES}"
-        ))
-    } else {
-        check_id("to", to).err().map(|refused| refused.to_string())
-    }
+    overlong(to).or_else(|| check_id("to", to).err().map(|refused| refused.to_string()))
+}
+
+/// Why `name` is longer than a holder's may be, or none where it is not: more than
+/// `MAX_NAME_BYTES` bytes, 200.
+pub fn overlong(name: &str) -> Option<String> {
+    let bytes = name.len();
+    (bytes > MAX_NAME_BYTES)
+        .then(|| format!("a name of {bytes} bytes: expected at most {MAX_NAME_BYTES}"))
 }
 
 /// The versions that stood at `at`: each one taken at or ahead of it whose next one, where it has
@@ -2331,7 +2372,8 @@ struct Opening {
 /// lists its instruction and changes no control. An answer is kept with its verdict; a refused
 /// one changes nothing else. A transfer that [`Record::refusal`] takes raises the version for its
 /// holder, and a refused one changes nothing. The resolution's return takes its holding under
-/// the first version, or fails the assignment where it found none. Any other event the record
+/// the first version, or fails the assignment where it found none; a pair that
+/// `Holding::check` refuses is a resolution that found none. Any other event the record
 /// does not wait for leaves it equal: the end of a laying of another name or version than the
 /// one to lay, or one laid while the duty moves, the end of an entry that is not open, a timer,
 /// a second reply's end.
@@ -2347,7 +2389,10 @@ pub fn transition(mut record: Record, event: &Event, at: SystemTime) -> Record {
     }
     let opened = record.opened.clone();
     match (opened, event) {
-        (_, Event::Answer { name, authority }) => record.judge(name.as_deref(), *authority, at),
+        (_, Event::Answer { name, authority }) => {
+            let name = name.as_deref().map_err(String::as_str);
+            record.judge(name, *authority, at)
+        }
         (_, Event::Transfer { to, expect }) => {
             let _ = record.transfer(to, *expect, at);
         }
@@ -2391,9 +2436,14 @@ pub fn transition(mut record: Record, event: &Event, at: SystemTime) -> Record {
             record.list(name, *version, ended.reason(), at);
         }
         (Some(Opened::Assignment { .. }), Event::Resolved(resolved)) if record.holder.is_none() => {
-            match resolved {
+            // The engine carried the pair, so the record holds it to the holders' check itself.
+            let checked = resolved.clone().and_then(|holding| {
+                let refused = |e| format!("the address's pair: {e}");
+                holding.check().map(|()| holding).map_err(refused)
+            });
+            match checked {
                 Ok(holding) => {
-                    record.hold(holding.clone(), at);
+                    record.hold(holding, at);
                     // The duty's deadline, which an unassigned duty leaves unread, is read now.
                     record.reckon(at);
                 }
@@ -2404,7 +2454,7 @@ pub fn transition(mut record: Record, event: &Event, at: SystemTime) -> Record {
                         file: None,
                         at: Moment(at),
                         outcome: "failed",
-                        reason: Some(cut(reason)),
+                        reason: Some(cut(&reason)),
                     });
                     record.fail(at);
                 }
@@ -2494,9 +2544,10 @@ pub fn open(record: &Record) -> Vec<Open> {
 
 /// Whether `record` stands at a safe pause (the parent's D4): it is not closing, what it keeps
 /// open names its deadlines' timers and the awaited answer and nothing else, no action reads
-/// `open`, and each action that reads `unknown` owes nothing by the writer's own test,
-/// `Record::owed`, by which a duty that ends over it does not close: a read behind it stated the
-/// change present or absent, and a later version's install fences it where it is an application.
+/// `open`, and, while the duty is open, each action that reads `unknown` owes nothing by the
+/// writer's own test, `Record::owed`, by which a duty that ends over it does not close: a read
+/// behind it stated the change present or absent, and a later version's install fences it where it
+/// is an application. A closed duty whose reply has ended owes nothing on an earlier attempt.
 /// A safe pause's timers are the request's deadline and the duty's deadline alone. The timer of
 /// a next attempt on the target is no deadline's: a record that keeps it open stands at no safe
 /// pause, and the refusal names that timer, the attempt's kind and its due moment (issue 135).
@@ -2506,7 +2557,8 @@ pub fn safe_pause(record: &Record) -> Result<(), String> {
     if let Some(Opened::Closing(stage)) = &record.opened {
         let stage = stage.name();
         return Err(format!(
-            "the duty closes at the {stage}: its close's read fixes the result"
+            "the duty closes at the {stage}: its close's read fixes the result, or its close's \
+             install ends without returning, which fixes `unread` with no read"
         ));
     }
     let open = open(record);
@@ -2524,10 +2576,15 @@ pub fn safe_pause(record: &Record) -> Result<(), String> {
             record.describe(item)
         ));
     }
-    let unsettled = |a: &&Action| a.outcome == "open" || record.owed(a);
+    let unsettled = |a: &&Action| a.outcome == "open" || record.opened.is_some() && record.owed(a);
     if let Some(action) = record.actions.iter().find(unsettled) {
         let (number, kind, outcome) = (action.number, action.kind, action.outcome);
-        return Err(format!("action {number} ({kind}) reads {outcome}"));
+        let owes = match kind {
+            _ if outcome == "open" => "",
+            "apply" if !record.fenced(action) => ": no later version's install fences it",
+            _ => ": no read behind it stated the change present or absent",
+        };
+        return Err(format!("action {number} ({kind}) reads {outcome}{owes}"));
     }
     Ok(())
 }
@@ -2545,7 +2602,18 @@ pub fn safe_pause(record: &Record) -> Result<(), String> {
 /// names, it opens the action that is due, so an entry stands only for an action the driver
 /// starts: a transfer or the duty's end in the task of an answer that made an application due
 /// finds no entry of it (panel finding C21).
+///
+/// The events reached the task from outside it: answers, transfers, and each end, once, of what
+/// the record named ahead of the task. An end that names an entry which an earlier event of the
+/// same batch opened is passed over, since nothing started that entry yet.
 pub fn task(record: Record, mut events: Vec<Event>, at: SystemTime) -> Record {
+    let entries = record.actions.len();
+    events.retain(|event| match event {
+        Event::Installed { number, .. }
+        | Event::Applied { number, .. }
+        | Event::Verified { number, .. } => *number <= entries,
+        _ => true,
+    });
     events.sort_by_key(Event::place);
     let mut record = (events.iter()).fold(record, |record, event| transition(record, event, at));
     record.reckon(at);

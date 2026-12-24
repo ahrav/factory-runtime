@@ -91,6 +91,8 @@ each command's status, 0; the last line of `./check.sh`; the counts, summed as u
 and, on this record's platform with its two compilers, the 64 hex digits that the last command
 prints with the sum under `Run`. On another platform, or with another `rustc` or `cc`, the sum
 may differ, and the statuses and the counts are what a reader compares.
+A run that ends above status 0 is read by the rule for a reader's run under "The records" of
+`docs/RELEASING.md` on `main`.
 
 ## What this record does not show
 

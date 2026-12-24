@@ -1,8 +1,9 @@
-//! The request file: one dashboard update, as the requester wrote it.
+//! The request file: one update of a target, as the requester wrote it.
 
-use super::format::{check_id, holds_string, refuse, Fields, FormatError};
+use super::format::{check_id, excerpt, holds_string, refuse, Fields, FormatError};
 use super::holders::Holding;
 use super::result::{holds_result, names_a_file, STAGING};
+use crate::checkpoint::lent;
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
@@ -26,6 +27,8 @@ pub(crate) const INSTALL: &str = "install";
 /// of 365 days each.
 pub(crate) const MAX_DEADLINE_SECONDS: u64 = 100 * 365 * 24 * 60 * 60;
 pub(crate) const MAX_NAME_BYTES: usize = 200;
+/// The one value of a request's `tell`: the duty tells the allocation of its namespace.
+const ALLOCATION: &str = "allocation";
 /// The reader refuses a request whose text holds more than 192 KiB, counted in UTF-8 bytes: the
 /// engine refuses a payload above its limit, and each carried form escapes the text again.
 /// Measured on a quote-dense request, the record's read-out as a query's encoded answer already
@@ -75,6 +78,7 @@ pub struct Request {
     duty_deadline_seconds: u64,
     deadline_seconds: u64,
     result: PathBuf,
+    tells: bool,
 }
 
 impl Request {
@@ -101,7 +105,8 @@ impl Request {
     ///
     /// The text's relative paths are read against the directory of the file's path and come out
     /// absolute. `owner` and `successor` are a pair that the request may leave out whole: one
-    /// without the other is refused by the missing one's name. The values are then held to the
+    /// without the other is refused by the missing one's name. `tell` may be left out as well,
+    /// and its one value is `allocation`. The values are then held to the
     /// rules in this order: `id`, `scope` and `responsibility` are ids; the target, so read, is
     /// one line of text, since it stands in the instructions as one line; `change` is one line
     /// of text; `owner` and `successor`, where given, are each an id and then of at most 200 bytes, since each names a directory, and
@@ -152,6 +157,14 @@ impl Request {
         let duty_deadline_seconds = fields.seconds("duty_deadline_seconds")?;
         let deadline_seconds = fields.seconds("deadline_seconds")?;
         let result = base.join(fields.string("result")?);
+        let tells = match fields.optional_string("tell")?.as_deref() {
+            None => false,
+            Some(ALLOCATION) => true,
+            Some(other) => {
+                let problem = format!("expected {ALLOCATION}, found \"{}\"", excerpt(other));
+                return Err(refuse("tell", problem));
+            }
+        };
         fields.finish()?;
         let request = Request {
             file,
@@ -164,6 +177,7 @@ impl Request {
             duty_deadline_seconds,
             deadline_seconds,
             result,
+            tells,
         };
         request.hold_to_rules()?;
         Ok(request)
@@ -222,10 +236,10 @@ impl Request {
         Ok(())
     }
 
-    /// `ASSIGNMENTS`, `RUNS` and `HOLDS` are reserved names in `result`'s directory: `result` must
-    /// have a distinct name within its resolved parent directory. The resolved `target` must lie
-    /// outside the three trees formed by joining that parent with each reserved name. These rules
-    /// resolve the paths in the file system, so they stand outside the reader, behind it.
+    /// Holds the request's paths to the three directories that the runtime makes beside the result,
+    /// `assignments`, `runs` and `holds`: `result` takes none of the three names and lies in no
+    /// directory named `holds`, and `target` lies in none of the three. Both are compared as they
+    /// resolve in the file system, so these rules stand outside the reader, behind it.
     /// They tell each name in any ASCII letter case, since a directory can fold its spellings.
     ///
     /// Where `result` holds a `..`, its path up to and including the last `..` must be a
@@ -307,12 +321,12 @@ impl Request {
         &self.id
     }
 
-    /// The directory of the dashboard target.
+    /// The path of the target.
     pub fn target(&self) -> &Path {
         &self.target
     }
 
-    /// The change to the dashboard, one line of text.
+    /// The change to the target, one line of text.
     pub fn change(&self) -> &str {
         &self.change
     }
@@ -347,6 +361,12 @@ impl Request {
     /// The path of the result file.
     pub fn result(&self) -> &Path {
         &self.result
+    }
+
+    /// Whether the duty tells the allocation of its namespace each change of its summary: the
+    /// request holds `tell`.
+    pub fn tells(&self) -> bool {
+        self.tells
     }
 
     /// Whether `path` names the result's entry: its parent directory, as a writer of `path`
@@ -449,17 +469,28 @@ impl Request {
     }
 
     /// The modes of a new file and of a new directory of this request: [`modes`] of its file and
-    /// its text.
+    /// its text in the result's directory.
     pub fn modes(&self) -> (u32, u32) {
-        modes(Path::new(&self.file.path), Some(&self.file.text))
+        self.modes_in(self.beside())
+    }
+
+    /// [`Request::modes`] of an entry made in `dir`, or where that does not stand in the deepest
+    /// directory above it, whose default ACL each one made below it takes. The walk up ends at a
+    /// look that fails for another reason than absence, so that [`modes`] asks that directory.
+    pub(crate) fn modes_in(&self, dir: &Path) -> (u32, u32) {
+        let none = |e: io::Error| e.kind() == io::ErrorKind::NotFound;
+        let mut up = dir.ancestors();
+        let dir = up.find(|at| !fs::metadata(at).is_err_and(none));
+        let dir = dir.unwrap_or(Path::new("/"));
+        modes(Path::new(&self.file.path), Some(&self.file.text), dir)
     }
 
     /// Makes `dir` and each directory missing above it at this request's directory mode, as one
-    /// lookup by [`Request::modes`] ahead of the create call gives it. Where `dir` does not
+    /// lookup by [`Request::modes_in`] ahead of the create call gives it. Where `dir` does not
     /// stand, [`usable`] refuses a mode short of owner `rwx` ahead of the first directory, so a
     /// refused making leaves none; where it stands, no mode is judged.
     pub(crate) fn make(&self, dir: &Path) -> Result<(), FormatError> {
-        let (_, dirs) = self.modes();
+        let (_, dirs) = self.modes_in(dir);
         fs::metadata(dir).map_or_else(|_| usable(dir, dirs, 0o700), |_| Ok(()))?;
         let made = fs::DirBuilder::new().mode(dirs).recursive(true).create(dir);
         made.map_err(|e| FormatError::io(dir, e))
@@ -471,32 +502,35 @@ impl Request {
 /// Only an absolute path that resolves to a regular file, opened with no wait on a writer, whose
 /// handle is a regular file and gives the text's bytes and then its end, lends its bits: a file
 /// takes its read and write bits and owner read, and no execute bit; a directory takes owner `rwx`
-/// and its group and other bits, with search where read stands. Any other path, file or text, a
+/// and its group and other bits, with search where read stands. A file with an extended ACL, or
+/// whose ACL cannot be asked for through that handle, lends its owner's bits alone, unless `dir`,
+/// the directory in which the entry is made, holds a default ACL. Any other path, file or text, a
 /// missing text and a failed open or read among them, gives 600 and 700. A link is followed, as
 /// the reader follows it; one of a process's own, such as `/dev/stdin`, resolves in the calling
 /// process. Neither mode holds
 /// a bit that the calling thread's umask masks, as `/proc/thread-self/status` gives it (no group
 /// or other bit where that gives none): under a parent's default ACL the kernel applies no umask
 /// to a create call's mode.
-pub fn modes(request: &Path, text: Option<&str>) -> (u32, u32) {
+pub fn modes(request: &Path, text: Option<&str>, dir: &Path) -> (u32, u32) {
     use rustix::fs::{Mode, OFlags};
     let eligible = request.is_absolute() && fs::metadata(request).is_ok_and(|f| f.is_file());
     let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC;
     let file = eligible.then(|| rustix::fs::open(request, flags, Mode::empty()).ok());
-    handed(file.flatten().map(fs::File::from), text)
+    handed(file.flatten().map(fs::File::from), text, dir)
 }
 
 /// The modes that [`modes`] gives for `file`, opened at a request's path, and the request's `text`.
-pub(crate) fn handed(file: Option<fs::File>, text: Option<&str>) -> (u32, u32) {
+pub(crate) fn handed(file: Option<fs::File>, text: Option<&str>, dir: &Path) -> (u32, u32) {
     let lent = file.zip(text).and_then(|(file, text)| {
-        let entry = file.metadata().ok().filter(fs::Metadata::is_file)?;
+        file.metadata().ok().filter(fs::Metadata::is_file)?;
+        let bits = lent(&file, dir).ok()?;
         let mut bytes = Vec::new();
         file.take(text.len() as u64 + 1)
             .read_to_end(&mut bytes)
             .ok()?;
-        (bytes == text.as_bytes()).then_some(entry.mode())
+        (bytes == text.as_bytes()).then_some(bits)
     });
-    let bits = lent.map_or(0o600, |mode| mode & 0o777 | 0o400);
+    let bits = lent.map_or(0o600, |bits| bits | 0o400);
     let status = fs::read("/proc/thread-self/status").unwrap_or_default();
     let kept = !umask_in(&status).unwrap_or(0o077);
     let dirs = 0o700 | bits & 0o077 | (bits & 0o044) >> 2;
@@ -622,7 +656,7 @@ fn resolved(path: &Path) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::{handed, umask_in};
+    use super::{handed, modes, umask_in};
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
@@ -640,7 +674,7 @@ mod tests {
             let (dir, request) = (Path::new(&dir), Path::new(&dir).join("request.json"));
             let file = fs::File::open(&request).unwrap();
             fs::set_permissions(&request, fs::Permissions::from_mode(0o266)).unwrap();
-            let (files, dirs) = handed(Some(file), Some("{}\n"));
+            let (files, dirs) = handed(Some(file), Some("{}\n"), dir);
             fs::write(dir.join("found"), format!("{files:o} {dirs:o}")).unwrap();
             return;
         }
@@ -660,6 +694,56 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
         assert!(child.status.success(), "{child:?}");
         assert_eq!(found.unwrap(), "644 755");
+    }
+
+    /// A request file at 600 on which an access list names one user, `user::rw-, user:<the
+    /// caller>:r--, group::---, mask::r--, other::---`, reads 640: its group bits are the list's
+    /// mask and not its group's own entry. By hand that entry is `---`, so the file lends 600 and
+    /// 700, at umask 022 in a child. Rejects a lending of the mask as the group's bits, 640 and
+    /// 750, under which each entry the runtime creates for the request is open to the group that
+    /// the request's own list denied. Skipped where the file system keeps no access list.
+    #[test]
+    fn a_request_file_with_an_access_list_lends_its_group_no_bit_that_the_list_denied_it() {
+        const CHILD: &str = "FACTORY_RUNTIME_LISTED_REQUEST";
+        if let Some(dir) = std::env::var_os(CHILD) {
+            let (dir, request) = (Path::new(&dir), Path::new(&dir).join("request.json"));
+            let read = fs::metadata(&request).unwrap().permissions().mode() & 0o7777;
+            let (files, dirs) = modes(&request, Some("{}\n"), dir);
+            fs::write(
+                dir.join("found"),
+                format!("{read:o} lends {files:o} {dirs:o}"),
+            )
+            .unwrap();
+            return;
+        }
+        let base = std::path::absolute(std::env::temp_dir()).unwrap();
+        let dir = base.join(format!("factory-runtime-listed-{}", std::process::id()));
+        let request = dir.join("request.json");
+        fs::create_dir(&dir)
+            .and_then(|()| fs::write(&request, "{}\n"))
+            .and_then(|()| fs::set_permissions(&request, fs::Permissions::from_mode(0o600)))
+            .unwrap();
+        // The attribute of the list above: its version, then each entry's tag and bits with the
+        // id it names.
+        let (user, r) = (rustix::process::getuid().as_raw(), 0x4_0000);
+        let words = [2, 0x6_0001, !0, r | 2, user, 4, !0, r | 16, !0, 32, !0];
+        let acl: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let none = rustix::fs::XattrFlags::empty();
+        if let Err(e) = rustix::fs::setxattr(&request, "system.posix_acl_access", &acl, none) {
+            fs::remove_dir_all(&dir).unwrap();
+            return eprintln!("acl: skipped: no ACL here: {e}");
+        }
+        let child = std::process::Command::new("sh")
+            .args(["-c", r#"umask 022 && exec "$@""#, "sh"])
+            .arg(std::env::current_exe().unwrap())
+            .args(["--exact", "update::request::tests::a_request_file_with_an_access_list_lends_its_group_no_bit_that_the_list_denied_it"])
+            .env(CHILD, &dir)
+            .output()
+            .unwrap();
+        let found = fs::read_to_string(dir.join("found"));
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(child.status.success(), "{child:?}");
+        assert_eq!(found.unwrap(), "640 lends 600 700");
     }
 
     /// By hand: a status whose task name is no UTF-8 gives the umask its own line states, 022,

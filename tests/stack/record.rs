@@ -137,7 +137,7 @@ fn entries(case: &Case) -> Vec<String> {
 async fn carried(case: &Case, id: &str) -> Vec<Value> {
     let events = case
         .client
-        .get_workflow_handle::<DashboardUpdate>(id)
+        .get_workflow_handle::<TargetUpdate>(id)
         .fetch_history(WorkflowFetchHistoryOptions::default())
         .into_events()
         .await
@@ -209,13 +209,17 @@ async fn the_record_reads_out_the_acting_state_during_the_update_and_behind_its_
     assert_eq!(owner["successor"], "lin");
     assert!(owner.get("actions").is_none() && owner.get("result").is_none());
 
-    // Behind the handoff.
-    let handed = |out: &Value| out["holder"] == "lin" && laid(out, "lin");
+    // Behind the handoff, whose version carries a moment at or behind the due one, both by the
+    // record's own clock.
+    let handed = |out: &Value| laid(out, "lin");
     let successor = read_out(&case, id, handed, until).await;
+    let due = rfc3339(case.accepted(id, until).await + duty);
+    let moment = successor["versions"][1]["at"].as_str().expect("a moment");
     assert!(
-        started.elapsed() >= duty,
-        "the duty moved ahead of its deadline"
+        moment >= due.as_str(),
+        "handed on at {moment}, due at {due}"
     );
+    assert_eq!(successor["holder"], "lin");
     assert_eq!(successor["state"], "held");
     assert_eq!(successor["authority_version"], 2);
     let handoff = serde_json::json!({ "version": 2, "holder": "lin", "cause": "deadline" });

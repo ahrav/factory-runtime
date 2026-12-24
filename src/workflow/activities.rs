@@ -1,4 +1,4 @@
-//! The activities of the dashboard update: each touches files or runs a process, outside the
+//! The activities of the update: each touches files or runs a process, outside the
 //! replayed workflow code. An install, an application and a read heartbeat while their process
 //! runs, make their attempt's files again where a refusal that time can cure met them ahead of
 //! the start, and sync the data of the evidence file they name ahead of their end. A laying and a
@@ -43,7 +43,7 @@ const UNSTOPPED: &str = "its group can run on behind an error of its run";
 /// The worker's activity slots bound these threads, 100 by `ACTIVITY_SLOTS` of `main.rs`: an attempt that
 /// the engine ended keeps its slot until its work returns. Where the macro names the crate, the
 /// lint of dead code fails the checks on this unused function.
-mod tokio {
+pub(super) mod tokio {
     pub mod task {
         use futures::channel::oneshot;
         use std::any::Any;
@@ -529,7 +529,7 @@ fn lay_instruction(request: &Request, name: &str, version: u64) -> Result<(), Fo
         from: assignments,
         upto: &stood,
     })?;
-    lay(&path, &own, version, &|| request.modes().0)
+    lay(&path, &own, version, &|| request.modes_in(owner).0)
 }
 
 /// Writes `result` for `request`. Where the result's directory did not stand at the start, it
@@ -572,13 +572,14 @@ fn sync_evidence(evidence: &Path, stood: &Path) -> Result<(), FormatError> {
 }
 
 /// `run_stage` runs `command` for the stage at `runs/<id>/<stage>` beside the result of
-/// `request`, and returns what `read` makes of the evidence; it includes that in the application
+/// `request`, and returns what `read` makes of the evidence, as [`stage_end`] states; it includes
+/// that in the application
 /// failure's details only when `failure.evidence_written` is true. Wherever the command wrote
 /// evidence, it first syncs the evidence's content and then each directory from the attempt's up
 /// to the result's directory, and on up to the deepest directory that stood when the call began:
 /// a stage's end that names evidence stands behind those syncs. A sync that fails ends the call
 /// with a retryable failure whose message names the path and that carries no evidence. A run
-/// that wrote no evidence, ran to its limit or failed to run syncs nothing. The command runs in
+/// that wrote no evidence, was stopped or failed to run syncs nothing. The command runs in
 /// the worker's working directory, and the stage's directory holds the attempt's files. The
 /// limit `limit`, which the activities give as `ACTIVITY_TIMEOUT`, less the time that [`ridden`]
 /// rode out ahead of the start, holds for the command alone: the runner counts it from behind the
@@ -603,7 +604,7 @@ fn run_stage<T: Serialize + Send + Sync + 'static>(
     bound: Option<Bound<'_>>,
     instruction: &str,
     limit: Duration,
-    read: impl Fn(PathBuf) -> T,
+    read: impl Fn(PathBuf) -> Result<T, FormatError>,
 ) -> Result<T, ActivityError> {
     let mut stands = None;
     let ended = staged(
@@ -620,37 +621,45 @@ fn run_stage<T: Serialize + Send + Sync + 'static>(
 }
 
 /// How a stage's run, `staged`, ends its activity: what `read` makes of the evidence of a run
-/// that passed, or a failure that carries it where a failed run wrote some.
+/// that passed, or a failure that carries it where a failed run wrote some. Evidence that `read`
+/// fails over is named by neither: the run that passed ends in that error, a failure that the
+/// record reads as a failed attempt, and the failed run's message has the error ahead of it.
 fn stage_end<T: Serialize + Send + Sync + 'static>(
     staged: Result<PathBuf, RunError>,
-    read: impl Fn(PathBuf) -> T,
+    read: impl Fn(PathBuf) -> Result<T, FormatError>,
 ) -> Result<T, ActivityError> {
     match staged {
-        Ok(evidence) => Ok(read(evidence)),
+        Ok(evidence) => Ok(read(evidence)?),
         Err(RunError::Failed(failure)) => {
-            let details = failure
-                .evidence_written
-                .then(|| read(failure.evidence.clone()));
-            let message = format!("{failure}; its output stands in {}", failure.log.display());
+            let mut message = format!("{failure}; its output stands in {}", failure.log.display());
+            let written = failure.evidence_written.then(|| failure.evidence.clone());
+            let details = written.map(read).transpose().unwrap_or_else(|error| {
+                message = format!("{error}; the run: {message}");
+                None
+            });
             Err(ActivityError::application(
                 ApplicationFailure::builder(message)
                     .maybe_details(details)
                     .build(),
             ))
         }
-        Err(ended @ (RunError::Stopped { .. } | RunError::Lost(_))) => Err(of_unknown_end(ended)),
+        Err(ended @ (RunError::Stopped { .. } | RunError::Overran { .. } | RunError::Lost(_))) => {
+            Err(of_unknown_end(ended))
+        }
         Err(error) => Err(error.into()),
     }
 }
 
 /// The failure of a run of unknown end: its details are [`Acted::Unknown`], with the reason, so an
 /// install, an application and a read that ended so end `unknown`. The runner stopped it at its
-/// limit, or lost it, where its look at the command's end failed, the limit's timer did not start,
-/// its signal at the limit was refused and the command then ended, or its final wait for the
-/// process failed: what the command's group did and can still do to the target is not known.
+/// limit or at its output's bound, or lost it, where its look at the command's end failed, the
+/// limit's timer did not start, its signal at that stop was refused and the command then ended, or
+/// its final wait for the process failed: what the command's group did and can still do to the
+/// target is not known.
 fn of_unknown_end(ended: RunError) -> ActivityError {
     let reason = match ended {
         RunError::Lost(_) => "the runner lost its command behind the start",
+        RunError::Overran { .. } => "it was stopped at its output's bound",
         _ => "it was stopped at its bound",
     };
     let failure =
@@ -661,9 +670,9 @@ fn of_unknown_end(ended: RunError) -> ActivityError {
 /// `run_applier` runs the applier's `command` for the stage as [`run_stage`] does, with the same
 /// syncs of its evidence, and returns its evidence where it passed. A failure's details are the
 /// run's [`Acted`]: a refusal at the target, status 3 with evidence, another failure with the
-/// evidence it wrote, or a run of unknown end: one the runner stopped at its limit or lost behind
-/// its start, or, but for that refusal, an application whose signal at its command's end was
-/// refused. A failed attempt's line is written as there.
+/// evidence it wrote, or a run of unknown end: one the runner stopped at its limit or at its
+/// output's bound or lost behind its start, or, but for that refusal, an application whose signal
+/// at its command's end was refused. A failed attempt's line is written as there.
 fn run_applier(
     command: &[String],
     request: &Request,
@@ -704,7 +713,7 @@ fn applier_end(stage: &str, staged: Result<PathBuf, RunError>) -> Result<PathBuf
             let message = format!("{failure}; its output stands in {}", failure.log.display());
             (message, ended)
         }
-        Err(ended @ (RunError::Stopped { .. } | RunError::Lost(_))) => {
+        Err(ended @ (RunError::Stopped { .. } | RunError::Overran { .. } | RunError::Lost(_))) => {
             return Err(of_unknown_end(ended))
         }
         Err(error) => return Err(error.into()),
@@ -732,8 +741,8 @@ fn deadline(ctx: &ActivityContext) -> Option<Instant> {
 
 /// Runs `command` for the stage and syncs the evidence it wrote, as [`run_stage`] states: the
 /// evidence of a run that passed, or the failed run, whose evidence, where it wrote some, synced,
-/// or the run the runner stopped at its limit, `limit`, or lost; its run comes by [`ridden`] within
-/// `bound`.
+/// or the run the runner stopped at its limit, `limit`, or at its output's bound, or lost; its run
+/// comes by [`ridden`] within `bound`.
 /// A refusal of the applier whose syncs fail stays a refusal, not run again, with no evidence.
 /// It leaves in `stands` the number of the attempt's directory, as [`run_numbered`] does over the
 /// makings.
@@ -757,8 +766,9 @@ fn staged(
     }
     let dir = stage_directory(request, stage)?;
     let stood = deepest_standing(request.beside());
-    let modes = request.modes();
     match ridden(bound, limit, |left| {
+        // Asked at each making, as the directory stands then.
+        let modes = request.modes_in(&dir);
         run_numbered(command, instruction, &dir, left, modes, stands)
     }) {
         Ok(evidence) => {
@@ -783,7 +793,9 @@ fn staged(
             }
             Ok(Err(RunError::Failed(failure)))
         }
-        Err(ended @ (RunError::Stopped { .. } | RunError::Lost(_))) => Ok(Err(ended)),
+        Err(ended @ (RunError::Stopped { .. } | RunError::Overran { .. } | RunError::Lost(_))) => {
+            Ok(Err(ended))
+        }
         Err(error) => Err(error.into()),
     }
 }
@@ -888,36 +900,39 @@ const ITEM_BYTES: u64 = 256;
 /// What the verifier's evidence at `evidence` states: the value of its first list item
 /// `- revision: <value>`, and of its first `- found: <value>` where that is `present` or
 /// `absent`. The first line that begins with an item's name gives that item, and states none
-/// where it is longer than `ITEM_BYTES` bytes or no UTF-8 text. It holds one such line at a
-/// time, so the evidence's size is no bound on the worker's memory, and the value travels in one
-/// payload. Evidence that cannot be read to its end states neither.
-fn reading(evidence: PathBuf) -> Reading {
-    let unread = |evidence| Reading {
-        revision: None,
-        found: None,
+/// where it is longer than `ITEM_BYTES` bytes, no UTF-8 text, or white space alone behind the
+/// name. It holds one such line at a time, so the evidence's size is no bound on the worker's
+/// memory, and the value travels in one payload. Evidence that cannot be opened or read to its
+/// end is an error that names its path.
+fn reading(evidence: PathBuf) -> Result<Reading, FormatError> {
+    let unread = |error| FormatError::io(&evidence, error);
+    let file = fs::File::open(&evidence).map_err(unread)?;
+    let (revision, found) = items(BufReader::new(file)).map_err(unread)?;
+    Ok(Reading {
+        revision,
+        found,
         evidence,
-    };
-    let Ok(file) = fs::File::open(&evidence) else {
-        return unread(evidence);
-    };
+    })
+}
+
+/// The revision and the finding that the evidence's bytes, `lines`, state, as [`reading`] says,
+/// or the error of the first read of them that failed, behind whatever was read.
+fn items(mut lines: impl BufRead) -> std::io::Result<(Option<String>, Option<String>)> {
     // Each item as the first line that begins with its name gives it: `Some(None)` where that
-    // line is too long, not UTF-8 text, or, for `found`, of another value.
+    // line is too long, not UTF-8 text, blank behind the name, or, for `found`, of another value.
     let (mut revision, mut found): (Option<Option<String>>, Option<Option<String>>) = (None, None);
-    let mut lines = BufReader::new(file);
     let mut line = Vec::new();
     loop {
         line.clear();
         let read = (&mut lines)
             .take(ITEM_BYTES + 1)
             .read_until(b'\n', &mut line);
-        match read {
-            Ok(0) => break,
-            Ok(_) => {}
-            Err(_) => return unread(evidence),
+        if read? == 0 {
+            break;
         }
         let whole = line.len() as u64 <= ITEM_BYTES;
-        if !whole && !line.ends_with(b"\n") && lines.skip_until(b'\n').is_err() {
-            return unread(evidence);
+        if !whole && !line.ends_with(b"\n") {
+            lines.skip_until(b'\n')?;
         }
         let bytes = match line.strip_suffix(b"\n") {
             Some(ended) => ended.strip_suffix(b"\r").unwrap_or(ended),
@@ -926,15 +941,17 @@ fn reading(evidence: PathBuf) -> Reading {
         let text = std::str::from_utf8(bytes).ok().filter(|_| whole);
         for (prefix, item) in [("- revision: ", &mut revision), ("- found: ", &mut found)] {
             if item.is_none() && bytes.starts_with(prefix.as_bytes()) {
-                *item = Some(text.and_then(|t| t.strip_prefix(prefix)).map(str::to_owned));
+                let stated = text.and_then(|t| t.strip_prefix(prefix));
+                let stated = stated.filter(|value| !value.trim().is_empty());
+                *item = Some(stated.map(str::to_owned));
             }
         }
     }
-    Reading {
-        revision: revision.flatten(),
-        found: found.flatten().filter(|f| f == "present" || f == "absent"),
-        evidence,
-    }
+    let found = found.flatten();
+    Ok((
+        revision.flatten(),
+        found.filter(|f| f == "present" || f == "absent"),
+    ))
 }
 
 /// Each activity reads the file it is handed by the one reader, [`Request::parse`], then holds
@@ -993,7 +1010,7 @@ fn holds_directory(request: &Request) -> Result<(), ActivityError> {
 /// lock of its directory, so a late laying of a lower version that read a lower one cannot
 /// rename its file over a later version's. The directory of `path` must stand. The file this
 /// call creates is created at the mode that `mode` gives once the laying holds its turn, and in
-/// the place of a lower version's at the bits that both it and that file hold.
+/// the place of a lower version's at the bits that [`replace`] takes from it and from that file.
 fn lay(
     path: &Path,
     own: &dyn Fn(u64) -> String,
@@ -1039,7 +1056,6 @@ mod order;
 mod tests {
     use super::*;
     use crate::update::{recorder, run, Stage};
-    use std::convert::identity;
 
     /// [`super::lay`] at the mode of a file for no request.
     fn lay(path: &Path, own: &dyn Fn(u64) -> String, version: u64) -> Result<(), FormatError> {
@@ -1055,8 +1071,13 @@ mod tests {
         let instruction = dir.join("assignments").join("ada").join("update-7.md");
         holder_directory(&instruction).unwrap();
         std::os::unix::fs::symlink(dir.join("elsewhere"), dir.join("assignments")).unwrap();
-        let refused = holder_directory(&instruction).expect_err("a link at assignments");
-        assert!(format!("{refused:?}").contains("is a link"), "{refused:?}");
+        for link in ["a link", "a dangling link"] {
+            let refused = holder_directory(&instruction).expect_err(link);
+            assert!(format!("{refused:?}").contains("is a link"), "{refused:?}");
+            // The second pass finds the link with nothing behind it, which `exists` and
+            // `is_dir` read as no entry.
+            let _ = fs::remove_dir(dir.join("elsewhere"));
+        }
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1066,9 +1087,9 @@ mod tests {
     /// engine's payload limit (panel findings C8, C9), and a bound one byte off.
     #[test]
     fn reading_keeps_items_of_a_bounded_length_behind_a_long_line() {
-        let dir =
-            std::env::temp_dir().join(format!("factory-runtime-reading-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
+        let fixture = order::Fixture::new("reading");
+        let dir = &fixture.0;
+        let reading = |path| reading(path).expect("the evidence reads");
         let long = "x".repeat(1 << 20);
         // Lines copied from the target as the verifier's instruction asks (the second round's C4).
         let copied = "> - found: absent (request update-7)\n> - revision: r0 (request update-7)\n";
@@ -1090,7 +1111,6 @@ mod tests {
         let items = "- revision: r1\n- found: unknown\n- revision: r2\n- found: present\n";
         fs::write(&first, format!("- revision: {}\n{items}", "r".repeat(300))).unwrap();
         let first = reading(first);
-        fs::remove_dir_all(&dir).unwrap();
         assert_eq!(read.revision.as_deref(), Some("r1"));
         assert_eq!(read.found.as_deref(), Some("present"));
         assert_eq!(exact.revision, Some("r".repeat(243)));
@@ -1101,6 +1121,71 @@ mod tests {
             (None, None),
             "a later item replaced the first"
         );
+    }
+
+    /// What the lines of small evidence state, each worked by hand from the contract's part 4: a
+    /// line ends in LF or CRLF, or at the evidence's end; a line that is no UTF-8 text states
+    /// nothing, and hides no item on another line; an item with no value, or with white space
+    /// alone, states nothing, and no later line takes its place. Evidence that cannot be opened,
+    /// or that opens and cannot be read, a directory here, is an error that names the path, and a
+    /// read that fails once behind bytes it gave is that read's error: at the evidence's start,
+    /// behind a whole line, and inside a line longer than an item's, which a reader of any file
+    /// can meet and no file of a case holds.
+    /// Rejects a carriage return kept in a value, which gives no finding, a blank revision given
+    /// as a revision, a failed read given as evidence that states nothing, and a failed read
+    /// inside a long line that is read on from as that line's end.
+    #[test]
+    fn reading_states_each_lines_item_and_fails_over_evidence_it_cannot_read() {
+        /// A reader whose first read fails and whose later reads find its end.
+        struct FailsOnce(bool);
+        impl Read for FailsOnce {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                if std::mem::replace(&mut self.0, true) {
+                    return Ok(0);
+                }
+                Err(std::io::Error::other("the device failed"))
+            }
+        }
+        let fixture = order::Fixture::new("reading-lines");
+        let path = fixture.0.join("evidence.md");
+        let (r1, present) = (Some("r1"), Some("present"));
+        let cases: [(&[u8], Option<&str>, Option<&str>); 6] = [
+            (b"- revision: r1\r\n- found: present\r\n", r1, present),
+            (b"- revision: r1\n- found: present", r1, present),
+            (b"> \xff\n- revision: r1\n- found: present\n", r1, present),
+            (b"- revision: \xff\n- found: present\n", None, present),
+            (
+                b"- revision: \n- found: present\n- revision: r1\n",
+                None,
+                present,
+            ),
+            (
+                b"- revision: \t \r\n- found: \n- found: present\n",
+                None,
+                None,
+            ),
+        ];
+        for (text, revision, found) in cases {
+            let case = String::from_utf8_lossy(text);
+            fs::write(&path, text).unwrap();
+            let read = reading(path.clone()).expect(&case);
+            assert_eq!(read.revision.as_deref(), revision, "{case}");
+            assert_eq!(read.found.as_deref(), found, "{case}");
+            assert_eq!(read.evidence, path, "{case}");
+        }
+        for unread in [fixture.0.join("gone.md"), fixture.0.clone()] {
+            let error = reading(unread.clone()).expect_err("evidence that cannot be read");
+            assert!(
+                error.to_string().contains(unread.to_str().unwrap()),
+                "{error}"
+            );
+        }
+        let long = format!("- revision: {}", "r".repeat(300));
+        for given in ["", "- revision: r1\n- found: present\n", &long] {
+            let bytes = BufReader::new(given.as_bytes().chain(FailsOnce(false)));
+            let error = items(bytes).expect_err(given);
+            assert_eq!(error.to_string(), "the device failed", "{given}");
+        }
     }
 
     /// A request read from a file in `dir` whose `result` is spelled `result`.
@@ -1435,8 +1520,12 @@ mod tests {
             dir.join("runs").join("update-7").join(APPLY)
         );
         std::os::unix::fs::symlink(dir.join("elsewhere"), dir.join("runs")).unwrap();
-        let refused = stage_directory(&request, APPLY).expect_err("a link at runs");
-        assert!(format!("{refused:?}").contains("is a link"), "{refused:?}");
+        for link in ["a link", "a dangling link"] {
+            let refused = stage_directory(&request, APPLY).expect_err(link);
+            assert!(format!("{refused:?}").contains("is a link"), "{refused:?}");
+            // As for the instructions' directory, the second pass finds nothing behind the link.
+            let _ = fs::remove_dir(dir.join("elsewhere"));
+        }
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1477,7 +1566,7 @@ mod tests {
             fs::create_dir(&elsewhere).unwrap();
             std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
             let (text, limit) = ("# Stage\n", ACTIVITY_TIMEOUT);
-            let end = match run_stage(&command, &request, APPLY, None, text, limit, identity) {
+            let end = match run_stage(&command, &request, APPLY, None, text, limit, Ok) {
                 Err(ActivityError::Application(failure)) => failure.source_error().to_string(),
                 other => format!("{other:?}"),
             };
@@ -1512,15 +1601,7 @@ mod tests {
         let messages = scripts.map(|script| {
             let command = ["sh", "-c", script].map(String::from);
             let limit = ACTIVITY_TIMEOUT;
-            match run_stage(
-                &command,
-                &request,
-                APPLY,
-                None,
-                "# Stage\n",
-                limit,
-                identity,
-            ) {
+            match run_stage(&command, &request, APPLY, None, "# Stage\n", limit, Ok) {
                 Err(ActivityError::Application(failure)) => failure.source_error().to_string(),
                 other => panic!("expected an application failure, found {other:?}"),
             }
@@ -1698,7 +1779,7 @@ mod tests {
         let command = ["sh", "-c", script, &ran].map(String::from);
         let now = Instant::now();
         let limit = ACTIVITY_TIMEOUT;
-        let stage = |by| run_stage(&command, &request, APPLY, held_at(by), "", limit, identity);
+        let stage = |by| run_stage(&command, &request, APPLY, held_at(by), "", limit, Ok);
         let late = match stage(now) {
             Err(ActivityError::Application(failure)) => failure.source_error().to_string(),
             other => panic!("expected an application failure, found {other:?}"),
@@ -1815,7 +1896,7 @@ mod tests {
             lay_instruction(&request, "ada", 2).unwrap();
             let second = fs::read_to_string(request.instruction("ada")).unwrap();
             let (text, limit) = ("# Stage\n", ACTIVITY_TIMEOUT);
-            run_stage(&command, &request, APPLY, None, text, limit, identity).unwrap();
+            run_stage(&command, &request, APPLY, None, text, limit, Ok).unwrap();
             let (mut made, mut left) = ([Vec::new(), Vec::new()], vec![dir.join("x")]);
             while let Some(path) = left.pop() {
                 let entry = fs::metadata(&path).unwrap();
@@ -1941,8 +2022,11 @@ mod tests {
             "the instruction was laid through the link: {laid:?}"
         );
         assert!(!made, "a directory sub was made");
-        let refused = laid.expect_err("a result through sub/..");
-        assert!(format!("{refused:?}").contains("result"), "{refused:?}");
+        let ActivityError::Application(refused) = laid.expect_err("a result through sub/..") else {
+            panic!("the laying ended with no application failure")
+        };
+        let refused = refused.source_error().to_string();
+        assert!(refused.starts_with("field `result`: "), "{refused}");
     }
 
     /// The reply makes the result's directory as the path is spelled: through `sub/..` that makes
@@ -2242,6 +2326,188 @@ mod tests {
         assert_eq!(found.unwrap(), expected.join("\n"));
     }
 
+    /// A laying that replaces a lower version's instruction whose access list denies its group
+    /// gives the new one no group bit, at umask 022 in a child, by hand: the standing instruction
+    /// carries `user::rw-, user:<the caller>:r--, group::---, mask::r--, other::---`, so its mode
+    /// reads 640, whose group bits are the list's mask and not the group's own entry; that entry
+    /// `---` and the handed 640 hold no group bit in common, so the new instruction is 600.
+    /// Rejects a replacement that takes the standing mode's group bits for the group's own,
+    /// which lays the new instruction at 640 with no list: readable by the group that the list's
+    /// own entry denied. Skipped where the file system keeps no access list.
+    #[test]
+    fn a_replaced_instruction_gives_its_group_no_bit_that_the_standing_list_denied_it() {
+        use std::os::unix::fs::PermissionsExt;
+        if let Some(dir) = std::env::var_os("FACTORY_RUNTIME_CHILD") {
+            let request = request_in(Path::new(&dir), "result.json");
+            let own = |version| assignment_instruction(&request, "ada", version);
+            let path = request.instruction("ada");
+            let mode = || fs::metadata(&path).unwrap().permissions().mode() & 0o7777;
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, own(1)).unwrap();
+            // The attribute of the list above: its version, then each entry's tag and bits
+            // with the id it names.
+            let (user, r) = (rustix::process::getuid().as_raw(), 0x4_0000);
+            let words = [2, 0x6_0001, !0, r | 2, user, 4, !0, r | 16, !0, 32, !0];
+            let acl: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+            let none = rustix::fs::XattrFlags::empty();
+            let found = match rustix::fs::setxattr(&path, "system.posix_acl_access", &acl, none) {
+                Err(e) => format!("skipped: no ACL here: {e}"),
+                Ok(()) => {
+                    let standing = mode();
+                    super::lay(&path, &own, 2, &|| 0o640).unwrap();
+                    let laid = fs::read_to_string(&path).unwrap() == own(2);
+                    format!("{standing:o} under 640: {:o}, version 2: {laid}", mode())
+                }
+            };
+            fs::write(Path::new(&dir).join("found"), found).unwrap();
+            return;
+        }
+        let base = std::path::absolute(std::env::temp_dir()).unwrap();
+        let dir = base.join(format!("factory-runtime-denied-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let name = "a_replaced_instruction_gives_its_group_no_bit_that_the_standing_list_denied_it";
+        let child = in_child(name, "022", &dir);
+        let found = fs::read_to_string(dir.join("found"));
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(ran_once(&child), "{child:?}");
+        let found = found.unwrap();
+        if found.starts_with("skipped") {
+            return eprintln!("acl: {found}");
+        }
+        assert_eq!(found, "640 under 640: 600, version 2: true");
+    }
+
+    /// A directory whose default ACL is `user::rwx, user:<the caller>:r-x, group::r-x, mask::r-x,
+    /// other::---` gives each file made in it that list, so the request file and the instruction
+    /// laid there read 640 by the directory's rule. At umask 022 in a child, by hand: the request
+    /// lends 640 and 750 where its result's directory is to be made there, and the instruction is
+    /// replaced at 640. It lends 600 and 700 beside a result in a directory with no default ACL, and
+    /// in one that cannot be looked at. Once its own list, `group::---, mask::r--`, denies its
+    /// group, it lends that mask there all the same, 640 and 750: the widening that docs/TRUST.md
+    /// states. An instruction, a hold and an attempt under trees that hold no default ACL take 600
+    /// and 700, though the result's directory holds one and its result takes 640, and an instruction
+    /// takes 640 where its holder's directory alone does. A look that fails at a standing `runs`
+    /// with none, below a directory that holds one, lends 600 and 700 of a listed file and of a
+    /// plain one of 644. Rejects the owner's bits for each listed
+    /// file, a look at the request file's own directory or at the result's for an entry made
+    /// elsewhere, a failed look taken for a default ACL or for none, and one that asks the
+    /// directory above. Skipped where no ACL is kept.
+    #[test]
+    fn a_listed_file_lends_its_mode_where_the_entry_s_directory_holds_a_default_acl() {
+        use std::os::unix::fs::PermissionsExt;
+        if let Some(dir) = std::env::var_os("FACTORY_RUNTIME_CHILD") {
+            let (dir, user) = (Path::new(&dir), rustix::process::getuid().as_raw());
+            for tree in [
+                "plain/assignments/ada",
+                "trees/assignments/ada",
+                "trees/runs",
+                "trees/holds",
+            ] {
+                fs::create_dir_all(dir.join(tree)).unwrap();
+            }
+            // An ACL's attribute: its version, then each entry's bits and tag, and the id it names.
+            let list = |path: &Path, name: &str, [owner, named, group, mask]: [u32; 4]| {
+                let tagged = [
+                    (owner, 1, !0),
+                    (named, 2, user),
+                    (group, 4, !0),
+                    (mask, 16, !0),
+                ];
+                let entries = tagged.into_iter().chain([(0, 32, !0)]);
+                let words = entries.flat_map(|(bits, tag, id)| [bits * 0x1_0000 + tag, id]);
+                let acl: Vec<u8> = [2]
+                    .into_iter()
+                    .chain(words)
+                    .flat_map(u32::to_le_bytes)
+                    .collect();
+                rustix::fs::setxattr(path, name, &acl, rustix::fs::XattrFlags::empty())
+            };
+            let found = if let Err(e) = list(dir, "system.posix_acl_default", [7, 5, 5, 5]) {
+                format!("skipped: no ACL here: {e}")
+            } else {
+                let lent = |(files, dirs): (u32, u32)| format!("{files:o} {dirs:o}");
+                let at = |result: &str| lent(request_in(dir, result).modes());
+                let [made, plain] = ["made/result.json", "plain/result.json"].map(at);
+                let request = request_in(dir, "result.json");
+                let own = |version| assignment_instruction(&request, "ada", version);
+                let path = request.instruction("ada");
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                for version in [1, 2] {
+                    super::lay(&path, &own, version, &|| 0o640).unwrap();
+                }
+                let laid = fs::metadata(&path).unwrap().permissions().mode() & 0o7777;
+                // The second version's bytes stand, under a list that a plain file of 640 lacks.
+                assert_eq!(fs::read_to_string(&path).unwrap(), own(2));
+                rustix::fs::getxattr_query(&path, "system.posix_acl_access").unwrap();
+                let text = fs::read_to_string(dir.join("request.json")).unwrap();
+                let unasked = lent(crate::update::modes(
+                    &dir.join("request.json"),
+                    Some(&text),
+                    &dir.join("none"),
+                ));
+                let file = dir.join("request.json");
+                list(&file, "system.posix_acl_access", [6, 4, 0, 4]).unwrap();
+                let denied = at("made/result.json");
+                // Trees that stood ahead of a default ACL hold none, or one that is not the result's.
+                let default = "system.posix_acl_default";
+                list(&dir.join("trees"), default, [7, 5, 5, 5]).unwrap();
+                list(&dir.join("plain/assignments/ada"), default, [7, 5, 5, 5]).unwrap();
+                let read = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+                let request = request_in(dir, "plain/result.json");
+                lay_instruction(&request, "ada", 1).unwrap();
+                let shared = read(&request.instruction("ada"));
+                let request = request_in(dir, "trees/result.json");
+                lay_instruction(&request, "ada", 1).unwrap();
+                hold::take(&request).unwrap();
+                write_result(&request, &completed()).unwrap();
+                let result = read(request.result());
+                let (run, limit) = (noted(dir, 0), Duration::from_secs(10));
+                let ran = staged(&run, &request, APPLY, None, "", limit, &mut None).unwrap();
+                let attempt = ran.unwrap().with_file_name("instruction.md");
+                let under = [
+                    request.instruction("ada"),
+                    request.hold(),
+                    request.runs(),
+                    attempt,
+                ];
+                let under = under.map(|path| format!("{:o}", read(&path))).join(" ");
+                // A look at `runs` fails while its parent, which holds a default ACL, gives no search.
+                let set = |path: &Path, bits| {
+                    fs::set_permissions(path, fs::Permissions::from_mode(bits)).unwrap();
+                };
+                let unlooked = || lent(request.modes_in(&dir.join("trees/runs")));
+                set(&dir.join("trees"), 0o600);
+                let listed = unlooked();
+                rustix::fs::removexattr(&file, "system.posix_acl_access").unwrap();
+                set(&file, 0o644);
+                let unlooked = format!("{listed} {}", unlooked());
+                set(&dir.join("trees"), 0o700);
+                format!("{made}, {plain}, {laid:o}, {unasked}, {denied}, {shared:o}, {result:o} {under}, {unlooked}")
+            };
+            return fs::write(dir.join("found"), found).unwrap();
+        }
+        let base = std::path::absolute(std::env::temp_dir()).unwrap();
+        let dir = base.join(format!("factory-runtime-default-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let name = "a_listed_file_lends_its_mode_where_the_entry_s_directory_holds_a_default_acl";
+        let child = in_child(name, "022", &dir);
+        let found = fs::read_to_string(dir.join("found"));
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(ran_once(&child), "{child:?}");
+        let found = found.unwrap();
+        if found.starts_with("skipped") {
+            return eprintln!("acl: {found}");
+        }
+        let first = "640 750, 600 700, 640, 600 700, 640 750";
+        // The look of root does not fail, and `runs` holds no default ACL: a plain file's bits stand.
+        let root = rustix::process::geteuid().is_root();
+        let unlooked = ["600 700 600 700", "600 700 644 755"][root as usize];
+        assert_eq!(
+            found,
+            format!("{first}, 640, 640 600 600 700 600, {unlooked}")
+        );
+    }
+
     /// Under umasks 0200, 0100 and 0400, each in a child, the reply, the laying and a stage each
     /// refuse the directory mode that the request at 600 gives, 500, 600 and 300, ahead of their
     /// first directory: the diagnostic names the directory, the mode, the owner bit it lacks and
@@ -2273,7 +2539,7 @@ mod tests {
             let result = UpdateResult::of("update-7", Some("ada".into()), Ok("/e.md".into()));
             let command = ["sh", "-c", "echo evidence >\"$1\""].map(String::from);
             let (text, limit) = ("# Stage\n", ACTIVITY_TIMEOUT);
-            let stage = run_stage(&command, &missing, APPLY, None, text, limit, identity);
+            let stage = run_stage(&command, &missing, APPLY, None, text, limit, Ok);
             let step = |end: Result<(), ActivityError>| {
                 end.map_err(|e| match e {
                     ActivityError::Application(failure) => failure.source_error().to_string(),

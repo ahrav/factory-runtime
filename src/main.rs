@@ -1,6 +1,8 @@
 //! The binary `factory-runtime`: the worker, the request, the answer, the transfer and the record
-//! of one dashboard update, the writer and the reader of a checkpoint, the change and the
-//! read-out of a namespace's allocation, and the read of a namespace's open updates.
+//! of one update of a target, the writer and the reader of a checkpoint, the change and the
+//! read-out of a namespace's allocation, the read of a namespace's open updates and kit adoption.
+
+mod kit_commands;
 
 use std::cmp::Ordering;
 use std::ffi::OsStr;
@@ -15,18 +17,19 @@ use std::time::{Duration, SystemTime};
 
 use factory_runtime::allocation::record::read_back;
 use factory_runtime::allocation::Limits;
-use factory_runtime::checkpoint::{self, carry};
+use factory_runtime::checkpoint::{self, carry, cut};
 use factory_runtime::connection::Error::Connect;
 use factory_runtime::connection::Target;
 use factory_runtime::lines;
 use factory_runtime::update::hold::Hold;
+use factory_runtime::update::record::overlong;
 use factory_runtime::update::{
     check_id, modes, parse_rfc3339, read_text, rfc3339, Effect, FormatError, Holders, Outcome,
     Request, RequestFile, Stage, UpdateResult, MOMENT_FORM, RESULT_BYTES,
 };
 use factory_runtime::update::{shown, umask};
 use factory_runtime::workflow::{
-    self, Activities, Allocation, Change, DashboardUpdate, Transfer, Transferred, ACTIVITY_TIMEOUT,
+    self, Activities, Allocation, Change, TargetUpdate, Transfer, Transferred, ACTIVITY_TIMEOUT,
     ALLOCATION_QUEUE, HEARTBEAT_INTERVAL, TASK_QUEUE,
 };
 use futures::{stream, FutureExt, Stream, StreamExt, TryFutureExt, TryStreamExt};
@@ -88,6 +91,10 @@ const UPDATES_AT_ONCE: usize = 4;
 /// The line of an allocation that ended: its run closed, and while the engine keeps that run no
 /// change starts the allocation again.
 const ENDED: &str = "the allocation of this namespace has ended";
+/// The line of a change that the engine refused at its limit of signals of one run.
+const FULL: &str = "the allocation holds as many signals as the engine takes in one history, and \
+                    the change was not taken; the same command can send it again once a worker's \
+                    task has turned the history, which a record too large to carry does not do";
 /// The line of the allocation's two commands in a namespace that the server does not hold, which
 /// names the variable, since no line of theirs names the namespace.
 const NO_NAMESPACE: &str = "the server holds no namespace of the name TEMPORAL_NAMESPACE holds, \
@@ -114,6 +121,7 @@ const USAGE: &str = "usage:
   factory-runtime allocate --file <f> --expect <n>
   factory-runtime allocation --out <file>
   factory-runtime updates [--prefix <text>]
+  factory-runtime kit --help
   factory-runtime --help
   factory-runtime --version
 The server is the one TEMPORAL_ADDRESS names, in the namespace TEMPORAL_NAMESPACE names; the
@@ -168,11 +176,11 @@ the update, and refuses outside one, as while the update waits for its next run 
 failed.
 next: reads the checkpoint directory --from names with no server and prints the next safe
 action at --at, a time of the form YYYY-MM-DDTHH:MM:SS.mmmZ, the present moment by default.
-allocate: sends the limits' file <f> as a change of the namespace's allocation that expects its
+allocate: sends the limits' file <f> as a change of the namespace's allocation where it stands at
 version <n>, and ends at 0 where the allocation stands at n+1 with the file's limits, at 3
 where it still stands at n, no connection came or no value came in 15 seconds, and at 1 where
 it stands at another version, at n+1 with other limits, or has ended, and where the server holds
-no such namespace.
+no such namespace or the engine takes no further signal of the allocation.
 allocation: writes the allocation's read-out, and waits up to 15 seconds for one.
 updates: prints one JSON line for each open update of the namespace, or for each whose id begins
 with <text>, and then a last line with their count, without which the lines are a part of them. It
@@ -199,8 +207,7 @@ fn main() -> ExitCode {
         return refuse_usage("an argument is not UTF-8 text");
     };
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    // `main` handles `next` and `--version` before Tokio starts. `TOKIO_WORKER_THREADS=0` would
-    // make Tokio panic at startup.
+    // Local commands need no Tokio runtime. TOKIO_WORKER_THREADS=0 would panic at startup.
     let ran = match args.as_slice() {
         ["--version"] => {
             say(
@@ -212,7 +219,8 @@ fn main() -> ExitCode {
         ["next", "--from", dir] => next(Path::new(dir), None),
         ["next", "--from", dir, "--at", at] => next(Path::new(dir), Some(at)),
         ["next" | "--version", ..] => return refuse_usage(&usage_fault(&args)),
-        _ => serve(&args),
+        ["kit", rest @ ..] => kit_commands::run(rest),
+        _ => serve(commands(&args)),
     };
     match ran {
         Ok(code) => code,
@@ -220,15 +228,15 @@ fn main() -> ExitCode {
     }
 }
 
-/// Runs every command but `next` and `--version` on a runtime that it ends waiting no longer than
+/// Runs a command on a runtime that it ends waiting no longer than
 /// `SHUTDOWN_TIMEOUT` for its blocking threads, so a host lookup that hangs keeps no command alive
 /// past the end it has printed, and the threads that end at once have ended ahead of the process.
-fn serve(args: &[&str]) -> Result<ExitCode, String> {
+fn serve(command: impl Future<Output = Result<ExitCode, String>>) -> Result<ExitCode, String> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .expect("build the runtime");
-    let ran = runtime.block_on(commands(args));
+    let ran = runtime.block_on(command);
     runtime.shutdown_timeout(SHUTDOWN_TIMEOUT);
     ran
 }
@@ -321,10 +329,38 @@ fn usage_fault(args: &[&str]) -> String {
         ["updates", ..] => "updates takes [--prefix <text>]".to_owned(),
         [other, ..] => format!(
             "`{}` is none of the commands worker, request, answer, transfer, record, export, \
-             next, allocate, allocation and updates",
+             next, allocate, allocation, updates and kit",
             other.escape_debug()
         ),
     }
+}
+
+/// Both workers install the signal handlers only after connecting to the namespace.
+async fn worker_connection() -> Result<(Target, Client, impl Future<Output = ()>), String> {
+    // Under such a umask each laying and reply would meet its refused mode at every attempt.
+    if let Some(umask) = umask().filter(|umask| umask & 0o700 != 0) {
+        return Err(format!(
+            "the worker's umask {umask:04o} takes the owner's bits {:04o} off the files and \
+             directories it creates: start it under one that leaves them, as 0022 or 0077",
+            umask & 0o700
+        ));
+    }
+    let (target, client) = connect().await?;
+    let mut terminate = stop_signal(SignalKind::terminate())?;
+    let mut interrupt = stop_signal(SignalKind::interrupt())?;
+    let mut hangup = stop_signal(SignalKind::hangup())?;
+    // A handler in place of an inherited ignore of SIGCHLD, under which the kernel would reap
+    // each command's leader ahead of the runner's wait; it stays for the process's life.
+    let _ = signal(SignalKind::child()).map_err(|e| format!("no handler of SIGCHLD: {e}"))?;
+    lines::open().map_err(|e| format!("no thread for the worker's lines: {e}"))?;
+    let stop = async move {
+        tokio::select! {
+            _ = terminate.recv() => {}
+            _ = interrupt.recv() => {}
+            _ = hangup.recv() => {}
+        }
+    };
+    Ok((target, client, stop))
 }
 
 /// Registers the workflow and its activities on the task queue, and the allocation on a queue of
@@ -351,28 +387,9 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
         Some(file) => Holders::read(file).map_err(|e| located(file, e))?,
         None => Holders::default(),
     };
-    // Under such a umask each laying and reply would meet its refused mode at every attempt.
-    if let Some(umask) = umask().filter(|umask| umask & 0o700 != 0) {
-        return Err(format!(
-            "the worker's umask {umask:04o} takes the owner's bits {:04o} off the files and \
-             directories it creates: start it under one that leaves them, as 0022 or 0077",
-            umask & 0o700
-        ));
-    }
-    let (target, client) = connect().await?;
-    let mut terminate = stop_signal(SignalKind::terminate())?;
-    let mut interrupt = stop_signal(SignalKind::interrupt())?;
-    let mut hangup = stop_signal(SignalKind::hangup())?;
-    // A handler in place of an inherited ignore of SIGCHLD, under which the kernel would reap
-    // each command's leader ahead of the runner's wait; it stays for the process's life.
-    let _ = signal(SignalKind::child()).map_err(|e| format!("no handler of SIGCHLD: {e}"))?;
-    lines::open().map_err(|e| format!("no thread for the worker's lines: {e}"))?;
+    let (target, client, signal) = worker_connection().await?;
     let stop = async move {
-        tokio::select! {
-            _ = terminate.recv() => {}
-            _ = interrupt.recv() => {}
-            _ = hangup.recv() => {}
-        }
+        signal.await;
         // The wait for a running command can last its attempt's limit.
         lines::say(&format!(
             "the worker stops: it takes no new task and waits for the commands it runs, each of \
@@ -395,11 +412,8 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
     let runtime = Runtime::from_current_tokio(Default::default())
         .map_err(|e| format!("no worker runtime: {e}"))?;
     let options = WorkerOptions::new(TASK_QUEUE)
-        .register_workflow::<DashboardUpdate>()
+        .register_workflow::<TargetUpdate>()
         .map_err(|e| format!("the workflow did not register: {e}"))?
-        // A run that a build of main started on this queue is served here; a new one starts on its own.
-        .register_workflow::<Allocation>()
-        .map_err(|e| format!("the allocation did not register: {e}"))?
         .register_activities(Activities::new(apply, verify, holders))
         // An activity heartbeats each interval, and the worker sends each heartbeat in that time.
         .max_heartbeat_throttle_interval(HEARTBEAT_INTERVAL)
@@ -460,11 +474,15 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
     let duties = rooms.map(|_| failed.take().map_or(Ok(()), Err));
     let end = allocation.shutdown_handle();
     let ran = both(duties, run_to_end(allocation, stop), end).await;
+    Ok(worker_exit(ran))
+}
+
+fn worker_exit(ran: Result<(), WorkerRunError>) -> ExitCode {
     if let Err(e) = &ran {
         lines::say(&format!("the worker stopped: {e}"));
     }
     lines::written(LINE_WAIT);
-    Ok(ExitCode::from(u8::from(ran.is_err())))
+    ExitCode::from(u8::from(ran.is_err()))
 }
 
 /// Runs `worker` to its own end or, once `stop` comes, through its drain. Not by the library's
@@ -936,7 +954,7 @@ enum Holder {
 /// fails other than on an id the server does not know, or the status is one this build does not
 /// name. The caller's one wait bounds it.
 async fn of_holder(client: &Client, holder: &str) -> Option<Holder> {
-    let handle = client.get_workflow_handle::<DashboardUpdate>(holder);
+    let handle = client.get_workflow_handle::<TargetUpdate>(holder);
     match handle.describe(WorkflowDescribeOptions::default()).await {
         Ok(described) => match open(described.raw())? {
             true => Some(Holder::Open),
@@ -1070,7 +1088,7 @@ async fn word(
     id: &str,
     by: tokio::time::Instant,
 ) -> (Option<DescribeWorkflowExecutionResponse>, Option<PathBuf>) {
-    let handle = client.get_workflow_handle::<DashboardUpdate>(id);
+    let handle = client.get_workflow_handle::<TargetUpdate>(id);
     let described = handle.describe(WorkflowDescribeOptions::default());
     let (described, named) = both_by(by, described, named(client, target, id)).await;
     let described = described.and_then(Result::ok);
@@ -1247,9 +1265,13 @@ fn reasons(request: &Request, stage: Stage, effect: Option<Effect>) -> String {
 /// Sends one answer in the name `name`, naming the authority version `authority` where given, to
 /// the update of the request `id`. The server's taking it completes nothing: the record judges
 /// it, the result's `answered_by` names whose answer counted, and the line this prints on its
-/// standard output says so.
+/// standard output says so. A name longer than a holder's may be is refused ahead of the
+/// connection, since no duty that this build carries is ever its.
 async fn answer(id: &str, name: &str, authority: Option<u64>) -> Result<ExitCode, String> {
     check_id("id", id).map_err(|e| format!("--request: {e}"))?;
+    if let Some(long) = overlong(name) {
+        return Err(format!("--as: {long}"));
+    }
     let (target, client) = connect().await?;
     workflow::answer(&client, id, name.to_owned(), authority)
         .await
@@ -1318,7 +1340,7 @@ async fn transfer(id: &str, to: &str, expect: u64) -> Result<ExitCode, String> {
         return Ok(tell(Told::unknown(id, why)));
     }
     held(&target, asked)?;
-    let handle = client.get_workflow_handle::<DashboardUpdate>(id);
+    let handle = client.get_workflow_handle::<TargetUpdate>(id);
     let call = Call {
         id,
         to,
@@ -1333,11 +1355,7 @@ async fn transfer(id: &str, to: &str, expect: u64) -> Result<ExitCode, String> {
         Judged::Told(line) => return Ok(tell(line)),
         Judged::Below { judged, marked } => (judged, marked),
     };
-    let query = handle.query(
-        DashboardUpdate::version,
-        (),
-        WorkflowQueryOptions::default(),
-    );
+    let query = handle.query(TargetUpdate::version, (), WorkflowQueryOptions::default());
     let stands = tokio::time::timeout(RECORD_TIMEOUT, query)
         .await
         .ok()
@@ -1356,7 +1374,7 @@ async fn transfer(id: &str, to: &str, expect: u64) -> Result<ExitCode, String> {
         }
         // The poll retrieves an existing update's outcome by its `further` id.
         Some(Ordering::Greater) => {
-            let update = handle.get_update_handle(DashboardUpdate::transfer, further(expect, to));
+            let update = handle.get_update_handle(TargetUpdate::transfer, further(expect, to));
             let asked = update.get_result(RpcOptions::default());
             match tokio::time::timeout(TRANSFER_TIMEOUT, asked).await {
                 Ok(Ok(outcome)) => Ok(outcome),
@@ -1458,7 +1476,7 @@ enum Unsettled {
 /// Sends the transfer of `call` under the update id `update_id`, with the call's token, and waits
 /// `TRANSFER_TIMEOUT` for its outcome.
 async fn send(
-    handle: &WorkflowHandle<Client, DashboardUpdate>,
+    handle: &WorkflowHandle<Client, TargetUpdate>,
     call: &Call<'_>,
     update_id: String,
 ) -> Result<Transferred, Unsettled> {
@@ -1470,7 +1488,7 @@ async fn send(
     let options = WorkflowExecuteUpdateOptions::builder()
         .update_id(update_id)
         .build();
-    let sent = handle.execute_update(DashboardUpdate::transfer, input, options);
+    let sent = handle.execute_update(TargetUpdate::transfer, input, options);
     match tokio::time::timeout(TRANSFER_TIMEOUT, sent).await {
         Ok(Ok(outcome)) => Ok(outcome),
         Ok(Err(WorkflowUpdateError::NotFound(_))) => Err(Unsettled::NotFound),
@@ -1740,7 +1758,7 @@ enum UpdateStanding {
 /// Asks the engine once, inside `bound`, how the update `id` stands. It names the update by its
 /// id alone.
 async fn ask_standing(client: &Client, id: &str, bound: Duration) -> UpdateStanding {
-    let handle = client.get_workflow_handle::<DashboardUpdate>(id);
+    let handle = client.get_workflow_handle::<TargetUpdate>(id);
     let described = handle.describe(WorkflowDescribeOptions::default());
     let answer = tokio::time::timeout(bound, described).await.ok();
     let answer = answer.map(|told| told.map(|described| update_standing_of(described.raw())));
@@ -1855,7 +1873,7 @@ async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
     let name = if out.as_os_str() == "-" {
         None
     } else {
-        Some(out.file_name().ok_or("the --out path names no file")?)
+        Some(out_name(out)?)
     };
     let (target, client) = connect().await?;
     let (answer, standing) = in_turn(record_query(&client, id), || {
@@ -1900,10 +1918,7 @@ async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
                 ));
             }
             if factory_runtime::update::staging_name(out) {
-                let reserved =
-                    "a name the runtime reserves for its staging files; no record was written; \
-                     choose a separate output file";
-                return Err(format!("{}: {reserved}", out.display()));
+                return Err(format!("{}: {RESERVED}", out.display()));
             }
             replace(out, name, request.result(), &text)?;
             format!("at {}", out.display())
@@ -2006,9 +2021,11 @@ fn no_record(
     }
 }
 
-/// Sends the limits' file `file` as a change of the namespace's allocation that expects the
-/// version `expect`, then reads the record once by the read-out's query, all inside
-/// `ALLOCATION_TIMEOUT`, and ends as [`judged`] says. It reads the file by the limits' reader
+/// Reads the namespace's allocation, sends the limits' file `file` as a change where it stands at
+/// the version `expect`, and reads it again, all inside `ALLOCATION_TIMEOUT`; each read ends as
+/// [`judged`] says, so no repeat, refused change or change with no first read lengthens the history
+/// that every task replays. It ends at 1 with the line [`FULL`] where the engine refused the
+/// change at its limit of signals. It reads the file by the limits' reader
 /// ahead of any call and ends at status 1 with the reader's words where the reader refuses it,
 /// and at 1 where the server's variables do not name a server or the server holds no such
 /// namespace. With no outcome it names the cause.
@@ -2025,10 +2042,18 @@ async fn allocate(file: &Path, expect: u64) -> Result<ExitCode, String> {
         if let Err(why) = refuse_unheld(&target, &client).await? {
             return Ok(Err(why));
         }
-        if let Err(why) = workflow::send_change(&client, &change).await {
-            return Ok(Err(format!("the call that sent it failed: {why}")));
+        let stood = workflow::read_allocation(&client).await;
+        if stood == workflow::Standing::Unknown {
+            let why = "the engine gave no read-out ahead of it, and it was not sent";
+            return Ok(Err(why.to_owned()));
         }
-        Ok(Ok(workflow::read_allocation(&client).await))
+        if judged(Some(stood.clone()), &limits, expect) != Err(None) {
+            return Ok(Ok(stood));
+        }
+        match workflow::send_change(&client, &change).await {
+            Ok(()) => Ok(Ok(workflow::read_allocation(&client).await)),
+            Err(why) => unsent(why),
+        }
     };
     let unsettled = |why| {
         format!("the change has no outcome: {why}; the same command again or allocation settles it")
@@ -2059,6 +2084,16 @@ async fn allocate(file: &Path, expect: u64) -> Result<ExitCode, String> {
             say(io::stderr(), &format!("factory-runtime: {no_outcome}"));
             Ok(ExitCode::from(3))
         }
+    }
+}
+
+/// What `allocate`'s read gives where the engine did not take its change: at the engine's limit
+/// of signals the line [`FULL`] as the command's error, which is status 1, since no repeat is taken
+/// either; and behind a failed call no read, by the call's cause, which is no outcome.
+fn unsent(why: workflow::Unsent) -> Result<Result<workflow::Standing, String>, String> {
+    match why {
+        workflow::Unsent::Full => Err(FULL.to_owned()),
+        workflow::Unsent::Failed(why) => Ok(Err(format!("the call that sent it failed: {why}"))),
     }
 }
 
@@ -2097,7 +2132,10 @@ fn judged(
 /// line of its own and writes nothing; so it does, inside the same wait, where the server holds no
 /// such namespace.
 async fn allocation(out: &Path) -> Result<ExitCode, String> {
-    let name = out.file_name().ok_or("the --out path names no file")?;
+    let name = out_name(out)?;
+    if factory_runtime::update::staging_name(out) {
+        return Err(format!("{}: {RESERVED}", out.display()));
+    }
     let target = Target::from_env().map_err(|e| e.to_string())?;
     let client = target.connect().await.map_err(|e| e.to_string())?;
     let read = async {
@@ -2126,8 +2164,8 @@ async fn allocation(out: &Path) -> Result<ExitCode, String> {
 /// `RECORD_TIMEOUT`; `record` and `export` take it by this function alone. It is `None` where no
 /// answer came in that time.
 async fn record_query(client: &Client, id: &str) -> Option<Result<String, WorkflowQueryError>> {
-    let handle = client.get_workflow_handle::<DashboardUpdate>(id);
-    let query = handle.query(DashboardUpdate::record, (), WorkflowQueryOptions::default());
+    let handle = client.get_workflow_handle::<TargetUpdate>(id);
+    let query = handle.query(TargetUpdate::record, (), WorkflowQueryOptions::default());
     tokio::time::timeout(RECORD_TIMEOUT, query).await.ok()
 }
 
@@ -2174,11 +2212,31 @@ fn announce(mut out: impl Write, line: &str, to: &Path) -> Result<(), String> {
     written.map_err(|e| shown(&format!("{}: {failed}: {e}", to.display())))
 }
 
+/// The words of a refused `--out` that a staging file of the runtime can hold.
+const RESERVED: &str = "a name the runtime reserves for its staging files; no record was written; \
+                        choose a separate output file";
+
+/// The last name of `out`, refused where it ends in `.<digits>-<digits>.tmp` in any ASCII case, the
+/// form under which [`publish`] stages a file, so that no command writes over another's.
+fn out_name(out: &Path) -> Result<&OsStr, String> {
+    let name = out.file_name().ok_or("the --out path names no file")?;
+    let text = name.to_string_lossy().to_ascii_lowercase();
+    let stem = text
+        .strip_suffix(".tmp")
+        .and_then(|stem| stem.rsplit_once('.'));
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    match stem.and_then(|(_, numbers)| numbers.split_once('-')) {
+        Some((id, n)) if digits(id) && digits(n) => Err(format!("{}: {RESERVED}", out.display())),
+        _ => Ok(name),
+    }
+}
+
 /// How many lookups [`replace`] makes of `out`, where an entry comes to stand behind each.
 const TRIES: usize = 3;
 
 /// Writes `text` to a file it creates beside `out`, under the first free name
-/// `<name>.<pid>-<n>.tmp`, and renames that file over `out`, or links it at `out` where nothing
+/// `<name>.<pid>-<n>.tmp`, with `<name>` cut to its first bytes where the whole would pass 255
+/// bytes, and renames that file over `out`, or links it at `out` where nothing
 /// stood there at the lookup; where an entry stands there by then, the staged file goes and the
 /// lookup runs again, `TRIES` times at most, with nothing replaced. An entry at a staging name
 /// stays as it is, and a failed write or rename removes only the file this call created.
@@ -2187,8 +2245,8 @@ const TRIES: usize = 3;
 /// nothing stands there, it is created at the file mode that [`modes`] gives for the request file
 /// and the text that the record `text` names, which is 600 less the umask's bits for a text that
 /// names none, as an allocation's read-out. An entry that is no regular file, such as a
-/// directory or a socket, is refused. No staging name is the final name of `result`, and an
-/// empty `result` names none.
+/// directory or a socket, is refused. No staging name is the final name of `result` in any case; an
+/// empty `result`, as an allocation's, names none and takes no request file from `text`.
 fn replace(out: &Path, name: &OsStr, result: &Path, text: &str) -> Result<(), String> {
     for _ in 0..TRIES {
         if publish(out, name, result, text)? {
@@ -2202,29 +2260,36 @@ fn replace(out: &Path, name: &OsStr, result: &Path, text: &str) -> Result<(), St
 }
 
 /// One try of [`replace`]: `false` where an entry came to stand at `out` behind its lookup.
+/// The lookup opens that file once, asking no right to read it and waiting on no pipe, and [`carry`]
+/// takes its mode, group and access list from the handle, whatever replaces the file meanwhile.
 fn publish(out: &Path, name: &OsStr, result: &Path, text: &str) -> Result<bool, String> {
-    let kept = match fs::metadata(out) {
-        Ok(meta) if meta.is_file() => Some(meta),
+    let look = rustix::fs::OFlags::PATH.bits() as i32;
+    let found = File::options().read(true).custom_flags(look).open(out);
+    let kept = match found.and_then(|file| Ok((file.metadata()?.is_file(), file))) {
+        Ok((true, file)) => Some(file),
         Ok(_) => return Err(format!("{}: no regular file", out.display())),
         Err(e) if e.kind() != ErrorKind::NotFound => return Err(format!("{}: {e}", out.display())),
         Err(_) => None,
     };
     // Where nothing stands at `out`: the request file's path and text as the record carries them.
     let record = serde_json::from_str::<serde_json::Value>(text).unwrap_or_default();
-    let request = Path::new(record["request"]["path"].as_str().unwrap_or_default());
-    let said = record["request"]["text"].as_str();
+    let duty = !result.as_os_str().is_empty();
+    let named = |field| record["request"][field].as_str().filter(|_| duty);
+    let (request, said) = (Path::new(named("path").unwrap_or("")), named("text"));
     let (staged, mut file) = (0..)
         .find_map(|n: u64| {
-            let mut staged = name.to_owned();
-            staged.push(format!(".{}-{n}.tmp", std::process::id()));
-            (Some(staged.as_os_str()) != result.file_name()).then_some(())?;
+            // The name's first bytes, so that the whole keeps to the 255 bytes of a file name.
+            let suffix = format!(".{}-{n}.tmp", std::process::id());
+            let mut staged = cut(name, 255 - suffix.len()).to_owned();
+            staged.push(suffix);
+            (!Request::one_name(Path::new(&staged), result, true)).then_some(())?;
             let staged = out.with_file_name(staged);
             let mut options = File::options();
             options.write(true).create_new(true);
-            options.mode(
-                kept.as_ref()
-                    .map_or_else(|| modes(request, said).0, |_| 0o600),
-            );
+            options.mode(kept.as_ref().map_or_else(
+                || modes(request, said, &out.with_file_name(".")).0,
+                |_| 0o600,
+            ));
             match options.open(&staged) {
                 Err(e) if e.kind() == ErrorKind::AlreadyExists => None,
                 created => Some(
@@ -2240,8 +2305,12 @@ fn publish(out: &Path, name: &OsStr, result: &Path, text: &str) -> Result<bool, 
     tests::rival(out);
     let renamed = kept.is_some();
     let written = kept
-        .map_or(Ok(()), |kept| carry(&file, &kept, out).map(drop))
-        .and_then(|()| file.write_all(text.as_bytes()))
+        .map_or(Ok(()), |kept| carry(&file, &kept).map(drop))
+        .and_then(|()| {
+            #[cfg(test)]
+            tests::STAGED.set(file.metadata().ok());
+            file.write_all(text.as_bytes())
+        })
         .map_err(|e| format!("{}: {e}", staged.display()))
         .and_then(|()| {
             let published = if renamed {
@@ -2364,7 +2433,7 @@ where
     D: Future<Output = Result<DescribeWorkflowExecutionResponse, tonic::Status>>,
     Q: Future<Output = Result<DescribeTaskQueueResponse, tonic::Status>>,
 {
-    let kind = DashboardUpdate::run.name();
+    let kind = TargetUpdate::run.name();
     let begins = prefix.map_or_else(String::new, |prefix| {
         format!(" AND WorkflowId STARTS_WITH \"{prefix}\"")
     });
@@ -2623,6 +2692,7 @@ mod tests {
     use super::*;
     use factory_runtime::checkpoint::access;
     use std::cell::Cell;
+    use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use std::time::UNIX_EPOCH;
     use temporalio_client::tonic;
@@ -2884,6 +2954,9 @@ mod tests {
 
     thread_local!(static RIVAL: Cell<Option<u32>> = const { Cell::new(None) });
     thread_local!(static WATCHED: Cell<Option<std::path::PathBuf>> = const { Cell::new(None) });
+    type Act = fn(&Path);
+    thread_local!(static MEETS: Cell<Option<Act>> = const { Cell::new(None) });
+    thread_local!(pub(super) static STAGED: Cell<Option<fs::Metadata>> = const { Cell::new(None) });
 
     /// The usage names the limit of a run that the worker holds it to. Rejects a usage left at
     /// its old figure where the limit changes.
@@ -3790,7 +3863,7 @@ mod tests {
             run_id: "019b-run".to_owned(),
         });
         info.r#type = Some(WorkflowType {
-            name: DashboardUpdate::run.name().to_owned(),
+            name: TargetUpdate::run.name().to_owned(),
         });
         info.start_time = at(0);
         info.task_queue = TASK_QUEUE.to_owned();
@@ -4093,8 +4166,7 @@ mod tests {
         refused: Option<&str>,
         queue: Result<DescribeTaskQueueResponse, tonic::Status>,
     ) -> (Result<(), Code>, usize) {
-        let open =
-            r#"WorkflowType = "DashboardUpdate" AND ExecutionStatus IN ("Running", "Paused")"#;
+        let open = r#"WorkflowType = "TargetUpdate" AND ExecutionStatus IN ("Running", "Paused")"#;
         let open = match prefix {
             Some(prefix) => format!(r#"{open} AND WorkflowId STARTS_WITH "{prefix}""#),
             None => open.to_owned(),
@@ -4218,10 +4290,104 @@ mod tests {
         if let Some(watched) = WATCHED.take() {
             assert!(!watched.exists(), "{} stands", watched.display());
         }
+        if let Some(act) = MEETS.take() {
+            act(out);
+        }
         if let Some(mode) = RIVAL.take() {
             fs::write(out, "another record\n").unwrap();
             fs::set_permissions(out, fs::Permissions::from_mode(mode)).unwrap();
         }
+    }
+
+    /// Lays a file at `out` whose access list reads `user::rw-, user:<the caller>:rw-, group::---,
+    /// mask::rw-, other::---`, so that its mode reads 660.
+    fn listed_file(out: &Path) {
+        listing(out, [0x6_0002, 0x4, 0x6_0010, 0x20]);
+    }
+
+    /// Lays a file at `out` whose access list gives its owner `rw-` and holds the words of the
+    /// caller by name, the owning group, the mask and the others.
+    fn listing(out: &Path, [named, group, mask, other]: [u32; 4]) {
+        fs::write(out, "a listed record\n").unwrap();
+        let user = rustix::process::getuid().as_raw();
+        // A version of 2, then each entry's tag and bits in one word, and its id.
+        let words = [2, 0x6_0001, !0, named, user, group, !0, mask, !0, other, !0];
+        let acl: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let flags = rustix::fs::XattrFlags::empty();
+        rustix::fs::setxattr(out, "system.posix_acl_access", &acl, flags).unwrap();
+    }
+
+    /// Holds that `replace` gives its staged file, ahead of the first byte, and the file it leaves
+    /// at an output that `lay` laid the mode `bits`, where `rival` acts behind its lookup.
+    fn meeting(tag: &str, lay: Act, rival: Act, bits: u32) {
+        let base = std::env::temp_dir();
+        let held = rustix::fs::getxattr_query(&base, "system.posix_acl_access");
+        if held == Err(rustix::io::Errno::NOTSUP) {
+            // The harness drops what `eprintln` writes in a case that passes.
+            let line = format!("{tag}: skipped: no access list at {}", base.display());
+            return writeln!(io::stderr(), "{line}").unwrap();
+        }
+        let dir = base.join(format!("factory-runtime-{tag}-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let out = dir.join("record.json");
+        lay(&out);
+        MEETS.set(Some(rival));
+        replace(&out, OsStr::new("record.json"), Path::new(""), "{}\n").unwrap();
+        let mode = fs::symlink_metadata(&out).unwrap().mode();
+        fs::set_permissions(&out, fs::Permissions::from_mode(0o600)).unwrap();
+        let text = fs::read_to_string(&out).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        let found = format!("{:o} {mode:o} {text}", STAGED.take().unwrap().mode());
+        let left = format!("100{bits:03o} 100{bits:03o} {{}}\n");
+        assert_eq!(found, left, "{tag}");
+    }
+
+    /// A listed output that an owner-only file with no list replaces behind the lookup leaves its
+    /// group nothing: 600, by hand; so does the copy of a handle opened ahead of the replacement, as
+    /// the export's is. Rejects the one's mode, 660, joined to the other's missing list.
+    #[test]
+    fn a_listed_output_replaced_behind_a_lookup_gives_its_group_nothing() {
+        let lone = |out: &Path| {
+            let (source, rival) = (File::open(out).unwrap(), out.with_file_name("rival"));
+            let copy = File::create(&rival).unwrap();
+            fs::set_permissions(&rival, fs::Permissions::from_mode(0o600)).unwrap();
+            fs::rename(&rival, out).unwrap();
+            assert_eq!(carry(&copy, &source).unwrap(), 0o600);
+        };
+        meeting("lone", listed_file, lone, 0o600);
+    }
+
+    /// The same where the replacement is a whole second `replace` of that output.
+    #[test]
+    fn a_second_read_out_over_a_listed_output_gives_its_group_nothing() {
+        let second = |out: &Path| replace(out, OsStr::new("b"), Path::new(""), "b\n").unwrap();
+        meeting("second", listed_file, second, 0o600);
+    }
+
+    /// A link gives its listed target's bits, 600, and a listed file of 060, which its owner has no
+    /// right to read, is replaced at 000. Rejects the link's own list, and a lookup that reads.
+    #[test]
+    fn a_listed_output_is_replaced_through_a_link_and_with_no_right_to_read_it() {
+        let linked = |out: &Path| {
+            listed_file(&out.with_file_name("kept"));
+            std::os::unix::fs::symlink("kept", out).unwrap();
+        };
+        meeting("linked", linked, |_| (), 0o600);
+        let shut = |out: &Path| {
+            listed_file(out);
+            fs::set_permissions(out, fs::Permissions::from_mode(0o060)).unwrap();
+        };
+        meeting("shut", shut, |_| (), 0o000);
+    }
+
+    /// A listed output of 644 whose list denies a user it names, or its own group under a mask that
+    /// reads, is replaced at 600, by hand. Rejects a file that keeps the others' bits.
+    #[test]
+    fn a_listed_output_lends_its_owner_s_bits_alone() {
+        let user = |out: &Path| listing(out, [0x2, 0x4_0004, 0x4_0010, 0x4_0020]);
+        meeting("user", user, |_| (), 0o600);
+        let group = |out: &Path| listing(out, [0x4_0002, 0x4, 0x4_0010, 0x4_0020]);
+        meeting("group", group, |_| (), 0o600);
     }
 
     /// Where another call's record comes to stand at `out` between this call's lookup, which saw
@@ -4254,7 +4420,7 @@ mod tests {
         );
         let found = [Some(0o400), Some(0o666), None].map(|mode| {
             RIVAL.set(mode);
-            replace(&out, OsStr::new("record.json"), Path::new(""), &text).unwrap();
+            replace(&out, OsStr::new("record.json"), Path::new("r"), &text).unwrap();
             let (meta, written) = (fs::metadata(&out).unwrap(), fs::read_to_string(&out));
             let count = fs::read_dir(&dir).unwrap().count();
             fs::remove_file(&out).unwrap();
@@ -4313,7 +4479,7 @@ mod tests {
         let found: Vec<_> = texts
             .map(|text| {
                 fs::remove_file(&out).unwrap();
-                replace(&out, OsStr::new("record.json"), Path::new(""), text).unwrap();
+                replace(&out, OsStr::new("record.json"), Path::new("r"), text).unwrap();
                 let written = fs::read_to_string(&out).unwrap();
                 let mode = fs::metadata(&out).unwrap().mode() & 0o7777;
                 (
@@ -4382,25 +4548,35 @@ mod tests {
         for (text, written, modes) in rows {
             fs::write(&path, &text).unwrap();
             fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
-            replace(&out, OsStr::new("record.json"), Path::new(""), &record).unwrap();
+            replace(&out, OsStr::new("record.json"), Path::new("r"), &record).unwrap();
             let found = (fs::read_to_string(&out).unwrap(), mode(&out), older.modes());
             fs::remove_file(&out).unwrap();
             assert_eq!(found, (record.clone(), written, modes), "{text:?}");
         }
+        // An allocation's read-out names no result: the file that its text names lends it nothing,
+        // and no open of it is seen.
+        use rustix::fs::inotify::{add_watch, init, CreateFlags, WatchFlags};
+        let opens = init(CreateFlags::NONBLOCK).unwrap();
+        add_watch(&opens, &path, WatchFlags::OPEN).unwrap();
+        replace(&out, OsStr::new("record.json"), Path::new(""), &record).unwrap();
+        let seen = io::Read::read(&mut File::from(opens), &mut [0; 512]).map_err(|e| e.kind());
+        assert_eq!((mode(&out), seen), (0o600, Err(ErrorKind::WouldBlock)));
     }
 
     /// Where the result's final name is the first staging name, no file stands at it while the
     /// record is linked at `out`, nor while it is renamed over the record that stands. Rejects a
-    /// staging name taken with no regard to the result's (the later review's finding on `publish`).
+    /// staging name taken with no regard to the result's (the later review's finding on `publish`),
+    /// and one that is the result's but for its case, which a directory can fold.
     #[test]
     fn replace_stages_no_file_at_the_result_s_name() {
         let dir = std::env::temp_dir().join(format!("factory-runtime-skip-{}", std::process::id()));
         fs::create_dir(&dir).unwrap();
-        let result = dir.join(format!("record.json.{}-0.tmp", std::process::id()));
+        let staged = dir.join(format!("record.json.{}-0.tmp", std::process::id()));
+        let folded = staged.with_extension("TMP");
         let out = dir.join("record.json");
-        for _ in 0..2 {
-            WATCHED.set(Some(result.clone()));
-            replace(&out, OsStr::new("record.json"), &result, "{}\n").unwrap();
+        for result in [&staged, &staged, &folded, &folded] {
+            WATCHED.set(Some(staged.clone()));
+            replace(&out, OsStr::new("record.json"), result, "{}\n").unwrap();
         }
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -4502,6 +4678,123 @@ mod tests {
         assert_eq!(access(0o2664, true, false), 0o664);
     }
 
+    /// A read-out at a file name of 255 bytes, the most a file system of the README's platform
+    /// takes, is written: linked where nothing stands there, and renamed over the file that then
+    /// stands, with no staging file left. Rejects a staging name made of the whole name and a
+    /// suffix, which the file system refuses for its length, so that `record` writes nothing at
+    /// a name that `--out` may hold and the export's `--to` takes.
+    #[test]
+    fn replace_writes_at_a_name_of_255_bytes() {
+        let dir = std::env::temp_dir().join(format!("factory-runtime-long-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let name = "r".repeat(255);
+        let out = dir.join(&name);
+        let linked = replace(&out, OsStr::new(&name), Path::new(""), "{}\n");
+        let renamed = replace(&out, OsStr::new(&name), Path::new(""), "{}\n\n");
+        let written = fs::read_to_string(&out).ok();
+        let count = fs::read_dir(&dir).unwrap().count();
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!((linked, renamed), (Ok(()), Ok(())));
+        assert_eq!(written.as_deref(), Some("{}\n\n"));
+        assert_eq!(count, 1, "no staging file stays");
+    }
+
+    /// The export's staging name, and a read-out's as it stands beside `out`, hold whole characters
+    /// alone, whichever byte of a character of four the cut meets, and the first 252 bytes at least;
+    /// a name that is not UTF-8 fills its 255. Rejects a cut at a count of bytes alone, whose name
+    /// a directory that takes UTF-8 alone refuses.
+    #[test]
+    fn a_staging_name_is_cut_between_characters() {
+        let dir = std::env::temp_dir().join(format!("factory-runtime-cut-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        for lead in ["", "r", "rr", "rrr"] {
+            let out = dir.join(format!("{lead}{}", "\u{1f600}".repeat(63)));
+            let made = checkpoint::staging(&out).unwrap();
+            assert!(made.to_str().is_some() && made.file_name().unwrap().len() > 251);
+            MEETS.set(Some(|out| {
+                let mut stand = fs::read_dir(out.parent().unwrap()).unwrap();
+                assert!(stand.all(|entry| entry.unwrap().file_name().to_str().is_some()));
+            }));
+            replace(&out, out.file_name().unwrap(), Path::new(""), "{}\n").unwrap();
+        }
+        fs::remove_dir_all(&dir).unwrap();
+        let bytes = checkpoint::staging(Path::new(OsStr::from_bytes(&[0xff; 255]))).unwrap();
+        assert_eq!(bytes.as_os_str().len(), 255);
+    }
+
+    /// A new read-out and the export's four entries ask the directory they are made in. By hand, for
+    /// a request file whose ACL denies its group: 640 and 750 where that directory alone holds a
+    /// default ACL, 600 and 700 where the result's alone does. Rejects a question put to the
+    /// result's directory. Skipped where no ACL is kept. The umask, 022, is set in a child: the
+    /// caller's own, at 077, takes the group's bits off the modes of the first row.
+    #[test]
+    fn a_read_out_and_an_export_ask_the_directory_they_are_made_in() {
+        use factory_runtime::update::record::{transition, Event, Laying, Record};
+        const CHILD: &str = "FACTORY_RUNTIME_APART";
+        if std::env::var_os(CHILD).is_none() {
+            let name = "tests::a_read_out_and_an_export_ask_the_directory_they_are_made_in";
+            let child = std::process::Command::new("sh")
+                .args(["-c", r#"umask 022 && exec "$@""#, "sh"])
+                .arg(std::env::current_exe().unwrap())
+                .args(["--exact", name, "--nocapture"])
+                .env(CHILD, "")
+                .output()
+                .unwrap();
+            let printed = String::from_utf8_lossy(&child.stdout);
+            eprint!("{}", String::from_utf8_lossy(&child.stderr));
+            assert!(child.status.success(), "{printed}");
+            assert!(printed.contains("1 passed"), "{printed}");
+            return;
+        }
+        let dir = std::path::absolute(std::env::temp_dir()).unwrap();
+        let dir = dir.join(format!("factory-runtime-apart-{}", std::process::id()));
+        let (path, out) = (dir.join("request.json"), dir.join("out"));
+        let user = rustix::process::getuid().as_raw();
+        // `user::rwx, user:<the caller>:r-x, group::---, mask::r-x, other::---`, for all three.
+        let words = [2, 0x7_0001, !0, 0x5_0002, user, 4, !0, 0x5_0010, !0, 32, !0];
+        let acl: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let none = rustix::fs::XattrFlags::empty();
+        for (shared, bits, dirs) in [("out", 0o640, 0o750), ("result", 0o600, 0o700)] {
+            fs::create_dir_all(dir.join("result/assignments/ada")).unwrap();
+            fs::create_dir(&out).unwrap();
+            let text = r#"{"version": 0, "id": "a", "scope": "s", "responsibility": "b", "target": "t",
+                "change": "c", "owner": "ada", "successor": "lin", "duty_deadline_seconds": 5,
+                "deadline_seconds": 30, "result": "result/r.json"}"#;
+            fs::write(&path, text).unwrap();
+            if let Err(e) = rustix::fs::setxattr(&path, "system.posix_acl_access", &acl, none) {
+                fs::remove_dir_all(&dir).unwrap();
+                return eprintln!("acl: skipped: no ACL here: {e}");
+            }
+            rustix::fs::setxattr(dir.join(shared), "system.posix_acl_default", &acl, none).unwrap();
+            let request = Request::read(&path).unwrap();
+            fs::write(request.instruction("ada"), "").unwrap();
+            let laid = Event::Laid {
+                name: "ada".to_owned(),
+                version: 1,
+                ended: Laying::Laid,
+            };
+            let record = transition(
+                Record::accept(request, UNIX_EPOCH).expect("the acceptance reads"),
+                &laid,
+                UNIX_EPOCH,
+            );
+            let text = record.read_out();
+            let result = record.request().result();
+            replace(&out.join("r"), OsStr::new("r"), result, &text).unwrap();
+            let read = async || Ok::<_, String>(text.clone());
+            let (to, staging) = (out.join("set"), out.join(".set"));
+            let export = checkpoint::export(&to, &staging, read, |_| false);
+            futures::executor::block_on(export).unwrap();
+            let mode = |entry| fs::metadata(out.join(entry)).unwrap().mode() & 0o777;
+            assert_eq!(
+                ["r", "set/record.json", "set/manifest.json"].map(mode),
+                [bits; 3]
+            );
+            assert_eq!(["set", "set/files"].map(mode), [dirs; 2]);
+            fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
     /// A writer that refuses its writes, or its flush alone, as a pipe whose reader has closed.
     struct Closed(bool);
 
@@ -4585,6 +4878,20 @@ mod tests {
             let row = format!("{read:?} expecting {expect}");
             assert_eq!(judged(read, &limits, expect), ended, "{row}");
         }
+    }
+
+    /// A change that the engine did not take, by hand: at the engine's limit of signals of one
+    /// run `allocate` ends with an error, so at status 1, whose line says that the change was not
+    /// taken, and a failed call leaves the change with no outcome, by its cause. Rejects the
+    /// limit read as no outcome, at status 3, whose line sends the caller to the same command
+    /// again, which the engine refuses again.
+    #[test]
+    fn a_change_refused_at_the_engines_limit_of_signals_ends_allocate_with_its_own_line() {
+        let full = unsent(workflow::Unsent::Full).expect_err("an end at status 1");
+        assert!(full.contains("the change was not taken"), "{full}");
+        let failed = unsent(workflow::Unsent::Failed("Unavailable"));
+        let cause = "the call that sent it failed: Unavailable";
+        assert_eq!(failed, Ok(Err(cause.to_owned())));
     }
 
     /// The duties are served to their own end behind a failure of the allocation's worker, and

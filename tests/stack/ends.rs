@@ -37,7 +37,7 @@ async fn read(
 async fn terminated(case: &Case, id: &str) -> String {
     let described = case
         .client
-        .get_workflow_handle::<DashboardUpdate>(id)
+        .get_workflow_handle::<TargetUpdate>(id)
         .describe(WorkflowDescribeOptions::default())
         .await
         .expect("describe the update");
@@ -66,7 +66,7 @@ async fn an_update_that_the_engine_ended_reads_out_at_1_with_a_worker_and_at_3_w
     let until = started + deadline;
     case.wait_for(&format!("assignments/ada/{id}.md"), until)
         .await;
-    let handle = case.client.get_workflow_handle::<DashboardUpdate>(id);
+    let handle = case.client.get_workflow_handle::<TargetUpdate>(id);
     handle
         .terminate(WorkflowTerminateOptions::default())
         .await
@@ -145,7 +145,7 @@ async fn an_update_that_the_engine_ends_while_record_waits_reads_out_as_ended_an
     let args = ["record", "--request", id, "--out", "record.json"];
     let mut reader = case.start("record", &args);
     tokio::time::sleep(QUERY_WAIT).await;
-    let handle = case.client.get_workflow_handle::<DashboardUpdate>(id);
+    let handle = case.client.get_workflow_handle::<TargetUpdate>(id);
     handle
         .terminate(WorkflowTerminateOptions::default())
         .await
@@ -493,7 +493,7 @@ async fn a_refusal_ahead_of_its_version_is_sent_again_beside_a_record_above_the_
     let (_request, started, _) = case.request();
     let until = started + deadline;
     case.instruction(id, "ada", until).await;
-    super::load::kept_answers(&case, id, 3, 100_000, until).await;
+    super::load::kept_answers(&case, id, 1_250, until).await;
     let args = ["record", "--request", id, "--out", "-"];
     let read = case.start("record", &args).wait(until).await;
     assert_eq!(read.code(), Some(1), "the read-out above the cap");

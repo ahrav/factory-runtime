@@ -163,6 +163,15 @@ enum Message {
     Transfer(String, u64),
 }
 
+/// The event of an answer; one in nobody's name holds the reason that the reader gives.
+fn answered(name: Option<String>, authority: Option<u64>) -> Event {
+    let named = |name| Event::Answer {
+        name: Ok(name),
+        authority,
+    };
+    name.map_or_else(|| Event::answer_of(b"{}"), named)
+}
+
 /// The inputs of one task: its time, its message, a second message behind the first, and the
 /// end of one item the driver waits on, by the item's text and the name of the end among
 /// those the walk delivers for its kind.
@@ -369,7 +378,7 @@ impl Node {
     /// request with its pair or of the one with none.
     fn accepted(pair: bool) -> Node {
         Node {
-            record: Record::accept(request(pair), accepted_at()),
+            record: Record::accept(request(pair), accepted_at()).expect("the acceptance reads"),
             waiting: Vec::new(),
             started: Vec::new(),
             now: None,
@@ -438,7 +447,7 @@ impl Node {
                 Message::Answer(name, authority) => {
                     let (name, authority) = (name.clone(), *authority);
                     let before = (record::open(&record), record.stage(), record.version());
-                    record = record::transition(record, &Event::Answer { name, authority }, time);
+                    record = record::transition(record, &answered(name, authority), time);
                     // An answer that leaves what the record names, its stage and its version
                     // equal changes nothing but its own entry.
                     let after = (record::open(&record), record.stage(), record.version());
@@ -688,7 +697,7 @@ fn inputs_of(node: &Node) -> Vec<Input> {
             let judged = match &message {
                 Message::Answer(name, authority) => {
                     let (name, authority) = (name.clone(), *authority);
-                    let answer = Event::Answer { name, authority };
+                    let answer = answered(name, authority);
                     let judged = record::transition(settled.clone(), &answer, time);
                     (stands(&judged) != stands(&settled)).then_some(judged)
                 }
