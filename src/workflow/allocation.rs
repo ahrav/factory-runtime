@@ -83,7 +83,8 @@ const DRIVER: &str = "allocation-driver";
 /// `limit.numPendingActivities.error`, and would fail it at every try.
 const AT_ONCE: usize = 1_000;
 
-/// A working value: the most bytes of names and paths in the inputs of what one task begins, whose
+/// A working value: the most bytes of names and paths in the inputs of what one task begins, each
+/// counted as JSON writes it, a control character in up to six bytes and a quote in two. The task's
 /// first item begins whatever its size. The pinned server takes no message above 4 MiB, the default
 /// of its gRPC library, and ends a run whose completion it refuses for its size. The fixed words of
 /// [`AT_ONCE`] items add under 1 MiB, and a read-out that travels beside them 1 MiB more.
@@ -267,14 +268,17 @@ fn start<'a>(
 /// holds a move back.
 fn plan(standing: &[&Open], mut named: Vec<Open>) -> (Vec<Open>, Vec<Open>) {
     named.sort_by_key(|item| matches!(item, Open::Lay { .. }));
+    let written = |text: &str| serde_json::to_string(text).expect("a text encodes").len();
     let size = |item: &Open| match item {
         Open::Lay {
             scope,
             responsibility,
             file,
             ..
-        } => scope.len() + responsibility.len() + file.as_os_str().len(),
-        Open::Move(change) => change.request.len() + change.from.len() + change.to.len(),
+        } => written(scope) + written(responsibility) + written(&file.to_string_lossy()),
+        Open::Move(change) => {
+            written(&change.request) + written(&change.from) + written(&change.to)
+        }
         Open::Timer { .. } => 0,
     };
     let mut bytes = 0;
@@ -609,6 +613,28 @@ mod tests {
         assert!(plan(&refused, asks.clone()).0 == asks[5..10]);
         let wide = [ask("s".repeat(1_200_000), 1, false), lay(2, false)];
         assert!(plan(&[], wide.to_vec()).0 == wide[..1]);
+    }
+
+    /// Two layings whose names and paths hold 200,000 and 600,000 bytes, each under the bound of one
+    /// task, and 1.2 MB once JSON writes a control character in six bytes and a quote in two: the
+    /// first begins alone and the next task begins the other. Rejects a count of the raw bytes, by
+    /// which one task's completion can pass the server's 4 MiB, which ends the allocation.
+    #[test]
+    fn a_task_counts_the_bytes_of_a_name_or_a_path_as_json_writes_them() {
+        let two = |text: String, by_path: bool| {
+            [1, 2].map(|number| Open::Lay {
+                scope: if by_path { "reports" } else { &text }.to_owned(),
+                responsibility: "board".to_owned(),
+                number,
+                retire: false,
+                file: if by_path { &text } else { "/leads/ask.md" }.into(),
+            })
+        };
+        let path = two("\u{1}".repeat(100_000), true);
+        for named in [path, two("\"".repeat(300_000), false)] {
+            assert!(plan(&[], named.to_vec()).0 == named[..1]);
+            assert!(plan(&[&named[0]], named.to_vec()).0 == named[1..]);
+        }
     }
 
     /// How a run starts, by hand: a first run with no input from the empty record; one that

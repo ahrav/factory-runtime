@@ -18,7 +18,7 @@ use super::{classified, heartbeating, tokio};
 use crate::allocation::record::Ended;
 use crate::allocation::Move;
 use crate::lines;
-use crate::update::{deepest_standing, publish_once, sync, Durable, FormatError};
+use crate::update::{deepest_standing, publish_once, standing, sync, Durable, FormatError};
 
 /// Sends the transfer of a move and reads its end.
 type Transfer = dyn Fn(Move) -> BoxFuture<'static, Ended> + Send + Sync;
@@ -61,14 +61,18 @@ impl LeadActivities {
     }
 
     /// Lays a lead's instruction by [`laid`]. A system error is tried again, and an entry with
-    /// other bytes at the instruction's name ends the laying, as [`classified`] has it; the
-    /// worker says why an attempt failed.
+    /// other bytes at the instruction's name ends the laying, as [`classified`] has it, and so does
+    /// the `retire.md` of an ask's lead; the worker says why an attempt failed.
     #[activity]
     pub fn lay(ctx: ActivityContext, input: LeadInstruction) -> Result<(), ActivityError> {
         heartbeating(&ctx, || laid(&input.file, &input.text)).map_err(|error| {
             let attempt = ctx.info().attempt;
+            let retired = match &error {
+                FormatError::Stands { path } if *path != input.file => "its lead is retired: ",
+                _ => "",
+            };
             lines::say(&format!(
-                "a lead's instruction was not laid at attempt {attempt}: {error}"
+                "a lead's instruction was not laid at attempt {attempt}: {retired}{error}"
             ));
             classified(error)
         })
@@ -105,6 +109,9 @@ async fn reported(
 /// passed over there, since a factory can lay `instructions` in such a one itself. A directory
 /// that the laying made and whose name it could not sync is taken away again, so a try behind a
 /// failed one does not take it for the factory's; behind a killed worker it can.
+///
+/// The layings of one lead, also those of two runs, take turns under a lock of `leads/<k>`, and an
+/// ask that finds `retire.md` there in its turn is refused, so none comes behind its retirement.
 fn laid(file: &Path, text: &str) -> Result<(), FormatError> {
     let own = file.parent().unwrap_or(Path::new("/"));
     let stood = deepest_standing(own);
@@ -123,6 +130,12 @@ fn laid(file: &Path, text: &str) -> Result<(), FormatError> {
     for dir in missing.into_iter().rev() {
         fs::create_dir_all(dir).map_err(|e| FormatError::io(dir, e))?;
         synced(dir).inspect_err(|_| drop(fs::remove_dir(dir)))?;
+    }
+    let turn = fs::File::open(own).and_then(|dir| dir.lock().map(|()| dir));
+    let _turn = turn.map_err(|e| FormatError::io(own, e))?;
+    let retire = own.join("retire.md");
+    if file != retire {
+        standing(&retire, &|_| false)?;
     }
     publish_once(file, text, 0o666, &|bytes| bytes == text.as_bytes()).map(drop)
 }
@@ -188,6 +201,43 @@ mod tests {
         for made in ["for-leads/leads", "for-leads", ""] {
             assert!(synced.contains(&top.join(made)), "{made}: {synced:?}");
         }
+    }
+
+    /// The two layings of one lead in each order, as two runs of the allocation can bring them: an
+    /// ask ahead of its retirement is laid and so is the retirement, and an ask behind it is refused
+    /// by the standing `retire.md` and lays no file. Two layings meet at the lock of the lead's
+    /// directory: each waits while another holds it, and an ask whose lead's `retire.md` came to
+    /// stand meanwhile lays nothing. Rejects an ask laid behind a retirement, a laying with no turn,
+    /// and a look for `retire.md` ahead of the turn.
+    #[test]
+    fn an_ask_is_not_laid_behind_its_leads_retirement() {
+        let top =
+            std::env::temp_dir().join(format!("factory-runtime-order-{}", std::process::id()));
+        fs::create_dir(&top).unwrap();
+        let of = |lead: u8, name: &str| top.join(format!("leads/{lead}/{name}"));
+        for (lead, names) in [(1, ["ask.md", "retire.md"]), (2, ["retire.md", "ask.md"])] {
+            let ends = names.map(|name| laid(&of(lead, name), "text\n").is_ok());
+            assert_eq!(ends, [true, lead == 1], "{names:?}");
+        }
+        for (lead, name) in [(3, "ask.md"), (4, "retire.md")] {
+            let (file, retire) = (of(lead, name), of(lead, "retire.md"));
+            fs::create_dir(file.parent().unwrap()).unwrap();
+            let turn = fs::File::open(file.parent().unwrap()).unwrap();
+            turn.lock().unwrap();
+            let laying = std::thread::spawn(move || laid(&file, "text\n"));
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            assert!(!laying.is_finished(), "{name} did not wait for its turn");
+            fs::write(&retire, "text\n").unwrap();
+            turn.unlock().unwrap();
+            match laying.join().unwrap() {
+                Ok(()) => assert_eq!(name, "retire.md"),
+                Err(FormatError::Stands { path }) => assert_eq!((name, path), ("ask.md", retire)),
+                Err(other) => panic!("{name}: {other}"),
+            }
+        }
+        let laid = [1, 2, 3].map(|lead| of(lead, "ask.md").exists());
+        fs::remove_dir_all(&top).unwrap();
+        assert_eq!(laid, [true, false, false]);
     }
 
     /// An `instructions` that the factory laid in a directory that the worker may enter and not

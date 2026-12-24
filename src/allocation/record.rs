@@ -717,8 +717,9 @@ impl Record {
 /// whatever the event. So an answer or an end is judged by the record as it reads at `at`. A
 /// change that expects the standing version and whose text the limits' reader takes sets the next
 /// version, at `at`, with the file's limits, and touches no duty and no lead; another change
-/// changes nothing. A tell whose summary is closed (it names no work state, as a closed record's
-/// alone does) drops its duty; another one stands where the record holds no summary of its duty
+/// changes nothing. A tell whose state and work state disagree, as one in an open state that names
+/// no work state, changes nothing and fails no task; one that is closed drops its duty; another one
+/// stands where the record holds no summary of its duty
 /// or one of a lower `authority_version`, or of the same and a lower `number`, and else changes
 /// nothing. So, while its duty stands open, a tell read twice, or behind a later one, changes
 /// nothing. An answer is judged as [`Record`] states; a laying's end lists an ask that stands or
@@ -748,6 +749,7 @@ impl Record {
                 }
             }
             Event::Change { .. } => {}
+            Event::Tell(summary) if !agrees(summary) => {}
             Event::Tell(summary) if summary.work_state.is_none() => {
                 record.duties.remove(&summary.request);
             }
@@ -781,6 +783,15 @@ impl Record {
             }
         }
     }
+}
+
+/// Whether the state of a tell's summary and its work state agree: a closed duty has no work state,
+/// and one in each other state has one. A duty's workflow of another build can be the sender.
+fn agrees(summary: &Summary) -> bool {
+    matches!(
+        (summary.state.as_str(), summary.work_state),
+        ("closed", None) | ("unassigned" | "held" | "moving" | "closing", Some(_))
+    )
 }
 
 /// The record behind the events of one workflow task, which reached it together at the
