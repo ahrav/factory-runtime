@@ -900,20 +900,22 @@ fn a_ref_deleted_behind_its_one_look_is_read_as_it_was_found() {
 }
 
 /// A clone that lacks one object of its history: the check ends at status 2 at the first instant
-/// that it cannot read, with one line that names what the history does not date and no `result:`
+/// or listing that it cannot read, with one line that names it and no `result:`
 /// ("The status" of `docs/RELEASING.md`). By hand, on a world that reads `current` ahead of the
-/// loss: git reads a commit's instant with its parents, and a landing by the tree of each commit of
-/// the view's first-parent line beside its parent's, down to the commit that changed the file.
+/// loss: git reads a commit's instant with its parents, a landing by the tree of each commit of the
+/// view's first-parent line beside its parent's, down to the commit that changed the file, and a file
+/// of the view by the view's own trees.
 #[test]
 fn a_history_that_does_not_read_ends_at_status_2() {
-    let checks = "the landing of release/evidence/v0.1.0/checks.md";
-    for (lost, undated) in [
-        ("HEAD~1", "the view, <view>"),
-        ("HEAD~1^{tree}", "the landing of release/status.tsv"),
+    let checks = "date the landing of release/evidence/v0.1.0/checks.md";
+    for (lost, unread) in [
+        ("HEAD~1", "date the view, <view>"),
+        ("HEAD^{tree}", "list release/status.tsv"),
+        ("HEAD~1^{tree}", "date the landing of release/status.tsv"),
         ("v0.1.0^{tree}", checks),
         (
             "v0.1.0^2",
-            "the commit that the record of local checks names, <pin>",
+            "date the commit that the record of local checks names, <pin>",
         ),
     ] {
         let mut world = World::new();
@@ -931,11 +933,11 @@ fn a_history_that_does_not_read_ends_at_status_2() {
         }
         world.holds(lost, &[], &["local checks"], 0, &world.current());
         let view = world.git(ANYONE, &["rev-parse", "HEAD"]);
-        let undated = undated.replace("<view>", &view);
-        let undated = undated.replace("<pin>", &world.pin);
+        let unread = unread.replace("<view>", &view);
+        let unread = unread.replace("<pin>", &world.pin);
         let due = format!(
-            "status.sh: the history that this clone holds does not read, and does not date \
-             {undated}\n"
+            "status.sh: the history that this clone holds does not read, and does not \
+             {unread}\n"
         );
         world.lose(lost);
         for (output, errors) in world.runs("", &["0.1.0", &world.pin, "local checks"], 2) {

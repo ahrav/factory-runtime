@@ -196,9 +196,10 @@ in UTC with the committer:
 - `result:` last: `current` at status 0, or each fault's word once at status 1.
 
 At status 2 no check ran to its end, and one line on the standard error says why. So the check
-ends where the clone's history does not read, as where the clone lacks a commit or a tree below the
-view: the line names the first instant that the history does not date. No `result:` stands then,
-and the lines that the check printed ahead of that read state nothing.
+ends where the clone's history does not read, as where the clone lacks a commit or a tree of the
+view or below it: the line names the first instant that the history does not date, or the file whose
+place it does not list. No `result:` stands then, and the lines that the check printed ahead of that
+read state nothing.
 
 The instants are the dates that the commits themselves state, and they bound nothing where a
 committer's clock was wrong or a date was set by hand; no status rests on what one says.

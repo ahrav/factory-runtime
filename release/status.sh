@@ -120,8 +120,15 @@ committed() { # <what is dated> <the commit, as git's arguments>...
     instant=${instant#*"$NEWLINE"}
 }
 landing() { committed "the landing of $1" --first-parent "$view" -- ":/$1"; }
-# Git stores a link's target as a blob, so only the entry's mode shows a regular file.
-is_file() { case $(git ls-tree --full-tree "$view" -- "$1" 2>/dev/null) in 100*) ;; *) false ;; esac; }
+# Reads into `text` a file that stands at the view, and ends above 0 where none does. Git stores a
+# link's target as a blob, so only the entry's mode shows a regular file. A listing that fails is none
+# that lacks the entry: the check ends there, as at an instant.
+read_file() { # <path>
+    text=''
+    entry=$(git ls-tree --full-tree "$view" -- "$1" 2>/dev/null) ||
+        why "the history that this clone holds does not read, and does not list $1"
+    case $entry in 100*) text=$(git cat-file blob "$view:$1" 2>/dev/null) ;; *) false ;; esac
+}
 # Prints the one row of the table on the input whose cells <a> and <b> are <the two cells>, a tab
 # between. It ends at 1 where no row is, at 2 where several are, and at 3 where the row has not
 # five cells that each hold something, which a read by the shell would shift. A line's end may be
@@ -239,13 +246,14 @@ ROW
     *) fault withdrawn "$2, by $issues; by the date its commit states, no later than the table's last change, $instant" ;;
     esac
 }
-if ! table=$(is_file "$STATUS" && git cat-file blob "$view:$STATUS" 2>/dev/null); then
+if ! read_file "$STATUS"; then
     fault missing "$STATUS does not stand at the view as a file"
-elif [ "${table%%"$NEWLINE"*}" != "$NAMES" ]; then
+    table=''
+elif [ "${text%%"$NEWLINE"*}" != "$NAMES" ]; then
     fault missing "the first line of $STATUS is not its columns' names"
     table=''
 else
-    table=$(printf '%s\n' "$table" | formed) || fault missing "a row of $STATUS breaks the table's form"
+    table=$(printf '%s\n' "$text" | formed) || fault missing "a row of $STATUS breaks the table's form"
     stated release "the release v$version"
 fi
 
@@ -254,7 +262,8 @@ fi
 # which two commits was it run: no earlier than the commit it names and no later than its landing,
 # by the dates that the two commits state.
 file=release/evidence/v$version/records.tsv
-records=$(is_file "$file" && git cat-file blob "$view:$file" 2>/dev/null)
+read_file "$file"
+records=$text
 case ${records%%"$NEWLINE"*} in "$RECORD_NAMES" | "$RECORD_NAMES$(printf '\r')") ;; *) records='' ;; esac
 [ $# -gt 0 ] || [ -z "$platform" ] ||
     printf '%s\n' "platform: $platform, compared with no record: no kind is asked for"
@@ -275,10 +284,11 @@ ROW
         ;;
     esac
     file=release/evidence/v$version/$file
-    if ! record=$(is_file "$file" && git cat-file blob "$view:$file" 2>/dev/null); then
+    if ! read_file "$file"; then
         fault missing "the record of $kind, $file, does not stand at the view as a file"
         continue
     fi
+    record=$text
     # The cell reaches git as an argument, and one of another form can read there as an option.
     if ! is_id "$made_at"; then
         fault missing "the row of $kind of v$version names $made_at, which is no full commit id"
