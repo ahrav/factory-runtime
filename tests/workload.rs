@@ -1486,6 +1486,8 @@ fn a_workers_teardown_stops_every_process_of_the_run_that_outlived_it() {
     let worker = "setsid \"$S\" -c '\"$S\" -c \"sleep 31; :\" & exit 0' &\n\
                   setsid \"$S\" -c 'sleep 31; :' &\nexit 0";
     let mut command = Command::new("sh");
+    let cwd = fs::canonicalize(dir.path()).expect("the scripts' directory");
+    command.current_dir(&cwd);
     command.args(["-c", worker]).env("S", &named);
     // The scripts hold no pipe of the test's, so a test that fails ends.
     let null = std::process::Stdio::null;
@@ -1519,15 +1521,24 @@ fn a_workers_teardown_stops_every_process_of_the_run_that_outlived_it() {
     }
     let script = scripts()[0];
     assert!(String::from_utf8(comm(script)).is_err(), "a name of UTF-8");
+    // Other runs can have the same command line. Only these scripts use this directory.
+    let sleeps = || {
+        fs::read_dir("/proc")
+            .expect("/proc")
+            .flatten()
+            .filter(|entry| {
+                let path = entry.path();
+                fs::read_link(path.join("cwd")).is_ok_and(|dir| dir == cwd)
+                    && fs::read(path.join("cmdline")).is_ok_and(|line| line == b"sleep\x0031\x00")
+            })
+            .count()
+    };
+    while sleeps() != 2 {
+        assert!(std::time::Instant::now() < deadline, "the scripts' sleeps");
+        std::thread::sleep(Duration::from_millis(10));
+    }
     drop(worker);
-    let sleeps = fs::read_dir("/proc")
-        .expect("/proc")
-        .flatten()
-        .filter(|entry| {
-            let cmdline = fs::read(entry.path().join("cmdline")).unwrap_or_default();
-            cmdline == b"sleep\x0031\x00"
-        });
-    assert_eq!(sleeps.count(), 0, "a sleep of the scripts runs on");
+    assert_eq!(sleeps(), 0, "a sleep of the scripts runs on");
     let children = meter::children(std::process::id()).expect("the run's children");
     assert_eq!(children, [], "processes of the run stand");
     assert_eq!(drive::survivor(), None);
@@ -2134,7 +2145,16 @@ fn a_meters_window_ends_at_its_end_and_not_at_its_finish() {
         let (roots, bound) = ([shell.id(); 3], Duration::from_secs(60));
         let meter = meter::Meter::start(roots, end.clone(), bound).expect("a meter");
         dir.write("end", "");
-        std::thread::sleep(Duration::from_millis(100));
+        // Start the extra work only after the meter has taken its last reading.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !meter.reader_finished() {
+            if std::time::Instant::now() >= deadline {
+                let _ = shell.kill();
+                let _ = shell.wait();
+                panic!("the meter did not finish reading {end:?}");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let mut go = shell.stdin.take().expect("the shell's input");
         go.write_all(b"go\n").expect("start the work");
         let mut burned = String::new();
@@ -4274,7 +4294,7 @@ async fn five_updates_at_once_complete_with_their_lines_once() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_request_that_names_no_pair_ends_the_run_and_starts_no_update() {
-    use factory_runtime::workflow::DashboardUpdate;
+    use factory_runtime::workflow::TargetUpdate;
     use temporalio_client::{errors::WorkflowInteractionError as Error, WorkflowDescribeOptions};
     let _one_at_a_time = ON_THE_STACK.lock().await;
     let mut target = Target::from_env().unwrap_or_else(|e| panic!("{e}"));
@@ -4294,7 +4314,7 @@ async fn a_request_that_names_no_pair_ends_the_run_and_starts_no_update() {
     let fault = ran.expect_err("a run of a request with no pair").0;
     assert_eq!(fault, "update warm: its request names no pair");
     let client = target.connect().await.expect("a client");
-    let handle = client.get_workflow_handle::<DashboardUpdate>("warm");
+    let handle = client.get_workflow_handle::<TargetUpdate>("warm");
     let described = handle.describe(WorkflowDescribeOptions::default()).await;
     let not_found = matches!(described.err(), Some(Error::NotFound(_)));
     assert!(not_found, "an update started");
@@ -4410,7 +4430,7 @@ where
 /// line, and the moment of each update's answer on the server's clock, the signal its history
 /// records, in the order of the arrivals.
 async fn recovery_on_the_stack(tag: &str, example: &Path) -> (Value, Vec<SystemTime>) {
-    use factory_runtime::workflow::DashboardUpdate;
+    use factory_runtime::workflow::TargetUpdate;
     use temporalio_client::WorkflowFetchHistoryOptions;
     use temporalio_common::protos::temporal::api::enums::v1::EventType;
     let mut target = Target::from_env().unwrap_or_else(|e| panic!("{e}"));
@@ -4429,7 +4449,7 @@ async fn recovery_on_the_stack(tag: &str, example: &Path) -> (Value, Vec<SystemT
     let client = target.connect().await.expect("a client");
     let mut answers = Vec::new();
     for k in 1..=arrivals.count {
-        let handle = client.get_workflow_handle::<DashboardUpdate>(format!("u-{k}"));
+        let handle = client.get_workflow_handle::<TargetUpdate>(format!("u-{k}"));
         let options = WorkflowFetchHistoryOptions::default();
         let events = handle.fetch_history(options).into_events().await;
         let signaled = (events.expect("the update's history").iter())

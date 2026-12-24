@@ -1,4 +1,4 @@
-//! Each dashboard update test runs the built binary's subcommands as child processes on the
+//! Each update test runs the built binary's subcommands as child processes on the
 //! stack that `./check.sh` starts, on its own copy of the
 //! shipped example in a temporary directory and with its own request id. Every expectation comes
 //! from the dashboard target, the result file, the instruction files, the workflow's state as
@@ -14,7 +14,8 @@
 //! request bounds, the 5 seconds of a read of an id that the namespace never held, the 10
 //! seconds in which the script's processes end behind it, those that the
 //! cases of the stop (`stack/signals.rs`) name, and the 30 seconds of each case of the allocation
-//! (`stack/allocation.rs`), which runs no request; and the made delays are case 5's, ahead of
+//! (`stack/allocation.rs`, `stack/stopped_holder.rs`, `stack/turn.rs`), which waits on no
+//! request's deadline; and the made delays are case 5's, ahead of
 //! its worker's start, the second that the applier of case 9 and of the hangup case takes, in
 //! which the signal reaches its worker, those that the cases of the stop name, and the two
 //! seconds that each load case gives its read-out's query to reach the server ahead of its
@@ -22,9 +23,11 @@
 //! of 1 second, with two bounds of its own: the 10 seconds past its first case's request
 //! deadline and the 20 seconds in which its second request lays its instruction, and the seconds
 //! for which the cases of refused writes close a directory or let the worker open no file, and
-//! the interval cases' faults. In
+//! the interval cases' faults, and in `stack/updates.rs` the 60 seconds of a case whose requests'
+//! deadlines lie hours ahead and the 15 seconds in which each of its reads ends. In
 //! `stack/overlapping_reads.rs` the 5 seconds between its readers' start and the example's are a
 //! made delay.
+//! The cases of `stack/joined_tasks.rs` end each wait 15 seconds behind their request's deadline.
 //! The cases of `stack/killed_writes.rs` hold a write for 4 seconds, and bound the update's end by
 //! 10 or 15 seconds from a worker's kill.
 //! The export's
@@ -55,10 +58,14 @@ mod export;
 mod held_path;
 #[path = "stack/interval.rs"]
 mod interval;
+#[path = "stack/joined_tasks.rs"]
+mod joined_tasks;
 #[path = "stack/load.rs"]
 mod load;
 #[path = "stack/memory.rs"]
 mod memory;
+#[path = "stack/moves.rs"]
+mod moves;
 #[path = "stack/outage.rs"]
 mod outage;
 #[path = "stack/overlapping_reads.rs"]
@@ -75,10 +82,16 @@ mod refusal;
 mod refused_writes;
 #[path = "stack/signals.rs"]
 mod signals;
+#[path = "stack/stopped_holder.rs"]
+mod stopped_holder;
 #[path = "stack/threads.rs"]
 mod threads;
 #[path = "stack/transfer.rs"]
 mod transfer;
+#[path = "stack/turn.rs"]
+mod turn;
+#[path = "stack/updates.rs"]
+mod updates;
 
 #[path = "stack/killed_writes.rs"]
 mod killed_writes;
@@ -100,9 +113,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 
-use common::{example, tree, TempDir};
+use common::{example, kill_started, start_of, tree, TempDir};
 use factory_runtime::update::{Effect, Outcome, Request, RequestFile, Stage, UpdateResult};
-use factory_runtime::workflow::{Activities, DashboardUpdate, TASK_QUEUE};
+use factory_runtime::workflow::{Activities, TargetUpdate, TASK_QUEUE};
 use rustix::process::{
     kill_process, kill_process_group, waitid, Pid, Signal, WaitId, WaitIdOptions,
 };
@@ -319,10 +332,8 @@ impl Case {
 
     /// Starts `request` on the case's request file, and returns it with the moment of its start.
     fn request(&self) -> (Process, Instant, SystemTime) {
-        let file = self.path("request.json");
-        let file = file.to_str().expect("a UTF-8 path");
         let started = (Instant::now(), SystemTime::now());
-        let process = self.start("request", &["request", file]);
+        let process = self.start("request", &["request", "request.json"]);
         (process, started.0, started.1)
     }
 
@@ -336,7 +347,7 @@ impl Case {
         .expect("the carried form decodes");
         let options = WorkflowStartOptions::new(TASK_QUEUE, id).build();
         self.client
-            .start_workflow(DashboardUpdate::run, file.clone(), options)
+            .start_workflow(TargetUpdate::run, file.clone(), options)
             .await
             .expect("the server takes the update");
         file
@@ -376,7 +387,7 @@ impl Case {
     /// or panics if the wait times out at `until`. The result is `true` if any event in that
     /// history schedules `Activities::apply`.
     async fn applied_by_signal(&self, id: &str, signals: usize, until: Instant) -> bool {
-        let handle = self.client.get_workflow_handle::<DashboardUpdate>(id);
+        let handle = self.client.get_workflow_handle::<TargetUpdate>(id);
         let apply = ActivityDefinition::name(&Activities::apply).to_owned();
         loop {
             let history = handle
@@ -469,7 +480,7 @@ impl Case {
     /// The workflow's status as the client reads it.
     async fn status(&self, id: &str) -> WorkflowExecutionStatus {
         self.client
-            .get_workflow_handle::<DashboardUpdate>(id)
+            .get_workflow_handle::<TargetUpdate>(id)
             .describe(WorkflowDescribeOptions::default())
             .await
             .expect("describe the workflow")
@@ -479,7 +490,7 @@ impl Case {
     /// The workflow's start as the server reports it, once the server has accepted the request;
     /// the case fails where it has not accepted it at `until`.
     async fn accepted(&self, id: &str, until: Instant) -> SystemTime {
-        let handle = self.client.get_workflow_handle::<DashboardUpdate>(id);
+        let handle = self.client.get_workflow_handle::<TargetUpdate>(id);
         loop {
             let described = handle.describe(WorkflowDescribeOptions::default()).await;
             if let Some(start) = described.ok().and_then(|described| described.start_time()) {
@@ -512,16 +523,14 @@ impl Case {
 impl Drop for Case {
     /// Prints the processes' logs where the case fails, ahead of the worker's end.
     fn drop(&mut self) {
-        if std::thread::panicking() {
-            let Ok(entries) = fs::read_dir(self.dir.path()) else {
-                return;
-            };
-            for path in entries.filter_map(|entry| Some(entry.ok()?.path())) {
-                if path.extension().is_some_and(|extension| extension == "log") {
-                    let log = fs::read_to_string(&path).unwrap_or_default();
-                    eprintln!("--- {}\n{log}", path.file_name().unwrap().display());
-                }
-            }
+        if !std::thread::panicking() {
+            return;
+        }
+        let entries = fs::read_dir(self.dir.path()).into_iter().flatten();
+        let paths = entries.filter_map(|entry| Some(entry.ok()?.path()));
+        for path in paths.filter(|path| path.extension() == Some("log".as_ref())) {
+            let log = fs::read_to_string(&path).unwrap_or_default();
+            eprintln!("--- {}\n{log}", path.file_name().unwrap().display());
         }
     }
 }
@@ -1070,9 +1079,14 @@ async fn a_reported_success_over_an_unchanged_target_fails_the_verification() {
     assert_eq!(result.outcome, Outcome::Failed(Stage::Verification));
     assert_eq!(result.answered_by.as_deref(), Some("ada"));
     // The verifier judges no in each of its three runs, and the result names the third one's
-    // file; no fourth starts.
+    // file, which holds the verifier's own words on the target it read; no fourth starts.
     let evidence = case.path("runs/unchanged-target/verify/attempt-3/evidence.md");
     assert_eq!(result.evidence.as_deref(), Some(evidence.as_path()));
+    let text = fs::read_to_string(&evidence).expect("read the evidence that the result names");
+    assert!(
+        text.contains("\nFailed: 0 lines of the dashboard at "),
+        "{text}"
+    );
     assert!(
         !case.path("runs/unchanged-target/verify/attempt-4").exists(),
         "a fourth verifier ran"
@@ -1300,7 +1314,7 @@ async fn a_failed_appliers_output_stands_in_its_log_and_not_in_the_history() {
     }
     let events = case
         .client
-        .get_workflow_handle::<DashboardUpdate>(id)
+        .get_workflow_handle::<TargetUpdate>(id)
         .fetch_history(WorkflowFetchHistoryOptions::default())
         .into_events()
         .await
@@ -1889,7 +1903,7 @@ async fn refused_ahead_of_every_activity(valid: &str, id: &str, text: &str, fiel
     );
     let events = case
         .client
-        .get_workflow_handle::<DashboardUpdate>(id)
+        .get_workflow_handle::<TargetUpdate>(id)
         .fetch_history(WorkflowFetchHistoryOptions::default())
         .into_events()
         .await
@@ -1961,21 +1975,20 @@ async fn a_request_one_byte_above_the_texts_bound_is_refused_ahead_of_any_start(
     assert_eq!(text.len(), TEXT_BOUND + 1);
     // `Case::new` and `deadlines` read the case's file by the reader, so the longer text is laid
     // behind both.
-    let file = case.dir.write("request.json", &text);
+    case.dir.write("request.json", &text);
     let (mut request, started, _) = case.request();
     let status = request.wait(started + deadline).await;
 
     assert_eq!(status.code(), Some(3), "request ended with {status}");
     let log = fs::read_to_string(case.path("request.log")).expect("read the request's log");
     let refusal = format!(
-        "factory-runtime: {}: field `text`: expected at most {TEXT_BOUND} bytes, found {}\n",
-        file.display(),
+        "factory-runtime: request.json: field `text`: expected at most {TEXT_BOUND} bytes, found {}\n",
         TEXT_BOUND + 1
     );
     assert_eq!(log, refusal);
     let described = case
         .client
-        .get_workflow_handle::<DashboardUpdate>(id)
+        .get_workflow_handle::<TargetUpdate>(id)
         .describe(WorkflowDescribeOptions::default())
         .await;
     let absent = format!("workflow not found for ID: {id}");
@@ -1999,11 +2012,7 @@ async fn a_request_one_byte_above_the_texts_bound_is_refused_ahead_of_any_start(
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_quote_dense_request_at_the_texts_bound_gets_its_reply() {
     let id = "text-at-bound";
-    let short = request(id, 20, 120);
-    let room = TEXT_BOUND - short.replace(CHANGE, "").len();
-    let change = format!("{}{}", "x".repeat(room % 2), r#"\""#.repeat(room / 2));
-    let text = short.replace(CHANGE, &change);
-    assert_eq!(text.len(), TEXT_BOUND);
+    let text = quote_dense(&request(id, 20, 120));
     let case = Case::new(Some(&text), None).await;
     let (_, deadline) = case.deadlines();
     let (mut request, started, _) = case.request();
@@ -2035,6 +2044,16 @@ async fn a_quote_dense_request_at_the_texts_bound_gets_its_reply() {
     let board = case.dashboard();
     let lines = board.lines().filter(|line| line.ends_with(&marker)).count();
     assert_eq!(lines, 1, "the target holds the change other than once");
+}
+
+/// The request `short` with quote characters for its change, each `\"` in the file, up to the
+/// text's bound: the plain text that encodes to the most bytes.
+fn quote_dense(short: &str) -> String {
+    let room = TEXT_BOUND - short.replace(CHANGE, "").len();
+    let change = format!("{}{}", "x".repeat(room % 2), r#"\""#.repeat(room / 2));
+    let text = short.replace(CHANGE, &change);
+    assert_eq!(text.len(), TEXT_BOUND);
+    text
 }
 
 /// A request that the reader accepts and `check_paths` refuses fails in its activities with
@@ -2143,27 +2162,11 @@ fn worker_in(demo: &Path) -> Option<(Pid, String)> {
     Some((pid, start_of(pid)?))
 }
 
-/// When the process `pid` started, which a later process of its number does not share.
-fn start_of(pid: Pid) -> Option<String> {
-    let stat = fs::read_to_string(format!("/proc/{}/stat", pid.as_raw_nonzero())).ok()?;
-    let fields = stat.rsplit_once(')')?.1;
-    fields.split_whitespace().nth(19).map(str::to_owned)
-}
-
-/// Kills the worker `pid` that started at `start`, or says that its number names it no longer.
-fn end_worker(pid: Pid, start: &str) -> rustix::io::Result<()> {
-    if start_of(pid).as_deref() == Some(start) {
-        return kill_process(pid, Signal::KILL);
-    }
-    println!("the number {pid:?} is no longer the worker's: nothing sent");
-    Ok(())
-}
-
 /// A number that names a process of another start is sent nothing; rejects a stop by number.
 #[test]
 fn a_number_that_names_a_process_of_another_start_is_sent_nothing() {
     let mut other = Command::new("sleep").arg("9").spawn().expect("sleep runs");
-    end_worker(Pid::from_child(&other), "another start").expect("nothing sent");
+    kill_started(Pid::from_child(&other), "another start").expect("nothing sent");
     std::thread::sleep(Duration::from_millis(200));
     let ended = other.try_wait().ok().flatten();
     let _ = other.kill();
@@ -2263,7 +2266,7 @@ async fn run_readme_script(
             if let Some((worker, start)) = laid.and_then(|demo| worker_in(&demo)) {
                 let _ = match once {
                     Once::Term => kill_process(shell, Signal::TERM),
-                    _ => end_worker(worker, &start),
+                    _ => kill_started(worker, &start),
                 };
                 acted = true;
             }
