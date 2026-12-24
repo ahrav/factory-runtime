@@ -181,6 +181,15 @@ has ended; nothing is left to do`, and the version. Its other lines go to the st
 runtime's lines stay on the streams the runtime gave them, ahead of the adapter's, so a log that
 keeps one stream loses the other's lines.
 
+Each line of the adapter's but the usage begins `workshop.sh: `. These refusals, all on the standard
+error, read behind it; the first three end `start` at status 3, over the table or the holders' file:
+
+    the table <file> holds <n> lines with <text> under <column>
+    the table <file> holds nothing under <column> for <text>
+    the table <file> has no one column <column>
+    no request of <id> stands at <work>/<id>/request.json
+    the field `<field>`, <path>, lies inside the field `places`, <places>
+
 **What stands under `<work>/<id>/`.**
 
 - `request.json`, the request, written once.
