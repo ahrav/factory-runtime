@@ -713,8 +713,9 @@ impl Driver {
     }
 
     /// Ends the watch of the clocks, kept from the driver's start: a fault where they drifted
-    /// apart over the run. It is asked behind the run's other checks, so a run that a stepped clock
-    /// also made late or reversed names that check's fault.
+    /// apart over the run. Each scenario asks it last ahead of the run's line, so a run that a
+    /// stepped clock also made late names the late start, and one whose times it reversed names the
+    /// clocks' fault, since [`line`] reads the times' order.
     fn clocks_held(&mut self) -> Result<(), Fault> {
         self.clocks.take().map_or(Ok(()), Clocks::check)
     }
