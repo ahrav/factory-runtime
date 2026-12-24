@@ -398,21 +398,20 @@ async fn duties_move_ahead_of_an_ask_and_a_lead_retires_behind_its_duties_instal
     );
 }
 
-/// The limits of the unanswered ask's case: at most 3 leads of 1 duty each, and 2 seconds each for
-/// the spare span and for an ask, working values.
+/// The limits of the unanswered ask's case: at most 3 leads of 1 duty each, a spare span of 2
+/// seconds, and 60 for an ask, which a change cuts to 6 once lead 1 has joined: time for the case to
+/// answer the ask of lead 3 on a slow host, and working values all.
 const LAPSING: &str = r#"{"version": 0, "instructions": "for-leads", "limits": [
-  {"scope": "reports", "responsibility": "board", "leads_at_most": 3, "held_at_most": 1, "spare_seconds": 2, "ask_seconds": 2}
+  {"scope": "reports", "responsibility": "board", "leads_at_most": 3, "held_at_most": 1, "spare_seconds": 2, "ask_seconds": 60}
 ]}
 "#;
 
-/// A made applier: the application of `duty-3` waits for the file `go`, 20 seconds at most, and
-/// then, as every other instruction at once, runs the shipped applier.
+/// A made applier: the application of `duty-3` waits for the file `go` or for the end of the case's
+/// directory, and then, as every other instruction at once, runs the shipped applier.
 const APPLYING: &str = "#!/bin/sh
-i=0
 while grep -q '^- request: duty-3$' \"$1\" && grep -q '^- change: ' \"$1\" &&
-    [ ! -e go ] && [ $i -lt 400 ]; do
+    [ ! -e go ] && [ -e apply.sh ]; do
     sleep 0.05
-    i=$((i + 1))
 done
 exec sh \"$(dirname \"$0\")/apply.sh\" \"$@\"
 ";
@@ -437,7 +436,7 @@ fn brought(events: &[HistoryEvent], file: &str) -> EventType {
 /// Issue #143. An ask that no one answers, on the local stack. The one lead that the requests name,
 /// `ada`, takes three duties under a bound of one a lead. `duty-2` waits, lead 1 is asked for, and the
 /// adapter answers as `noor` and takes it. `duty-3` waits, lead 2 is asked for, and nobody answers. By
-/// the timer alone `leads/2/retire.md` is laid 2 seconds behind, and that laying's end brings the ask
+/// the timer alone `leads/2/retire.md` is laid 6 seconds behind, and that laying's end brings the ask
 /// of lead 3, which the adapter answers as `pim`; the waiting duty moves to it. `pim` answers `duty-3`,
 /// whose application the made applier holds open, and `duty-2` completes at `noor`: behind the span
 /// `leads/1/retire.md` stands and `leads/3/retire.md` does not, though lead 3 was asked last. Once
@@ -464,6 +463,10 @@ async fn an_unanswered_ask_is_retired_by_the_timer_and_the_next_lead_takes_its_d
     case.accepted("duty-2", until).await;
     case.adapt(1, "noor", until).await;
     case.idle_at("duty-2", "noor", 2, until).await;
+    let cut = LAPSING.replace("ask_seconds\": 60", "ask_seconds\": 6");
+    case.dir.write("cut.json", &cut);
+    let changed = case.allocated("cut", "cut.json", 1, until).await;
+    assert_eq!(changed, (0, "allocation: version 2\n".into()));
     let mut third = case.duty("duty-3", "ada", true);
     case.accepted("duty-3", until).await;
     case.wait_for("for-leads/leads/2/retire.md", until).await;
