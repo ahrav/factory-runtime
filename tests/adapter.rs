@@ -918,6 +918,29 @@ fn a_delivery_carries_the_instruction_of_the_highest_version_alone() {
     });
 }
 
+/// `deliver` takes the request's owner and successor as texts and runs no word of the request's
+/// file. The file of the work directory holds a list in the owner's place, whose second member
+/// names a program of the case's own that leaves the file `ran`. By hand: a list is no name, so
+/// the adapter refuses at status 3 with a line that names the file, delivers nothing, and no
+/// `ran` stands. Rejects a script that hands `eval` the member as jq quotes it for the shell,
+/// where a list is one quoted word each member and the shell starts the second.
+#[test]
+fn a_delivery_runs_no_word_of_a_request_whose_holder_is_no_text() {
+    under_each_shell(|shop| {
+        shop.started();
+        let ran = shop.path("ran");
+        shop.program("other", &format!(": >'{}'", ran.display()));
+        let file = format!("work/{ID}/request.json");
+        let mut request: Value = serde_json::from_str(&shop.read(&file)).expect("the request");
+        request["owner"] = json!(["ada", shop.path("other").display().to_string()]);
+        shop.write(&file, &request.to_string());
+        refused(&shop.deliver(), 3, &["request.json"]);
+        assert!(!ran.exists(), "a word of the request's file was run");
+        assert!(shop.names("places/ada").is_empty());
+        assert!(shop.receipts("delivered").is_empty());
+    });
+}
+
 /// Each entry of a holder's place that is no answer of its own is passed over with a line that
 /// names it and the cause, and brings nothing. Rejects an adapter that reads through a link, that
 /// waits at a FIFO, that cuts a longer file to its bound, that takes another holder's line, and
