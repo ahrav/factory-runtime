@@ -19,10 +19,14 @@ that the system refuses is a refused making: no command starts, and it is
 ridden out as one.
 
 The limit: another's entry counts as well. An install or a read of an open
-update beside it starts no command and is a failed attempt, so an update whose
-application ended at such an entry fails with its reads spent and the effect
-`unread`, where a read could state `absent` before. Such an update can write
-no result either, since an entry at the name fails its reply.
+update beside it starts no command and is a failed attempt. So an open update
+at whose result's path another's entry stands reads the target no more: behind
+an application that ended at such an entry its reads are spent with no finding
+and no revision, and it fails at `application` with the effect `unread`. Ahead
+of this change a read behind each of three such applications could state
+`absent`, and the update failed with that. No result says either, since an
+entry at the name fails the reply; the record's read-out shows it by its
+`actions`.
 
 A duty that `resume` started is an open update like any other: `resume`
 refuses, ahead of its start, a set with no result where an entry stands at the
