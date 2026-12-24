@@ -279,8 +279,8 @@ one, is the factory's own: none lies in the places, and no holder can write ther
 
 ## 6. A holder's part
 
-A factory can hand this part to its holders, with its own words for three things that the
-release's instruction leaves out: which duty it is, what is changed, and until when an answer
+A factory can hand this part to its holders, with its own words for two things that the
+release's instruction leaves out: which duty it is, and until when an answer
 counts. The text is the runtime's, byte for byte. It
 speaks of "the dashboard update" and gives the request's id and the cell under `change`, and neither
 the responsibility nor the target.
