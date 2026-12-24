@@ -36,6 +36,9 @@ A checkpoint is one directory that holds two entries, `record.json` and `manifes
   of an entry is refused by its place, as ``field `files[2].bytes` ``, and a digest in another
   form by its field (`a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named`).
 
+A `<dir>` at which no directory stands, that is no directory or that holds no `manifest.json` is
+refused in one line that names it as given and says that it is no checkpoint and where `export`
+writes one (`a_refusal_is_one_line_with_each_control_character_escaped`).
 A set is whole where, checked in this order, the manifest reads, `record.json` has the length
 and the digest the manifest states and reads in as a record, the paths the record names are the
 manifest's paths, once each and in the record's order, and each copy has its entry's length and

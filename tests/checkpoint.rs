@@ -1576,15 +1576,33 @@ fn a_refusal_is_one_line_with_each_control_character_escaped() {
         "/updates/runs/form-1/apply/\\u{1b}[2J\\nevidence.md: the record names it, and no entry of \
          the manifest gives it",
     );
-    // A directory that holds no manifest, under a name with an escape and a line feed.
+    // A directory that holds no manifest, under a name with an escape and a line feed: the line
+    // names the directory that the caller gave and says that it is no checkpoint, and so do the
+    // lines for a name at which nothing stands and for a file. Rejects a line that names
+    // `manifest.json` inside each with the system's words, a path the caller did not give.
     let parent = TempDir::new();
     let dir = parent.path().join("\u{1b}[2J\nset");
     fs::create_dir(&dir).expect("lay the directory");
+    let wrote = "`export` writes a set at the directory that its --to names";
     let line = format!(
-        "{}/\\u{{1b}}[2J\\nset/manifest.json: No such file or directory (os error 2)",
+        "{}/\\u{{1b}}[2J\\nset: it holds no manifest.json, so it is no checkpoint; {wrote}",
         parent.path().display()
     );
     refused(&next(&dir, &[]), &line);
+    let file = parent.path().join("request.json");
+    fs::write(&file, "{}\n").expect("lay a file");
+    for absent in [parent.path().join("chekpoint"), file.join("set")] {
+        let line = format!(
+            "{}: no directory stands there, so it is no checkpoint; {wrote}",
+            absent.display()
+        );
+        refused(&next(&absent, &[]), &line);
+    }
+    let line = format!(
+        "{}: it is no directory, so it is no checkpoint; {wrote}",
+        file.display()
+    );
+    refused(&next(&file, &[]), &line);
 }
 
 /// Group 1: the read-outs of a pending reply and of a spent one differ by the one item `reply`
