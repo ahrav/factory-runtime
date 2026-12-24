@@ -5,8 +5,8 @@
 //!
 //! The reader holds a request's text to 196,608 bytes, so no request makes its record that large
 //! alone. Each case's request stands inside that bound, and answers in a name that is not the
-//! holder's, of 200 bytes, make the rest: the record refuses each and keeps it with its name, and
-//! nothing bounds their count.
+//! holder's, of 200 bytes, the most an answer's name holds, make the rest: the record refuses each
+//! and keeps it with its name, and nothing bounds their count.
 
 use super::transfer::{owned, versions};
 use super::*;
