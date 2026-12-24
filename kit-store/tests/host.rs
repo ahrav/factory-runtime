@@ -2623,20 +2623,20 @@ fn a_file_takes_the_place_of_a_directory_that_an_earlier_release_left_empty() {
     let said = whole.host.pass();
     assert!(said.contains("both changed mine"), "{said}");
     assert_eq!(whole.read("mine/notes"), "the campaign's");
-    // A lay that goes back leaves the directories as they were.
+    // A lay that goes back leaves the directories as they were, also one that its owner cannot write.
     let modes = || {
         ["config", "config/deep"].map(|path| {
             let kind = whole.at(path).symlink_metadata().unwrap();
             (kind.is_dir(), kind.permissions().mode() & 0o777)
         })
     };
-    for (path, mode) in [("config/deep", 0o700), ("config", 0o750)] {
+    for (path, mode) in [("config/deep", 0o700), ("config", 0o500)] {
         fs::set_permissions(whole.at(path), Permissions::from_mode(mode)).unwrap();
     }
     whole.ship(&[("LEAD.md", "poison\n"), tick, ("config", "2")]);
     let said = whole.host.pass();
     assert!(said.contains("the lead text is poisoned"), "{said}");
-    assert_eq!(modes(), [(true, 0o750), (true, 0o700)]);
+    assert_eq!(modes(), [(true, 0o500), (true, 0o700)]);
     whole.ship(&[lead, tick, ("config", "2")]);
     let said = whole.host.pass();
     assert!(said.contains("camp holds release 5"), "{said}");
@@ -2726,6 +2726,13 @@ fn a_directory_that_a_killed_way_back_made_takes_its_mode_from_the_next() {
     // The kill fell between the making of the two directories and the first of their permissions.
     let stood = [("config", 0o755), ("config/deep", 0o755)];
     assert_eq!(went_back(&stood, [0o750, 0o700]), [0o750, 0o700]);
+}
+
+#[test]
+fn the_way_back_makes_a_directory_below_one_that_its_owner_cannot_write() {
+    // A removal that failed behind the inner directory left the outer one, at its own mode.
+    let saved = [0o500, 0o700];
+    assert_eq!(went_back(&[("config", 0o500)], saved), saved);
 }
 
 /// A made `aws` over a directory. With MADE_HOLD the write of the newest release waits for the gate.

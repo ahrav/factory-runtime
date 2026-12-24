@@ -445,17 +445,37 @@ fn emptied(dir: &Path, path: &str, found: &mut Vec<(String, u32)>) -> Res<()> {
     Ok(())
 }
 
+/// Gives the owner of the directory PATH the three bits that a walk or a change in it needs. The
+/// answer is its mode, where that lacked one of them.
+fn widen(path: &Path) -> Res<Option<u32>> {
+    let mode = path.symlink_metadata().at(path.display())?.permissions();
+    let mode = mode.mode() & 0o7777;
+    if mode & 0o700 == 0o700 {
+        return Ok(None);
+    }
+    fs::set_permissions(path, Permissions::from_mode(mode | 0o700)).at(path.display())?;
+    Ok(Some(mode))
+}
+
 /// Makes the directories again that gave way, and gives each that stands the permissions it had: a
 /// way back that a kill ended can have made one and not yet set it. A file or a link in the place of
 /// one has arrived since: it stays, and nothing is made below it.
 fn refill(dir: &Path, cleared: &[(String, u32)]) -> Res<()> {
-    let mut stand = Vec::new();
+    let mut stand: Vec<(PathBuf, u32)> = Vec::new();
     for (path, mode) in cleared {
         let full = dir.join(path);
         match real(dir, path)? {
             Some(false) => continue,
             Some(true) => {}
-            None => fs::create_dir(&full).at(path)?,
+            None => {
+                // The one above it, where that gave way as well, can be closed to its owner's own
+                // writes. Its saved mode comes back below.
+                let above = full.parent().filter(|a| stand.iter().any(|(s, _)| s == a));
+                if let Some(above) = above {
+                    widen(above)?;
+                }
+                fs::create_dir(&full).at(path)?
+            }
         }
         stand.push((full, *mode));
     }
@@ -475,10 +495,19 @@ fn clear(path: &Path) -> Res<()> {
     if !path.symlink_metadata().at(path.display())?.is_dir() {
         return Err(format!("{}: it arrived during the lay", path.display()));
     }
-    for entry in fs::read_dir(path).at(path.display())? {
-        clear(&entry.at(path.display())?.path())?;
+    // The owner's walk needs the three bits, as the removal of a sealed tree does. A directory that
+    // stays behind a failed walk has its own mode again.
+    let sealed = widen(path)?;
+    let gone = (|| {
+        for entry in fs::read_dir(path).at(path.display())? {
+            clear(&entry.at(path.display())?.path())?;
+        }
+        fs::remove_dir(path).at(path.display())
+    })();
+    if let (Err(_), Some(mode)) = (&gone, sealed) {
+        let _ = fs::set_permissions(path, Permissions::from_mode(mode));
     }
-    fs::remove_dir(path).at(path.display())
+    gone
 }
 
 // Whether TO is the file as it was BEFORE the campaign's change that NOW holds.
