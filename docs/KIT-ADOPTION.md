@@ -137,10 +137,20 @@ say what needs attention:
 
 | Field | Meaning | New jobs |
 |---|---|---|
-| `failed` | The generation whose build or exercise failed last. The worker tries it again. | on `exercised` |
+| `failed` | The generation whose build or exercise failed last, or whose exercise is at work. The worker tries it again. | on `exercised` |
 | `incompatible` | The newest release misses the campaign's contract or checks. | on `exercised` |
 | `overdue` | The target has not passed ten minutes after the earliest release still owed. A new publication cannot restart that clock. | on `exercised` |
 | `paused` | No release that passed fits the policy. | stopped |
+
+An attempt is on record ahead of its exercise, so an exercise that ends its own worker counts. Until it
+passes, `failed` names it, and `failure` says why: with `interrupted` true the exercise is at work or its
+worker was lost. `failure` also holds the first and the last time, the count of attempts and the last words of the
+check. `misfit` says what an incompatible release lacks. Both fields are absent where there is nothing to
+say. `previous` is the release that passed before the present one, and a failed attempt does not change it.
+
+A host can move to this build at any time. A build from before `failure` refuses a selection that holds one.
+Ahead of a return to such a build, let each subscription pass, which clears the field. Where one cannot pass,
+remove the key `failure` from its `selection.json` while no worker runs.
 
 `kit status ROOT` prints one such line for each subscription of the store. It
 reads the records alone, so it works with no server and no worker. It ends above
