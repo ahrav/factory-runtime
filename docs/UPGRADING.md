@@ -149,8 +149,13 @@ One course holds: the update ends, its workflow closed, under the build that sta
 workers stay on the queue alone until then; one of them beside the other build's assures nothing,
 since a task goes to whichever polls first. Where the update crossed already, each worker of the
 other build stops, by the way back above, and a worker of the build whose task read the failed end
-carries it on, also where step 3 below names the present build. The two-build stage below does not
-show this, since its one schedule holds no failed attempt.
+carries it on, also where step 3 below names the present build. The two-build stage below crosses no
+such update over that merge. The schedule of the replay's first case holds no failed attempt. That
+of its second case holds a failed install and a failed read, each with the next attempt behind it.
+Over a pair with this break whose two builds poll one queue, that case prints one line that names
+the break and passes over its two crossings. No such pair stands at this tree: each build ahead of
+that merge, v0.1.0 among them, stands ahead of the change of the engine's names as well, so the case
+fails there first, as "What the replay's stage shows for a pair" has it for v0.1.0.
 
 Two further updates of an earlier build do not replay on this one. One whose address v0.1.0
 resolved from a holders file to a name of over 200 bytes: this build holds the resolved pair to
@@ -193,6 +198,25 @@ address, is refused, its reply among them, so the update ends with no result, an
 application changed and any hold it took stay, as the code reads, and no case runs that across two
 builds.
 
+An update whose `target` an earlier build took inside one of those three by a second spelling of
+the result's directory replays on a later build that tells that directory by its identity, and what
+the later build refuses of it is one of three cases, read in this order. Where the `target` names
+the result's directory by another name of that same directory, through a second mount of it that
+shows the same device or in another letter case on a directory that folds case, each activity that
+the later build runs for it, save the resolution of an address, is refused, its reply among them,
+whether the directory stands or not and whether the host tells its rule or not, but while it does
+not stand another letter case is told only as `str::to_lowercase` joins the names: the update ends
+failed with no result, and what the earlier build laid, its hold and what an application changed
+stay; where a worker of the earlier build published the result and stopped ahead of the reply's
+end, that result stays, and the hold may be gone. Else, where the `target` differs by letter case
+alone from a path in one of the three and the host does not tell whether the directory folds case,
+the later build refuses it only while the result's directory does not stand, which is at its first
+laying, with nothing laid, and at the reply behind it, so the update ends failed with no result.
+Where the host tells that the directory does not fold case, the later build refuses no `target` for
+its letter case that the earlier build takes. A worker of the earlier build carries each of these on
+to its reply, so such an update ends on the earlier build first. This is as the code reads, and no
+case runs it across two builds.
+
 A worker of a build ahead of the heartbeat of a laying and a reply, v0.1.0 among them, sends none
 over either, so where it takes one that a build with that heartbeat scheduled, the engine ends each
 attempt that takes longer than the heartbeat timeout of 3 seconds and tries it again, inside the
@@ -203,8 +227,41 @@ beside the result; where a worker of v0.1.0 ends that update, the file stays, an
 build's `request` on that path starts nothing until the file is removed, as its line says. A
 worker of an earlier build takes no lock of `holds`, so the fence that keeps a late removal off a
 later request's hold stands for a directory once every worker that uses it runs this build. An
-instruction that one of the two builds laid is another entry to the other, so a duty moved back to
-a name that held it under the other build fails at `assignment`.
+instruction that one of the two builds laid is another entry to the other, so a duty moved back to,
+or resumed for, a name that held it under the other build fails at `assignment`, or at `application`
+where an application had started or, on a duty that a resume took up, an answer had counted; and a
+duty that moves on from a name whose instruction the other build laid leaves that
+file as it is, with its command that answers and no notice, and the record refuses that answer.
+Between a build with a former holder's notice
+(part 4 of [the contract's document](contract/v0.md)) and a build of `main` ahead of it whose
+instruction has the item `- result: `, both hold one way alone, for the earlier build's worker over
+the later build's file: the later build takes the earlier one's instruction for its own.
+
+Between those two builds the input of a laying differs, and that change stops no history from
+replaying, in either direction, since a replay compares an activity by its id and its type and reads
+no input; what the paragraphs above name still does not replay. What does
+not cross is a laying that stands open there: one that a build ahead of the notice and behind the
+change of the engine's names scheduled fails each attempt that a later build's worker takes, ahead
+of the activity's
+own code, so that worker prints no line of it. The engine tries it again until the deadline that
+bounds it, and there the update goes on as behind any laying with no file: the duty's deadline hands
+the duty to the successor, and the request's, or a cancel request taken as it, fails the update.
+A laying that v0.1.0 or another
+build ahead of that change scheduled stands on the other task queue, where no worker of a build
+with the notice takes it: its update waits, with no failed task, until a worker of its own group
+runs again, as this section says of the engine's names above. The other way an earlier build's
+worker takes a later build's laying, passes over what it does not know, and lays its own words with
+no notice; where the later build had laid its own words there already and the laying had not ended,
+the earlier build's worker refuses that file and the update fails at its open stage. The two-build
+stage below shows none of this, since no laying is open at its crossing; the row of issue 156 in
+[REPLAY-BREAKS.md](REPLAY-BREAKS.md) states it.
+
+A resume does not carry such a laying across: it stands at no safe pause, so `export` and `resume`
+refuse its duty with the laying named, or with `left_out` named where the read-out left entries out
+under its cap, or, where one of the two builds has the counts of refused answers and the other has
+not, with `answers` or `refused` named, as the row of issue 233 there states, and every laying of a
+resumed duty takes its input from the build that resumed it. A resumed duty whose own laying is open
+at the crossing is as any other here.
 
 v0.1.0 holds a request's paths to `assignments` and `runs` alone, and a later build to `holds` as
 well: where an update that v0.1.0 took has `holds` as its result's name or its result's
@@ -219,8 +276,10 @@ where each build answers one of them; a duty held ahead of its answer reads in t
 well, since a later build writes the `outcome` of each entry of `instructions` and the `reason`
 of an action that ended `unknown`, and v0.1.0 writes neither.
 
-A worker reads a closed duty out by a replay of its history, so the rule leaves the closed duties
-of v0.1.0 readable only in part: a later build's worker reads out and exports those that
+A worker reads a closed duty out by a replay of its history, and it is handed the read where it
+polls the queue of the duty's own names alone, so no worker of a build behind the change of the
+engine's names reads out or exports any closed duty of v0.1.0. A later build of `main` ahead of that
+change, none of them a release, reads them in part: its worker reads out and exports those that
 completed or failed at the assignment, one that the duty's deadline handed to the successor at its
 assignment among them, and none of these: one that v0.1.0 moved by a transfer, at whichever stage,
 completed or failed; one moved whose install failed at each of its attempts; one closed at a failed
@@ -251,39 +310,83 @@ was read behind the duty's close, as the duty is closed. No case runs that acros
 
 `./check.sh` builds a second build beside the head and carries updates across the two
 ([docs/VERIFICATION.md](VERIFICATION.md), "Replay across two builds" and "The cutover and the
-rollback rehearsed"). Run at the tree of the later release with the earlier release named as its
-base,
+rollback rehearsed"). Two commands show a pair of releases, each by a case of its own, run at the
+tree of the later release with the earlier release named as its base:
 
-    FACTORY_RUNTIME_REPLAY_BASE=v<earlier version> ./check.sh
+    FACTORY_RUNTIME_REPLAY_BASE=v<earlier version> ./check.sh cargo test --locked --test stack_update -- --ignored --exact --show-output replay::an_update_ends_under_the_other_build_with_its_history_replayed
+    FACTORY_RUNTIME_REPLAY_BASE=v<earlier version> ./check.sh cargo test --locked --test stack_update -- --ignored --exact --show-output rehearsal::an_update_moves_between_the_two_builds_each_way_and_applies_once
 
-it crosses one schedule at one wait for that pair, and the rehearsal moves one update by a
-transfer at one more place. Read the run by the step that ended it:
+The first crosses one schedule for that pair at one wait, that of the replay's first case, which
+holds no failed attempt, and makes the record of the kind
+rollback; the second moves one update by a transfer at one more place and makes the record of the
+kind rollback rehearsal ([docs/RELEASING.md](RELEASING.md), "Each kind's command"). The whole of
+`./check.sh` with the same base runs both among every ignored test, and beside them the replay's
+second case, whose schedule holds a failed install and a failed read. A failed case there hides no
+case of another test binary: each binary runs, each failed case is named, and the command ends
+above status 0 with the outage's step not started. Read a run by the case and the step that ended
+it:
 
 - A failure at a crossing shows that the pair does not cross there.
 - A run that ends ahead of any crossing (a cache it refuses, a build that fails, a worker that
   never polls) compares nothing.
+- A run whose output holds no line `the earlier build of <commit>, beside HEAD` with the earlier
+  release's commit ran the case on the head alone, at status 0 as well, and compares nothing: no
+  base was named, or the tree's `check.sh` stands ahead of issue 262 and passes over the base for a
+  command given.
 - Status 0 shows the crossings that passed and no other: other schedules, other waits and the
   updates of an installation are not shown.
 
 Its pass alone lifts the rule above for no pair. The record of the kind rollback for v0.1.0,
 [rollback.md](../release/evidence/v0.1.0/rollback.md), states two runs of `./check.sh` at a
-commit of `main` behind the tag, whose tree holds the replay's case and not the rehearsal: with
+commit of `main` behind the tag and ahead of the change of the engine's names, whose tree holds the
+replay's case and not the rehearsal: with
 v0.1.0 as the base the run ended at status 0, so no step ended it, and the replay's one crossing
 passed each way; [docs/ADOPTION.md](ADOPTION.md) names each kind's record. For the move from
 v0.1.0 to a later build the rule holds at either status: the two builds differ in what an update
 reads ahead of a retry, which v0.1.0 does not hold ([docs/ADOPTION.md](ADOPTION.md), "Steps a
-factory can remove"). At a tree that holds the rehearsal the stage with v0.1.0 as its base ends
-above 0 at the rehearsal's step 12, since the head reads out no duty that v0.1.0
-closed at a failed application, and at its run back, at its step 6, a crossing: the worker of v0.1.0
-that takes the update behind the transfer reads the target ahead of no further application and
-waits for the successor's answer, so `request` ends at no status 0 inside the request's deadline,
-with no failed workflow task; the replay's case passes on that pair. The case that crosses a replay
-rule (`tests/stack/joined_tasks.rs`) fails there ahead of its transfer, from the head to v0.1.0 at
-its wait for the application behind the owner's answer, since the worker of v0.1.0 polls another
-queue and takes no task of the update. A kind of crossing on that pair that is neither of these
-ends with a failed workflow task, and the stage as it stands does not run it: an update that one
+factory can remove").
+
+At a tree behind the change of the engine's names each of the two commands ends at status 101 with
+v0.1.0 as its base, by that declared break, and carries no update across. The replay's case ends in
+its run `earlier-alone`, which has v0.1.0 on both sides of the stop, at its first assertion on a
+queue's name: the first task behind the stop went to v0.1.0's queue,
+`factory-runtime-dashboard-update`, where the case looks for the head's. So neither crossing is
+judged there. The rehearsal ends each way at its step 5, where the transfer of one build, sent for an
+update of the other, has no outcome in 15 seconds; and at its step 12 the head's `record` of the duty
+that v0.1.0 closed gets no answer in as long.
+
+The whole of `./check.sh` over that pair ends at status 101 as well. A case of its stack that has
+one of the two builds take up what the other started or closed fails by the same break of the names.
+A case that needs an allocation of the earlier build ends at its bound, ahead of any crossing, since
+v0.1.0 holds no allocation. Beside the replay's case and the rehearsal's, these failed where the
+command was run, at c03865d02758a719405e4e2dd115df2e661ed267, and a later tree can hold others:
+
+- `joined_tasks::limit_an_update_keeps_the_replay_rule_of_the_build_that_began_it`, which crosses a
+  replay rule, by the names. It runs both ways at once and ends by whichever wait fails first, each
+  ahead of its transfer. From the head to v0.1.0 that is its wait for the application behind the
+  owner's answer, since the worker of v0.1.0 polls another queue and takes no task of the update.
+  From v0.1.0 to the head it is its wait for the owner's instruction, since the head's `request`
+  starts the update on a queue that the worker of v0.1.0 does not poll.
+- `rehearsal::a_duty_closed_behind_a_failed_laying_or_resolution_reads_out_with_that_end_under_the_head`,
+  the case of two duties that the earlier build closed at the assignment, by the names: at the head's
+  `record` of the first of them, which gets no answer from a worker of the head.
+- `replay::an_update_behind_a_failed_install_ends_under_the_other_build`, the replay's second case,
+  by two causes. The three runs that hold v0.1.0 end with no result in time. The two that v0.1.0
+  starts end ahead of the stop, where the case waits for one failed install in the history: v0.1.0
+  gives an install to the engine with three attempts (`ACTIVITY_ATTEMPTS` of its
+  `src/workflow/mod.rs`), so an install that fails once and then passes leaves no failed end there.
+  That is no break of the names. The one that the head starts ends behind the stop, where v0.1.0's
+  worker polls the other queue, by the names.
+- `turn::a_run_carried_back_waits_whole_and_is_served_again`, the case of an allocation carried back,
+  by the want of an allocation: at its bound in its control run, which a worker of the earlier build
+  serves alone, ahead of any crossing. The worker of v0.1.0 polls no queue of an allocation and takes
+  no task of that run. That is no break of the names, and it is read from the two builds' code and
+  from where the case stopped.
+
+The stage as it stands does not run one kind of crossing: an update that one
 of the two builds moved over an open application or an open verification and that the other then
-took, as above. The stage's two-build case, which is the replay's, moves no update over an open
+took, which between v0.1.0 and a later build of its names ends with a failed workflow task, as
+above. The replay's cases, the stage's two-build cases, move no update over an open
 stage ahead of its crossing, and in the rehearsal the build that takes the update is the one that
 moves it.
 
@@ -480,6 +583,11 @@ From the present build to the next one:
    that end the id is free, and a waiting change that expects 0 would start the new allocation. An
    allocation that stayed on its own
    queue needs no new first change.
+
+   Whoever an earlier allocation asked for a lead answers no more once that allocation has ended:
+   `answer --lead` names a lead by its number alone and the new allocation counts its leads from 1
+   again, so a late answer would count for the new one's lead of that number once it is asked. Who may
+   call `answer --lead` is the factory's.
 
 6. Behind it read the first update that the next build carries: its result and, by `record`, its
    record, whose `versions` and `actions` say who held the duty and what ran at the target. Step 2

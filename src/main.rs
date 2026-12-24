@@ -169,7 +169,9 @@ another update holds, or under a hold that an ended update left, starts nothing 
 holder or the hold's file to remove, and one whose id's instruction stands beside the result
 starts nothing. Beside the result, the files of a failed application or verification stand
 under runs/<id>/, and any instruction that a failed assignment laid under assignments/.
-answer: prints that the server took the answer; the result's answered_by names whose answer
+answer: status 0 and its line say that the server took the answer, and not that the answer
+counts. Once a worker's task has read it, factory-runtime record --request <id> --out - shows it
+under answers, counted or refused with its reason; the result's answered_by names whose answer
 counted last. With --lead it answers the ask of lead <k> in the name that lead serves under,
 and allocation shows whether that answer counted, while the record holds the lead.
 transfer: ends at 0 where the record took the next version and its holder, at 1 where the
@@ -503,7 +505,7 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
                     expect: change.expect,
                     token: token(),
                 };
-                handed(&link.0, &link.1, call, lines::say).await.ended()
+                handed(&link.0, &link.1, call, lines::say).await.0
             }
             .boxed()
         }
@@ -722,7 +724,7 @@ async fn request(file: &Path) -> Result<ExitCode, String> {
         Err(_) => return Err(unstarted(id, None)),
     };
     // The request holds both deadlines, so the line says how long the owner has: a caller who
-    // sends the answer by hand reads it nowhere else ahead of the handoff.
+    // sends the answer by hand reads it ahead of the owner's instruction, which states the moment.
     let (laid, owner, successor) = match request.pair() {
         Some(pair) => (
             format!("at {}", request.instruction(&pair.owner).display()),
@@ -1410,10 +1412,10 @@ fn reasons(request: &Request, stage: Stage, effect: Option<Effect>) -> String {
 
 /// Sends one answer in the name `name`, naming the authority version `authority` where given, to
 /// the update of the request `id`. The server's taking it completes nothing: the record judges
-/// it, the result's `answered_by` names whose answer counted last but where the update failed at
-/// the assignment,
-/// and the line this prints on its
-/// standard output says so. A name longer than a holder's may be is refused ahead of the
+/// it and keeps it with its verdict, a refused one while it is among the last 3 of its group, the
+/// result's `answered_by` names whose answer counted last but where the update failed at the
+/// assignment, and the line this prints on its standard output says so, with the command that shows
+/// the verdict. A name longer than a holder's may be is refused ahead of the
 /// connection, since no duty that this build carries is ever its.
 async fn answer(id: &str, name: &str, authority: Option<u64>) -> Result<ExitCode, String> {
     check_id("id", id).map_err(|e| format!("--request: {e}"))?;
@@ -1436,11 +1438,13 @@ async fn answer(id: &str, name: &str, authority: Option<u64>) -> Result<ExitCode
     say(
         io::stdout(),
         &format!(
-            "request {id}: the server took the answer of {name}; it counts where {name} is the \
-             duty's present holder at {at} and its assignment is open when a worker's task \
-             reads it, and then starts an application unless a transfer that the same task reads \
-             behind it takes the duty first; the result's answered_by names whose answer counted \
-             last"
+            "request {id}: the server took the answer of {name}, which is not yet that it counts: \
+             it counts only where {name} is the duty's present holder at {at} and its assignment is \
+             open when a worker's task reads it, and then starts an application unless a transfer \
+             that the same task reads behind it takes the duty first or that task holds a cancel \
+             request; behind that task, \
+             `factory-runtime record --request {id} --out -` shows it under `answers`, counted or \
+             refused with its reason, and the result's answered_by names whose answer counted last"
         ),
     );
     Ok(ExitCode::SUCCESS)
@@ -1536,21 +1540,23 @@ async fn transfer(id: &str, to: &str, expect: u64) -> Result<ExitCode, String> {
         token: token(),
     };
     let note = |line: &str| say(io::stderr(), &format!("factory-runtime: {line}"));
-    Ok(tell(handed(&client, &target, call, note).await))
+    Ok(tell(handed(&client, &target, call, note).await.1))
 }
 
 /// The sends and reads of `call` behind its connection, as [`transfer`] states them, and the end
 /// they come to; `note` takes the line of a second send. The allocation's moves are sent and read
-/// here too, so a move ends as the command ends.
-async fn handed(client: &Client, target: &Target, call: Call<'_>, note: fn(&str)) -> Told {
+/// here too and take the first of the pair: the line's [`Told::ended`], but unknown where no read
+/// told, behind a replayed refusal, whether an earlier attempt's further id moved the duty.
+async fn handed(client: &Client, target: &Target, call: Call<'_>, note: fn(&str)) -> (Ended, Told) {
+    let read = |told: Told| (told.ended(), told);
     let Call { id, to, expect, .. } = call;
     let handle = client.get_workflow_handle::<TargetUpdate>(id);
     let first = match send(&handle, &call, format!("transfer-{expect}-{to}")).await {
         Ok(outcome) => outcome,
-        Err(unsettled) => return unsettle(client, target, id, unsettled).await,
+        Err(unsettled) => return read(unsettle(client, target, id, unsettled).await),
     };
     let (at, marked) = match judge(&call, &first, false) {
-        Judged::Told(line) => return line,
+        Judged::Told(line) => return read(line),
         Judged::Below { judged, marked } => (judged, marked),
     };
     let query = handle.query(TargetUpdate::version, (), WorkflowQueryOptions::default());
@@ -1573,15 +1579,17 @@ async fn handed(client: &Client, target: &Target, call: Call<'_>, note: fn(&str)
             let asked = update.get_result(RpcOptions::default());
             match tokio::time::timeout(TRANSFER_TIMEOUT, asked).await {
                 Ok(Ok(outcome)) => Ok(outcome),
-                _ => return marked,
+                Ok(Err(WorkflowUpdateError::NotFound(_))) => return read(marked),
+                _ => return (Ended::Unknown, marked),
             }
         }
-        _ => return marked,
+        Some(Ordering::Less) => return read(marked),
+        None => return (Ended::Unknown, marked),
     };
-    match second {
+    read(match second {
         Ok(outcome) => settled(&call, &outcome),
         Err(unsettled) => unsettle(client, target, id, unsettled).await,
-    }
+    })
 }
 
 /// The end of a call by the `outcome` that stands under its further id, which the call sent or
@@ -3443,6 +3451,46 @@ mod tests {
         };
         let ends = [taken("kai"), taken("lin"), refused].map(|o| settled(&call, &o).ended());
         assert_eq!(ends, [Ended::Taken, Ended::Unknown, Ended::Refused]);
+    }
+
+    /// A move behind a replayed refusal judged below its version, each answer of the server by hand:
+    /// unknown, so named again, where the version is not read or one above stands and the further
+    /// id's outcome is not read; else refused. The command ends at 1. Rejects a landed move given up.
+    #[tokio::test]
+    async fn a_move_with_no_read_behind_a_replayed_refusal_is_of_unknown_end() {
+        use temporalio_client::{callback_based::*, ClientOptions, ConnectionOptions, Url};
+        // A field of a protobuf message, and a JSON payload in its first; stage 3 is a completed one.
+        let field = |tag: char, held: &str| format!("{tag}{}{held}", held.len() as u8 as char);
+        let form = "\n\x16\n\x08encoding\x12\njson/plain";
+        let json = move |t: &str| field('\n', &field('\n', &format!("{form}{}", field('\x12', t))));
+        let refusal = r#"{"refused":{"reason":"late","token":"t-0","version":1}}"#;
+        for (stands, further, ended) in [
+            (None, Code::NotFound, Ended::Unknown),
+            (Some("1"), Code::Aborted, Ended::Refused),
+            (Some("3"), Code::NotFound, Ended::Refused),
+            (Some("3"), Code::PermissionDenied, Ended::Unknown),
+        ] {
+            let callback = Arc::new(move |asked: GrpcRequest| {
+                let said = match &asked.rpc[..] {
+                    "QueryWorkflow" => stands.map(json).ok_or(Code::PermissionDenied),
+                    "PollWorkflowExecutionUpdate" => Err(further),
+                    _ => Ok(field('\x12', &json(refusal)) + "\x18\x03"),
+                };
+                let (headers, said) = (Default::default(), said.map(String::into_bytes));
+                let said = said.map(|proto| GrpcSuccessResponse { headers, proto });
+                async { said.map_err(|code| tonic::Status::new(code, "")) }.boxed()
+            });
+            let options = ConnectionOptions::new(Url::parse("http://ns").unwrap())
+                .service_override(CallbackBasedGrpcService { callback })
+                .skip_get_system_info(true)
+                .dns_load_balancing(None);
+            let client = Client::connect(options.build(), ClientOptions::new("ns").build());
+            let [address, namespace] = [String::new(), String::new()];
+            let target = Target { address, namespace };
+            let (end, told) = handed(&client.await.unwrap(), &target, call(2), |_| ()).await;
+            let read = (told.status, end);
+            assert_eq!(read, (1, ended), "{stands:?}, {further}");
+        }
     }
 
     /// A transfer that the update or the server refuses names the reason with its line break and
