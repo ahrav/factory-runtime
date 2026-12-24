@@ -478,7 +478,19 @@ fn tightening_policy_admits_a_new_cumulative_release() {
     .unwrap();
     assert!(c.inspect().paused);
     c.command("resolve", 1);
-    c.publish(&c.release(2, BOTH), 0);
+    // The worker's own report of a refused target says the same as a read of the store.
+    let mut refused = c.release(2, BOTH);
+    refused["contract"] = json!("v2");
+    c.publish(&refused, 1);
+    let told: Value = serde_json::from_str(&c.command("reconcile", 1)).unwrap();
+    assert_eq!(
+        json!([told["paused"], told["incompatible"]]),
+        json!([true, 2])
+    );
+    let mut fixed = refused;
+    fixed["contract"] = json!("v1");
+    fixed["generation"] = json!(3);
+    c.publish(&fixed, 0);
     assert!(c.inspect().paused);
     c.command("resolve", 1);
     c.command("reconcile", 0);

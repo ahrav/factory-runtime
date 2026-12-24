@@ -572,7 +572,13 @@ pub fn distribute(
     Ok(outcomes)
 }
 
-fn report(key: &Subscription, target: &Desired, local: &Selection) -> io::Result<Observation> {
+fn report(
+    key: &Subscription,
+    policy: &Policy,
+    target: &Desired,
+    local: &Selection,
+) -> io::Result<Observation> {
+    let fits = |release: &Release| release.compatible(key, policy);
     let number = |r: &Option<Release>| r.as_ref().map(|r| r.generation);
     let oldest = parse_rfc3339(&target.oldest).ok_or_else(|| Error::other("missing clock"))?;
     let late = oldest.elapsed().unwrap_or_default() >= DEADLINE;
@@ -604,7 +610,7 @@ fn report(key: &Subscription, target: &Desired, local: &Selection) -> io::Result
         used: local.used.clone(),
         failed: local.failed,
         incompatible,
-        paused: local.exercised.is_none(),
+        paused: !local.exercised.as_ref().map_or(Ok(false), fits)?,
         overdue: late && local.exercised.as_ref() != Some(&target.release),
         oldest: target.oldest.clone(),
     })
@@ -614,10 +620,8 @@ fn report(key: &Subscription, target: &Desired, local: &Selection) -> io::Result
 fn survey(root: &Path, key: &Subscription) -> io::Result<(PathBuf, Selection, Observation)> {
     let dir = key.dir(root)?;
     let local = selection(&dir)?;
-    let mut observation = report(key, &desired(root, &dir, key, &local)?, &local)?;
-    if let Some(exercised) = &local.exercised {
-        observation.paused = !exercised.compatible(key, &read(&dir.join("policy.json"))?)?;
-    }
+    let target = desired(root, &dir, key, &local)?;
+    let observation = report(key, &read(&dir.join("policy.json"))?, &target, &local)?;
     Ok((dir, local, observation))
 }
 
@@ -799,7 +803,7 @@ pub fn reconcile(root: &Path, verify: &Path, key: &Subscription) -> io::Result<O
     }
     if !resumed {
         if target.incompatible == Some(target.release.generation) {
-            return report(key, &target, &local);
+            return report(key, &policy, &target, &local);
         }
         release.validate(key, &policy)?;
     }
@@ -809,7 +813,7 @@ pub fn reconcile(root: &Path, verify: &Path, key: &Subscription) -> io::Result<O
     // An idle pass comes every scan for each subscription. Each pin hashes the tree
     // ahead of a job, so the idle pass looks only for its presence.
     if settled && cache.join(&release.digest).is_dir() {
-        return report(key, &target, &local);
+        return report(key, &policy, &target, &local);
     }
     let source = root.join("registry").join(&key.kit).join(&release.digest);
     let tree = match bundle::prepare(&source, &cache, &release.digest) {
@@ -825,7 +829,7 @@ pub fn reconcile(root: &Path, verify: &Path, key: &Subscription) -> io::Result<O
         }
     };
     if settled {
-        return report(key, &target, &local);
+        return report(key, &policy, &target, &local);
     }
     if !resumed {
         local.installed = Some(release.clone());
@@ -892,5 +896,6 @@ pub fn observe(root: &Path, reader: &Path, key: &Subscription) -> io::Result<Obs
         local.used = Some(usage);
         save(&dir.join("selection.json"), &local)?;
     }
-    report(key, &desired(root, &dir, key, &local)?, &local)
+    let target = desired(root, &dir, key, &local)?;
+    report(key, &read(&dir.join("policy.json"))?, &target, &local)
 }
