@@ -445,7 +445,8 @@ fn brought(events: &[HistoryEvent], file: &str) -> EventType {
 /// `duty-3` completes, that one stands too, and the read-out shows `ada` alone.
 ///
 /// Rejects an ask that holds its place for as long as its duty waits, a lapse that no timer brings, a
-/// time that counts from the asking and not from the laid file, a
+/// time that counts from the asking and not from the laid file, also where the read-out states the
+/// asking's moment as the laying's, a
 /// further ask ahead of the retirement's laying where the bound was full, a number used twice, a lead
 /// that answered retired by its ask's age, and an empty lead kept behind the last asked one.
 #[tokio::test]
@@ -478,11 +479,15 @@ async fn an_unanswered_ask_is_retired_by_the_timer_and_the_next_lead_takes_its_d
         assert!(Instant::now() < until, "no refused try in time");
         tokio::time::sleep(POLL).await;
     }
+    let cleared = SystemTime::now();
     fs::remove_file(case.path("for-leads/leads/2")).expect("clear the directory's place");
     let stands = |out: &Value| out["instructions"][1]["number"] == 2;
     let (_, out) = case.read_until(until, stands).await;
     let moment = |at: &Value| at.as_str().and_then(parse_rfc3339).expect("a moment");
-    let lapse = moment(&out["instructions"][1]["at"]) + Duration::from_secs(6);
+    // The file could not stand ahead of `cleared`, and the task that asked came ahead of the refused try.
+    let laid = moment(&out["instructions"][1]["at"]);
+    assert!(laid >= cleared, "the ask's moment is no end of its laying");
+    let lapse = laid + Duration::from_secs(6);
     assert_eq!(moment(&opened(&out, "timer")[0]["due"]), lapse);
     case.wait_for("for-leads/leads/2/retire.md", until).await;
     case.adapt(3, "pim", until).await;
