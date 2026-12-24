@@ -217,8 +217,7 @@ pub fn group_ticks(table: &HashMap<u32, Stat>, roots: [u32; 3]) -> Result<[u64; 
 
 /// The CPU time of the groups in milliseconds, at a census or over a window: each group's, in the
 /// order of [`GROUPS`], and of the worker's group the worker process's own user and system time,
-/// which holds nothing of its children. What is left of the worker's group is its commands' time:
-/// that of the children it reaped and of every descendant that still runs.
+/// which holds nothing of its children. What is left of the worker's group is its commands' time.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Cpu {
     pub groups: [f64; 3],

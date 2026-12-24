@@ -977,8 +977,9 @@ fn copy_entries(from: &Path, to: &Path, depth: usize) -> std::io::Result<()> {
 
 /// The digest of what the directory `dir` holds: the SHA-256 of one record for each entry below it,
 /// `<kind> <length> <path> <length> <body>` and a line's end, sorted by the entries' paths below
-/// `dir` in byte order. The kind is `d`, `l`, `x` for a file with any execute bit, or `f`; a length
-/// counts the bytes behind it; and the body is a file's bytes, a link's target, no link being
+/// `dir` in byte order. The kind is `d`, `l`, `x` for a file with any execute bit, or `f`, and an
+/// entry of another kind is an error; a length counts the bytes behind it, in ASCII decimal; paths
+/// and link targets are raw bytes; and the body is a file's bytes, a link's target, no link being
 /// followed, or empty for a directory. The lengths keep a name or a body that holds a blank or a
 /// line's end from reading as another record. Times, owners and the other bits of a mode stay out.
 pub fn example_digest(dir: &Path) -> std::io::Result<String> {

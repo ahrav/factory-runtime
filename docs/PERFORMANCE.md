@@ -31,13 +31,14 @@ of the run's copy of the example's directory as laid for its worker, read once, 
 worker's start: the SHA-256, in lower-case hex, of one record for each entry below the directory,
 sorted by their whole relative paths in byte order. A record is
 `<kind> <length> <path> <length> <body>` and a newline. The kind is `d` for a directory, `l` for a
-symbolic link, `x` for a file with any execute bit set and `f` for any other file; a length is in
-bytes, in decimal; and the body is a file's bytes, a link's target, which is not followed, or empty
-for a directory. Equal digests state equal recorded content and no more: times, owners and the other
+symbolic link, `x` for a file with any execute bit set and `f` for any other file, and an entry of
+another kind is a fault that ends the run; a length is in bytes, in ASCII decimal with no leading
+zero; paths and link targets are raw bytes; and the body is a file's bytes, a link's target, which
+is not followed, or empty for a directory. Equal digests state equal recorded content and no more: times, owners and the other
 mode bits stay out, and so do the worker's binary, the scenario, what a link's target outside the
 directory holds, but for the request's, which the copy holds as a file, and what is written into the
-copy later. A link that leads out of the example by a relative target is laid with the whole path of
-its place, so its record holds that path.
+copy later. A relative link whose target's own steps climb above the example is laid with the whole
+path of its place, so its record holds that path; any other target is laid as it reads.
 
 Each run has a namespace and a worker of its own: the release build's `worker` subcommand as
 a child process on the example's applier and verifier, ended by its process id. `--example`
@@ -49,9 +50,10 @@ shipped request's 20 and 120 seconds), and the run's parameters name them, so ar
 deadlines differ compare as differing workloads. The worker runs on a copy of the example's
 whole directory in the run's directory, its scripts by the paths `example/apply.sh` and
 `example/verify.sh`, so a script finds the files beside it by its own path, as it does in the
-example's directory. The worker starts with the harness's environment but for `LD_LIBRARY_PATH`,
-which is taken out, a caller's own value as well: cargo sets one for the harness, and the loader
-of each program that a script starts would search it. A scripted owner answers each update by the signal that `answer`
+example's directory. The worker starts with the harness's environment but for two variables:
+`TEMPORAL_NAMESPACE` names the run's own namespace, and `LD_LIBRARY_PATH` is taken out, a caller's
+own value as well, since cargo sets one for the harness that the loader of each program that a
+script starts would search. A scripted owner answers each update by the signal that `answer`
 sends, a stated time behind its instruction file's appearance, read as the moment the runtime
 linked it into place (the file's change time), in the owner's name and, behind a handoff, in
 the successor's. An answer that does not go is a fault of the run, whatever became of its
@@ -227,8 +229,8 @@ change time is the kernel's coarse clock and can stand ahead of the server's sta
 The worker's CPU time for each verified completion, `worker_cpu_per_completion_ms`, has two parts
 that add up to it. `worker_own_cpu_per_completion_ms` is the worker process's own user and system
 time, which a change of the runtime moves; `worker_commands_cpu_per_completion_ms` is the rest of
-its group's, that of the children it reaped and of every descendant that still runs, which shows a
-change of the example or of what the worker hands its commands.
+its group's, the group's time less the worker's own, which shows a change of the example or of what
+the worker hands its commands.
 A process that a script of the run left behind, or one of a command that the worker stopped at its
 limit, is no descendant of the worker once its command has ended, so no group's readings hold it,
 and one that is the run's own child at a window's end makes the run invalid.

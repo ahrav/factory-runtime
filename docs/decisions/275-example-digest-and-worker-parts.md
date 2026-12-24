@@ -1,4 +1,4 @@
-## 2026-12-24: The workload is `dashboard-update-3`, and each line states its example's digest and the worker's own CPU time
+## 2026-12-24: The workload is `dashboard-update-3`, each line states its example's digest, and a line of `load` the worker's own CPU time
 
 **Decision:** the workload's identifier becomes `dashboard-update-3`. The
 entries that state `dashboard-update-2` stay as written: of 2026-12-21, "The
