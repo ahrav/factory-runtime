@@ -62,7 +62,7 @@ them:
 
     set -e
     id=dashboard-update-1
-    cargo build
+    cargo build --target-dir target
     export PATH="$PWD/target/debug:$PATH"
     demo=$(mktemp -d)
     cp -R examples/dashboard-update/. "$demo"
@@ -247,7 +247,11 @@ ends where
 the worker or `request` ends first: it asks for each of the two by a `kill -0` of its own, since a
 shell's `kill` of two processes can succeed while one of them lives. Its second trap turns a HUP,
 an INT or a TERM into an exit, since a shell such as dash ends on such a signal without its EXIT
-trap, and `request`, started in the background, takes no INT. Where the assignment is still open
+trap, and `request`, started in the background, takes no INT. The script names its worker and
+`request` by their process ids, in its trap and in the `kill -0` of its waits: where one of the
+two has ended and the host has given its id to another process that the script's user may signal,
+a `kill -0` of the id succeeds, so the script takes the one that ended for running, and the
+trap's TERM reaches that process. Where the assignment is still open
 when the duty's deadline takes effect in a worker's task, the deadline hands the duty to the
 successor `lin` under the next authority version, with an instruction of its own. Both deadlines
 count from the moment the server accepts the request, and the line of `request` behind its start

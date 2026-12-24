@@ -2236,25 +2236,70 @@ fn readme_script_in(namespace: &str) -> String {
     script.join("\n") + "\n"
 }
 
-/// The processes that work in `demo`, each with its command line, its words apart by a NUL. The
+/// The processes that work in `demo`, each with its command line, its words apart by a NUL, and
+/// with its start as `start_of` reads it ahead of the directory and the command line. The
 /// kernel names a process's directory by its path without symbolic links, as `demo` is named,
 /// and names none for a process that has ended.
-fn working_in(demo: &Path) -> Vec<(Pid, String)> {
+fn working_in(
+    demo: &Path,
+    mut start_of: impl FnMut(Pid) -> Option<String>,
+) -> Vec<(Pid, String, String)> {
     let entries = fs::read_dir("/proc").into_iter().flatten().flatten();
     let found = entries.filter_map(|entry| {
         let pid = Pid::from_raw(entry.file_name().to_str()?.parse().ok()?)?;
+        let start = start_of(pid)?;
         let cwd = fs::read_link(entry.path().join("cwd")).ok()?;
         let line = fs::read(entry.path().join("cmdline")).ok()?;
-        (cwd == demo).then(|| (pid, String::from_utf8_lossy(&line).into_owned()))
+        (cwd == demo).then(|| (pid, String::from_utf8_lossy(&line).into_owned(), start))
     });
     found.collect()
 }
 
-/// The example's worker in `demo`, found by its directory and its subcommand, and its start.
-fn worker_in(demo: &Path) -> Option<(Pid, String)> {
-    let mut working = working_in(demo).into_iter();
-    let (pid, _) = working.find(|(_, line)| line.split('\0').nth(1) == Some("worker"))?;
-    Some((pid, start_of(pid)?))
+/// The example's worker in `demo`, found by its directory and its subcommand, and its start,
+/// where `start_of` reads the same start behind the two as ahead of them: a number that went
+/// to a process of another start during the lookup names no worker.
+fn worker_in(
+    demo: &Path,
+    mut start_of: impl FnMut(Pid) -> Option<String>,
+) -> Option<(Pid, String)> {
+    let mut working = working_in(demo, &mut start_of).into_iter();
+    let (pid, _, start) = working.find(|(_, line, _)| line.split('\0').nth(1) == Some("worker"))?;
+    (start_of(pid).as_ref() == Some(&start)).then_some((pid, start))
+}
+
+/// A number whose start reads otherwise behind the lookup's look at its process than ahead of it
+/// names no worker, one of one start names it, and one whose process ends at the first read
+/// names none; rejects a lookup that reads the start once, or first reads it behind its look.
+#[test]
+fn a_number_whose_start_changes_during_the_lookup_names_no_worker() {
+    let dir = TempDir::new();
+    let demo = &dir.path().canonicalize().expect("the copy's path");
+    dir.write("worker", "echo\nread line\n");
+    let mut shell = Command::new("sh");
+    shell.arg("worker").current_dir(demo).stdin(Stdio::piped());
+    let mut worker = shell.stdout(Stdio::piped()).spawn().expect("sh runs");
+    let pid = Pid::from_child(&worker);
+    // The shell prints behind its exec alone, so its command line stands for every lookup.
+    let mut output = worker.stdout.take().expect("its output");
+    let printed = std::io::Read::read_exact(&mut output, &mut [0]);
+    let mut reads = 0;
+    let changed = worker_in(demo, |asked| {
+        reads += u32::from(asked == pid);
+        Some(reads.to_string())
+    });
+    let stood = worker_in(demo, |_| Some("7".to_owned()));
+    let ended = worker_in(demo, |asked| {
+        if asked == pid {
+            let _ = worker.kill().and_then(|()| worker.wait());
+        }
+        Some("7".to_owned())
+    });
+    let _ = worker.kill();
+    let _ = worker.wait();
+    printed.expect("the shell's line");
+    assert_eq!(changed, None, "a number of two starts named a worker");
+    assert_eq!(stood, Some((pid, "7".to_owned())));
+    assert_eq!(ended, None, "a process ended at the first read was named");
 }
 
 /// A number that names a process of another start is sent nothing; rejects a stop by number.
@@ -2377,7 +2422,7 @@ async fn run_readme_script(
         if !acted {
             let laid = made_in(&tmp)
                 .filter(|demo| demo.join("assignments/ada/dashboard-update-1.md").exists());
-            if let Some((worker, start)) = laid.and_then(|demo| worker_in(&demo)) {
+            if let Some((worker, start)) = laid.and_then(|demo| worker_in(&demo, start_of)) {
                 let _ = match once {
                     Once::Term => kill_process(shell, Signal::TERM),
                     _ => signal_started(worker, &start, Signal::KILL),
@@ -2397,10 +2442,10 @@ async fn run_readme_script(
     let demo = made_in(&tmp).unwrap_or_else(|| panic!("the script made no copy: {said}"));
     // The shell stays unreaped, and its group unkilled, while the script's processes end.
     let stopped_by = Instant::now() + STOPPED;
-    let mut left = working_in(&demo);
+    let mut left = working_in(&demo, start_of);
     while !left.is_empty() && Instant::now() < stopped_by {
         tokio::time::sleep(Duration::from_millis(10)).await;
-        left = working_in(&demo);
+        left = working_in(&demo, start_of);
     }
     let stopped = STOPPED - stopped_by.saturating_duration_since(Instant::now());
     let status = leader.end().expect("the shell's status");
@@ -2430,7 +2475,8 @@ async fn run_readme_script(
 /// first run and the rerun are bounded by the shipped request's deadline.
 ///
 /// The repository's top is a stand-in: the shipped example, the built binary at `target/debug`,
-/// and a `cargo` on the `PATH` that builds nothing, since the binary under test is built. In
+/// and a `cargo` on the `PATH` that builds nothing, since the binary under test is built, and
+/// rejects a script that asks it for other than a `build --target-dir target`. In
 /// the fifth run the stand-in's binary ends its `worker` at once and is the built binary in
 /// every other command.
 #[tokio::test]
@@ -2448,7 +2494,9 @@ async fn the_readmes_script_completes_and_ends_where_either_of_its_processes_end
     }
     let binary = root.join("target/debug/factory-runtime");
     std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_factory-runtime"), &binary).expect("the binary");
-    let cargo = dir.write("bin/cargo", "#!/bin/sh\n");
+    let builds = "#!/bin/sh\n[ \"$#:$*\" = '3:build --target-dir target' ] && exit\n\
+                  echo \"cargo $*: asked for no build into ./target\" >&2\nexit 1\n";
+    let cargo = dir.write("bin/cargo", builds);
     let runs = |file: &Path| {
         fs::set_permissions(file, fs::Permissions::from_mode(0o755)).expect("its mode");
     };
