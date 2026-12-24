@@ -15,7 +15,8 @@
 //! first from the acceptance of two requests, one that names its pair and one that names none,
 //! whose address resolves to the same pair or to nobody, and goes on from the first course
 //! that reaches each state in
-//! outline: what the read-out states but the moments and the paths of its entries, with the
+//! outline: what the read-out states but the moments and the paths of its versions, answers and
+//! actions (each open item stands whole, with its due moment and its path), with the
 //! actions of an earlier version as a set and those of the present one by their counts, their
 //! last ends and the entries behind the latest application, and what later tasks read of all of
 //! them; what the driver waits on; the
