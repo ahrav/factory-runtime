@@ -7,7 +7,8 @@ The worker, the commands and the example's scripts run as one user on one host. 
 directories that a request, a caller or a command names: the request's directory with its target
 and its result, the runtime's three trees beside the result (`assignments`, `runs` and `holds`),
 a checkpoint directory that `next
---from` names, the checkpoint directory that `export --to` names with its parent, where the
+--from` or `resume --from` names, the checkpoint directory that `export --to` names with its
+parent, where the
 export stages the set and renames it into place, the scratch and cache directories of
 `./check.sh`, and a test's temporary directory.
 
@@ -78,10 +79,12 @@ owns the file operations that hold against such a party: opens relative to a hel
 no link followed, for every path that party names.
 
 The workshop adapter, `adapter/workshop.sh`, is that change: a holder's place lies outside the
-trusted directories, and there the adapter acts from the place as its working directory, follows
-no link, replaces nothing that stands and takes a plain file's bytes alone, where it reads the kind
-by a test of the name ahead of the open, so that an entry swapped behind the test is read as bytes,
-through no link, while the runtime's own file operations stay as this file states them.
+trusted directories, and there the adapter acts from the place as its working directory, opens
+nothing through a link, replaces nothing that stands and takes a plain file's bytes alone, where it
+reads the kind by a test of the name ahead of the open, so that an entry swapped behind the test is
+read as bytes, through no link, while the runtime's own file operations stay as this file states
+them. Its tests of a name's kind and its change into a place look up what a link names and read no
+byte through it, so a link to a file system that does not answer holds that run.
 
 Kit adoption (`docs/KIT-ADOPTION.md`) adds one store to that boundary. The store's root, the
 verifier, the reader, and the publisher's tree and file during a delivery are the service account's

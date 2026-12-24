@@ -14,7 +14,8 @@
 //! request bounds, the 5 seconds of a read of an id that the namespace never held, the 10
 //! seconds in which the script's processes end behind it, those that the
 //! cases of the stop (`stack/signals.rs`) name, and the 30 seconds of each case of the allocation
-//! (`stack/allocation.rs`, `stack/stopped_holder.rs`, `stack/turn.rs`), which waits on no
+//! (`stack/allocation.rs`, `stack/stopped_holder.rs`, `stack/turn.rs`), twice that for the run
+//! carried back to an earlier build, which waits on no
 //! request's deadline; and the made delays are case 5's, ahead of
 //! its worker's start, the second that the applier of case 9 and of the hangup case takes, in
 //! which the signal reaches its worker, those that the cases of the stop name, and the two
@@ -30,9 +31,18 @@
 //! The cases of `stack/joined_tasks.rs` end each wait 15 seconds behind their request's deadline.
 //! The cases of `stack/killed_writes.rs` hold a write for 4 seconds, and bound the update's end by
 //! 10 or 15 seconds from a worker's kill.
+//! The made delays of `stack/failed_room.rs` are the constants it names, its fourth case's 80
+//! seconds among them, and one second in its first case; its cases bound a wait for a laying or an
+//! application by up to 40 seconds, a failed worker's end by 30 and an update's end by up to 60.
+//! Those of `stack/healed_link.rs` are the same 80 seconds and the 12 behind them that it names; its
+//! case bounds each update's end by 120 seconds from its second worker's start, in each of its up to
+//! three tries.
 //! The export's
 //! case holds its applier until it has refused an export over the running application, and ends
-//! with one export that waits out the record's call timeout with its worker stopped. In
+//! with one export that waits out the record's call timeout with its worker stopped, beside a
+//! resume that waits out its own, whose waits end 40 seconds behind its start. The case of two
+//! installations in `stack/checkpoint.rs` starts and removes two servers of its own, one behind
+//! the other, each of which has 30 seconds to serve. In
 //! `stack/rehearsal.rs` the made delay of 2 seconds ahead of its second worker's start, inside its
 //! request's deadline of 30 seconds.
 //! The outage's case of
@@ -40,12 +50,16 @@
 //! stops for 18 seconds the cluster they share and a case beside it would fail by that outage.
 
 mod common;
+#[path = "support/installation.rs"]
+mod installation;
 mod support;
 
 #[path = "stack/address.rs"]
 mod address;
 #[path = "stack/allocation.rs"]
 mod allocation;
+#[path = "stack/checkpoint.rs"]
+mod checkpoint;
 #[path = "stack/deployment.rs"]
 mod deployment;
 #[path = "stack/driver.rs"]
@@ -56,6 +70,10 @@ mod effect;
 mod ends;
 #[path = "stack/export.rs"]
 mod export;
+#[path = "stack/failed_room.rs"]
+mod failed_room;
+#[path = "stack/healed_link.rs"]
+mod healed_link;
 #[path = "stack/held_path.rs"]
 mod held_path;
 #[path = "stack/interval.rs"]
@@ -117,7 +135,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use common::{example, kill_started, start_of, tree, TempDir};
 use factory_runtime::update::{Effect, Outcome, Request, RequestFile, Stage, UpdateResult};
-use factory_runtime::workflow::{Activities, TargetUpdate, TASK_QUEUE};
+use factory_runtime::workflow::{Activities, Input, TargetUpdate, TASK_QUEUE};
 use rustix::process::{
     kill_process, kill_process_group, waitid, Pid, Signal, WaitId, WaitIdOptions,
 };
@@ -246,6 +264,8 @@ struct Case {
     namespace: String,
     client: Client,
     applier: &'static str,
+    /// The address of the server the case's commands use, where it is no longer the shared one.
+    server: Option<String>,
 }
 
 impl Case {
@@ -288,7 +308,16 @@ impl Case {
             namespace,
             client,
             applier,
+            server: None,
         }
+    }
+
+    /// Moves the case with its directory to the server at `address`, in a namespace of the same
+    /// name there, with no worker.
+    async fn move_to(&mut self, address: &str) {
+        self.worker = None;
+        self.client = support::client_at(address.to_owned(), &self.namespace).await;
+        self.server = Some(address.to_owned());
     }
 
     /// The worker runs in the case's directory, where the scripts' relative paths resolve. Its
@@ -302,6 +331,14 @@ impl Case {
 
     fn start(&self, name: &str, args: &[&str]) -> Process {
         let head = Path::new(env!("CARGO_BIN_EXE_factory-runtime"));
+        // `env` names the case's own server and becomes the command under the same process id.
+        if let Some(address) = &self.server {
+            let head = head.to_str().expect("a UTF-8 path");
+            let named = [&format!("TEMPORAL_ADDRESS={address}"), head];
+            let args = [&named[..], args].concat();
+            let env = Path::new("env");
+            return Process::start(env, name, self.dir.path(), &self.namespace, &args);
+        }
         Process::start(head, name, self.dir.path(), &self.namespace, args)
     }
 
@@ -349,7 +386,7 @@ impl Case {
         .expect("the carried form decodes");
         let options = WorkflowStartOptions::new(TASK_QUEUE, id).build();
         self.client
-            .start_workflow(TargetUpdate::run, file.clone(), options)
+            .start_workflow(TargetUpdate::run, Input::Request(file.clone()), options)
             .await
             .expect("the server takes the update");
         file
@@ -602,8 +639,9 @@ fn version() -> String {
 }
 
 /// The worker's line at the signal that stops it, on its standard error.
-const STOPS: &str = "factory-runtime: the worker stops: it takes no new task and waits for the \
-                     commands it runs, each of which it stops at its 60 seconds\n";
+const STOPS: &str = "factory-runtime: the worker stops: it polls for no new task, runs one that a \
+                     poll standing at the signal still hands it, and waits for the commands it \
+                     runs, each of which it stops at its attempt's limit of 60 seconds\n";
 
 /// The log `name` of a process that ran in `dir`: its standard error, or with the name
 /// `<process>.out` its standard output.
@@ -813,8 +851,9 @@ async fn the_whole_run_completes_behind_the_owners_one_answer() {
     // update.
     let took = "request dashboard-update-1: the server took the answer of ada; it counts where \
                 ada is the duty's present holder at the first version that it held and its \
-                assignment is open when a worker's task reads it, and the result's answered_by \
-                names whose answer counted\n";
+                assignment is open when a worker's task reads it, and then starts an application \
+                unless a transfer that the same task reads behind it takes the duty first; the \
+                result's answered_by names whose answer counted last\n";
     assert_eq!(case.out("answer-ada"), took);
     let ended = format!(
         "factory-runtime: no answer was delivered to request {id}: the namespace {} holds no \
@@ -950,7 +989,9 @@ async fn a_command_in_a_namespace_the_server_does_not_hold_ends_with_the_namespa
 
 /// A request whose file its owner keeps at mode 600, on a worker and a `record` that both run at
 /// umask 022: the owner's instruction with its two directories, and a record written where none
-/// stood, take the request file's bits, by hand 600 for a file and 700 for a directory. Rejects
+/// stood, take the request file's bits, by hand 600 for a file and 700 for a directory, and no
+/// set-ID or sticky bit but the set-group-ID bit that a directory takes from the one above it.
+/// Rejects
 /// an assignment or a new record left at the umask's mode, 644 and 755 there (issue #83).
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
@@ -967,9 +1008,10 @@ async fn an_owner_only_request_leaves_an_owner_only_assignment_and_record() {
     case.wait_for(laid, until).await;
     let (status, _) = case.record(id, "record.json", until).await;
     assert!(status.success(), "record ended with {status}");
-    let mode = |name: &str| fs::metadata(case.path(name)).expect(name).mode() & 0o777;
+    let mode = |name: &str| fs::metadata(case.path(name)).expect(name).mode() & 0o7777;
     let modes = ["assignments", "assignments/ada", laid, "record.json"].map(mode);
-    assert_eq!(modes, [0o700, 0o700, 0o600, 0o600]);
+    let group = mode(".") & 0o2000;
+    assert_eq!(modes, [0o700 | group, 0o700 | group, 0o600, 0o600]);
 }
 
 /// Case 2, the lead stopped ahead of its answer: nobody answers in the owner's name by the
@@ -1451,15 +1493,16 @@ async fn an_application_whose_request_is_refused_is_told_and_completes_once_repa
 }
 
 /// Case 4, neither the owner nor the successor answers: the update fails at its assignment,
-/// with its result written no earlier than the request's deadline and earlier than the duty's
-/// deadline added to it. Rejects a handoff that sets the request's deadline again.
+/// with the reply that writes its result asked for no earlier than the request's deadline and
+/// earlier than the duty's deadline added to it. Rejects a handoff that sets the request's deadline
+/// again.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn no_answer_fails_the_assignment_at_the_original_deadline() {
     let id = "nobody-answers";
     let case = Case::new(Some(&request(id, 4, 6)), None).await;
     let (duty, deadline) = case.deadlines();
-    let (mut request, started, started_at) = case.request();
+    let (mut request, started, _) = case.request();
 
     // The instruction is due inside the deadline, and the result no later than a deadline set
     // again would bring it.
@@ -1477,14 +1520,15 @@ async fn no_answer_fails_the_assignment_at_the_original_deadline() {
     assert_eq!(result.outcome, Outcome::Failed(Stage::Assignment));
     assert_eq!(result.answered_by, None);
     assert_eq!(result.evidence, None);
-    let written = case.written();
+    let accepted = case.accepted(id, started + deadline + duty).await;
+    let replied = case.replied(id).await;
     assert!(
-        written >= started_at + deadline,
-        "written ahead of the deadline"
+        replied >= accepted + deadline,
+        "replied ahead of the deadline"
     );
     assert!(
-        written < started_at + deadline + duty,
-        "written as late as a deadline set again"
+        replied < accepted + deadline + duty,
+        "replied as late as a deadline set again"
     );
     assert_eq!(
         case.assignments(),
@@ -1524,10 +1568,10 @@ async fn a_late_worker_finds_the_duty_handed_off_and_the_deadline_from_the_start
     let id = "late-worker";
     let mut case = Case::without_worker(Some(&request(id, 2, 6)), None).await;
     let (duty, deadline) = case.deadlines();
-    let (mut request, started, started_at) = case.request();
+    let (mut request, started, _) = case.request();
     let until = started + deadline;
 
-    case.accepted(id, until).await;
+    let accepted = case.accepted(id, until).await;
     assert!(case.answer(id, "ada", until).await.success());
     assert!(
         started.elapsed() < duty,
@@ -1547,14 +1591,14 @@ async fn a_late_worker_finds_the_duty_handed_off_and_the_deadline_from_the_start
     let result = case.result(id);
     assert_eq!(result.outcome, Outcome::Failed(Stage::Assignment));
     assert_eq!(result.answered_by, None);
-    let written = case.written();
+    let replied = case.replied(id).await;
     assert!(
-        written >= started_at + deadline,
-        "written ahead of the deadline"
+        replied >= accepted + deadline,
+        "replied ahead of the deadline"
     );
     assert!(
-        written < started_at + deadline + duty,
-        "written as late as a deadline counted from the first workflow task"
+        replied < accepted + deadline + duty,
+        "replied as late as a deadline counted from the first workflow task"
     );
     assert_eq!(case.assignments(), ["lin/late-worker.md"]);
     assert_eq!(case.status(id).await, WorkflowExecutionStatus::Completed);
@@ -2007,14 +2051,22 @@ async fn a_request_one_byte_above_the_texts_bound_is_refused_ahead_of_any_start(
 
 /// A quote-dense request of exactly the text's bound, each quote spelled `\"` in the file, is
 /// held, answered and closed on the stack: the record reads out while it is held and behind its
-/// result, each read-out holding the request's text as filed, `request` gets its reply at status
-/// 0, and the target holds the change once. Rejects a bound at which the reply's input or the
-/// record's read-out is larger than one payload, and a read-out that carries another text.
+/// result, each read-out holding the request's text as filed with its state, `held` and `closed`,
+/// and the second the result as its file holds it; `request` gets its reply at status 0, and the
+/// target holds the change once, whole, behind what stood there. Rejects a bound at which the
+/// reply's input or the
+/// record's read-out is larger than one payload, a read-out that carries another text or none of
+/// the result, and an applier that writes the change short beside its marker.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_quote_dense_request_at_the_texts_bound_gets_its_reply() {
     let id = "text-at-bound";
-    let text = quote_dense(&request(id, 20, 120));
+    // The held read can take its 15 seconds on a slow host, ahead of the owner's answer.
+    let short = request(id, 60, 120);
+    let room = TEXT_BOUND - short.replace(CHANGE, "").len();
+    let change = format!("{}{}", "x".repeat(room % 2), r#"\""#.repeat(room / 2));
+    let text = short.replace(CHANGE, &change);
+    assert_eq!(text.len(), TEXT_BOUND);
     let case = Case::new(Some(&text), None).await;
     let (_, deadline) = case.deadlines();
     let (mut request, started, _) = case.request();
@@ -2027,12 +2079,13 @@ async fn a_quote_dense_request_at_the_texts_bound_gets_its_reply() {
             carried == Some(text.as_str()),
             "the read-out {when} holds another text"
         );
+        out
     };
     case.wait_for(&format!("assignments/ada/{id}.md"), until)
         .await;
     let (held, out) = case.record(id, "held.json", until).await;
     assert!(held.success(), "record ended with {held} while held");
-    carries(out, "while held");
+    assert_eq!(carries(out, "while held")["state"], "held");
     assert!(case.answer(id, "ada", until).await.success());
     let status = request.wait(until).await;
     assert!(status.success(), "request ended with {status}");
@@ -2041,11 +2094,17 @@ async fn a_quote_dense_request_at_the_texts_bound_gets_its_reply() {
     assert_eq!(result.answered_by.as_deref(), Some("ada"));
     let (closed, out) = case.record(id, "closed.json", until).await;
     assert!(closed.success(), "record ended with {closed} once closed");
-    carries(out, "once closed");
-    let marker = format!(" (request {id})");
-    let board = case.dashboard();
-    let lines = board.lines().filter(|line| line.ends_with(&marker)).count();
-    assert_eq!(lines, 1, "the target holds the change other than once");
+    let read = carries(out, "once closed");
+    assert_eq!(read["state"], "closed");
+    let replied = fs::read_to_string(case.path("result.json")).expect("read the result");
+    let replied: serde_json::Value = serde_json::from_str(&replied).expect("one JSON object");
+    assert_eq!(read["result"], replied);
+    let change = change.replace(r#"\""#, "\"");
+    let expected = format!("{DASHBOARD}- {change} (request {id})\n");
+    assert!(
+        case.dashboard() == expected,
+        "the target holds the change other than once, whole"
+    );
 }
 
 /// The request `short` with quote characters for its change, each `\"` in the file, up to the
