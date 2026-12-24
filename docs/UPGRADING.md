@@ -188,8 +188,10 @@ where each build answers one of them; a duty held ahead of its answer reads in t
 well, since a later build writes the `outcome` of each entry of `instructions` and the `reason`
 of an action that ended `unknown`, and v0.1.0 writes neither.
 
-A worker reads a closed duty out by a replay of its history, so the rule leaves the closed duties
-of v0.1.0 readable only in part: a later build's worker reads out and exports those that
+A worker reads a closed duty out by a replay of its history, and it is handed the read where it
+polls the queue of the duty's own names alone, so no worker of a build behind the change of the
+engine's names reads out or exports any closed duty of v0.1.0. A later build of `main` ahead of that
+change, none of them a release, reads them in part: its worker reads out and exports those that
 completed or failed at the assignment, one that the duty's deadline handed to the successor at its
 assignment among them, and none of these: one that v0.1.0 moved by a transfer, at whichever stage,
 completed or failed; one moved whose install failed at each of its attempts; one closed at a failed
