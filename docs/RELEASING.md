@@ -419,12 +419,13 @@ tag and no release.
    recorded on the release's issue, and the repair is a new release. The clone and its checks:
 
        git clone --branch v<version> https://github.com/ahrav/factory-runtime <dir> && cd <dir> &&
-           git checkout --detach 'refs/tags/v<version>^{commit}' &&
-           test "$(git rev-parse --verify 'refs/tags/v<version>^{tag}^{commit}')" = <record> &&
+           tag=$(git show-ref --verify --hash refs/tags/v<version>) &&
+           test "$(git rev-parse --verify "$tag^{tag}^{commit}")" = <record> &&
+           git checkout --detach <record> &&
            CARGO_TARGET_DIR="$(mktemp -d)" cargo test --locked --test release
 
-   The checkout by the tag's full ref runs the test on the tag's tree, where `--branch` would
-   take a branch of the same name.
+   The tag is looked up once, by its exact ref, and the checkout is of the commit compared, where
+   `--branch` would take a branch of the same name.
    A failed `test` shows a tag that names another commit than the record's, and the manifest's
    test runs only behind a passed one, so its failure is a failed run of that test.
 
