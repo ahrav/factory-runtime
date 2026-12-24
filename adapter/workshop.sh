@@ -211,7 +211,13 @@ version_of() { # <instruction>
     sed -n 's/^- authority: \([1-9][0-9]\{0,17\}\)$/\1/p' "$1"
 }
 
-# The answer line that ends an instruction.
+# Whether a file at a former holder's name is the notice that the runtime leaves there, by the first
+# line that part 4 of the contract gives it.
+is_notice() { # <file>
+    [ -n "$(sed -n '1s/^# Assignment moved on$/&/p' "$1")" ]
+}
+
+# The answer line of an instruction.
 answer_line() { # <id> <holder> <n>
     printf 'factory-runtime answer --request %s --as %s --authority %s\n' "$1" "$2" "$3"
 }
@@ -297,6 +303,7 @@ deliver() { # <profile> <id>
     for instruction in "$home/run/assignments/"*"/$id.md"; do
         [ -f "$instruction" ] || continue
         n=$(version_of "$instruction") || n=''
+        ! is_notice "$instruction" || continue
         case $n in '' | *[!0-9]*) refuse "$instruction states no one authority; nothing of $id is delivered" ;; esac
         [ "$n" -le $highest ] || highest=$n
     done

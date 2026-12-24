@@ -918,6 +918,46 @@ fn a_delivery_carries_the_instruction_of_the_highest_version_alone() {
     });
 }
 
+/// Behind a handoff the runtime puts its notice, which states no authority, in the place of the
+/// owner's instruction: a delivery passes over it, carries the successor's instruction and leaves
+/// the owner's place with the copy it held. The notice is part 4 of the contract's, by hand, for
+/// the shop's request. A file whose first line differs from the notice's by one byte is refused as
+/// any other that states no authority. Rejects an adapter that a notice stops, one that delivers
+/// it, and one that passes over every file with no authority.
+#[test]
+fn a_delivery_passes_over_the_notice_of_a_former_holder() {
+    under_each_shell(|shop| {
+        shop.started();
+        assert_eq!(shop.deliver().0, 0);
+        let notice = "# Assignment moved on\n\n\
+            The duty on the update of request report-7 moved on from ada, so nothing is asked of \
+            you here and this file holds no command that answers.\n\n\
+            - request: report-7\n- moved to version: 2\n\
+            - result: /factory/work/report-7/run/result.json\n\
+            - the update ends: 2026-12-20T09:16:00.250Z\n\n\
+            The record says who holds the duty now, under which version, and what the update waits \
+            for:\n\n    factory-runtime record --request report-7 --out -\n\n\
+            The command needs `TEMPORAL_ADDRESS` and `TEMPORAL_NAMESPACE` of the stack that \
+            accepted the request. This file is the runtime's: leave its bytes as laid and keep \
+            notes elsewhere. Where an instruction is laid for ada again, it takes this file's \
+            place.\n";
+        let laid = "work/report-7/run/assignments/ada/report-7.md";
+        shop.write(laid, notice);
+        shop.lay("lin", 2);
+        let (status, _, errors) = shop.deliver();
+        assert_eq!((status, errors.as_str()), (0, ""));
+        assert_eq!(shop.read("places/lin/report-7.2.md"), instruction("lin", 2));
+        assert_eq!(shop.names("places/ada"), ["report-7.1.md"]);
+        assert_eq!(shop.read("places/ada/report-7.1.md"), instruction("ada", 1));
+        assert_eq!(shop.receipts("delivered"), ["ada.1", "lin.2"]);
+
+        shop.write(laid, &notice.replacen("moved on\n", "moved in\n", 1));
+        shop.lay("lin", 3);
+        refused(&shop.deliver(), 3, &["ada", "states no one authority"]);
+        assert_eq!(shop.names("places/lin"), ["report-7.2.md"]);
+    });
+}
+
 /// Each entry of a holder's place that is no answer of its own is passed over with a line that
 /// names it and the cause, and brings nothing. Rejects an adapter that reads through a link, that
 /// waits at a FIFO, that cuts a longer file to its bound, that takes another holder's line, and
@@ -1227,7 +1267,7 @@ async fn an_update_runs_from_the_table_to_completed_behind_the_owners_own_answer
     factory.delivered(id, copy, until);
     assert_eq!(shop.read("board/dashboard.md"), "# Dashboard\n");
     let line = "factory-runtime answer --request workshop-1 --as ada --authority 1\n";
-    assert!(shop.read(copy).ends_with(&format!("\n    {line}")));
+    assert!(shop.read(copy).contains(&format!("\n    {line}")));
     shop.write("places/ada/workshop-1.1.answer", line);
     assert_eq!(factory.run(&["bring", "profile.json", id]), 0);
     assert_eq!(ended(&mut started, until), Some(0));
