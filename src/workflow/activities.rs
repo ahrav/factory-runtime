@@ -43,7 +43,7 @@ const UNSTOPPED: &str = "its group can run on behind an error of its run";
 /// The worker's activity slots bound these threads, 100 by `ACTIVITY_SLOTS` of `main.rs`: an attempt that
 /// the engine ended keeps its slot until its work returns. Where the macro names the crate, the
 /// lint of dead code fails the checks on this unused function.
-mod tokio {
+pub(super) mod tokio {
     pub mod task {
         use futures::channel::oneshot;
         use std::any::Any;

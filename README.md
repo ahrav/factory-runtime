@@ -9,6 +9,11 @@ the parts of the runtime built so far, and each release is cut as
 
 ## What stands today
 
+The `kit` commands publish complete releases, reconcile each campaign's selection on
+a separate Temporal queue, and read back the version used by an ordinary job. A
+campaign opts in with a compatibility policy and a trusted adapter. This feature
+has no live campaign configured in the repository.
+
 The tree holds these parts of the runtime: the seven commands of one update of a target with its
 record, its transfer, and its checkpoint's export and reader, the two commands of a namespace's
 allocation, the read of a namespace's open updates, the request, result, record, holders and
