@@ -872,8 +872,9 @@ fn cut(host: &Host) -> bool {
     }
     if reached {
         pass.kill().unwrap();
-        assert_eq!(pass.wait().unwrap().signal(), Some(9));
     }
+    // A pass that the check held ends by the kill, and any other by itself.
+    assert_eq!(pass.wait().unwrap().signal(), reached.then_some(9));
     // The check that a killed pass left behind ends once the gate is gone.
     fs::remove_file(&gate).unwrap();
     while held.exists() {
