@@ -464,10 +464,13 @@ fn a_failed_sync_fails_the_stage_and_its_next_attempt_syncs_every_level_again() 
 /// An install's and an application's command starts behind the last sync of its instruction
 /// (issue 190): at that sync, and at the first, the instruction's own, the instruction stands with
 /// its bytes, and a command that says at once
-/// that it started has said nothing 0.2 seconds, the case's made delay, behind the last. Rejects a
+/// that it started has said nothing 0.2 seconds, the case's made delay, behind the last. The
+/// instruction's own sync goes through the handle that wrote it: the runner hands its handle, and
+/// the one handle of the file that this process holds there is open for writing alone. Rejects a
 /// runner that starts the command beside those syncs, over which a loss of power can leave a version
-/// or a change at the target that no file of the duty states, and one that writes the bytes behind
-/// their file's sync.
+/// or a change at the target that no file of the duty states, one that writes the bytes behind
+/// their file's sync, and one that opens the file again for it, through which a write that failed
+/// ahead of that open need not be told.
 #[test]
 fn an_acting_command_starts_behind_the_syncs_of_its_instruction() {
     for name in [INSTALL, APPLY] {
@@ -483,19 +486,23 @@ fn an_acting_command_starts_behind_the_syncs_of_its_instruction() {
         let written = std::rc::Rc::new(std::cell::RefCell::new(None));
         let (first, path) = (written.clone(), instruction.clone());
         recorder::start(None, None);
-        recorder::at_next_call(move || *first.borrow_mut() = fs::read_to_string(path).ok());
+        recorder::at_next_call(move || {
+            let modes = access_modes(&path);
+            *first.borrow_mut() = Some((fs::read_to_string(path).ok(), modes));
+        });
         recorder::on(STAGE_LISTS[0].ahead(name) - 1, move || {
             std::thread::sleep(Duration::from_millis(200));
             let laid = fs::read_to_string(&instruction).ok();
             *note.borrow_mut() = Some((laid, watched.exists()));
         });
         let ended = run_applier(&command, &request, name, None, "# Act\n", ACTIVITY_TIMEOUT);
-        recorder::take();
+        let calls = recorder::take();
         assert!(ended.is_ok(), "{name}: {ended:?}");
+        assert!(calls[0].held, "{name}: the runner handed no handle");
         let laid = Some("# Act\n".to_owned());
         assert_eq!(
             *written.borrow(),
-            laid,
+            Some((laid.clone(), vec![1])),
             "{name}: at the instruction's own sync"
         );
         assert_eq!(*seen.borrow(), Some((laid, false)), "{name}");
@@ -503,12 +510,30 @@ fn an_acting_command_starts_behind_the_syncs_of_its_instruction() {
     }
 }
 
+/// The access mode of each handle of `path` that this process holds: 0 for reading, 1 for writing
+/// and 2 for both, the last digit of the octal flags that `/proc/self/fdinfo` gives.
+fn access_modes(path: &Path) -> Vec<u32> {
+    let handles = fs::read_dir("/proc/self/fd").unwrap().flatten();
+    let own = handles.filter(|fd| fs::read_link(fd.path()).is_ok_and(|to| to == path));
+    let mode = |fd: fs::DirEntry| {
+        let info = Path::new("/proc/self/fdinfo").join(fd.file_name());
+        let info = fs::read_to_string(info).unwrap();
+        let flags = info.lines().find_map(|line| line.strip_prefix("flags:"));
+        u32::from_str_radix(flags.unwrap().trim(), 8).unwrap() & 3
+    };
+    own.map(mode).collect()
+}
+
 /// A sync ahead of the start that fails once is ridden out inside the attempt, whose allowance
-/// stands 10 seconds on: the next making takes the same number, syncs its own instruction and every
-/// directory again, and the command, which counts its starts outside the attempt, starts once.
-/// Rejects a stage that ends at the failed sync, a next making that takes another number or whose
-/// walk ends at what the first one made, and a runner that starts the command behind the failed sync
-/// as well.
+/// stands 10 seconds on: the next making comes a second later, takes the same number, syncs its own
+/// instruction and every directory again, and the command, which counts its starts outside the
+/// attempt, starts once. Where the allowance stands 1.5 seconds on, so that a making a second later
+/// would have no second left of it, none comes, no command starts and the stage ends at the failed
+/// sync.
+/// Rejects a stage that ends at the failed sync whatever its allowance, a next making that takes
+/// another number or whose walk ends at what the first one made, a runner that starts the command
+/// behind the failed sync as well, and one that makes the attempt again at once or with no look at
+/// the allowance.
 #[test]
 fn a_failed_sync_ahead_of_the_start_is_made_again_inside_the_attempt() {
     let lists = &STAGE_LISTS[1];
@@ -519,16 +544,27 @@ fn a_failed_sync_ahead_of_the_start_is_made_again_inside_the_attempt() {
         let starts = fixture.0.join("starts");
         let script = "echo started >>\"$0\"; printf 'Done.\\n' >\"$2\"";
         let command = ["sh", "-c", script, starts.to_str().unwrap()].map(str::to_owned);
-        let until = Instant::now() + Duration::from_secs(10);
         let gone = || false;
-        let bound = Some(Bound { until, gone: &gone });
-        recorder::start(Some(k), None);
-        let ended = run_applier(&command, &request, name, bound, "", ACTIVITY_TIMEOUT);
-        let calls = fixture.paths(&recorder::take());
+        let act = |fixture: &Fixture, allowance| {
+            let request = fixture.request(lists.result);
+            let until = Instant::now() + Duration::from_millis(allowance);
+            let bound = Some(Bound { until, gone: &gone });
+            recorder::start(Some(k), None);
+            let ended = run_applier(&command, &request, name, bound, "", ACTIVITY_TIMEOUT);
+            (ended, fixture.paths(&recorder::take()))
+        };
+        let begun = Instant::now();
+        let (ended, calls) = act(&fixture, 10_000);
+        let waited = begun.elapsed();
         let list = lists.of(name, false);
         assert_eq!(calls, [&list[..=k], &list[..]].concat(), "{name}, call {k}");
         let evidence = request.runs().join(name).join("attempt-1/evidence.md");
         assert_eq!(ended.ok(), Some(evidence), "{name}, call {k}");
+        assert!(waited >= Duration::from_secs(1), "{name}, {k}: {waited:?}");
+        let (ended, calls) = act(&Fixture::new("spent"), 1_500);
+        assert_eq!(calls, list[..=k], "{name}, call {k}: the allowance spent");
+        let ended = format!("{:?}", ended.expect_err("a failed sync"));
+        assert!(ended.contains("the sync failed"), "{name}, {k}: {ended}");
         assert_eq!(fs::read_to_string(&starts).unwrap(), "started\n", "{name}");
     }
 }
