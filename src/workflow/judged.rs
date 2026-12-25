@@ -463,10 +463,12 @@ mod tests {
     /// same words, which counted, came behind it at its time: with one to four of the five left out,
     /// the own entry is among those and the verdict is told as left out. With one entry of an earlier
     /// task left out and one standing, the verdict is the whole read-out's, also that of an answer
-    /// that counted with nothing behind it. Rejects three wrong builds: the own entry looked for in
+    /// that counted with nothing behind it, and of one whose entry three refusals of a later task
+    /// dropped, the fourth refused of ada's group. Rejects four wrong builds: the own entry looked for in
     /// what stands, which reads the later one as counted with two to four left out; an end only where
-    /// more entries stand than the task read, which reads it so with four; and no verdict from any
-    /// read-out that left answers out, which fails the last two.
+    /// more entries stand than the task read, which reads it so with four; no verdict from any
+    /// read-out that left answers out, which fails the last three; and none from one in which the own
+    /// entry does not stand, which fails the last.
     #[test]
     fn a_read_out_that_can_have_left_the_own_entry_out_gives_no_verdict() {
         let capped = |record: &Record, left: u64| {
@@ -495,8 +497,14 @@ mod tests {
         let record = record::task(moving_back_to_ada(), earlier, at(5));
         let shown = refused_then_counted(record.clone());
         assert_eq!(told_at_6(&capped(&shown, 1), "ada"), refused());
-        let returned = record::task(record, vec![installed(2)], at(5));
+        let returned = record::task(record.clone(), vec![installed(2)], at(5));
         let shown = record::task(returned, vec![under_3("ada")], at(6));
         assert_eq!(told_at_6(&capped(&shown, 1), "ada"), Verdict::Counted);
+
+        let read = record::task(record, vec![under_3("ada")], at(6));
+        let shown = record::task(read, ["ada"; 3].map(under_3).to_vec(), at(7));
+        let dropped = || Verdict::Dropped(vec![(Some("ada".to_owned()), 4)]);
+        assert_eq!(told_at_6(&shown.read_out(), "ada"), dropped());
+        assert_eq!(told_at_6(&capped(&shown, 1), "ada"), dropped());
     }
 }

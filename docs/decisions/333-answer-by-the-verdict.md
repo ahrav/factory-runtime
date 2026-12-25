@@ -26,7 +26,8 @@ where the cap left versions out, every refused entry there counts. A cap leaves
 out the oldest answers. Where it left some out and none older than the task's
 time stands, the own entry can be among them and a later equal one can stand
 first in its place, so the end is 3; an older one that stands shows the entries
-of that time whole. Two limits stay. Where eight or more answers meet inside the
+of that time whole, so the verdict is then read as from a whole read-out. Two
+limits stay. Where eight or more answers meet inside the
 task and the read behind it, those that the task read hide those that came
 behind it. And two tasks that start in one millisecond would share a moment; the
 engine writes the first one's end ahead of the second one's start.

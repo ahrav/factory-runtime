@@ -2936,8 +2936,7 @@ pub enum Verdict {
     /// Refused, and later refusals of its group dropped its entry: each count that the read-out
     /// states, by its group's name, or none for the group of all others.
     Dropped(Vec<(Option<String>, u64)>),
-    /// The read-out left entries of `answers` out under its cap, and this answer's can be among them,
-    /// or none of it stands.
+    /// The read-out left entries of `answers` out under its cap, and this answer's can be among them.
     LeftOut,
     /// No entry stands at the task's time, and none was dropped or left out that can be this one.
     Elsewhere,
@@ -2958,7 +2957,8 @@ pub enum Verdict {
 /// or more refusals of its own group dropped. The group is told by [`grouped`]; where the read-out
 /// does not tell it, as where its cap left versions out, every refused entry at that time counts.
 /// Where the cap left answers out and none older than the task's time stands, the own entry can be
-/// among those left out, and no entry that stands is taken for it.
+/// among those left out, and no entry that stands is taken for it. Where an older one stands, the
+/// answers left out change nothing of the verdict.
 pub fn verdict_of(text: &str, judged: &Sent) -> Result<Verdict, FormatError> {
     let mut fields = Fields::parse(text.as_bytes())?;
     let left_out: BTreeMap<String, u64> = fields.take("left_out")?.unwrap_or_default();
@@ -3000,9 +3000,6 @@ pub fn verdict_of(text: &str, judged: &Sent) -> Result<Verdict, FormatError> {
     let entry = place.and_then(|n| own.get(n));
     if let Some(reason) = entry.and_then(|a| a.reason.clone()) {
         return Ok(Verdict::Refused(reason));
-    }
-    if left_out.contains_key("answers") {
-        return Ok(Verdict::LeftOut);
     }
     let held = refusals.held.into_iter();
     let held = held.map(|row| (Some(row.name), row.count));
