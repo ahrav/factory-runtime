@@ -50,7 +50,9 @@ does. Where that read fails they say that the update has ended, and no more.
 The library's `answer` takes the request id, so a caller that sends two answers
 passes two: the server drops a later one under an id that it took, unseen.
 `workflow::token` makes such an id for the commands, the workload's scripted
-owner and the cases.
+owner and the cases: the process's id and 128 random bits, since two hosts or two
+process namespaces can share an id and a moment. `transfer`'s token is made the
+same way.
 
 This entry changes a sentence of three. Of 2026-12-23, "What a laid file tells
 its holder, and the notice a former holder is left": the line of `answer` and

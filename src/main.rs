@@ -5113,11 +5113,18 @@ mod tests {
         let text = serde_json::to_string(&input).unwrap();
         assert_eq!(text, r#"{"to":"kai","expect":1,"token":"t-1"}"#);
         assert!(serde_json::from_str::<Transfer>(r#"{"to":"kai","expect":1}"#).is_err());
-        // The token is the call's own: two calls of one process carry two. Rejects a token of
-        // the process id alone, under which a call reads an earlier call's outcome as its own.
-        let first = workflow::token();
-        std::thread::sleep(Duration::from_millis(1));
-        assert_ne!(first, workflow::token());
+        // The token is the call's own: behind the process's id, two calls of one process differ in
+        // their first 64 bits as well. Rejects a token of the process's id alone, under which a call
+        // reads an earlier call's outcome as its own, and one of the clock or a count, which two
+        // hosts or two process namespaces can share: the server drops the second answer under it.
+        let own = format!("{}-", std::process::id());
+        let [first, second] = [(); 2].map(|()| {
+            let token = workflow::token();
+            let random = token.strip_prefix(&own).expect("the process's id");
+            assert_eq!(random.len(), 32, "{token}");
+            random[..16].to_owned()
+        });
+        assert_ne!(first, second);
         let taken =
             r#"{"accepted":{"version":2,"holder":"kai","token":"t-1","stage":"verification"}}"#;
         let read: Transferred = serde_json::from_str(taken).unwrap();

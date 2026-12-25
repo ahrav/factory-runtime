@@ -108,7 +108,6 @@ use std::error::Error;
 use std::future::{poll_fn, Future};
 use std::path::PathBuf;
 use std::pin::{pin, Pin};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::Poll;
 use std::time::{Duration, SystemTime};
 
@@ -311,15 +310,14 @@ pub async fn answer(
         .await
 }
 
-/// A token of one call: the process's id, the moment in nanoseconds and the count of the process's
-/// tokens, which no other call of the host shares.
+/// A token of one call: the process's id, which names the caller in a history, and 128 random bits,
+/// which no other call shares, on whatever host or in whatever process namespace it runs. It panics,
+/// ahead of any send, where the system gives no random bytes.
 pub fn token() -> String {
-    static MADE: AtomicU64 = AtomicU64::new(0);
-    let since = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap_or_default();
-    let made = MADE.fetch_add(1, Ordering::Relaxed);
-    format!("{}-{}-{made}", std::process::id(), since.as_nanos())
+    let mut random = [0; 16];
+    aws_lc_rs::rand::fill(&mut random).expect("the system gives random bytes");
+    let random = u128::from_be_bytes(random);
+    format!("{}-{random:032x}", std::process::id())
 }
 
 /// `value` as one JSON payload, the form in which the commands send a signal.
