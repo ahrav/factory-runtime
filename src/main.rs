@@ -1747,9 +1747,10 @@ fn undelivered(
             told(s)
         ),
         (e, None) => format!(
-            "the answer to request {id} may have been taken: {}; `factory-runtime record --request \
-             {id} --out -` shows under `answers` whether it was, and where it is not there, the \
-             same answer is sent again",
+            "the answer to request {id} may have been taken: {}; no workflow task that read it was \
+             found, and `factory-runtime record --request {id} --out -` shows it under `answers` \
+             once a task has read it, while its absence there does not show that the server did not \
+             take it; the same command again sends a second answer",
             shown(&e.to_string())
         ),
     }
@@ -4346,9 +4347,10 @@ mod tests {
     /// An answer whose call failed with neither a not-found nor a refusal of its arguments, by the
     /// codes that sort a start's, each line by hand: a code that states the server's refusal says
     /// that nothing was delivered; an acknowledgement that was lost, a call that timed out, and one
-    /// that no answer of the server ended may have been taken, and the record shows it. None takes a
-    /// word. Rejects "no answer was delivered" behind a lost acknowledgement (issue 114, C18), and
-    /// `invalid` or `unknown` on an answer that may count.
+    /// that no answer of the server ended may have been taken, and the record shows it once a task has
+    /// read it. None takes a word. Rejects "no answer was delivered" behind a lost acknowledgement
+    /// (issue 114, C18), `invalid` or `unknown` on an answer that may count, and a step that sends a
+    /// second answer where the record does not list the first, which the server can hold unread.
     #[test]
     fn an_answer_whose_call_was_lost_may_have_been_taken_and_names_the_record() {
         let said = |e| undelivered("u-1", "ns", &e, None);
@@ -4359,9 +4361,10 @@ mod tests {
                     settled";
         assert_eq!(said(rpc(Code::PermissionDenied, "no\nright")), line);
         let taken = "the answer to request u-1 may have been taken: ";
-        let next =
-            "; `factory-runtime record --request u-1 --out -` shows under `answers` whether \
-                    it was, and where it is not there, the same answer is sent again";
+        let next = "; no workflow task that read it was found, and `factory-runtime record \
+                    --request u-1 --out -` shows it under `answers` once a task has read it, while \
+                    its absence there does not show that the server did not take it; the same \
+                    command again sends a second answer";
         let none = WorkflowInteractionError::Other("the call got\nno answer".into());
         assert_eq!(said(none), format!("{taken}the call got\\nno answer{next}"));
         for code in [Code::Unavailable, Code::DeadlineExceeded] {
