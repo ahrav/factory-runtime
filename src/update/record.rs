@@ -2939,7 +2939,8 @@ pub enum Verdict {
     Crowded,
 }
 
-/// The verdict of the answer `judged` by the read-out `text`, whose other fields are passed over.
+/// The verdict of the answer `judged` by the read-out `text`, whose `version` is held to this
+/// build's ahead of every other member, and whose members beside the lists of answers are passed over.
 /// An entry names no signal, so the answer's own is the one at its place among those of its name
 /// and version at its task's time, to the millisecond. A task's first such answer alone can count:
 /// a refused one changes nothing that a second of the same words would meet otherwise. The record
@@ -2948,24 +2949,18 @@ pub enum Verdict {
 /// that came behind the task at its time, judged behind its ends (issue 122): the own entry stays
 /// ahead of theirs, but for one that so many refusals of theirs dropped.
 pub fn verdict_of(text: &str, judged: &Sent) -> Result<Verdict, FormatError> {
-    #[derive(Deserialize)]
-    struct Lists {
-        #[serde(default)]
-        left_out: BTreeMap<String, u64>,
-        #[serde(default)]
-        answers: Vec<Answer>,
-        #[serde(default)]
-        refused: Counts,
-    }
-    let read: Lists = serde_json::from_str(text).map_err(FormatError::Json)?;
+    let mut fields = Fields::parse(text.as_bytes())?;
+    let left_out: BTreeMap<String, u64> = fields.take("left_out")?.unwrap_or_default();
+    let answers: Vec<Answer> = listed(&mut fields, "answers")?;
+    let refusals: Counts = fields.take("refused")?.unwrap_or_default();
     let same = |a: &&Answer| a.name.as_ref() == Some(&judged.name) && a.version == judged.version;
     let at = rfc3339(judged.at);
-    let shown = || read.answers.iter().filter(|a| rfc3339(a.at.0) == at);
+    let shown = || answers.iter().filter(|a| rfc3339(a.at.0) == at);
     let refused = shown().filter(|a| a.verdict == "refused").count();
     if shown().count() > judged.read && refused as u64 >= KEPT {
         return Ok(Verdict::Crowded);
     }
-    let same = read.answers.iter().filter(same);
+    let same = answers.iter().filter(same);
     let (own, others): (Vec<_>, Vec<_>) = same.partition(|a| rfc3339(a.at.0) == at);
     let counts = |a: &&Answer| a.verdict == "counted";
     let counted = own.first().is_some_and(counts);
@@ -2979,12 +2974,12 @@ pub fn verdict_of(text: &str, judged: &Sent) -> Result<Verdict, FormatError> {
     if let Some(reason) = entry.and_then(|a| a.reason.clone()) {
         return Ok(Verdict::Refused(reason));
     }
-    if read.left_out.contains_key("answers") {
+    if left_out.contains_key("answers") {
         return Ok(Verdict::LeftOut);
     }
-    let held = read.refused.held.into_iter();
+    let held = refusals.held.into_iter();
     let held = held.map(|row| (Some(row.name), row.count));
-    let others_count = read.refused.others.map(|count| (None, count));
+    let others_count = refusals.others.map(|count| (None, count));
     let stated: Vec<_> = held.chain(others_count).collect();
     // A counted entry is never dropped, so one behind the task can be this answer's own. A count of
     // another name's group tells nothing of this answer, whose group is its name's or the others'.

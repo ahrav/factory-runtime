@@ -4648,6 +4648,29 @@ mod tests {
         assert!(told.line.contains(none), "{}", told.line);
     }
 
+    /// A read-out of another version, as a later build's worker can give it, and one of none give no
+    /// verdict: the counted answer of version 0 ends at 3 with the field named, by hand, and with
+    /// `record` as the step. Rejects a reader that passes the version over, under which both count.
+    #[test]
+    fn a_read_out_of_another_version_gives_no_verdict() {
+        let start = UNIX_EPOCH + Duration::from_secs(1_797_847_200);
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let held = accepted(r#""owner": "ada", "successor": "lin","#, start);
+        let text = record::task(held, vec![answers("ada", None)], at(2)).read_out();
+        let told = |text: &str| by_ada(None, |t| t.judged(&sent(at(2)), Ok(text.to_owned())));
+        assert_eq!(told(&text).status, 0);
+        let version = "\"version\": 0,";
+        for (other, why) in [("\"version\": 1,", "expected 0, found 1"), ("", "missing")] {
+            let told = told(&text.replacen(version, other, 1));
+            assert_eq!((told.status, told.out), (3, false), "{}", told.line);
+            let line = format!(
+                "its verdict was not read (the record does not read: field `version`: {why}): \
+                 `factory-runtime record --request u-1 --out -`"
+            );
+            assert!(told.line.contains(&line), "{}", told.line);
+        }
+    }
+
     /// The ends at 3, each line by hand, one for each way in which no verdict was read: no
     /// completed task inside the bound, a made 50 milliseconds, and none before the engine ended the
     /// update; a read-out under a made cap that keeps no entry; an entry at another moment
