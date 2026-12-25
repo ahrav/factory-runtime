@@ -814,6 +814,12 @@ shows a break of it). In order:
    `src/workflow/activities/order.rs`), as the README's section "What a killed process and a loss of
    power leave" states.
 4. Resume on an installation that knows no update of the duty's id, with a worker there.
+5. Give each holder of the duty the new installation's `TEMPORAL_ADDRESS` and
+   `TEMPORAL_NAMESPACE`. An answer counts under those two alone: one sent to the installation that
+   was left is taken by its server at status 0 and read by no worker while the rule is kept. The
+   instruction that the resume lays names neither value, so a holder reads them from the operator,
+   or from the line that the worker that laid the file wrote at its start, which names the
+   namespace and the server that it serves.
 
 Where the duty's request holds `tell`, the limits are sent by `allocate` on the new installation
 ahead of step 4. The resumed duty tells that namespace's allocation from its first task on: its
@@ -842,6 +848,19 @@ server and databases go. That is a rule and no mechanism, since that server stil
 update. A later version of the runtime may make the export end the duty where it leaves. Between
 the export and the stop of the workers the duty can move on, and the set does not show it; that
 window stays open, and "A set that is behind" below says what a resume finds of it.
+
+The `request` that waits at the installation that a duty leaves does not end by the resumed duty's
+reply: it waits on, with no further line, for the update that its own server holds. The caller ends
+its wait and reads the result at its path, or the record by `record` at the new installation. The
+server that was left lists the duty as one open update for as long as it stands: `updates` there
+counts it, a further `request` of the same file ends at status 3 and says that the update of this
+id is open, and a later move of that installation meets it at step 2 of "The order of a move" in
+[docs/UPGRADING.md](UPGRADING.md). So where the server that was left stands on, the operator ends
+the left update there by a termination (README, "Operating a worker", item 7) once `resume` has
+ended at status 0. A `request` that still waits there then ends at status 3 with the line
+``request <id>: ended, and the result of this id at <result> is not taken as this run's; the engine ended this update with no reply (terminated); a result need not stand there, and `factory-runtime record --request <id> --out <file>` shows what the update did``;
+the `record` that this line names needs a worker at the installation that was left, which the rule
+keeps stopped, so the record is read at the new installation (no case shows it).
 
 A duty whose working directory is lost, its instructions and its evidence, is not resumed by this
 release of the command.
@@ -1021,6 +1040,15 @@ as it was, and a change made under it ahead of the install is found by the read
 install: the set is behind, the resumed duty ends with a closed record and no result, and nothing
 is tried again (`three_duties_move_between_two_installations`).
 
+The fence spares the target and not the duty. Where a worker of the installation that was left
+still runs, against step 2 of "The rule", an answer that it counts behind the resume fails that
+update at `application`, by the target's refusal, and its failed result takes the result's path,
+which both installations address. The resumed duty then applies nothing, since an entry stands at
+the result's path, and ends with no result of its own and no reply, also behind an answer that
+counted there. So a break of step 2 costs the duty where it spares the target: the result that
+stands is the left update's and says nothing of the resumed duty, the target holds no line of the
+request, and the way on is the change under a new `id` (no case shows it).
+
 Until one install behind the resume has returned, nothing shows that the target admits the
 resumed duty, so the duty takes no further version, writes no result and makes no reply. A
 transfer is refused with the install named, the open one or, inside the wait for a retry and
@@ -1078,7 +1106,15 @@ The way back to the installation that was left is the same way: a fresh checkpoi
 duty, resumed there under a higher version, once that installation knows no update of the id. A
 resumed duty whose answer is awaited is at a safe pause
 (`resume::a_result_behind_a_resume_names_the_answer_that_counted_last_or_nobody`; no case moves a
-duty back).
+duty back). That installation still holds the update of the id: open, and behind its end there,
+ended. `resume` there refuses for each, at status 1 with nothing started: its line says that the
+namespace holds an open update of this id, or one of this id that has ended, and that an id serves
+one update. The id is free there only behind the namespace's retention of a closed update, 86,400
+seconds as `check.sh` registers `default`, while the duty's own deadlines pass. So inside the
+retention the way back is another namespace or another server, and this release has no way back
+into the namespace that was left inside it. And the left update is ended, by a termination, ahead
+of any worker there: a worker started there first serves the left update under the first
+checkpoint's version, against "The rule".
 
 ### What a result says behind a resume
 
