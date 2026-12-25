@@ -5,13 +5,16 @@
 //! damage leaves the manifest's words as they were, as its closing line feed cut off does, the
 //! set is whole, and both commands say of it what they say of the whole one.
 //!
-//! Two cases stand marked `#[ignore]`, since they fail on the base: a file of the duty's working
-//! directory that a carry between two hosts cut short, the holder's instruction or the hold of the
-//! result's path, while the set stands whole. `resume` looks at neither and goes on to its
-//! connection; on the stack the update then fails at its first laying, or the engine ends it with
-//! no result (`tests/stack/checkpoint.rs`).
+//! Three cases stand marked `#[ignore]`, since they fail on the base: a file of the duty's working
+//! directory that a carry between two hosts cut short while the set stands whole. Two are the
+//! holder's instruction and the hold of the result's path: `resume` looks at neither and goes on
+//! to its connection; on the stack the update then fails at its first laying, or the engine ends
+//! it with no result (`tests/stack/checkpoint.rs`). The third is the instruction of an install
+//! that a raise behind the export made: cut short, it states a lower version or none, and
+//! `resume` takes a set that is behind.
 
 use super::*;
+use factory_runtime::update::install_instruction;
 
 /// What a command made of a set: `Ok` with what it printed where it ended as it does over a whole
 /// set, at status 0 or at the connection, and `Err` with the line where it refused by the files.
@@ -276,6 +279,46 @@ fn a_resume_refuses_a_hold_that_stands_cut_short_at_its_path() {
     let place = TempDir::new();
     let set = resume::placed(&place, &handed(), &[ADA_MD, LIN_MD, INSTALLED_MD]);
     let taken = taken_over_a_cut(&place, &set, "holds/result.json", "form-1\n");
+    assert!(
+        taken.is_empty(),
+        "{} cuts:\n{}",
+        taken.len(),
+        taken.join("\n")
+    );
+}
+
+/// A third such file is the one sign of a set that is behind: the instruction of an install that
+/// a raise behind the export made, a transfer's or a handoff's, which states the raised version
+/// in its last line. Where that install has not returned, no holder's instruction states the
+/// version beside it. Cut short by the carry, the file states a lower version, as `1` for `12`,
+/// or none, and the scan of the duty's trees passes over it as over a file that is no
+/// instruction. So `resume` refuses a set beside a file at an install's instruction path that is
+/// not an install's instruction whole, by one line that names the file, as it refuses one that
+/// states a version above the set's. Rejects a resume that reads the version from whatever bytes
+/// stand: it takes the set and raises the version that the raise behind the export took, and
+/// where that install reached the target, the target admits the resume's as equal, and the duty
+/// goes back to the holder that the raise removed.
+#[test]
+#[ignore = "fails on the base: a cut instruction of the duty's trees states a lower version or none"]
+fn a_resume_refuses_a_raises_instruction_that_stands_cut_short_in_the_dutys_trees() {
+    let place = TempDir::new();
+    let set = resume::placed(&place, &awaiting(), &[ADA_MD]);
+    let record = fs::read_to_string(set.path().join("record.json")).expect("read the record");
+    let request = record::request_of(&record).expect("the request reads");
+    let file = "runs/form-1/install/attempt-1/instruction.md";
+    let named = format!("factory-runtime: {}: ", place.path().join(file).display());
+    let mut taken = Vec::new();
+    for version in [2, 12] {
+        let whole = install_instruction(&request, version);
+        for length in (0..=whole.len()).rev() {
+            resume::lay_at(&place, file, &whole[..length]);
+            let output = resume::resume(set.path());
+            if !matches!(end(&output), Some(Err(line)) if line.starts_with(&named)) {
+                let cut = format!("version {version}, cut to {length} of {}", whole.len());
+                taken.push(format!("{cut} bytes: {output:?}"));
+            }
+        }
+    }
     assert!(
         taken.is_empty(),
         "{} cuts:\n{}",
