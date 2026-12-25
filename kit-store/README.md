@@ -109,7 +109,7 @@ holds the stage. Behind the last stage the release stands: every other host take
 | `used` in the join | what that program prints |
 | `units` | the last start of the unit, looked at once a pass, where it ended with success |
 | `programs` | a start that ended. The launcher becomes the job, so only the job's own caller learns how it ended. A crash counts as a use, so name `used` where that matters |
-| `tree` without `used` | nothing. `--rest MINUTES` lets the release pass once its files have stood that long without a fault |
+| `tree` without `used` | nothing. The release passes once its files have stood for `--rest MINUTES` without a fault, 60 by default |
 | the store's own program | a pass that ended well: 10 by default, with one release entered among them or two hours of passes, and no fault that began under it |
 
 One failure at one host stops the release: a refused check or contract, files that were not laid, a unit that
@@ -129,8 +129,10 @@ the host cannot write a new stop, for the store's own program too, until it can.
 back. A revision that the campaign makes then is one of the release that its directory holds.
 
 A page of text is used by nobody that a program can count. `--rest` is the rule for such a kit: the checks and
-`after` passed, the files stand, and no fault came for the time that the publisher names. It says nothing on whether
-anyone read them, and `fleet` says so too. A stage is a host with every campaign on it, and each of them has to pass.
+`after` passed, the files stand, and no fault came for the time that the publisher names, or for 60 minutes. It says
+nothing on whether anyone read them, and `fleet` says so too. A release that is on trial without that time gets the 60
+minutes with the next `advance`, and the time that its files have stood already counts.
+A stage is a host with every campaign on it, and each of them has to pass.
 A host that reports a fault in `joins` holds the stage until the record of that join reads again.
 Where a campaign changed a file that the release changes as well, the stage waits and `fleet` names it: the release
 has no fault, and the other campaigns keep it.
@@ -169,7 +171,8 @@ end.
 An earlier build of the store reads no head. It takes each release, an urgent one too, once
 that stands, and it counts for no `*`. A build that reads a head and knows no freeze refuses a frozen head whole, so it takes nothing of any kit, and no way
 back either. Its `status` says "the channel's head: unknown field `frozen`". It goes on by itself behind the lift. It
-would refuse a head with `--rest` as well, so `ship` refuses that word until every host has a build that knows it.
+would refuse a head with `--rest` as well, so `ship` refuses that word until every host has a build that knows it. The 60
+minutes stay out of the head until then, and while a report does not read.
 
 ## An urgent fix
 
