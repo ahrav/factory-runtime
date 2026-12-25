@@ -18,8 +18,8 @@ static NEXT: AtomicU64 = AtomicU64::new(0);
 
 impl TempDir {
     pub fn new() -> Self {
-        let base =
-            std::path::absolute(std::env::temp_dir()).expect("an absolute temporary directory");
+        // Named as it resolves, as the workload's harness names a run's directory.
+        let base = fs::canonicalize(std::env::temp_dir()).expect("the temporary directory");
         loop {
             let name = format!(
                 "factory-runtime-test-{}-{}",

@@ -570,7 +570,13 @@ beside the result, under any name, as one whose runs stand, since an earlier upd
 of that id would else have an owner answer for another change, and, as for `assignments` and
 `runs`, a result named `holds` or a target under `holds/`, and a result in a directory named
 `holds`, whose path is the hold of a result in the directory above, each name in any ASCII letter
-case; the contract's part 2 says which spellings that check does not tell. A more distant directory
+case; the contract's part 2 says which spellings that check does not tell. A target is judged by the
+place it reaches once each directory missing on it is made, so one through a link to `runs`, or
+itself a link to a name there, is refused while `runs` does not stand yet, and so is one whose links
+do not end. A lookup on the target's path or on the result's directory's that fails for another
+cause than that nothing stands there, as in a directory that gives no search right, refuses as well,
+with the path and the system's error, since it does not tell where the path leads. A more distant
+directory
 named `holds` does not itself cause refusal; if it is a runtime hold tree, a deeper result's
 directory can block another result's hold. Of two requests that pass these
 looks at one moment the link decides: the other's laying, application and reply each end at once
@@ -617,7 +623,8 @@ completion of the task that schedules the activity: a few milliseconds behind th
 up to the workflow task's timeout of 10 seconds on a delayed worker, so an attempt can start that
 much behind the deadline; the deadline's timer ends the stage, at the deadline or behind it by
 the lag that a timer carries (below). Tried again: a system error on the runtime's own files, as a
-directory that takes no name for a while, and a
+directory that takes no name for a while; a failed lookup on a request's paths, but for one on the
+`target`'s, which the reply takes for no refusal; and a
 file that stands with its sync unconfirmed. Ended at once, the same at every attempt: a request
 that the reader refuses; an entry at a publication's name other than its own (at the result's
 path anything readable but its own equal result, another request's result among it; at an
@@ -1175,7 +1182,8 @@ of its entries. The command sees an ACL only where the file system shows it as t
 that no such list guards. Where no `/proc` is mounted it cannot ask for one, and every replaced file
 comes back with its owner's bits alone, 600 for 644, with an ACL or none: set the group's or others'
 bits on the file behind the command where they are wanted, or mount `/proc`. It ends at status 0
-once the file stands. A link at `--out` to a file is replaced by a file with its target's bits; a
+once the file stands. A link at `--out` to a file outside the directories that the runtime writes
+beside the result (below) is replaced by a file with its target's bits; a
 link that points to nothing is not replaced, since the writer's link meets its name on each of
 three tries, and `record` ends at status 1 with nothing written; an entry
 that is no regular file is refused. `--out -` writes the record to standard output and no file,
@@ -1243,9 +1251,12 @@ lies in those directories, as where its directory has no absolute path, or lies 
 does not resolve whole, through a link that points to nothing or a directory that does not stand,
 it ends at status 1 ahead of any staging with `request <id>: invalid: <out>: not compared with the
 directories the runtime writes beside its result: <error>, and no record was written; choose a
-separate output file` and creates nothing.
-Those directories are told by `--out`'s directory resolved, so that neither a link in it nor a `..`
-passes, its last name as given, and the names alone where the directories do not stand yet; as in
+separate output file` and creates nothing. It ends so as well where the links of `--out` or of the
+result's directory do not end, and where a lookup on either path fails for another cause than that
+nothing stands there, as in a directory that gives no search right.
+Those directories are told by `--out` resolved whole and by its directory resolved with its last name
+as given, so that neither a link in it, a link at `--out` itself nor a `..`
+passes, and by the names alone where the directories do not stand yet; as in
 `request`'s check, each of the three names in any ASCII letter case.
 The result's directory is told by its identity, so also under another spelling of it, as on a
 directory that folds case, and through a second mount of it that shows the same device; the names
@@ -2006,7 +2017,8 @@ One command runs the checks and the tests on a local stack, from the top directo
     ./check.sh
 
 It runs the three plain checks, holds the tree's pins to [docs/VERSIONS.md](docs/VERSIONS.md),
-builds the head's base commit beside the head, starts the pinned Temporal server on a
+builds the head's base commit beside the head, replays the walks of the two builds under each
+other, starts the pinned Temporal server on a
 PostgreSQL cluster of its own, runs every test marked `#[ignore]` on them, among them the case
 that carries an update across the two builds both ways and the two schedules of the two
 transitions ([docs/VERIFICATION.md](docs/VERIFICATION.md), "Replay across two builds" and "The
@@ -2211,6 +2223,7 @@ The prerequisites of `./check.sh`:
   - `find` (findutils; the command finds the server's listener by it, and the example's applier a
     stopped run's stage files);
   - `cmp` (diffutils; the example's applier and verifier find a NUL byte in the dashboard by it);
+  - `diff` (diffutils; the script of two builds shows by it where two records' read-outs differ);
   - `env` (GNU coreutils 8.28 or later, the first release whose `env -C` runs a program in
     another directory; the plain tests use it);
   - the other programs of GNU coreutils that the command and the example call;
