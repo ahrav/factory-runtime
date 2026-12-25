@@ -48,8 +48,8 @@ and of answer go in either order, ahead of the optional one.
 worker: each command is split into words at blank space and started with no shell, so no word
 of it holds a blank: name a script by a path free of blanks. The update counts up to 3 runs of
 the applier and up to 3 of the verifier under an authority version, each run one attempt with a
-heartbeat each second, the first one interval behind the attempt's entry, or at once where its work
-ahead of them took longer, and a heartbeat timeout, counted from the last
+heartbeat each second, the first one interval behind the hand-over of the attempt's work, or at
+once where more has passed, and a heartbeat timeout, counted from the last
 heartbeat that the engine recorded or, with none recorded, from the attempt's start,
 of 30 seconds for an application and of 3 for an install or a read,
 each run for up to 60 seconds; the

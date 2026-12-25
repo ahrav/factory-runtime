@@ -342,8 +342,8 @@ line takes its place. A read whose evidence the worker cannot open or read to it
 ### Attempts, the close and a rerun
 
 Each run of the applier or the verifier is one attempt of up to 60 seconds, with a heartbeat
-each second, the first one interval behind the attempt's entry, or at once where its work ahead of
-them took longer, and a heartbeat timeout,
+each second, the first one interval behind the hand-over of the attempt's work, or at once where
+more has passed, and a heartbeat timeout,
 30 seconds for an application and 3 for an install and a
 read, and the engine retries none of them: the
 update counts up to 3 attempts of an install, of an application and of a read under each
@@ -1973,7 +1973,8 @@ needs the programs of the last two of the prerequisites below, `mkfifo` and `set
 - a worker stopped over an open application;
 - a worker killed over the owner's laying, the successor's and the reply, a second worker beside
   it;
-- a read that looks its paths up for past two seconds and stands open past its heartbeat timeout;
+- a read whose look-up of its paths, and one whose thread's start, takes past two seconds, each
+  open past its heartbeat timeout;
 - a laying that ends inside a second, with no heartbeat, one that takes past two seconds, with a
   heartbeat inside each second behind its first, and a worker killed ahead of its laying's first
   heartbeat;
