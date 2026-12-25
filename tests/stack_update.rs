@@ -33,7 +33,8 @@
 //! case over the request's deadline ends each wait where `request` ends its own, 12 seconds
 //! behind that deadline.
 //! The cases of `stack/joined_tasks.rs` end each wait 15 seconds behind their request's deadline.
-//! The cases of `stack/killed_writes.rs` hold a write for 4 seconds, and bound the update's end by
+//! The cases of `stack/killed_writes.rs` hold a write for 4 seconds, or a read's look-up or thread
+//! for 2.3 with its verifier for 1, and bound the update's end by
 //! 10 or 15 seconds from a worker's kill.
 //! The made delays of `stack/failed_room.rs` are the constants it names, the 5 seconds for which
 //! its fourth case watches its worker and the 13 behind which that case stops it among them, and
@@ -74,6 +75,8 @@ mod address;
 mod allocation;
 #[path = "stack/cancel.rs"]
 mod cancel;
+#[path = "stack/cancelled_laying.rs"]
+mod cancelled_laying;
 #[path = "stack/checkpoint.rs"]
 mod checkpoint;
 #[path = "stack/deployment.rs"]

@@ -26,8 +26,9 @@
 //!
 //! Each task is one line of the walk's trace: the node it starts from, the node it reaches, its
 //! inputs, the commands the driver gives in their order (a timer with its deadline and
-//! duration, an activity with what the record names of it and the time to its bound, the
-//! workflow's end), what a transfer's handler returned, and a digest of the record's read-out.
+//! duration, an activity with what the record names of it and the time to its bound, the cancel of
+//! a laying, the workflow's end), what a transfer's handler returned, and a digest of the record's
+//! read-out.
 //! The digest of all lines is the build's replay digest.
 //!
 //! The trace is used three ways, and a fourth mode of the program reads what the replays wrote:
@@ -53,8 +54,9 @@
 //! The model of the driver below follows `start_named`, `begin` and the first task of `run` in
 //! `src/workflow/mod.rs` for an update that starts from a request; one case holds it, on one
 //! course, to the commands of a history that
-//! a worker wrote on a stack. Which transfers reach the handler is the validator's own
-//! judgement, `door`. What the walk does not reach: the driver's own code and the
+//! a worker wrote on a stack, and one its cancel of a laying to a course written by hand. Which
+//! transfers reach the handler is the validator's own judgement, `door`. What the walk does not
+//! reach: the driver's own code and the
 //! client library's matching of a command to an event; the reader of a request, but for the
 //! walk's own two; the texts that the driver hands the record for an end with no report, a
 //! failed laying and a failed resolution; a laying that the engine ended at its bound; an item
@@ -149,7 +151,8 @@ fn request(pair: bool) -> Request {
 }
 
 /// What the driver waits on: the item, and whether it started it; an item whose bound the task
-/// that named it had reached is waited on with nothing started, so no end of it comes.
+/// that named it had reached is waited on with nothing started, so no end of it comes. A laying
+/// that was started is waited on to its end, also where the record stopped naming it.
 type Waited = (Open, bool);
 
 /// One state of the walk: the record between two tasks, with the driver's lists.
@@ -160,6 +163,8 @@ struct Node {
     waiting: Vec<Waited>,
     /// What the driver started and does not start again.
     started: Vec<Open>,
+    /// The layings the driver cancelled.
+    cancelled: Vec<Open>,
     /// The time of the task that left this state, in milliseconds behind the acceptance; none
     /// ahead of the first task.
     now: Option<u64>,
@@ -398,6 +403,7 @@ impl Node {
             record: Record::accept(request(pair), accepted_at()).expect("the acceptance reads"),
             waiting: Vec::new(),
             started: Vec::new(),
+            cancelled: Vec::new(),
             now: None,
             transfers: 0,
             tasks: 0,
@@ -436,10 +442,26 @@ impl Node {
 
     /// Starts what `record` names and the driver has not started, as `start_named` does, and
     /// writes each command into `commands`; `install` tells whether an install is started,
-    /// which the first task's pass over the acceptance's record leaves out.
+    /// which the first task's pass over the acceptance's record leaves out. Ahead of it a laying
+    /// that `record` no longer names is cancelled, once and behind the first task alone, and no
+    /// laying starts while such a one is waited on.
     fn start(&mut self, record: &Record, at: u64, install: bool, commands: &mut Vec<String>) {
-        for action in record::open(record) {
-            let passed_over = !install && matches!(action, Open::Install { .. });
+        let named = record::open(record);
+        let left = |(action, live): &&Waited| {
+            *live && matches!(action, Open::Lay { .. }) && !named.contains(action)
+        };
+        let left: Vec<Open> = (self.waiting.iter().filter(left))
+            .map(|(action, _)| action.clone())
+            .collect();
+        for action in left.iter().filter(|_| self.now.is_some()) {
+            if !self.cancelled.contains(action) {
+                commands.push(format!("cancel {}", item(action)));
+                self.cancelled.push(action.clone());
+            }
+        }
+        for action in named {
+            let passed_over = !install && matches!(action, Open::Install { .. })
+                || !left.is_empty() && matches!(action, Open::Lay { .. });
             if passed_over || self.started.contains(&action) {
                 continue;
             }
@@ -522,7 +544,9 @@ impl Node {
             child.started = kept;
             child.start(&record, at, true, &mut commands);
             let named = record::open(&record);
-            child.waiting.retain(|(action, _)| named.contains(action));
+            child.waiting.retain(|(action, live)| {
+                *live && matches!(action, Open::Lay { .. }) || named.contains(action)
+            });
             if named.is_empty() {
                 commands.push("complete the workflow".to_owned());
                 child.ended = true;
@@ -2147,4 +2171,36 @@ fn the_model_gives_the_commands_of_a_recorded_history() {
         node = step.child;
     }
     assert!(node.ended, "the course ends the workflow");
+}
+
+/// The model holds the next holder's laying back behind a cancelled one, by a course written by
+/// hand from part 4 of the contract, which `tests/cancelled_laying.rs` holds the driver to: a
+/// transfer over the owner's open laying cancels it ahead of the install, the install's return
+/// lays nothing, the cancelled laying's end lays for the new holder, and no later task cancels
+/// again. Rejects a model that starts that laying at the install's return, one that lets the
+/// cancelled one go, so that nothing lays, and one that writes the cancel in each task.
+#[test]
+fn the_model_lays_for_the_next_holder_behind_the_end_of_a_cancelled_laying() {
+    let owners = "Lay { name: \"ada\", version: 1 }";
+    let install = "Install { number: 1, version: 2, closing: false }";
+    let transfer = Message::Transfer(STRANGER.to_owned(), 1);
+    let end = |item: &str, end: &str| Some((item.to_owned(), end.to_owned()));
+    let course: [(Option<Message>, _, &str); 4] = [
+        (None, None, "timer Request; timer Duty; assign"),
+        (Some(transfer), None, "cancel; install"),
+        (None, end(install, "completed"), "-"),
+        (None, end(owners, "done"), "assign"),
+    ];
+    let mut node = Node::accepted(true);
+    for (message, end, commanded) in course {
+        let step = node.step(&Input {
+            at: 0,
+            message,
+            then: None,
+            end,
+        });
+        let kinds: Vec<String> = step.commands.split("; ").map(kind).collect();
+        assert_eq!(kinds.join("; "), commanded, "{}", step.commands);
+        node = step.child;
+    }
 }

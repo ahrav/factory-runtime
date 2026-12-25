@@ -8,13 +8,15 @@
 #     stack/keep.sh server DIR            bring the schema up to the pin, run the server in the foreground
 #     stack/keep.sh namespace DIR NAME [DAYS]  register a namespace, which keeps a closed update DAYS (30)
 #     stack/keep.sh dump DIR FILE         write both databases to FILE, whole or not at all
+#     stack/keep.sh load DIR FILE         read a dump into a directory that no server has started on
 #     stack/keep.sh env DIR NAME          print the two variables of the runtime's commands, and the HTTP address
 #
 # `init` refuses a directory that stands. It lays copies of the programs and of the two files, so the
 # server that runs stays as it is while the tree moves on; a new pin is a new directory, with the
-# histories brought over by `dump` and `psql`. Every listener stands on the loopback address. The
+# histories brought over by `dump` and `load`. Every listener stands on the loopback address. The
 # password stands in one file at mode 600. The cluster syncs its writes, as PostgreSQL does by default.
-# `initdb`, `pg_ctl`, `postgres`, `pg_isready` and `pg_dumpall` of the pinned major come from the PATH.
+# `initdb`, `pg_ctl`, `postgres`, `pg_isready`, `pg_dumpall` and `psql` of the pinned major come from
+# the PATH.
 set -euo pipefail
 umask 077
 fail() {
@@ -22,7 +24,7 @@ fail() {
     exit 1
 }
 usage() {
-    sed -n '6,11s/^# *//p' "$0" >&2
+    sed -n '6,12s/^# *//p' "$0" >&2
     exit 2
 }
 # The names that stack/temporal.yaml reads, each at its offset from the base, in the order of check.sh.
@@ -166,6 +168,21 @@ dump:1)
     sync "$staged"
     mv -T -- "$staged" "$1"
     trap - EXIT
+    ;;
+load:1)
+    settings
+    gzip -t -- "$1" || fail "$1 is no whole dump"
+    database_serves
+    query() { psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "$STACK_POSTGRES_PORT" -U "$STACK_POSTGRES_USER" "$@"; }
+    # `init` makes the two databases with their version tables alone, and the first start of the server
+    # makes the others. A database that holds one of those can hold updates, so it stays.
+    held=$(query -d "$STACK_DATABASE" -tAc "SELECT to_regclass('namespaces')") ||
+        fail "$given holds no database $STACK_DATABASE: make a new directory by init"
+    [ -z "$held" ] || fail "a server has started on $given: make a new directory by init"
+    # The dump makes both databases and its role anew; the role stands, with this directory's password.
+    query -d postgres -c "DROP DATABASE $STACK_DATABASE" -c "DROP DATABASE $STACK_VISIBILITY_DATABASE"
+    gzip -dc -- "$1" | sed "/^CREATE ROLE $STACK_POSTGRES_USER;\$/d" | query -d postgres >/dev/null ||
+        fail "the load ended part of the way: make a new directory by init and load there"
     ;;
 env:1)
     settings
