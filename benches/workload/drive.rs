@@ -734,11 +734,11 @@ impl Driver {
         let request = Request::read(&file)
             .and_then(|request| request.check_paths().map(|()| request))
             .map_err(|e| fault(format!("its request is refused: {e}")))?;
-        let target = request.target().join("dashboard.md");
+        let target = request.target().join(TARGET_FILE);
         let mut new = fs::OpenOptions::new();
         fs::create_dir_all(request.target())
             .and_then(|()| new.write(true).create_new(true).open(&target))
-            .and_then(|mut file| std::io::Write::write_all(&mut file, b"# Dashboard\n"))
+            .and_then(|mut file| std::io::Write::write_all(&mut file, TARGET_TEXT.as_bytes()))
             .map_err(|e| fault(format!("its target was not laid: {e}")))?;
         // The instructions stand in `assignments/<name>/<id>.md` beside the result file.
         let beside = request.result().parent().unwrap_or(Path::new("/"));
@@ -941,6 +941,12 @@ pub fn warmed(update: Update) -> Result<(), Fault> {
 /// The name of the copy of the example's directory in the run's directory, which no update's
 /// directory takes.
 const EXAMPLE: &str = "example";
+
+/// The name of the one file that the harness lays in each update's target.
+pub(crate) const TARGET_FILE: &str = "dashboard.md";
+
+/// The content that the harness lays in that file, one line with its line feed.
+pub(crate) const TARGET_TEXT: &str = "# Dashboard\n";
 
 /// Copies the example's directory `from` whole to the new directory `to`: each directory, each
 /// file with its mode, and each symbolic link with its target's text. Where [`climbs`] finds a

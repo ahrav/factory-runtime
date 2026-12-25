@@ -4933,9 +4933,10 @@ fn the_definitions_name_each_row_of_a_report() {
 /// constant the program takes its default from, behind the colon; and the definitions' sentences
 /// state the shipped request's two deadlines, the lead of `load`'s readings, the most that the
 /// idle window's readings start late, how often the watch reads the clocks and the owner looks,
-/// the workload's identifier a second time, and the two commands that the worker starts the
-/// example's scripts by. Rejects a constant, a shipped deadline or a command changed alone,
-/// and an identifier changed in one of its two places.
+/// the workload's identifier a second time, the name and the content of the file that the harness
+/// lays as an update's target, and the two commands that the worker starts the example's scripts
+/// by. Rejects a constant, a shipped deadline or a command changed alone, and an identifier changed
+/// in one of its two places.
 #[test]
 fn the_definitions_state_the_programs_defaults() {
     let path = common::tree().join("docs/PERFORMANCE.md");
@@ -4949,6 +4950,9 @@ fn the_definitions_state_the_programs_defaults() {
     let ["worker", "--apply", apply, "--verify", verify] = args[..] else {
         panic!("the worker's words are {args:?}");
     };
+    // The definitions write the laid file's one line without the line feed that ends it.
+    let (file, laid) = (drive::TARGET_FILE, drive::TARGET_TEXT.strip_suffix('\n'));
+    let laid = laid.expect("a line feed ends the laid file");
     let words = text.split_whitespace().collect::<Vec<&str>>().join(" ");
     for sentence in [
         format!("(the shipped request's {duty} and {deadline} seconds)"),
@@ -4957,6 +4961,7 @@ fn the_definitions_state_the_programs_defaults() {
         format!("against the monotonic clock every {look} ms"),
         format!("with no wait for its next look each {poll} ms"),
         format!("The workload's identifier is `{}`.", rules::WORKLOAD),
+        format!("with one file, `{file}`, whose content is the one line `{laid}`;"),
         format!("starts the example's applier and verifier as `{apply}` and `{verify}`:"),
     ] {
         assert!(words.contains(&sentence), "no sentence states {sentence}");
