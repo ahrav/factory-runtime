@@ -89,7 +89,7 @@ the run reaps the orphans of its processes, so each script of an ended worker, a
 a script left behind, is its child, and a process that does not end, or a record in `/proc` that
 does not read, leaves the run with no figure.
 
-An example of the caller's own, a directory that `--example` names, is held to four things. The
+An example of the caller's own, a directory that `--example` names, is held to five things. The
 harness lays the target of every update itself: the directory `dashboard` in the update's own
 directory, with one file, `dashboard.md`, whose content is the one line `# Dashboard`; nothing of
 the example's own target directory is laid in it. An update that ends `completed` must leave its
@@ -103,7 +103,10 @@ of another kind under one of these names is read by `sh` as a script. Of the exa
 `request.json` a run sets `id`, `target` and `result` itself, whatever the example's say,
 and keeps every other member, the pair of `owner` and `successor` among them, which it needs;
 `duty_deadline_seconds` and `deadline_seconds` stay as they are but for the update that `idle`
-reads, whose two deadlines stand the window behind the example's.
+reads, whose two deadlines stand the window behind the example's. No command of the example puts a
+link in the place of a directory that holds an update's result, target or instruction: where the run
+would read one of those files through such a link, it ends with no figure, as "What a run reads"
+says.
 
 One update ahead of the arrivals warms each run, must complete, and stands outside the figures;
 its workflow closes ahead of any reading.
