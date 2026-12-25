@@ -172,7 +172,8 @@ holds each entry to the others, and refuses a text by the field where one does n
   left, `unknown` for the reason `the installation that the duty left may have run it`, which
   ends at its own start, the resumed workflow's, and is followed by the install of the next
   version, which that workflow's first task took by the cause `resume`, `deadline` or `close`;
-  a text that marks an application so ahead of a version by another cause is refused at this field
+  a text that marks an application so ahead of a version by another cause, and that the rules of
+  `versions` take, is refused at this field
   (`a_resumes_mark_ahead_of_a_transfers_version_is_refused` of `tests/transitions.rs`).
   That start is no task's, so no rule on the deadlines reads it. A read behind it that
   found the change present, with no answer counted, lets an application start all the same,
