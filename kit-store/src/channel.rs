@@ -24,6 +24,8 @@ pub const MAX_ENVELOPE: u64 = 64 * 1024;
 /// The length of a host's report and the number of them that a publisher reads.
 const MAX_REPORT: u64 = 256 * 1024;
 const MOST: usize = 200;
+/// The channel uses these names for entries alongside its kits.
+pub const PLACES: [&str; 4] = ["hosts", "keys", "revisions", "urgent"];
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -496,6 +498,11 @@ impl Channel {
             if value.len() > 96 {
                 return Err(format!("ship: the {what} {value} has more than 96 letters"));
             }
+        }
+        if PLACES.contains(&kit) {
+            return Err(format!(
+                "ship: the channel keeps its own objects under {kit}/, so the kit needs another name"
+            ));
         }
         self.pair(key)?;
         let inside = fs::canonicalize(key).at(key.display())?;

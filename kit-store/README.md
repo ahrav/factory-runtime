@@ -72,7 +72,8 @@ kit-store ship CHANNEL.json KEY editor v1 TREE reads,starts "commit 1a2b3c"
 Ship packs the tree, signs its description and lays both in the channel. Every host asks the channel
 once a minute, so a host that was away takes the newest release when it returns. Anyone who can write
 to the channel can put bytes there, and a host refuses what the key has not signed. The same tree again
-ships nothing. A later release keeps every check of the earlier ones.
+ships nothing. A later release keeps every check of the earlier ones. The names `hosts`, `keys`, `revisions` and
+`urgent` are places of the channel, and `ship` refuses a kit of such a name.
 
 To take a release back, ship the earlier tree again. It becomes the next generation, and `--urgent "WHY"` below takes
 it to every host at once. `stop` takes back one that is still on trial.

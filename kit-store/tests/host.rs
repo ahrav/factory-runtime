@@ -7855,3 +7855,56 @@ fn a_stop_that_does_not_read_in_one_channel_holds_the_trial_in_the_other() {
     let said = call("advance", &both, &[]);
     assert!(said.contains("release 2 is stopped: a doubt"), "{said}");
 }
+
+/// An earlier build of the publisher took a kit of such a name. The case lays its release by hand.
+#[test]
+fn a_kit_with_the_name_of_a_place_of_the_channel_is_refused_and_stops_a_change_of_the_key() {
+    let host = Host::new();
+    host.ship("echo release one");
+    host.pass();
+    let (place, key, next) = (
+        host.path("channel.json"),
+        host.path("key"),
+        host.path("next"),
+    );
+    host.ok(&["key", &next]);
+    let channel = host.dir.join("channel");
+    let tree = host.made("placed", "echo release placed");
+    let bytes = || {
+        let read = |name: &str| fs::read(host.dir.join(name)).unwrap();
+        [read("channel.json"), read("channel/tool/latest.json")]
+    };
+    let before = bytes();
+    // The report of a host with this name is no release.
+    fs::copy(
+        channel.join("hosts/made-host.json"),
+        channel.join("hosts/latest.json"),
+    )
+    .unwrap();
+    for name in ["hosts", "keys", "revisions", "urgent"] {
+        let words = ["ship", &place, &key, name, "v1", &tree, "says"];
+        let out = host.command().args(words).output().unwrap();
+        assert!(!out.status.success(), "{name}: {out:?}");
+        let why = format!("the channel keeps its own objects under {name}/");
+        assert!(text(&out.stderr).contains(&why), "{out:?}");
+        let mut parcel = body(&channel.join("tool/latest.json"));
+        parcel["release"]["kit"] = name.into();
+        let object = channel.join(name).join("latest.json");
+        let earlier = fs::read(&object).ok();
+        fs::create_dir_all(object.parent().unwrap()).unwrap();
+        let signed = sealed(&host, &parcel.to_string(), &[("signature", "key")]);
+        fs::write(&object, signed).unwrap();
+        let words = ["rotate", &place, &key, &next];
+        let out = host.command().args(words).output().unwrap();
+        assert!(!out.status.success(), "{name}: {out:?}");
+        let said = text(&out.stderr);
+        assert!(said.contains("nothing is changed"), "{said}");
+        assert!(said.contains(&format!("a kit named {name}")), "{said}");
+        assert_eq!(bytes(), before, "{name}");
+        match earlier {
+            Some(earlier) => fs::write(&object, earlier).unwrap(),
+            None => fs::remove_file(&object).unwrap(),
+        }
+    }
+    host.ok(&["rotate", &place, &key, &next]);
+}

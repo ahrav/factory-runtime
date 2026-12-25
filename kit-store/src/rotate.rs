@@ -3,7 +3,7 @@
 //! the new one and takes nothing by the old one from then on. The holder of a stolen key can sign such an
 //! object too, so there the hosts get the new key by `setup`, outside the channel.
 
-use crate::channel::{self, Channel, Parcel, When, MAX_ENVELOPE};
+use crate::channel::{self, Channel, Parcel, When, MAX_ENVELOPE, PLACES};
 use crate::files::{self, At, Res};
 use crate::head::{self, Named};
 use crate::host::{Config, Top};
@@ -266,6 +266,28 @@ fn ready(way: &Way, wanted: &Wanted<'_>, scratch: &Path) -> Res<Ready> {
             holds.extend(waits(&report).map(|why| format!("{host}: {why}")));
         }
     }
+    let keys = [(&way.old, wanted.key), (&way.new, wanted.new)];
+    let (head, _) = head::handed(keys, wanted.stolen, least, scratch)?;
+    for place in PLACES {
+        let named = head.as_ref().map(|head| head.kits.contains_key(place));
+        // When `wanted.stolen` is true and a head exists, only entries in `head.kits` can trigger a reserved-name hold.
+        if wanted.stolen && named == Some(false) {
+            continue;
+        }
+        let mut found = named == Some(true);
+        for channel in [&way.old, &way.new] {
+            let object = format!("{place}/latest.json");
+            let seen = channel.seen::<Parcel>(&object, &object, scratch)?;
+            let parcel = seen.and_then(|(parcel, _)| parcel.ok());
+            found |= parcel.is_some_and(|p| p.release.kit == place && p.source == channel.source);
+        }
+        if found {
+            holds.push(format!(
+                "it holds a release of a kit named {place}, and the channel keeps its own objects under {place}/. \
+                 A rotation cannot carry that kit over"
+            ));
+        }
+    }
     if !holds.is_empty() {
         notes.clear();
     }
@@ -305,7 +327,7 @@ fn change(
     let keys = [(&way.old, wanted.key), (&way.new, wanted.new)];
     let (mut head, over) = head::handed(keys, wanted.stolen, least, scratch)?;
     let mut kits = way.named.kits()?;
-    kits.retain(|kit| !["hosts", "keys", "revisions", "urgent"].contains(&kit.as_str()));
+    kits.retain(|kit| !PLACES.contains(&kit.as_str()));
     if let Some(vouch) = vouch {
         let seen = look(&way.old, scratch)?;
         if !matches!(seen, Some((Ok(_), _))) {
