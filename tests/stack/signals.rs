@@ -199,7 +199,7 @@ fn reported_laying(events: &[HistoryEvent]) -> Option<i32> {
 /// Whether the case's namespace reports `worker_poll_complete_on_shutdown`: the server's
 /// dynamic configuration key `frontend.enableCancelWorkerPollsOnShutdown`, under which the
 /// server ends a stopped worker's polls itself and the worker does not end them at its signal.
-async fn completes_polls(case: &Case) -> bool {
+pub(super) async fn completes_polls(case: &Case) -> bool {
     let request = DescribeNamespaceRequest {
         namespace: case.namespace.clone(),
         ..Default::default()
@@ -318,8 +318,9 @@ until [ -s member.log ]; do sleep 0.05; done
 exec sh apply.sh \"$1\" \"$2\"
 ";
 
-/// A shell's program that ignores SIGCHLD and then runs its words, as a parent that ignores
-/// SIGCHLD leaves it ignored to each command it starts.
+/// A program of bash that ignores SIGCHLD and then runs its words, as a parent that ignores
+/// SIGCHLD leaves it ignored to each command it starts. dash, the `sh` of Debian and Ubuntu, takes
+/// the trap and leaves the signal as it was.
 const IGNORING_CHILD: &str = "trap '' CHLD; exec \"$0\" \"$@\"";
 
 /// The worker starts with SIGCHLD ignored, where the kernel reaps each child at its end with no
@@ -332,7 +333,7 @@ const IGNORING_CHILD: &str = "trap '' CHLD; exec \"$0\" \"$@\"";
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_worker_started_with_sigchld_ignored_reports_the_leaders_end_and_stops_its_group() {
-    let shown = Command::new("sh")
+    let shown = Command::new("bash")
         .args([
             "-c",
             IGNORING_CHILD,
@@ -355,7 +356,7 @@ async fn a_worker_started_with_sigchld_ignored_reports_the_leaders_end_and_stops
     let log = fs::File::create(case.path("worker.log")).expect("open the worker's log");
     let binary = env!("CARGO_BIN_EXE_factory-runtime");
     let apply = format!("sh {}", case.applier);
-    let child = Command::new("sh")
+    let child = Command::new("bash")
         .args(["-c", IGNORING_CHILD, binary, "worker", "--apply", &apply])
         .args(["--verify", "sh verify.sh"])
         .current_dir(case.dir.path())

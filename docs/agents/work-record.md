@@ -19,12 +19,14 @@ shows another risk.
 
 - The change is verified at its actual revision, the pull request's head, and
   affected checks are rerun after a fix.
-- The pull request's body names the head commit its checks ran at, with each
-  command and its result.
-- These results alone do not make "CI is green": `docs/DECISIONS.md` says what
-  does, in the entry "What "CI is green" means while no hosted check runs the
-  project's checks" and in every later entry that changes it, itself or
-  through another entry that does.
+- Hosted CI runs the README's checks on each pull request. The body names what
+  ran beside it, with each command, its result and the head commit.
+- `docs/DECISIONS.md` and `docs/decisions/` say what makes "CI is green". The
+  latest entry is "The hosted run stands for the other party's run".
+- A merge queue lands a ready pull request whose `checks` passed and whose threads are
+  answered, by `.github/merge.sh NUMBER`, which refuses a head that is not green at that
+  moment. Keep a pull request that should wait as a draft, and land a change of `.github/`
+  by that command yourself.
 - Tests are sized by risk, with expectations taken from the requirement, an
   independent model or observable effects.
 - For a critical check the pull request's body shows that a plausible broken

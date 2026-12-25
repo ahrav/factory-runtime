@@ -159,6 +159,8 @@ reads the records alone, so it works with no server and no worker. It ends above
 The worker verifies the sealed tree before and after each exercise. On
 interruption, the next pass checks the existing selection and repeats an
 unfinished exercise before taking newer work if the policy still permits it.
+An exercise that has ended its worker three times gives way to a newer release
+that fits the policy.
 If the policy has changed and forbids that exercise, the worker restores the
 last exercised selection and tries a compatible successor.
 Run

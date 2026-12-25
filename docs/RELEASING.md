@@ -199,6 +199,11 @@ table does not hold byte for byte, as where a merge brought the row back to `cur
 status 0 only where it compared the two and there is none. Where it prints one, the change takes
 `main` in with that row as `main` holds it and the command runs again, as where `main` moved since.
 
+Behind a fetch that succeeded, the script holds each of the two tables as the reader's check below
+holds a table: a regular file of at most 1048576 bytes with no NUL byte, by the id that the commit's
+tree names. Where that fails, or a table or one of the two commits does not stand, it prints no row
+and ends at status 2, with one line that names the side, `origin/main` or `HEAD`, and what failed.
+
 **A withdrawal's day.** The table types no day. The check prints the table's landing, the commit
 on `main`'s first-parent line that last changed the table, with its committer's date: a row that
 reads `withdrawn` was withdrawn no later than that. A later change of another row moves that
@@ -227,13 +232,20 @@ no clock. `--platform` is the reader's target, spelled as "The records" gives a 
 and is compared byte for byte with the `platform` of the row of each kind asked for; with no kind
 it is compared with no record, and a line `platform:` says so. The check reads the repository that
 git names for the reader's directory, as the reader's git is configured, and takes no replacement
-object. A full ref name, one that begins with `refs/`, is read exactly, and a short one as the
+object. No program that it starts finds a table, a record or a cell of one in its environment, also
+under a shell that exports each name it sets. A full ref name, one that begins with `refs/`, is read
+exactly, and a short one as the
 remote-tracking branch of that name alone, `origin/main` as `refs/remotes/origin/main`. No check
 runs in a clone that git calls shallow, also where the fetched history is the whole
 history: a shallow clone's history ends at the commits that were fetched, and the commit at that
 end would read as each file's landing. The check ends at status 2, and
 `git fetch --unshallow` makes the clone full. Git older than 2.15 does not say whether a clone is
-shallow, and the check ends at status 2 there as well. So it does where the clone's grafts file, the
+shallow, and the check ends at status 2 there as well. No check runs in a partial clone either, one
+whose configuration names a remote that promises its objects: git would fetch what the clone lacks and
+write it there, or, with that remote out of reach, a table that stands would read as `missing`. The
+check ends at status 2, as it does where git cannot read the keys that say so, and a new clone made
+with no `--filter` is not partial. It ends at status 2 as
+well where the clone's grafts file, the
 one that `git rev-parse --git-path info/grafts` names, holds a line: a graft gives a commit other
 parents, and a landing would be read along them.
 The check prints, each instant as the committer's date
@@ -257,14 +269,17 @@ place it does not list. No `result:` stands then, and the lines that the check p
 read state nothing. A commit that states no date, or the first second of 1970, which git prints for
 a time past its range, is undated to the check in a whole clone too, and a new clone reads the same.
 
-The check holds what it reads, and ends at status 2 with one of these lines where that fails:
+The check holds what it reads, and ends at status 2 with one of these lines, each behind the prefix
+`status.sh: `, where that fails:
 
 - `<path> is no regular file, and the check opens nothing there`: the grafts file's path, where a
   FIFO, a directory or a device stands there. Git opens it, and at a FIFO it waits;
 - `<path> is of <size> bytes, and the check reads a file of at most 1048576`: a table or a record
   above the bound, a working value, which the check asks ahead of the read;
 - `this clone's store gives other bytes for <path> than the tree names`: the bytes of a table or a
-  record do not hash to the id that the view's tree names, which git reads with no word of it. A new
+  record do not hash to the id that the view's tree names, which git reads with no word of it, or
+  the tree lists a regular file and the object under its id is no blob, as a tag, which git would
+  follow to another object. A new
   clone of a sound source, which shares no object file with this one, repairs it. The check holds no
   commit and no tree to its id: `git fsck` does;
 - `<path> holds a NUL byte, and the check reads text`: a table or a record whose bytes the shell
@@ -358,8 +373,8 @@ release before it.
 ## The cut
 
 One pull request cuts a release, on `main`. It holds no record and no row of `release/status.tsv`,
-and it leaves `docs/ADOPTION.md` as it stands: the records are made at the commit that the tag
-names, behind the tag, and step 5 of "Behind the landing" lays them.
+and it changes no row of `docs/ADOPTION.md` whose kind this repository records: those records are
+made at the commit that the tag names, behind the tag, and step 5 of "Behind the landing" lays them.
 
 1. The version: `version` in `Cargo.toml` takes the release's number. The pin at the head of
    `adapter/workshop.sh` takes the release's tag, `RELEASE`, and its contract's version, `CONTRACT`,
@@ -387,7 +402,7 @@ names, behind the tag, and step 5 of "Behind the landing" lays them.
    the three plain checks and `./check.sh`, each with its status and its counts (tests passed and
    ignored, stack cases run), in the pull request's body. The cut asks no run of a second party of
    its own, since the head that is reviewed is the tree that lands, and it lifts no condition that
-   `docs/DECISIONS.md` sets for every merge, the independent party's run among them. Where `main`
+   `docs/DECISIONS.md` sets for every merge, the hosted job `checks` among them. Where `main`
    moves under the cut, the branch takes it in and each run stands again at the new head.
 6. The landing, by a merge commit, so that the head the author's run names stands in `main`'s
    history; a squash or a rebase leaves it out of that history.
@@ -414,6 +429,9 @@ lines at their head, in these words with the release's version:
 
 A maintainer makes these acts in this order. The pull request that cuts the release creates no
 tag and no release.
+Ahead of the tag, the hosted run of `main` at the landed commit has passed: a pull request's run is on
+arm64 alone, and this one is on amd64 as well. Nothing else lands until it has ended, since a run that
+waits gives way to a newer commit's.
 
 1. **The clean checkout.** A party that wrote none of the release clones the repository with no
    credential, checks the landed commit out by its id, and runs the README's prerequisites, the

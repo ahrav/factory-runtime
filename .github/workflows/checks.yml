@@ -1,0 +1,203 @@
+# The README's checks, in parts that run side by side. The three checks and
+# `./check.sh cases` are together what `./check.sh` runs. A pull request runs them on
+# Linux arm64; each commit of main that a run is made for, on amd64 as well.
+# docs/TRUST.md, "Hosted CI", says what these jobs are trusted with, and
+# tests/workflows.rs holds the rules it states.
+name: checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A new head ends the runs of the one before it. On main the run at work goes on,
+# and of the commits that wait behind it the newest alone gets a run.
+concurrency:
+  group: checks-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: 0
+
+# The compiled dependencies are kept from one run to the next. Runs of main alone
+# save them, under a name that changes with the lock file, so no pull request
+# writes what another run reads. The workspace's own packages are built anew.
+jobs:
+  # For a pull request, the merge commit's first parent identifies the target
+  # revision. For a push to main, BEFORE identifies the previous tip.
+  lint:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          case $EVENT in
+          pull_request) base=$(git rev-parse HEAD^1) ;;
+          push) base=$BEFORE ;;
+          *) base=$(git merge-base HEAD origin/main) ;;
+          esac
+          .github/crate-age.sh "$base"
+          git diff --quiet "$base" HEAD -- Cargo.lock deny.toml .github ||
+            .github/advisories.sh
+      - run: cargo fmt --all --check
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: built
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: lint-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml') }}
+          restore-keys: lint-${{ runner.os }}-${{ runner.arch }}-
+      - run: >-
+          cargo clippy --workspace --all-targets --all-features --locked
+          -- -D warnings
+      - if: github.event_name == 'push' && steps.built.outputs.cache-hit != 'true'
+        run: cargo clean --locked --package factory-runtime --package kit-store
+      - if: github.event_name == 'push' && steps.built.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: lint-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml') }}
+
+  tests-arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps: &tests
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: built
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: tests-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml') }}
+          restore-keys: tests-${{ runner.os }}-${{ runner.arch }}-
+      # The manifest builds the package optimized for the walks, which is most of a
+      # build's time. The configuration file stands over the manifest.
+      - run: |
+          printf '[profile.dev.package.factory-runtime]\nopt-level = 0\n' >>~/.cargo/config.toml
+      # Every target that `cargo test --workspace` runs, and the two long walks
+      # behind the others, optimized.
+      - run: |
+          targets=$(cargo metadata --no-deps --format-version 1 --locked |
+            jq -r '.packages[].targets[] | select(.kind == ["test"]) | .name' |
+            sort -u | grep -vx -e transitions -e replay_walk)
+          mapfile -t rest <<<"$targets"
+          cargo test --workspace --all-features --locked --no-fail-fast \
+            --lib --bins --examples "${rest[@]/#/--test=}"
+      - run: cargo test --workspace --all-features --locked --doc
+      - run: >-
+          cargo --config profile.dev.package.factory-runtime.opt-level=2
+          test --workspace --all-features --locked
+          --test transitions --test replay_walk
+      - if: github.event_name == 'push' && steps.built.outputs.cache-hit != 'true'
+        run: cargo clean --locked --package factory-runtime --package kit-store
+      - if: github.event_name == 'push' && steps.built.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: tests-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml') }}
+
+  tests-amd64:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps: *tests
+
+  stack-arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps: &stack
+      # The two-build runs need the history and origin/main.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: PostgreSQL 19 and strace
+        run: |
+          conf=/etc/postgresql-common/createcluster.d
+          sudo mkdir -p "$conf"
+          echo 'create_main_cluster = false' | sudo tee "$conf/none.conf"
+          sudo apt-get update -q
+          sudo apt-get install -qy postgresql-common strace
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -qy postgresql-19
+          echo /usr/lib/postgresql/19/bin >>"$GITHUB_PATH"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: built
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+            ~/.cache/factory-runtime
+          key: stack-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml') }}
+          restore-keys: stack-${{ runner.os }}-${{ runner.arch }}-
+      # The manifest builds the package optimized for the walks, which is most of a
+      # build's time. The configuration file stands over the manifest.
+      - run: |
+          printf '[profile.dev.package.factory-runtime]\nopt-level = 0\n' >>~/.cargo/config.toml
+      - run: ./check.sh cases
+      - if: github.event_name == 'push' && steps.built.outputs.cache-hit != 'true'
+        run: cargo clean --locked --package factory-runtime --package kit-store
+      - if: github.event_name == 'push' && steps.built.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+            ~/.cache/factory-runtime
+          key: stack-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml') }}
+
+  stack-amd64:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps: *stack
+
+  # The one name to look for: it passes only where every part passed. A part on
+  # amd64 is skipped for a pull request, and for nothing else.
+  checks:
+    # A cancelled run skips this job, and a skipped one is no pass.
+    if: ${{ !cancelled() }}
+    needs:
+      - lint
+      - tests-arm64
+      - tests-amd64
+      - stack-arm64
+      - stack-amd64
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    steps:
+      - env:
+          EVENT: ${{ github.event_name }}
+          EVERY: ${{ needs.lint.result }} ${{ needs.tests-arm64.result }} ${{ needs.stack-arm64.result }}
+          AMD64: ${{ needs.tests-amd64.result }} ${{ needs.stack-amd64.result }}
+        run: |
+          echo "$EVENT: $EVERY, amd64: $AMD64"
+          for result in $EVERY; do [ "$result" = success ] || exit 1; done
+          want=success
+          [ "$EVENT" != pull_request ] || want=skipped
+          for result in $AMD64; do [ "$result" = "$want" ] || exit 1; done

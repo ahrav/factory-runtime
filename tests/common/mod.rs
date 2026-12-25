@@ -7,6 +7,8 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+pub mod planned_job;
+
 /// A directory of its own under the system's temporary directory, removed when dropped. The process
 /// id in its name picks a candidate alone: `create_dir` refuses a name that stands, and the next
 /// number is taken.
@@ -16,8 +18,8 @@ static NEXT: AtomicU64 = AtomicU64::new(0);
 
 impl TempDir {
     pub fn new() -> Self {
-        let base =
-            std::path::absolute(std::env::temp_dir()).expect("an absolute temporary directory");
+        // Named as it resolves, as the workload's harness names a run's directory.
+        let base = fs::canonicalize(std::env::temp_dir()).expect("the temporary directory");
         loop {
             let name = format!(
                 "factory-runtime-test-{}-{}",

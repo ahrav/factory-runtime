@@ -2,7 +2,7 @@
 //! stand-in for the runtime, a script that records each call, and run it under `sh` and under each
 //! shell of another family that stands on the `PATH`; the two cases marked `#[ignore]` hand it the
 //! build under test, on the stack that `./check.sh` starts. Each expectation is written by hand
-//! from the contract of the release `v0.1.0`, `docs/contract/v0.md` at that tag, and from the
+//! from the contract of the release `v0.2.1`, `docs/contract/v0.md` at that tag, and from the
 //! statuses that the script's head states.
 
 mod common;
@@ -97,12 +97,20 @@ impl Shop {
         fs::read_to_string(self.path(name)).unwrap_or_else(|e| panic!("{name}: {e}"))
     }
 
-    /// Lays a stand-in for the runtime that records its words and then runs `behavior`, and the
-    /// profile that names it.
+    /// Lays a stand-in for the pinned release that records its words and then runs `behavior`, and
+    /// the profile that names it.
     fn stand_in(&self, behavior: &str) {
+        self.stand_in_named("echo 'factory-runtime 0.2.1'", behavior);
+    }
+
+    /// The same, whose answer to `--version` is what `word` does. The question is recorded in a file
+    /// of its own, so that the calls hold acts alone.
+    fn stand_in_named(&self, word: &str, behavior: &str) {
         let calls = self.path("calls");
         let record = format!("printf '%s\\n' \"$*\" >>'{}'", calls.display());
-        self.program("runtime", &format!("{record}\n{behavior}"));
+        let asked = self.path("asked").display().to_string();
+        let named = format!("[ \"$*\" != --version ] || {{ echo >>'{asked}'; {word}; exit; }}");
+        self.program("runtime", &format!("{named}\n{record}\n{behavior}"));
         self.profile(|_| {});
     }
 
@@ -134,7 +142,7 @@ impl Shop {
         let mut profile = json!({
             "profile": 0,
             "runtime": {
-                "binary": "runtime", "release": "v0.1.0", "sha256": sum(&self.path("runtime"))
+                "binary": "runtime", "release": "v0.2.1", "sha256": sum(&self.path("runtime"))
             },
             "table": {
                 "file": "duties.tsv", "responsibility": "owed", "role": "holder",
@@ -239,15 +247,26 @@ impl Shop {
     }
 }
 
-/// The instruction of part 4 of the contract, for the shop's request.
+/// The instruction of part 4 of the contract, for the shop's request, with two of the paragraphs
+/// behind the answer's command left out.
 fn instruction(name: &str, n: u8) -> String {
     format!(
         "# Assignment\n\n\
-         You own the dashboard update of request {ID}. Answer once you take the duty; the update \
-         goes on behind your answer.\n\n\
-         - request: {ID}\n- change: {CHANGE}\n- authority: {n}\n\n\
+         You own the update of request {ID}. With your answer you take the duty; the application of \
+         the change and its verification follow your answer.\n\n\
+         - request: {ID}\n- target: /factory/board\n- change: {CHANGE}\n- authority: {n}\n\
+         - result: /factory/work/{ID}/run/result.json\n\
+         - answer by: 2026-12-20T09:14:20.250Z, behind which the duty goes to lin\n\
+         - the update ends: 2026-12-20T09:16:00.250Z\n\n\
+         Where you come to this file late, read the update's record first, ahead of the answer:\n\n    \
+         factory-runtime record --request {ID} --out -\n\n\
+         It says who holds the duty (`holder`), under which version (`authority_version`), and what \
+         the update waits for (`open`). Where it names another holder, nothing is asked of you.\n\n\
          The answer:\n\n    \
-         factory-runtime answer --request {ID} --as {name} --authority {n}\n"
+         factory-runtime answer --request {ID} --as {name} --authority {n}\n\n\
+         This file is the runtime's: leave its bytes as laid and keep notes elsewhere. Where the \
+         duty comes back to you with an answer due, its instruction stands at this path under \
+         another `- authority: `; answer with the command of the file as it then stands.\n"
     )
 }
 
@@ -347,7 +366,7 @@ fn no_command_acts_on_a_runtime_that_is_not_the_pins() {
             shop.run(&["version"]),
             (
                 0,
-                "workshop.sh: version 0.1.0, pinned to the release v0.1.0 with its contract's \
+                "workshop.sh: version 0.2.1, pinned to the release v0.2.1 with its contract's \
                  version 0\n"
                     .to_owned(),
                 String::new()
@@ -356,10 +375,10 @@ fn no_command_acts_on_a_runtime_that_is_not_the_pins() {
         let stated = "1".repeat(64);
         let held = sum(&shop.path("runtime"));
         let faults: [(&str, &str, [&str; 2]); 4] = [
-            ("release", "v0.2.0", ["v0.2.0", "v0.1.0"]),
-            ("release", "v0.1.01", ["v0.1.01", "to v0.1.0\n"]),
+            ("release", "v0.2.0", ["v0.2.0", "v0.2.1"]),
+            ("release", "v0.2.11", ["v0.2.11", "to v0.2.1\n"]),
             ("sha256", &stated, [&stated, &held]),
-            ("release", "v0.1.0\n", ["`runtime.release`", "no text"]),
+            ("release", "v0.2.1\n", ["`runtime.release`", "no text"]),
         ];
         for (field, value, words) in faults {
             // Also a profile that holds an unknown field.
@@ -373,6 +392,7 @@ fn no_command_acts_on_a_runtime_that_is_not_the_pins() {
                 for end in [shop.start(), shop.deliver(), shop.bring()] {
                     refused(&end, 3, &words);
                     assert_eq!(shop.calls(), "");
+                    assert!(!shop.path("asked").exists());
                     assert!(!shop.path("work").exists());
                     assert!(shop.names("places/ada").is_empty());
                     assert!(shop.names("places/lin").is_empty());
@@ -400,6 +420,45 @@ fn no_command_acts_on_a_runtime_that_is_not_the_pins() {
         }
         assert_eq!(shop.calls(), "");
         assert!(shop.receipts("brought").is_empty());
+    });
+}
+
+/// The binary's own word names the pinned release, with or without a build's commit behind a `+`,
+/// and each command asks for it behind the check of the sum and ahead of every act. Rejects a word
+/// compared by its first letters or on another line than the first, one taken from a call that
+/// failed, and a binary that runs ahead of the check of its sum.
+#[test]
+fn no_command_acts_on_a_binary_whose_own_word_is_not_the_pins() {
+    under_each_shell(|shop| {
+        let wanted = "wants `factory-runtime 0.2.1`";
+        for (word, found) in [
+            ("echo factory-runtime 0.1.0", "`factory-runtime 0.1.0`"),
+            ("echo factory-runtime 0.2.11", "`factory-runtime 0.2.11`"),
+            ("echo a factory-runtime 0.2.1", "`a factory-runtime 0.2.1`"),
+            ("echo; echo factory-runtime 0.2.1", "``"),
+            ("echo factory-runtime 0.2.1; exit 1", "``"),
+            (":", "``"),
+        ] {
+            shop.stand_in_named(word, "");
+            for end in [shop.start(), shop.deliver(), shop.bring()] {
+                refused(&end, 3, &[found, wanted]);
+                assert_eq!(shop.calls(), "");
+                assert!(!shop.path("work").exists());
+            }
+        }
+        for word in [
+            "echo factory-runtime 0.2.1",
+            "echo factory-runtime 0.2.1+4cf77529; echo another line",
+        ] {
+            shop.stand_in_named(word, "");
+            assert_eq!(shop.start().0, 0, "{word}");
+            assert!(shop.calls().starts_with("request "), "{word}");
+        }
+
+        fs::remove_file(shop.path("asked")).expect("the word was asked for");
+        shop.profile(|profile| profile["runtime"]["sha256"] = json!("1".repeat(64)));
+        refused(&shop.deliver(), 3, &["has the sha256"]);
+        assert!(!shop.path("asked").exists());
     });
 }
 
@@ -538,6 +597,8 @@ fn start_refuses_a_duty_a_holder_a_profile_an_id_and_places_ahead_of_an_act() {
         // By hand: the places inside the work directory, the work directory, the target and the
         // profile's own directory inside the places, the first of them through a link; and the root,
         // which holds every path, as the places and as the work directory.
+        // No binary runs ahead of these checks, one inside the places least of all.
+        let _ = fs::remove_file(shop.path("asked"));
         symlink(shop.path("places"), shop.path("spot")).expect("lay a link");
         let inside: [(Edit, &str); 6] = [
             (|p| p["places"] = json!("/"), "`places`, /\n"),
@@ -587,6 +648,7 @@ fn start_refuses_a_duty_a_holder_a_profile_an_id_and_places_ahead_of_an_act() {
             let field = format!("the field `{}`", at[1..].replace('/', "."));
             holds(shop.start(), &[&field, "inside the field `places`"]);
         }
+        assert!(!shop.path("asked").exists());
         shop.profile(|_| {});
         for own in [
             "places/out/profile.json",
@@ -1054,10 +1116,49 @@ fn a_notice_that_names_no_one_version_refuses_the_delivery() {
     });
 }
 
+/// A laid file is read once, and its kind and its version are of that one read. The worker lays
+/// the former holder's next instruction over the notice behind the adapter's first look at it,
+/// here by a stand-in for `sed` behind its first call: the notice counts by the version it names,
+/// 3, so the successor's instruction under 2 is not delivered and the one under 3 is, byte for
+/// byte. Rejects an adapter that reads the file again for its kind, takes the instruction for a
+/// notice that names no version, and refuses the id; one that counts no notice and delivers the
+/// instruction under 2; and one that prints the line of a delivery and writes other bytes.
+#[test]
+fn a_laid_file_that_is_replaced_behind_its_read_counts_by_that_read() {
+    under_each_shell(|shop| {
+        shop.started();
+        let laid = "work/report-7/run/assignments/ada/report-7.md";
+        shop.write("next", &instruction("ada", 4));
+        let swap = format!(
+            "sed \"$@\"; end=$?\n[ -e \"$0.ran\" ] || cp '{}' '{}'\n: >\"$0.ran\"\nexit $end",
+            shop.path("next").display(),
+            shop.path(laid).display()
+        );
+        let copy = shop.path("places/lin/report-7.3.md");
+        let line = format!("workshop.sh: delivered {}\n", copy.display());
+        for (n, line) in [(2, String::new()), (3, line)] {
+            shop.write(laid, &NOTICE.replacen("version: 2", "version: 3", 1));
+            shop.lay("lin", n);
+            standing(fs::remove_file(shop.path("tools/sed.ran")));
+            let end = shop.run_with("sed", &swap, &["deliver", "profile.json", ID]);
+            assert_eq!(end, (0, line, String::new()), "the successor's under {n}");
+            assert_eq!(shop.read(laid), instruction("ada", 4));
+        }
+        assert_eq!(shop.names("places/lin"), ["report-7.3.md"]);
+        assert_eq!(shop.read("places/lin/report-7.3.md"), instruction("lin", 3));
+    });
+}
+
 /// Each entry of a holder's place that is no answer of its own is passed over with a line that
 /// names it and the cause, and brings nothing. Rejects an adapter that reads through a link, that
 /// waits at a FIFO, that cuts a longer file to its bound, that takes another holder's line, and
-/// one that takes the delivered instruction for an answer.
+/// one that takes the delivered instruction for an answer. The line for a file that does not hold
+/// the answer line ends with the line that is wanted, held whole for the line with no line feed
+/// and for other words. Rejects an adapter whose line names no line that is wanted, and one whose
+/// line holds the bytes of the holder's file. An answer under a lower version than one that stands
+/// laid is sent, and its line says that it counts for nothing. Rejects an adapter whose line for
+/// it reads as the line of an answer that can count, and one that says so of the answer under the
+/// highest version.
 #[test]
 fn only_the_holders_own_plain_answer_line_is_brought() {
     under_each_shell(|shop| {
@@ -1078,18 +1179,13 @@ fn only_the_holders_own_plain_answer_line_is_brought() {
         let long = format!("{LINE}{}", "\n".repeat(257 - LINE.len()));
         let named = LINE.replace("ada", "lin");
         let stale = LINE.replace("--authority 1", "--authority 2");
-        let entries: [(&str, &str, &str); 8] = [
+        let entries: [(&str, &str, &str); 7] = [
             ("ln -s ../../outside \"$0\"", "", "link"),
             ("mkfifo \"$0\"", "", "no regular file"),
             ("mkdir \"$0\"", "", "no regular file"),
             ("printf %s \"$1\" >\"$0\"", &long, "more than 256 bytes"),
             ("printf %s \"$1\" >\"$0\"", &named, "the answer line"),
             ("printf %s \"$1\" >\"$0\"", &stale, "the answer line"),
-            (
-                "printf %s \"$1\" >\"$0\"",
-                LINE.trim_end(),
-                "the answer line",
-            ),
             ("cp report-7.1.md \"$0\"", "", "report-7.1.answer"),
         ];
         for (lay, text, cause) in entries {
@@ -1104,23 +1200,171 @@ fn only_the_holders_own_plain_answer_line_is_brought() {
             let gone = Command::new("rm").arg("-r").arg(shop.path(answer)).status();
             assert!(gone.expect("rm runs").success());
         }
+        // The answer line with no line feed.
+        shop.write(answer, LINE.trim_end());
+        let wants = format!(
+            "workshop.sh: {} does not hold the answer line of the delivered instruction; it is \
+             passed over; it wants {} and one line feed\n",
+            shop.path(answer).display(),
+            LINE.trim_end()
+        );
+        assert_eq!(shop.bring(), (4, String::new(), wants.clone()));
+        assert_eq!(shop.calls(), "");
 
-        // The owner's entry is passed over, and the successor's answer is brought by the same run.
+        // The owner's entry is passed over, with the same line for its other words, and the
+        // successor's answer is brought by the same run.
         shop.lay("lin", 2);
         assert_eq!(shop.deliver().0, 0);
         shop.write(answer, "yes\n");
         let line = "factory-runtime answer --request report-7 --as lin --authority 2\n";
         shop.write("places/lin/report-7.2.answer", line);
-        assert_eq!(shop.bring().0, 4);
+        let brought =
+            "workshop.sh: brought the answer of lin to the request report-7 under authority 2\n";
+        assert_eq!(shop.bring(), (4, brought.to_owned(), wants));
         assert_eq!(
             shop.calls(),
             "answer --request report-7 --as lin --authority 2\n"
         );
         assert_eq!(shop.receipts("brought"), ["lin.2"]);
+        // The owner's answer to the instruction that the successor's overtook.
         shop.write(answer, LINE);
-        assert_eq!(shop.bring().0, 0);
+        let overtaken = "workshop.sh: brought the answer of ada to the request report-7 under \
+                         authority 1; it counts for nothing, since authority 2 is laid for the \
+                         request\n";
+        assert_eq!(shop.bring(), (0, overtaken.to_owned(), String::new()));
         assert_eq!(shop.calls(), CALL);
         assert_eq!(shop.receipts("brought"), ["ada.1", "lin.2"]);
+    });
+}
+
+/// A notice in the former holder's file counts for `bring` by the version it names, as it does for
+/// `deliver`: with no instruction of that version laid, the owner's answer to the instruction that
+/// the notice replaced is sent, and its line says that it counts for nothing. A laid file that
+/// states no one authority stops no answer and clears no count: an answer under a version that is
+/// below the highest of the other files, and not below every one of them, gets the longer line,
+/// and `deliver` names the file. Rejects an adapter whose `bring` passes over a notice or stops
+/// its count at one, so that the owner's line reads as the line of an answer that can count; one
+/// that refuses to bring where `deliver` refuses to deliver; one whose count stops at the file
+/// that states none or is cleared by it; and one that opens the answering holder's file alone.
+#[test]
+fn an_answer_behind_the_notice_of_a_former_holder_is_brought_as_one_that_counts_for_nothing() {
+    under_each_shell(|shop| {
+        shop.started();
+        assert_eq!(shop.deliver().0, 0);
+        shop.write("work/report-7/run/assignments/ada/report-7.md", NOTICE);
+        shop.write("places/ada/report-7.1.answer", LINE);
+        let overtaken = "workshop.sh: brought the answer of ada to the request report-7 under \
+                         authority 1; it counts for nothing, since authority 2 is laid for the \
+                         request\n";
+        assert_eq!(shop.bring(), (0, overtaken.to_owned(), String::new()));
+        assert_eq!(shop.calls(), CALL);
+        assert_eq!(shop.receipts("brought"), ["ada.1"]);
+
+        shop.lay("lin", 3);
+        assert_eq!(shop.deliver().0, 0);
+        // A file that states none stands laid behind the notice, which names version 2, and the
+        // holder's own of version 3, and ahead of the one that states the highest.
+        shop.lay("kai", 10);
+        let none = NOTICE.replacen("- moved to version: 2\n", "", 1);
+        shop.write("work/report-7/run/assignments/kai/report-7.md", &none);
+        shop.lay("zed", 10);
+        let line = "factory-runtime answer --request report-7 --as lin --authority 3\n";
+        shop.write("places/lin/report-7.3.answer", line);
+        let brought = "workshop.sh: brought the answer of lin to the request report-7 under \
+                       authority 3; it counts for nothing, since authority 10 is laid for the \
+                       request\n";
+        assert_eq!(shop.bring(), (0, brought.to_owned(), String::new()));
+        assert_eq!(shop.calls(), line.replacen("factory-runtime ", "", 1));
+        assert_eq!(shop.receipts("brought"), ["ada.1", "lin.3"]);
+        refused(&shop.deliver(), 3, &["kai/report-7.md states no one"]);
+    });
+}
+
+/// The command that part 6 of the adapter's document gives a holder, as the document holds it, for
+/// the shop's instruction.
+fn documented_command() -> String {
+    let text = fs::read_to_string(tree().join("adapter/README.md")).expect("the document");
+    let from = text
+        .find("    sed -n 's/^    ")
+        .expect("the command of part 6");
+    let command = text[from..]
+        .split("\n\n")
+        .next()
+        .expect("the command's lines");
+    command.replace("week-7.1", "report-7.1")
+}
+
+/// The document's command, run in the holder's place, writes from the delivered instruction the
+/// answer file that `bring` takes, readable to every user under a closed umask. From a copy that
+/// gives no answer line, or two, or whose last such line ends in no line feed, it ends above 0
+/// with its line and leaves the standing answer as it is and no scratch name. At one that stands, a
+/// file, a link to a file and a dangling link, it ends so behind the line of `dd`, and the name
+/// and the bytes it leads to stand as they were. By hand: the file is the answer line and one
+/// line feed. Rejects a command that renames whatever `sed` printed over a standing answer at
+/// status 0, one that counts the line feeds of what `sed` printed, one that writes over a file at
+/// its scratch name or through a link there, and one whose answer file a closed umask keeps from
+/// the adapter's user.
+#[test]
+fn the_documents_command_writes_the_holders_answer_or_leaves_the_one_that_stands() {
+    under_each_shell(|shop| {
+        shop.started();
+        assert_eq!(shop.deliver().0, 0);
+        let run = || {
+            let command = format!("umask 077\n{}", documented_command());
+            let mut holder = Command::new(shop.shell.0);
+            holder.args(shop.shell.1).args(["-c", &command]);
+            holder.current_dir(shop.path("places/ada"));
+            holder.output().expect("the holder's shell runs")
+        };
+        let done = run();
+        assert!(done.status.success(), "{done:?}");
+        let answer = "places/ada/report-7.1.answer";
+        assert_eq!(shop.read(answer), LINE);
+        let mode = fs::metadata(shop.path(answer)).expect("the answer").mode();
+        assert_eq!(mode & 0o444, 0o444);
+        let none = instruction("ada", 1).replace("    factory-runtime", "factory-runtime");
+        let two = format!(
+            "{}    factory-runtime answer --as lin\n",
+            instruction("ada", 1)
+        );
+        // One answer line whose line feed is cut off, and a second one whose line feed is.
+        let whole = instruction("ada", 1);
+        let (ahead, _) = whole.split_once(LINE).expect("the answer's line");
+        let cut = format!("{ahead}{}", LINE.trim_end());
+        let two_cut = two.trim_end().to_owned();
+        let scratch = shop.path("places/ada/report-7.1.tmp");
+        for copy in [none, two, cut, two_cut] {
+            shop.write("places/ada/report-7.1.md", &copy);
+            let failed = run();
+            assert!(!failed.status.success(), "{copy}");
+            assert_eq!(failed.stderr, b"no answer file was written\n", "{copy}");
+            assert_eq!(shop.read(answer), LINE, "{copy}");
+            assert!(standing(fs::symlink_metadata(&scratch)).is_none(), "{copy}");
+        }
+        // A scratch name that stands, over the instruction as it was delivered.
+        shop.write("places/ada/report-7.1.md", &instruction("ada", 1));
+        let stood = "As it was.\n";
+        shop.write("outside", stood);
+        for (link, bytes) in [
+            ("", Some(stood)),
+            ("../../outside", Some(stood)),
+            ("../../absent", None),
+        ] {
+            match link {
+                "" => shop.write("places/ada/report-7.1.tmp", stood),
+                target => symlink(target, &scratch).expect("the link is laid"),
+            }
+            let failed = run();
+            assert!(!failed.status.success(), "{link}");
+            let line = b"no answer file was written\n";
+            assert!(failed.stderr.ends_with(line), "{link}: {failed:?}");
+            let read = standing(fs::read_to_string(&scratch));
+            assert_eq!(read.as_deref(), bytes, "{link}");
+            fs::remove_file(&scratch).expect("the scratch name stands");
+            assert_eq!(shop.read(answer), LINE, "{link}");
+        }
+        assert_eq!(shop.bring().0, 0);
+        assert_eq!(shop.calls(), CALL);
     });
 }
 

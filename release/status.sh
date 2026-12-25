@@ -21,8 +21,13 @@ LC_ALL=C
 export LC_ALL
 # Set in the reader's environment, these have git match the check's paths by another rule.
 unset GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS
-# Exported by the reader, one of these would hand a whole file to each program, and none would start.
-unset text table records record found failures
+# It has `git config` read another file than the clone's, and a partial clone would not show as one.
+unset GIT_CONFIG
+# Exported by the reader, or by a shell that exports each name it sets, one of these would hand a
+# whole file or a cell of one to each program, and none would start.
+set +a
+unset text table records record found failures issues limits state skip file
+unset stated_commit made_at made_on stated_failure
 # A replacement object of the clone would stand for the object whose id the check reads.
 export GIT_NO_REPLACE_OBJECTS=1
 usage() {
@@ -75,6 +80,15 @@ false) ;;
 true) why "this clone is shallow, and the check reads a full one: git fetch --unshallow" ;;
 *) why "git does not say whether this clone is shallow, and git from 2.15 on does" ;;
 esac
+# In a partial clone git fetches what it reads and the clone lacks; with no remote in reach, a file
+# that stands at the view would read as missing.
+untold='git does not say whether this clone is partial'
+promisor=$(git config --bool --get-regexp '^remote\..*\.promisor$' 2>/dev/null) || [ $? -eq 1 ] || why "$untold"
+case $promisor in
+*' true'*) promisor=yes ;;
+*) promisor=$(git config extensions.partialclone 2>/dev/null) || [ $? -eq 1 ] || why "$untold" ;;
+esac
+[ -z "$promisor" ] || why "this clone is partial, and the check reads a full one"
 # A graft of the clone gives a commit other parents, and a landing would be read along them.
 [ -n "$grafts" ] && [ ! -s "$grafts" ] ||
     why "$grafts holds a line, and the check reads no grafted history"
@@ -82,8 +96,9 @@ esac
 STATUS=release/status.tsv
 # The bytes that a table or a record has at most, a working value: the check holds each whole.
 BOUND=1048576
-# Between these two stands each byte but NUL.
-LOWEST=$(printf '\001') HIGHEST=$(printf '\377')
+# These two ranges hold each byte but NUL. dash compares bytes as signed on x86-64, where \200 to \377
+# come ahead of \001, so no one range holds both halves on every platform.
+LOW=$(printf '\001') LOW_END=$(printf '\177') HIGH=$(printf '\200') HIGH_END=$(printf '\377')
 NAMES='version	commit	subject	state	issues'
 RECORD_NAMES='kind	version	commit	platform	record'
 TAB='	'
@@ -161,7 +176,7 @@ read_file() { # <path>
     { text=$(git cat-file blob "$id" && echo .); } 2>/dev/null || return 1
     text=${text%.}
     if [ ${#text} -ne "$size" ] ||
-        case $text in *[!"$LOWEST"-"$HIGHEST"]*) ;; *) false ;; esac; then
+        case $text in *[!"$LOW"-"$LOW_END$HIGH"-"$HIGH_END"]*) ;; *) false ;; esac; then
         why "$1 holds a NUL byte, and the check reads text"
     fi
     [ "$(printf '%s' "$text" | git hash-object --stdin 2>/dev/null)" = "$id" ] || why "$other"

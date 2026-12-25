@@ -73,7 +73,8 @@
 //! address, an entry that stands at a publication's name, a link where the runtime expects its
 //! directory, and another's hold on the result's path or an entry at that path behind a laying's
 //! take, so that at one result path at most one update lays, applies and writes; a system error
-//! on the runtime's own files is tried again. A laying and a reply heartbeat under
+//! on the runtime's own files or in a lookup on a request's paths is tried again, but for one on
+//! the `target`'s path, which the reply takes for no refusal. A laying and a reply heartbeat under
 //! the heartbeat timeout, so a worker's death ends the attempt in its hands. Where the engine ends
 //! the tries at their bound, the timer of that bound ends the stage or the holder's turn: the
 //! driver holds the resolution's end back, and hands a laying's end on as one at its bound, with

@@ -712,10 +712,13 @@ where that one cannot be written
 `src/main.rs`, `a_success_line_that_cannot_be_written_says_the_set_stands`). It
 ends at status 1 with one line on the error stream where `<dir>` stands (in `tests/command.rs`,
 `an_export_to_a_directory_that_stands_is_refused_ahead_of_any_connection`), and with one line
-where the record is outside a safe pause, where the server knows no update of that id, and
-where no worker answers the query within the call timeout
+where the record is outside a safe pause and where the server knows no update of that id. Where no
+worker answers the query within the call timeout it ends as `record` does, at status 3 with the
+same line, which says that a running worker of the namespace returns the record
 (`an_export_at_each_safe_pause_holds_the_list_and_none_is_written_over_an_application`, which
-reads the export's two streams from their own logs). The line of a record outside a safe pause shows each control character
+reads the export's two streams from their own logs, for the three; in `src/main.rs`,
+`an_export_with_no_record_ends_as_record_does_where_no_worker_answers`). The line of a record
+outside a safe pause shows each control character
 of the open item's path escaped, as `next` shows it
 (`an_export_s_refusal_outside_a_safe_pause_is_one_line`, by the export's function). The
 export's function refuses, with the line the command prints, a staging name that stands
@@ -724,7 +727,7 @@ that is missing, does not read or is no plain file, a named pipe or a link among
 (`an_export_refuses_an_evidence_path_that_holds_no_plain_file_at_once`), two read-outs that
 differ, and a second read that fails
 (`an_export_across_a_change_outside_a_safe_pause_or_of_a_missing_file_leaves_nothing`); the
-command ends at status 1 on each
+command ends at status 1 on each, but at 3 where no worker answers that second read
 (no case runs the command on these). It ends at status 2 with the usage for other arguments (in
 `tests/command.rs`, `an_unknown_subcommand_prints_the_usage_and_ends_at_status_2`).
 
@@ -900,7 +903,9 @@ closed one, and, for an open record, a set that the duty's own trees show to be 
 line for each file, and a host whose clock is
 behind the record's last moment. Behind the pause and ahead of the result it holds an open
 record's request to the check that a laying makes of its paths, and refuses with that check's line
-a path that leads through a link into the runtime's own trees on this host: the id is not spent,
+a path that leads through a link into the runtime's own trees on this host, one whose links do not
+end, and one that a failed lookup leaves untold, as in a directory that gives no search right: the
+id is not spent,
 and a second resume over a corrected tree passes this check. A closed record starts nothing and
 ends at
 status 0 with a line that says how the update ended
@@ -1088,7 +1093,17 @@ read that finds the change completes the update in that name with no application
 the update stands at the assignment, and the holder's answer opens an application that finds the
 change standing and a verification that completes the update
 (`resume::a_result_behind_a_resume_names_the_answer_that_counted_last_or_nobody`,
-`three_duties_move_between_two_installations`). Where no answer had counted in the record read in
+`three_duties_move_between_two_installations`). Where that answer counts and the duty ends ahead
+of the application's start, by a cancel request in the answer's own task or by the request's
+deadline behind a transfer in that task, the result is `failed` at `application`, in that answer's
+name. Its `effect` is the one that the resume's read stated where the duty ends with no close: no
+action is open at that end, and none of unknown end lacks a later read that stated the change.
+Else the update closes, and the close's read gives the `effect`, or `unread`. The record reads in
+with that result, also while its reply is open, and `export` writes its set once the reply has
+ended (`a_resumed_duty_that_a_cancel_request_ends_in_its_answers_task_reads_in` of
+`tests/resumed_walk.rs`; both cases of `tests/stack/resumed_answer.rs`, on the stack of
+`./check.sh`).
+Where no answer had counted in the record read in
 and none counts by the request's deadline, also where the duty is resumed behind it, the result is
 `failed` at `assignment`, with no `answered_by` and
 no `effect`, also where the read found the change: this one result is silent on a changed target,
