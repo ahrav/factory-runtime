@@ -5156,6 +5156,47 @@ mod tests {
         assert_eq!(refused_line("ada", None, at(4), &closed), line);
     }
 
+    /// Each cause that the record takes a version by has its own words in the step of a former holder's
+    /// answer, by hand. The causes are the record's list, as its reader names it in the refusal of a
+    /// word outside it. No answer meets `accepted`, the first version's, behind an earlier version, so
+    /// it has none. Rejects a cause that the list gains with no row here, to which [`moved_by`] gives
+    /// the words of a transfer.
+    #[test]
+    fn each_cause_of_a_version_has_its_words_for_a_former_holder() {
+        let start = UNIX_EPOCH + Duration::from_secs(1_797_847_200);
+        let text = accepted(r#""owner": "ada", "successor": "lin","#, start).read_out();
+        let other = text.replacen("\"cause\": \"accepted\"", "\"cause\": \"other\"", 1);
+        let refused = Record::read_in(&other).unwrap_err().to_string();
+        let list = refused.split_once("expected one of [");
+        let list = list.and_then(|(_, list)| list.split_once("], found \"other\""));
+        let (list, _) = list.expect(&refused);
+        let at = "at 2026-12-21T10:00:00.000Z";
+        let words = [
+            ("accepted", None),
+            ("transfer", Some(format!("a transfer gave it to kai {at}"))),
+            (
+                "deadline",
+                Some(format!("the duty's deadline handed it to kai {at}")),
+            ),
+            (
+                "close",
+                Some(format!("the duty closed {at}, so nobody answers")),
+            ),
+            ("resume", Some(format!("a resume took it up for kai {at}"))),
+        ];
+        for cause in list.split(", ") {
+            let row = words.iter().find(|(word, _)| format!("{word:?}") == cause);
+            let (cause, words) = row.expect("a cause of the record's list has no row here");
+            let said = moved_by(&LastVersion {
+                holder: (*cause != "close").then(|| "kai".to_owned()),
+                cause,
+                at: start,
+            });
+            let words = words.as_deref().unwrap_or_default();
+            assert!(said.starts_with(words), "{cause}: {said}");
+        }
+    }
+
     /// The return of the install of the entry `number`.
     fn returned(number: usize) -> record::Event {
         let ended = record::Acted::Completed(PathBuf::from("/r/evidence.md"));
