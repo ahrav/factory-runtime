@@ -286,8 +286,8 @@ there in either case, `request` reads its own update's history at the engine onc
 the most: where the reply has completed there, it ends at the status that the result states, 0 or 1,
 and says on standard error that the update had not ended at the engine inside the wait, or that the
 engine gave the wait no word of its end; where it has not, or the read gives no word in that time,
-it ends at status 3 and says that the result is not taken as this run's, since the same file started
-in another
+it ends at status 3 and says that the result is not taken as this workflow run's, since the same
+file started in another
 namespace writes at the same path. A termination behind that wait changes nothing of the status that
 a result gave: a script that must know the engine's own end reads it at the engine. The same
 file asks again: a later `request` of it starts nothing, ends at status 3, and says whether the
