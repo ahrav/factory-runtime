@@ -347,6 +347,15 @@ impl Channel {
             if parcel.source != self.source {
                 return Err(format!("{what} was signed for {}", parcel.source));
             }
+            // A writer of the channel can lay another signed release under this number.
+            let holds = parcel.release.generation.to_string();
+            let named = object.strip_prefix("releases/");
+            if let Some(named) = named.filter(|named| *named != holds) {
+                return Err(format!(
+                    "{kit}: the channel lacks release {named} as its head names it: \
+                     releases/{named} holds release {holds}"
+                ));
+            }
         }
         Ok(seen)
     }

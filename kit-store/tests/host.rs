@@ -5517,3 +5517,38 @@ fn a_link_in_the_place_of_the_campaigns_directory_leads_no_lay_out_of_it() {
         .output();
     assert_eq!(text(&left.unwrap().stdout), "", "{said}");
 }
+
+/// A writer of the channel lays an earlier signed release of the same tree under the number that the head names.
+/// Rejects a host that knows a release by its digest alone.
+#[test]
+fn a_numbered_release_is_taken_under_the_number_that_the_head_names_alone() {
+    let fleet = Fleet { host: Host::bare() };
+    for text in ["echo release one", "echo release two", "echo release one"] {
+        fleet.ship_text(&format!("#!/bin/sh\n{text}\n"), &[]);
+    }
+    fleet.publish("sign", &["tool"]);
+    let releases = fleet.host.dir.join("channel/tool/releases");
+    let third = fs::read(releases.join("3.json")).unwrap();
+    let named = |n: u32| body(&releases.join(format!("{n}.json")))["release"]["digest"].clone();
+    assert_eq!(named(1), named(3));
+    fs::copy(releases.join("1.json"), releases.join("3.json")).unwrap();
+    fleet.add(1, "channel.json");
+    let said = fleet.pass(1);
+    assert!(said.contains("releases/3 holds release 1"), "{said}");
+    assert_eq!(fleet.work(1, 1), "own x");
+    // The publisher numbers no release behind that one, and drops none of the checks of the third.
+    let tree = fleet.host.dir.join("fourth");
+    script(&tree.join("bin/tool"), "echo release four");
+    let words = ["tool", "v1", tree.to_str().unwrap(), "says"];
+    let out = fleet.call("ship", &words);
+    assert!(
+        text(&out.stderr).contains("releases/3 holds release 1"),
+        "{out:?}"
+    );
+    fs::write(releases.join("3.json"), third).unwrap();
+    let said = fleet.pass(1);
+    assert!(
+        said.contains("c1 tool: runs release 3, the newest"),
+        "{said}"
+    );
+}
