@@ -88,7 +88,9 @@ same file starts nothing and says how the update stands. A request on a result's
 another update holds, or under a hold that an ended update left, starts nothing and names the
 holder or the hold's file to remove, and one whose id's instruction stands beside the result
 starts nothing. Beside the result, the files of a failed application or verification stand
-under runs/<id>/, and any instruction that a failed assignment laid under assignments/.
+under runs/<id>/, and any instruction that a failed assignment laid under assignments/. Beside a
+completed result whose answered_by is another name than the request's owner, request says on
+standard error that the duty moved on, and names record, which shows each version's cause.
 answer: status 0 and its line say that the server took the answer, and not that the answer
 counts; the line names the server and the namespace that took it. Once a worker's task has read
 the answer, factory-runtime record --request <id> --out - shows it under answers, counted or
@@ -524,6 +526,57 @@ fn request_tells_how_the_update_of_its_id_ended_where_its_result_stands() {
             ),
         };
         assert_eq!(stderr, told, "linked: {linked}, {} bytes", standing.len());
+    }
+}
+
+/// A later `request` that finds its own completed result standing, with another name than the
+/// owner as its `answered_by`, says ahead of its refusal that the duty moved on, in the line of the
+/// wait's end, written here by hand, and ends at status 3 as it did: for the successor, for a
+/// name that a transfer gave the duty, and for a name with a line feed, which it prints escaped on
+/// its one line. Beside a completed result in the owner's name and a failed one in the
+/// successor's it writes the refusal alone. The words that the README counts the line by stand in
+/// the line and not in the usage. Rejects a later request that leaves the line to the wait's end,
+/// a line for each result that names the successor, one that names the successor whoever
+/// answered, and a name printed as the file holds it.
+#[test]
+fn a_later_request_says_that_the_duty_of_its_completed_result_moved_on() {
+    let completed = r#""completed", "evidence": "/runs/evidence.md""#;
+    let failed = r#""failed", "failed_stage": "application", "effect": "unread""#;
+    let counted = "so the duty moved on; ";
+    assert!(
+        !USAGE.contains(counted),
+        "the usage holds the counted words"
+    );
+    let cases = [
+        (completed, "lin", true),
+        (completed, "kai", true),
+        (completed, r"li\nn", true),
+        (completed, "ada", false),
+        (failed, "lin", false),
+    ];
+    for (outcome, by, says) in cases {
+        // The name with a line feed is written as JSON escapes it, which is how the line prints it.
+        let moved = format!(
+            "factory-runtime: request dashboard-update-1: {by}'s answer counted, and the \
+             request's owner is ada, {counted}`factory-runtime record --request \
+             dashboard-update-1 --out -` shows each version with its cause"
+        );
+        let says = says.then_some(moved.as_str());
+        let (dir, file) = request(r#""ada""#, r#""ada""#);
+        let result = format!(
+            r#"{{"version": 0, "id": "dashboard-update-1", "outcome": {outcome},
+            "answered_by": "{by}", "live_adoption": "pending"}}"#
+        );
+        dir.write("result.json", &result);
+        let output = run(&["request", &file]);
+        assert_eq!(output.status.code(), Some(3), "{result}");
+        assert!(output.stdout.is_empty(), "{result}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let mut lines = stderr.lines().rev();
+        let refusal = lines.next().expect("the refusal");
+        let stands = "a file stands at the result's path: the result of request dashboard-update-1";
+        assert!(refusal.contains(stands), "{stderr}");
+        assert_eq!(lines.collect::<Vec<_>>(), Vec::from_iter(says), "{result}");
     }
 }
 
