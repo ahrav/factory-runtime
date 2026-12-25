@@ -5871,9 +5871,9 @@ fn moved_often() -> Record {
 /// Group 8, the read-in keeps every verdict: each distinct read-out of the walk of every order of
 /// events as it stands, and once more under one kind of edit, the kinds by turns along the walk's
 /// order, where a kind that finds no place in a text, or leaves it as it is, gives way to the
-/// next; and one record of 2,000 moves as it stands and under each kind at the first, a middle and
-/// the newest entry, so a number far from 1 is judged. The read-outs in which three or more
-/// versions stand at one moment have a line of their own. Each line of
+/// next; and one record of 2,000 moves as it stands and under each kind that finds a place at the
+/// first, a middle and the newest entry, so a number far from 1 is judged. The read-outs in which
+/// three or more versions stand at one moment have a line of their own. Each line of
 /// `transitions/read_in_verdicts` is the kind, the count of its texts, the count refused and the
 /// SHA-256 of the texts' verdicts ([`verdict`]) in their order. The file was made by the read-in
 /// that walked a list for each entry of another, at the commit that added it, from the lines this
