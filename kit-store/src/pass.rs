@@ -5,9 +5,10 @@
 use crate::attach::{obstacles, Laid};
 use crate::channel::{Parcel, Release};
 use crate::files::{self, At, Res};
-use crate::head::{self, Head};
+use crate::head::{self, Force, Frozen, Row};
 use crate::host::{retired, Config, Join, Top, HOST, SELF};
 use crate::lay::{self, Lay};
+use crate::rotate;
 use crate::trial::{Look, Trial, Verdict};
 use factory_runtime::deployment::{self, bundle, Keep, Observation, Subscription};
 use factory_runtime::update::{parse_rfc3339, rfc3339};
@@ -66,9 +67,16 @@ pub struct State {
     /// What each join ran ahead of the release on trial, by its digest. A stop brings that tree back.
     #[serde(default)]
     pub before: BTreeMap<String, String>,
+    /// For each join on trial, `ran` records the release number and the digest of the tree that the trial began with.
+    #[serde(default)]
+    pub ran: BTreeMap<String, (u64, String)>,
     /// What this host saw of each release on trial.
     #[serde(default)]
     pub trials: BTreeMap<String, Trial>,
+    /// `urgent` maps `campaign/kit` and a release number to the urgent release reason. Recording a reason drops the
+    /// entries of that join with release numbers below the one in use.
+    #[serde(default)]
+    pub urgent: BTreeMap<String, BTreeMap<u64, String>>,
     /// This pass entered a release.
     #[serde(skip)]
     pub entered: bool,
@@ -121,8 +129,50 @@ fn waits(seen: &Observation, tried: u64) -> bool {
     })
 }
 
+/// Revisions of the release containing `from` always qualify. For other releases, `back` sets the minimum target
+/// generation when present. A freeze covering `key.kit` permits only `to == back` among those targets.
+fn goes(
+    top: &Top,
+    key: &Subscription,
+    frozen: Option<&Frozen>,
+    from: Option<u64>,
+    to: u64,
+) -> bool {
+    let own = from.is_some_and(|from| from / STEP == to / STEP);
+    let back = top.checks(&key.campaign, &key.kit).join("back");
+    let back = files::optional::<u64>(&back).ok().flatten();
+    own || match back {
+        Some(back) if to <= back => to == back,
+        _ => {
+            let base = |generation| base_of(top, key, generation).ok();
+            let from = from.and_then(base);
+            let own = from.is_some() && from == base(to);
+            own || !frozen.is_some_and(|frozen| frozen.covers(&key.kit))
+        }
+    }
+}
+
+fn bases(top: &Top, key: &Subscription) -> Res<BTreeMap<u64, u64>> {
+    let file = top.checks(&key.campaign, &key.kit).join("bases");
+    Ok(files::optional(&file)?.unwrap_or_default())
+}
+
+/// When `generation / STEP` differs from the revision's base release number, `bases` maps `generation` to that base
+/// release number.
+pub fn base_of(top: &Top, key: &Subscription, generation: u64) -> Res<u64> {
+    let base = bases(top, key)?.get(&generation).copied();
+    Ok(base.unwrap_or(generation / STEP))
+}
+
 // Keeps the campaign's directory at the release that passed.
-fn furnish(top: &Top, join: &Join, seen: &Observation, tree: &Path, read: bool) -> Res<()> {
+fn furnish(
+    top: &Top,
+    join: &Join,
+    seen: &Observation,
+    tree: &Path,
+    read: bool,
+    frozen: Option<&Frozen>,
+) -> Res<()> {
     if join.tree.is_none() {
         return Ok(());
     }
@@ -141,10 +191,14 @@ fn furnish(top: &Top, join: &Join, seen: &Observation, tree: &Path, read: bool) 
     if waits || (held.generation == generation && held.refusal.is_none()) {
         return Ok(());
     }
-    match lay::lay(top, join, tree, generation, digest) {
-        Ok(Lay::Done) => Ok(()),
-        Ok(Lay::Waits(why)) => {
-            lay::refuse(top, join, generation, &why, true)?;
+    let from = Some(held.generation);
+    if !goes(top, &key_of(join), frozen, from, generation) {
+        return lay::take_back_cut(top, join);
+    }
+    let laid = lay::lay(top, join, tree, generation, digest).unwrap_or_else(Lay::Fails);
+    lay::refuse(top, join, generation, &laid)?;
+    match laid {
+        Lay::Waits(why) => {
             let waiting = lay::record(top, join)?.and_then(|held| held.refusal);
             match waiting.filter(|refusal| older(&refusal.since, PATIENCE)) {
                 Some(refusal) => Err(format!(
@@ -155,7 +209,7 @@ fn furnish(top: &Top, join: &Join, seen: &Observation, tree: &Path, read: bool) 
                 None => Ok(()),
             }
         }
-        Err(why) => lay::refuse(top, join, generation, &why, false),
+        _ => Ok(()),
     }
 }
 
@@ -203,14 +257,14 @@ fn wanted(
     top: &Top,
     config: &Config,
     join: &Join,
-    head: &Res<Option<Head>>,
+    force: &Force,
     newest: &mut Newest,
     state: &mut State,
     target: u64,
 ) -> Res<Option<Wanted>> {
     let part = part_of(join);
     let has = target / STEP;
-    let Some(head) = head.as_ref().map_err(String::clone)? else {
+    let Some(head) = force.head.as_ref().map_err(String::clone)? else {
         let found = newest
             .entry(join.kit.clone())
             .or_insert_with(|| config.channel.newest(&join.kit, &top.scratch()))
@@ -243,13 +297,18 @@ fn wanted(
     let Some(want) = want else {
         return Ok(None);
     };
+    // The way back leads to what this host ran, so a freeze lets it pass.
+    let known = want.back.is_some() && state.before.contains_key(&part);
+    let frozen = force.frozen.as_ref();
+    if !known && frozen.is_some_and(|frozen| frozen.covers(&join.kit)) {
+        return Ok(None);
+    }
     let parcel = config
         .channel
         .numbered(&join.kit, &want.release, &top.scratch())?;
     if let (None, Some((generation, digest))) = (want.back, in_use(top, join)?) {
         // A release on trial that gives way to this one is nothing to go back to.
-        let own = generation % STEP != 0;
-        if own || row.stood(generation / STEP) {
+        if approved(top, join, row, generation)? {
             state.before.insert(part, digest);
         }
     }
@@ -259,26 +318,37 @@ fn wanted(
     }))
 }
 
+/// `approved` accepts a base release that stood or that the last stop on this host led to.
+fn approved(top: &Top, join: &Join, row: &Row, generation: u64) -> Res<bool> {
+    let base = base_of(top, &key_of(join), generation)?;
+    let back = top.checks(&join.campaign, &join.kit).join("back");
+    let back: Option<u64> = files::optional(&back)?;
+    Ok(row.stood(base) || back.is_some_and(|back| back / STEP == base))
+}
+
 // A release that leaves out a campaign's own revision would take its repairs away, so it enters only
 // where its publisher states that it holds them.
 fn take(
     top: &Top,
     config: &Config,
     join: &Join,
-    head: &Res<Option<Head>>,
+    force: &Force,
     newest: &mut Newest,
     state: &mut State,
 ) -> Res<()> {
     let store = top.store(&join.campaign, &join.kit);
     let target = deployment::delivered(&store, &join.kit).at(&join.kit)?;
     let target = target.unwrap_or_default();
-    let found = wanted(top, config, join, head, newest, state, target.generation)?;
+    let found = wanted(top, config, join, force, newest, state, target.generation)?;
     let Some(Wanted { parcel, stopped }) = found else {
         return Ok(());
     };
     let part = part_of(join);
     let release = parcel.release.generation;
     let before = stopped.and_then(|_| state.before.get(&part)).cloned();
+    let ran = state.ran.get(&part).filter(|_| before.is_some());
+    let ran = ran.filter(|(release, _)| Some(*release) == stopped);
+    let ran = ran.and_then(|(_, digest)| kept(&store, &join.kit, digest));
     let mut own = None;
     if let Some((generation, digest)) = in_use(top, join)? {
         let held = match stopped {
@@ -329,11 +399,16 @@ fn take(
             None => carried(top, join, &parcel, &tree, &digest)?,
             // What the campaign changed since the stopped release stays.
             Some(of) => {
-                let object = format!("releases/{of}");
-                let of = config.channel.parcel(&join.kit, &object, &top.scratch())?;
-                let (of, _) = of.ok_or("the channel lacks the stopped release")?;
+                let base = match ran {
+                    Some(tree) => tree,
+                    None => {
+                        let object = format!("releases/{of}");
+                        let of = config.channel.parcel(&join.kit, &object, &top.scratch())?;
+                        arrived(&of.ok_or("the channel lacks the stopped release")?.0)?
+                    }
+                };
                 let now = store.join("releases").join(&digest);
-                let merged = lay::carry(top, join, &tree, &now, &[arrived(&of)?])?;
+                let merged = lay::carry(top, join, &tree, &now, &[base])?;
                 merged.map_err(|both| format!("and both changed {}", lay::list(&both)))
             }
         };
@@ -364,10 +439,39 @@ fn take(
         files::save(&back, &description.generation)?;
     }
     state.judged.remove(&part);
+    if let Some(why) = &parcel.urgent {
+        let has = in_use(top, join)?.map_or(0, |(generation, _)| generation / STEP);
+        let known = state.urgent.entry(part.clone()).or_default();
+        known.retain(|release, _| *release >= has);
+        known.insert(release, why.clone());
+        files::save(&top.at("state.json"), state)?;
+    }
+    if stopped.is_none() && state.before.contains_key(&part) {
+        let mut ran = (release, description.digest.clone());
+        if let (Some((last, began)), Some((generation, digest))) =
+            (state.ran.get(&part), in_use(top, join)?)
+        {
+            // A continuing trial keeps its original baseline even when the release number changes.
+            let base = base_of(top, &key_of(join), generation)?;
+            let same = digest == ran.1 && state.before.get(&part) != Some(&digest);
+            if same && [base, release].contains(last) {
+                ran.1.clone_from(began);
+            }
+        }
+        state.ran.insert(part, ran);
+        // Saving here preserves `before` and `ran` if the pass is killed during the checks.
+        files::save(&top.at("state.json"), state)?;
+    }
     let told = enter(top, join, &tree, &description);
     state.entered |= told.is_ok();
     files::remove(&tree)?;
     told
+}
+
+fn kept(store: &Path, kit: &str, digest: &str) -> Option<PathBuf> {
+    let places = [store.join("releases"), store.join("registry").join(kit)];
+    let mut trees = places.into_iter().map(|place| place.join(digest));
+    trees.find(|tree| bundle::digest(tree).is_ok_and(|now| now == digest))
 }
 
 // Brings the campaign's own revision DIGEST forward into TREE, or says why it cannot.
@@ -461,6 +565,24 @@ pub fn revise(top: &Top, join: &Join, tree: Option<&Path>) -> Res<String> {
     let mut checks = seen.exercised_checks;
     checks.extend(last.checks);
     checks.extend(join.checks.keys().cloned());
+    let tests = base.tree.join(".kit/checks");
+    let tested = |name: &String| join.checks.contains_key(name) || tests.join(name).is_file();
+    let spared: BTreeSet<_> = checks.iter().filter(|name| !tested(name)).collect();
+    let place = top.checks(&join.campaign, &join.kit).join("spared");
+    files::save(&place, &(generation, spared))?;
+    let release = base_of(top, &key, base.generation)?;
+    let mut bases = bases(top, &key)?;
+    if release == generation / STEP {
+        bases.remove(&generation);
+    } else {
+        bases.insert(generation, release);
+    }
+    files::save(&place.with_file_name("bases"), &bases)?;
+    // A campaign revision can carry a later release's number while the campaign still runs its base.
+    let laid = lay::record(top, join)?.is_some_and(|held| held.digest == base.digest);
+    if laid && generation / STEP != base.generation / STEP {
+        lay::note_revision(top, join, &base.tree, tree, &digest)?;
+    }
     let description = Release {
         kit: join.kit.clone(),
         contract: join.contract.clone(),
@@ -532,7 +654,7 @@ fn digest_of(program: &Path) -> Option<String> {
 
 // The program that runs this pass goes on to its end. The next pass runs the new one, and
 // `previous` stands ready for the unit that starts where that pass fails.
-fn renew(top: &Top, state: &mut State) -> Res<()> {
+fn renew(top: &Top, state: &mut State, frozen: Option<&Frozen>) -> Res<()> {
     let key = Subscription {
         campaign: HOST.into(),
         kit: SELF.into(),
@@ -544,7 +666,8 @@ fn renew(top: &Top, state: &mut State) -> Res<()> {
         return Ok(());
     };
     let current = digest_of(&top.program());
-    if current.as_ref() == Some(&digest) {
+    let generation = seen.exercised.unwrap_or_default();
+    if current.as_ref() == Some(&digest) || !goes(top, &key, frozen, None, generation) {
         return Ok(());
     }
     if let Some((at, times)) = state.failed.get(&digest) {
@@ -553,7 +676,7 @@ fn renew(top: &Top, state: &mut State) -> Res<()> {
             return Err(format!(
                 "{} of the store failed its first pass here at {at}; the previous program runs, \
                  and the next try comes {} min behind that",
-                named(seen.exercised.unwrap_or_default()),
+                named(generation),
                 wait.as_secs() / 60
             ));
         }
@@ -627,7 +750,8 @@ pub fn older(at: &str, than: Duration) -> bool {
 }
 
 // Brings one campaign to its target, and its links to the release that passed.
-fn advance(top: &Top, key: &Subscription, join: &Join, read: bool) -> Res<()> {
+fn advance(top: &Top, join: &Join, read: bool, frozen: Option<&Frozen>) -> Res<()> {
+    let key = &key_of(join);
     let Some(seen) = observed(top, key)? else {
         return Ok(());
     };
@@ -647,10 +771,11 @@ fn advance(top: &Top, key: &Subscription, join: &Join, read: bool) -> Res<()> {
     let cut =
         (seen.active).filter(|active| seen.misfit.is_some() && Some(*active) != seen.exercised);
     let due = !current && (seen.misfit.is_none() || cut.is_some());
-    if due && !waits(&seen, cut.unwrap_or(seen.desired)) {
+    if due {
         let verifier = top.verifier(&key.campaign, &key.kit);
+        let may = |to| goes(top, key, frozen, seen.exercised, to) && !waits(&seen, to);
         // The record holds the reason of a failed attempt. Any other error is the pass's to say.
-        if let Err(error) = deployment::reconcile(&store, &verifier, key) {
+        if let Err(error) = deployment::reconcile_within(&store, &verifier, key, may) {
             if observed(top, key)?.is_none_or(|now| now.failure == seen.failure) {
                 return Err(error.to_string());
             }
@@ -666,7 +791,7 @@ fn advance(top: &Top, key: &Subscription, join: &Join, read: bool) -> Res<()> {
         return Ok(());
     };
     let tree = store.join("releases").join(digest);
-    furnish(top, join, &seen, &tree, read)?;
+    furnish(top, join, &seen, &tree, read, frozen)?;
     // A refused lay waits for the publisher, and a revision made then would hold half of it.
     let whole = lay::record(top, join)?.is_some_and(|held| held.refusal.is_none());
     if let (true, true, Some(minutes)) = (read, whole, join.revise_after_minutes) {
@@ -694,7 +819,9 @@ fn tidy(top: &Top, config: &Config, joins: &[Laid], state: &mut State) -> Res<()
     for join in joins.iter().flat_map(|laid| &laid.join) {
         let programs = [top.program(), top.previous()];
         let own = programs.iter().filter_map(|p| digest_of(p));
-        let own = own.chain(state.before.values().cloned()).collect();
+        let own = own.chain(state.before.values().cloned());
+        let own = own.chain(state.ran.values().map(|(_, digest)| digest.clone()));
+        let own = own.collect();
         let store = top.store(&join.campaign, &join.kit);
         // The store cannot see each job that a link started, so none of these trees goes ahead of its time.
         let most = if join.links.is_empty() {
@@ -722,7 +849,7 @@ fn tidy(top: &Top, config: &Config, joins: &[Laid], state: &mut State) -> Res<()
 
 pub fn pass(top: &Top) -> Res<()> {
     let _turn = top.turn()?;
-    let config = top.config()?;
+    let mut config = top.config()?;
     let mut state = State::of(top);
     if !state.at.is_empty() {
         state.faults.remove("last state");
@@ -743,11 +870,26 @@ pub fn pass(top: &Top) -> Res<()> {
     state.faults.retain(|part, _| {
         !part.contains('/') || parts.contains(part.rsplit(' ').next().unwrap_or(part))
     });
+    // A part missing from `parts` keeps its `sent`, `judged`, `before`, and `trials` entries while its laid file exists.
+    let stands = |part: &String| {
+        let names = part.split_once('/');
+        names.is_some_and(|(campaign, kit)| top.laid(campaign, kit).exists())
+    };
     state.held.retain(|part, _| parts.contains(part));
-    state.sent.retain(|part, _| parts.contains(part));
-    state.judged.retain(|part, _| parts.contains(part));
-    state.before.retain(|part, _| parts.contains(part));
-    let head = head::of(top, &config);
+    state.sent.retain(|part, _| stands(part));
+    state.judged.retain(|part, _| stands(part));
+    state.before.retain(|part, _| stands(part));
+    state.ran.retain(|part, _| stands(part));
+    state.urgent.retain(|part, _| stands(part));
+    // The key comes ahead of all that it signs, whether the head verifies or not.
+    let (looked, refused) = match rotate::follow(top, &mut config) {
+        Ok(refused) => (Ok(()), refused),
+        Err(why) => (Err(why), None),
+    };
+    state.note("key", looked);
+    state.note("rotation", refused.map_or(Ok(()), Err));
+    let force = Force::of(top, &config);
+    let frozen = force.frozen.as_ref();
     let mut newest = Newest::new();
     let read = older(&state.read_at, READ_EVERY);
     if read {
@@ -756,13 +898,13 @@ pub fn pass(top: &Top) -> Res<()> {
     for laid in &joins {
         let Some(join) = &laid.join else { continue };
         let part = part_of(join);
-        let took = take(top, &config, join, &head, &mut newest, &mut state);
+        let took = take(top, &config, join, &force, &mut newest, &mut state);
         state.note(&format!("channel for {part}"), took);
-        state.note(&part, advance(top, &key_of(join), join, read));
+        state.note(&part, advance(top, join, read, frozen));
         let sent = send(top, &config, join, &mut state);
         state.note(&format!("revision of {part}"), sent);
     }
-    let own = renew(top, &mut state);
+    let own = renew(top, &mut state, frozen);
     state.note("own program", own);
     let cleaned = tidy(top, &config, &joins, &mut state);
     state.note("cleanup", cleaned);
@@ -777,7 +919,7 @@ pub fn pass(top: &Top) -> Res<()> {
         state.proven.clone_from(&me);
     }
     // Where no head reads, the last word stays.
-    if let Ok(head) = &head {
+    if let Ok(head) = &force.head {
         let staged = |kit: &str| head.as_ref()?.kits.get(kit)?.staged.as_ref();
         let look = Look {
             top,
@@ -790,7 +932,9 @@ pub fn pass(top: &Top) -> Res<()> {
             let staged = staged(&join.kit).filter(|staged| staged.lists(&config.host))?;
             Some((part_of(join), look.at(join, staged)))
         });
-        state.trials = trials.collect();
+        let trials: Vec<_> = trials.collect();
+        (state.trials).retain(|part, _| stands(part) && !parts.contains(part));
+        state.trials.extend(trials);
     }
     files::save(&top.at("state.json"), &state)?;
     let told = tell(top, &config, &mut state);
@@ -812,7 +956,7 @@ fn running(top: &Top) -> bool {
 // A host reports each change at once, and every ten minutes that it lives.
 fn tell(top: &Top, config: &Config, state: &mut State) -> Res<()> {
     let mut report = report(top, state)?;
-    let shape = report["lines"].to_string();
+    let shape = format!("{} {}", report["lines"], report["key"]);
     if let Some((at, last)) = &state.reported {
         if !older(at, REPORT_EVERY) && *last == shape {
             return Ok(());
@@ -902,7 +1046,12 @@ pub fn report(top: &Top, state: &State) -> Res<serde_json::Value> {
         match seen {
             Ok(seen) => {
                 let held = state.held.get(&format!("{}/{}", key.campaign, key.kit));
-                let held = held.map_or(String::new(), |why| format!(". {why}"));
+                let mut held = held.map_or(String::new(), |why| format!(". {why}"));
+                let known = state.urgent.get(&format!("{}/{}", key.campaign, key.kit));
+                let release = seen.exercised.unwrap_or_default() / STEP;
+                if let Some(why) = known.and_then(|known| known.get(&release)) {
+                    held += &format!(". Release {release} came by the urgent road: {why}");
+                }
                 let store = top.store(&key.campaign, &key.kit);
                 let last = deployment::last_start(&store, &key).ok().flatten();
                 let last = last.and_then(|start| start.fallback);
@@ -934,6 +1083,10 @@ pub fn report(top: &Top, state: &State) -> Res<serde_json::Value> {
             lines.push(format!("{campaign}: {why}"));
         }
     }
+    let frozen = head::frozen(top);
+    if let Some(frozen) = &frozen {
+        lines.push(format!("the channel is {}", frozen.sentence()));
+    }
     for (part, trial) in &state.trials {
         let word = match trial.verdict {
             Verdict::Waits => "is on trial here",
@@ -954,11 +1107,13 @@ pub fn report(top: &Top, state: &State) -> Res<serde_json::Value> {
     Ok(serde_json::json!({
         "host": config.host,
         "program": program,
+        "key": config.channel.key,
         "version": env!("CARGO_PKG_VERSION"),
         "lines": lines,
         "campaigns": rows,
         "kits": kits,
         "head": head::seen(top, &config).ok(),
+        "frozen": frozen,
         "trials": state.trials.values().collect::<Vec<_>>(),
         "directories": directories,
         "faults": state.faults,
