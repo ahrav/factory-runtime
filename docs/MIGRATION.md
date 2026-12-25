@@ -1050,13 +1050,16 @@ is tried again (`three_duties_move_between_two_installations`).
 The fence spares the target and not the duty. Where a worker of the installation that was left
 still runs, against step 2 of "The rule", an answer that it counts behind the resume fails that
 update at `application`, by the target's refusal, and its failed result takes the result's path,
-which both installations address. The resumed duty then applies nothing, since an entry stands at
-the result's path: behind an answer that counts there it fails at `application` in that answer's
-name, and its reply writes no file where another stands, so the engine ends it with no reply. So a
-break of step 2 costs the duty where it spares the target: the result that stands at the path is
-the left update's and says nothing of the resumed duty, whose own end is read from its record at
-the new installation; the target holds no line of the request, and the way on is the change under
-a new `id` (no case shows it).
+which both installations address. The resumed duty then applies nothing and reads the target no
+more, since an entry stands at the result's path: behind an answer that counts there it fails at
+`application` in that answer's name, and it writes no result of its own. Its reply takes the file
+that stands for written where the two read alike, as where one name answered at both
+installations, and the update then ends by its reply; where they differ the reply fails, and the
+engine ends the update with no reply. So a break of step 2 costs the duty where it spares the
+target: the result that stands at the path is the left update's, whose application the target
+refused, and the resumed duty's own end is read from its record at the new installation; the
+target holds no line of the request, and the way on is the change under a new `id` (no case shows
+it).
 
 Until one install behind the resume has returned, nothing shows that the target admits the
 resumed duty, so the duty takes no further version, writes no result and makes no reply. A
