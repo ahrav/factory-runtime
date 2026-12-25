@@ -310,14 +310,15 @@ successor that `start` wrote into the request and no other, so an instruction th
 for a third holder is not delivered.
 Once a higher number stands, an answer to a lower one for the same id counts no more.
 
-**The time.** The owner's answer counts against the `- answer by: ` of its instruction, the duty's
-deadline (part 3); the successor's instruction names the update's end alone. A worker's task reads
-the answer ahead of that moment or the answer counts for nothing, so the wait for the next `bring`
-of the factory's schedule comes off the holder's time (part 4). A delivered instruction stays in its
-place as it came, and nothing but a further instruction comes there, so a place shows the same files
-for a duty that waits for its answer, for one that went on and for an update that has ended. No file
-there says that a moment has passed: the holder holds the instruction's moments against its own
-clock.
+**The time.** An instruction that holds the item `- answer by: ` binds its holder to that moment,
+the duty's deadline (part 3); one that holds none, as the successor's behind the handoff, names
+the update's end alone. A worker's task reads the answer ahead of the moment that binds or the
+answer counts for nothing, so the wait for the next `bring` of the factory's schedule comes off the
+holder's time (part 4). A delivered instruction stays in its place as it came, and nothing but a
+further instruction comes there, so a place shows the same files for a duty that waits for its
+answer, for one that went on and for an update that has ended. No file there says that a moment has
+passed: the holder holds the instruction's moments, which the server's clock judges, against its
+own clock.
 
 **The answer** is a file `<id>.<n>.answer` beside it. It holds, as text, the instruction's line
 under `The answer:`, with no blank ahead of it, one line feed behind it and
@@ -369,9 +370,11 @@ the update is open the server takes it at status 0, and it counts for nothing. T
 says so where a higher version stood laid for the request when the run began (part 4). In every
 other case the line reads as any other answer's, as where the duty had moved and nothing of the new
 version was laid yet. That the server took an answer is no verdict on it: the update's record lists
-each answer that counted and the last few that it refused in a holder's name, each with its reason
-(part 7 says which read of it can show a verdict that no task gave), and the result of an update
-that has ended names whose answer counted and no answer that was refused.
+the answers that counted and the last few that it refused in a holder's name, each with its reason,
+less the oldest where a read-out passes its cap (part 11 of the contract; part 7 says which read of
+it can show a verdict that no task gave). The result of an update that has ended names no answer
+that was refused, and names whose answer counted last only where part 3 of the contract has it name
+one: a result that failed at `assignment` names none, also where an answer counted.
 
 **What the holder does not learn.** Nothing but instructions comes to a place. That an answer was
 passed over, or was taken and counted for nothing, reaches a holder only by a way of the factory's
