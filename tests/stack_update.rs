@@ -54,6 +54,8 @@
 //! its record by 30; its third its waits by 30 and, once the polls are taken again, by 60; each
 //! bounds its worker's end at a SIGTERM by 30, the fourth, whose polls are refused then, by 80.
 //! Each case of `stack/namespace_check.rs` bounds its worker's end by 30 seconds from its start.
+//! The cases of `stack/hung.rs` hold 100 commands, each a sleep of 90 seconds that the worker
+//! stops at its limit, 60 seconds at the most, and their file names their made delays and bounds.
 //! The export's
 //! case holds its applier until it has refused an export over the running application, and ends
 //! with one export that waits out the record's call timeout with its worker stopped, beside a
@@ -103,6 +105,8 @@ mod failed_room;
 mod healed_link;
 #[path = "stack/held_path.rs"]
 mod held_path;
+#[path = "stack/hung.rs"]
+mod hung;
 #[path = "stack/interval.rs"]
 mod interval;
 #[path = "stack/joined_tasks.rs"]

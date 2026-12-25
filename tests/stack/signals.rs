@@ -36,26 +36,29 @@ use temporalio_common::protos::temporal::api::enums::v1::TimeoutType;
 use temporalio_common::protos::temporal::api::workflowservice::v1::DescribeNamespaceRequest;
 use transfer::time_of;
 
-/// The ids of the processes of the process group `group` that run. One that has ended and
-/// waits for its parent to read its status does not. A record that cannot be read for a process
-/// that stands fails the case, so no scan that missed a process reads as an empty group.
-fn members(group: Pid) -> Vec<String> {
-    let group = group.as_raw_nonzero().to_string();
-    let runs_in = |id: &String| {
-        let Some(stat) = stat_of(id) else {
-            return false;
-        };
+/// Each process that runs, as its id and its process group. One that has ended and waits for
+/// its parent to read its status does not. A record that cannot be read for a process that
+/// stands, or that names no group, fails the case, so no scan that missed a process reads as an
+/// empty group.
+pub(super) fn running() -> Vec<(String, String)> {
+    let grouped = |entry: std::io::Result<fs::DirEntry>| {
+        let name = entry.expect("an entry of /proc").file_name();
+        let id = name.into_string().ok()?;
+        let stat = stat_of(id.parse::<u32>().is_ok().then_some(&id)?)?;
         // The state, the parent, the group.
         let mut fields = stat.split(' ');
-        fields.next() != Some("Z") && fields.nth(1) == Some(&group)
+        let runs = fields.next() != Some("Z");
+        runs.then(|| (id, fields.nth(1).expect("a process group").to_owned()))
     };
     let processes = fs::read_dir("/proc").expect("list the processes");
-    let ids = processes.filter_map(|entry| {
-        let name = entry.expect("an entry of /proc").file_name();
-        let name = name.into_string().ok()?;
-        name.parse::<u32>().is_ok().then_some(name)
-    });
-    ids.filter(runs_in).collect()
+    processes.filter_map(grouped).collect()
+}
+
+/// The ids of the processes of the process group `group` that run.
+fn members(group: Pid) -> Vec<String> {
+    let group = group.as_raw_nonzero().to_string();
+    let of_group = running().into_iter().filter(|run| run.1 == group);
+    of_group.map(|run| run.0).collect()
 }
 
 /// The processes of the group `group` that run on, two seconds behind the call at the most: a
