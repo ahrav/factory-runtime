@@ -5,10 +5,10 @@
 `not judged`. The entry of 2026-12-24, "The workload is `dashboard-update-3`,
 each line states its example's digest, and a line of `load` the worker's own
 CPU time", has a comparison judge both parts of the worker's time. From this
-change, which the release `v0.2.0` does not hold and `main` holds behind its
-tag, it judges the commands' part, and the whole, only for the shipped
-example, and the worker's own part for any. The rest of that entry stands.
-With no `--example` each arm runs the shipped example of its own tree. A
+change, which the releases `v0.2.0` and `v0.2.1` do not hold and `main` holds
+behind the tag `v0.2.1`, it judges the commands' part, and the whole, only for
+the shipped example, and the worker's own part for any. The rest of that entry
+stands. With no `--example` each arm runs the shipped example of its own tree. A
 directory that `--example` names is the shipped one where every line of both
 arms states the digest of the shipped example in the head's tree.
 `--examples-differ` waives the equality of the arms' digests and not this. A
